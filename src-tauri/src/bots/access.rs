@@ -1058,13 +1058,26 @@ fn own_settings(
     }
     // zsh reads a `(…)` in a word as a part of a pattern (`.s(s)h`), and one with a `D` at its end as a wish for
     // hidden names too (`*/id_rsa(D)`).
-    // Quotes in it leave the name as it is (`/("Users")/me`).
-    let unquoted = |word: &String| word.replace("$'", "").chars().filter(|c| !matches!(c, '\'' | '"' | '\\')).collect::<String>();
-    for word in raw.iter().filter(|word| word.contains('(')).flat_map(|word| [word.clone(), unquoted(word)]) {
+    // Quotes in it leave the name as it is (`/("Users")/me`), and an escaped parenthesis is none of a pattern.
+    let unquoted = |word: &String| word.replace("$'", "").replace("\\(", " ").replace("\\)", " ").chars().filter(|c| !matches!(c, '\'' | '"' | '\\')).collect::<String>();
+    // bash writes such a pattern `@(s)`, with one of these signs before it.
+    let unsigned = |word: String| ["@(", "+(", "?(", "!("].iter().fold(word, |word, sign| word.replace(sign, "("));
+    for word in raw.iter().filter(|word| word.contains('(')).flat_map(|word| [word.clone(), unsigned(unquoted(word))]) {
         // Written out as the alternatives they are: `/(Users|x)/me` is `/Users/me`, `/x/me`.
-        let Some(written) = guard::braces(&word.replace('(', "{").replace(')', ",}").replace('|', ","), false) else { return Some(LONG_BRACES) };
-        if let Some(what) = written.iter().find_map(|word| named(word)) {
-            return Some(what);
+        match guard::braces(&word.replace('(', "{").replace(')', ",}").replace('|', ","), false) {
+            Some(written) => if let Some(what) = written.iter().find_map(|word| named(word)) {
+                return Some(what);
+            },
+            // More than can be read: refused when what stands before the first could lead there, also behind a `=`. Most
+            // others are a search's expression.
+            None => {
+                let before = word.split('(').next().unwrap_or_default();
+                let starts = [Some(before), before.rsplit_once('=').map(|(_, value)| value)];
+                let leads = |start: &str| places.iter().any(|place| guarded.pattern(&format!("{start}*"), place.as_deref(), true).is_some());
+                if before.starts_with('$') || starts.into_iter().flatten().any(leads) {
+                    return Some(LONG_BRACES);
+                }
+            }
         }
         let group = word.find('(').map(|at| &word[..at]).filter(|before| !matches!(*before, "" | "/") && !before.ends_with(['$', '=', '<', '>']));
         let hidden = word.rsplit_once('(').filter(|(_, flags)| flags.contains('D')).map(|(before, _)| before);
@@ -1108,17 +1121,29 @@ fn own_settings(
         // What runs in a container names folders there (`docker run -w /`, `kubectl exec pod -- ls /`), but for those it
         // is given of this computer, wherever its options stand (`-v ~:/work`, `--mount type=bind,src=/,dst=/host`).
         if matches!(name.as_str(), "docker" | "podman" | "kubectl") {
-            let given = args.iter().flat_map(|arg| arg.split(',')).find_map(|part| {
-                let source = ["src=", "source=", "device=", "--from-file="].iter().find_map(|key| part.rsplit_once(key)).map(|(_, source)| source.rsplit('=').next().unwrap_or(source));
+            // Options that take no value.
+            const FLAGS: &[&str] = &["-D", "--debug", "--tls", "--tlsverify", "-r", "--remote", "--compatibility", "--dry-run", "--all-resources", "--verbose", "--insecure-skip-tls-verify", "--match-server-version", "--warnings-as-errors", "--disable-compression"];
+            // The subcommand is no value of an option before it (`kubectl -n exec create …`): what may be one is passed over.
+            let verb = args.iter().enumerate().position(|(at, arg)| {
+                !arg.starts_with('-') && !matches!(*arg, "container" | "compose")
+                    && !at.checked_sub(1).is_some_and(|before| args[before].starts_with('-') && !args[before].contains('=') && !FLAGS.contains(&args[before]))
+            }).unwrap_or(args.len());
+            let runs = args.get(verb).is_some_and(|word| matches!(*word, "run" | "exec") || (*word == "create" && name != "kubectl"));
+            // Before it stand options of the program itself (`docker compose --project-directory ~ run`).
+            let before = args[..verb].iter().flat_map(|arg| [Some(*arg), arg.split_once('=').map(|(_, value)| value)]).flatten();
+            // In `--from-file=name=folder` the folder is what follows the last name, which may have a `=` of its own.
+            let named = |arg: &'_ str| -> Option<&'static str> { arg.match_indices('=').find_map(|(at, _)| above(&arg[at + 1..])) };
+            let given = before.into_iter().find_map(&above).or_else(|| args.iter().flat_map(|arg| arg.split(',')).find_map(|part| {
+                let source = ["src=", "source=", "device="].iter().find_map(|key| part.split_once(key)).map(|(_, source)| source);
                 // Joined to its option, a folder begins with the first character that can begin one (`-itv/:/h`, `-v=~:/h`).
                 let volume = || part.split_once(':').and_then(|(folder, _)| if folder.starts_with('-') { folder.find(['/', '~', '.', '$']).map(|at| &folder[at..]) } else { Some(folder) });
                 source.or_else(volume).filter(|folder| folder.starts_with(['/', '~', '.', '$'])).and_then(&above)
-            });
-            // The subcommand is no value of an option before it (`kubectl -n exec create …`): what may be one is passed over.
-            let mut verbs = args.iter().enumerate().filter(|(at, arg)| !arg.starts_with('-') && !at.checked_sub(1).is_some_and(|before| args[before].starts_with('-') && !args[before].contains('='))).map(|(_, arg)| *arg);
-            let verb = verbs.find(|word| !matches!(*word, "container" | "compose"));
-            if given.is_some() || matches!(verb, Some("run" | "exec")) || (verb == Some("create") && name != "kubectl") {
+            }));
+            if given.is_some() || runs {
                 return given;
+            }
+            if let Some(what) = args.iter().filter(|_| name == "kubectl").find_map(|arg| named(arg)) {
+                return Some(what);
             }
         }
         starts.iter().find_map(|start| above(start)).or_else(|| here.then(|| above(".")).flatten())
