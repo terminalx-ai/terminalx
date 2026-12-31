@@ -63,8 +63,8 @@ import { useVoiceModeSession, VoiceModeTray } from "@/components/voice/VoiceMode
 import { PickerMenu, type PickerItem } from "./PickerMenu";
 import { APP_SLASH_COMMANDS, buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName } from "./slashCommands";
 import { useCommandChip } from "./CommandChip";
-import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
-import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
+import { useActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePluginsState";
+import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCommandMeta";
 import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
 import { LinkedDirsBar } from "./LinkedDirsBar";
 import { FastModeChip, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
@@ -152,18 +152,8 @@ import { SideQuestionDrawer } from "./SideQuestionDrawer";
 const NO_COMMANDS: ComposerCommandList = { commands: [], note: null };
 
 /** Break the line at the caret, through the input event the draft is read from. */
-export function insertNewLine(el: HTMLTextAreaElement) {
-  const start = el.selectionStart ?? el.value.length;
-  const end = el.selectionEnd ?? start;
-  const next = el.value.slice(0, start) + "\n" + el.value.slice(end);
-  if (el instanceof HTMLTextAreaElement) {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(el, next);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  } else {
-    (el as { value: string }).value = next;
-  }
-  el.setSelectionRange(start + 1, start + 1);
-}
+export { insertNewLine } from "./composerTextarea";
+import { insertNewLine } from "./composerTextarea";
 // Matches the textarea's max-h-60: about ten lines before it scrolls.
 const MAX_HEIGHT = 240;
 const aiEditorOn = () => getPrefs().aiEditor;
@@ -826,7 +816,7 @@ export function Composer({
     void loadSnippets();
   }, []);
   const marketplacePlugins = useMarketplacePlugins();
-  const pluginCommands = useMemo(() => getActivePluginSlashCommands(marketplacePlugins), [marketplacePlugins]);
+  const pluginCommands = useActivePluginSlashCommands(marketplacePlugins);
   const remoteSwarmClient = remote && modelClient?.hasCapability("swarm/1") ? modelClient : null;
   const swarmCommandShown = Boolean(allowSwarm || onSwarmCreated || remoteSwarmClient || (!remote && onAppSlashCommand));
   const hasAppCommands = !!onAppSlashCommand && (!availableAppCommands || availableAppCommands.length > 0);

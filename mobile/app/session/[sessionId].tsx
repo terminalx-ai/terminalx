@@ -31,6 +31,8 @@ import {
   type ComposerTrigger,
 } from "@mobile/data/use-composer-extras";
 import {
+  countPromptTurns,
+  latestPromptTurnSeq,
   useChatFind,
   useMediaPreviewLoader,
   usePromptMap,
@@ -125,7 +127,7 @@ import { useHostFeatures } from "@mobile/state/host-features";
 import { BotQuestionOver } from "@mobile/ui/BotQuestionSheet";
 import { FOREGROUND as TERMINAL_FOREGROUND, type Row as ScreenRow } from "@mobile/terminal/screen";
 import { keySequence, type TerminalKey } from "@mobile/terminal/keys";
-import { ScreenHistory } from "@mobile/terminal/history";
+import { replayTerminalScrollback, ScreenHistory } from "@mobile/terminal/history";
 import {
   createTerminalRuntimeSession,
   encodeTerminalBufferedInput,
@@ -468,7 +470,10 @@ export function SessionDetailView({
   const openTabTarget = summary ? sessionTabTarget(summary, tabId) : null;
   const icon = (Mark: typeof Search): MenuItem["icon"] => (color) => <Mark size={19} color={color} strokeWidth={1.8} />;
   // What the open chat offers is known to its pane: it is asked as the menu opens.
-  const openMenu = () => setMenuFor(chatTools.current ?? NO_CHAT_TOOLS);
+  const openMenu = () => {
+    const current = chatTools.current;
+    setMenuFor(current ? { ...current, turnCount: current.turnCount } : NO_CHAT_TOOLS);
+  };
   const chatOpen = !activeShellTab && !terminal ? menuFor : null;
   const menuGroups: MenuGroup[] = [
     {
@@ -1171,6 +1176,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const status = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
 
   // PRO-631 Transcript Tools (ChatFind, Prompt map, Side question, Checkpoints/Reset/Fork, Media Preview).
+  const [promptMapOpen, setPromptMapOpen] = useState(false);
   const chatFind = useChatFind(events);
   const checkpoints = useTurnCheckpoints(hasTranscriptTools ? app.api : null, sessionId, tabId, {
     deviceScope,
@@ -1181,6 +1187,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     isRunning: status?.kind === "working",
     hasPendingAsk: transcript.pendingAsks.length > 0,
     checkpoints: checkpoints.checkpoints,
+    open: promptMapOpen || chatFind.open,
   });
   const sideQuestion = useSideQuestion(hasTranscriptTools ? app.api : null, sessionId, tabId, {
     events,
@@ -1188,7 +1195,6 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   });
   const mediaLoader = useMediaPreviewLoader(hasTranscriptTools ? app.api : null, sessionId);
 
-  const [promptMapOpen, setPromptMapOpen] = useState(false);
   const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
   const [activeCheckpoint, setActiveCheckpoint] = useState<TurnCheckpointSummary | null>(null);
   const [resetTargetSeq, setResetTargetSeq] = useState<{ open: boolean; seq: number | null }>({ open: false, seq: null });
@@ -1570,17 +1576,16 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
 
   // The bar is drawn in this screen, so the view starts where the screen does: no offset.
   // The view makes room for the keyboard with padding, which a floating composer ignores: the inner view is what shrinks, and the composer floats at its foot.
-  const latestTurnSeq = promptMap.entries.length > 0 ? promptMap.entries[promptMap.entries.length - 1].seq : null;
-
   const canFork = hasTranscriptTools && checkpoints.canMutate;
+  const openChatFind = chatFind.setOpen;
   useImperativeHandle(tools, () => ({
-    find: hasTranscriptTools ? () => chatFind.setOpen(true) : null,
+    find: hasTranscriptTools ? () => openChatFind(true) : null,
     turns: hasTranscriptTools ? () => setPromptMapOpen(true) : null,
-    turnCount: promptMap.count,
+    get turnCount() { return countPromptTurns(eventsRef.current); },
     side: hasTranscriptTools ? () => setSideQuestionOpen(true) : null,
     fork: canFork ? () => setForkTargetSeq({ open: true, seq: null }) : null,
-    reset: canFork ? () => setResetTargetSeq({ open: true, seq: latestTurnSeq }) : null,
-  }), [canFork, chatFind, hasTranscriptTools, latestTurnSeq, promptMap.count]);
+    reset: canFork ? () => setResetTargetSeq({ open: true, seq: latestPromptTurnSeq(eventsRef.current) }) : null,
+  }), [canFork, hasTranscriptTools, openChatFind]);
 
   return <PromptImageContext.Provider value={imageSource}><MediaPreviewProvider key={`${hostId}:${sessionId}`} loader={mediaLoader}><TranscriptToolsContext.Provider value={transcriptToolsValue}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}{hasTranscriptTools ? <ChatFindBar controller={chatFind} /> : null}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} scrollTarget={scrollTarget} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} onReadAloud={readAloud.canReadAloud ? handleReadAloud : undefined} readingItemId={readAloud.activeMessageId} readingPaused={readAloud.isPaused} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
   // Until the Mac has said what it takes, nothing can be sent; one that takes no answer shows the question to be answered there.
@@ -2824,7 +2829,7 @@ function TerminalPane({
     // Only a normal screen with no history of its own: a terminal's own scrollback, or a full-screen program's moves, are not kept twice.
     const feed = (text: string, reset = false) => apply(async (current) => {
       await current.writeOutput(text, reset);
-      if (!current.hasHistory() && !current.modes().alternate) historyRef.current.observe(current.viewport());
+      if (!current.modes().alternate && !current.hasHistory()) historyRef.current.observe(current.viewport());
     });
     const apply = (step: (current: TerminalRuntimeSession) => void | Promise<void>) => {
       parsed = parsed.then(async () => { if (active && screen.current) await step(screen.current); }).then(draw, draw);
@@ -2852,15 +2857,16 @@ function TerminalPane({
           });
           historyRef.current = new ScreenHistory();
           setProblem(null);
-          // The retained output, a piece at a time, so the history it held is kept as it is replayed.
+          // Replay retained output without redundant 2 KB chunking, duplicate viewport extractions,
+          // or ScreenHistory scans on alternate screens and xterm-backed scrollback.
           const retained = packet.serialized ?? "";
-          if (retained.length === 0) {
-            feed("", true);
-          } else {
-            for (let at = 0; at < retained.length; at += REPLAY_PIECE) {
-              feed(retained.slice(at, at + REPLAY_PIECE), at === 0);
-            }
-          }
+          apply((current) =>
+            replayTerminalScrollback(current, retained, historyRef.current, {
+              useNativeDirect: Boolean(nativeSurfaceRef.current && current.backend === "libghostty-vt"),
+              replayPiece: REPLAY_PIECE,
+              isActive: () => active,
+            }),
+          );
         } else if (packet.type === "resized" && packet.cols && packet.rows) {
           setHostSize({ cols: packet.cols, rows: packet.rows });
           apply((current) => current.resize(packet.cols!, packet.rows!));

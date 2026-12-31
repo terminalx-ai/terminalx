@@ -1,7 +1,8 @@
-import { useEffect, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { ArrowDownToLine, Check, CircleAlert, CircleCheck, Copy, Package, SquareTerminal } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
-import { SetupRun } from "@/components/session/AgentSetup";
+
+const SetupRun = lazy(() => import("@/components/session/AgentSetup").then((m) => ({ default: m.SetupRun })));
 import { Button } from "@/components/ui/button";
 import { CornerNotice } from "@/components/ui/CornerNotice";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -274,7 +275,7 @@ function TerminalUpdate({ harness }: { harness: string }) {
         : release.behind ? `Still on ${release.installed}. ${release.offer?.installedWith ?? "The package manager"} may not have ${release.latest} yet. Try again later.`
         : `${name} ${release.installed} is installed. ${NEW_TABS}`}
     </DialogDescription>
-    {running && info && <SetupRun harness={info} flow={running} />}
+    {running && info && <Suspense fallback={null}><SetupRun harness={info} flow={running} /></Suspense>}
     {!running && <div className="mt-4 flex justify-end"><Button size="sm" onClick={closeAgentUpdateDialog}>Done</Button></div>}
   </>;
 }

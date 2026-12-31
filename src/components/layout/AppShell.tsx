@@ -1,4 +1,4 @@
-import { openSupportReport } from "@/components/SupportReportDialog";
+import { openSupportReport } from "@/lib/supportReportDialog";
 import { openSendFeedback } from "@/lib/localDiagnostics";
 import { CloudPurgeNotices } from "./CloudPurgeNotices";
 import { WorkspaceReassignedNotices } from "./WorkspaceReassignedNotices";
@@ -60,13 +60,21 @@ import { startNotifications } from "@/lib/notify";
 import { bootCloudWorkClaims } from "@/lib/cloudWorkClaims";
 import { subscribeTabPty } from "@/lib/tabViews";
 import { subscribeTerminals } from "@/lib/terminal";
-import { initSimulatorEvents } from "@/lib/simulator";
+import { initSimulatorEvents, useSimulator } from "@/lib/simulator";
+import { useDialogs } from "@/lib/dialogs";
+import { useImageViewer } from "@/lib/imageViewer";
+import { useLinkSessionRequest } from "@/lib/linkSessionStart";
+import { useProjectStartDialog } from "@/lib/projectStart";
+import { useSchedulesTarget } from "@/components/cloud/cloudSchedulesStore";
+import { useShareTarget } from "@/components/cloud/cloudShareStore";
+import { useAntigravitySignInTarget } from "@/components/cloud/cloudAntigravityStore";
+import { useNewCloudWorkspaceDialog } from "@/components/cloud/newCloudWorkspaceStore";
 import { MergedCleanupNotices } from "@/components/ui/MergedCleanupNotices";
 import { CloseUndoNotices } from "@/components/ui/CloseUndoNotices";
 import { Toasts } from "@/components/ui/Toasts";
 import { NoticeColumn } from "@/components/ui/NoticeColumn";
 import { CornerNotice } from "@/components/ui/CornerNotice";
-import { InviteWelcome } from "@/components/invites/InviteWelcome";
+const InviteWelcome = lazy(() => import("@/components/invites/InviteWelcome").then((module) => ({ default: module.InviteWelcome })));
 import { InviteNotices } from "@/components/invites/InviteNotices";
 import { openInvite, registerInviteLeaveGuard, useInvites, watchInvites } from "@/lib/myInvites";
 import { ArchiveNotices } from "@/components/ui/ArchiveNotices";
@@ -81,8 +89,8 @@ import { setMachineSessionArchived } from "@/lib/machineSessionActions";
 import { archiveCloudSessionByKey } from "@/lib/cloudSessions";
 import { liveCloudOrgIds } from "@/lib/cloudCatalog";
 import { startAppUpdateResponder } from "@/lib/machineUpdate";
-import { BypassDialog } from "@/components/session/BypassDialog";
-import { SessionDialogs } from "@/components/session/SessionDialogs";
+const BypassDialog = lazy(() => import("@/components/session/BypassDialog").then((module) => ({ default: module.BypassDialog })));
+const SessionDialogs = lazy(() => import("@/components/session/SessionDialogs").then((module) => ({ default: module.SessionDialogs })));
 import { bootFloating, showFloatingWindow } from "@/lib/floating";
 import { bootMergedCleanup } from "@/lib/mergedCleanup";
 import { CleanupIndicator } from "@/components/cleanup/CleanupIndicator";
@@ -603,32 +611,14 @@ export function AppShell() {
         <MentionNotices />
         <CleanupIndicator onOpenStorage={openStorageSettings} />
       </NoticeColumn>
-      <BypassDialog />
-      <SessionDialogs />
       <AgentUpdateDialogHost />
-      <Suspense fallback={null}>
-        <LinkSessionDialog />
-        <ImageViewerHost />
-        <CloudShareDialogHost />
-        <CloudWorkspaceLinkHost />
-        <CloudEditorOpenHost />
-        <CloudSchedulesDialogHost />
-      </Suspense>
-      <Suspense fallback={null}>
-        <CloudAntigravitySignInDialogHost />
-        <ShareSessionDialogHost />
-        <SignInLinkDialog />
-        <GuestSessionHost />
-        <NewCloudWorkspaceDialogHost />
-        <WorkspaceRemoveDialog />
-        <WorkspaceRestoreDialog />
-        <WorktreeCleanupDialog />
-        <ProjectStartDialogHost />
-        <PairPhoneDialogHost />
-        <MachineApprovalHost />
-      </Suspense>
+      <AppShellDialogHosts />
       {/* PRO-175: opened only by a click (the invitation notice, Settings → Review), as a layer: what is under it stays mounted. */}
-      {welcomeInvite && !intro && <InviteWelcome key={welcomeInvite.id} invite={welcomeInvite} onClose={() => openInvite(null)} />}
+      {welcomeInvite && !intro && (
+        <Suspense fallback={null}>
+          <InviteWelcome key={welcomeInvite.id} invite={welcomeInvite} onClose={() => openInvite(null)} />
+        </Suspense>
+      )}
       <div className="flex min-h-0 flex-1">
         {intro ? (
           <ErrorBoundary label="the welcome intro">
@@ -784,7 +774,7 @@ export function AppShell() {
                 </Suspense>
               </ErrorBoundary>
             )}
-            <Suspense fallback={null}><SimulatorFloatingDock /></Suspense>
+            <GatedSimulatorFloatingDock />
           </>
         )}
       </div>
@@ -1054,6 +1044,63 @@ function UnselectedWorkspace({
       </PanelPresence>
       {underDialog && <Suspense fallback={null}><NewSessionDialog onClose={closeNewSession} onCreated={onCreated} /></Suspense>}
     </>
+  );
+}
+
+/**
+ * Mounts lazy dialog hosts only when their store has an active request so
+ * cold boot never fetches, parses, or evaluates closed modal chunks.
+ */
+function AppShellDialogHosts() {
+  const dialogs = useDialogs();
+  const linkRequest = useLinkSessionRequest();
+  const imageViewer = useImageViewer();
+  const projectStart = useProjectStartDialog();
+  const account = useAccount();
+  const shareTarget = useShareTarget();
+  const schedulesTarget = useSchedulesTarget();
+  const antigravityTarget = useAntigravitySignInTarget();
+  const newCloudWorkspace = useNewCloudWorkspaceDialog();
+  const signInLinkOpen = !!account.pasteLink && account.status.state === "signing-in";
+
+  const sessionDialogsOpen = !!(dialogs.renameSession || dialogs.moveToProject || dialogs.linkIssue || dialogs.linkPr);
+
+  return (
+    <>
+      <Suspense fallback={null}>
+        {dialogs.bypass && <BypassDialog />}
+        {sessionDialogsOpen && <SessionDialogs />}
+        {linkRequest && <LinkSessionDialog />}
+        {imageViewer && <ImageViewerHost />}
+        {shareTarget && <CloudShareDialogHost />}
+        <CloudWorkspaceLinkHost />
+        <CloudEditorOpenHost />
+        {schedulesTarget && <CloudSchedulesDialogHost />}
+      </Suspense>
+      <Suspense fallback={null}>
+        {antigravityTarget && <CloudAntigravitySignInDialogHost />}
+        <ShareSessionDialogHost />
+        {signInLinkOpen && <SignInLinkDialog />}
+        <GuestSessionHost />
+        {newCloudWorkspace.open && <NewCloudWorkspaceDialogHost />}
+        {dialogs.workspaceRemove && <WorkspaceRemoveDialog />}
+        {dialogs.workspaceRestore && <WorkspaceRestoreDialog />}
+        {dialogs.worktreeCleanup && <WorktreeCleanupDialog />}
+        {projectStart && <ProjectStartDialogHost />}
+        <PairPhoneDialogHost />
+        <MachineApprovalHost />
+      </Suspense>
+    </>
+  );
+}
+
+function GatedSimulatorFloatingDock() {
+  const { floating } = useSimulator();
+  if (!floating.open || !floating.primary) return null;
+  return (
+    <Suspense fallback={null}>
+      <SimulatorFloatingDock />
+    </Suspense>
   );
 }
 

@@ -1,4 +1,4 @@
-import { SwarmMascotAvatar } from "@/components/orchestration/SwarmHiveGraph";
+import { SwarmMascotAvatar } from "@/components/orchestration/SwarmMascotAvatar";
 import { cn } from "@/lib/cn";
 
 /**

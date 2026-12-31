@@ -30,8 +30,7 @@ import {
 } from "@/lib/cloudLifecycle";
 import { errorCode } from "@/lib/cloudTerminals";
 import { cloudOrgArg } from "@/lib/cloudCatalog";
-import { cloudProviderName } from "@/lib/cloudSession";
-import { useCloudProviderDescriptors } from "@/lib/cloudProviders";
+import { cloudProviderName, useCloudProviderDescriptors } from "@/lib/cloudProviders";
 
 export type LifecycleAction = "stop" | "archive" | "delete";
 

@@ -280,9 +280,10 @@ export default defineConfig(async () => ({
       output: {
         manualChunks(id) {
           const norm = id.replace(/\\/g, "/");
+          if (norm.includes("vite/preload-helper") || norm.includes("commonjsHelpers")) return "vendor-react";
           if (!norm.includes("/node_modules/")) return undefined;
           if (norm.includes("/react-dom/") || norm.includes("/react/") || norm.includes("/scheduler/")) return "vendor-react";
-          if (norm.includes("/radix-ui/") || norm.includes("/@radix-ui/")) return "vendor-radix";
+          if (norm.includes("/radix-ui/") || norm.includes("/@radix-ui/") || norm.includes("/clsx/") || norm.includes("/tailwind-merge/") || norm.includes("/class-variance-authority/")) return "vendor-radix";
           if (norm.includes("/@xterm/")) return "vendor-xterm";
           if ((norm.includes("/@codemirror/") && !norm.includes("/@codemirror/lang-") && !norm.includes("/@codemirror/legacy-modes/")) || norm.includes("/@lezer/highlight/") || norm.includes("/@lezer/common/") || norm.includes("/@lezer/lr/")) return "vendor-codemirror";
           if ((norm.includes("/streamdown/") && !norm.includes("highlighted-body")) || norm.includes("/remend/") || norm.includes("/remark-") || norm.includes("/unified/") || norm.includes("/mdast-") || norm.includes("/micromark") || norm.includes("/hast-") || norm.includes("/rehype-")) return "vendor-markdown";
