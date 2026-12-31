@@ -5516,7 +5516,7 @@ mod tests {
         let culprit_tests = [
             "account::tests::a_refused_token_is_renewed_after_growing_waits_while_the_service_cannot_answer",
             "account::tests::refused_token_state_clears_on_sign_out_revocation_and_fresh_sign_in",
-            "account::tests::apply_refresh_only_signs_out_on_explicit_session_rejection",
+            "account::tests::refresh_keeps_session_on_unstructured_400_401_403_and_only_signs_out_on_terminal_refusal",
         ];
 
         for with_live_sockets in [true, false] {
@@ -5535,11 +5535,15 @@ mod tests {
                         .env("RACCOON_TAB_ID", "eval-tab");
                 }
                 let output = cmd.output().unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
                 assert!(
                     output.status.success(),
-                    "{test_name} (with_live_sockets={with_live_sockets}) failed:\nstdout:\n{}\nstderr:\n{}",
-                    String::from_utf8_lossy(&output.stdout),
+                    "{test_name} (with_live_sockets={with_live_sockets}) failed:\nstdout:\n{stdout}\nstderr:\n{}",
                     String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(
+                    stdout.contains("1 passed;"),
+                    "{test_name} (with_live_sockets={with_live_sockets}) ran 0 tests (missing or renamed):\nstdout:\n{stdout}"
                 );
                 let after = std::fs::read_to_string(&session_file)
                     .expect("live account/session.json must still exist");
@@ -5617,11 +5621,15 @@ mod tests {
             .env_remove(crate::hooks::SOCKET_ENV)
             .output()
             .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success(),
-            "isolated root eval failed:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
+            "isolated root eval failed:\nstdout:\n{stdout}\nstderr:\n{}",
             String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("1 passed;"),
+            "isolated root eval ran 0 tests:\nstdout:\n{stdout}"
         );
         assert_eq!(
             std::fs::read_to_string(live_home.join("account/session.json")).unwrap(),

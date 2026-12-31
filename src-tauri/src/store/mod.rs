@@ -209,6 +209,85 @@ fn dir_contains_path(dir: &Path, child: &Path) -> bool {
 }
 
 #[cfg(test)]
+fn windows_pipe_prefix_for(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(path.to_string_lossy().to_lowercase().as_bytes());
+    format!(r"\\.\pipe\terminalx-{:x}", digest)
+}
+
+#[cfg(test)]
+fn socket_matches_windows_pipe(candidate: &Path, socket: &Path) -> bool {
+    let socket_str = socket.to_string_lossy().to_lowercase();
+    if !socket_str.starts_with(r"\\.\pipe\terminalx-") {
+        return false;
+    }
+    let matches_prefix = |prefix: String| {
+        socket_str == prefix
+            || socket_str
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.starts_with('-'))
+    };
+    if let Ok(canon) = crate::paths::Canonical::canonical(candidate) {
+        if matches_prefix(windows_pipe_prefix_for(&canon)) {
+            return true;
+        }
+    }
+    matches_prefix(windows_pipe_prefix_for(&normalize_lexical(candidate)))
+        || matches_prefix(windows_pipe_prefix_for(candidate))
+}
+
+#[cfg(test)]
+fn unix_long_path_socket_fallback(candidate: &Path, socket: &Path) -> bool {
+    // Match `hooks::own_socket_path`'s Unix temp-dir fallback: when
+    // `<candidate>/run/hooks-<suffix>.sock` exceeds `sun_path`, the live
+    // runtime listens at `<temp>/terminalx-<suffix>-<rand>/hooks.sock`.
+    if socket.file_name().and_then(|name| name.to_str()) != Some("hooks.sock") {
+        return false;
+    }
+    let Some(dir_name) = socket
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    let Some(rest) = dir_name.strip_prefix("terminalx-") else {
+        return false;
+    };
+    let Some((suffix, rand)) = rest.rsplit_once('-') else {
+        return false;
+    };
+    if suffix.is_empty()
+        || rand.is_empty()
+        || !suffix.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    {
+        return false;
+    }
+    const SUN_PATH: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+        108
+    } else {
+        104
+    };
+    let socket_name = format!("hooks-{suffix}.sock");
+    let lexical_len = normalize_lexical(candidate)
+        .join("run")
+        .join(&socket_name)
+        .to_string_lossy()
+        .len();
+    let canonical_len = fs::canonicalize(candidate)
+        .ok()
+        .map(|canon| {
+            canon
+                .join("run")
+                .join(&socket_name)
+                .to_string_lossy()
+                .len()
+        })
+        .unwrap_or(0);
+    lexical_len >= SUN_PATH || canonical_len >= SUN_PATH
+}
+
+#[cfg(test)]
 fn is_protected_live_home(
     candidate: &Path,
     user_home: Option<&Path>,
@@ -228,9 +307,11 @@ fn is_protected_live_home(
             }
         }
     }
-    inherited_sockets
-        .iter()
-        .any(|socket| dir_contains_path(candidate, socket))
+    inherited_sockets.iter().any(|socket| {
+        dir_contains_path(candidate, socket)
+            || socket_matches_windows_pipe(candidate, socket)
+            || unix_long_path_socket_fallback(candidate, socket)
+    })
 }
 
 #[cfg(test)]
@@ -998,10 +1079,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake_home = dir.path().join("home");
         let custom_live = dir.path().join("srv-terminalx-data");
-        let isolated_tmp = dir.path().join("isolated-test");
+        let long_live = dir.path().join("a".repeat(95)).join("live-data");
+        let isolated_tmp = dir.path().join("iso");
         fs::create_dir_all(fake_home.join(".raccoon")).unwrap();
         fs::create_dir_all(fake_home.join(".terminalx/data")).unwrap();
         fs::create_dir_all(custom_live.join("run")).unwrap();
+        fs::create_dir_all(long_live.join("run")).unwrap();
         fs::create_dir_all(&isolated_tmp).unwrap();
 
         let socket = custom_live.join("run/hooks-4242.sock");
@@ -1016,6 +1099,26 @@ mod tests {
             !is_protected_live_home(&isolated_tmp, Some(&fake_home), &sockets),
             "an explicit test tempdir must remain usable even when parent runtime sockets are inherited"
         );
+
+        // Windows named pipes hash the home path into `\\.\pipe\terminalx-<sha256>[-<pid>]`.
+        let win_home = Path::new(r"C:\Users\Tester\CustomTerminalXData");
+        let win_other = Path::new(r"C:\Temp\IsolatedTestHome");
+        let shared_pipe = PathBuf::from(windows_pipe_prefix_for(win_home));
+        let launch_pipe = PathBuf::from(format!("{}-4242", windows_pipe_prefix_for(win_home)));
+        assert!(is_protected_live_home(win_home, Some(&fake_home), &[shared_pipe]));
+        assert!(is_protected_live_home(win_home, Some(&fake_home), std::slice::from_ref(&launch_pipe)));
+        assert!(
+            !is_protected_live_home(win_other, Some(&fake_home), std::slice::from_ref(&launch_pipe)),
+            "an isolated Windows tempdir must remain usable when a parent runtime pipe is inherited"
+        );
+
+        // Unix long-path socket fallbacks live under `<temp>/terminalx-<pid>-<rand>/hooks.sock`.
+        let fallback_socket = PathBuf::from("/tmp/terminalx-4242-abc123/hooks.sock");
+        assert!(is_protected_live_home(&long_live, Some(&fake_home), std::slice::from_ref(&fallback_socket)));
+        assert!(
+            !is_protected_live_home(&isolated_tmp, Some(&fake_home), std::slice::from_ref(&fallback_socket)),
+            "a short isolated tempdir must remain usable when a long-path fallback socket is inherited"
+        );
     }
 
     #[test]
@@ -1023,7 +1126,12 @@ mod tests {
         const CHILD_CASE: &str = "TERMINALX_TEST_STORE_LIVE_HOME_CASE";
         if let Ok(case) = std::env::var(CHILD_CASE) {
             match case.as_str() {
-                "unset" | "live-socket" | "default-raccoon" | "default-terminalx-data" => {
+                "unset"
+                | "live-socket"
+                | "live-windows-pipe"
+                | "live-unix-long-fallback"
+                | "default-raccoon"
+                | "default-terminalx-data" => {
                     assert!(
                         state_home_env().is_none(),
                         "{case}: state_home_env() must ignore protected live home"
@@ -1041,7 +1149,7 @@ mod tests {
                         "{case}: agent_data::claude_projects_root() must not resolve into live home"
                     );
                 }
-                "isolated-with-parent-socket" => {
+                "isolated-with-parent-socket" | "isolated-with-parent-pipe" => {
                     let expected = std::env::var("TERMINALX_TEST_EXPECTED_HOME").unwrap();
                     assert_eq!(state_home_env().as_deref(), Some(expected.as_str()));
                     assert_eq!(root().unwrap(), PathBuf::from(expected));
@@ -1052,15 +1160,35 @@ mod tests {
         }
 
         let dir = tempfile::tempdir().unwrap();
-        let fake_home = dir.path().join("fake-home");
         let canary = dir.path().join("live-ssh-host-data");
-        let isolated = dir.path().join("isolated-test-home");
-        fs::create_dir_all(fake_home.join(".raccoon")).unwrap();
-        fs::create_dir_all(fake_home.join(".terminalx/data")).unwrap();
+        let long_canary = dir.path().join("x".repeat(95)).join("live-data");
+        let isolated = dir.path().join("iso");
         fs::create_dir_all(canary.join("run")).unwrap();
+        fs::create_dir_all(long_canary.join("run")).unwrap();
         fs::create_dir_all(&isolated).unwrap();
         let canary_socket = canary.join("run/hooks-12345.sock");
         fs::write(&canary_socket, b"").unwrap();
+        let canary_pipe = PathBuf::from(format!(
+            "{}-12345",
+            windows_pipe_prefix_for(
+                &crate::paths::Canonical::canonical(&canary).unwrap_or_else(|_| canary.clone())
+            )
+        ));
+        let fallback_socket = PathBuf::from("/tmp/terminalx-12345-rand99/hooks.sock");
+
+        // On Unix, `dirs::home_dir()` honors `HOME`, so we test against a temp
+        // fake home. On Windows, `dirs::home_dir()` queries `FOLDERID_Profile`
+        // and ignores `HOME`/`USERPROFILE`, so we pass `<real_home>/.raccoon`
+        // without creating anything there (the guard rejects it before `ensure_dir`).
+        #[cfg(unix)]
+        let default_home = {
+            let fake_home = dir.path().join("fake-home");
+            fs::create_dir_all(fake_home.join(".raccoon")).unwrap();
+            fs::create_dir_all(fake_home.join(".terminalx/data")).unwrap();
+            fake_home
+        };
+        #[cfg(windows)]
+        let default_home = dirs::home_dir().expect("Windows user profile directory");
 
         let exe = std::env::current_exe().unwrap();
         let run_case = |case: &str, configure: &dyn Fn(&mut std::process::Command)| {
@@ -1073,39 +1201,55 @@ mod tests {
                 .env_remove("RACCOON_HOME")
                 .env_remove(crate::hooks::CONTROL_SOCKET_ENV)
                 .env_remove(crate::hooks::SOCKET_ENV);
+            #[cfg(unix)]
+            cmd.env("HOME", &default_home);
             configure(&mut cmd);
             let output = cmd.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 output.status.success(),
-                "eval case '{case}' failed:\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
+                "eval case '{case}' failed:\nstdout:\n{stdout}\nstderr:\n{}",
                 String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                stdout.contains("1 passed;"),
+                "eval case '{case}' ran 0 tests:\nstdout:\n{stdout}"
             );
         };
 
-        run_case("unset", &|cmd| {
-            cmd.env("HOME", &fake_home);
-        });
+        run_case("unset", &|_| {});
         run_case("live-socket", &|cmd| {
-            cmd.env("HOME", &fake_home)
-                .env("TERMINALX_HOME", &canary)
+            cmd.env("TERMINALX_HOME", &canary)
                 .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_socket)
                 .env(crate::hooks::SOCKET_ENV, &canary_socket);
         });
+        run_case("live-windows-pipe", &|cmd| {
+            cmd.env("TERMINALX_HOME", &canary)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_pipe)
+                .env(crate::hooks::SOCKET_ENV, &canary_pipe);
+        });
+        run_case("live-unix-long-fallback", &|cmd| {
+            cmd.env("TERMINALX_HOME", &long_canary)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &fallback_socket)
+                .env(crate::hooks::SOCKET_ENV, &fallback_socket);
+        });
         run_case("default-raccoon", &|cmd| {
-            cmd.env("HOME", &fake_home)
-                .env("TERMINALX_HOME", fake_home.join(".raccoon"));
+            cmd.env("TERMINALX_HOME", default_home.join(".raccoon"));
         });
         run_case("default-terminalx-data", &|cmd| {
-            cmd.env("HOME", &fake_home)
-                .env("TERMINALX_HOME", fake_home.join(".terminalx/data"));
+            cmd.env("TERMINALX_HOME", default_home.join(".terminalx/data"));
         });
         run_case("isolated-with-parent-socket", &|cmd| {
-            cmd.env("HOME", &fake_home)
-                .env("TERMINALX_HOME", &isolated)
+            cmd.env("TERMINALX_HOME", &isolated)
                 .env("TERMINALX_TEST_EXPECTED_HOME", &isolated)
                 .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_socket)
                 .env(crate::hooks::SOCKET_ENV, &canary_socket);
+        });
+        run_case("isolated-with-parent-pipe", &|cmd| {
+            cmd.env("TERMINALX_HOME", &isolated)
+                .env("TERMINALX_TEST_EXPECTED_HOME", &isolated)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_pipe)
+                .env(crate::hooks::SOCKET_ENV, &canary_pipe);
         });
     }
 }
