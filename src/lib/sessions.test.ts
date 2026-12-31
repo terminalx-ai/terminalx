@@ -843,3 +843,46 @@ describe("openNewSessionWithPrompt", () => {
     expect(sessions.getSessionStore().newSessionPrompt?.text).toBe("Zero-project automation prompt");
   });
 });
+
+describe("patchTab and archived state synchronization", () => {
+  it("skips redundant terminal-archive and tab-view sweeps on status-only patchTab, but still runs them on archive/unarchive and tab removal", async () => {
+    const terminal = await import("@/lib/terminal");
+    const tabViews = await import("@/lib/tabViews");
+    const setArchivedSpy = vi.spyOn(terminal, "setArchivedTerminalSessions");
+    const forgetViewsSpy = vi.spyOn(tabViews, "forgetClosedTabViews");
+
+    sessions.upsertSession({
+      ...attached,
+      id: "s-patch",
+      tabs: [
+        { ...attached.tabs[0], id: "tab-a", status: "idle" },
+        { ...attached.tabs[0], id: "tab-b", status: "idle" },
+      ],
+    });
+    setArchivedSpy.mockClear();
+    forgetViewsSpy.mockClear();
+
+    // Status-only patchTab updates tab status without rescanning archived sessions or removed tabs.
+    sessions.patchTab("s-patch", "tab-a", { status: "in_progress" });
+    expect(sessions.getSessionStore().sessions.find((s) => s.id === "s-patch")?.tabs[0].status).toBe("in_progress");
+    expect(setArchivedSpy).not.toHaveBeenCalled();
+    expect(forgetViewsSpy).not.toHaveBeenCalled();
+
+    // Archiving then unarchiving transitions still synchronize archived terminal sessions.
+    sessions.patchSession("s-patch", { archived: true });
+    expect(setArchivedSpy).toHaveBeenCalledWith(expect.arrayContaining(["s-patch"]));
+    setArchivedSpy.mockClear();
+
+    sessions.patchSession("s-patch", { archived: false });
+    expect(setArchivedSpy).toHaveBeenCalledTimes(1);
+    expect(setArchivedSpy.mock.calls[0][0]).not.toContain("s-patch");
+
+    // Removing a tab via upsertSession still forgets closed tab views.
+    const current = sessions.getSessionStore().sessions.find((s) => s.id === "s-patch")!;
+    sessions.upsertSession({ ...current, tabs: [current.tabs[0]] });
+    expect(forgetViewsSpy).toHaveBeenCalledWith(["tab-b"]);
+
+    setArchivedSpy.mockRestore();
+    forgetViewsSpy.mockRestore();
+  });
+});

@@ -194,6 +194,28 @@ describe("a project's fold", () => {
     await act(async () => { fireEvent.click(within(web).getByRole("button", { name: "Expand web" })); });
     expect(within(web).getByTestId("project-branches").getAttribute("class")).toContain("grid-rows-[1fr]");
   });
+
+  it("defers mounting rows inside a project that starts collapsed until expanded, then keeps them for smooth collapse", async () => {
+    const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
+    prefs.setPrefs({ sidebarSections: { "project:/repos/web": "collapsed" } });
+    await boot([session("here", "/repos/web", at(1)), session("there", "/repos/web", at(2), { branch: "dev" })]);
+    mount();
+    const web = screen.getByRole("group", { name: "web" });
+    const branches = within(web).getByTestId("project-branches");
+    expect(branches.hasAttribute("inert")).toBe(true);
+    expect(branches.querySelectorAll("[data-row-sessions]")).toHaveLength(0);
+
+    await act(async () => { fireEvent.click(within(web).getByRole("button", { name: "Expand web" })); });
+    expect(branches.hasAttribute("inert")).toBe(false);
+    expect(branches.querySelectorAll("[data-row-sessions]")).toHaveLength(2);
+
+    // Selecting an expanded row works normally and collapsing afterwards keeps rows mounted for animation.
+    await act(async () => { fireEvent.click(within(web).getByRole("button", { name: /dev/ })); });
+    expect(store.getSessions().selectedSessionId).toBe("there");
+    await act(async () => { fireEvent.click(within(web).getByRole("button", { name: "Collapse web" })); });
+    expect(branches.hasAttribute("inert")).toBe(true);
+    expect(branches.querySelectorAll("[data-row-sessions]")).toHaveLength(2);
+  });
 });
 
 describe("what says that sessions wait for you", () => {
@@ -1566,6 +1588,31 @@ describe("custom order (PRO-169)", () => {
     expect(grouped(false).groups[0].sessions.map((s) => s.id)).toEqual(["recent", "older"]);
     expect(grouped(true).groups[1].sessions.map((s) => s.id)).toEqual(["older", "recent"]);
     expect(grouped(true, [...entries, session("new", "/repos/web", "2026-11-03")]).groups[1].sessions.map((s) => s.id)).toEqual(["new", "older", "recent"]);
+  });
+
+  it("matches projects by canonical path with first-match precedence in groupConversations", async () => {
+    const { groupConversations } = await import("./SessionSidebar");
+    const manyProjects = [
+      { path: "/repos/alpha/", name: "Alpha First", kind: "git" as const },
+      { path: "/repos/alpha", name: "Alpha Duplicate", kind: "git" as const },
+      { path: "/repos/beta", name: "Beta", kind: "git" as const },
+      ...Array.from({ length: 40 }, (_, i) => ({ path: `/repos/p-${i}`, name: `Project ${i}`, kind: "git" as const })),
+    ];
+    const entries = [
+      session("a1", "/repos/alpha", "2026-11-03"),
+      session("b1", "/repos/beta/", "2026-11-02"),
+      session("linked-chat", chatsPath, "2026-11-04", { link: { path: "/repos/alpha/", branch: "main" } }),
+      session("unlinked-chat", chatsPath, "2026-11-01"),
+      session("external", "/repos/unregistered", "2026-11-05"),
+    ];
+    const { groups, chats } = groupConversations(entries, manyProjects, chatsPath, {}, null, false, false);
+    const byName = new Map(groups.map((g) => [g.name, g]));
+    expect(byName.get("Alpha First")?.project?.name).toBe("Alpha First");
+    expect(byName.get("Alpha First")?.sessions.map((s) => s.id)).toEqual(["linked-chat", "a1"]);
+    expect(byName.get("Beta")?.project?.name).toBe("Beta");
+    expect(byName.get("Beta")?.sessions.map((s) => s.id)).toEqual(["b1"]);
+    expect(byName.get("unregistered")?.project).toBeNull();
+    expect(chats.map((s) => s.id)).toEqual(["unlinked-chat"]);
   });
   it("uses one mutually exclusive View sort in both sidebar layouts", async () => {
     const ordering = await import("@/lib/sidebarOrder");
