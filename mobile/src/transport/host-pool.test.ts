@@ -319,6 +319,39 @@ describe("HostConnectionPool", () => {
     pool.dispose();
   });
 
+  it("tells that a list was read on a new connection also when nothing in it changed, and cures a failed read", async () => {
+    vi.useFakeTimers();
+    const conn = new FakePoolConnection();
+    conn.setSummaries([makeSession("a")], "v1");
+    const pool = new HostConnectionPool({ maxSecondaryHosts: 4, coalesceMs: 250, secondaryPollMs: 0, createConnection: () => conn, loadCredential: async (hostId) => makeCredential(hostId) });
+    pool.syncHosts({ hosts: [makeHost("fg"), makeHost("sec")], foregroundHostId: "fg" });
+    await vi.advanceTimersByTimeAsync(50);
+    const sec = () => pool.getSnapshot().hosts.sec;
+    conn.emitStage("connected");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sec().listed).toBe(true);
+    conn.emitStage("reconnecting");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sec()).toMatchObject({ listed: false, stage: "reconnecting" });
+    // The computer answers "not modified" to the list the phone holds.
+    conn.emitStage("connected");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sec()).toMatchObject({ listed: true, error: null });
+    expect(sec().sessions.map((item) => item.id)).toEqual(["a"]);
+
+    const request = conn.request.bind(conn);
+    conn.request = async <T,>(method: string, params?: unknown) => { if (method === "sessions.summaries") throw new Error("timed out"); return request<T>(method, params); };
+    await pool.refreshAllSecondaries();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sec()).toMatchObject({ listed: false, error: "timed out" });
+    // "Look again", with an unchanged list as the answer.
+    conn.request = request;
+    await pool.refreshAllSecondaries();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sec()).toMatchObject({ listed: true, error: null });
+    pool.dispose();
+  });
+
   it("pauses secondary connections and polling when backgrounded and resumes on foreground", async () => {
     vi.useFakeTimers();
     const connections = new Map<string, FakePoolConnection>();
