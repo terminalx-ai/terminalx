@@ -3276,3 +3276,119 @@ fn a_connection_being_let_go_keeps_the_route_mark() {
     assert_eq!(manager.route_switch_now(&mut rt), None);
     assert!(!rt.switching_route());
 }
+
+#[cfg(unix)]
+#[test]
+fn codex_stdio_turn_completion_and_failure_notify_automation_observer() {
+    use crate::harness::host::Sink as HostSink;
+    use crate::sink::SessionObserver;
+
+    type CompletedRecord = (String, String, Option<String>, u64, bool);
+    struct RecordingObserver {
+        manager: Mutex<Option<SessionManager>>,
+        completed: Mutex<Vec<CompletedRecord>>,
+        failed: Mutex<Vec<(String, String, String)>>,
+    }
+    impl SessionObserver for RecordingObserver {
+        fn automation_completed(&self, session_id: &str, tab_id: &str, final_message: Option<String>, generation: u64) {
+            // Re-entering `with_automation_quiescent` proves the tab runtime lock was released first.
+            let quiescent = self.manager.lock().unwrap().as_ref().is_some_and(|mgr| {
+                mgr.with_automation_quiescent(session_id, tab_id, Some(generation), || true).unwrap_or(false)
+            });
+            self.completed.lock().unwrap().push((session_id.into(), tab_id.into(), final_message, generation, quiescent));
+        }
+        fn automation_failed(&self, session_id: &str, tab_id: &str, message: &str) {
+            self.failed.lock().unwrap().push((session_id.into(), tab_id.into(), message.into()));
+        }
+    }
+
+    let _home = store::temp_home();
+    let root = store::root().unwrap();
+    let session: index::SessionEntry = serde_json::from_value(json!({
+        "id": "stdio-auto", "projectPath": root, "cwd": root, "title": "fixture",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{ "id": "tab", "harness": "codex", "transport": "experimentalCodexStdio", "permissionMode": "auto", "providerSessionId": "thr-1", "created": index::now() }]
+    })).unwrap();
+    index::save(&[session]).unwrap();
+    let observer = Arc::new(RecordingObserver {
+        manager: Mutex::new(None),
+        completed: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+    });
+    let manager = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(256)),
+        observer.clone(),
+        Arc::new(Host::new()),
+        Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    *observer.manager.lock().unwrap() = Some(manager.clone());
+    let rt_arc = manager.runtime("stdio-auto", "tab").unwrap();
+    let mut engine = Stdio::new(root.to_string_lossy().into_owned(), String::new(), None, "auto".into(), None);
+    engine.thread = Some("thr-1".into());
+    engine.ready = true;
+    let launch = engine.launch.clone();
+    let sink = Arc::new(StdioSink {
+        manager: manager.clone(),
+        rt: rt_arc.clone(),
+        launch: launch.clone(),
+        startup_stderr: Mutex::new(String::new()),
+        startup_stderr_bytes: Mutex::new(0),
+    });
+    {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.engine = Engine::CodexStdio(engine);
+        let args = vec!["-c".into(), "cat".into()];
+        let child = manager.host.spawn(&rt.key(), SpawnSpec { program: Path::new("/bin/sh"), args: &args, cwd: &root, env: &[], unset: &[] }, sink.clone()).unwrap();
+        let epoch = child.epoch;
+        rt.child_pid = Some(child.pid);
+        rt.child = Some(child);
+        let scope = CompactionScope {
+            session_id: "stdio-auto".into(),
+            tab_id: "tab".into(),
+            provider: "codex".into(),
+            thread_id: "thr-1".into(),
+            conversation_id: None,
+            subagent_id: None,
+        };
+        let identity = compaction::Identity::Stdio { launch: launch.clone(), epoch };
+        rt.stdio_compaction = Some(manager.bind_compaction_locked(&mut rt, scope, identity).unwrap());
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+
+    // Start and complete a turn with an assistant reply.
+    sink.stdout_line(json!({ "method": "turn/started", "params": { "threadId": "thr-1", "turn": { "id": "turn-1" } } }).to_string());
+    sink.stdout_line(json!({
+        "method": "item/completed",
+        "params": { "threadId": "thr-1", "item": { "id": "msg-1", "type": "agentMessage", "text": "Duty finished cleanly." } }
+    }).to_string());
+    sink.stdout_line(json!({
+        "method": "turn/completed",
+        "params": { "threadId": "thr-1", "turn": { "id": "turn-1", "status": "completed" } }
+    }).to_string());
+    assert_eq!(
+        *observer.completed.lock().unwrap(),
+        vec![("stdio-auto".to_string(), "tab".to_string(), Some("Duty finished cleanly.".to_string()), 1, true)]
+    );
+    assert!(observer.failed.lock().unwrap().is_empty());
+
+    // A failed turn notifies automation_failed with the error message.
+    {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    sink.stdout_line(json!({ "method": "turn/started", "params": { "threadId": "thr-1", "turn": { "id": "turn-2" } } }).to_string());
+    sink.stdout_line(json!({
+        "method": "turn/completed",
+        "params": { "threadId": "thr-1", "turn": { "id": "turn-2", "status": "failed", "error": { "message": "model error" } } }
+    }).to_string());
+    assert_eq!(
+        *observer.failed.lock().unwrap(),
+        vec![("stdio-auto".to_string(), "tab".to_string(), "model error".to_string())]
+    );
+    manager.stop("stdio-auto", "tab").unwrap();
+}

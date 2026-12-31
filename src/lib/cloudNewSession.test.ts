@@ -699,6 +699,77 @@ it("sends an explicit conflict opt-out for an issue whose project default is on"
   });
 });
 
+it("starts Auto PR on a cloud VM even when resolveConflicts is off, and forwards baseRef when supported", async () => {
+  const { DEFAULT_PIPELINE_SETTINGS } = await import("./issuePipeline");
+  await place([item("pr-base", { repositories: [api] })]);
+  const plan = flow.planCloudStart(project("github.com/acme/api"));
+  const runtime = fakeRuntime("pr-base", {
+    ...connected,
+    capabilities: ["session/1", "session/2", "session-repository/1", "session-base/1", "pipeline/1"],
+  });
+  runtimes.set("pr-base", runtime);
+  await flow.startInWorkspace(plan as never, {
+    ...request,
+    baseRef: "release/2",
+    pipeline: { autoMerge: false, resolveConflicts: false, on: true },
+    pipelineSettings: DEFAULT_PIPELINE_SETTINGS,
+  });
+  expect(runtime.created[0]).toMatchObject({
+    baseRef: "release/2",
+    pipeline: true,
+    pipelineOptions: { autoMerge: false, resolveConflicts: false },
+  });
+});
+
+it("uploads pre-start attachments atomically on composer/6 cloud VMs and refuses older runtimes with Auto PR", async () => {
+  await place([item("attach-vm", { repositories: [api] })]);
+  const plan = flow.planCloudStart(project("github.com/acme/api"));
+  const attachPart = vi.fn(async (params: { attachmentId: string; last: boolean }) => ({
+    attachmentId: params.attachmentId,
+    size: 3,
+    complete: params.last,
+  }));
+  const runtime = fakeRuntime("attach-vm", {
+    ...connected,
+    capabilities: ["session/1", "session/2", "session-repository/1", "pipeline/1", "composer/3", "composer/4", "composer/6"],
+  });
+  (runtime.connection.client as Record<string, unknown>).attachPart = attachPart;
+  runtimes.set("attach-vm", runtime);
+  const image = { mediaType: "image/png", data: "YWJj", name: "shot.png" };
+  const file = { name: "plan.md", data: "IyBQbGFuCg==", mediaType: "text/markdown" };
+
+  await flow.startInWorkspace(plan as never, {
+    ...request,
+    prompt: "",
+    images: [image],
+    files: [file],
+    pipeline: { autoMerge: false, resolveConflicts: false, on: true },
+  });
+  expect(attachPart).toHaveBeenCalledTimes(2);
+  expect(attachPart.mock.calls[0][0]).not.toHaveProperty("sessionId");
+  expect(runtime.created[0]).toMatchObject({
+    pipeline: true,
+    images: [expect.any(String)],
+    files: [expect.any(String)],
+  });
+
+  // Older VM without composer/6 refuses pre-start attachments when Auto PR is active.
+  await place([item("old-attach-vm", { repositories: [api] })]);
+  const oldPlan = flow.planCloudStart(project("github.com/acme/api"));
+  const oldRuntime = fakeRuntime("old-attach-vm", {
+    ...connected,
+    capabilities: ["session/1", "session/2", "session-repository/1", "pipeline/1", "composer/3", "composer/4"],
+  });
+  runtimes.set("old-attach-vm", oldRuntime);
+  await expect(
+    flow.startInWorkspace(oldPlan as never, {
+      ...request,
+      images: [image],
+      pipeline: { autoMerge: false, resolveConflicts: false, on: true },
+    }),
+  ).rejects.toThrow("Update it, or send attachments after the session starts");
+});
+
 describe("session placement with explicit organization readiness", () => {
   const target = {
     key: `cloud:${ORG}:github.com/acme/api` as const,

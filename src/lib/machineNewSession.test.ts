@@ -5,11 +5,12 @@ import type { MachineConnectionState } from "@/types/machines";
 // PRO-348: the "Where it runs" rows, the project a machine draft starts on,
 // and the create that runs on the machine once, however often it is resent.
 
-const { newCloudAgentTab, selectCloudSession } = vi.hoisted(() => ({
+const { newCloudAgentTab, sendToCloudAgent, selectCloudSession } = vi.hoisted(() => ({
   newCloudAgentTab: vi.fn(),
+  sendToCloudAgent: vi.fn(),
   selectCloudSession: vi.fn(),
 }));
-vi.mock("@/lib/cloudAgents", () => ({ newCloudAgentTab }));
+vi.mock("@/lib/cloudAgents", () => ({ newCloudAgentTab, sendToCloudAgent }));
 vi.mock("@/lib/sessions", () => ({ selectCloudSession }));
 
 const {
@@ -142,6 +143,7 @@ describe("creating the session on the machine", () => {
 
   beforeEach(() => {
     newCloudAgentTab.mockReset().mockResolvedValue({ tabId: "t-9", sessionId: "s-9", pipeline: null, pipelineNote: null, startError: null });
+    sendToCloudAgent.mockReset().mockResolvedValue({ clientCommandId: "live-1", tabId: "t-9", kind: "send", state: "applied", createdAt: 1, updatedAt: 1 });
     selectCloudSession.mockReset();
   });
 
@@ -170,5 +172,88 @@ describe("creating the session on the machine", () => {
   it("the same request makes the same parameters, so its digest holds across presses", () => {
     expect(machineCreateParams(request)).toEqual(machineCreateParams({ ...request }));
     expect(machineCreateParams({ ...request, model: "" })).not.toHaveProperty("model", "");
+  });
+
+  it("sends standalone Auto PR pipeline options when pipeline/1 is granted and strips them otherwise", async () => {
+    const standalone = {
+      ...request,
+      issue: null,
+      pipeline: true,
+      pipelineOptions: { autoMerge: true, resolveConflicts: false },
+    };
+    await createMachineSession(client(["pipeline/1"]), standalone, "req-pipe-1", { select: false });
+    expect(newCloudAgentTab.mock.calls[0][2]).toMatchObject({
+      pipeline: true,
+      pipelineOptions: { autoMerge: true, resolveConflicts: false },
+    });
+
+    newCloudAgentTab.mockClear();
+    await createMachineSession(client([]), standalone, "req-pipe-2", { select: false });
+    expect(newCloudAgentTab.mock.calls[0][2]).not.toHaveProperty("pipeline");
+    expect(newCloudAgentTab.mock.calls[0][2]).not.toHaveProperty("pipelineOptions");
+  });
+
+  it("uploads pre-start images and files atomically on composer/6 runtimes (including attachment-only and Auto PR)", async () => {
+    const attachPart = vi.fn(async (params: { attachmentId: string; last: boolean }) => ({
+      attachmentId: params.attachmentId,
+      size: 3,
+      complete: params.last,
+    }));
+    const rpc = {
+      hasCapability: (cap: string) => ["pipeline/1", "composer/3", "composer/4", "composer/6"].includes(cap),
+      attachPart,
+    } as unknown as WorkspaceRpcClient;
+    const image = { mediaType: "image/png", data: "YWJj", name: "shot.png" };
+    const file = { name: "/tmp/notes.md", data: "IyBub3Rlcwo=", mediaType: "text/markdown" };
+
+    await createMachineSession(
+      rpc,
+      { ...request, issue: null, prompt: "", pipeline: true, pipelineOptions: { autoMerge: true, resolveConflicts: true }, images: [image], files: [file] },
+      "req-pre-1",
+      { select: false },
+    );
+
+    expect(attachPart).toHaveBeenCalledTimes(2);
+    expect(attachPart.mock.calls[0][0]).toMatchObject({ kind: "file", name: "notes.md", mediaType: "text/markdown", offset: 0, last: true });
+    expect(attachPart.mock.calls[0][0]).not.toHaveProperty("sessionId");
+    expect(attachPart.mock.calls[1][0]).toMatchObject({ mediaType: "image/png", name: "shot.png", offset: 0, last: true });
+    expect(attachPart.mock.calls[1][0]).not.toHaveProperty("sessionId");
+    expect(newCloudAgentTab).toHaveBeenCalledTimes(1);
+    const createdParams = newCloudAgentTab.mock.calls[0][2];
+    expect(createdParams.images).toHaveLength(1);
+    expect(createdParams.files).toHaveLength(1);
+    expect(createdParams.pipeline).toBe(true);
+    expect(sendToCloudAgent).not.toHaveBeenCalled();
+  });
+
+  it("falls back to create-then-send on older runtimes without composer/6, and refuses when Auto PR or an issue is active", async () => {
+    const rpc = client(["pipeline/1", "composer/3", "composer/4"]);
+    const image = { mediaType: "image/png", data: "YWJj", name: "shot.png" };
+    const file = { name: "notes.md", data: "IyBub3Rlcwo=", mediaType: "text/markdown" };
+
+    await createMachineSession(
+      rpc,
+      { ...request, issue: null, prompt: "Check this", images: [image], files: [file] },
+      "req-fb-1",
+      { select: false },
+    );
+    expect(newCloudAgentTab.mock.calls[0][2].prompt).toBeUndefined();
+    expect(sendToCloudAgent).toHaveBeenCalledWith(
+      { organizationId: "", workspaceId: "machine:m-1" },
+      "t-9",
+      "Check this",
+      rpc,
+      [image],
+      { files: [file] },
+    );
+
+    await expect(
+      createMachineSession(
+        rpc,
+        { ...request, issue: null, pipeline: true, images: [image] },
+        "req-fb-2",
+        { select: false },
+      ),
+    ).rejects.toThrow("update it, or send attachments after the session starts".replace("update", "Update"));
   });
 });

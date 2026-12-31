@@ -643,19 +643,23 @@ pub fn open_session(sink: &dyn EventSink, automation: &Automation, run: &Automat
     let bot = bot_store::get(&owner.id)?.context("Its bot is no longer here.")?;
     let folder = super::home(&bot).filter(|folder| folder.is_dir()).with_context(|| format!("{}'s home folder is missing", bot.name))?;
     let builtin = super::builtins::of(automation);
+    let mut tab = crate::session_ops::NewTab {
+        harness: bot.harness.clone(),
+        transport: Default::default(),
+        model: bot.model.clone(),
+        effort: bot.effort.clone(),
+        permission_mode: Some(match builtin {
+            Some(_) => super::builtins::run_mode(&bot).into(),
+            None => chat::permission_mode(&bot.access).into(),
+        }),
+    };
+    // Select StructuredStdio for non-PTY agents while keeping Claude and Codex
+    // duties on PTY where the bot's hook gate enforces every tool call.
+    crate::session_ops::select_non_pty_structured_or_native_codex(&mut tab, true);
     let req = crate::session_ops::NewQuickChat {
         title: Some(format!("{} · Run {}", automation.name, run.run_number)),
         cwd: Some(folder.to_string_lossy().into_owned()),
-        tab: Some(crate::session_ops::NewTab {
-            harness: bot.harness.clone(),
-            transport: Default::default(),
-            model: bot.model.clone(),
-            effort: bot.effort.clone(),
-            permission_mode: Some(match builtin {
-                Some(_) => super::builtins::run_mode(&bot).into(),
-                None => chat::permission_mode(&bot.access).into(),
-            }),
-        }),
+        tab: Some(tab),
         ..Default::default()
     };
     let reference = BotRef { id: bot.id.clone(), home: false, org: None };

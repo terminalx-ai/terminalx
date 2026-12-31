@@ -889,3 +889,87 @@ describe("ready organization session placement", () => {
     expect(flow.prepareCloudCreate).not.toHaveBeenCalled();
   });
 });
+
+describe("pre-start attachments, Auto PR, and base branch on existing cloud VMs", () => {
+  it("enables attachments on wake/reuse VMs and disables them on brand-new VMs with accurate wording", async () => {
+    flow.planCloudStart.mockReturnValue({ kind: "wake", node });
+    const view = render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
+    expect(await screen.findByTestId("new-session-attach-action")).toBeTruthy();
+
+    flow.planCloudStart.mockReturnValue({ kind: "create" });
+    view.rerender(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
+    expect(screen.queryByTestId("new-session-attach-action")).toBeNull();
+    const file = new File(["abc"], "shot.png", { type: "image/png" });
+    fireEvent.paste(screen.getByRole("textbox"), {
+      clipboardData: { files: [file], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], types: ["Files"] },
+    });
+    const notice = await screen.findByTestId("new-session-attach-notice");
+    expect(notice.textContent).toBe("Attachments can be added once the new cloud VM starts.");
+  });
+
+  it("sends pipeline when Auto PR is enabled on a cloud VM even after turning Resolve conflicts off", async () => {
+    flow.planCloudStart.mockReturnValue({ kind: "reuse", node: { ...node, item: { workspace: { ...node.item.workspace, state: "ready" } } } });
+    flow.startInWorkspace.mockResolvedValue("cloud:org-a:ws-1:s1");
+    render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
+
+    fireEvent.click(screen.getByTestId("auto-pr"));
+    fireEvent.click(await screen.findByTestId("auto-pr-mode"));
+    fireEvent.click(await screen.findByTestId("auto-pr-resolve"));
+    fireEvent.keyDown(screen.getByTestId("auto-pr-menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("auto-pr-menu")).toBeNull());
+    expect(screen.getByTestId("auto-pr").getAttribute("data-on")).toBe("true");
+
+    type("Open PR without conflict resolver");
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(flow.startInWorkspace).toHaveBeenCalledTimes(1));
+    expect(flow.startInWorkspace.mock.calls[0][1]).toMatchObject({
+      pipeline: { autoMerge: false, resolveConflicts: false, on: true },
+    });
+  });
+
+  it("lets a connected reuse cloud VM choose a base branch and passes baseRef to startInWorkspace", async () => {
+    const runtime = new FakeAgentRuntime();
+    const client = new WorkspaceRpcClient(runtime);
+    runtime.capabilities = ["session/1", "session/2", "agents/1", "git/1", "session-base/1", "composer/3", "composer/4", "composer/6"];
+    runtime.connect();
+    const originalCall = client.call.bind(client);
+    vi.spyOn(client, "call").mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "git.branches") {
+        return {
+          branches: [
+            { name: "main", current: true, remote: false },
+            { name: "release/3", current: false, remote: false },
+          ],
+          current: "main",
+          defaultBranch: "main",
+        };
+      }
+      return originalCall(method, params);
+    });
+    modelConnection.client = client;
+    flow.planCloudStart.mockReturnValue({
+      kind: "reuse",
+      node: { ...node, item: { workspace: { ...node.item.workspace, state: "ready", repositories: [{ targetDirectory: "api", ref: "main" }] } } },
+      repository: { identity: "github.com/acme/api", directory: "api" },
+    });
+    flow.startInWorkspace.mockResolvedValue("cloud:org-a:ws-1:s1");
+
+    render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
+    const branchBtn = await screen.findByTestId("cloud-branch");
+    expect(branchBtn.textContent).toContain("from main");
+    fireEvent.click(branchBtn);
+    const menu = await screen.findByTestId("base-branch-menu");
+    const option = await within(menu).findByRole("option", { name: "release/3" });
+    fireEvent.click(option);
+    await waitFor(() => expect(screen.getByTestId("cloud-branch").textContent).toContain("from release/3"));
+
+    type("Cut from release/3");
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(flow.startInWorkspace).toHaveBeenCalledTimes(1));
+    expect(flow.startInWorkspace.mock.calls[0][1]).toMatchObject({
+      baseRef: "release/3",
+      useWorktree: true,
+    });
+  });
+});

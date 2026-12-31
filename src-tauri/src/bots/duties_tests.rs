@@ -1043,3 +1043,60 @@ fn a_codex_duty_runs_where_the_bots_gate_meets_every_call() {
     assert_eq!((entry.tabs[0].harness.as_str(), entry.tabs[0].transport), ("codex", index::AgentTransport::Pty));
     assert_eq!(entry.tabs[0].permission_mode, chat::permission_mode(&bot.access));
 }
+
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn non_pty_bot_duty_selects_structured_stdio_transport() {
+    let rig = rig();
+    let bot = rig.hire("cto", "Atlas");
+    let bot = super::super::update(rig.sink.as_ref(), &bot.id, serde_json::from_value(json!({"harness": "antigravity"})).unwrap()).unwrap();
+    let duty = rig.add(&bot, None, false);
+    let run: AutomationRun = serde_json::from_value(json!({"runId": "r1", "automationId": duty.id, "runNumber": 1, "trigger": "manual", "status": "running"})).unwrap();
+    let entry = open_session(rig.sink.as_ref(), &duty, &run).unwrap();
+    assert_eq!(
+        (entry.tabs[0].harness.as_str(), entry.tabs[0].transport),
+        ("antigravity", index::AgentTransport::StructuredStdio)
+    );
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn timing_out_a_deferred_duty_run_clears_persisted_in_progress_status() {
+    let rig = rig();
+    let bot = rig.hire("cto", "Atlas");
+    let duty = rig.add(&bot, None, false);
+    let started = (Utc::now() - chrono::TimeDelta::minutes(90)).to_rfc3339();
+    let mut run: AutomationRun = serde_json::from_value(json!({
+        "runId": "r-timeout",
+        "automationId": duty.id,
+        "runNumber": 1,
+        "trigger": "manual",
+        "status": "running",
+        "startedAt": started,
+    }))
+    .unwrap();
+    let entry = open_session(rig.sink.as_ref(), &duty, &run).unwrap();
+    let session_id = entry.id.clone();
+    let tab_id = entry.tabs[0].id.clone();
+    run.session_id = Some(session_id.clone());
+    run.tab_id = Some(tab_id.clone());
+    run.deferred_completion = Some(crate::automations::DeferredCompletion {
+        message: Some("Waiting on background check".into()),
+        turn_generation: Some(1),
+        quiet_since: None,
+    });
+    crate::store::automations::append_run(&run).unwrap();
+    index::update_tab(&session_id, &tab_id, |tab| {
+        tab.status = index::TabStatus::InProgress;
+        Ok(())
+    })
+    .unwrap();
+
+    assert!(time_out(&rig.host(), &duty, &run, Utc::now(), chrono::TimeDelta::zero()));
+    let after = index::get(&session_id).unwrap();
+    assert_ne!(
+        after.tab(&tab_id).unwrap().status,
+        index::TabStatus::InProgress,
+        "timed-out deferred duty run must not leave TabStatus::InProgress stuck on disk"
+    );
+}

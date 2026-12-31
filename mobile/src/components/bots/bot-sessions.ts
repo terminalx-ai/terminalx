@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot, BotChat, BotTeamLine, NeedsYouEntry } from "@mobile/data/bots";
 import type { HostApi, SessionSummary } from "@mobile/data/host-api";
+import { tabUnread } from "@mobile/data/session-list";
 
 export type BotSessionOrigin =
   | "home"
@@ -87,7 +88,7 @@ function summaryState(summary: SessionSummary | undefined): {
 } {
   if (!summary) return { running: false, unread: false, failed: false };
   const running = summary.tabs.some((tab) => tab.status === "in_progress");
-  const unread = summary.tabs.some((tab) => Boolean(tab.markedUnread));
+  const unread = summary.tabs.some(tabUnread);
   const rowStatus = summary.rowStatus as { state?: string; status?: string; failed?: boolean } | undefined;
   const failed = Boolean(
     rowStatus?.failed ||
@@ -292,9 +293,21 @@ export function groupBotSessionsByStatus(
   return { needsAttention, running, unread, idle };
 }
 
+/** How soon after a bot or session change `botHome` is read again: changes come in bursts. */
+const CHATS_SETTLE_MS = 600;
+
+function sessionsStatusKey(sessions: readonly SessionSummary[] | null | undefined): string {
+  if (!sessions?.length) return "";
+  return sessions
+    .map((s) => `${s.id}:${s.tabs.map((t) => `${t.id}=${t.status}:${t.markedUnread ? 1 : 0}`).join(",")}`)
+    .join("|");
+}
+
 /**
  * Lazily reads each bot's active `chats` via `api.botHome(botId)` so the Bots tab
  * can show concurrent indented sessions (Home, Slack, Telegram, GitHub, Linear, Duty).
+ * Refreshes on `api.onBotsChanged`, session status updates, connection epoch changes,
+ * and manual pull-to-refresh via `refresh()`.
  * Gracefully no-ops when `api.botHome` is unavailable or returns an error.
  */
 export function useBotsSessionsByBot(
@@ -302,18 +315,29 @@ export function useBotsSessionsByBot(
   bots: readonly Bot[],
   enabled: boolean,
   epoch: number,
-): Record<string, BotChat[]> {
+  sessions?: readonly SessionSummary[] | null,
+): { chatsByBot: Record<string, BotChat[]>; refresh: () => Promise<void> } {
   const [chatsByBot, setChatsByBot] = useState<Record<string, BotChat[]>>({});
   const botIdsKey = bots.map((b) => b.id).join(",");
+  const statusKey = sessionsStatusKey(sessions);
   const genRef = useRef(0);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
+  const clearPendingTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const refresh = useCallback(async () => {
+    clearPendingTimer();
     const gen = ++genRef.current;
     if (!enabled || !api || typeof api.botHome !== "function" || !botIdsKey) {
       return;
     }
     const ids = botIdsKey.split(",").filter(Boolean);
-    void Promise.all(
+    const results = await Promise.all(
       ids.map(async (id) => {
         try {
           const home = await api.botHome(id);
@@ -322,21 +346,47 @@ export function useBotsSessionsByBot(
           return null;
         }
       }),
-    ).then((results) => {
-      if (gen !== genRef.current) return;
-      const next: Record<string, BotChat[]> = {};
-      let any = false;
-      for (const entry of results) {
-        if (entry) {
-          next[entry[0]] = entry[1];
-          any = true;
-        }
+    );
+    if (gen !== genRef.current) return;
+    const next: Record<string, BotChat[]> = {};
+    let any = false;
+    for (const entry of results) {
+      if (entry) {
+        next[entry[0]] = entry[1];
+        any = true;
       }
-      if (any) {
-        setChatsByBot((prev) => ({ ...prev, ...next }));
-      }
-    });
-  }, [api, botIdsKey, enabled, epoch]);
+    }
+    if (any) {
+      setChatsByBot((prev) => ({ ...prev, ...next }));
+    }
+  }, [api, botIdsKey, clearPendingTimer, enabled]);
 
-  return chatsByBot;
+  const scheduleRefresh = useCallback(() => {
+    if (!enabled) return;
+    clearPendingTimer();
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      void refresh();
+    }, CHATS_SETTLE_MS);
+  }, [clearPendingTimer, enabled, refresh]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh, epoch]);
+
+  useEffect(() => {
+    if (!enabled || !api || typeof api.onBotsChanged !== "function") return;
+    return api.onBotsChanged(scheduleRefresh);
+  }, [api, enabled, scheduleRefresh]);
+
+  const prevStatusKeyRef = useRef(statusKey);
+  useEffect(() => {
+    if (prevStatusKeyRef.current === statusKey) return;
+    prevStatusKeyRef.current = statusKey;
+    scheduleRefresh();
+  }, [statusKey, scheduleRefresh]);
+
+  useEffect(() => clearPendingTimer, [clearPendingTimer]);
+
+  return { chatsByBot, refresh };
 }

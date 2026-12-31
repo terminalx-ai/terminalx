@@ -340,3 +340,57 @@ fn a_member_of_a_workspace_sees_nothing_of_another_members_bots() {
     let nobody = workspace_call(&manager, "list", &json!({}), None).unwrap().to_string();
     assert!(!nobody.contains("Atlas") && !nobody.contains("Iris"), "{nobody}");
 }
+
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn bots_home_reports_chat_running_only_while_a_tab_is_in_progress() {
+    use crate::store::index::TabStatus;
+    let _home = bots_on();
+    let sink = Arc::new(BroadcastSink::new(256));
+    let terminals = Arc::new(crate::pty::Terminals::new());
+    let manager = SessionManager::new(
+        sink.clone(),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(crate::harness::host::Host::new()),
+        terminals.clone(),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    let atlas = crate::bots::chat::hire(sink.as_ref(), "cto", "Atlas").unwrap();
+    let home = crate::bots::chat::home_chat(sink.as_ref(), &atlas.id).unwrap();
+    let tab = home.tabs[0].id.clone();
+
+    // Keep a live warm pane running while the tab is Completed (finished its task).
+    manager.install_review_test_cli(&home.id, &tab, "secret");
+    let pane = format!("{}-{}", home.id, tab);
+    let spec = crate::pty::PaneSpec { cwd: &home.cwd, cols: 80, rows: 24, command: Some("sleep 60"), env: &[] };
+    terminals.spawn(sink.clone(), &pane, spec).unwrap();
+    assert!(manager.is_running(&home.id, &tab), "warm process stays alive between turns");
+
+    index::update_tab(&home.id, &tab, |t| {
+        t.status = TabStatus::Completed;
+        Ok(())
+    })
+    .unwrap();
+    let chat_running = || {
+        call(&manager, "home", &json!({"id": atlas.id})).unwrap()["chats"][0]["running"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(!chat_running(), "warm idle/completed session must not report running=true");
+
+    index::update_tab(&home.id, &tab, |t| {
+        t.status = TabStatus::InProgress;
+        Ok(())
+    })
+    .unwrap();
+    assert!(chat_running(), "tab actively in progress must report running=true");
+
+    index::update_tab(&home.id, &tab, |t| {
+        t.status = TabStatus::Idle;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!chat_running(), "read idle tab with warm process still alive must report running=false");
+}

@@ -2362,6 +2362,18 @@ fn reconcile_deferred(app: &impl AutomationHost, now: DateTime<Utc>) -> Result<(
                 continue;
             };
             if run.status.is_terminal() || run.deferred_completion.is_none() {
+                if let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) {
+                    let owned_by_other_deferred = session_automation(session, tab).is_some_and(|(_, stamp)| {
+                        stamp.run_id != run.run_id
+                            && automation_store::list_runs(&stamp.id)
+                                .ok()
+                                .and_then(|list| list.into_iter().find(|r| r.run_id == stamp.run_id))
+                                .is_some_and(|r| !r.status.is_terminal() && r.deferred_completion.is_some())
+                    });
+                    if !owned_by_other_deferred {
+                        app.deferred_status(session, tab, false);
+                    }
+                }
                 untrack_deferred(&automation_id, &run_id);
                 continue;
             }
@@ -2373,8 +2385,19 @@ fn reconcile_deferred(app: &impl AutomationHost, now: DateTime<Utc>) -> Result<(
                 untrack_deferred(&automation_id, &run_id);
                 continue;
             };
-            if session_automation(session, tab).is_none_or(|(_, stamp)| stamp.run_id != run.run_id)
+            let current_stamp = session_automation(session, tab);
+            if current_stamp.as_ref().is_none_or(|(_, stamp)| stamp.run_id != run.run_id)
             {
+                let owned_by_other_deferred = current_stamp.as_ref().is_some_and(|(_, stamp)| {
+                    automation_store::list_runs(&stamp.id)
+                        .ok()
+                        .and_then(|list| list.into_iter().find(|r| r.run_id == stamp.run_id))
+                        .is_some_and(|r| !r.status.is_terminal() && r.deferred_completion.is_some())
+                });
+                if !owned_by_other_deferred {
+                    app.deferred_status(session, tab, false);
+                }
+                untrack_deferred(&automation_id, &run_id);
                 continue;
             }
             let busy = app.execution_continues(session, tab);
@@ -2493,12 +2516,14 @@ pub(crate) fn end_run(app: &impl AutomationHost, automation_id: &str, run_id: &s
     let head = sources::left_head(automation_id, run_id, entry.as_ref().map(|entry| Path::new(&entry.cwd)));
     let carried = carried_after(automation_id, run_id);
     let mut transitioned = false;
+    let mut had_deferred = false;
     let Ok(run) = automation_store::replace_run(automation_id, run_id, |run| {
         if matches!(
             run.status,
             AutomationRunStatus::Pending | AutomationRunStatus::Running
         ) {
             transitioned = true;
+            had_deferred = run.deferred_completion.is_some();
             run.status = status;
             run.deferred_completion = None;
             run.ended_at = Some(index::now());
@@ -2513,6 +2538,11 @@ pub(crate) fn end_run(app: &impl AutomationHost, automation_id: &str, run_id: &s
     emit_run(app, &run);
     if transitioned {
         untrack_deferred(automation_id, run_id);
+        if had_deferred {
+            if let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) {
+                app.deferred_status(session, tab, false);
+            }
+        }
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
         update_summary_for_run(app, automation_id, &run, &ended_at);
         crate::bots::duties::ended(app, &run);
@@ -2940,6 +2970,7 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
         let ended = |run: &AutomationRun| !run.status.is_terminal() && !run.session_id.as_ref().is_some_and(|session| going_on.contains(session));
         for open in runs.into_iter().filter(ended) {
             let mut transitioned = false;
+            let mut had_deferred = false;
             // The head its pull request run left, from its session's folder, written with the ending (PRO-490).
             let folder = open.session_id.as_deref().and_then(|id| index::get(id).ok()).map(|entry| PathBuf::from(entry.cwd));
             let head = sources::left_head(&automation.id, &open.run_id, folder.as_deref());
@@ -2947,6 +2978,7 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
             let Ok(run) = automation_store::replace_run(&automation.id, &open.run_id, |run| {
                 if run.status.is_terminal() { return Ok(()); }
                 transitioned = true;
+                had_deferred = run.deferred_completion.is_some();
                 run.status = AutomationRunStatus::Failed;
                 run.deferred_completion = None;
                 run.ended_at = Some(index::now());
@@ -2959,6 +2991,11 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
             };
             if !transitioned { continue; }
             untrack_deferred(&automation.id, &open.run_id);
+            if had_deferred {
+                if let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) {
+                    app.deferred_status(session, tab, false);
+                }
+            }
             emit_run(app, &run);
             let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
             update_summary_for_run(app, &automation.id, &run, &ended_at);
@@ -3018,9 +3055,6 @@ pub(crate) fn enforce_run_timeouts(
             // Transition the run first so any stop hook sees it already TimedOut.
             time_out_run(app, &automation.id, &run.run_id, &message);
             if let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) {
-                if run.deferred_completion.is_some() {
-                    app.deferred_status(session, tab, false);
-                }
                 if let Err(error) = app.stop_session_tab(session, tab) {
                     log::warn!(
                         "automation {} run {}: stop timed-out session tab: {error:#}",
@@ -4947,5 +4981,47 @@ mod tests {
             automation_store::get(&automation.id).unwrap().last_outcome,
             Some(AutomationRunStatus::Completed)
         );
+    }
+
+    #[test]
+    fn ending_or_orphaning_a_deferred_run_always_clears_deferred_status() {
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let automation = archiving();
+
+        // 1. A deferred run that times out via time_out_run/end_run must clear deferred_status(false).
+        host.1.store(true, Ordering::SeqCst);
+        let (run1, session1, tab1) = running_run(&automation);
+        complete_from_turn(&host, &session1, &tab1, Some("Waiting for child".into()), 0);
+        assert_eq!(*host.2.lock().unwrap(), vec![true]);
+        time_out_run(&host, &automation.id, &run1.run_id, "Timed out.");
+        assert_eq!(*host.2.lock().unwrap(), vec![true, false]);
+
+        // 2. A tracked deferred run whose session stamp was removed must clear deferred_status(false)
+        //    and untrack cleanly inside reconcile_deferred.
+        host.2.lock().unwrap().clear();
+        let (_run2, session2, tab2) = running_run(&automation);
+        complete_from_turn(&host, &session2, &tab2, Some("Waiting".into()), 0);
+        assert_eq!(*host.2.lock().unwrap(), vec![true]);
+        index::update_session(&session2, |entry| {
+            entry.automation = None;
+            Ok(())
+        })
+        .unwrap();
+        reconcile_deferred(&host, Utc::now()).unwrap();
+        assert_eq!(*host.2.lock().unwrap(), vec![true, false]);
+
+        // 3. A tracked deferred run already marked terminal on disk also clears deferred_status(false).
+        host.2.lock().unwrap().clear();
+        let (run3, session3, tab3) = running_run(&automation);
+        complete_from_turn(&host, &session3, &tab3, Some("Waiting".into()), 0);
+        assert_eq!(*host.2.lock().unwrap(), vec![true]);
+        automation_store::replace_run(&automation.id, &run3.run_id, |r| {
+            r.status = AutomationRunStatus::Failed;
+            Ok(())
+        })
+        .unwrap();
+        reconcile_deferred(&host, Utc::now()).unwrap();
+        assert_eq!(*host.2.lock().unwrap(), vec![true, false]);
     }
 }
