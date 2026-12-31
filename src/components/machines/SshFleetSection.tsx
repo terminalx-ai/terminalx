@@ -361,7 +361,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
   return (
     <section className="mt-6" aria-labelledby="ssh-fleet-hosts-heading" data-testid="ssh-fleet-section">
       <div className="flex flex-wrap items-start gap-3">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 grow basis-64">
           <h3 id="ssh-fleet-hosts-heading" className="text-sm font-semibold">
             SSH hosts{" "}
             <span className="font-mono text-xs font-normal text-muted-foreground">(~/.ssh/config)</span>
