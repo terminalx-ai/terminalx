@@ -780,27 +780,21 @@ enum CostKind {
     Codex,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CostFileIdentity {
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-}
+/// What names a transcript's file on this computer: its volume and its number there. A file put in its place has
+/// another. `None` where that cannot be told, and then the file is read from its beginning.
+type CostFileIdentity = Option<(u64, u64)>;
 
-fn cost_file_identity(meta: &fs::Metadata) -> CostFileIdentity {
+fn cost_file_identity(file: &File, meta: &fs::Metadata) -> CostFileIdentity {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        CostFileIdentity {
-            dev: meta.dev(),
-            ino: meta.ino(),
-        }
+        let _ = file;
+        Some((meta.dev(), meta.ino()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
         let _ = meta;
-        CostFileIdentity {}
+        crate::win::fs::file_id(file).ok()
     }
 }
 
@@ -928,7 +922,7 @@ fn follow_cost(path: &Path, kind: CostKind, skip: &HashSet<String>, day: &str) -
     let mut file = File::open(path)?;
     let meta = file.metadata()?;
     let len = meta.len();
-    let file_id = cost_file_identity(&meta);
+    let file_id = cost_file_identity(&file, &meta);
     let mut head = [0u8; COST_HEAD];
     let head_len = COST_HEAD.min(len as usize);
     if head_len > 0 {
@@ -937,6 +931,7 @@ fn follow_cost(path: &Path, kind: CostKind, skip: &HashSet<String>, day: &str) -
     let tz = local_tz_fingerprint();
     let reusable = held.filter(|entry| {
         entry.offset <= len
+            && file_id.is_some()
             && entry.file_id == file_id
             && entry.tz == tz
             && entry.head_len <= head_len
@@ -2904,7 +2899,7 @@ mod tests {
         check_both_days(&empty, "after-truncation");
         assert_eq!(cost_cache_offset(&path, CostKind::Claude { filtered: false }).unwrap(), short.len() as u64);
 
-        // Atomic replacement via rename (same prefix, different tail & inode on Unix).
+        // Atomic replacement via rename (same prefix, different tail, another file).
         let pad = format!("{}\n", serde_json::json!({"type": "user", "text": "x".repeat(1200)}));
         let v1 = format!("{pad}{r1}\n");
         fs::write(&path, &v1).unwrap();
