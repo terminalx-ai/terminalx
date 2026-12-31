@@ -60,8 +60,10 @@ const stageOf = (state: ConnectionState): ConnectionStage => (state === "connect
  * The front desk of this phone. With one computer in use the phone holds no connection to the others, so they count
  * as not looked at; under "All machines and cloud" it asks each of them (`HostConnectionPool`).
  */
-export function usePhoneDesk({ on, unified, foreground, pool, apiOf, paired, cloud, cloudApi }: {
+export function usePhoneDesk({ on, inSight, unified, foreground, pool, apiOf, paired, cloud, cloudApi }: {
   on: boolean;
+  /** The page is on the screen. Behind a chat it asks nobody for anything, and stands as it was. */
+  inSight: boolean;
   unified: boolean;
   foreground: DeskForeground | null;
   pool: HostPoolSnapshot;
@@ -72,24 +74,26 @@ export function usePhoneDesk({ on, unified, foreground, pool, apiOf, paired, clo
   cloudApi: Parameters<typeof useCloudTickets>[0];
 }): PhoneDesk {
   const now = useNow();
+  // With one computer in use, what the others do is not on the page, and must not put it in order again.
+  const others = unified ? pool : null;
   const places = useMemo(() => {
     const list: (FactsHost & { name: string; state: DeskHost["state"] })[] = [];
     if (foreground) list.push({ id: foreground.id, name: foreground.name, api: foreground.api, connected: foreground.state === "connected", epoch: foreground.epoch, sessions: foreground.sessions, state: hostReadState(stageOf(foreground.state), foreground.listed) });
-    for (const id of unified ? pool.orderedHostIds : []) {
-      const entry = pool.hosts[id];
+    for (const id of others?.orderedHostIds ?? []) {
+      const entry = others!.hosts[id];
       if (!entry || id === foreground?.id) continue;
       list.push({ id, name: paired.find((machine) => machine.id === id)?.name ?? entry.host.label, api: apiOf(id), connected: entry.stage === "connected", epoch: 0, sessions: entry.sessions, state: entry.error && !entry.listed ? "failed" : hostReadState(entry.stage, entry.listed) });
     }
     for (const machine of paired) if (!list.some((host) => host.id === machine.id)) list.push({ id: machine.id, name: machine.name, api: null, connected: false, epoch: 0, sessions: [], state: machine.offline ? "off" : "failed" });
     return list;
-  }, [apiOf, foreground, paired, pool, unified]);
+  }, [apiOf, foreground, others, paired]);
 
-  const { facts, again: factsAgain } = useDeskFacts(places, on);
+  const { facts, again: factsAgain } = useDeskFacts(places, on && inSight);
   const hosts = useMemo(() => places.map((host): DeskHost => ({ id: host.id, name: host.name, state: host.state, sessions: host.sessions, extras: facts[host.id] ?? NO_EXTRAS })), [facts, places]);
   const catalog = cloud === "asking" ? null : cloud;
   const vms = useMemo(() => cloudWaits(on ? catalog : null), [catalog, on]);
   const orgIds = useMemo(() => (catalog?.organizations ?? []).map((org) => org.organization.orgId), [catalog]);
-  const { orgs, again: ticketsAgain } = useCloudTickets(catalog ? cloudApi : null, orgIds, on);
+  const { orgs, again: ticketsAgain } = useCloudTickets(catalog ? cloudApi : null, orgIds, on && inSight);
   const tickets = useMemo(() => (on ? (catalog?.organizations ?? []).flatMap(({ organization }) => (orgs[organization.orgId]?.tickets ?? []).map((ticket) => ({ ...ticket, place: `${organization.name} cloud` }))) : []), [catalog, on, orgs]);
   const desk = useMemo(() => buildDesk({ hosts: on ? hosts : [], cloud: vms.waits, tickets, cloudWorking: vms.working, now }), [hosts, now, on, tickets, vms]);
   const sources = useMemo(() => deskSources({ hosts, cloud, tickets: orgs, untold: vms.untold }), [cloud, hosts, orgs, vms.untold]);

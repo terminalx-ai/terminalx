@@ -2490,6 +2490,7 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         // A quick chat has no project: its path is a scratch directory named
         // for the session, which would give the phone one group per chat.
         let quick = session.is_quick();
+        let automation = session.automation.as_ref().map(|automation| automation.id.clone());
         let project = if quick { QUICK_CHATS_PROJECT.to_string() } else { file_name(&session.project_path) };
         let worktree = session_worktree_label(&session);
         let branch = if quick { None } else { row_branch(&session, labels.get(&session.project_path)) };
@@ -2548,6 +2549,8 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         });
         // Left out, not null, for a session with none: as an older host answers.
         if let Some(pipeline) = pipeline { row["pipeline"] = pipeline; }
+        // The phone's front desk leaves an automation's finished runs out, as the desktop's does.
+        if let Some(id) = automation { row["automation"] = json!({ "id": id }); }
         if let Some(checkin) = checkins_by_session.remove(&session.id) { row["checkIn"] = checkin; }
         sessions.push(row);
     }
@@ -7155,6 +7158,13 @@ mod tests {
         assert_eq!(invalidations.take(), [json!({"method":"sessions.changed"})]);
         let after = summaries_with_row_statuses(Value::Null).unwrap();
         assert_eq!(after["sessions"][0]["manualStatus"], "in_review");
+        // Only a session that an automation started says so: the phone's front desk leaves its finished work out.
+        assert!(after["sessions"][0].get("automation").is_none());
+        index::update_session("manual", |session| {
+            session.automation = Some(serde_json::from_value(json!({ "id": "nightly", "name": "Nightly", "runId": "r", "runNumber": 1 }))?);
+            Ok(())
+        }).unwrap();
+        assert_eq!(summaries_with_row_statuses(Value::Null).unwrap()["sessions"][0]["automation"], json!({ "id": "nightly" }));
         // Conditional summary reads must also see the metadata change.
         assert_ne!(conditional(before, None).unwrap()["version"], conditional(after, None).unwrap()["version"]);
     }

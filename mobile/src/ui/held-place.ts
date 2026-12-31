@@ -7,15 +7,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
  */
 export function useHeldPlace(wanted: boolean, lingerMs: number) {
   const [placed, setPlaced] = useState(wanted);
-  const [down, setDown] = useState(false);
+  // Not state: every touch, and so the start of every scroll, would draw the whole page again.
   const fingers = useRef(0);
-  const count = useCallback((left: number) => { fingers.current = left; setDown(left > 0); }, []);
+  const settle = useRef<() => void>(() => {});
   useEffect(() => {
-    if (down || placed === wanted) return;
-    // In a turn of its own also when there is nothing to wait for: the press that just ended is taken first.
-    const timer = setTimeout(() => { if (fingers.current === 0) setPlaced(wanted); }, wanted ? 0 : lingerMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    settle.current = () => {
+      clearTimeout(timer);
+      if (fingers.current > 0 || placed === wanted) return;
+      // In a turn of its own also when there is nothing to wait for: the press that just ended is taken first.
+      timer = setTimeout(() => setPlaced(wanted), wanted ? 0 : lingerMs);
+    };
+    settle.current();
     return () => clearTimeout(timer);
-  }, [down, lingerMs, placed, wanted]);
+  }, [lingerMs, placed, wanted]);
+  const count = useCallback((left: number) => { fingers.current = left; settle.current(); }, []);
   return {
     placed,
     touches: {

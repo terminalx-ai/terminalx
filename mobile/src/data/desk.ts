@@ -193,7 +193,8 @@ const OPEN_WORK = new Set(["merge_conflict", "checks_failing", "in_merge_queue",
 const OWN_WORK = new Set(["uncommitted", "local_only"]);
 
 function readyToReview(session: SessionSummary, now: number): boolean {
-  if (sessionColumn(activityOf(session)) !== "done") return false;
+  // The desktop's lists leave a finished automation out as well: it is a chore that is done, not work to look at.
+  if (session.automation || sessionColumn(activityOf(session)) !== "done") return false;
   const { id } = statusOf(session);
   if (OPEN_WORK.has(id)) return true;
   if (id === "merged" || session.pipeline?.state === "merged") return false;
@@ -239,6 +240,16 @@ function ticketAt({ orgId, automationId, card }: CloudTicket, place: string) {
   return { source: "ticket" as const, orgId, automationId, hostId: null, id: card.id, place, away: false, title };
 }
 
+/** The rows of each list of sessions. The desk is put together again for the time, a bot or a run, and the list is the same then. */
+const rowsByList = new WeakMap<readonly SessionSummary[], ChatRow[]>();
+function rowsOf(sessions: readonly SessionSummary[]): ChatRow[] {
+  const known = rowsByList.get(sessions);
+  if (known) return known;
+  const rows = chatRows([...sessions]).filter((row) => !row.archived);
+  rowsByList.set(sessions, rows);
+  return rows;
+}
+
 /** Every place put together. Pure. */
 export function buildDesk({ hosts, cloud = [], tickets = [], cloudWorking = 0, now }: { hosts: readonly DeskHost[]; cloud?: readonly CloudWait[]; tickets?: readonly (CloudTicket & { place: string })[]; cloudWorking?: number; now: number }): Desk {
   const chats: DeskThing[] = [];
@@ -249,7 +260,7 @@ export function buildDesk({ hosts, cloud = [], tickets = [], cloudWorking = 0, n
   let working = cloudWorking;
   for (const host of hosts) {
     const away = isAway(host);
-    const rows = chatRows([...host.sessions]).filter((row) => !row.archived);
+    const rows = rowsOf(host.sessions);
     const live = (host.extras.runs ?? []).filter((run) => !OVER.has(run.state));
     for (const row of rows) {
       const { session } = row;
