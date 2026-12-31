@@ -5,6 +5,7 @@ import { createCodePlugin, type CodeHighlighterPlugin } from "@streamdown/code";
 import "streamdown/styles.css";
 import { isCommonShikiLang, normalizeShikiLang } from "@/lib/shikiLanguages";
 import { shikiThemesFor, type CodeThemeId } from "@/lib/codeThemes";
+import { withOwnStore } from "@/lib/codeHighlight";
 import { cn } from "@/lib/cn";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { useTheme } from "@/lib/theme";
@@ -43,7 +44,7 @@ function wrapCodePlugin(base: CodeHighlighterPlugin): CodeHighlighterPlugin {
   };
 }
 
-export const codePlugin: CodeHighlighterPlugin = wrapCodePlugin(createCodePlugin({ themes: ["github-light", "github-dark"] }));
+export const codePlugin: CodeHighlighterPlugin = wrapCodePlugin(withOwnStore(createCodePlugin({ themes: ["github-light", "github-dark"] })));
 const themedCodePlugins = new Map<CodeThemeId, CodeHighlighterPlugin>([["den", codePlugin]]);
 const themedStreamdownPlugins = new Map<CodeThemeId, { code: CodeHighlighterPlugin }>([["den", { code: codePlugin }]]);
 const STREAMDOWN_CONTROLS = { code: { copy: true, download: false }, table: true, mermaid: false } as const;
@@ -52,7 +53,7 @@ const STREAMDOWN_LINK_SAFETY = { enabled: false } as const;
 function codePluginFor(codeTheme: CodeThemeId): CodeHighlighterPlugin {
   const existing = themedCodePlugins.get(codeTheme);
   if (existing) return existing;
-  const created = wrapCodePlugin(createCodePlugin({ themes: shikiThemesFor(codeTheme) }));
+  const created = wrapCodePlugin(withOwnStore(createCodePlugin({ themes: shikiThemesFor(codeTheme) })));
   themedCodePlugins.set(codeTheme, created);
   return created;
 }
