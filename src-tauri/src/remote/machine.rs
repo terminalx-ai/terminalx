@@ -339,6 +339,10 @@ pub(super) fn worktrees(project: &Path) -> Vec<WorktreeRegistration> {
     worktree_registrations(project).into_iter().filter(WorktreeRegistration::is_current).collect()
 }
 
+fn worktrees_for_owned_git(project: &Path) -> Vec<WorktreeRegistration> {
+    worktree_registrations_for_owned_git(project).into_iter().filter(WorktreeRegistration::is_current).collect()
+}
+
 /// A damaged checkout can still be valuable. Its registration protects it
 /// from directory mutations while the checkout marker is missing or broken.
 pub(super) fn registered_worktree_paths(project: &Path) -> impl Iterator<Item = PathBuf> {
@@ -349,6 +353,10 @@ fn worktree_registrations(project: &Path) -> Vec<WorktreeRegistration> {
     if !owns_git_checkout(project) {
         return Vec::new();
     }
+    worktree_registrations_for_owned_git(project)
+}
+
+fn worktree_registrations_for_owned_git(project: &Path) -> Vec<WorktreeRegistration> {
     let Some(registry) = crate::git::common_dir(project).map(|common| common.join("worktrees")) else { return Vec::new() };
     let Ok(entries) = std::fs::read_dir(&registry) else { return Vec::new() };
     let project_marker: Arc<Path> = Arc::from(project.join(".git"));
@@ -375,6 +383,35 @@ pub(super) fn owns_git_checkout(project: &Path) -> bool {
     project.join(".git").exists() && crate::git::is_own_worktree(project)
 }
 
+/// Lightweight metadata fingerprint of `<project>/.git` so cached git-checkout
+/// ownership invalidates immediately when `.git` is created, removed, or replaced.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GitMarkerStamp {
+    is_dir: bool,
+    is_file: bool,
+    is_symlink: bool,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn git_marker_stamp(project: &Path) -> Option<GitMarkerStamp> {
+    let meta = std::fs::symlink_metadata(project.join(".git")).ok()?;
+    let ft = meta.file_type();
+    Some(GitMarkerStamp {
+        is_dir: ft.is_dir(),
+        is_file: ft.is_file(),
+        is_symlink: ft.is_symlink(),
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+struct CachedGitCheckout {
+    owns: bool,
+    checked_at: Instant,
+    marker: Option<GitMarkerStamp>,
+}
+
 /// One project as the calls that name it are served: its canonical folder,
 /// and the files and Git of that folder alone.
 pub struct ServedProject {
@@ -384,18 +421,73 @@ pub struct ServedProject {
     pub files: Arc<WorkspaceFiles>,
     pub git: WorkspaceGit,
     refreshed: Mutex<Option<Instant>>,
+    git_checkout: Mutex<Option<CachedGitCheckout>>,
+    #[cfg(test)]
+    git_checkout_probes: std::sync::atomic::AtomicUsize,
 }
 
 impl ServedProject {
     /// The one root of a workspace runtime, served as before `machine/1`.
     pub fn workspace(root: PathBuf) -> Self {
         let files = Arc::new(WorkspaceFiles::new(root.clone()));
-        Self { id: None, git: WorkspaceGit::new(root.clone(), files.clone()), files, root, refreshed: Mutex::new(None) }
+        Self {
+            id: None,
+            git: WorkspaceGit::new(root.clone(), files.clone()),
+            files,
+            root,
+            refreshed: Mutex::new(None),
+            git_checkout: Mutex::new(None),
+            #[cfg(test)]
+            git_checkout_probes: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 
     fn machine(id: String, root: PathBuf) -> Self {
         let files = Arc::new(WorkspaceFiles::for_machine_project(root.clone()));
-        Self { id: Some(id), git: WorkspaceGit::for_project(root.clone(), files.clone()), files, root, refreshed: Mutex::new(None) }
+        Self {
+            id: Some(id),
+            git: WorkspaceGit::for_project(root.clone(), files.clone()),
+            files,
+            root,
+            refreshed: Mutex::new(None),
+            git_checkout: Mutex::new(None),
+            #[cfg(test)]
+            git_checkout_probes: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Whether this project root owns its own Git checkout, cached for
+    /// [`WORKTREES_FRESH_FOR`] and invalidated immediately whenever `<root>/.git`
+    /// appears, disappears, or changes metadata.
+    pub(super) fn owns_git_checkout(&self) -> bool {
+        let marker = git_marker_stamp(&self.root);
+        {
+            let cache = self.git_checkout.lock().unwrap();
+            if let Some(cached) = cache.as_ref() {
+                if cached.checked_at.elapsed() < WORKTREES_FRESH_FOR && cached.marker == marker {
+                    return cached.owns;
+                }
+            }
+        }
+        let owns = if marker.is_some() {
+            #[cfg(test)]
+            self.git_checkout_probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            owns_git_checkout(&self.root)
+        } else {
+            false
+        };
+        self.record_git_checkout(owns, marker);
+        owns
+    }
+
+    fn record_git_checkout(&self, owns: bool, marker: Option<GitMarkerStamp>) {
+        let mut cache = self.git_checkout.lock().unwrap();
+        *cache = Some(CachedGitCheckout { owns, checked_at: Instant::now(), marker });
+    }
+
+    #[cfg(test)]
+    pub(super) fn git_checkout_probes(&self) -> usize {
+        self.git_checkout_probes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Bring the worktrees an absolute path may name up to date, at most
@@ -409,13 +501,23 @@ impl ServedProject {
         if refreshed.is_some_and(|at| at.elapsed() < WORKTREES_FRESH_FOR) {
             return;
         }
-        self.files.set_worktrees(worktrees(&self.root));
+        let marker = git_marker_stamp(&self.root);
+        let owns = if marker.is_some() {
+            #[cfg(test)]
+            self.git_checkout_probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            owns_git_checkout(&self.root)
+        } else {
+            false
+        };
+        let found = if owns { worktrees_for_owned_git(&self.root) } else { Vec::new() };
+        self.files.set_worktrees(found);
+        self.record_git_checkout(owns, marker);
         *refreshed = Some(Instant::now());
     }
 
     /// The session's authorized checkout in fs/1 and git/1 coordinates.
     pub fn session_checkout(&self, session: &crate::store::index::SessionEntry) -> Option<(String, Option<String>)> {
-        session_checkout(&self.root, &self.files, session, || self.git.project_has_git())
+        session_checkout(&self.root, &self.files, session, || self.owns_git_checkout())
     }
 }
 
@@ -530,5 +632,55 @@ mod tests {
         for (method, params) in [("pty.create", json!({ "sessionId": "s" })), ("fs.cancel", json!({})), ("fs.unwatch", json!({})), ("session.list", json!({})), ("pipeline.act", json!({}))] {
             assert!(!needs_project(method, &params), "{method}");
         }
+    }
+
+    #[test]
+    fn served_project_caches_git_checkout_ownership_and_invalidates_on_git_marker_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonicalize(dir.path()).unwrap().join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let project = ServedProject::machine(project_id(&root.to_string_lossy()), root.clone());
+        let session: crate::store::index::SessionEntry = serde_json::from_value(json!({
+            "id": "sess-cache",
+            "projectPath": root.to_string_lossy(),
+            "cwd": root.to_string_lossy(),
+            "title": "Cache test",
+            "created": "",
+            "modified": "",
+        }))
+        .unwrap();
+
+        // Plain folder without `.git`: never spawns git.
+        for _ in 0..10 {
+            assert_eq!(project.session_checkout(&session), Some((String::new(), None)));
+        }
+        assert_eq!(project.git_checkout_probes(), 0);
+
+        // Initializing `.git` invalidates the cached non-git state immediately, then caches across repeated calls.
+        crate::cloud_agents::launch::init_blank_repository(&root, "main").unwrap();
+        for _ in 0..50 {
+            assert_eq!(project.session_checkout(&session), Some((String::new(), Some(".".into()))));
+        }
+        assert_eq!(project.git_checkout_probes(), 1, "repeated session_checkout calls must reuse cached ownership");
+
+        // Removing `.git` invalidates immediately without waiting for TTL or spawning git.
+        std::fs::remove_dir_all(root.join(".git")).unwrap();
+        assert_eq!(project.session_checkout(&session), Some((String::new(), None)));
+        assert_eq!(project.git_checkout_probes(), 1);
+
+        // Re-initializing `.git` is detected immediately on the next call.
+        crate::cloud_agents::launch::init_blank_repository(&root, "main").unwrap();
+        assert_eq!(project.session_checkout(&session), Some((String::new(), Some(".".into()))));
+        assert_eq!(project.git_checkout_probes(), 2);
+
+        // `refresh()` primes the cache so follow-up `session_checkout` calls perform zero extra probes.
+        let fresh = ServedProject::machine(project_id(&root.to_string_lossy()), root);
+        fresh.refresh();
+        assert_eq!(fresh.git_checkout_probes(), 1);
+        for _ in 0..50 {
+            assert_eq!(fresh.session_checkout(&session), Some((String::new(), Some(".".into()))));
+        }
+        assert_eq!(fresh.git_checkout_probes(), 1);
     }
 }

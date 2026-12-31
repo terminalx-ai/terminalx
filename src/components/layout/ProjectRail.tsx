@@ -456,7 +456,11 @@ function dashboardStatus(buckets: Record<ColumnId, readonly unknown[]>): { statu
 export function ProjectGlyph({ project, size = 16 }: { project: Project; size?: number }) {
   // A repository with no look of its own wears its GitHub picture: the one of
   // the organisation or user that owns it, as GitHub shows it. A plain folder has none.
-  const identity = useGithubIdentity(project.logo || project.icon || project.mascot || project.kind === "folder" ? null : project.path);
+  // Project rows only need `owner/repo` from local git config, never an SSH or `gh` probe.
+  const identity = useGithubIdentity(
+    project.logo || project.icon || project.mascot || project.kind === "folder" ? null : project.path,
+    { localOnly: true },
+  );
   const [unavailable, setUnavailable] = useState<string | null>(null);
   if (project.logo) {
     return <PrivacyImage src={convertFileSrc(project.logo)} alt="" width={size} height={size} className="shrink-0 rounded-sm object-cover" style={{ width: size, height: size }} />;

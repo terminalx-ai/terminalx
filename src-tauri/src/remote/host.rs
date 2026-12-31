@@ -2118,20 +2118,20 @@ async fn next_json(socket: &mut Socket) -> Result<Value> {
     }
 }
 
-pub(crate) async fn send_sealed<S>(socket: &mut S, session: &mut E2eeSession, value: &Value) -> Result<()>
-where
-    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
-{
-    send_text(socket, session, &value.to_string()).await
-}
-
-async fn send_text<S>(socket: &mut S, session: &mut E2eeSession, text: &str) -> Result<()>
+pub(crate) async fn send_sealed_text<S>(socket: &mut S, session: &mut E2eeSession, text: &str) -> Result<()>
 where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
     let frame = session.seal(text.as_bytes(), PayloadKind::Text)?;
     socket.send(Message::Text(general_purpose::STANDARD.encode(frame).into())).await?;
     Ok(())
+}
+
+pub(crate) async fn send_sealed<S>(socket: &mut S, session: &mut E2eeSession, value: &Value) -> Result<()>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    send_sealed_text(socket, session, &value.to_string()).await
 }
 
 /// Whether `text`, coded as it goes out, is longer than the other side takes ([`websocket_config`]). It would end the
@@ -2141,16 +2141,28 @@ fn over_the_frame(text: &str) -> bool {
     (text.len() + 256).div_ceil(3) * 4 > 4 * MAX_FRAME_BYTES
 }
 
-/// Send the answer to a request, or a notification. One that is too long is left out alone: a request is told so.
+/// Send a notification. One that is too long is left out alone.
+async fn send_notification<S>(socket: &mut S, session: &mut E2eeSession, text: &str) -> Result<()>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    if over_the_frame(text) {
+        log::warn!("a notification is too long for the other device, and not sent: {} bytes", text.len());
+        return Ok(());
+    }
+    send_sealed_text(socket, session, text).await
+}
+
+/// Send the answer to a request. One that is too long is left out alone, and the request is told so.
 async fn send_bounded<S>(socket: &mut S, session: &mut E2eeSession, value: &Value) -> Result<()>
 where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
     let text = value.to_string();
     if !over_the_frame(&text) {
-        return send_text(socket, session, &text).await;
+        return send_sealed_text(socket, session, &text).await;
     }
-    log::warn!("too long for the other device, and not sent: {} bytes ({})", text.len(), value["event"].as_str().unwrap_or("an answer"));
+    log::warn!("an answer is too long for the other device, and not sent: {} bytes", text.len());
     let Some(id) = value["id"].as_str() else { return Ok(()) };
     let refused = protocol::RpcError::new("frame_too_large", "The answer is too long to be sent to another device.");
     send_sealed(socket, session, &protocol::failure(id, &refused)).await
@@ -2207,9 +2219,9 @@ where
                     let _ = socket.close().await;
                     return Ok(());
                 }
-                notification = notifications.recv() => {
+                notification = notifications.recv_serialized() => {
                     let Some(notification) = notification else { return Ok(()) };
-                    send_bounded(socket, session, &notification).await?;
+                    send_notification(socket, session, &notification).await?;
                 }
                 answer = answers.recv() => {
                     if let Some((answer, branch_read)) = answer {
@@ -2467,14 +2479,10 @@ mod tests {
         let mut there = WebSocketStream::from_raw_socket(there, Role::Client, Some(websocket_config())).await;
 
         let long = "a".repeat(3 * MAX_FRAME_BYTES);
-        for value in [
-            json!({ "id": "long", "ok": true, "result": long }),
-            json!({ "event": "long", "params": long }),
-            // The longest that still goes.
-            json!({ "id": "next", "ok": true, "result": "a".repeat(3 * MAX_FRAME_BYTES - 1024) }),
-        ] {
-            send_bounded(&mut here, &mut ours, &value).await.unwrap();
-        }
+        send_bounded(&mut here, &mut ours, &json!({ "id": "long", "ok": true, "result": long })).await.unwrap();
+        send_notification(&mut here, &mut ours, &json!({ "event": "long", "params": long }).to_string()).await.unwrap();
+        // The longest that still goes.
+        send_bounded(&mut here, &mut ours, &json!({ "id": "next", "ok": true, "result": "a".repeat(3 * MAX_FRAME_BYTES - 1024) })).await.unwrap();
         let mut answers = Vec::new();
         for _ in 0..2 {
             let Message::Text(text) = there.next().await.unwrap().expect("the connection stands") else { panic!("not a text") };

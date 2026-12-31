@@ -124,7 +124,8 @@ function StatusGroup<T extends SidebarStatusSession>({ status, scope, onAdd, fil
   // Idle rows past the first 10 wait behind "Show N more"; the open session stays among the shown ones.
   const capped = status === "idle" && inFold.length > IDLE_ROWS_SHOWN;
   const shown = capped ? inFold.filter((session, index) => index < IDLE_ROWS_SHOWN || session.id === activeId) : inFold;
-  const rest = capped ? inFold.filter((session) => !shown.includes(session)) : [];
+  const shownSet = capped ? new Set(shown) : null;
+  const rest = shownSet ? inFold.filter((session) => !shownSet.has(session)) : [];
   return <li data-status-group={status} className="mb-2.5 last:mb-0"><StatusGroupContext.Provider value={status}><SidebarRowShapeContext.Provider value={status === "idle" ? "one" : "two"}>
     <div className={cn(actionRow, "flex h-8 min-w-0 items-center rounded-lg transition-colors duration-150 hover:bg-surface-hover")}>
       <button type="button" data-row-trigger onClick={toggle} aria-expanded={open} aria-label={`${label} ${count}`} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-muted-foreground outline-none">
@@ -137,21 +138,25 @@ function StatusGroup<T extends SidebarStatusSession>({ status, scope, onAdd, fil
       {onAdd && <Button variant="ghost" size="icon-xs" aria-label={`New session (${label})`} onClick={onAdd} className={cn("absolute top-1 right-2.5 size-6", revealsOnRow)}><Plus /></Button>}
     </div>
     {kept && <ul className="flex flex-col [--indent:10px]">{draw([kept])}</ul>}
-    <FoldBody open={open} testId="status-group-rows">
-      <ul className="flex flex-col [--indent:10px]">{draw(shown)}</ul>
-      {capped && <>
-        <FoldBody open={more || filtered} testId="status-group-more-rows">
-          <ul className="flex flex-col [--indent:10px]">{draw(rest)}</ul>
-        </FoldBody>
-        {!filtered && <button
-          type="button"
-          aria-expanded={more}
-          onClick={() => setMore((value) => !value)}
-          className="flex h-7 w-full min-w-0 items-center rounded-lg pl-[calc(1rem+10px)] pr-2 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
-        >
-          {more ? "Show less" : `Show ${rest.length} more`}
-        </button>}
-      </>}
+    <FoldBody open={open} lazy testId="status-group-rows">
+      {() => (
+        <>
+          <ul className="flex flex-col [--indent:10px]">{draw(shown)}</ul>
+          {capped && <>
+            <FoldBody open={more || filtered} lazy testId="status-group-more-rows">
+              {() => <ul className="flex flex-col [--indent:10px]">{draw(rest)}</ul>}
+            </FoldBody>
+            {!filtered && <button
+              type="button"
+              aria-expanded={more}
+              onClick={() => setMore((value) => !value)}
+              className="flex h-7 w-full min-w-0 items-center rounded-lg pl-[calc(1rem+10px)] pr-2 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            >
+              {more ? "Show less" : `Show ${rest.length} more`}
+            </button>}
+          </>}
+        </>
+      )}
     </FoldBody>
   </SidebarRowShapeContext.Provider></StatusGroupContext.Provider></li>;
 }

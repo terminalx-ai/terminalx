@@ -42,6 +42,8 @@ import { SignalLine, useRowSignal } from "@/components/ui/StatusSignal";
 import { useTerminals } from "@/lib/terminal";
 
 const NEAR_BOTTOM_PX = 40;
+/** Distance from the top of the scroller within which upward navigation loads the next older page. */
+const LOAD_OLDER_THRESHOLD_PX = 240;
 /** Height of the fade gradient (`-top-6`) extending above the floating footer. */
 const FOOTER_FADE_PX = 24;
 /** How many of the newest turns are drawn before the scroller has a size (a tab not on screen). */
@@ -235,7 +237,7 @@ export const Chat = memo(function Chat({
   loadingOlder?: boolean;
   /** Error from the last older-page fetch, offered with a Retry button. */
   olderLoadError?: string | null;
-  /** Fetch the next older page of saved turns (on upward scroll near top or button click). */
+  /** Fetch the next older page of saved turns (on upward navigation near the top or manual retry after an error). */
   onLoadOlder?: () => void;
   /** Fetch all remaining older turns on demand (e.g. when Find in chat opens). */
   onEnsureAllLoaded?: () => void;
@@ -383,8 +385,39 @@ export const Chat = memo(function Chat({
   const footerRef = useRef<HTMLDivElement>(null);
   const [footerHeight, setFooterHeight] = useState(0);
   const find = useChatFind({ root, scroller, transcript, footerHeight, hasMoreOlder, olderLoadError, onEnsureAllLoaded });
-  const olderState = useRef({ hasMoreOlder, loadingOlder, olderLoadError, onLoadOlder });
-  olderState.current = { hasMoreOlder, loadingOlder, olderLoadError, onLoadOlder };
+  const olderState = useRef({ active, loading, loadError, hasMoreOlder, loadingOlder, olderLoadError, onLoadOlder });
+  olderState.current = { active, loading, loadError, hasMoreOlder, loadingOlder, olderLoadError, onLoadOlder };
+  /**
+   * Guards against duplicate automatic `onLoadOlder` calls before React commits
+   * `loadingOlder = true` (e.g. an upward wheel event followed immediately by
+   * its scroll event, or consecutive resize/effect passes).
+   */
+  const olderLoadRequested = useRef(false);
+  const requestLoadOlder = useCallback((manual = false): boolean => {
+    const older = olderState.current;
+    if (!older.onLoadOlder || older.loading || older.loadError != null || older.loadingOlder) return false;
+    if (manual) {
+      if (!older.hasMoreOlder && !older.olderLoadError) return false;
+    } else {
+      if (!older.active || !older.hasMoreOlder || older.olderLoadError || olderLoadRequested.current) return false;
+    }
+    olderLoadRequested.current = true;
+    older.onLoadOlder();
+    return true;
+  }, []);
+  const maybeAutoLoadOlder = useCallback(() => {
+    const older = olderState.current;
+    if (!older.active || older.loading || older.loadError != null) return;
+    if (!older.hasMoreOlder || older.loadingOlder || older.olderLoadError || !older.onLoadOlder || olderLoadRequested.current) return;
+    const el = scroller.current;
+    if (!el) return;
+    const emptyTail = turnList.current.length === 0;
+    const underfilled = el.clientHeight > 0 && el.scrollHeight <= el.clientHeight;
+    const unpinnedNearTop = !pinned.current && el.clientHeight > 0 && el.scrollTop < LOAD_OLDER_THRESHOLD_PX;
+    if (emptyTail || underfilled || unpinnedNearTop) {
+      requestLoadOlder();
+    }
+  }, [requestLoadOlder]);
   const prevHeadTurn = useRef<{ key: string | undefined; top: number }>({ key: undefined, top: 0 });
 
   const follow = useCallback((on: boolean) => {
@@ -553,10 +586,17 @@ export const Chat = memo(function Chat({
       const box = event.target instanceof Element && event.target.closest("[data-chat-scrollbox]");
       return box && box.scrollHeight > box.clientHeight;
     };
+    const canAutoLoadOlder = () => {
+      const older = olderState.current;
+      return older.active && !older.loading && older.loadError == null && older.hasMoreOlder && !older.olderLoadError;
+    };
     const onWheel = (e: WheelEvent) => {
       pendingJump.current = null;
       lastPromptNav.current = null;
-      if (e.deltaY < 0 && el.scrollTop > 0 && !insideScrollableMessage(e)) follow(false);
+      if (e.deltaY < 0 && !insideScrollableMessage(e)) {
+        if (el.scrollTop > 0 || canAutoLoadOlder()) follow(false);
+        if (el.scrollTop < LOAD_OLDER_THRESHOLD_PX) requestLoadOlder();
+      }
     };
     const onTouchStart = (e: TouchEvent) => {
       pendingJump.current = null;
@@ -566,7 +606,10 @@ export const Chat = memo(function Chat({
     const onTouchMove = (e: TouchEvent) => {
       const y = e.touches[0]?.clientY;
       if (y == null || touchY == null) return;
-      if (y > touchY + 2 && el.scrollTop > 0 && !insideScrollableMessage(e)) follow(false);
+      if (y > touchY + 2 && !insideScrollableMessage(e)) {
+        if (el.scrollTop > 0 || canAutoLoadOlder()) follow(false);
+        if (el.scrollTop < LOAD_OLDER_THRESHOLD_PX) requestLoadOlder();
+      }
       touchY = y;
     };
     const onTouchEnd = () => {
@@ -581,7 +624,10 @@ export const Chat = memo(function Chat({
         pendingJump.current = null;
         lastPromptNav.current = null;
       }
-      if (up && el.scrollTop > 0 && !insideScrollableMessage(e)) follow(false);
+      if (up && !insideScrollableMessage(e)) {
+        if (el.scrollTop > 0 || canAutoLoadOlder()) follow(false);
+        if (el.scrollTop < LOAD_OLDER_THRESHOLD_PX) requestLoadOlder();
+      }
     };
     const onReaderScroll = () => {
       pendingJump.current = null;
@@ -610,6 +656,9 @@ export const Chat = memo(function Chat({
       const heightChanged = el.scrollHeight !== lastHeight;
       lastTop.current = top;
       lastHeight = el.scrollHeight;
+      if (top >= LOAD_OLDER_THRESHOLD_PX && !olderState.current.loadingOlder) {
+        olderLoadRequested.current = false;
+      }
       const dist = el.scrollHeight - top - el.clientHeight;
       if (dist < NEAR_BOTTOM_PX) smoothToBottomUntil.current = 0;
       if (moved < 0 && (dragging || (!heightChanged && dist >= NEAR_BOTTOM_PX)) && dist >= 1) follow(false);
@@ -617,11 +666,8 @@ export const Chat = memo(function Chat({
       // Not the reader's doing (they would be unpinned by now): back to the bottom.
       else if (moved < 0 && pinned.current && dist >= 1 && Date.now() >= smoothToBottomUntil.current) pinToBottom();
       // User scrolled upward near the top of a tail-loaded conversation: fetch the next older page.
-      if (moved < 0 && !pinned.current && top < 240) {
-        const older = olderState.current;
-        if (older.hasMoreOlder && !older.loadingOlder && !older.olderLoadError && older.onLoadOlder) {
-          older.onLoadOlder();
-        }
+      if (moved < 0 && !pinned.current && top < LOAD_OLDER_THRESHOLD_PX) {
+        requestLoadOlder();
       }
       readView();
     };
@@ -652,7 +698,7 @@ export const Chat = memo(function Chat({
       window.removeEventListener("pointercancel", onPointerUp);
       el.removeEventListener("scroll", onScroll);
     };
-  }, [follow, pinToBottom, readView]);
+  }, [follow, pinToBottom, readView, requestLoadOlder]);
 
   // Heights change without a commit: re-pin after layout, before paint.
   useLayoutEffect(() => {
@@ -664,11 +710,57 @@ export const Chat = memo(function Chat({
       if (pinned.current && Date.now() >= smoothToBottomUntil.current) pinToBottom();
       // The scroller gained a size (its tab came on screen) or changed it.
       readView();
+      maybeAutoLoadOlder();
     });
     ro.observe(el);
     ro.observe(c);
     return () => ro.disconnect();
-  }, [pinToBottom, readView, measure]);
+  }, [pinToBottom, readView, measure, maybeAutoLoadOlder]);
+
+  // Reset the duplicate-call guard when an older-page read settles or the head
+  // changes, then auto-load if the tail is empty, underfilled, or still near top.
+  const prevOlderTracking = useRef<{
+    sessionId: string;
+    tabId: string | undefined;
+    loadingOlder: boolean;
+    hasMoreOlder: boolean;
+    olderLoadError: string | null;
+    turns: Transcript["turns"];
+    headTurnKey: string | undefined;
+  }>({
+    sessionId,
+    tabId,
+    loadingOlder,
+    hasMoreOlder,
+    olderLoadError,
+    turns,
+    headTurnKey: hasMoreOlder || loadingOlder ? turns[0]?.key : undefined,
+  });
+  useEffect(() => {
+    const prev = prevOlderTracking.current;
+    const trackHead = hasMoreOlder || prev.hasMoreOlder || loadingOlder || prev.loadingOlder;
+    const headTurnKey = !trackHead ? undefined : prev.turns === turns ? prev.headTurnKey : turns[0]?.key;
+    if (
+      prev.sessionId !== sessionId
+      || prev.tabId !== tabId
+      || (prev.loadingOlder && !loadingOlder)
+      || prev.hasMoreOlder !== hasMoreOlder
+      || prev.olderLoadError !== olderLoadError
+      || prev.headTurnKey !== headTurnKey
+    ) {
+      olderLoadRequested.current = false;
+    }
+    prevOlderTracking.current = {
+      sessionId,
+      tabId,
+      loadingOlder,
+      hasMoreOlder,
+      olderLoadError,
+      turns,
+      headTurnKey,
+    };
+    maybeAutoLoadOlder();
+  }, [active, loading, loadError, hasMoreOlder, loadingOlder, olderLoadError, onLoadOlder, sessionId, tabId, turns, maybeAutoLoadOlder]);
 
   // New content while pinned keeps the bottom in view.
   useLayoutEffect(() => {
@@ -1037,13 +1129,7 @@ export const Chat = memo(function Chat({
                 <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
                 <span className="truncate">Couldn't load earlier messages. Try again.</span>
               </span>
-              {onLoadOlder && <Button variant="secondary" size="xs" className="shrink-0" onClick={() => { follow(false); onLoadOlder(); }}>Retry</Button>}
-            </div>
-          ) : hasMoreOlder && onLoadOlder ? (
-            <div className="mb-4 flex justify-center" data-testid="chat-load-earlier">
-              <Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => { follow(false); onLoadOlder(); }}>
-                Load earlier messages
-              </Button>
+              {onLoadOlder && <Button variant="secondary" size="xs" className="shrink-0" onClick={() => { follow(false); requestLoadOlder(true); }}>Retry</Button>}
             </div>
           ) : null)}
           <div ref={topSpacer} data-spacer aria-hidden style={{ height: turnTops[start] }} />

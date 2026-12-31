@@ -186,10 +186,11 @@ interface OptimisticOrigin {
   newSessionSectionId: string | null;
 }
 const optimisticOrigins = new Map<string, OptimisticOrigin>();
-function set(patch: Partial<State>) {
+function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean }) {
+  const membershipUnchanged = options?.membershipUnchanged === true;
   // Preserve pending optimistic sessions across background `listSessions` refreshes.
   let sessionsPatch = patch.sessions;
-  if (sessionsPatch && optimisticOrigins.size > 0) {
+  if (sessionsPatch && !membershipUnchanged && optimisticOrigins.size > 0) {
     const incomingIds = new Set(sessionsPatch.map((session) => session.id));
     const missingOptimistic = state.sessions.filter(
       (session) => optimisticOrigins.has(session.id) && !incomingIds.has(session.id),
@@ -200,16 +201,18 @@ function set(patch: Partial<State>) {
   }
   const next = { ...state, ...patch, ...(sessionsPatch ? { sessions: sessionsPatch } : {}) };
   // Background deletion/archival must not replace another destination or an explicit draft.
-  const previous = state.sessions.find((session) => session.id === state.selectedSessionId);
-  if (sessionsPatch && previous && !("selectedSessionId" in patch)) {
-    const selected = sessionsPatch.find((session) => session.id === previous.id);
-    if (!selected || (!previous.archived && selected.archived)) {
-      next.selectedSessionId = null;
-      next.view = "welcome";
+  if (sessionsPatch && !membershipUnchanged && !("selectedSessionId" in patch)) {
+    const previous = state.sessions.find((session) => session.id === state.selectedSessionId);
+    if (previous) {
+      const selected = sessionsPatch.find((session) => session.id === previous.id);
+      if (!selected || (!previous.archived && selected.archived)) {
+        next.selectedSessionId = null;
+        next.view = "welcome";
+      }
     }
   }
   if ((patch.view && patch.view !== "welcome") || patch.selectedSessionId || patch.selectedCloudWorkspace) next.closedWorkspaceSessionId = null;
-  if (sessionsPatch && next.closedWorkspaceSessionId && !sessionsPatch.some((session) => session.id === next.closedWorkspaceSessionId && !session.archived && !session.worktreeRemoved)) next.closedWorkspaceSessionId = null;
+  if (sessionsPatch && !membershipUnchanged && next.closedWorkspaceSessionId && !sessionsPatch.some((session) => session.id === next.closedWorkspaceSessionId && !session.archived && !session.worktreeRemoved)) next.closedWorkspaceSessionId = null;
   // Clear the draft destination when navigating away, not in React cleanup
   // (Strict Mode also runs cleanup when a workspace first mounts).
   if ((patch.view && patch.view !== "new") || patch.selectedSessionId) next.newSessionPreset = null;
@@ -231,7 +234,9 @@ function set(patch: Partial<State>) {
   if ("selectedProject" in patch && !("selectedCloudProject" in patch)) next.selectedCloudProject = null;
   // Selecting a session or another view leaves the cloud workspace.
   if (!("selectedCloudWorkspace" in patch) && ("selectedSessionId" in patch || "view" in patch)) next.selectedCloudWorkspace = null;
-  const activeTabs = patch.sessions ? new Set(next.sessions.flatMap((session) => session.tabs.map((tab) => tab.id))) : null;
+  const activeTabs = patch.sessions && !membershipUnchanged
+    ? new Set(next.sessions.flatMap((session) => session.tabs.map((tab) => tab.id)))
+    : null;
   const removedTabs = activeTabs ? state.sessions.flatMap((session) =>
     session.tabs.filter((tab) => !activeTabs.has(tab.id)).map((tab) => tab.id),
   ) : [];
@@ -240,7 +245,9 @@ function set(patch: Partial<State>) {
   if (shownChanged) reportShownSession(next.selectedSessionId);
   if (removedTabs.length) forgetClosedTabViews(removedTabs);
   if (patch.sessions) {
-    setArchivedTerminalSessions(patch.sessions.filter((session) => session.archived).map((session) => session.id));
+    if (!membershipUnchanged) {
+      setArchivedTerminalSessions(patch.sessions.filter((session) => session.archived).map((session) => session.id));
+    }
     syncSessionActivity(next.sessions);
   }
   for (const l of listeners) l();
@@ -421,7 +428,14 @@ export function upsertSession(s: SessionEntry) {
     prev != null &&
     (prev.tabs.length !== s.tabs.length ||
       prev.tabs.some((tab, idx) => s.tabs[idx]?.status !== tab.status));
-  set({ sessions });
+  const membershipUnchanged =
+    prev != null &&
+    closed.length === 0 &&
+    prev.archived === s.archived &&
+    prev.worktreeRemoved === s.worktreeRemoved &&
+    prev.tabs.length === s.tabs.length &&
+    prev.tabs.every((tab, idx) => s.tabs[idx]?.id === tab.id);
+  set({ sessions }, membershipUnchanged ? { membershipUnchanged: true } : undefined);
   if (tabStatusChanged) syncSessionTabStatus(s.id, s.tabs);
   // After the list changed, so no view of a closed tab is left to ask for its terminal again.
   if (closed.length) queueMicrotask(() => dropTabTerminals(closed));
@@ -575,15 +589,29 @@ export function removeSessions(ids: string[]) {
 }
 
 export function patchSession(id: string, patch: Partial<SessionEntry>) {
-  set({ sessions: state.sessions.map((s) => (s.id === id ? { ...s, ...patch } : s)) });
+  const membershipUnchanged =
+    !("id" in patch) &&
+    !("tabs" in patch) &&
+    !("archived" in patch) &&
+    !("worktreeRemoved" in patch);
+  set(
+    { sessions: state.sessions.map((s) => (s.id === id ? { ...s, ...patch } : s)) },
+    membershipUnchanged ? { membershipUnchanged: true } : undefined,
+  );
 }
 
 export function patchTab(sessionId: string, tabId: string, patch: Partial<TabEntry>) {
-  set({
-    sessions: state.sessions.map((s) =>
-      s.id === sessionId ? { ...s, tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)) } : s,
-    ),
-  });
+  const sessionIndex = state.sessions.findIndex((s) => s.id === sessionId);
+  if (sessionIndex < 0) return;
+  const session = state.sessions[sessionIndex];
+  const tabIndex = session.tabs.findIndex((t) => t.id === tabId);
+  if (tabIndex < 0) return;
+  const nextTabs = session.tabs.slice();
+  nextTabs[tabIndex] = { ...session.tabs[tabIndex], ...patch };
+  const nextSessions = state.sessions.slice();
+  nextSessions[sessionIndex] = { ...session, tabs: nextTabs };
+  const idChanged = "id" in patch && patch.id !== tabId;
+  set({ sessions: nextSessions }, idChanged ? undefined : { membershipUnchanged: true });
 }
 
 function focusProject(path: string | null, patch: Partial<State> = {}) {

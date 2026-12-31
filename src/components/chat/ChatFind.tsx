@@ -32,7 +32,9 @@ export function useChatFind({ root, scroller, transcript, footerHeight, hasMoreO
   const input = useRef<HTMLInputElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const [index] = useState(createChatSearchIndex);
-  const sections = useMemo(() => open ? index(transcript) : [], [index, transcript, open]);
+  const hasQuery = query.trim().length > 0;
+  // Defer indexing until the user enters a non-empty query so Cmd+F opens instantaneously.
+  const sections = useMemo(() => open && hasQuery ? index(transcript) : [], [index, transcript, open, hasQuery]);
   const matches = useMemo(() => searchTranscript(sections, query, { matchCase, includeToolOutput }), [sections, query, matchCase, includeToolOutput]);
   const current = Math.min(selected, Math.max(0, matches.length - 1));
   const active = open ? matches[current] : undefined;
