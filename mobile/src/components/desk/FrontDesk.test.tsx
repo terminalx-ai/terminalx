@@ -2,6 +2,7 @@
 import { deskWords } from "@terminalx/portable/desk";
 import { act, useCallback, useEffect, useMemo, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resetAnsweredForTests } from "@mobile/data/answered";
 import { buildDesk, NO_EXTRAS, type DeskThing } from "@mobile/data/desk";
 import type { HostApi, SessionSummary } from "@mobile/data/host-api";
 import type { BotsOverview } from "@mobile/data/bots";
@@ -21,7 +22,7 @@ vi.mock("lucide-react-native", async () => (await import("@mobile/ui/testing/kit
 
 const page = stage();
 let clock = 1_000_000;
-beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(clock); haptics.impactAsync.mockClear(); });
+beforeEach(() => { resetAnsweredForTests(); vi.useFakeTimers(); vi.setSystemTime(clock); haptics.impactAsync.mockClear(); });
 afterEach(() => { vi.useRealTimers(); clock += 1; });
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 

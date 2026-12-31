@@ -104,6 +104,20 @@ function kindOf(session: SessionSummary): DeskKind {
 }
 
 /**
+ * What a session wants of this person, or null: the one rule for the desk and for the Live Activity, so that both
+ * count the same. A run that is through and only waits for its merge is finished work, not a question.
+ */
+export function sessionNeed(session: SessionSummary): DeskKind | null {
+  return session.archived || onlyToMerge(session) || sessionColumn(activityOf(session)) !== "needs" ? null : kindOf(session);
+}
+export const sessionWorks = (session: SessionSummary) => !session.archived && !onlyToMerge(session) && sessionColumn(activityOf(session)) === "working";
+/** Why it waits, where that is not a request with words of its own. */
+export function needWords(session: SessionSummary, rowWords: string): string {
+  if (waits(session)) return statusOf(session).id === "setup_failed" ? "The agent could not start" : rowWords;
+  return session.pipeline?.note?.trim() || rowWords;
+}
+
+/**
  * The row of a chat that waits, on the tab that waits. A row's own tab is the most urgent one the list shows, and
  * the list leaves a team's workers out: a worker's question is still asked in the worker's tab.
  */
@@ -249,22 +263,22 @@ export function buildDesk({ hosts, cloud = [], tickets = [], cloudWorking = 0, n
   let working = cloudWorking;
   for (const host of hosts) {
     const away = isAway(host);
-    const rows = chatRows([...host.sessions]).filter((row) => !row.archived);
+    const rows = chatRows([...host.sessions], "", now).filter((row) => !row.archived);
     const live = (host.extras.runs ?? []).filter((run) => !OVER.has(run.state));
     for (const row of rows) {
       const { session } = row;
-      const column = sessionColumn(activityOf(session));
-      if (column === "working") working += 1;
+      if (sessionWorks(session)) working += 1;
+      // Put aside, its finished work is not offered again before its time. One that waits is never aside (`isSetAside`).
+      if (row.aside) continue;
       if (onlyToMerge(session) || readyToReview(session, now)) { ready.push({ id: session.id, source: "chat", hostId: host.id, place: host.name, away, title: row.title, time: row.time, row, facts: readyFacts(session) }); continue; }
-      if (column !== "needs") continue;
+      const kind = sessionNeed(session);
+      if (!kind) continue;
       const at = onWaitingTab(row);
       const tab = session.tabs.find((candidate) => candidate.id === at.tabId);
       const piece = live.flatMap((run) => run.pieces.filter((candidate) => candidate.worker?.sessionId === session.id).map((candidate) => ({ run, candidate })))[0];
-      const kind = kindOf(session);
-      const { status } = row.status;
       (waits(session) ? chats : stopped).push({
         id: session.id, source: "chat", hostId: host.id, place: host.name, away, row: at, title: row.title, kind,
-        words: waits(session) ? (status.id === "setup_failed" ? "The agent could not start" : row.status.words) : session.pipeline?.note?.trim() || row.status.words,
+        words: needWords(session, row.status.words),
         detail: null,
         about: [`session:${session.id}`],
         holds: piece ? 1 + heldBy(piece.run, piece.candidate.id) : 1,

@@ -397,14 +397,14 @@ describe("answering an agent's question (#979)", () => {
     await expect(api.answerQuestions("session", "tab", "q1", answers)).resolves.toEqual({ answered: true });
     expect(request).toHaveBeenLastCalledWith("questions.respond", { sessionId: "session", tabId: "tab", requestId: "q1", answers });
     // Skip is an empty answer set.
-    await api.answerQuestions("session", "tab", "q1", {});
-    expect(request).toHaveBeenLastCalledWith("questions.respond", { sessionId: "session", tabId: "tab", requestId: "q1", answers: {} });
+    await api.answerQuestions("session", "tab", "q2", {});
+    expect(request).toHaveBeenLastCalledWith("questions.respond", { sessionId: "session", tabId: "tab", requestId: "q2", answers: {} });
 
     // The Mac, or another device, answered first.
     request.mockResolvedValueOnce({ ok: false, refusal: { code: "unavailable", message: "internal: that question is no longer open" } });
-    await expect(api.answerQuestions("session", "tab", "q1", answers)).resolves.toEqual({ answered: false, message: "internal: that question is no longer open" });
+    await expect(api.answerQuestions("session", "tab", "q3", answers)).resolves.toEqual({ answered: false, message: "internal: that question is no longer open" });
     request.mockResolvedValueOnce({ ok: true, value: {} });
-    await expect(api.answerQuestions("session", "tab", "q1", answers)).resolves.toEqual({ answered: false, message: "The host did not answer this question." });
+    await expect(api.answerQuestions("session", "tab", "q3", answers)).resolves.toEqual({ answered: false, message: "The host did not answer this question." });
   });
 });
 

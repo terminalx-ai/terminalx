@@ -1,3 +1,4 @@
+import { answerOnce } from "./answered";
 import { mediaExtensionForMime } from "./media-types";
 import { MEDIA_BLOCK_BYTES, startMediaStream, type MediaStream } from "./media-stream";
 import { Buffer } from "buffer";
@@ -349,6 +350,10 @@ export interface SessionSummary {
   pinned?: boolean;
   /** Archived on the Mac (PRO-629). Only present when `includeArchived: true` is requested; absent from older Macs. */
   archived?: boolean;
+  /** Put aside by the person until a time, or until it wants them. Absent when it is not, and from older computers. */
+  setAside?: import("@terminalx/portable/setAside").SetAsideMark | null;
+  /** The session that started this one, whose mark holds for it too. Absent when none did, and from older computers. */
+  parentId?: string | null;
   /** Recently closed tabs of this session that can be reopened via `session.reopenTab` (PRO-629). */
   closedTabs?: ClosedTabSummary[];
   /**
@@ -374,6 +379,8 @@ export interface SessionSummary {
     markedUnread?: boolean;
     /** When the tab was last active (RFC 3339); absent from older Macs. */
     modified?: string;
+    /** When something was last said in it (RFC 3339). Only sent for a session that is set aside. */
+    lastMessageAt?: string | null;
   }[];
 }
 
@@ -1564,9 +1571,11 @@ export class HostApi {
   }
 
   async respondPermission(sessionId: string, tabId: string, requestId: string, optionId: string): Promise<{ answered: true } | { answered: false; message: string }> {
-    const result = await this.connection.request<{ status?: string }>("permission.respond", { sessionId, tabId, requestId, optionId });
-    if (result.ok && result.value.status === "answered") return { answered: true };
-    return { answered: false, message: result.ok ? "The host did not answer this request." : result.refusal.message };
+    return answerOnce({ sessionId, tabId, requestId }, async () => {
+      const result = await this.connection.request<{ status?: string }>("permission.respond", { sessionId, tabId, requestId, optionId });
+      if (result.ok && result.value.status === "answered") return { answered: true };
+      return { answered: false, message: result.ok ? "The host did not answer this request." : result.refusal.message };
+    });
   }
 
   /**
@@ -1576,9 +1585,11 @@ export class HostApi {
    * device answered first comes back as the Mac's own message.
    */
   async answerQuestions(sessionId: string, tabId: string, requestId: string, answers: Record<string, string>): Promise<{ answered: true } | { answered: false; message: string }> {
-    const result = await this.connection.request<{ status?: string }>("questions.respond", { sessionId, tabId, requestId, answers });
-    if (result.ok && result.value.status === "answered") return { answered: true };
-    return { answered: false, message: result.ok ? "The host did not answer this question." : result.refusal.message };
+    return answerOnce({ sessionId, tabId, requestId }, async () => {
+      const result = await this.connection.request<{ status?: string }>("questions.respond", { sessionId, tabId, requestId, answers });
+      if (result.ok && result.value.status === "answered") return { answered: true };
+      return { answered: false, message: result.ok ? "The host did not answer this question." : result.refusal.message };
+    });
   }
 
   /** Start the tab's agent in its terminal, as opening the desktop's terminal view does; a native Codex tab moves there for good. */

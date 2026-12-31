@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import { noteAnswered, resetAnsweredForTests } from "@mobile/data/answered";
 import type { HostApi } from "@mobile/data/host-api";
 import type { ChatRow } from "@mobile/data/session-list";
 import { WAITING_READS, useWaitingAsks } from "@mobile/data/use-waiting-asks";
@@ -11,6 +12,7 @@ vi.mock("@mobile/ui/theme", async (actual) => (await import("@mobile/ui/testing/
 vi.mock("lucide-react-native", async () => (await import("@mobile/ui/testing/kit")).namedIcons());
 
 const page = stage();
+beforeEach(resetAnsweredForTests);
 
 const row = (id: string, over: Partial<ChatRow> = {}) => ({
   key: id, session: { id }, tabId: `${id}-tab`, title: `Session ${id}`, needsYou: true, archived: false, time: 1, tabs: [],
@@ -42,6 +44,20 @@ it("asks for the approval in the list, answers that session's tab, and stops ask
   await page.press(page.byId("allow-a"));
   expect(api.respondPermission).toHaveBeenCalledExactlyOnceWith("a", "a-tab", "ask-a", "yes");
   expect(page.byId("allow-a")).toBeNull();
+});
+
+it("stops asking when the request was answered from a notification, and asks the next one", async () => {
+  const next = permission("a");
+  next.events[0]!.payload = { ...next.events[0]!.payload, requestId: "ask-next", input: { command: "git push next" } } as never;
+  const api = host();
+  await page.show(<List api={api} rows={[row("a"), row("b")]} />);
+  expect(page.byId("allow-a")).not.toBeNull();
+  // The transcript still has the answered one when it is read again.
+  api.tail.mockImplementation(async () => ({ events: [...permission("a").events, ...next.events] }));
+  noteAnswered({ sessionId: "a", tabId: "a-tab", requestId: "ask-a" });
+  await vi.waitFor(() => expect(page.byId("session-row-a")!.textContent).toContain("git push next"));
+  expect(page.byId("allow-b")).not.toBeNull();
+  expect(api.respondPermission).not.toHaveBeenCalled();
 });
 
 it("keeps every session's question when they arrive one after another", async () => {

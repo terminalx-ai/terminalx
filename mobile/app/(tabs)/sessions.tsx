@@ -1,13 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, AppState, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
-import { ArrowRightLeft, CalendarClock, ChevronDown, ChevronRight, CircleDot, Layers, ListChecks, MoreHorizontal, Pin, Plus, RotateCw, Search, X } from "lucide-react-native";
+import { ArrowRightLeft, CalendarClock, ChevronDown, ChevronRight, CircleDot, Layers, ListChecks, MoreHorizontal, Moon, Pin, Plus, RotateCw, Search, X } from "lucide-react-native";
 import type { SessionDeletePreflight, SessionSummary } from "@mobile/data/host-api";
 import {
   chatRows,
   isCloudRow,
   isQuick,
+  ASIDE_SECTION,
   listSections,
+  sessionsAside,
   LIVE_STATUS_FILTERS,
   liveStatusCounts,
   liveStatusFromSectionKey,
@@ -38,6 +40,7 @@ import {
 } from "@mobile/state/unified-dashboard";
 import type { HostPoolSnapshot } from "@mobile/transport/host-pool";
 import type { DeskThing, ReadyThing } from "@mobile/data/desk";
+import { useNow } from "@mobile/state/bots";
 import { usePhoneDesk, type DeskForeground } from "@mobile/state/desk";
 import { SETTLED_FOR_MS } from "@mobile/components/desk/desk-rows";
 import { FrontDesk, READY_SHOWN, upTo } from "@mobile/components/desk/FrontDesk";
@@ -88,7 +91,7 @@ const chosen: { filter: SessionListFilter; liveStatus: LiveStatusFilter; groupBy
   filter: "all",
   liveStatus: "all",
   groupBy: "project",
-  collapsed: new Set<string>(),
+  collapsed: new Set<string>([ASIDE_SECTION]),
 };
 const rememberFilter = (filter: SessionListFilter) => { chosen.filter = filter; };
 const rememberLiveStatus = (liveStatus: LiveStatusFilter) => { chosen.liveStatus = liveStatus; };
@@ -357,7 +360,11 @@ function SessionsScreen() {
   const [menuOpen, setMenuOpen] = useState(false);
   // Words typed in the search: results stay by project, pinned ones among them with their pin.
   const querying = query.trim().length > 0;
-  const rows = useMemo(() => chatRows(allSessions, query), [allSessions, query]);
+  // A set-aside session comes back at its time, also while nothing else changes in the list.
+  const now = useNow();
+  const asideNow = useMemo(() => [...sessionsAside(allSessions, now)].sort().join(" "), [allSessions, now]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `asideNow` says that the rows would be read differently by now
+  const rows = useMemo(() => chatRows(allSessions, query), [allSessions, asideNow, query]);
   const cloudRows = useMemo(() => pinnedCloudRows(snapshot, pins.cloud), [pins.cloud, snapshot]);
   const counts = useMemo(() => sessionFilterCounts(rows), [rows]);
   const liveCounts = useMemo(
@@ -1212,20 +1219,22 @@ function SessionsScreen() {
                 </Pressable>
               );
             }
-            if (section.key === PINNED_SECTION) {
-              // Pinned, with a pin as the Mac's sidebar draws it (02.04).
+            if (section.key === PINNED_SECTION || section.key === ASIDE_SECTION) {
+              // Pinned, with a pin as the Mac's sidebar draws it (02.04); Set aside with its moon.
+              const pinned = section.key === PINNED_SECTION;
+              const Icon = pinned ? Pin : Moon;
               return (
                 <Pressable
-                  testID="section-header-pinned"
+                  testID={pinned ? "section-header-pinned" : "section-header-set-aside"}
                   accessibilityRole="button"
                   accessibilityState={{ expanded: !section.collapsed }}
-                  accessibilityLabel={`Pinned ${section.totalCount}`}
+                  accessibilityLabel={`${section.title} ${section.totalCount}`}
                   hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                   onPress={() => toggleSection(section.key)}
                   style={({ pressed }) => [styles.sectionLine, pressed && styles.sectionPressed]}
                 >
                   <Chevron size={14} color={palette.muted} strokeWidth={2} />
-                  <Pin size={12} color={palette.muted} strokeWidth={2} />
+                  <Icon size={12} color={palette.muted} strokeWidth={2} />
                   <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: palette.ink }]}>{section.title}</Text>
                   <Text style={[styles.sectionCount, { color: palette.faint }]}>{section.totalCount}</Text>
                 </Pressable>
