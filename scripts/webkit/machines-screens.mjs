@@ -113,7 +113,8 @@ const fixture = (settings, none = false) => `(() => {
 
   // Computers that can operate this Mac (Settings → Machines).
   answers.machines_host_status = { allowOperating: true, keepAwake: true, status: { enabled: true, hostKey: "ready", machineId: "host-1", listening: "0.0.0.0:6768", takesPort: true, phoneRoute: false,
-    computers: [{ id: "computer-1", label: "Paresh’s MacBook Air", platform: "macos", approvedAt: Date.parse("2026-11-03T09:00:00Z"), lastSeenAt: Date.now(), connected: true }],
+    computers: [{ id: "computer-1", label: "Paresh’s MacBook Air", platform: "macos", keyId: "synthetic-key-1", approvedAt: Date.parse("2026-11-03T09:00:00Z"), lastSeenAt: Date.now(), connected: true },
+      { id: "computer-2", label: "Studio workstation", platform: "linux", keyId: "synthetic-key-2", approvedAt: Date.parse("2026-11-03T09:00:00Z"), lastSeenAt: Date.now(), connected: false, disconnectedAt: Date.now() }],
     error: null, pending: null, code: null, pausedUntil: null } };
 
   // ---- Their runtimes.
@@ -435,18 +436,18 @@ try {
       await settings.getByTestId("ssh-fleet-section").scrollIntoViewIfNeeded();
       await take(page, "21.02-settings-machines-narrow");
       const narrow = await sshHeader();
-      // A computer's name went first when its buttons took the row.
+      // A computer's name went first when its key and buttons took the row: connected, and held off.
       const names = await settings.getByTestId("operating-computer").evaluateAll((rows) => rows.map((row) => {
         const name = row.querySelector(".truncate");
         const words = [...row.querySelectorAll("[data-testid^=computer-]")].map((word) => word.getBoundingClientRect());
         const buttons = [...row.querySelectorAll("button")].map((button) => button.getBoundingClientRect());
-        return { shown: name.getBoundingClientRect().width > 40, clear: words.every((word) => buttons.every((button) => word.right <= button.left || button.top >= word.bottom)) };
+        return { shown: name.clientWidth > 0 && name.scrollWidth <= name.clientWidth, clear: words.every((word) => buttons.every((button) => word.right <= button.left || button.top >= word.bottom)) };
       }));
       failed += report(`21.02 Settings → Machines (${mode})`, {
         ...common(m, ["Mac mini", "dev-server", "ci-box", "Studio", "Needs update", "Offline", "Computers that can operate this Mac", "Paresh’s MacBook Air"]),
         "the SSH hosts heading stands beside its buttons": wide.beside,
         "in a narrow window the SSH hosts heading has the whole width, above its buttons": narrow.below && Math.abs(narrow.text - narrow.row) < 1,
-        "in a narrow window a computer keeps its name, clear of its buttons": names.length > 0 && names.every((name) => name.shown && name.clear),
+        "in a narrow window a computer keeps its whole name, clear of its buttons": names.length === 2 && names.every((name) => name.shown && name.clear),
       }, { small: m.small, wide, narrow, names });
       await page.close();
     }

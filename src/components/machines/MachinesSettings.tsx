@@ -553,6 +553,7 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
     setConfirming(false);
   };
   const label = keyLabel(computer.keyId);
+  const key = label && <span className="shrink-0 font-mono text-xs text-faint">{label}</span>;
   const held = computer.disconnectedAt != null;
   return (
     <li className={cn(card, "flex-wrap")} data-testid="operating-computer">
@@ -571,7 +572,7 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
         </div>
         <div className="truncate text-xs text-muted-foreground">{computerLine(computer)}</div>
       </div>
-      {label && <span className="shrink-0 font-mono text-xs text-faint">{label}</span>}
+      {confirming && key}
       {confirming ? (
         <div className="flex w-full flex-wrap items-center gap-2 pb-1 pl-8" role="group" aria-label={`Revoke ${computer.label}`}>
           <span className="mr-auto min-w-0 text-xs text-muted-foreground">
@@ -588,7 +589,9 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
           </Button>
         </div>
       ) : (
+        // The key goes below with the buttons in a narrow row, so the name keeps the line.
         <div className="ms-auto flex shrink-0 items-center gap-3">
+          {key}
           {held ? (
             <Button size="sm" variant="outline" className="ml-1 shrink-0" disabled={busy} onClick={() => void letComputerBack(computer.id)}>
               Let back
