@@ -108,9 +108,10 @@ static CODE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)```.*?(?:```|$)|`[^`\n]*`").expect("valid code regex"));
 static DONE_MARKER: LazyLock<Marker> = LazyLock::new(|| Marker::new("done"));
 static BLOCKED_MARKER: LazyLock<Marker> = LazyLock::new(|| Marker::new("blocked"));
+static FAILED_MARKER: LazyLock<Marker> = LazyLock::new(|| Marker::new("failed"));
 
 /// Where a word in square brackets is a member's report, and not only talked about. The window
-/// reads it by the same rule: `parseDoneMarker` in src/lib/swarmBoard.ts.
+/// reads it by the same rule: `reportIn` in src/lib/swarmBoard.ts.
 struct Marker {
     /// At the start of a line, after the names it is for.
     first: Regex,
@@ -685,8 +686,19 @@ pub fn member_last_post_is_done(member: &SwarmMember, messages: &[SwarmBoardMess
             .is_some_and(|m| m.is_done && m.sender == member.name)
 }
 
+/// Whether `member`'s latest own post on the board says that it could not finish.
+fn member_last_post_is_failed(member: &SwarmMember, messages: &[SwarmBoardMessage]) -> bool {
+    member.last_post_seq > 0
+        && messages
+            .iter()
+            .rev()
+            .find(|m| m.seq <= member.last_post_seq)
+            .is_some_and(|m| m.seq == member.last_post_seq && m.sender == member.name && !m.is_done && parse_failed_marker(&m.text))
+}
+
 /// Whether `member` holds a slot under the swarm member cap. Killed members never do, and
-/// neither does a worker that is parked after a done report: it has finished and is idle.
+/// neither does a worker that is parked after it reported its work done, or that it could not
+/// finish it: it is idle.
 pub fn holds_member_slot(member: &SwarmMember, messages: &[SwarmBoardMessage]) -> bool {
     if !member.is_live() {
         return false;
@@ -696,7 +708,7 @@ pub fn holds_member_slot(member: &SwarmMember, messages: &[SwarmBoardMessage]) -
     }
     let parked = member.wake_mode != SwarmWakeMode::Working;
     let finished =
-        member.state == SwarmMemberState::Done || member_last_post_is_done(member, messages);
+        member.state == SwarmMemberState::Done || member_last_post_is_done(member, messages) || member_last_post_is_failed(member, messages);
     !(parked && finished)
 }
 
@@ -1544,9 +1556,14 @@ pub fn parse_blocked_marker(text: &str) -> bool {
     BLOCKED_MARKER.is_in(text)
 }
 
-/// Whether a member says with `message` that it is finished or stuck.
+/// Whether `text` says that its writer tried and could not do it: `[failed]`, by the rule of [`parse_done_marker`].
+pub fn parse_failed_marker(text: &str) -> bool {
+    FAILED_MARKER.is_in(text)
+}
+
+/// Whether a member says with `message` that it is finished, stuck, or could not finish.
 fn is_report(message: &SwarmBoardMessage) -> bool {
-    message.is_done || parse_blocked_marker(&message.text)
+    message.is_done || parse_blocked_marker(&message.text) || parse_failed_marker(&message.text)
 }
 
 /// Whether `message` is a control message (explicit flag or `"control"` tag).
@@ -2209,9 +2226,30 @@ impl SwarmInstance {
         if movable.is_empty() {
             return None;
         }
+        self.move_tasks(movable, "review", now)
+    }
+
+    /// `owner` could not finish: the open overview tasks that are its alone have failed. One it shares may still be
+    /// done by the others. What the coordinator publishes next overrides it.
+    fn fail_tasks_of(&mut self, owner: &str, now: &str) -> Option<PublishedSwarmOverview> {
+        if owner == "coordinator" {
+            return None;
+        }
+        let failed: Vec<usize> = self.overview.as_ref()?.overview.tasks.iter().enumerate()
+            .filter(|(_, t)| {
+                !t.owners.is_empty()
+                    && t.owners.iter().all(|o| normalize_handle(o) == owner)
+                    && matches!(t.state.as_deref(), None | Some("queued" | "active" | "blocked"))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if failed.is_empty() { None } else { self.move_tasks(failed, "failed", now) }
+    }
+
+    fn move_tasks(&mut self, tasks: Vec<usize>, to: &str, now: &str) -> Option<PublishedSwarmOverview> {
         let current = self.overview.as_mut()?;
-        for i in movable {
-            current.overview.tasks[i].state = Some("review".to_string());
+        for i in tasks {
+            current.overview.tasks[i].state = Some(to.to_string());
         }
         current.revision += 1;
         current.source = "host".to_string();
@@ -2295,7 +2333,8 @@ impl SwarmInstance {
                     continue;
                 }
                 // It answers what it was woken for, read or not. A message that came for it meanwhile it knows nothing
-                // of: that one stays unread, and wakes it after this turn.
+                // of: that one stays unread, and wakes it after this turn. Only what is for it, also when it waits for
+                // anything: after a turn, too, talk of others does not wake it.
                 let known = match self.wake_turns.get(&member.name) {
                     Some(&read) if member.last_read_seq <= read => member.last_read_seq.max(member.last_nudged_seq),
                     _ => member.last_read_seq,
@@ -3910,6 +3949,7 @@ impl SwarmManager {
 
         let mentions = extract_mentions(&text);
         let is_done = parse_done_marker(&text);
+        let is_failed = !is_done && parse_failed_marker(&text);
         let channel = options
             .channel
             .map(|c| normalize_channel(&c))
@@ -3952,6 +3992,8 @@ impl SwarmManager {
                 // waiting on the person stay open) and the live UI gets the new overview.
                 if is_done {
                     updated_overview = inst.advance_owned_tasks_to_review(&sender, &now);
+                } else if is_failed {
+                    updated_overview = inst.fail_tasks_of(&sender, &now);
                 }
                 let kept = inst.persist_state_files().and_then(|()| if updated_overview.is_some() { inst.persist_overview() } else { Ok(()) });
                 if let Err(error) = kept {
@@ -7132,6 +7174,9 @@ mod tests {
             let stuck = text.replace("[done]", "[blocked]");
             assert_eq!(parse_blocked_marker(&stuck), report, "{stuck:?}");
             assert!(!parse_done_marker(&stuck) && !parse_blocked_marker(text), "{text:?}");
+            let gave_up = text.replace("[done]", "[failed]");
+            assert_eq!(parse_failed_marker(&gave_up), report, "{gave_up:?}");
+            assert!(!parse_done_marker(&gave_up) && !parse_blocked_marker(&gave_up) && !parse_failed_marker(text), "{text:?}");
         }
     }
 
@@ -8356,6 +8401,16 @@ mod tests {
         ends();
         assert_eq!(wake(), None);
         assert_eq!(mgr.get_swarm_team(&id).unwrap().workers[0].last_read_seq, last);
+
+        // It reads a part of what waits, and posts: the rest still wakes it.
+        let third = post("alice", "@coordinator third");
+        assert_eq!(wake(), Some(third));
+        let fourth = post("alice", "@coordinator fourth");
+        let part = mgr.read_for_member_keeping_rest(&id, "coordinator", last, 1).unwrap();
+        assert_eq!((part.messages[0].seq, part.more), (third, true));
+        post("coordinator", "@alice the third is done");
+        ends();
+        assert_eq!(wake(), Some(fourth));
     }
 
     #[test]
@@ -8368,6 +8423,40 @@ mod tests {
         fs::remove_file(&checkpoint).unwrap();
         fs::create_dir(&checkpoint).unwrap();
         assert_eq!(mgr.read_for_member_keeping_rest(&id, "coordinator", 0, 100).unwrap().messages.len(), 1);
+    }
+
+    #[test]
+    fn a_worker_that_could_not_finish_tells_the_coordinator_and_leaves_its_place_and_its_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let id = mgr.create_swarm("failed", "test", "").unwrap().swarm_id;
+        for name in ["alpha", "beta"] {
+            mgr.add_worker(&id, name, "Worker", "m", SwarmWorkspaceMode::Inherit, "brief", None).unwrap();
+        }
+        let overview: SwarmOverviewInput = serde_json::from_value(serde_json::json!({
+            "version": 1, "threads": [{ "id": "t", "title": "T", "tasks": ["own", "shared", "done"] }],
+            "tasks": [
+                { "id": "own", "title": "Own", "owners": ["alpha"], "state": "active" },
+                { "id": "shared", "title": "Shared", "owners": ["alpha", "beta"], "state": "active" },
+                { "id": "done", "title": "Done", "owners": ["alpha"], "state": "done" },
+            ]
+        })).unwrap();
+        mgr.publish_overview(&id, overview).unwrap();
+        mgr.park(&id, "coordinator", 0, SwarmWakeMode::Mentions).unwrap();
+
+        // Without a name: it must reach the coordinator all the same.
+        let said = mgr.post_message(&id, "alpha", "[failed] The library has no such call. Nothing is changed.").unwrap();
+        assert_eq!(mgr.take_wake_if(&id, |m| m.name == "coordinator").unwrap().through, said.seq);
+        let states: Vec<_> = mgr.get_overview(&id).unwrap().unwrap().overview.tasks.into_iter().map(|t| t.state.unwrap()).collect();
+        assert_eq!(states, ["failed", "active", "done"]);
+        mgr.on_turn_finished(&id, "alpha", SwarmTurnOutcome::Completed).unwrap();
+        let slots = || {
+            let team = mgr.get_swarm_snapshot(&id).unwrap();
+            team.workers.iter().filter(|m| holds_member_slot(m, &team.messages)).map(|m| m.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(slots(), ["coordinator", "beta"], "it is idle, so another may work");
+        mgr.post_message(&id, "alpha", "Looking again").unwrap();
+        assert_eq!(slots(), ["coordinator", "alpha", "beta"], "only its last word counts");
     }
 
     #[test]

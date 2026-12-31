@@ -437,6 +437,46 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(groupOf("queued")).toBe("Working3");
   });
 
+  it("says of an agent that it could not finish or is stuck, wherever it works, and lets the person ask it to try again", async () => {
+    const [lead, like] = mockBoardState.workers;
+    const agent = (name: string, state: "waiting" | "working" | "killed" = "waiting") => ({ ...like, id: `m-${name}`, name, state, heldWake: null });
+    const say = (seq: number, sender: string, text: string) => ({ seq, sender, text, createdAt: "2026-12-03T18:20:00Z", mentions: [] });
+    const board = (gaveUp: "waiting" | "working" | "killed", more: ReturnType<typeof say>[] = []): SwarmBoardState => ({
+      ...mockBoardState,
+      workers: [lead, agent("gave-up", gaveUp), agent("stuck"), agent("free")],
+      messages: [say(1, "gave-up", "[failed] The library has no such call."), say(2, "stuck", "@coordinator [blocked] Which port?"), say(3, "free", "[done] Ready"), say(4, "coordinator", "@gave-up why did it [failed]?"), ...more],
+    });
+    const sent: string[] = [];
+    let refuse = true;
+    const onSendMessage = vi.fn(async (draft: { text: string }) => {
+      if (refuse) throw new Error("The background runtime is not attached.");
+      sent.push(draft.text);
+    });
+    const view = (state: SwarmBoardState) => <SwarmBoardView state={state} initialTab="members" onSendMessage={onSendMessage} />;
+    const { rerender } = render(view(board("waiting")));
+    const groupOf = (handle: string) => screen.getByTestId(`swarm-member-row-${handle}`).closest("section")?.querySelector("h3")?.textContent;
+    expect(["gave-up", "stuck", "free"].map(groupOf)).toEqual(["Held up2", "Held up2", "Ready for more1"]);
+    expect(screen.getByTestId("swarm-worker-gave-up-gave-up").textContent).toBe("Could not finish");
+    expect(within(screen.getByTestId("swarm-member-row-gave-up")).getByText(/The library has no such call/)).toBeTruthy();
+    expect(screen.queryByTestId("swarm-try-again-stuck"), "only for the one that gave up").toBeNull();
+
+    fireEvent.click(screen.getByTestId("swarm-try-again-gave-up"));
+    expect((await screen.findByRole("alert")).textContent).toBe("The background runtime is not attached.");
+    refuse = false;
+    fireEvent.click(screen.getByTestId("swarm-try-again-gave-up"));
+    await waitFor(() => expect(sent).toEqual(["@gave-up Try again. Read your last report first, and start from what stands now. If you need something for it, say what."]));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+
+    // At work again, or with another last word, it is no longer said; one that was taken off has no button.
+    rerender(view(board("working")));
+    expect(groupOf("gave-up")).toBe("Working1");
+    expect(screen.queryByTestId("swarm-try-again-gave-up")).toBeNull();
+    rerender(view(board("waiting", [say(5, "gave-up", "[done] It works now.")])));
+    expect(groupOf("gave-up")).toBe("Ready for more2");
+    rerender(view(board("killed")));
+    expect(screen.queryByTestId("swarm-try-again-gave-up")).toBeNull();
+  });
+
   it("offers the messages that are older than those it has, also when none of these fits the search", () => {
     const onLoadEarlier = vi.fn();
     const view = (props: Partial<Parameters<typeof SwarmBoardView>[0]> = {}, earlierMessages = 1200) => (

@@ -79,7 +79,9 @@ import {
   normalizeHandle,
   parseDoneMarker,
   tokenizeMessageContent,
-  workerStateWord,
+  TRY_AGAIN,
+  withLastReports,
+  workerWord,
   type MessageSegment,
   type PublishedSwarmOverview,
   type SwarmBoardState,
@@ -1615,7 +1617,7 @@ function ProgressDonut({ done, total }: { done: number; total: number }) {
 }
 
 export function SwarmBoardView({
-  state,
+  state: given,
   overview,
   hostStats,
   initialTab,
@@ -1656,6 +1658,7 @@ export function SwarmBoardView({
   readOnly = false,
   className,
 }: SwarmBoardViewProps) {
+  const state = useMemo(() => withLastReports(given), [given]);
   // Re-read the clock each minute so "updated N min ago" stays true while the board sits open.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -1748,6 +1751,7 @@ export function SwarmBoardView({
   });
   const [switchBusy, setSwitchBusy] = useState(false);
   const [killingWorker, setKillingWorker] = useState<string | null>(null);
+  const [tryingAgain, setTryingAgain] = useState<string | null>(null);
   /** Why the last try to add, switch or stop an agent failed, and where that is said: the form, or the agent's row. */
   const [actionFailed, setActionFailed] = useTeamState<{ at: string; why: string } | null>(state.swarmId, "actionFailed", null);
   const failedAt = (at: string) => (e: unknown) => setActionFailed({ at, why: errorMessage(e).replace(/^internal: /, "") });
@@ -2522,6 +2526,19 @@ export function SwarmBoardView({
       : effectiveHostStats.errors
     : 0;
 
+  const handleTryAgain = async (worker: SwarmWorker) => {
+    const handle = normalizeHandle(worker.name);
+    setActionFailed(null);
+    setTryingAgain(handle);
+    try {
+      await effectiveSendMessage?.({ text: `@${handle} ${TRY_AGAIN}`, mentions: [handle] });
+    } catch (e) {
+      failedAt(handle)(e);
+    } finally {
+      setTryingAgain(null);
+    }
+  };
+
   const renderMemberRow = (worker: SwarmWorker, isCoord = false) => {
     const handle = normalizeHandle(worker.name);
     const effectiveModel = getWorkerEffectiveModel(worker);
@@ -2616,7 +2633,7 @@ export function SwarmBoardView({
             {worker.state === "blocked" && (
               <span
                 aria-hidden
-                className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-muted-foreground ring-2 ring-background"
+                className={cn("absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background", worker.couldNotFinish ? "bg-destructive" : "bg-muted-foreground")}
               />
             )}
           </div>
@@ -2651,6 +2668,9 @@ export function SwarmBoardView({
               {/* This computer is where agents run unless said: only another place is named here. */}
               {place && <span data-testid={`swarm-worker-target-${handle}`}>{place}</span>}
               {waitingHandles?.has(handle) && <StateWord tone="attention">Needs you</StateWord>}
+              {worker.couldNotFinish && !isCoord && (
+                <span data-testid={`swarm-worker-gave-up-${handle}`}><StateWord tone="failed">{workerWord(worker)}</StateWord></span>
+              )}
               {held && (
                 <span data-testid={`swarm-worker-held-${handle}`} title={`Since ${formatMessageTime(held.since)}`} className="inline-flex items-center gap-1.5">
                   <StateWord tone={held.reason === "undelivered" ? "failed" : "neutral"}>
@@ -2680,6 +2700,16 @@ export function SwarmBoardView({
             )}
           </div>
         </div>
+
+        {/* In sight without unfolding: it is what the row asks for. */}
+        {worker.couldNotFinish && !isCoord && effectiveSendMessage && (
+          <div className="mt-2 ml-14 flex flex-wrap items-center gap-2">
+            <Button size="xs" variant="secondary" data-testid={`swarm-try-again-${handle}`} disabled={tryingAgain === handle} onClick={() => void handleTryAgain(worker)}>
+              Try again
+            </Button>
+            {actionFailed?.at === handle && !isExpandedRow && <p role="alert" className="text-xs text-destructive">{actionFailed.why}</p>}
+          </div>
+        )}
 
         {/* Subtle on-click action row (Switch model / Filter posts / Kill) */}
         {isExpandedRow && (
@@ -3355,7 +3385,7 @@ export function SwarmBoardView({
                         key={worker.id}
                         type="button"
                         data-testid={`swarm-worker-card-${handle}`}
-                        aria-label={`@${handle}, ${needsPerson(worker) ? "Needs you" : workerStateWord(worker.state)}`}
+                        aria-label={`@${handle}, ${needsPerson(worker) ? "Needs you" : workerWord(worker)}`}
                         aria-pressed={selected}
                         title={`@${handle}`}
                         onClick={() => setSelectedTeamHandle((prev) => (prev === handle ? null : handle))}
@@ -4408,7 +4438,7 @@ export function SwarmBoardView({
                     </p>
                     <p className="truncate font-mono text-xs text-muted-foreground">
                       {getWorkerEffectiveModel(inspectedWorker) || "default model"} ·{" "}
-                      {needsPerson(inspectedWorker) ? "Needs you" : workerStateWord(inspectedWorker.state)} · {inspectedWorkerMessages.length}{" "}
+                      {needsPerson(inspectedWorker) ? "Needs you" : workerWord(inspectedWorker)} · {inspectedWorkerMessages.length}{" "}
                       {inspectedWorkerMessages.length === 1 ? "message" : "messages"}
                     </p>
                   </div>

@@ -1481,7 +1481,15 @@ impl ControlService {
         let asked = since.filter(|since| *since > 0);
         let read = mgr.read_for_member_keeping_rest(&swarm_id, &member_name, asked.map_or(mark, |since| since.min(mark)), limit)
             // With no place named and nothing left to read, the newest.
-            .and_then(|read| if asked.is_none() && read.messages.is_empty() { mgr.newest_for_member(&swarm_id, &member_name, limit) } else { Ok(read) });
+            .and_then(|read| if asked.is_none() && read.messages.is_empty() { mgr.newest_for_member(&swarm_id, &member_name, limit) } else { Ok(read) })
+            // From an old place one answer may end before what is new. That comes first; asked again, it gets the old ones.
+            .and_then(|read| {
+                if asked.is_some() && read.more && read.messages.last().is_some_and(|last| last.seq <= mark) {
+                    let unread = mgr.read_for_member_keeping_rest(&swarm_id, &member_name, mark, limit)?;
+                    if !unread.messages.is_empty() { return Ok(unread); }
+                }
+                Ok(read)
+            });
 
         match read {
             Ok(read) => {
@@ -2251,6 +2259,13 @@ mod swarm_mcp_tests {
         let nudged = mgr.get_swarm_team(&swarm_id).unwrap().workers.iter().find(|m| m.name == "coordinator").unwrap().last_nudged_seq;
         assert_eq!(json!(nudged), part["head"], "it is woken for the rest at once");
         assert_eq!(texts(&read(json!({"since": part["head"]}))), ["@coordinator more 1", "@coordinator more 2"]);
+
+        // From an old place, with more in between than one answer holds: first what it has not read, then the old ones.
+        mgr.post_message(&swarm_id, "user", "@coordinator the newest").unwrap();
+        assert_eq!(texts(&read(json!({"since": 5}))), ["@coordinator the newest"]);
+        let old = read(json!({"since": 5}));
+        assert_eq!((old["messages"].as_array().unwrap().len(), &old["more"]), (cap, &json!(true)));
+        assert!(old["messages"][0]["seq"].as_u64().unwrap() < 10, "{}", old["messages"][0]);
     }
 
     #[test]

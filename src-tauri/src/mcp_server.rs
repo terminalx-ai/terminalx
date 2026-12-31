@@ -541,7 +541,7 @@ fn publish_overview_schema() -> Value {
     });
     json!({
         "type": "object",
-        "description": "Structured overview payload (version 1) for `publish_overview`. Unknown fields are rejected. When a worker posts a `[done]` report, its open tasks move to `review` automatically; publishing again overrides that.",
+        "description": "Structured overview payload (version 1) for `publish_overview`. Unknown fields are rejected. When a worker posts a `[done]` report, its open tasks move to `review` automatically, and after a `[failed]` report the ones it has alone move to `failed`; publishing again overrides that.",
         "required": ["version"],
         "additionalProperties": false,
         "properties": {

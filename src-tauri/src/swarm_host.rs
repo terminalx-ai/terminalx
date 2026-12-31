@@ -105,7 +105,7 @@ pub fn worker_dispatch_prompt_with_workspace(
 
 /// What a worker on this computer is told after its brief. Nothing it only writes in its chat is
 /// seen by the coordinator; a worker elsewhere is told its own way, since its answers are relayed.
-const REPORT_ON_THE_BOARD: &str = "@coordinator sees only what you post on the board, not this chat. When you are finished, call post_message with a short report that begins with [done] @coordinator. If you are stuck, post what you need, beginning with [blocked] @coordinator. Then call swarm_wait and end your turn.";
+const REPORT_ON_THE_BOARD: &str = "@coordinator sees only what you post on the board, not this chat. When you are finished, call post_message with a short report that begins with [done] @coordinator. If you are stuck, post what you need, beginning with [blocked] @coordinator. If you tried and could not do it, say what you tried and what stands now, beginning with [failed] @coordinator. Then call swarm_wait and end your turn.";
 
 /// Posted for a worker on this computer that did not get to the end of its turn.
 const STOPPED_AND_OFF: &str = "@coordinator My turn was stopped before it finished, and I was taken off the team.";
@@ -215,7 +215,7 @@ fn remote_wake_prompt(member: &str, messages: &[SwarmBoardMessage], through: u64
         if later > 0 {
             all.push(format!("{later} more message(s) for you did not fit in here and come after this turn."));
         }
-        all.push("Continue your assigned work and begin your report with [done], or with [blocked] if you are stuck.".to_string());
+        all.push("Continue your assigned work and begin your report with [done], with [blocked] if you are stuck, or with [failed] if you could not do it.".to_string());
         all.join("\n")
     };
     let start = |msg: &SwarmBoardMessage| format!("#{} @{}: ", msg.seq, msg.sender);
