@@ -179,4 +179,183 @@ describe("offlineCache (memory, AsyncStorage, and SQLite driver)", () => {
     expect(meta.get("schema_version")).toBe("2");
     expect(await migrated.readIndex()).toEqual([]);
   });
+
+  it("shards AsyncStorage rows so single writes, cold reads, and LRU evictions never touch unrelated entries", async () => {
+    const writes: { key: string; bytes: number }[] = [];
+    const reads: { key: string; bytes: number }[] = [];
+    const data = new Map<string, string>();
+    const storage: KeyValueStorageAdapter = {
+      async getItem(key) {
+        const value = data.get(key) ?? null;
+        reads.push({ key, bytes: value?.length ?? 0 });
+        return value;
+      },
+      async setItem(key, value) {
+        writes.push({ key, bytes: value.length });
+        data.set(key, value);
+      },
+      async removeItem(key) {
+        data.delete(key);
+      },
+    };
+
+    let clock = 1_000;
+    const store = createAsyncStorageOfflineCache(storage, { now: () => (clock += 100) });
+    await store.open();
+
+    // Seed 20 large transcripts (~20 KB each => ~400 KB total).
+    const big = "x".repeat(20_000);
+    for (let i = 0; i < 20; i++) {
+      await putCachedJson(store, { hostId: "h1", kind: "transcript", id: `t-${i}` }, { i, big });
+    }
+    await putCachedJson(store, { hostId: "h1", kind: "checkpoint", id: "cp-1" }, { seq: 42 });
+
+    // Single-key write writes ONLY that 1 shard + the tiny metadata index, never untouched entries.
+    writes.length = 0;
+    await putCachedJson(store, { hostId: "h1", kind: "transcript", id: "t-5" }, { i: 5, big: "y".repeat(20_000) });
+    expect(writes).toHaveLength(2);
+    const totalWriteBytes = writes.reduce((sum, w) => sum + w.bytes, 0);
+    expect(totalWriteBytes).toBeLessThan(30_000); // ~20 KB shard + ~2 KB index, vs ~400 KB monolithic
+    expect(writes.some((w) => w.key.includes('"t-0"'))).toBe(false);
+
+    // Cold reopen + single-key read reads ONLY the index + that 1 shard.
+    reads.length = 0;
+    const reopened = createAsyncStorageOfflineCache(storage);
+    await reopened.open();
+    const t5 = await getCachedJson<{ i: number; big: string }>(reopened, { hostId: "h1", kind: "transcript", id: "t-5" });
+    expect(t5?.i).toBe(5);
+    expect(t5?.big.startsWith("yyy")).toBe(true);
+    expect(reads).toHaveLength(2);
+    expect(reads.reduce((sum, r) => sum + r.bytes, 0)).toBeLessThan(30_000);
+
+    // Prune to small budget: evicts non-checkpoints oldest-first and writes ONLY the small index.
+    writes.length = 0;
+    const evicted = await reopened.pruneToMaxBytes(50_000);
+    expect(evicted).toBeGreaterThanOrEqual(18);
+    expect(writes).toHaveLength(1); // index only; surviving shards untouched
+    expect(writes[0].bytes).toBeLessThan(2_000);
+    expect(await getCachedJson<{ seq: number }>(reopened, { hostId: "h1", kind: "checkpoint", id: "cp-1" })).toEqual({ seq: 42 });
+  });
+
+  it("migrates legacy monolithic AsyncStorage blobs cleanly and preserves legacy data if migration storage fails", async () => {
+    const storage = createFakeStorage();
+    const legacyKey = "terminalx:offline-cache:v1";
+    const legacyBlob = JSON.stringify({
+      schemaVersion: 1,
+      rows: [
+        { hostId: "h1", kind: "session", id: "s-1", payload: JSON.stringify({ title: "Legacy 1" }), updatedAtMs: 100 },
+        { hostId: "h1", kind: "transcript", id: "t-1", payload: JSON.stringify({ text: "hello" }), updatedAtMs: 200 },
+      ],
+    });
+
+    // If storage fails during migration, legacy blob stays intact so zero cached data is lost.
+    storage.data.set(legacyKey, legacyBlob);
+    const failingStorage: KeyValueStorageAdapter = {
+      getItem: (key) => storage.getItem(key),
+      setItem: async () => { throw new Error("QuotaExceededError"); },
+      removeItem: (key) => storage.removeItem(key),
+    };
+    const failedOpen = createAsyncStorageOfflineCache(failingStorage);
+    await failedOpen.open();
+    expect(storage.data.has(legacyKey)).toBe(true);
+    expect(await getCachedJson(failedOpen, { hostId: "h1", kind: "session", id: "s-1" })).toEqual({ title: "Legacy 1" });
+
+    // Succeeding open migrates to sharded keys + index and deletes the legacy monolithic blob.
+    const migrated = createAsyncStorageOfflineCache(storage);
+    await migrated.open();
+    expect(storage.data.has(legacyKey)).toBe(false);
+    expect(storage.data.has(`${legacyKey}:index`)).toBe(true);
+    expect(await getCachedJson(migrated, { hostId: "h1", kind: "session", id: "s-1" })).toEqual({ title: "Legacy 1" });
+    expect(await getCachedJson(migrated, { hostId: "h1", kind: "transcript", id: "t-1" })).toEqual({ text: "hello" });
+
+    // Subsequent reopen reads directly from the sharded index and shards.
+    const reopened = createAsyncStorageOfflineCache(storage);
+    await reopened.open();
+    expect(await getCachedJson(reopened, { hostId: "h1", kind: "transcript", id: "t-1" })).toEqual({ text: "hello" });
+  });
+
+  it("recovers from corrupt index JSON, corrupt legacy blobs, missing shards, and corrupt entry JSON", async () => {
+    const storage = createFakeStorage();
+    const prefix = "terminalx:offline-cache:v1";
+
+    // Corrupt index JSON recovers cleanly.
+    storage.data.set(`${prefix}:index`, "{not valid json");
+    const store1 = createAsyncStorageOfflineCache(storage);
+    await store1.open();
+    expect(await store1.readIndex()).toEqual([]);
+
+    // Corrupt legacy blob recovers cleanly.
+    storage.data.clear();
+    storage.data.set(prefix, "corrupt-legacy{{{");
+    const store2 = createAsyncStorageOfflineCache(storage);
+    await store2.open();
+    expect(await store2.readIndex()).toEqual([]);
+
+    // Write two entries, corrupt one shard payload, delete the other shard externally.
+    await putCachedJson(store2, { hostId: "h1", kind: "session", id: "bad-json" }, { ok: true });
+    await putCachedJson(store2, { hostId: "h1", kind: "session", id: "missing-shard" }, { ok: true });
+    await putCachedJson(store2, { hostId: "h1", kind: "session", id: "good" }, { ok: true });
+
+    storage.data.set(`${prefix}:row:${JSON.stringify(["h1", "session", "bad-json"])}`, "{corrupt-entry");
+    storage.data.delete(`${prefix}:row:${JSON.stringify(["h1", "session", "missing-shard"])}`);
+
+    const reopened = createAsyncStorageOfflineCache(storage);
+    await reopened.open();
+    expect(await getCachedJson(reopened, { hostId: "h1", kind: "session", id: "bad-json" })).toBeNull();
+    expect(await getCachedJson(reopened, { hostId: "h1", kind: "session", id: "missing-shard" })).toBeNull();
+    expect(await getCachedJson(reopened, { hostId: "h1", kind: "session", id: "good" })).toEqual({ ok: true });
+    // Missing shard was dropped from the in-memory index after detection.
+    const idx = await reopened.readIndex();
+    expect(idx[0].rows.map((r) => r.id)).toEqual(["bad-json", "good"]);
+  });
+
+  it("keeps in-memory and persisted state consistent on quota failure and concurrent writes", async () => {
+    const storage = createFakeStorage();
+    let failWrites = false;
+    const flakyStorage: KeyValueStorageAdapter = {
+      getItem: (key) => storage.getItem(key),
+      setItem: async (key, value) => {
+        if (failWrites) throw new Error("QuotaExceededError");
+        await storage.setItem(key, value);
+      },
+      removeItem: (key) => storage.removeItem(key),
+    };
+
+    const store = createAsyncStorageOfflineCache(flakyStorage);
+    await Promise.all([store.open(), store.open()]);
+    await putCachedJson(store, { hostId: "h1", kind: "session", id: "s1" }, { v: 1 });
+
+    // Quota failure rejects and leaves in-memory state unchanged.
+    failWrites = true;
+    await expect(putCachedJson(store, { hostId: "h1", kind: "session", id: "s2" }, { v: 2 })).rejects.toThrow("QuotaExceededError");
+    failWrites = false;
+    expect(await getCachedJson(store, { hostId: "h1", kind: "session", id: "s1" })).toEqual({ v: 1 });
+    expect(await getCachedJson(store, { hostId: "h1", kind: "session", id: "s2" })).toBeNull();
+
+    // Concurrent applies serialize without clobbering index entries.
+    await Promise.all([
+      putCachedJson(store, { hostId: "h1", kind: "session", id: "c1" }, { n: 1 }),
+      putCachedJson(store, { hostId: "h1", kind: "session", id: "c2" }, { n: 2 }),
+      putCachedJson(store, { hostId: "h1", kind: "session", id: "c3" }, { n: 3 }),
+    ]);
+
+    // Same key in deletes + upserts keeps the upserted value.
+    await store.apply({
+      deletes: [{ hostId: "h1", kind: "session", id: "c2" }],
+      upserts: [{ hostId: "h1", kind: "session", id: "c2", payload: JSON.stringify({ n: 22 }), updatedAtMs: 500 }],
+    });
+
+    // Rename host moves shards and cleans up old shard keys.
+    await store.renameHost("h1", "h2");
+    expect(await store.read("h1", ["session"])).toEqual([]);
+    const reopened = createAsyncStorageOfflineCache(storage);
+    await reopened.open();
+    const rows = await reopened.read("h2", ["session"]);
+    expect(rows.map((r) => r.id)).toEqual(["c1", "c2", "c3", "s1"]);
+    expect(JSON.parse(rows.find((r) => r.id === "c2")!.payload)).toEqual({ n: 22 });
+
+    // Clear removes all shards and index keys.
+    await reopened.clear();
+    expect(storage.data.size).toBe(0);
+  });
 });
