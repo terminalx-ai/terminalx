@@ -1,6 +1,7 @@
 import { cleanup, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  applyReviewedFilesBatch,
   buildCombinedDiffModel,
   buildDiffHunks,
   buildSplitRows,
@@ -421,6 +422,50 @@ describe("ReviewedFilesState with content-hash invalidation", () => {
     expect(result.current).toBe(first);
     expect(result.current.getStatus).toBe(first.getStatus);
     expect(result.current.markAll).toBe(first.markAll);
+    expect(result.current.applyBatch).toBe(first.applyBatch);
+  });
+
+  it("applies bulk reviewed marks and removals in a single storage write and skips no-ops", () => {
+    const data = new Map<string, string>();
+    const setItem = vi.fn((k: string, v: string) => { data.set(k, v); });
+    const storage = { getItem: (k: string) => data.get(k) ?? null, setItem };
+    const store = createReviewedFilesStore("ws-batch", storage, () => 9_000);
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    // Pure helper preserves state reference on empty or no-op updates.
+    const empty = createReviewedFilesState("ws-batch", 100);
+    expect(applyReviewedFilesBatch(empty, {})).toBe(empty);
+    expect(applyReviewedFilesBatch(empty, { unmark: ["missing.ts"] })).toBe(empty);
+    expect(applyReviewedFilesBatch(empty, { mark: [{ path: "", contentHash: "h" }] })).toBe(empty);
+
+    // Store skips storage write and notification on a no-op batch.
+    store.applyBatch({ unmark: ["nonexistent.ts"] });
+    expect(setItem).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+
+    // Marking 100 files in one batch produces one write and one subscriber notification.
+    const files = Array.from({ length: 100 }, (_, i) => ({
+      path: `src/f-${i}.ts`,
+      contentHash: `h-${i}`,
+    }));
+    store.applyBatch({ mark: files });
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getProgress(files).reviewedCount).toBe(100);
+
+    // Mixed mark and unmark batch applies both atomically in one write.
+    setItem.mockClear();
+    listener.mockClear();
+    store.applyBatch({
+      mark: [{ path: "src/new.ts", contentHash: "h-new" }],
+      unmark: ["src/f-0.ts", "src/f-1.ts"],
+    });
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getStatus("src/f-0.ts", "h-0").reviewed).toBe(false);
+    expect(store.getStatus("src/f-1.ts", "h-1").reviewed).toBe(false);
+    expect(store.getStatus("src/new.ts", "h-new").reviewed).toBe(true);
   });
 });
 

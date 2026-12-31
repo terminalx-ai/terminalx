@@ -1150,6 +1150,44 @@ export function markAllFilesReviewed(
   return { ...state, records: nextRecords, updatedAt: now };
 }
 
+export interface ReviewedFileBatchUpdate {
+  readonly mark?: ReadonlyArray<{ path: string; contentHash: string }>;
+  readonly unmark?: ReadonlyArray<string>;
+}
+
+/** Applies a batch of reviewed-file additions and removals in a single state transition. */
+export function applyReviewedFilesBatch(
+  state: ReviewedFilesState,
+  update: ReviewedFileBatchUpdate,
+  now = Date.now(),
+): ReviewedFilesState {
+  const mark = update.mark;
+  const unmark = update.unmark;
+  if ((!mark || mark.length === 0) && (!unmark || unmark.length === 0)) return state;
+  let nextRecords: Record<string, ReviewedFileRecord> | null = null;
+  if (mark) {
+    for (const file of mark) {
+      if (!file.path || !file.contentHash) continue;
+      if (!nextRecords) nextRecords = { ...state.records };
+      nextRecords[file.path] = {
+        path: file.path,
+        contentHash: file.contentHash,
+        reviewedAt: now,
+      };
+    }
+  }
+  if (unmark) {
+    for (const path of unmark) {
+      const current = nextRecords ?? state.records;
+      if (!(path in current)) continue;
+      if (!nextRecords) nextRecords = { ...state.records };
+      delete nextRecords[path];
+    }
+  }
+  if (!nextRecords) return state;
+  return { ...state, records: nextRecords, updatedAt: now };
+}
+
 export function clearReviewedFiles(
   state: ReviewedFilesState,
   now = Date.now(),
@@ -1258,6 +1296,7 @@ export interface ReviewedFilesStore {
   unmarkReviewed(path: string): void;
   toggleReviewed(path: string, contentHash: string): void;
   markAll(files: ReadonlyArray<{ path: string; contentHash: string }>): void;
+  applyBatch(update: ReviewedFileBatchUpdate): void;
   clear(): void;
   getStatus(path: string, contentHash: string): ReviewedFileStatus;
   getProgress(files: ReadonlyArray<{ path: string; contentHash: string }>): ReviewedProgress;
@@ -1337,6 +1376,7 @@ export function createReviewedFilesStore(
     unmarkReviewed: (path) => commit(unmarkFileReviewed(state, path, now())),
     toggleReviewed: (path, contentHash) => commit(toggleFileReviewed(state, path, contentHash, now())),
     markAll: (files) => commit(markAllFilesReviewed(state, files, now())),
+    applyBatch: (update) => commit(applyReviewedFilesBatch(state, update, now())),
     clear: () => commit(clearReviewedFiles(state, now())),
     getStatus: (path, contentHash) => getReviewedFileStatus(state, path, contentHash),
     getProgress: (files) => getReviewedProgress(state, files),
@@ -1386,6 +1426,7 @@ export function useReviewedFiles(
       unmarkReviewed: store.unmarkReviewed,
       toggleReviewed: store.toggleReviewed,
       markAll,
+      applyBatch: store.applyBatch,
       clear: store.clear,
     }),
     [state, progress, getStatus, store, markAll],
