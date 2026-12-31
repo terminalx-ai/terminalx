@@ -79,19 +79,21 @@ pub(super) fn account_labels(value: &mut Value, session: &SessionEntry, accounts
 /// Agents uses ("Claude account", "ChatGPT account", "API key"); `None` when
 /// that cannot be told. This machine's own login is asked of the agent's CLI.
 fn login_method(accounts: &mut Accounts, harness: &str, id: &str, own_login: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    let listed = accounts.of(harness).and_then(|listed| listed.accounts.iter().find(|account| account.id == id));
+    let base = crate::structured_chat::vendor_cloud::local_harness_for_cloud(harness).unwrap_or(harness);
+    let listed = accounts.of(base).and_then(|listed| listed.accounts.iter().find(|account| account.id == id));
     match listed {
         Some(account) if !account.local && account.kind == Kind::ApiKey => Some("API key".into()),
-        Some(account) if !account.local => Some(if harness == "codex" { "ChatGPT account" } else { "Claude account" }.into()),
+        Some(account) if !account.local => Some(if base == "codex" { "ChatGPT account" } else { "Claude account" }.into()),
         // An account the machine no longer lists starts on its own login.
-        _ => own_login(harness),
+        _ => own_login(base),
     }
 }
 
 /// The login method of the machine's own login of `harness`, from its CLI.
 fn own_login(harness: &str) -> Option<String> {
-    let path = crate::harness::offered().into_iter().find(|agent| agent.id == harness).and_then(|agent| agent.path);
-    crate::harness::readiness::check_binary(harness, path).login_method
+    let base = crate::structured_chat::vendor_cloud::local_harness_for_cloud(harness).unwrap_or(harness);
+    let path = crate::harness::offered().into_iter().find(|agent| agent.id == base).and_then(|agent| agent.path);
+    crate::harness::readiness::check_binary(base, path).login_method
 }
 
 /// `session.usage`: the usage report `terminalx sessions usage` prints, each
