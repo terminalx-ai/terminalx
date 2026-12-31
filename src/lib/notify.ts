@@ -33,6 +33,7 @@ import {
   type AttentionFocusTarget,
 } from "@/lib/attentionPolicy";
 import { playCoalescedTone, type CoalescedChimeOptions } from "@/lib/notificationAudio";
+import { islandSpeaks, startIsland } from "@/lib/islandLive";
 import { flashNotificationTarget } from "@/lib/paneFlash";
 import { getTerminalState, selectSessionTab, setActiveTerminal, setSelectedAgent } from "@/lib/terminal";
 
@@ -515,6 +516,11 @@ export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: Tab
     // The other window has the reader, or this is not the window that sends banners.
     if (!sendsBanner()) return;
     raised = { sessionId: session.id, tabId: tab.id };
+    // The island opens with the request itself: a banner beside it would only say it again.
+    if (islandSpeaks()) {
+      if (!systemWakeGrace.isSuppressed()) playSound(kind);
+      return;
+    }
     void dispatchDesktopBanner({
       title,
       subtitle: session.title,
@@ -1009,6 +1015,7 @@ export function startNotifications() {
     /* storage unavailable */
   }
   subscribeSessions(refreshBadge);
+  startIsland(() => !looking() && !presenceElsewhere()?.focused);
   // Join requests for any shared session, heard whichever session is on screen.
   // Only the main window listens, so one window speaks for each request.
   onJoinRequest(noteShareRequest);
