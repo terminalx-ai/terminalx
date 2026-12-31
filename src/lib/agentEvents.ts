@@ -97,6 +97,8 @@ interface StoredLog extends TabLog {
 }
 /** Maximum number of inactive (0-listener, non-streaming) tab logs retained in memory. */
 export const MAX_INACTIVE_TAB_LOGS = 20;
+/** Turns asked for at once when all of a chat is read; the runtime gives no more (`MAX_TAIL_TURNS`). */
+const ALL_OLDER_PAGE_TURNS = 50;
 /** Cap simultaneous local history IPC reads so startup bursts never exhaust runtime slots. */
 export const MAX_CONCURRENT_HISTORY_READS = 3;
 const logs = new Map<string, StoredLog>();
@@ -742,7 +744,8 @@ export async function loadTab(sessionId: string, tabId: string, resetGeneration?
     return existing.promise;
   }
   const priority = Boolean(listeners.get(k)?.size);
-  log.heldPieces = [];
+  const held: AgentEvent[] = [];
+  log.heldPieces = held;
   const promise = (async () => {
     let page: EventsTailPage;
     try {
@@ -768,6 +771,9 @@ export async function loadTab(sessionId: string, tabId: string, resetGeneration?
     await promise;
   } finally {
     if (inflightLoads.get(k) === entry) inflightLoads.delete(k);
+    // A read that was dropped shows nothing: what was kept for it would only pile up. A newer read keeps its own.
+    const current = logs.get(k);
+    if (current?.heldPieces === held) current.heldPieces = undefined;
   }
 }
 
@@ -829,8 +835,10 @@ export async function loadOlderTabEvents(sessionId: string, tabId: string): Prom
 }
 
 /**
- * Page backwards until all remaining older events are loaded (used on demand
- * by Find in chat, transcript copy, past conversation views, and handoff chains).
+ * Read all remaining older events (used on demand by Find in chat, transcript
+ * copy, past conversation views, and handoff chains). They are added in one
+ * go: a chat is built again from its start whenever something is put before
+ * it, so adding page by page took a long chat ever longer.
  * Awaits any in-flight older-page fetch and retries past a stale prior error.
  */
 export async function loadAllOlderTabEvents(sessionId: string, tabId: string): Promise<void> {
@@ -838,29 +846,66 @@ export async function loadAllOlderTabEvents(sessionId: string, tabId: string): P
   const initial = logs.get(k);
   if (!initial || !initial.hasMoreOlder) return;
   const token = historyReadToken(initial);
-  for (let pages = 0; pages < 500; pages++) {
-    const beforeStep = logs.get(k);
-    if (
-      !beforeStep
-      || beforeStep.admission !== token.incarnation
-      || beforeStep.admission.generation !== token.generation
-      || !beforeStep.hasMoreOlder
-    ) {
-      return;
-    }
-    const added = await loadOlderTabEvents(sessionId, tabId);
-    const afterStep = logs.get(k);
-    if (
-      !afterStep
-      || afterStep.admission !== token.incarnation
-      || afterStep.admission.generation !== token.generation
-      || !afterStep.hasMoreOlder
-      || afterStep.olderLoadError
-      || added === 0
-    ) {
-      return;
+  const own = () => {
+    const log = logs.get(k);
+    return log && log.admission === token.incarnation && log.admission.generation === token.generation ? log : undefined;
+  };
+  const begun = () => {
+    const read = inflightOlderLoads.get(k);
+    return read && read.incarnation === token.incarnation && read.generation === token.generation ? read.promise : undefined;
+  };
+  for (let read = begun(); read; read = begun()) await read;
+  const log = own();
+  if (log && (!log.hasMoreOlder || log.oldestLoadedSeq == null)) return;
+  if (log) {
+    let before = log.oldestLoadedSeq!;
+    log.loadingOlder = true;
+    log.olderLoadError = undefined;
+    touch(k, true);
+    const promise = (async () => {
+      const pages: AgentEvent[][] = [];
+      let last: EventsTailPage | undefined;
+      let failure: string | undefined;
+      try {
+        for (;;) {
+          const page = await runHistoryRead(true, () => fetchHistoryPage(sessionId, tabId, { before, limit: ALL_OLDER_PAGE_TURNS }));
+          if (!own()) return 0;
+          last = page;
+          pages.push(page.events);
+          const oldest = page.oldestSeq ?? page.events[0]?.seq;
+          const further = oldest != null && oldest < before;
+          if (further) before = oldest;
+          if (!page.hasMoreOlder || !page.events.length || !further) break;
+        }
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
+      }
+      const current = own();
+      if (!current) return 0;
+      current.loadingOlder = false;
+      current.olderLoadError = failure;
+      if (last) {
+        current.hasMoreOlder = last.hasMoreOlder && last.events.length > 0;
+        current.leadingConversation = current.hasMoreOlder ? (last.leadingConversation ?? null) : null;
+        current.oldestLoadedSeq = before;
+      }
+      const events = pages.reverse().flat();
+      if (events.length) mergeTabEvents(sessionId, tabId, events);
+      else touch(k, true);
+      return events.length;
+    })();
+    const entry = { incarnation: token.incarnation, generation: token.generation, promise };
+    inflightOlderLoads.set(k, entry);
+    try {
+      await promise;
+    } finally {
+      if (inflightOlderLoads.get(k) === entry) inflightOlderLoads.delete(k);
     }
   }
+  // History was read again meanwhile (a resume, a new connection), which dropped these reads. The chat is still
+  // the same one, and whoever asked still waits for all of it.
+  const now = logs.get(k);
+  if (now && now.admission === token.incarnation && now.admission.generation !== token.generation) await loadAllOlderTabEvents(sessionId, tabId);
 }
 
 /** Load a tab's full saved history (initial tail plus any remaining older pages). */
@@ -1207,11 +1252,16 @@ export function useTabLogProgressPast(sessionId: string, tabId: string, afterSeq
 
 let subscribed = false;
 let reconciling = false;
+/** The runtime was attached again during a reconcile, whose reads may be from before that. */
+let attachedMeanwhile = false;
 
 /** Read saved history again after suspension or a new live connection; never
  * send input or restart work. */
-export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolean }) {
-  if (reconciling) return;
+export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolean }): Promise<void> {
+  if (reconciling) {
+    attachedMeanwhile ||= !!options?.runtimeRestarted;
+    return;
+  }
   reconciling = true;
   for (const [k, log] of logs) {
     log.admission.generation++;
@@ -1256,7 +1306,8 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
       for (const tab of session.tabs) {
         const k = key(session.id, tab.id);
         const log = logs.get(k);
-        if (!log?.loaded || !listeners.get(k)?.size) continue;
+        // One on screen that is not loaded yet too: its first read was just invalidated, and nothing else asks again.
+        if (!log || !listeners.get(k)?.size) continue;
         log.heldPieces = [];
         reloads.push({ sessionId: session.id, tabId: tab.id, token: historyReadToken(log) });
       }
@@ -1266,15 +1317,26 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
         try {
           const page = await runHistoryRead(false, () => fetchHistoryPage(sessionId, tabId));
           admitHistoryRead(sessionId, tabId, token, page);
-        } catch {
+        } catch (error) {
           // Keep the existing conversation; a later resume retries the read.
-          const current = logs.get(key(sessionId, tabId));
-          if (current && current.admission === token.incarnation && current.admission.generation === token.generation) current.heldPieces = undefined;
+          const k = key(sessionId, tabId);
+          const current = logs.get(k);
+          if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) return;
+          current.heldPieces = undefined;
+          if (current.loaded) return;
+          // Nothing is shown yet: say that it failed, with its Retry, rather than load without end.
+          current.loaded = true;
+          current.loadError = error instanceof Error ? error.message : String(error);
+          touch(k, true);
         }
       }),
     );
   } finally {
     reconciling = false;
+  }
+  if (attachedMeanwhile) {
+    attachedMeanwhile = false;
+    await reconcileAgentEvents({ runtimeRestarted: true });
   }
 }
 
