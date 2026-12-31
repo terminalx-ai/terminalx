@@ -9,6 +9,7 @@ import { CLOUD_MAX_IMAGES } from "@/lib/cloudComposer";
 import { hasTextPreview, isDrawableImage, textSnippet, TEXT_PREVIEW_BYTES } from "./AttachmentPreview";
 import { admit, type Offered, type Refusal } from "@/lib/attachmentRules";
 import { announceAdmission } from "@/lib/attachmentNotices";
+import { carryAttachments, holdAttachments } from "@/lib/attachmentHandover";
 import { showError } from "@/lib/errorToasts";
 import { registerWindowDraft } from "@/lib/windowDrafts";
 import { registerFileDropTarget } from "@/lib/fileDrop";
@@ -225,17 +226,6 @@ async function pathPreview(facts: FileFacts): Promise<Pick<Attachment, "previewU
   return {};
 }
 
-/** Files handed to a tab whose view is not there yet to take them, and the views that are. */
-const carried = new Map<string, Attachment[]>();
-const takers = new Map<string, (items: Attachment[]) => void>();
-
-/** Puts files queued in one tab's composer into `tabId`'s, as a switch of agent does with what was typed. */
-function carryAttachments(tabId: string, items: Attachment[]) {
-  const take = takers.get(tabId);
-  if (take) take(items);
-  else carried.set(tabId, [...(carried.get(tabId) ?? []), ...items]);
-}
-
 /** A session tab owns its queue while the chat composer is unmounted in terminal view. */
 export function useAttachmentDraft(protectWindow = true, tabId?: string) {
   const [attachments, setAttachmentState] = useState<Attachment[]>([]);
@@ -267,17 +257,16 @@ export function useAttachmentDraft(protectWindow = true, tabId?: string) {
   ) : undefined, [protectWindow]);
   useLayoutEffect(() => {
     if (!tabId) return;
-    const take = (items: Attachment[]) => setAttachments((list) => [...list, ...items]);
-    takers.set(tabId, take);
-    const waiting = carried.get(tabId);
-    if (waiting) {
-      carried.delete(tabId);
-      take(waiting);
-    }
-    return () => {
-      if (takers.get(tabId) === take) takers.delete(tabId);
-    };
-  }, [setAttachments, tabId]);
+    return holdAttachments(tabId, {
+      take: (items) => setAttachments((list) => [...list, ...items]),
+      moveTo,
+      takeAll: () => {
+        const files = current.current;
+        if (files.length) setAttachments(() => []);
+        return files;
+      },
+    });
+  }, [setAttachments, moveTo, tabId]);
   // Keep the draft handle referentially stable across unrelated parent renders so
   // callbacks and Composer props do not churn when the attachment queue has not changed.
   return useMemo(

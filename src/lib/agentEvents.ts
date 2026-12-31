@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { agent, api, type EventsTailPage } from "@/lib/api";
+import { agent, api, type EventsTailPage, type HeldSnapshot } from "@/lib/api";
 import { getSessions, patchTab, refreshWorkspaces } from "@/lib/sessions";
 import { noteStatusChange } from "@/lib/notify";
 import { noteLocalComposerProgress } from "./composerSends";
@@ -64,6 +64,8 @@ export interface TabLog {
    */
   compactionContinuityKnown?: boolean;
   events: AgentEvent[];
+  /** The held follow-ups as the runtime had them at the last history read; `events` say what changed since. */
+  held?: HeldSnapshot;
   stream: StreamBlock[];
   /** The newest observed work, successful ending or recovery clear, including reconciled history. */
   lastProgressSeq?: number;
@@ -230,6 +232,7 @@ function flush() {
         prevCommitted.olderLoadError !== log.olderLoadError ||
         prevCommitted.compactionContinuityKnown !== log.compactionContinuityKnown ||
         (prevCommitted.events !== log.events && (prevCommitted !== EMPTY || log.events.length > 0)) ||
+        prevCommitted.held !== log.held ||
         prevCommitted.firstMessage !== log.firstMessage ||
         prevCommitted.firstTurnStartedAt !== log.firstTurnStartedAt ||
         prevCommitted.status !== log.status ||
@@ -247,6 +250,7 @@ function flush() {
             olderLoadError: log.olderLoadError,
             compactionContinuityKnown: log.compactionContinuityKnown,
             events: log.events,
+            held: log.held,
             stream: EMPTY.stream,
             lastProgressSeq: log.lastProgressSeq,
             status: log.status,
@@ -361,6 +365,7 @@ function admitHistoryRead(
   if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) return;
   current.compactionContinuityKnown = true;
   current.loadError = undefined;
+  if (page.held) current.held = page.held;
   // Merging clears the previews when the newest saved event is the reader's message.
   const previews = current.stream;
   const existingOldest = current.oldestLoadedSeq ?? current.events[0]?.seq;
@@ -648,6 +653,7 @@ export function applyEvent(ev: AgentEvent) {
   // from its last saved event again: its pieces are new.
   if (log.liveSeq !== undefined && ev.seq <= log.liveSeq && !transient(ev) && !log.events.some((known) => known.id === ev.id)) {
     log.liveSeq = undefined;
+    if (log.held && ev.seq <= log.held.seq) log.held = { ...log.held, seq: ev.seq - 1 };
   }
   // The send reply and the broadcast both carry the reader's own prompt, and
   // either may come second, after any number of the agent's events (#1284).
@@ -1226,6 +1232,9 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
       if (options?.runtimeRestarted) {
         log.lastProgressSeq = highestCommittedProgressSeq(log.events);
         log.liveSeq = undefined;
+        // The same for the held follow-ups: their next change has a seq of the new runtime.
+        const saved = log.events.reduce((seq, ev) => (transient(ev) ? seq : Math.max(seq, ev.seq)), 0);
+        if (log.held && log.held.seq > saved) log.held = { ...log.held, seq: saved };
       }
     }
     dirty.add(k);

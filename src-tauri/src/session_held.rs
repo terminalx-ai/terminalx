@@ -203,9 +203,9 @@ impl SessionManager {
         // Queue edits are durable before they are acknowledged, including a
         // claim made before typing. Roll back a partial append on disk-full.
         use std::io::Write;
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&rt.log_path)?;
+        let mut file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&rt.log_path)?;
         let before = file.metadata()?.len();
-        let line = format!("{}\n", serde_json::to_string(&event)?);
+        let line = format!("{}{}\n", crate::store::line_start(&mut file)?, serde_json::to_string(&event)?);
         if let Err(error) = file.write_all(line.as_bytes()).and_then(|()| file.sync_data()) {
             let _ = file.set_len(before);
             return Err(error.into());
@@ -276,9 +276,14 @@ impl SessionManager {
                 let held = self.save_held(&mut rt, queue)?;
                 return Ok(SendOutcome { queued: true, events: vec![held], in_input: false });
             }
-            if !rt.turn_open_for_prompts() {
-                // A fresh idle prompt is a normal send, even when an older
-                // queue is paused or the previous turn needs recovery.
+            // What no person sent takes its place behind what waits, and waits with it: in a queue a person paused, for
+            // an account switch, for the agent's program to take an earlier message, or in the moment between a turn's end
+            // and the next delivery.
+            let behind = !by_person && !send_now && (!rt.held_queue.items.is_empty()
+                || matches!(rt.held_queue.blocked(&rt), Some(Block::WaitingForCli)) || self.account_switch_holds_queue(&rt));
+            if !rt.turn_open_for_prompts() && !behind {
+                // A fresh idle prompt of a person is a normal send, even when an
+                // older queue is paused or the previous turn needs recovery.
                 drop(rt);
                 return self.send_held_admitted(&admission, session, tab, text, images, files, Some(send_now), by_person);
             }

@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { bindingText, joinKeycaps } from "@/lib/shortcuts";
 import {
   ArrowLeft,
@@ -52,6 +52,23 @@ export function typingElsewhere(card: Element | null): boolean {
     inVnc(active) ||
     !!active.closest('.editor-pane, [data-testid="browser-surface"], [role="tree"], [role="dialog"], [role="menu"], .diff-pane, [data-testid="conflict-view"]')
   );
+}
+
+/** How long a request is on screen before Return answers it. */
+const RETURN_ANSWERS_AFTER_MS = 500;
+
+/**
+ * Whether a key press is meant for this card. A card takes the focus as it appears, so the Return that answered
+ * the one before it, still held or pressed twice, would answer this one unread. `busy` is on while an answer to any
+ * request is on its way: a card that was there beside the answered one waits again too.
+ */
+export function useMeantForCard(takesKeys: boolean, busy = false) {
+  const shownAt = useRef(0);
+  useLayoutEffect(() => {
+    if (takesKeys && !busy) shownAt.current = performance.now();
+  }, [takesKeys, busy]);
+  return useCallback((event: { key: string; repeat: boolean }) =>
+    !event.repeat && (event.key !== "Enter" || performance.now() - shownAt.current >= RETURN_ANSWERS_AFTER_MS), []);
 }
 
 function field(input: unknown, ...names: string[]): string | null {
@@ -243,6 +260,7 @@ export function PermissionCard({
   const escKeys = useShortcutKeycaps()("session.interrupt");
   const secondHint = bindingText("mod+enter");
   const ref = useRef<HTMLDivElement>(null);
+  const meantForCard = useMeantForCard(takesKeys, busy);
 
   useEffect(() => {
     // Focus the card container rather than the affirmative Allow button so an
@@ -255,8 +273,10 @@ export function PermissionCard({
   }, []);
 
   // Escape denies, ahead of the interrupt it otherwise is: the turn is held on this card anyway.
-  const denyKey = useCallback(() => {
+  const denyKey = useCallback((event: KeyboardEvent) => {
     if (!deny || busy || blocked || hasEscapeOverlay() || inVnc(document.activeElement) || document.activeElement?.closest(".editor-pane")) return false;
+    // Taken all the same: passed on, a held Escape would stop the turn, and the request with it.
+    if (event.repeat) return true;
     onAnswer(deny.id);
     return true;
   }, [deny, busy, blocked, onAnswer]);
@@ -269,6 +289,7 @@ export function PermissionCard({
       if (event.defaultPrevented || event.isComposing || hasEscapeOverlay()) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target && (isEditable(target) || inTerminal(target) || inVnc(target) || target.closest(".editor-pane"))) return;
+      if (!meantForCard(event)) return;
       if (event.key === "Backspace" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && deny) {
         event.preventDefault();
         event.stopPropagation();
@@ -283,7 +304,7 @@ export function PermissionCard({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [takesKeys, busy, blocked, deny, secondOption, onAnswer]);
+  }, [takesKeys, busy, blocked, deny, secondOption, onAnswer, meantForCard]);
 
   const verb = verbFor(ask.toolName ?? "", files?.length);
   const subagentLabel = ask.agentType?.trim() || ask.agentId?.trim() || null;
@@ -319,7 +340,7 @@ export function PermissionCard({
       note={blocked ? blockedReason : null}
       onKeyDown={(event) => {
         if (!takesKeys || busy || blocked || !primaryOption) return;
-        if (event.target === ref.current && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (event.target === ref.current && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && meantForCard(event)) {
           event.preventDefault();
           onAnswer(primaryOption.id);
         }
@@ -388,6 +409,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
   escKeys: string[];
 }) {
   const { url, plan, agent } = cloudBrowserAskDetail(ask);
+  const meantForCard = useMeantForCard(takesKeys, busy);
   const blocked = !!blockedReason;
   const deny = denyOption(ask);
   const options = barOrder(ask.options ?? []);
@@ -423,7 +445,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
       note={blocked ? blockedReason : null}
       onKeyDown={(event) => {
         if (!takesKeys || busy || blocked || !primaryOption) return;
-        if (event.target === cardRef.current && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (event.target === cardRef.current && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && meantForCard(event)) {
           event.preventDefault();
           onAnswer(primaryOption.id);
         }
@@ -721,6 +743,8 @@ export function QuestionCard({
         if (typingElsewhere(cardRef.current)) return;
         if (target && target.closest("button, a")) return;
         event.preventDefault();
+        // One press, one step: held, it would run through every question and send.
+        if (event.repeat) return;
         advanceOrSubmit();
       }
     };

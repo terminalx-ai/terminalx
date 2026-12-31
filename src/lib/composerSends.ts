@@ -134,11 +134,19 @@ export function dismissComposerSendNotice(key: string) {
 /**
  * The draft once a message that was not sent has come back to it (#727):
  * alone in an empty draft, else ahead of what has been typed since, unless
- * that already holds it. Nothing typed is lost.
+ * that already holds it: as a paragraph of its own, or gone on with after a
+ * mark ("hello", then "hello, again"). The same words inside another sentence
+ * are not that message. Nothing typed is lost.
  */
 export function withReturned(draft: string, text: string): string {
-  if (!text || draft.includes(text)) return draft;
+  if (!text || `\n\n${draft.trim()}\n\n`.includes(`\n\n${text.trim()}\n\n`)) return draft;
+  if (draft.startsWith(text) && /^[^\s\p{L}\p{N}]/u.test(draft.slice(text.length))) return draft;
   return draft.trim() ? `${text}\n\n${draft}` : text;
+}
+
+/** Whether the draft has this message, back from a send that failed: it is sent from there. */
+export function draftHolds(draft: string, text: string): boolean {
+  return !!text.trim() && withReturned(draft, text) === draft;
 }
 
 /**

@@ -209,6 +209,18 @@ pub struct EventsTailPage {
     /// older runtime sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<LiveText>,
+    /// The newest page only: the held follow-ups. The change that says so can
+    /// be older than the page. An older runtime sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<HeldSnapshot>,
+}
+
+/// A tab's held follow-ups after its event `seq`: a later change is an event with a higher one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldSnapshot {
+    pub seq: u64,
+    pub held: held::Queue,
 }
 
 /// Select a contiguous newest-first suffix of events (strictly before `before` when set)
@@ -280,7 +292,7 @@ pub fn select_events_tail(
     }
     events.reverse();
     let oldest_seq = events.first().map(|event| event.seq);
-    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None })
+    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None, held: None })
 }
 
 /// Skip a JSON string starting at the opening `"` byte. Returns false if unterminated.
@@ -937,6 +949,7 @@ fn read_tail_page_from_disk(
                     oldest_seq: None,
                     leading_conversation: None,
                     live: None,
+                    held: None,
                 });
             }
             Err(_) => None,
@@ -956,6 +969,7 @@ fn read_tail_page_from_disk(
                 oldest_seq: None,
                 leading_conversation: None,
                 live: None,
+                held: None,
             });
         }
         Err(error) => return Err(error.into()),
@@ -1034,7 +1048,7 @@ fn read_tail_page_from_disk(
     }
     events.reverse();
     let oldest_seq = events.first().map(|event| event.seq);
-    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None })
+    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None, held: None })
 }
 
 #[cfg(test)]
@@ -3923,6 +3937,21 @@ fn pending_memory() -> std::time::Duration {
     PENDING_MEMORY
 }
 
+/// The answer to a structured request, whether it allows, and the word its card keeps. Words typed with a denial go
+/// with it: on a plan they are the changes asked for.
+fn structured_decision(tool: &str, option_id: &str, message: Option<&str>) -> (crate::structured_chat::provider::StructuredDecision, bool, String) {
+    use crate::structured_chat::provider::StructuredDecision;
+    match option_id {
+        "allow_session" | "allow_always" => (StructuredDecision::AllowSession, true, "Allowed for this session".into()),
+        "allow" | "allow_once" => (StructuredDecision::AllowOnce, true, "Allowed".into()),
+        _ => {
+            let message = message.map(str::trim).filter(|words| !words.is_empty()).map(String::from);
+            let label = if message.is_some() && tool == "ExitPlanMode" { "Requested changes" } else { "Denied" };
+            (StructuredDecision::Deny { message }, false, label.into())
+        }
+    }
+}
+
 /// What a terminal shows in place of an empty input box, for a person who has
 /// to deal with it: the question it asks, where that can be read. `words` are
 /// those of a first screen that is no list of choices.
@@ -6502,22 +6531,7 @@ impl SessionManager {
                 let _ = tx.send(Err(err.to_string()));
             }
             let mut rt = rt_arc.lock().unwrap();
-            if !steering_mid_turn {
-                rt.turn_open = false;
-                self.set_status(&mut rt, TabStatus::Idle);
-            }
-            if steered_in_turn {
-                rt.suppress_unarchive = require_live_portfolio_manager;
-                self.publish(
-                    &mut rt,
-                    Payload::PromptWithdrawn {
-                        prompt_seq: events[0].seq,
-                        unconfirmed: false,
-                    },
-                    None,
-                );
-                rt.suppress_unarchive = false;
-            }
+            self.structured_prompt_undelivered(&mut rt, events[0].seq, steering_mid_turn, require_live_portfolio_manager);
             if require_live_portfolio_manager {
                 self.cancel_shared_prompt(&mut rt, events[0].seq);
                 return Err(anyhow::Error::new(PortfolioRefusal(err.to_string())));
@@ -6533,6 +6547,26 @@ impl SessionManager {
             events,
             in_input: false,
         })
+    }
+
+    /// The structured agent did not take the message at `seq`. The turn it was
+    /// to start is over, and the chat says that it was not sent: its sender
+    /// has the text back, so it must not stand there as sent.
+    fn structured_prompt_undelivered(&self, rt: &mut TabRuntime, seq: u64, steering_mid_turn: bool, suppress_unarchive: bool) {
+        if !steering_mid_turn {
+            rt.turn_open = false;
+            self.set_status(rt, TabStatus::Idle);
+        }
+        rt.suppress_unarchive = suppress_unarchive;
+        self.publish(rt, Payload::PromptWithdrawn { prompt_seq: seq, unconfirmed: false }, None);
+        // A held follow-up stays in the queue and is sent from there: the
+        // message points to it, or the chat would offer to send it as well.
+        let sending = rt.held_queue.sending.clone();
+        let held = rt.held_queue.items.iter_mut().find(|item| sending.as_deref() == Some(item.id.as_str()));
+        if let Some(earlier) = held.and_then(|item| item.replaces.replace(seq)) {
+            self.publish(rt, Payload::PromptJoined { prompt_seq: earlier, into_seq: seq }, None);
+        }
+        rt.suppress_unarchive = false;
     }
 
     /// Returns true when the only pending runtime request(s) on a tab are
@@ -8752,7 +8786,15 @@ impl SessionManager {
     ) -> Result<EventsTailPage> {
         let live = before.is_none().then(|| self.live_text(session_id, tab_id));
         let page = self.read_events_tail(session_id, tab_id, before, limit, strip_copies)?;
-        Ok(EventsTailPage { live, ..page })
+        // Taken after the log was read, which is what restores the queue on a cold open.
+        let runtime = before.is_none()
+            .then(|| self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key_of(session_id, tab_id)).cloned())
+            .flatten();
+        let held = runtime.map(|runtime| {
+            let rt = runtime.lock().unwrap();
+            HeldSnapshot { seq: rt.seq, held: rt.held_queue.clone() }
+        });
+        Ok(EventsTailPage { live, held, ..page })
     }
 
     /// The text of a tab's answer still being written, and the newest seq the
@@ -14069,12 +14111,7 @@ impl SessionManager {
                 return Ok(());
             }
             Engine::StructuredStdio(_) => {
-                use crate::structured_chat::provider::StructuredDecision;
-                let (decision, allow, label) = match option_id {
-                    "allow_session" | "allow_always" => (StructuredDecision::AllowSession, true, "Allowed for this session".to_string()),
-                    "allow" | "allow_once" => (StructuredDecision::AllowOnce, true, "Allowed".to_string()),
-                    _ => (StructuredDecision::Deny { message: None }, false, "Denied".to_string()),
-                };
+                let (decision, allow, label) = structured_decision(&ask.tool_name, option_id, message);
                 self.structured_chat.respond_request(session_id, tab_id, request_id, decision)?;
                 (allow, label)
             }
@@ -20356,6 +20393,31 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Barrier;
+
+    #[test]
+    fn feedback_on_a_plan_reaches_a_structured_agent_with_the_denial() {
+        let told = |tool: &str, option: &str, message: Option<&str>| {
+            let (decision, allow, label) = structured_decision(tool, option, message);
+            let frame = crate::structured_chat::claude_stdio::build_control_response("req-1", &json!({}), None, &decision.into());
+            (allow, label, frame["response"]["response"].clone())
+        };
+        assert_eq!(
+            told("ExitPlanMode", "deny", Some("  use another database \n")),
+            (false, "Requested changes".to_string(), json!({"behavior": "deny", "message": "use another database"}))
+        );
+        assert_eq!(
+            told("Bash", "deny", Some("not on this branch")),
+            (false, "Denied".to_string(), json!({"behavior": "deny", "message": "not on this branch"}))
+        );
+        // Nothing typed is a plain denial.
+        for nothing in [None, Some(""), Some("  \n")] {
+            assert_eq!(
+                told("ExitPlanMode", "deny", nothing),
+                (false, "Denied".to_string(), json!({"behavior": "deny", "message": "Denied by the user"}))
+            );
+        }
+        assert!(told("ExitPlanMode", "allow", Some("ignored")).0);
+    }
 
     #[test]
     fn set_aside_signed_out_structured_retires_antigravity_and_non_codex_providers() {

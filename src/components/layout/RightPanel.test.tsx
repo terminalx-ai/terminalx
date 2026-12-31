@@ -1745,3 +1745,13 @@ it("updates hub overview incrementally across appended committed events without 
   expect(screen.getByTestId("hub-section-goals").textContent).not.toContain("Ship incremental panel");
   expect(screen.queryByTestId("hub-section-subagents")?.textContent ?? "").not.toContain("Verifier");
 });
+
+it("says so when an address from the launcher cannot be opened", async () => {
+  const { getErrorToasts, dismissError } = await import("@/lib/errorToasts");
+  openBrowserPageMock.mockRejectedValueOnce(new Error("the page process ended"));
+  render(<RightPanel cwd="/repo" isGit branch="main" terminals browser sessionId="session-open-url" />);
+  fireEvent.change(screen.getByTestId("hub-search-input"), { target: { value: "localhost:5173" } });
+  fireEvent.click(screen.getByTestId("hub-open-url"));
+  await waitFor(() => expect(getErrorToasts().map(({ action, cause }) => [action, cause])).toContainEqual(["Couldn’t open the page", expect.stringContaining("the page process ended")]));
+  for (const toast of getErrorToasts()) dismissError(toast.id);
+});

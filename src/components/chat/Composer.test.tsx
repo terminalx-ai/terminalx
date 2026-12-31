@@ -2486,3 +2486,22 @@ describe("composer textarea scrollbar gating", () => {
   });
 });
 
+it("keeps a draft in the composer and says why when no more can be stashed", async () => {
+  const drafts = await import("@/lib/composerDrafts");
+  const { getErrorToasts, dismissError } = await import("@/lib/errorToasts");
+  drafts.resetComposerDraftsForTest();
+  for (let at = 0; at < drafts.MAX_TOTAL_STASHES; at++) drafts.stashSessionDraft(`other-${at % 5}`, `draft ${at}`);
+  render(<TestComposer onSend={vi.fn()} />);
+  const field = screen.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: "one more" } });
+  fireEvent.keyDown(field, { key: "s", ctrlKey: true });
+  expect(field.value).toBe("one more");
+  expect(getErrorToasts().map(({ title }) => title)).toContain("Couldn't stash this draft");
+  // With room again it is stashed, and the notice goes.
+  drafts.popSessionStash("other-0");
+  fireEvent.keyDown(field, { key: "s", ctrlKey: true });
+  expect(field.value).toBe("");
+  expect(getErrorToasts().map(({ title }) => title)).not.toContain("Couldn't stash this draft");
+  for (const toast of getErrorToasts()) dismissError(toast.id);
+  drafts.resetComposerDraftsForTest();
+});

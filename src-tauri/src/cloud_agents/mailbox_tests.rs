@@ -31,6 +31,8 @@ struct FakeOps {
     interrupts: Mutex<u32>,
     pending: Mutex<Vec<String>>,
     decisions: Mutex<Vec<(String, String)>>,
+    /// The words that came with a decision.
+    decision_messages: Mutex<Vec<String>>,
     notes: Mutex<Vec<String>>,
     settings: Mutex<Vec<Settings>>,
     /// The tab's agent; empty means Claude Code.
@@ -116,6 +118,11 @@ impl AgentOps for FakeOps {
         let Some(at) = pending.iter().position(|id| id == request_id) else { return Err(DecisionError::NotPending) };
         pending.remove(at);
         self.decisions.lock().unwrap().push((request_id.into(), option_id.into()));
+        Ok(())
+    }
+    fn respond_with_message(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str, message: Option<&str>) -> Result<(), DecisionError> {
+        self.respond(session_id, tab_id, request_id, option_id)?;
+        self.decision_messages.lock().unwrap().extend(message.map(str::to_string));
         Ok(())
     }
     fn answer(&self, _: &str, _: &str, _: &str, _: HashMap<String, String>) -> Result<(), DecisionError> {
@@ -655,6 +662,15 @@ fn permission_decisions_apply_once_and_a_settled_request_is_rejected() {
     // A second command for the same request (another device) is definitely not applied.
     let late = handle(&h.agents, &lease(&h.agents, "c2", "permission-decision", json!({ "v": 1, "requestId": "req-1", "optionId": "deny" })));
     assert_eq!((late.outcome.as_str(), late.category.as_deref()), ("rejected", Some("request-not-pending")));
+}
+
+fn feedback_typed_on_a_plan_reaches_the_agent_with_the_denial() {
+    let h = harness();
+    h.ops.pending.lock().unwrap().push("plan-1".into());
+    let deny = lease(&h.agents, "c1", "permission-decision", json!({ "v": 1, "requestId": "plan-1", "optionId": "deny", "message": "use another database" }));
+    assert_eq!(handle(&h.agents, &deny).outcome, "applied");
+    assert_eq!(*h.ops.decisions.lock().unwrap(), vec![("plan-1".to_string(), "deny".to_string())]);
+    assert_eq!(*h.ops.decision_messages.lock().unwrap(), vec!["use another database".to_string()]);
 }
 
 fn unreadable_misrouted_unauthorized_or_unknown_commands_are_rejected_untouched() {
@@ -1587,6 +1603,7 @@ fn mailbox_batch_2() {
     a_turn_interrupted_by_a_restart_is_noted_once_until_something_else_is_said();
     a_turn_already_told_it_stopped_gets_no_restart_notice();
     permission_decisions_apply_once_and_a_settled_request_is_rejected();
+    feedback_typed_on_a_plan_reaches_the_agent_with_the_denial();
     unreadable_misrouted_unauthorized_or_unknown_commands_are_rejected_untouched();
     a_rotated_key_still_opens_queued_commands_within_its_grace();
     a_lost_ack_is_retried_with_the_same_token_and_bytes_and_stale_generation_polls_again();
