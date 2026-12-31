@@ -1,7 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionRowData } from "./SessionRowExtras";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { CalendarClock, CircleDot, Cloud, Folder, Home, Layers, LayoutList, Network, Plus, Puzzle, Search } from "@/icons";
+import { CalendarClock, CircleDot, Cloud, Folder, Home, Layers, LayoutList, Plus, Puzzle, Search } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -11,8 +11,8 @@ import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { githubAvatarUrl, useGithubIdentity } from "@/lib/githubIdentity";
 import { ariaKeyShortcut, useKeymap, type ShortcutId, joinKeycaps } from "@/lib/shortcuts";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
-import { Kbd, WithTooltip } from "@/components/ui/tooltip";
-import { openCloudVms, openNewTeam, openPortfolio, updateProject, useSessionStore } from "@/lib/sessions";
+import { Kbd } from "@/components/ui/tooltip";
+import { openCloudVms, openPortfolio, updateProject, useSessionStore } from "@/lib/sessions";
 import { usePortfolioNavIndicator } from "@/components/portfolio/portfolioData";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { bucketSessions, COLUMNS, type ColumnId } from "@/lib/dashboard";
@@ -261,8 +261,6 @@ export function AppDestinations({
   const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;
   const active = onNavView ? store.view : null;
   const newSession = { id: "new", label: "New session", shortcut: "app.newSession", kbd: true, primary: true, icon: <Plus />, onOpen: onNewSession } satisfies Destination;
-  // Beside New session, quieter. `openNewTeam` is read when it is pressed.
-  const newTeam = { id: "new-team", label: "New team", beside: true, icon: <Network />, onOpen: () => openNewTeam() } satisfies Destination;
   const home = { id: "home", label: "Home", shortcut: "app.home", kbd: true, icon: <Home />, onOpen: onOpenHome } satisfies Destination;
   const overview = { id: "agents", label: "Overview", shortcut: "app.agentDashboard", kbd: true, icon: <LayoutList />, onOpen: onOpenAgents, ...dashboardStatus(dashboardBuckets) } satisfies Destination;
   const portfolio: Destination = {
@@ -310,7 +308,6 @@ export function AppDestinations({
       ]
     : [
         newSession,
-        newTeam,
         ...(visibility.showOverview ? [overview] : []),
         ...(portfolioOn && visibility.showPortfolio ? [portfolio] : []),
         ...(visibility.showCloudVms ? [cloudVms] : []),
@@ -331,8 +328,6 @@ type Destination = {
   shortcut?: ShortcutId;
   kbd?: boolean;
   primary?: boolean;
-  /** Shares the row of the destination before it, at its right. */
-  beside?: boolean;
   icon: ReactNode;
   onOpen: () => void;
   status?: string;
@@ -348,22 +343,18 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
   const keymap = useKeymap();
   const onToolbarKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    // Right and Left go between the two buttons of the first row; Down and Up go through all of them.
-    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
-    if (step === undefined && event.key !== "Home" && event.key !== "End") return;
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
     const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
     if (!buttons.length) return;
     const index = buttons.indexOf(event.target as HTMLButtonElement);
     if (index < 0) return;
-    const pair = buttons[index].closest("[data-destination-pair]");
-    if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && (!pair || !pair.contains(buttons[index + step!] ?? null))) return;
     event.preventDefault();
     const next =
       event.key === "Home"
         ? 0
         : event.key === "End"
           ? buttons.length - 1
-          : (index + step! + buttons.length) % buttons.length;
+          : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
     buttons[next]?.focus();
   };
   return (
@@ -375,19 +366,16 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
       data-testid="destination-list"
       onKeyDown={onToolbarKeyDown}
     >
-      {destinations.map((destination, index) => {
-        if (destination.beside) return null;
-        const beside = destinations[index + 1]?.beside ? destinations[index + 1] : null;
+      {destinations.map((destination) => {
         const status = destination.status ?? destination.dot?.label;
         const pressed = active === destination.id;
         const keys = showKeycaps && destination.kbd && destination.shortcut ? keycaps(destination.shortcut) : [];
-        const button = (
+        return (
           <Button
             key={destination.id}
             variant="ghost"
             className={cn(
-              beside ? "flex-1" : "w-full",
-              "min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
+              "w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
               destination.primary
                 ? cn("h-8 rounded-[9px] border-transparent font-medium text-foreground hover:bg-surface-hover", pressed && "bg-selected")
                 : cn(
@@ -449,27 +437,6 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
               </span>
             )}
           </Button>
-        );
-        if (!beside) return button;
-        return (
-          <div key={destination.id} data-destination-pair className="@container/destination-pair flex min-w-0 gap-0.5">
-            {button}
-            <WithTooltip label={beside.label}>
-              <Button
-                variant="ghost"
-                className="h-8 shrink-0 gap-2 rounded-[9px] border-transparent px-2.5 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
-                aria-label={beside.label}
-                onClick={(event) => {
-                  if (event.detail > 0) event.currentTarget.blur();
-                  beside.onOpen();
-                }}
-              >
-                {beside.icon}
-                {/* A narrow sidebar keeps only the icon, so that "New session" stays whole. */}
-                <span data-destination-label className="hidden whitespace-nowrap @[15rem]/destination-pair:inline">{beside.label}</span>
-              </Button>
-            </WithTooltip>
-          </div>
         );
       })}
     </div>

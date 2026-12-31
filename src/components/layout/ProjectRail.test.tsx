@@ -1,6 +1,4 @@
-import { act, cleanup, fireEvent, render as renderBare, screen } from "@testing-library/react";
-import type { ReactElement } from "react";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setPrefs } from "@/lib/prefs";
 import { wirePipeline } from "@/test/fakeAutomationMachine";
@@ -13,10 +11,7 @@ vi.mock("./SessionSidebar", () => ({ SessionSidebar: () => null }));
 vi.mock("./ChatListSidebar", () => ({ ChatListSidebar: () => null }));
 vi.mock("./SessionRowExtras", () => ({ SessionRowData: () => null }));
 let sessionView: string = "agents";
-/** The app has one tooltip provider around everything. */
-const render = (ui: ReactElement) => renderBare(ui, { wrapper: TooltipProvider });
 const openCloudVmsMock = vi.fn();
-const openNewTeamMock = vi.fn();
 const openPortfolioMock = vi.fn();
 let mockSessions: { id: string; archived?: boolean; modified: string; tabs: { status: string }[] }[] = [];
 let mockMachineSessions: object[] = [];
@@ -26,7 +21,6 @@ let cloudOrgs: Record<string, { workspaces: { workspace: { id: string; orgId: st
 vi.mock("@/lib/sessions", () => ({
   useSessionStore: () => ({ sessions: mockSessions, view: sessionView }),
   openCloudVms: () => openCloudVmsMock(),
-  openNewTeam: () => openNewTeamMock(),
   openPortfolio: (id?: string | null) => openPortfolioMock(id),
 }));
 vi.mock("@/lib/localSections", () => ({
@@ -90,7 +84,7 @@ it("defaults showBots to true for the sidebar section above Projects without dup
     />,
   );
   const labels = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", "New team", OVERVIEW, "Cloud VMs", "Automations", "Plugins", "Issues"]);
+  expect(labels).toEqual(["New session", OVERVIEW, "Cloud VMs", "Automations", "Plugins", "Issues"]);
 });
 
 const OVERVIEW = "Overview, 0 needs you, 0 working, 0 done, 0 not started";
@@ -135,7 +129,7 @@ it("keeps streamlined default destinations (New session, Overview, Cloud VMs, Au
   );
   const buttons = screen.getAllByRole("button");
   const labels = buttons.map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", "New team", OVERVIEW, "Cloud VMs", "Automations", "Plugins", "Issues"]);
+  expect(labels).toEqual(["New session", OVERVIEW, "Cloud VMs", "Automations", "Plugins", "Issues"]);
   // Default top nav hides noisy boxed keycaps while keeping aria-keyshortcuts intact.
   expect(buttons.every((button) => button.querySelector("kbd") === null)).toBe(true);
   expect(screen.getByRole("button", { name: "New session" }).className).not.toContain("tx-control");
@@ -188,18 +182,10 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   );
   const toolbar = screen.getByRole("toolbar", { name: "Destinations" });
   const buttons = toolbar.querySelectorAll<HTMLButtonElement>("button");
-  // "New team" stands after "New session".
-  expect(buttons).toHaveLength(7);
+  expect(buttons).toHaveLength(6);
   for (const button of buttons) {
     const label = button.querySelector("[data-destination-label]");
     expect(label).toBeTruthy();
-    if (button.getAttribute("aria-label") === "New team") {
-      // It gives way whole: only its icon stays beside "New session" until both words fit.
-      expect(label?.className.split(" ")).toEqual(["hidden", "whitespace-nowrap", "@[15rem]/destination-pair:inline"]);
-      expect(button.querySelector("svg")).toBeTruthy();
-      expect(button.closest("[data-destination-pair]")?.className).toContain("@container/destination-pair");
-      continue;
-    }
     expect(label?.className).toContain("min-w-0");
     expect(label?.className).toContain("truncate");
   }
@@ -209,11 +195,11 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   fireEvent.keyDown(buttons[0], { key: "ArrowDown" });
   expect(document.activeElement).toBe(buttons[1]);
   fireEvent.keyDown(buttons[1], { key: "End" });
-  expect(document.activeElement).toBe(buttons[6]);
-  fireEvent.keyDown(buttons[6], { key: "Home" });
+  expect(document.activeElement).toBe(buttons[5]);
+  fireEvent.keyDown(buttons[5], { key: "Home" });
   expect(document.activeElement).toBe(buttons[0]);
   fireEvent.keyDown(buttons[0], { key: "ArrowUp" });
-  expect(document.activeElement).toBe(buttons[6]);
+  expect(document.activeElement).toBe(buttons[5]);
 });
 
 it("highlights active Automations and Plugins destinations cleanly with inset focus rings", () => {
@@ -403,27 +389,4 @@ it("gives Overview a drawing of its own, not the house of Home", () => {
   const house = document.querySelector("svg")!.innerHTML;
   const overview = screen.getByRole("button", { name: /^Overview/ }).querySelector("svg")!.innerHTML;
   expect(overview).not.toBe(house);
-});
-
-it("offers New team beside New session, quieter, and reaches both with the arrow keys", () => {
-  openNewTeamMock.mockReset();
-  const onNewSession = vi.fn();
-  render(<AppDestinations onOpenHome={vi.fn()} onNewSession={onNewSession} onSearch={vi.fn()} onOpenIssues={vi.fn()} onOpenAgents={vi.fn()} onOpenAutomations={vi.fn()} onOpenSkills={vi.fn()} />);
-  const session = screen.getByRole("button", { name: "New session" });
-  const team = screen.getByRole("button", { name: "New team" });
-  expect(session.nextElementSibling).toBe(team);
-  // Both are plain rows, as every destination: the first in full ink, the second muted, neither in a box.
-  expect(session.className.split(" ")).toContain("text-foreground");
-  expect(team.className.split(" ")).toContain("text-muted-foreground");
-  for (const button of [session, team]) expect(button.className).not.toMatch(/tx-control|shadow-hairline/);
-  session.focus();
-  fireEvent.keyDown(session, { key: "ArrowRight" });
-  expect(document.activeElement).toBe(team);
-  fireEvent.keyDown(team, { key: "ArrowRight" });
-  expect(document.activeElement).toBe(team);
-  fireEvent.keyDown(team, { key: "ArrowDown" });
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Overview/ }));
-  fireEvent.click(team);
-  expect(openNewTeamMock).toHaveBeenCalledOnce();
-  expect(onNewSession).not.toHaveBeenCalled();
 });

@@ -276,8 +276,8 @@ try {
         "status headers lead with their chevron": facts.statusChevronFirst && facts.statusCount >= 3,
         "a status header's + shows on hover": statusAdd,
       }),
-      "top destination list keeps New session, New team, Overview, Cloud VMs, Automations, Plugins and Issues without boxed keycaps":
-        JSON.stringify(names) === JSON.stringify(["New session", "New team", "Overview", "Cloud VMs", "Automations", "Plugins", "Issues"]) && chips.length === 7 && chips.every((chip) => chip === null),
+      "top destination list keeps New session, Overview, Cloud VMs, Automations, Plugins and Issues without boxed keycaps":
+        JSON.stringify(names) === JSON.stringify(["New session", "Overview", "Cloud VMs", "Automations", "Plugins", "Issues"]) && chips.length === 6 && chips.every((chip) => chip === null),
       "titlebar exposes compact Home and Search icon buttons with active rounded state":
         titlebarButtons.includes("Home") && titlebarButtons.includes("Search") && selected.label === "Home" && px(selected.radius) > 0,
       "top chrome height is compacted (<= 264px before conversation list: 230 for five destinations, and Issues' row of 34)": topChromeHeight <= 264,

@@ -912,7 +912,7 @@ export function openNewSessionWithPrompt(prompt: string, options?: OpenNewSessio
   });
 }
 
-/** The new-session page with Team mode on: what "New team" does, in the sidebar and in the command palette. */
+/** The new-session page with Team mode on: what "New team" does in the command palette. */
 export function openNewTeam() {
   openNewSessionWithPrompt("/swarm ", { team: true });
 }
