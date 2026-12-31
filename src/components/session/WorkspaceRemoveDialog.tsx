@@ -13,6 +13,7 @@ import { errorMessage } from "@/lib/api";
 import { WorkspaceRpcError } from "@terminalx/portable/workspace";
 import { closeWorkspaceRemove, openWorktreeCleanup, useDialogs } from "@/lib/dialogs";
 import { initialDeleteBranch, loadRemoveWorkspaceBehavior } from "@/lib/removeWorkspaceBehavior";
+import { unsavedFiles, unsavedWarning } from "@/lib/editors";
 import { relocateSession } from "@/lib/sessions";
 import { localWorkspaceHost, type WorkspaceHost } from "@/lib/workspaceRemoval";
 import { dismissWorkspaceRemoval, startWorkspaceRemoval, useWorkspaceRemovalJob } from "@/lib/workspaceRemoveRun";
@@ -192,7 +193,8 @@ export function WorkspaceRemoveDialog() {
       options: {
         keepSessions: settle,
         deleteBranch,
-        confirmedDigest: risky ? (landed?.digest ?? null) : null,
+        // Ignored files do not make it risky, but they go only when they were shown.
+        confirmedDigest: risky || losses.length > 0 ? (landed?.digest ?? null) : null,
         expectedSessions: disp?.sessionIds ?? [],
         ...(bypass ? { archiveFailure: bypass } : {}),
         ...(retry ? { archiveRetry: retry } : {}),
@@ -262,6 +264,8 @@ export function WorkspaceRemoveDialog() {
   }
 
   const sessions = disp?.sessions ?? 0;
+  // Only this window knows what is typed in its editors and not written: no check of the folder finds it.
+  const unsaved = unsavedWarning([...new Set((disp?.sessionIds ?? []).flatMap((id) => unsavedFiles(id)))]);
   // One line says whether it can go; under it what would be lost, and how it was merged. That it is clean is the line itself.
   const base = landed?.base ?? "the default branch";
   const facts = landed?.checked ? [
@@ -282,7 +286,7 @@ export function WorkspaceRemoveDialog() {
 
         <div className="text-xs text-muted-foreground" aria-live="polite">
           {!known && <StateWord tone="working" live>Looking for work that is only here…</StateWord>}
-          {disp && <StateWord tone={safe ? "done" : "attention"} className="font-medium">{safe ? "Clean and merged: safe to remove." : "Removing it now needs a second confirmation."}</StateWord>}
+          {disp && <StateWord tone={safe && losses.length === 0 ? "done" : "attention"} className="font-medium">{safe ? (losses.length > 0 ? "Clean and merged, but files Git ignores go with it." : "Clean and merged: safe to remove.") : "Removing it now needs a second confirmation."}</StateWord>}
           <div className="flex flex-col gap-1 ps-3 not-empty:mt-1">
             {checkFailed && !pendingPr && <Problem text="The workspace could not be checked, so it cannot be removed from here. Close this and try again." />}
             {checkFailed && pendingPr && (
@@ -297,6 +301,7 @@ export function WorkspaceRemoveDialog() {
                 {losses.map((line) => <li key={line}>{line}</li>)}
               </ul>
             )}
+            {unsaved && <p className="text-foreground">{unsaved}</p>}
             {facts.map((line) => <p key={line}>{line}</p>)}
             {pr && (
               <p>

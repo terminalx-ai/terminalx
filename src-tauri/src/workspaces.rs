@@ -356,6 +356,43 @@ pub struct DeleteOptions<'a> {
     pub verified_head: Option<&'a str>,
 }
 
+/// How long a program is given to leave a workspace before it is not removed.
+/// Git commands of this app's own work in one for a moment at a time.
+#[cfg(windows)]
+const LEAVE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The programs that keep Windows from deleting `dir`: those whose current
+/// folder is in it, and those started from a file in it. Name and process id.
+#[cfg(windows)]
+fn programs_in(dir: &Path) -> Vec<String> {
+    use crate::win::process;
+    let inside = |path: PathBuf| crate::paths::canonicalize(&path).unwrap_or(path).starts_with(dir);
+    let Ok(table) = process::processes() else { return Vec::new() };
+    table
+        .iter()
+        .filter(|entry| process::working_directory(entry.pid).is_some_and(inside) || process::image_path(entry.pid).is_ok_and(inside))
+        .map(|entry| format!("{} (process {})", entry.name, entry.pid))
+        .collect()
+}
+
+/// Windows deletes no folder a program works in, but Git finds out only after
+/// it deleted the files around it and its own record of the worktree. So ask
+/// first, and say which program it is.
+#[cfg(windows)]
+fn require_no_program_in(dir: &Path) -> Result<()> {
+    let until = std::time::Instant::now() + LEAVE_WITHIN;
+    loop {
+        let found = programs_in(dir);
+        if found.is_empty() {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= until {
+            anyhow::bail!("No files were removed from {}, because Windows cannot delete a folder that is in use. Close {}, then remove the workspace again.", dir.display(), found.join(", "));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 /// Remove a worktree that is not the project root, and its branch if asked.
 ///
 /// When git cannot remove it and `direct` allows, a worktree Raccoon made is
@@ -378,6 +415,9 @@ pub fn delete(project: &Path, path: &Path, options: DeleteOptions<'_>) -> Result
     if let Some(url) = crate::remote::git::pending_pr_creation_in(&p).map_err(|error| anyhow::anyhow!("Pull requests created from it could not be checked: {}", error.message))? {
         anyhow::bail!("Verify the pull request at {url} before removing this workspace.");
     }
+    // Before anything is changed: git's record, the files or the branch.
+    #[cfg(windows)]
+    require_no_program_in(&p)?;
     let mut removal = git::WorktreeRemoval::default();
     // Asked of a directory that is not a working tree of this project, git
     // would name some other repository's branch.
@@ -600,6 +640,38 @@ mod tests {
         let removal = delete(p, &wt, DeleteOptions { delete_branch: false, direct: git::DirectDelete::Never, verified_head: None }).unwrap();
         assert_eq!(removal.kept_branch, None);
         assert!(has_branch());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_workspace_a_program_works_in_is_left_whole_and_the_program_is_named() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("project");
+        std::fs::create_dir_all(p.join("web")).unwrap();
+        sh(&p, &["init", "-q", "-b", "main"]);
+        std::fs::write(p.join("a.txt"), "a").unwrap();
+        std::fs::write(p.join("web/b.txt"), "b").unwrap();
+        sh(&p, &["add", "."]);
+        sh(&p, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+        let wt = dir.path().join("wt-feature");
+        sh(&p, &["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap()]);
+        let head = git::run(&wt, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let mut program = Command::new("ping").args(["-n", "60", "127.0.0.1"]).current_dir(wt.join("web")).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let whole = || wt.join("a.txt").exists() && wt.join("web/b.txt").exists() && git::is_worktree_of(&p, &wt);
+        for (direct, verified_head) in [(git::DirectDelete::Never, Some(head.as_str())), (git::DirectDelete::Never, None), (git::DirectDelete::Allowed, None)] {
+            let error = delete(&p, &wt, DeleteOptions { delete_branch: true, direct, verified_head }).map(|_| ()).map_err(|error| error.to_string());
+            if error.is_ok() || !whole() {
+                let _ = program.kill();
+            }
+            let error = error.unwrap_err();
+            assert!(error.to_lowercase().contains(&format!("ping.exe (process {})", program.id())), "{error}");
+            assert!(whole(), "{error}");
+        }
+        program.kill().unwrap();
+        program.wait().unwrap();
+        delete(&p, &wt, DeleteOptions { delete_branch: true, direct: git::DirectDelete::Never, verified_head: Some(&head) }).unwrap();
+        assert!(!wt.exists());
     }
 
     #[test]

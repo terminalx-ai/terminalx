@@ -221,7 +221,7 @@ pub(crate) fn orphans_recovery(orphans: &[Orphan], worktree: &str) -> String {
 
 impl DeletePreview {
     pub(crate) fn new(project: &str, worktree: crate::workspaces::Workspace, sessions: Vec<WorktreeSession>, landed: crate::landed::Landed) -> Self {
-        let needs_force = !landed.safe;
+        let needs_force = !landed.loses_nothing();
         Self { dry_run: true, project: project.to_string(), worktree, sessions, landed, needs_force, orphans: Vec::new() }
     }
 

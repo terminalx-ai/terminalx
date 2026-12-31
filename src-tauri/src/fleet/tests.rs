@@ -1001,7 +1001,7 @@ fn live_cross_device_handoff_anti_clobber_conflict_rollback_and_force_overwrite(
 
     // Seed Host B with an existing checkout of `demo-app` containing local dirty changes.
     let host_b_repo = bed.host_b_root.join("demo-app");
-    init_test_git_repo(&host_b_repo);
+    run_git(&bed.host_b_root, &["clone", "-q", bed.host_a_repo.to_str().unwrap(), "demo-app"]);
     fs::write(host_b_repo.join("README.md"), "# Host B Uncommitted Work\n").expect("dirty README");
     fs::write(host_b_repo.join("local-only.txt"), "do not lose me\n").expect("untracked file");
     let live_dest_fp =

@@ -135,10 +135,23 @@ fn byte_trim_due(ledger: &Ledger, now_secs: i64) -> bool {
     ledger.last_byte_trim_at > 0 && now_secs.saturating_sub(ledger.last_byte_trim_at) >= BYTE_TRIM_INTERVAL_SECS
 }
 
+/// Publish `input`. A ref that cannot be read cannot be replaced either, so
+/// one of ours is moved aside and the whole batch, of which nothing was
+/// written, is tried once more.
+fn write_refs(cwd: &Path, input: &str) -> Result<()> {
+    let args = [refs::DURABLE[0], refs::DURABLE[1], "update-ref", "--stdin"];
+    let Err(error) = run_input(cwd, &args, input) else { return Ok(()) };
+    if common_dir(cwd).is_none_or(|common| refs::set_aside_unreadable(&common).is_empty()) {
+        return Err(error);
+    }
+    run_input(cwd, &args, input).map(|_| ())
+}
+
 pub fn pin(cwd: &Path, updates: &[(String, &str)]) -> Result<()> {
     if updates.is_empty() {
         return Ok(());
     }
+    let common = refs::mend(cwd);
     let (root, path) = root_and_ledger_path(cwd)?;
     let mut ledger = load(&path)?;
     let refs = run(cwd, &["for-each-ref", "--format=%(refname)", "refs/raccoon-checkpoints/"])?;
@@ -177,7 +190,10 @@ pub fn pin(cwd: &Path, updates: &[(String, &str)]) -> Result<()> {
     input.push_str("prepare\ncommit\n");
     // Record ownership before publishing refs so a failed write cannot orphan them.
     crate::store::write_json_nosync(&path, &ledger)?;
-    run_input(cwd, &["update-ref", "--stdin"], &input)?;
+    write_refs(cwd, &input)?;
+    if let Some(common) = common {
+        refs::works_again(&common, updates.iter().map(|(name, _)| name.as_str()));
+    }
     let mut protected = protected_groups(&ledger, &state);
     protected.extend(current);
     let excess = ledger.groups.len().saturating_sub(MAX_GROUPS);
@@ -384,6 +400,19 @@ mod tests {
         assert_eq!(remaining_in(&ledger, "new", 3), Some(3));
         assert_eq!(remaining_in(&ledger, "gone", 3), None, "a group the ledger does not hold");
         assert_eq!(remaining_in(&ledger, "old", 2), None, "one already past the limit is protected, not about to go");
+    }
+
+    #[test]
+    fn a_damaged_ref_does_not_stop_the_next_pin_under_its_name() {
+        let _home = crate::store::temp_home();
+        let repo = super::super::super::tests::repo();
+        let cwd = repo.path();
+        let tree = snapshot_tree(cwd).unwrap();
+        let name = "refs/raccoon-checkpoints/session/discard-backup/start";
+        pin(cwd, &[(name.into(), &tree)]).unwrap();
+        std::fs::write(cwd.join(".git").join(name), [0; 41]).unwrap();
+        pin(cwd, &[(name.into(), &tree)]).unwrap();
+        assert_eq!(run(cwd, &["rev-parse", name]).unwrap().trim(), tree);
     }
 
     #[test]

@@ -1462,8 +1462,12 @@ pub(crate) enum SessionsFate {
 /// What the person confirmed before a workspace is removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Confirmation {
-    /// One confirmation: enough only for a workspace the check finds safe.
+    /// One confirmation: enough only for a workspace the check finds safe,
+    /// with no ignored file in it that nothing else has.
     Single,
+    /// The same from a dialog that may be older than this runtime. It listed
+    /// the ignored files, but does not know that it has to say so.
+    SingleShown,
     /// A second confirmation, given for exactly what was shown: the digest
     /// of the check the dialog displayed. If the workspace has changed since
     /// (more to lose, or less), the digest no longer matches and nothing is
@@ -1524,9 +1528,10 @@ pub(crate) const NEEDS_CONFIRMATION: &str = "This workspace needs a second confi
 pub(crate) const SESSIONS_CHANGED: &str = "The sessions in this workspace changed since it was shown";
 
 fn permitted(landed: &crate::landed::Landed, confirmation: &Confirmation) -> bool {
-    landed.safe
+    landed.loses_nothing()
         || match confirmation {
             Confirmation::Single => false,
+            Confirmation::SingleShown => landed.safe,
             Confirmation::Shown(digest) => *digest == landed.digest,
             Confirmation::Forced => true,
         }
@@ -1604,8 +1609,7 @@ pub(crate) fn remove_workspace_fallible(sink: &dyn EventSink, request: &Workspac
     crate::archive_script::before_removal(&project, &target, &affected, request.archive_failure, request.archive_retry, request.archive, request.archive_started.unwrap_or(&|| {})).map_err(err)?;
     // Read again now that nothing is running in it. The default branch was
     // fetched a moment ago, so this does not go to the network again.
-    let again = if before.fresh { crate::landed::Fetch::JustFetched } else { crate::landed::Fetch::Skip };
-    let after = crate::landed::check(&project, &target, again);
+    let after = crate::landed::check_again(&project, &target, &before);
     if !permitted(&after, &request.confirmation) {
         return Err(needs_confirmation(&after, &request.confirmation, "It changed while its sessions were being stopped. Nothing was removed; its sessions are stopped."));
     }
@@ -3912,6 +3916,36 @@ mod tests {
         assert!(!cwd.exists());
     }
 
+    fn a_confirmation_with_ignored_files_holds_where_nothing_can_be_fetched() {
+        let _home = crate::store::temp_home();
+        for offline in [false, true] {
+            let dir = repo();
+            let session = worktree_session(dir.path());
+            let cwd = Path::new(&session.cwd);
+            std::fs::write(dir.path().join(".git/info/exclude"), "/.raccoon/\n.env.local\n").unwrap();
+            std::fs::write(cwd.join(".env.local"), "KEY=1\n").unwrap();
+            if offline {
+                // A remote that is known here, and does not answer.
+                git::run(dir.path(), &["remote", "add", "origin", dir.path().join("gone").to_str().unwrap()]).unwrap();
+                git::run(dir.path(), &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+            }
+            let shown = crate::landed::check(dir.path(), cwd, crate::landed::Fetch::Fresh);
+            assert!(shown.losses.iter().any(|line| line.contains(".env.local")), "{:?}", shown.losses);
+            let mut removal = request(&session, SessionsFate::Delete, Confirmation::Shown(shown.digest), git::DirectDelete::Never);
+            removal.fetch = crate::landed::Fetch::Fresh;
+
+            // Another one since then was not shown.
+            std::fs::write(cwd.join(".env.local.2"), "x").unwrap();
+            std::fs::write(dir.path().join(".git/info/exclude"), "/.raccoon/\n.env.local*\n").unwrap();
+            assert!(remove_workspace(&sink(), &removal, &|_| {}).unwrap_err().starts_with(NEEDS_CONFIRMATION));
+            assert!(cwd.join(".env.local.2").exists());
+
+            std::fs::remove_file(cwd.join(".env.local.2")).unwrap();
+            remove_workspace(&sink(), &removal, &|_| {}).unwrap();
+            assert!(!cwd.exists(), "offline: {offline}");
+        }
+    }
+
     fn work_written_while_the_sessions_are_being_stopped_is_not_deleted() {
         let _home = crate::store::temp_home();
         let (dir, _remote) = repo_with_remote();
@@ -4297,6 +4331,7 @@ mod tests {
         keeping_workspaces_preserves_both_provider_resume_files_and_original_context();
         an_unsafe_workspace_is_left_alone_without_the_second_confirmation();
         a_second_confirmation_counts_only_for_what_was_shown();
+        a_confirmation_with_ignored_files_holds_where_nothing_can_be_fetched();
         work_written_while_the_sessions_are_being_stopped_is_not_deleted();
         a_session_added_since_the_dialog_opened_is_not_deleted_unnamed();
         a_session_started_while_the_workspace_was_being_checked_stops_the_removal();

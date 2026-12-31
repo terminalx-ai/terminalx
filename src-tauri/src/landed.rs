@@ -4,7 +4,7 @@
 //! A workspace is safe to delete with a single confirmation when it is
 //!
 //! - **clean**: nothing uncommitted or untracked (ignored files do not
-//!   count) and no stash entry made on its branch, and
+//!   count, see below) and no stash entry made on its branch, and
 //! - **merged**: everything on its branch is in the project's default
 //!   branch, as the remote has it right now.
 //!
@@ -42,6 +42,11 @@
 //! project) the answer is "not verified", never "merged": the caller asks
 //! for the second confirmation. The same holds when nothing was fetched:
 //! only a check made against the remote as it is now can say "safe".
+//!
+//! Ignored files say nothing about the work, but they go with the folder and
+//! Git has no copy of them. Those that a build does not make again and that
+//! the project's own checkout does not have are named among the losses, and
+//! only a removal that was told of them takes them along.
 //!
 //! What the check does not see:
 //!
@@ -133,8 +138,12 @@ pub struct Landed {
     pub merging: Option<Merging>,
     /// Clean, merged and verified: one confirmation is enough.
     pub safe: bool,
-    /// What deleting would lose, in plain words; empty when it is safe.
+    /// What deleting would lose, in plain words. When it is safe, only the
+    /// ignored files that nothing else has.
     pub losses: Vec<String>,
+    /// Those ignored files and folders.
+    #[serde(skip)]
+    pub(crate) ignored: Vec<String>,
     /// Stands for exactly what this check found. A second confirmation is
     /// given for one digest: if anything the person was shown has changed
     /// by the time of the removal, the digest differs and they are asked
@@ -190,9 +199,14 @@ pub enum State {
 }
 
 impl Landed {
+    /// Safe, and no ignored file goes that nothing else has.
+    pub(crate) fn loses_nothing(&self) -> bool {
+        self.safe && self.ignored.is_empty()
+    }
+
     fn describe_digest(&self) -> String {
         format!(
-            "checked={} head={} branch={} uncommitted={}:{:016x} merging={} stashes={} merged={:?} unmerged={} fresh={} unverified={}",
+            "checked={} head={} branch={} uncommitted={}:{:016x} merging={} stashes={} merged={:?} unmerged={} fresh={} unverified={} ignored={:?}",
             self.checked,
             self.head.as_deref().unwrap_or("-"),
             self.branch.as_deref().unwrap_or("-"),
@@ -204,6 +218,7 @@ impl Landed {
             self.unmerged_commits,
             self.fresh,
             self.not_verified.as_deref().unwrap_or("-"),
+            self.ignored,
         )
     }
 
@@ -254,6 +269,14 @@ impl Landed {
         if self.stashes > 0 {
             out.push(format!("{} made on this branch would be left without it.", plural(self.stashes, "stash entry", "stash entries")));
         }
+        if !self.ignored.is_empty() {
+            let more = match self.ignored.len().saturating_sub(IGNORED_NAMED) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let names: Vec<&str> = self.ignored.iter().take(IGNORED_NAMED).map(String::as_str).collect();
+            out.push(format!("{} ignored by Git and only here: {}{more}.", plural(self.ignored.len() as u32, "file or folder is", "files or folders are"), names.join(", ")));
+        }
         let base = self.base.as_deref().unwrap_or("the default branch");
         if self.merged.is_none() && self.unmerged_commits > 0 {
             let where_else = if self.pushed { "The branch is pushed, but not merged." } else { "The branch is not pushed anywhere." };
@@ -301,6 +324,46 @@ fn stash_list(cwd: &Path) -> Option<String> {
         return None;
     }
     git::run(cwd, &["stash", "list", "--format=%gs"]).ok()
+}
+
+/// How many ignored names a loss spells out before it says "and N more".
+const IGNORED_NAMED: usize = 5;
+/// An ignored file up to this size is compared with the project's own.
+const IGNORED_COMPARED: u64 = 1024 * 1024;
+
+/// The ignored files and folders of the checkout that would be gone with it:
+/// not what a build makes again, not a link, and not the same file as in the
+/// project's own checkout, which a new workspace gets its copies from. `None`
+/// when Git cannot list them.
+fn ignored_only_here(project: &Path, path: &Path) -> Option<Vec<String>> {
+    let listing = git::run(path, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).ok()?;
+    let mut names: Vec<&str> = listing.split('\0').filter(|name| !name.is_empty()).collect();
+    names.sort_unstable();
+    names.dedup();
+    if names.is_empty() {
+        return Some(Vec::new());
+    }
+    let declared = crate::worktree_cleanup::declared_in(project);
+    let mut only_here = Vec::new();
+    for (at, name) in names.iter().copied().enumerate() {
+        // A folder with nothing but ignored entries is listed beside them.
+        let container = name.ends_with('/') && names.get(at + 1).is_some_and(|next| next.starts_with(name));
+        if container || crate::worktree_cleanup::disposable(name) || declared.iter().any(|declared| declared.covers(name)) {
+            continue;
+        }
+        let here = path.join(name);
+        let linked = std::fs::symlink_metadata(&here).is_ok_and(|meta| meta.file_type().is_symlink());
+        if !linked && !same_file(&project.join(name), &here) {
+            only_here.push(name.to_string());
+        }
+    }
+    Some(only_here)
+}
+
+/// Whether both are files with the same bytes. A large one is not read.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let size = |path: &Path| std::fs::metadata(path).ok().filter(|meta| meta.is_file()).map(|meta| meta.len());
+    size(a).is_some_and(|bytes| bytes <= IGNORED_COMPARED && size(b) == Some(bytes)) && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Files in the checkout that `git status` has been told not to look at:
@@ -983,6 +1046,12 @@ pub fn check(project: &Path, path: &Path, fetch: Fetch) -> Landed {
     if let (None, Err(error)) = (&landed.not_verified, &merging) {
         landed.not_verified = Some(format!("Git could not read whether a merge is in progress, or which of its files are this branch's own ({error:#})."));
     }
+    match ignored_only_here(project, path) {
+        Some(ignored) => landed.ignored = ignored,
+        None => {
+            landed.not_verified.get_or_insert_with(|| "Git could not list the ignored files.".to_string());
+        }
+    }
     if fetch != Fetch::Skip && !crate::github_process::ticket().valid() {
         landed.fresh = false;
         landed.not_verified = Some(crate::data_privacy::MESSAGE.into());
@@ -992,6 +1061,19 @@ pub fn check(project: &Path, path: &Path, fetch: Fetch) -> Landed {
     landed.losses = landed.describe_losses();
     landed.digest = landed.describe_digest();
     landed
+}
+
+/// [`check`] a moment after `before`, without the network. Where the default
+/// branch could not be verified then, it still is not, for the same reason: a
+/// confirmation of `before` holds as long as the workspace itself is the same.
+pub fn check_again(project: &Path, path: &Path, before: &Landed) -> Landed {
+    let mut after = check(project, path, if before.fresh { Fetch::JustFetched } else { Fetch::Skip });
+    if after.checked && !before.fresh && after.not_verified.is_none() && before.not_verified.is_some() {
+        after.not_verified = before.not_verified.clone();
+        after.losses = after.describe_losses();
+        after.digest = after.describe_digest();
+    }
+    after
 }
 
 fn first_line(text: &str) -> &str {
@@ -1075,6 +1157,34 @@ mod tests {
         assert!(landed.safe && landed.clean && landed.checked, "{landed:?}");
         assert_eq!(landed.base.as_deref(), Some("origin/main"));
         assert!(landed.losses.is_empty(), "{:?}", landed.losses);
+    }
+
+    #[test]
+    fn ignored_files_that_nothing_else_has_are_named_although_the_work_is_safe() {
+        let f = Fixture::new();
+        std::fs::write(f.project.join(".gitignore"), "target/\n.env*\n*.db\ngen/\n").unwrap();
+        std::fs::create_dir_all(f.project.join(".terminalx")).unwrap();
+        std::fs::write(f.project.join(".terminalx/cleanup"), "gen/\n").unwrap();
+        commit(&f.project, "b.txt", "two\n");
+        sh(&f.project, &["push", "-q", "origin", "main"]);
+        let wt = PathBuf::from(git::create_worktree(&f.project, "quiet-amber-fox", Some("main")).unwrap().path);
+        for folder in ["target", "gen"] {
+            std::fs::create_dir_all(wt.join(folder)).unwrap();
+            std::fs::write(wt.join(folder).join("made.txt"), "made again").unwrap();
+        }
+        for checkout in [&f.project, &wt] {
+            std::fs::write(checkout.join(".env"), "KEY=1\n").unwrap();
+        }
+        let same = check(&f.project, &wt, Fetch::Fresh);
+        assert!(same.loses_nothing() && same.losses.is_empty(), "{:?}", same.losses);
+
+        std::fs::write(wt.join(".env"), "KEY=2\n").unwrap();
+        std::fs::write(wt.join("local.db"), "rows").unwrap();
+        let landed = check(&f.project, &wt, Fetch::Fresh);
+        assert!(landed.safe && landed.clean && !landed.loses_nothing());
+        assert_eq!(landed.ignored, [".env", "local.db"]);
+        assert_eq!(landed.losses, ["2 files or folders are ignored by Git and only here: .env, local.db."]);
+        assert_ne!(landed.digest, same.digest, "a confirmation is for these files and no others");
     }
 
     #[test]
