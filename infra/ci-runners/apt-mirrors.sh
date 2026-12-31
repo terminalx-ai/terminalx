@@ -19,7 +19,13 @@ fi
 echo "$mirrors was:"
 cat "$mirrors"
 # Use HTTPS for all mirrors so package metadata/indices are transport-protected.
-printf '%s\tpriority:1\n%s\tpriority:2\n%s\tpriority:3\n' https://azure.archive.ubuntu.com/ubuntu/ https://archive.ubuntu.com/ubuntu/ https://security.ubuntu.com/ubuntu/ > "$mirrors"
+# Ubuntu ARM64 packages are hosted on ports.ubuntu.com rather than archive.ubuntu.com.
+arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
+if [ "$arch" = "arm64" ] || [ "$arch" = "aarch64" ]; then
+  printf '%s\tpriority:1\n' https://ports.ubuntu.com/ubuntu-ports/ > "$mirrors"
+else
+  printf '%s\tpriority:1\n%s\tpriority:2\n%s\tpriority:3\n' https://azure.archive.ubuntu.com/ubuntu/ https://archive.ubuntu.com/ubuntu/ https://security.ubuntu.com/ubuntu/ > "$mirrors"
+fi
 echo "$mirrors is now:"
 cat "$mirrors"
 # Remove third-party Microsoft apt sources from hosted Ubuntu runners: CI only
