@@ -45,12 +45,10 @@ import {
 } from "@/lib/botChats";
 import { useSessionCheckins } from "@/lib/botCheckins";
 import {
-  answerBotItem,
   entryAsks,
   needsYouCount,
   needsYouOf,
   needsYouTrouble,
-  questionKey,
   tookOpening,
   useBotItems,
   useNeedsYou,
@@ -78,7 +76,7 @@ import { BotItemPage } from "./BotItemPage";
 import { BotMenu } from "./BotMenu";
 import { RunPlanCards } from "./BotRuns";
 import { BotDetailSettings, type BotSettingsPart } from "@/components/settings/BotDetailSettings";
-import { waited } from "./NeedsYou";
+import { useItemAnswer, waited } from "./NeedsYou";
 
 export { startedRows };
 
@@ -555,22 +553,8 @@ function NeedsYouTopBar({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [all, setAll] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const first = entries[0];
   if (!first) return null;
-
-  const answerRecommended = (entry: Extract<NeedsYouEntry, { kind: "item" }>) => {
-    const question = entry.item.question;
-    const rec = question?.recommended;
-    if (!question || rec == null) return;
-    const key = `item-${entry.item.number}`;
-    setBusyKey(key);
-    setError(null);
-    answerBotItem(bot.id, entry.item.number, { answer: rec }, questionKey(question))
-      .catch((cause) => setError(errorMessage(cause)))
-      .finally(() => setBusyKey(null));
-  };
 
   const renderEntryRow = (entry: NeedsYouEntry, isLead: boolean) => {
     if (entry.kind !== "item") {
@@ -593,17 +577,7 @@ function NeedsYouTopBar({
       <div key={key} className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="line-clamp-2 min-w-0 flex-1 basis-40 text-sm text-foreground" title={`#${item.number} ${item.title}`}>{question?.text ?? item.title}</span>
         {question && <span className="shrink-0 text-xs text-faint">{waited(question.asked)}</span>}
-        {recLabel && (
-          <Button
-            size="xs"
-            variant={isLead ? "accent" : "secondary"}
-            busy={busyKey === key}
-            onClick={() => answerRecommended(entry)}
-            data-testid="bot-needs-you-quick-answer"
-          >
-            <span className="max-w-44 truncate">{recLabel}</span>
-          </Button>
-        )}
+        {recLabel && rec != null && <QuickAnswer bot={bot} item={item} index={rec} label={recLabel} lead={isLead} />}
         <Button size="xs" variant="ghost" onClick={() => onInspectItem(item.number)} aria-label={`Open #${item.number} ${item.title}`} data-testid="bot-needs-you-inspect">Open</Button>
       </div>
     );
@@ -645,7 +619,6 @@ function NeedsYouTopBar({
           )}
         </div>
       )}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
   );
 }
@@ -794,5 +767,17 @@ function InspectorDrawerDialog({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function QuickAnswer({ bot, item, index, label, lead }: { bot: Bot; item: Extract<NeedsYouEntry, { kind: "item" }>["item"]; index: number; label: string; lead: boolean }) {
+  const { busy, error, sendReply } = useItemAnswer(bot, item);
+  return (
+    <>
+      <Button size="xs" variant={lead ? "accent" : "secondary"} disabled={busy} onClick={() => void sendReply({ answer: index })} data-testid="bot-needs-you-quick-answer">
+        <span className="max-w-44 truncate">{label}</span>
+      </Button>
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    </>
   );
 }

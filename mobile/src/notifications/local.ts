@@ -418,7 +418,8 @@ function watchCapabilities(connection: HostConnection): void {
 async function deliver(hostId: string, event: HostNotification): Promise<void> {
   // Answered on this phone while its notice was on the way: there is nothing left to tell, here or in the Live Activity.
   const requestId = event.approval?.requestId ?? event.question?.requestId;
-  if (requestId && event.sessionId && event.tabId && wasAnswered({ sessionId: event.sessionId, tabId: event.tabId, requestId })) return;
+  const settled = () => requestId && event.sessionId && event.tabId && wasAnswered({ hostId, sessionId: event.sessionId, tabId: event.tabId, requestId });
+  if (settled()) return;
   const settings = await loadNotificationSettings();
   if (!shouldShow(settings, hostId, event, new Date())) {
     if (event.kind === "finished" || event.kind === "failed") {
@@ -427,11 +428,14 @@ async function deliver(hostId: string, event: HostNotification): Promise<void> {
     return;
   }
   const hostLabel = await machineName(hostId);
+  if (settled()) return;
   void syncLiveActivityFromNotification(hostId, hostLabel, event, settings);
   const shown = present(settings, hostId, hostLabel, event);
   // A question's options, or Allow and Deny, when the lock screen shows everything.
   const categoryIdentifier = await prepareCategory(shown);
-  await Notifications.scheduleNotificationAsync({
+  const trigger = Platform.OS === "android" ? { channelId: await androidChannel(shown.sound) } : null;
+  if (settled()) return;
+  const id = await Notifications.scheduleNotificationAsync({
     content: {
       ...(categoryIdentifier ? { categoryIdentifier } : {}),
       title: shown.title,
@@ -442,8 +446,9 @@ async function deliver(hostId: string, event: HostNotification): Promise<void> {
       data: { ...shown.data, silent: !shown.sound },
     },
     // Android sounds by channel, not by notification: the channel says whether this one makes a sound.
-    trigger: Platform.OS === "android" ? { channelId: await androidChannel(shown.sound) } : null,
+    trigger,
   });
+  if (settled()) await Notifications.dismissNotificationAsync(id).catch(() => undefined);
 }
 
 async function machineName(hostId: string): Promise<string> {

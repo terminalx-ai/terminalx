@@ -1,3 +1,4 @@
+import { useCardAnswer } from "@/lib/requestAnswers";
 import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { bindingText, joinKeycaps } from "@/lib/shortcuts";
 import {
@@ -183,6 +184,9 @@ export function PermissionCard({
   /** The card's view has the keys: Backspace/Escape denies, Cmd+Enter picks the second option, Enter approves when focused. */
   takesKeys?: boolean;
 }) {
+  const shared = useCardAnswer(ask.requestId, true);
+  busy ||= shared.busy !== null;
+  blockedReason ??= shared.reason;
   // An edit is shown as what it changes; anything else, or an edit that cannot be read exactly, as asked.
   const files = useMemo(() => (showDetail ? approvalFiles(ask.toolName, ask.input) : null), [showDetail, ask.toolName, ask.input]);
   const detail = showDetail && !files ? askDetail(ask) : null;
@@ -477,6 +481,9 @@ export function QuestionCard({
   /** External send failure message, if tracked by parent. */
   sendError?: string | null;
 }) {
+  const shared = useCardAnswer(ask.requestId);
+  busy ||= shared.busy !== null;
+  blockedReason ??= shared.reason;
   const blocked = !!blockedReason;
   const questions = ask.questions ?? [];
   /** Currently active question index. */

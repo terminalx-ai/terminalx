@@ -515,6 +515,8 @@ function SessionsScreen() {
     return [...byId.values()];
   }, [app.activeHost, app.connectionStage, app.sessions, menu.machines.paired, menu.nameOf, poolSnapshot]);
 
+  const unifiedAside = useMemo(() => isUnified ? unifiedHostSources.map((source) =>
+    [...sessionsAside([...source.sessions], now)].sort().join(" ")).join("|") : "", [isUnified, unifiedHostSources, now]);
   const fullModel = useMemo(
     () =>
       isUnified
@@ -523,7 +525,8 @@ function SessionsScreen() {
             query,
           })
         : null,
-    [isUnified, query, snapshot, unifiedGroupBy, unifiedHostSources],
+    // A mark can expire while all paired computers are quiet.
+    [isUnified, query, snapshot, unifiedGroupBy, unifiedHostSources, unifiedAside],
   );
   const unifiedModel = useMemo(() => (fullModel && deskOn ? dashboardUnderDesk(fullModel, onDesk) : fullModel), [deskOn, fullModel, onDesk]);
 

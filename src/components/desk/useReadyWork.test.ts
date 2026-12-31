@@ -104,3 +104,17 @@ it("reads again before somebody may say yes to a merge, and keeps that as new as
   await pass(31);
   expect(mocks.prs).toHaveBeenCalledTimes(3);
 });
+
+it("checks the stack before merging even if the pull request alone was just refreshed", async () => {
+  const pr = { number: 7, state: "OPEN", head: "coupons", headSha: "abc", url: "https://github.com/acme/shop/pull/7", checks: [] };
+  mocks.prs.mockResolvedValue({ rows: [{ current: true, pr }], error: null });
+  const { result, rerender } = renderHook(({ asking }) => useReadyWork(session, { asking }), { initialProps: { asking: false } });
+  await pass(1);
+  await pass(60);
+  expect(mocks.stack).toHaveBeenCalledTimes(1);
+  expect(result.current.current()).toBe(false);
+  rerender({ asking: true });
+  await pass(1);
+  expect(mocks.stack).toHaveBeenCalledTimes(2);
+  expect(result.current.current()).toBe(true);
+});

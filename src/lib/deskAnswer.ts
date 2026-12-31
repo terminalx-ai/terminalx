@@ -2,7 +2,7 @@ import { deliverHere, type AskChoice } from "@/components/dashboard/askInPlace";
 import { respondPermissionOnce } from "@/lib/agentEvents";
 import { answerBotItem, refreshNeedsYou } from "@/lib/botItems";
 import { answerRemote, type RemoteSession } from "@/lib/remoteWaits";
-import { giveAnswer, requestKey, useAnsweredTo, type Answered, type Delivered } from "@/lib/requestAnswers";
+import { botRequestKey, giveAnswer, requestKey, useAnsweredTo, type Answered, type Delivered } from "@/lib/requestAnswers";
 
 /** Answers given on the front desk, to what waits here, on another computer, in a VM or with a bot. See `requestAnswers`. */
 
@@ -13,7 +13,7 @@ export type AnswerTo =
   | { at: "bot"; botId: string; number: number; requestId: string };
 
 export function answerKey(to: AnswerTo): string {
-  return to.at === "bot" ? `bot ${to.botId}#${to.number} ${to.requestId}` : requestKey(to.at === "here" ? to.sessionId : to.session.key, to.tabId, to.requestId);
+  return to.at === "bot" ? botRequestKey(to.botId, to.number, to.requestId) : requestKey(to.at === "here" ? to.sessionId : to.session.key, to.tabId, to.requestId);
 }
 
 export const useAnswered = (to: AnswerTo | null): Answered | null => useAnsweredTo(to && answerKey(to));

@@ -455,7 +455,7 @@ it("shows no notice for a request that was answered on this phone while the noti
   fake.storage.set(HOSTS, JSON.stringify([{ id: "mac" }]));
   const { local } = await modules();
   const { noteAnswered } = await import("../data/answered");
-  noteAnswered({ sessionId: "s", tabId: "t", requestId: "p1" });
+  noteAnswered({ hostId: "mac", sessionId: "s", tabId: "t", requestId: "p1" });
   const notice = (seq: number, requestId: string) => ({ seq, epoch: "e", kind: "approval", title: "Needs approval", body: "Run: ls", sessionId: "s", tabId: "t", approval: { requestId } });
   await local.handleNotificationEvent("mac", notice(1, "p1"));
   expect(fake.scheduled).toHaveLength(0);

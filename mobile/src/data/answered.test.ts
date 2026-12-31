@@ -38,3 +38,13 @@ describe("one answer for one request, wherever on the phone it is given", () => 
     expect(await answerOnce(request, async () => ({ answered: true }))).toEqual({ answered: true });
   });
 });
+
+it("keeps answers local to a computer and lets the same tab ask again in a later turn", async () => {
+  const { answeredInLog, noteAnswered } = await import("./answered");
+  const first = { ...request, hostId: "one" };
+  noteAnswered(first, 7);
+  expect(wasAnswered({ ...first, hostId: "two" })).toBe(false);
+  expect(answeredInLog(first, 7)).toBe(true);
+  expect(answeredInLog(first, 19)).toBe(false);
+  expect(await answerOnce(first, async () => ({ answered: true }))).toEqual({ answered: true });
+});

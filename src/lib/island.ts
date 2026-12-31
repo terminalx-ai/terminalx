@@ -1,5 +1,5 @@
 import { askChoices, askOpens, askSubject, askTitle, type AskChoice, type OpenAsk, type OpenWait, type RowAsk } from "@/components/dashboard/askInPlace";
-import { LATE_WORDS } from "@/lib/requestAnswers";
+import { LATE_WORDS, UNKNOWN_WORDS } from "@/lib/requestAnswers";
 import type { SessionEntry, TabEntry } from "@/types/session";
 
 /**
@@ -62,6 +62,7 @@ export interface IslandInput {
   /** The answer a request is busy with, given on the island or in the window; null for none. */
   busy: (ask: OpenAsk) => string | null;
   /** The card whose answer was not used, and why: it could not be sent, or the request was closed by then. */
+  uncertain?: (ask: OpenAsk) => boolean;
   failed: { card: string; late: boolean } | null;
   projectName: (session: SessionEntry) => string;
   sessionTitle: (session: SessionEntry) => string;
@@ -131,6 +132,7 @@ function requestCard(input: IslandInput, session: SessionEntry, wait: IslandWait
   const choices = islandChoices(ask);
   if (!choices) return opens(askTitle(ask), detailOf(input, session), askOpens(ask));
   const command = askSubject(ask);
+  if (input.uncertain?.(wait.ask!)) return opens(askTitle(ask), UNKNOWN_WORDS);
   const sending = input.busy(wait.ask!);
   return {
     card: {

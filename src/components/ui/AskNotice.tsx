@@ -8,7 +8,7 @@ import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { showError } from "@/lib/errorToasts";
 import { dismissNotice, holdNotice, openNotice, releaseNotice, type Notice } from "@/lib/notify";
-import { busyWith, useAnsweredTo } from "@/lib/requestAnswers";
+import { answeredTo, busyWith, LATE_WORDS, UNKNOWN_WORDS, useAnsweredTo } from "@/lib/requestAnswers";
 import type { SessionEntry } from "@/types/session";
 
 /**
@@ -91,6 +91,7 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
   const answered = useAnsweredTo(open && openAskKey(open));
   const busy = sending?.choice ?? busyWith(answered);
   const underWay = busy !== null;
+  const closed = answered?.state === "unknown" ? UNKNOWN_WORDS : answered?.state === "late" ? LATE_WORDS : null;
   useEffect(() => {
     // The reader went to the chat by another way: the question is in front of them there.
     if (onScreen) { dismissNotice(notice.id); return; }
@@ -106,7 +107,7 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
   const send = (choice: AskChoice) => {
     const started = began.current;
     began.current = null;
-    if (!open || underWay || started === false || !ready()) return;
+    if (!open || closed || underWay || started === false || !ready()) return;
     const id = open.ask.requestId;
     setSending({ requestId: id, choice: choice.id });
     setFailed(null);
@@ -123,7 +124,7 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
         setSending(outcome === "sent" ? { requestId: id, choice: choice.id, sent: true } : null);
       },
       (cause: unknown) => {
-        if (!mounted.current) { showError("Your answer was not sent", cause, { key: `ask-failed:${notice.tabId}` }); return; }
+        if (!mounted.current) { showError(answeredTo(openAskKey(open))?.state === "unknown" ? UNKNOWN_WORDS : "Your answer was not sent", cause, { key: `ask-failed:${notice.tabId}` }); return; }
         setFailed({ requestId: id, why: errorMessage(cause) });
         setSending(null);
       },
@@ -154,11 +155,11 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
     </CornerNotice>;
   }
 
-  const choices = open && askChoices(open.ask);
+  const choices = open && !closed ? askChoices(open.ask) : null;
   const subject = open && askSubject(open.ask);
   const clamp = (lines: string) => (open && choices ? askClamp(open.ask, lines) : lines);
-  const error = late ? "Your last answer came too late and was not used."
-    : failed && failed.requestId === requestId ? `Not sent. Try again, or open the chat. ${failed.why}` : undefined;
+  const error = closed ?? (late ? "Your last answer came too late and was not used."
+    : failed && failed.requestId === requestId ? `Not sent. Try again, or open the chat. ${failed.why}` : undefined);
   return (
     <CornerNotice {...card} data-ask-notice={choices ? "answer" : "open"} error={error}
       title={<span className={cn("block [overflow-wrap:anywhere]", clamp("line-clamp-3"))}>{mark}{open ? askTitle(open.ask) : terminal}</span>}

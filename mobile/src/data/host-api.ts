@@ -1573,7 +1573,7 @@ export class HostApi {
   }
 
   async respondPermission(sessionId: string, tabId: string, requestId: string, optionId: string): Promise<{ answered: true } | { answered: false; message: string }> {
-    return answerOnce({ sessionId, tabId, requestId }, async () => {
+    return answerOnce({ hostId: this.connection.activeHostId?.(), sessionId, tabId, requestId }, async () => {
       const result = await this.connection.request<{ status?: string }>("permission.respond", { sessionId, tabId, requestId, optionId });
       if (result.ok && result.value.status === "answered") return { answered: true };
       return { answered: false, message: result.ok ? "The host did not answer this request." : result.refusal.message };
@@ -1587,7 +1587,7 @@ export class HostApi {
    * device answered first comes back as the Mac's own message.
    */
   async answerQuestions(sessionId: string, tabId: string, requestId: string, answers: Record<string, string>): Promise<{ answered: true } | { answered: false; message: string }> {
-    return answerOnce({ sessionId, tabId, requestId }, async () => {
+    return answerOnce({ hostId: this.connection.activeHostId?.(), sessionId, tabId, requestId }, async () => {
       const result = await this.connection.request<{ status?: string }>("questions.respond", { sessionId, tabId, requestId, answers });
       if (result.ok && result.value.status === "answered") return { answered: true };
       return { answered: false, message: result.ok ? "The host did not answer this question." : result.refusal.message };
@@ -1744,9 +1744,15 @@ export class HostApi {
    * answered meanwhile, or asked again, comes back as the Mac's refusal.
    */
   async answerBot(botId: string, number: number, reply: { answer: number } | { text: string }, question: string): Promise<BotAnswerResult> {
-    const answered = readAnswer(await this.bots("bots.answer", { id: botId, number, ...reply, question }));
-    if (!answered) throw new Error("The computer did not say how the answer went.");
-    return answered;
+    const key = { hostId: this.connection.activeHostId?.(), sessionId: "", tabId: botId, requestId: JSON.stringify([number, question]) };
+    let received: BotAnswerResult | null = null;
+    const result = await answerOnce(key, async () => {
+      received = readAnswer(await this.bots("bots.answer", { id: botId, number, ...reply, question }));
+      if (!received) throw new Error("The computer did not say how the answer went.");
+      return { answered: true };
+    });
+    if (!result.answered) throw new Error(result.message);
+    return received!;
   }
 
   async pauseBot(botId: string): Promise<void> { await this.bots("bots.pause", { id: botId }); }

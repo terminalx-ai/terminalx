@@ -311,6 +311,20 @@ describe("the island in step with the app", () => {
     expect(f.openTarget).toHaveBeenCalledWith({ sessionId: "s", tabId: "t" });
   });
 
+  it("keeps an uncertain answer uncertain even after a second press", async () => {
+    f.respond.mockRejectedValueOnce(new Error("This machine cannot say whether the answer arrived"));
+    status("waiting");
+    log(asks("r1", "ls"));
+    await settle();
+    const card = views().at(-1)!.card!.id;
+    for (let i = 0; i < 2; i++) {
+      press(card, "allow");
+      await settle();
+      expect(views().at(-1)?.card?.detail).toMatch(/^Not known whether/);
+    }
+    expect(f.respond).toHaveBeenCalledTimes(1);
+  });
+
   it("says that an answer came too late, and is free for the next one", async () => {
     f.respond.mockRejectedValueOnce(new Error("that request is no longer open"));
     status("waiting");

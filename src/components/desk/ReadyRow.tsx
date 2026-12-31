@@ -78,7 +78,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   const [done, setDone] = useState<{ ok: boolean; text: string } | null>(null);
   const busy = useRef(false);
   /** The merge that was said to have failed, and what was ticked with it. */
-  const lost = useRef<{ number: number; choices: MergeChoices } | null>(null);
+  const lost = useRef<{ url: string; number: number; choices: MergeChoices } | null>(null);
 
   const project = local ? store.projects.find((candidate) => candidate.path === local.projectPath) : undefined;
   const ready = pr ? mergeReadiness(pr, { treatOptionalChecksAsBlocking: prefs.treatOptionalChecksAsBlocking }) : null;
@@ -118,7 +118,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
     } catch (cause) {
       // It is merged; only what comes after it did not go through, and that is tried again by itself.
       if (landed) return;
-      lost.current = { number: asked.number, choices };
+      lost.current = { url: pr.url, number: asked.number, choices };
       setDone({ ok: false, text: source.errorMessage(cause) || errorMessage(cause) });
     } finally {
       busy.current = false;
@@ -128,9 +128,10 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   };
 
   // The answer to a merge can be lost on its way though GitHub merged it. What GitHub says afterwards counts.
-  const lostNumber = done && !done.ok ? lost.current?.number : undefined;
-  const statusPr = status?.branchStatus?.pr;
-  const wasMerged = lostNumber !== undefined && ((fresh && merged.includes(lostNumber)) || (statusPr?.number === lostNumber && statusPr.state === "MERGED"));
+  const lostUrl = done && !done.ok ? lost.current?.url : undefined;
+  // One chat can have associations in two repositories with the same pull request number.
+  // The compact branch status has no repository identity. Wait for the full association.
+  const wasMerged = !!lostUrl && fresh && merged.includes(lostUrl);
   useEffect(() => {
     const failed = lost.current;
     if (!wasMerged || !failed) return;

@@ -50,7 +50,7 @@ export interface ReadyWork {
   /** Every part was read, and none of it is from before the last thing done here. */
   fresh: boolean;
   /** The pull requests of this chat that GitHub has as merged. */
-  merged: readonly number[];
+  merged: readonly string[];
   /** GitHub, or the record of proofs, could not be read. */
   error: string | null;
 }
@@ -89,7 +89,7 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
   const id = session?.id ?? "";
   const cwd = session?.cwd ?? "";
   const branch = session?.branch ?? null;
-  const current = useCallback(() => !!asked.current && Date.now() - asked.current.at <= MERGE_ON_MS + 1_000, []);
+  const current = useCallback(() => !!asked.current && Date.now() - Math.min(asked.current.at, asked.current.stackAt) <= MERGE_ON_MS + 1_000, []);
   const soon = useRef(false);
   const visible = useDocumentVisible();
   useEffect(() => { readAt.current = 0; asked.current = null; setWork(NOTHING); }, [id, cwd, branch]);
@@ -97,7 +97,7 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
     if (visible) return;
     // Nothing is read meanwhile, and whatever happens on GitHub happens unseen.
     readAt.current = 0;
-    if (asked.current) asked.current = { ...asked.current, at: 0 };
+    asked.current = null;
     setWork((before) => (before.fresh ? { ...before, fresh: false } : before));
   }, [visible]);
   useEffect(() => {
@@ -109,7 +109,7 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
       const { rows, error } = await sessionPrs(source, id, branch, () => live);
       const pr = openPr(rows, branch)?.pr ?? null;
       const before = asked.current;
-      const stackOf = pr ? `${pr.number} ${pr.headSha ?? ""}` : "";
+      const stackOf = pr ? `${pr.url} ${pr.headSha ?? ""}` : "";
       const next: Asked = { at: Date.now(), rows, error: error ?? null, checksRun: !!pr?.checks.some((check) => ["pending", "in_progress", "queued"].includes(check.state)), stackOf, stackAt: Date.now(), stacked: false, stackUnread: false };
       if (!pr || !parseGithubPrTarget(pr.url) || !source.prStack) return next;
       if (before && !before.stackUnread && before.stackOf === stackOf && next.at - before.stackAt < (asking ? MERGE_ON_MS : STACK_MS)) return { ...next, stackAt: before.stackAt, stacked: before.stacked };
@@ -124,7 +124,7 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
       const source = localGitSource(cwd);
       try {
         let github = asked.current;
-        if (!github || Date.now() - github.at >= githubPace()) {
+        if (!github || Date.now() - github.at >= githubPace() || (asking && Date.now() - github.stackAt >= MERGE_ON_MS)) {
           // As in the panel: nobody says yes to what is just being looked up again.
           if (asking) setWork((before) => (before.fresh ? { ...before, fresh: false } : before));
           github = await askGithub(source);
@@ -145,7 +145,7 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
         readAt.current = Date.now();
         soon.current = proof.state === "running";
         const failed = error ?? rows.find((candidate) => candidate.error)?.error ?? (runs ? null : "The record of proofs could not be read.");
-        setWork({ row, pr, stacked, stackUnread, proof, recorded, empty, fresh: !failed, merged: rows.flatMap((candidate) => (candidate.pr?.state === "MERGED" ? [candidate.pr.number] : [])), error: failed });
+        setWork({ row, pr, stacked, stackUnread, proof, recorded, empty, fresh: !failed, merged: rows.flatMap((candidate) => (candidate.pr?.state === "MERGED" ? [candidate.pr.url] : [])), error: failed });
       } catch (cause) {
         if (!live) return;
         readAt.current = Date.now();
@@ -155,7 +155,7 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
       }
     };
     /** How long until something is due: what GitHub says, or before that the record of a proof that runs here. */
-    const due = () => Math.min((asked.current?.at || readAt.current) + githubPace(), soon.current ? readAt.current + SOON_MS : Infinity) - Date.now();
+    const due = () => Math.min((asked.current?.at || readAt.current) + githubPace(), asking && asked.current ? asked.current.stackAt + MERGE_ON_MS : Infinity, soon.current ? readAt.current + SOON_MS : Infinity) - Date.now();
     const go = () => void read().finally(() => { if (live) timer = window.setTimeout(go, Math.max(0, due())); });
     const wait = readAt.current ? due() : 0;
     if (wait > 0) timer = window.setTimeout(go, wait); else go();

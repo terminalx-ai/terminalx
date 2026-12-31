@@ -54,7 +54,7 @@ it("stops asking when the request was answered from a notification, and asks the
   expect(page.byId("allow-a")).not.toBeNull();
   // The transcript still has the answered one when it is read again.
   api.tail.mockImplementation(async () => ({ events: [...permission("a").events, ...next.events] }));
-  noteAnswered({ sessionId: "a", tabId: "a-tab", requestId: "ask-a" });
+  noteAnswered({ hostId: "h", sessionId: "a", tabId: "a-tab", requestId: "ask-a" });
   await vi.waitFor(() => expect(page.byId("session-row-a")!.textContent).toContain("git push next"));
   expect(page.byId("allow-b")).not.toBeNull();
   expect(api.respondPermission).not.toHaveBeenCalled();

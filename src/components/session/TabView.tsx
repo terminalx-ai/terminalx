@@ -1,3 +1,4 @@
+import { AnswerTab, answeredTo, giveAnswer, requestKey } from "@/lib/requestAnswers";
 import { basename } from "@/lib/paths";
 import { tabLinkFor } from "@/lib/tabDeepLink";
 import { localCommands } from "@/lib/localCommands";
@@ -1752,6 +1753,7 @@ export function TabView({
     enabled: focused && active && !continuationOpen && !(remoteTerminal && terminalMode),
   });
 
+  const answerTab = useMemo(() => ({ prefix: requestKey(backend.key, tab.id, ""), queuedPermissions: local && (tab.harness === "opencode" || tab.transport === "experimentalCodexStdio") }), [backend.key, tab.id, local, tab.harness, tab.transport]);
   const answerPermission = useCallback(
     async (
       requestId: string,
@@ -1761,8 +1763,13 @@ export function TabView({
     ): Promise<PermissionAnswerOutcome | void> => {
       setPermissionNotice(null);
       try {
-        const outcome = await respondPermissionOnce(backend.logSessionId, tab.id, requestId,
-          () => backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId));
+        const option = transcript.pendingAsks.find((ask) => ask.requestId === requestId)?.options?.find((o) => o.id === optionId);
+        const id = option?.kind === "allow_once" ? "allow" : option?.kind === "deny" ? "deny" : optionId;
+        const key = answerTab.prefix + requestId;
+        const outcome = await giveAnswer(key, { id, label: option?.label ?? "Answered" },
+          () => respondPermissionOnce(backend.logSessionId, tab.id, requestId,
+            () => backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId)),
+          answerTab.queuedPermissions && answeredTo(key)?.state === "sent");
         if (outcome === "already_answered") {
           setPermissionNotice("This request was already answered or is no longer open.");
         } else if (secretHandleId && local && outcome !== "sending") {
@@ -1776,7 +1783,7 @@ export function TabView({
         }
       }
     },
-    [backend, local, tab.id],
+    [backend, local, tab.id, transcript.pendingAsks, answerTab],
   );
   answerPermissionRef.current = answerPermission;
 
@@ -1784,7 +1791,13 @@ export function TabView({
     async (requestId: string, answers: Record<string, string>) => {
       setAnswering(true);
       try {
-        await backend.answerQuestions(tab.id, requestId, answers);
+        // Never keep typed answers (which can include secrets) in the window's answer history.
+        const question = transcript.pendingAsks.find((ask) => ask.requestId === requestId)?.questions?.[0];
+        const index = question?.options.findIndex((option) => option.label === answers[question.question]) ?? -1;
+        await giveAnswer(requestKey(backend.key, tab.id, requestId), { id: index < 0 ? "reply" : String(index), label: "Answered" }, async () => {
+          await backend.answerQuestions(tab.id, requestId, answers);
+          return "sent";
+        });
       } catch (e) {
         setError(local ? actionFailure(e, "Couldn’t send your answers. Try again.") : commandError(e));
         throw e;
@@ -1792,7 +1805,7 @@ export function TabView({
         setAnswering(false);
       }
     },
-    [backend, local, tab.id],
+    [backend, local, tab.id, transcript.pendingAsks],
   );
 
   // A question the CLI drew in its own terminal (PRO-460): only the runtime's own refusals are said as they are.
@@ -2385,14 +2398,14 @@ export function TabView({
       {recoveryBanner("composer")}
       {lateQuestion && !terminalPrompt && (
         <div data-testid="late-question" className="mx-auto max-h-[60vh] min-h-24 w-full max-w-[var(--conversation-max-width,780px)] shrink overflow-y-auto bg-chat px-6 pb-2 @max-[520px]:px-3.5">
-          <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
+          <AnswerTab value={null}><QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
             expiredNote="The agent went on without an answer. You can still give one: it is sent as a message."
             onAnswer={async (answers) => {
               if (Object.keys(answers).length) await send(lateAnswer(answers), []);
               const key = lateQuestionKey(tab.id, lateQuestion.requestId);
               putLateQuestionAway(key);
               setPutAway(key);
-            }} />
+            }} /></AnswerTab>
         </div>
       )}
     </>
@@ -3294,7 +3307,7 @@ export function TabView({
       collab.participants.length > 1 ||
       !!lease ||
       (collab.notes[tab.id]?.notes.length ?? 0) > 0);
-  const wrap = (body: React.ReactNode) => <MentionPeopleContext.Provider value={transcriptPeople}><div className="flex h-full min-h-0 flex-col bg-chat">
+  const wrap = (body: React.ReactNode) => <AnswerTab value={answerTab}><MentionPeopleContext.Provider value={transcriptPeople}><div className="flex h-full min-h-0 flex-col bg-chat">
     {showLeaseBar && shared?.client && (
       <LeaseBar
         collabKey={shared.key}
@@ -3535,7 +3548,7 @@ export function TabView({
     ) : (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">{body}</div>
     )}
-  </div></MentionPeopleContext.Provider>;
+  </div></MentionPeopleContext.Provider></AnswerTab>;
 
   // A PTY-first tab keeps its terminal mounted under the chat: the pane holds
   // the live CLI, so unmounting it to show the transcript would throw away the

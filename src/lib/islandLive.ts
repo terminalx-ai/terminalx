@@ -208,6 +208,7 @@ function flush() {
   if (failed && !open.has(failed.card)) failed = null;
   const { view, request: about, told } = islandView({
     shows: getPrefs().island, sessions, waits, workingSince, news, away: isAway, put, failed, muted,
+    uncertain: (ask) => answeredTo(openAskKey(ask))?.state === "unknown",
     busy: (ask) => busyWith(answeredTo(openAskKey(ask))),
     projectName, others: islandOthers(getDesk().things, sessions, followed, projectName),
     sessionTitle: conversationTitle,

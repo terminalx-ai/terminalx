@@ -1,10 +1,10 @@
-import { useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 import { errorMessage } from "@/lib/api";
 
 /**
  * The answers this window gave to requests, whichever place gave them: a row on Home or in Overview, a notice, the
- * island. A request takes one answer, so a second press, another row for the same request and a page that was left and
- * opened again all find the first one here. Another window, the phone or the chat itself can still be first; the
+ * island, the chat or a bot. A request takes one answer, so a second press, another row for the same request and a page that was left and
+ * opened again all find the first one here. Another window, the phone or the terminal can still be first; the
  * runtime that holds the request then refuses this answer, and it is told as too late, never sent a second time.
  */
 
@@ -48,6 +48,23 @@ function note(key: string, answered: Answered | null) {
 
 /** Request ids are the agent's own, so two sessions could share one. `session`: its id, or its key where it is not on this computer. */
 export const requestKey = (session: string, tabId: string, requestId: string): string => `${session} ${tabId} ${requestId}`;
+
+export const botRequestKey = (bot: string, number: number, question: string) => `bot ${bot}#${number} ${question}`;
+
+/** The key includes the machine or workspace. Two computers can use the same session id. */
+export const AnswerTab = createContext<{ prefix: string; queuedPermissions: boolean } | null>(null);
+
+export function useCardAnswer(requestId: string, permission = false) {
+  const tab = useContext(AnswerTab);
+  return useAnswerState(tab === null ? null : tab.prefix + requestId, permission && tab?.queuedPermissions);
+}
+
+export function useAnswerState(key: string | null, queued = false) {
+  const answer = useAnsweredTo(key);
+  const reason = answer?.state === "unknown" ? UNKNOWN_WORDS : answer?.state === "late" ? LATE_WORDS : null;
+  // OpenCode acknowledges enqueueing. While its card is still open the runtime guards delivery and allows a retry after failure.
+  return { busy: queued && answer?.state === "sent" ? null : busyWith(answer), reason, error: reason ?? (answer?.state === "failed" ? answer.why : null) };
+}
 
 export const answeredTo = (key: string | null): Answered | null => (key === null ? null : answers.get(key) ?? null);
 

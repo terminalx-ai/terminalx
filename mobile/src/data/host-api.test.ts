@@ -437,14 +437,15 @@ describe("bots", () => {
       return method === "bots.answer" ? { ok: true, value: { item: null, delivery: { sent: true } } } : { ok: true, value: null };
     });
     await expect(api.answerBot("b1", 4, { answer: 1 }, "q1")).resolves.toEqual({ item: null, delivery: { sent: true } });
-    await api.answerBot("b1", 4, { text: "File it" }, "q1");
+    await expect(api.answerBot("b1", 4, { text: "File it" }, "q1")).rejects.toThrow("already answered");
+    await api.answerBot("b1", 4, { text: "File it" }, "q2");
     await expect(api.answerBot("b1", 9, { answer: 0 }, "q1")).rejects.toThrow("no longer asks");
     await api.pauseBot("b1");
     await api.resumeBot("b1");
     await api.pauseAllBots();
     expect(request.mock.calls.filter(([method]) => method !== "sync.capabilities")).toEqual([
       ["bots.answer", { id: "b1", number: 4, answer: 1, question: "q1" }],
-      ["bots.answer", { id: "b1", number: 4, text: "File it", question: "q1" }],
+      ["bots.answer", { id: "b1", number: 4, text: "File it", question: "q2" }],
       ["bots.answer", { id: "b1", number: 9, answer: 0, question: "q1" }],
       ["bots.pause", { id: "b1" }],
       ["bots.resume", { id: "b1" }],

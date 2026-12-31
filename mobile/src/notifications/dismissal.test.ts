@@ -222,8 +222,9 @@ describe("cross-device notification dismissal", () => {
 });
 
 it("takes only the answered request's notice away, not the others of its session", async () => {
-  fake.presented = ["r1", "r2"].map((requestId) => makeNotification(`id-${requestId}`, { data: { hostId: "mac-1", sessionId: "sess-a", requestId } }));
+  fake.presented = ["r1", "r2"].map((requestId) => makeNotification(`id-${requestId}`, { data: { hostId: "mac-1", sessionId: "sess-a", tabId: "t", requestId } }));
+  fake.presented.push(makeNotification("other-tab", { data: { hostId: "mac-1", sessionId: "sess-a", tabId: "u", requestId: "r1" } }));
   fake.dismissed = [];
-  await dismissAnsweredNotice({ sessionId: "sess-a", requestId: "r1" });
+  await dismissAnsweredNotice({ hostId: "mac-1", tabId: "t", sessionId: "sess-a", requestId: "r1" });
   expect(fake.dismissed).toEqual(["id-r1"]);
 });

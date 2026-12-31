@@ -11,6 +11,8 @@ import type { ModelInfo } from "@terminalx/portable/agentSettings";
 import { lateAnswer, type PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
 import { heldQueueFrom } from "@terminalx/portable/heldQueue";
+import { useSyncExternalStore } from "react";
+import { sendingAnswer, subscribeSending } from "@mobile/data/answered";
 import { mergeEvents, type AddTabInput, type AttachmentInput, type ChatNote, type DeviceScope, type HostSnippet, type ShellTerminalTab, type TurnCheckpointSummary, type VoiceVadMode } from "@mobile/data/host-api";
 import { useResumableUploader, type ResumableUploadItem } from "@mobile/data/resumable-uploader";
 import { draftContent, draftIdFor, readDraftId, type DraftId } from "@mobile/data/draft-id";
@@ -1498,6 +1500,8 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   // One answer at a time, to a permission request or a question: the card it
   // was for goes when the Mac's decision event arrives, and a refusal (the
   // Mac or another device answered first) is said on that card.
+  const sharedBusy = useSyncExternalStore(subscribeSending, () => transcript.pendingAsks.some(({ requestId }) =>
+    sendingAnswer({ hostId, sessionId, tabId, requestId })));
   const answerAsk = async (ask: PendingAsk, send: () => Promise<{ answered: true } | { answered: false; message: string }>, failed: string) => {
     if (!connected || answeringAsk.current) return;
     answeringAsk.current = true;
@@ -1580,8 +1584,8 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
 
   return <PromptImageContext.Provider value={imageSource}><MediaPreviewProvider key={`${hostId}:${sessionId}`} loader={mediaLoader}><TranscriptToolsContext.Provider value={transcriptToolsValue}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}{hasTranscriptTools ? <ChatFindBar controller={chatFind} /> : null}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} scrollTarget={scrollTarget} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} onReadAloud={readAloud.canReadAloud ? handleReadAloud : undefined} readingItemId={readAloud.activeMessageId} readingPaused={readAloud.isPaused} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
   // Until the Mac has said what it takes, nothing can be sent; one that takes no answer shows the question to be answered there.
-  ? <QuestionCard key={ask.requestId} ask={ask} stateKey={stateKey} connected={connected} answering={answeringPermission !== null || (connected && answersQuestions === null)} readOnly={answersQuestions === false ? answerThere(words) : null} error={permissionErrors[ask.requestId]} onAnswer={(answers) => void answerQuestions(ask, answers)} />
-  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}{lateQuestion
+  ? <QuestionCard key={ask.requestId} ask={ask} stateKey={stateKey} connected={connected} answering={sharedBusy || answeringPermission !== null || (connected && answersQuestions === null)} readOnly={answersQuestions === false ? answerThere(words) : null} error={permissionErrors[ask.requestId]} onAnswer={(answers) => void answerQuestions(ask, answers)} />
+  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={sharedBusy || answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}{lateQuestion
   ? <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} stateKey={stateKey} connected={connected} answering={answeringPermission !== null} note="The agent went on without an answer. You can still give one: it is sent as a message." error={permissionErrors[lateQuestion.requestId]} onAnswer={(answers) => void answerLate(lateQuestion, answers)} />
   : null}</>} /><SessionNotesDrawer visible={notesDrawerOpen} notes={notes} tabId={tabId} agentLabel={agentLabel} canDrive={canDrive} connected={connected} promotingNoteId={promotingNoteId} promoteError={promoteError} onPromote={(note) => void promoteNote(note)} onPostNote={postDrawerNote} onClose={() => setNotesDrawerOpen(false)} />{hasTranscriptTools ? (
     <>

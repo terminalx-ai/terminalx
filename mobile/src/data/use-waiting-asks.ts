@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildTranscript, questionAnswers, type PendingAsk } from "@terminalx/portable/transcript";
-import { noteAnswered, onAnswered as onRequestAnswered, wasAnswered } from "./answered";
+import { noteAnswered, onAnswered as onRequestAnswered, answeredInLog } from "./answered";
 import type { HostApi } from "./host-api";
 import type { ChatRow } from "./session-list";
 
@@ -47,7 +47,7 @@ export function useWaitingAsks({ api, hostId, connected, rows, most = WAITING_RE
   placeOf?(row: ChatRow): AskPlace | null;
   onAnswered?(row: ChatRow): void;
 }) {
-  const [read, setRead] = useState<Record<string, WaitingAsk | null>>({});
+  const [read, setRead] = useState<Record<string, (WaitingAsk & { hostId: string; sessionId: string }) | null>>({});
   const [answering, setAnswering] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   // In flight as a ref too: a second tap lands before the first one's render.
@@ -60,8 +60,8 @@ export function useWaitingAsks({ api, hostId, connected, rows, most = WAITING_RE
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // Answered anywhere on this phone, a notification included: the row stops asking at once, and is read again for whatever else its agent asks.
-  useEffect(() => onRequestAnswered(({ tabId, requestId }) => setRead((current) => {
-    const rest = Object.entries(current).filter(([, waiting]) => waiting?.tabId !== tabId || waiting.ask.requestId !== requestId);
+  useEffect(() => onRequestAnswered(({ hostId, sessionId, tabId, requestId }) => setRead((current) => {
+    const rest = Object.entries(current).filter(([, waiting]) => waiting?.hostId !== hostId || waiting?.sessionId !== sessionId || waiting?.tabId !== tabId || waiting.ask.requestId !== requestId);
     return rest.length === Object.keys(current).length ? current : Object.fromEntries(rest);
   })), []);
 
@@ -73,7 +73,7 @@ export function useWaitingAsks({ api, hostId, connected, rows, most = WAITING_RE
     // Connected again, what could not be read is read at once.
     for (const { key, connected: reached } of places) { const read = failed.current.get(key); if (!reached && read) read.at = 0; }
     const reachable = places.filter((place) => place.connected && typeof place.api?.tail === "function");
-    for (const { row, api: from, key } of reachable) {
+    for (const { row, api: from, key, hostId } of reachable) {
       // A question that was read without knowing whether this phone may answer it is asked about again.
       const before = failed.current.get(key);
       if ((key in read && !before) || inFlight.current.has(key) || (before && before.at > Date.now())) continue;
@@ -85,10 +85,12 @@ export function useWaitingAsks({ api, hostId, connected, rows, most = WAITING_RE
         typeof from.canDrive === "function" ? from.canDrive().catch(() => null) : false,
         typeof from.features === "function" ? from.features().catch(() => null) : ({} as { questions?: number }),
       ]).then(([page, drives, features]) => {
-        const ask = buildTranscript(page.events, true).pendingAsks.find(({ requestId }) => !wasAnswered({ sessionId: row.session.id, tabId: row.tabId, requestId }));
+        const pending = buildTranscript(page.events, true).pendingAsks;
+        const ask = pending.find(({ requestId, seq }) => !answeredInLog({ hostId, sessionId: row.session.id, tabId: row.tabId, requestId }, seq));
         const permission = ask?.kind === "permission";
-        if (mounted.current) setRead((current) => ({ ...current, [key]: ask ? { ask, tabId: row.tabId, answerable: drives === true && (permission || features?.questions === 1) } : null }));
-        return !ask || (drives !== null && (permission || features !== null));
+        if (mounted.current) setRead((current) => ({ ...current, [key]: ask ? { ask, hostId, sessionId: row.session.id, tabId: row.tabId, answerable: drives === true && (permission || features?.questions === 1) } : null }));
+        // A queued decision can still fail downstream. Re-read a still-waiting tab after the guard expires.
+        return ask ? drives !== null && (permission || features !== null) : pending.length === 0;
       }).catch(() => false).then((known) => {
         // Not read is not "asks nothing": it is tried again, less and less often.
         inFlight.current.delete(key);
@@ -118,7 +120,7 @@ export function useWaitingAsks({ api, hostId, connected, rows, most = WAITING_RE
     try {
       const result = await work();
       if (!result.answered) { setErrors((current) => ({ ...current, [row.key]: result.message })); return false; }
-      noteAnswered({ sessionId: row.session.id, tabId, requestId: ask.requestId });
+      noteAnswered({ hostId: place.hostId, sessionId: row.session.id, tabId, requestId: ask.requestId }, ask.seq);
       setRead(({ [key]: _answered, ...rest }) => rest);
       onAnswered?.(row);
       return true;

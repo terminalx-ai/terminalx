@@ -3,7 +3,7 @@
  * notification's button. A request takes one answer. What was answered in one place is gone from the others at once,
  * and a second press sends nothing. Another device can still be first: then the computer refuses this answer itself.
  */
-export interface AnsweredRequest { sessionId: string; tabId: string; requestId: string }
+export interface AnsweredRequest { hostId?: string; sessionId: string; tabId: string; requestId: string }
 export type AnswerResult = { answered: true } | { answered: false; message: string };
 
 /**
@@ -12,14 +12,28 @@ export type AnswerResult = { answered: true } | { answered: false; message: stri
  */
 export const REMEMBERED_FOR_MS = 60_000;
 
-const answered = new Map<string, number>();
+const answered = new Map<string, { at: number; seq?: number }>();
 const underWay = new Set<string>();
+const changes = new Set<() => void>();
+export function subscribeSending(listener: () => void) {
+  changes.add(listener);
+  return () => { changes.delete(listener); };
+}
+export const sendingAnswer = (request: AnsweredRequest) => underWay.has(keyOf(request));
 const listeners = new Set<(request: AnsweredRequest) => void>();
-const keyOf = ({ sessionId, tabId, requestId }: AnsweredRequest) => JSON.stringify([sessionId, tabId, requestId]);
+const keyOf = ({ hostId, sessionId, tabId, requestId }: AnsweredRequest) => JSON.stringify([hostId, sessionId, tabId, requestId]);
 
 export function wasAnswered(request: AnsweredRequest, now = Date.now()): boolean {
-  const at = answered.get(keyOf(request));
-  return at !== undefined && now - at < REMEMBERED_FOR_MS;
+  const entry = answered.get(keyOf(request));
+  return !!entry && now - entry.at < REMEMBERED_FOR_MS;
+}
+
+/** A later transcript entry is a new question even when an agent has restarted its numbering. */
+export function answeredInLog(request: AnsweredRequest, seq: number): boolean {
+  const key = keyOf(request);
+  const entry = answered.get(key);
+  if (entry?.seq !== undefined && seq > entry.seq) answered.delete(key);
+  return wasAnswered(request);
 }
 
 /** Hears of each answer that arrived. */
@@ -29,11 +43,15 @@ export function onAnswered(listener: (request: AnsweredRequest) => void): () => 
 }
 
 /** Keeps in mind that a request was answered, and tells the places that show it. */
-export function noteAnswered(request: AnsweredRequest): void {
-  if (wasAnswered(request)) return;
+export function noteAnswered(request: AnsweredRequest, seq?: number): void {
+  const entry = answered.get(keyOf(request));
+  if (entry && wasAnswered(request)) {
+    entry.seq ??= seq;
+    return;
+  }
   const now = Date.now();
-  for (const [old, at] of answered) if (now - at >= REMEMBERED_FOR_MS) answered.delete(old);
-  answered.set(keyOf(request), now);
+  for (const [old, { at }] of answered) if (now - at >= REMEMBERED_FOR_MS) answered.delete(old);
+  answered.set(keyOf(request), { at: now, seq });
   for (const listener of [...listeners]) listener(request);
 }
 
@@ -44,11 +62,13 @@ export async function answerOnce(request: AnsweredRequest, send: () => Promise<A
   if (wasAnswered(request)) return { answered: false, message: "You already answered this." };
   underWay.add(key);
   try {
+    for (const changed of changes) changed();
     const result = await send();
     if (result.answered) noteAnswered(request);
     return result;
   } finally {
     underWay.delete(key);
+    for (const changed of changes) changed();
   }
 }
 
