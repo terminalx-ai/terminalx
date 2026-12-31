@@ -6,7 +6,7 @@ import { fs, type LocalPathInfo } from "@/lib/api";
 import { openBrowserPage, openBrowserTab } from "@/lib/browser";
 import { openPanelFile } from "@/lib/editors";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { Markdown } from "./Markdown";
+import { codePlugin, Markdown } from "./Markdown";
 import { setPrefs } from "@/lib/prefs";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -426,10 +426,17 @@ describe("step results in assistant text", () => {
   });
 });
 
-it("says under a very long block of code why it has no colours, and under no other", () => {
-  const block = (lines: number) => `\`\`\`ts\n${"const a = 1;\n".repeat(lines)}\`\`\``;
-  const view = render(<Markdown text={block(30)} />);
-  expect(view.container.textContent).not.toContain("Too long for colours");
-  view.rerender(<Markdown text={block(2_100)} />);
-  expect(view.container.textContent).toContain("Too long for colours");
-});
+it("stops colouring a long block of code when it leaves the screen, and finishes one that stays", async () => {
+  const code = (name: string) => Array.from({ length: 1_500 }, (_, i) => `const ${name}${i} = ${i};`).join("\n");
+  const draw = (name: string) => render(<Markdown text={`\`\`\`ts\n${code(name)}\n\`\`\``} />);
+  // Its last line as the store has it, asked for as the chat asks.
+  const end = (name: string) => codePlugin.highlight({ code: code(name), language: "typescript", themes: codePlugin.getThemes() })?.tokens.at(-1);
+  draw("stays");
+  const leaving = draw("leaves");
+  // Its first colours are drawn, the rest is on its way.
+  await waitFor(() => expect(leaving.container.querySelector("pre code span span")?.getAttribute("style")).toContain("--shiki-dark"), { timeout: 8_000 });
+  leaving.unmount();
+  await waitFor(() => expect(end("stays")?.length).toBeGreaterThan(1), { timeout: 8_000 });
+  await new Promise((done) => setTimeout(done, 1_000));
+  expect(end("leaves")).toHaveLength(1);
+}, 12_000);

@@ -1,8 +1,8 @@
-// @vitest-environment node
+import { renderHook } from "@testing-library/react";
 import { createCodePlugin, type CodeHighlighterPlugin, type HighlightOptions, type HighlightResult } from "@streamdown/code";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { codePlugin } from "@/components/chat/Markdown";
-import { MAX_COLOURED_CODE, MAX_COLOURED_LINES, MAX_KEPT_CODE, RECOLOUR_MS, tooLongForColours, withOwnStore } from "./codeHighlight";
+import { LEAD_LINES, MAX_KEPT_CODE, PIECE_CODE, PIECE_LINES, RECOLOUR_MS, stopColouring, StopsColouring, withOwnStore } from "./codeHighlight";
 
 const themes: HighlightOptions["themes"] = ["github-light", "github-dark"];
 const words = (result: HighlightResult | null | undefined) => result?.tokens.map((line) => line.map((token) => token.content).join("")).join("\n");
@@ -27,15 +27,33 @@ describe("with the library itself", () => {
     const theirs = await finished(createCodePlugin({ themes: ["github-light", "github-dark"] }), code);
     expect(colours(await finished(codePlugin, code))).toEqual(colours(theirs));
   });
+
+  const many = (count: number, line: (i: number) => string) => Array.from({ length: count }, (_, i) => line(i));
+  /** The colour of every character that shows one: the library may cut a line into words elsewhere. */
+  const painted = (result: HighlightResult) => result.tokens.map((line) => line.flatMap((token) => [...token.content].map((char) => (char.trim() ? `${char}${token.htmlStyle?.color ?? token.color}${token.htmlStyle?.["--shiki-dark"]}` : " "))));
+  it.each([
+    ["a comment", "typescript", ["const a = 1;", "", "/**", ...many(300, (i) => ` * Line ${i}: if (x) return "a";`), " */", "const b = 2;"]],
+    ["a string", "typescript", ["function b() {", "  return `start", ...many(300, (i) => `const x${i} = 1; \${i + ${i}}`), "`;", "}", "const c = 3;"]],
+    ["a long function", "tsx", ["export function View({", "  a,", "}: {", "  a: number;", "}) {", ...many(150, (i) => `  const b${i} = "x"; // note\n  if (b${i}) return <p title="t">{a}</p>;`), "}"]],
+    ["nested data", "json", ["{", '  "items": [', ...many(150, (i) => `    { "id": ${i},\n      "name": "a" },`), "    null", "  ]", "}"]],
+  ] as const)("colours %s that runs over many pieces as the library does in one go", async (_, language, lines) => {
+    const code = lines.join("\n");
+    const theirs = await finished(createCodePlugin({ themes: ["github-light", "github-dark"] }), code, language);
+    const ours = await finished(withOwnStore(createCodePlugin({ themes: ["github-light", "github-dark"] })), code, language);
+    expect(words(ours)).toBe(code);
+    expect(painted(ours)).toEqual(painted(theirs));
+  });
 });
 
 describe("a block being written", () => {
   /** Colours every word red, at the next turn of the event loop, and keeps what it gave out as the library does. */
-  function library() {
+  function library(sameEnd = true) {
     const kept: HighlightResult[] = [];
     const highlight = vi.fn((options: HighlightOptions, show?: (result: HighlightResult) => void) => {
       void Promise.resolve().then(() => {
-        const result: HighlightResult = { tokens: options.code.split("\n").map((content) => (content ? [{ content, color: "red", offset: 0 }] : [])) };
+        // It ends every piece in the same place, so none needs lines before it.
+        const grammarState = { getInternalStack: () => ({ equals: () => sameEnd }) } as unknown as HighlightResult["grammarState"];
+        const result: HighlightResult = { grammarState, tokens: options.code.split("\n").map((content) => (content ? [{ content, color: "red", offset: 0 }] : [])) };
         kept.push(result);
         show?.(result);
       });
@@ -60,7 +78,10 @@ describe("a block being written", () => {
       expect(words(shown)).toBe(code);
     }
     // 4.8 seconds of writing.
-    expect(highlight.mock.calls.length).toBeLessThanOrEqual(Math.ceil(4_800 / RECOLOUR_MS) + 1);
+    const pieces = highlight.mock.calls.filter(([options]) => options.code.includes("line"));
+    expect(pieces.length).toBeLessThanOrEqual(Math.ceil(4_800 / RECOLOUR_MS) + 1 + 300 / PIECE_LINES);
+    // Only what is new: never the block from its start again.
+    expect(pieces.every(([options]) => options.code.split("\n").length <= PIECE_LINES + 1)).toBe(true);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(shown!.tokens.flat().every((token) => token.color === "red")).toBe(true);
     // Nothing of all those states is left where the library keeps it.
@@ -84,32 +105,95 @@ describe("a block being written", () => {
     expect(shown).toEqual({ "const a": "const a", "const a = 1;\nconst b = 2;": "const a = 1;\nconst b = 2;" });
   });
 
-  it("leaves a very long block plain, and keeps the colours a block had before it grew so long", async () => {
+  const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i}`).join("\n");
+  const red = (result: HighlightResult | null | undefined) => result!.tokens.filter((line) => line[0]?.color === "red").length;
+
+  it("colours a very long block from the top down, a piece at a time, with its own words all the while", async () => {
+    // As if no lines were ever found that bring the highlighter back to where it was.
+    const { plugin, highlight } = library(false);
+    const states: number[] = [];
+    let shown: HighlightResult | null | undefined;
+    expect(ask(plugin, lines(2_100), (result) => { shown = result; states.push(red(result)); expect(words(result)).toBe(lines(2_100)); })).toBeNull();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(red(shown)).toBe(2_100);
+    expect(states).toEqual([...states].sort((a, b) => a - b));
+    expect(states.length).toBeGreaterThan(1);
+    // Each state is drawn anew as a whole, so there are few.
+    expect(states.length).toBeLessThan(6);
+    for (const [options] of highlight.mock.calls) expect(options.code.split("\n").length).toBeLessThanOrEqual(PIECE_LINES + LEAD_LINES + 1);
+  });
+
+  it("keeps the finished pieces of a block that grows, and colours only what is new", async () => {
     const { plugin, highlight } = library();
-    const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i}`).join("\n");
-    expect([lines(MAX_COLOURED_LINES), lines(MAX_COLOURED_LINES + 1), "x".repeat(MAX_COLOURED_CODE + 1)].map(tooLongForColours)).toEqual([false, true, true]);
-    const long = ask(plugin, lines(MAX_COLOURED_LINES + 1));
-    expect(words(long)).toBe(lines(MAX_COLOURED_LINES + 1));
-    expect(long!.tokens.flat().every((token) => token.color === "inherit")).toBe(true);
+    ask(plugin, lines(2_000));
+    await vi.advanceTimersByTimeAsync(10_000);
+    highlight.mockClear();
+    let shown = ask(plugin, lines(2_005), (result) => { shown = result; });
+    expect(words(shown)).toBe(lines(2_005));
+    expect(red(shown)).toBe(2_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(red(shown)).toBe(2_005);
+    // The piece that was not full yet, and the new one, with the few lines that go before it.
+    expect(highlight.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(highlight.mock.calls.every(([options]) => !options.code.includes("line 5\n"))).toBe(true);
+  });
+
+  it("stops when the block is no longer on screen, and goes on from there when it is again", async () => {
+    const { plugin, highlight } = library();
+    ask(plugin, lines(2_100));
+    await vi.advanceTimersByTimeAsync(5);
+    stopColouring(lines(2_100));
+    const until = highlight.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(highlight.mock.calls.length).toBeLessThanOrEqual(until + 1);
+    let shown: HighlightResult | null | undefined;
+    ask(plugin, lines(2_100), (result) => { shown = result; });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(red(shown)).toBe(2_100);
+    expect(highlight.mock.calls.filter(([options]) => options.code.startsWith("line 0\n"))).toHaveLength(1);
+  });
+
+  it("goes on as long as one view of the block is left", async () => {
+    const { plugin, highlight } = library();
+    const view = () => renderHook(() => StopsColouring({ code: lines(2_100) }));
+    const [one, other] = [view(), view()];
+    ask(plugin, lines(2_100));
+    one.unmount();
+    await vi.advanceTimersByTimeAsync(5);
+    const until = highlight.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5);
+    expect(highlight.mock.calls.length).toBeGreaterThan(until);
+    other.unmount();
+    await vi.advanceTimersByTimeAsync(5);
+    const stopped = highlight.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(highlight).toHaveBeenCalledTimes(stopped);
+    expect(stopped).toBeLessThan(40);
+  });
+
+  it("leaves a line without end plain, and a block larger than all that is kept", async () => {
+    const { plugin, highlight } = library();
+    let shown: HighlightResult | null | undefined;
+    const code = `one\n${"x".repeat(PIECE_CODE + 1)}\nthree`;
+    ask(plugin, code, (result) => { shown = result; });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(words(shown)).toBe(code);
+    expect(shown!.tokens.map((line) => line[0].color)).toEqual(["red", "inherit", "red"]);
+    highlight.mockClear();
+    const huge = "x\n".repeat(MAX_KEPT_CODE / 2 + 1);
+    expect(words(ask(plugin, huge))).toBe(huge);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(highlight).not.toHaveBeenCalled();
-
-    ask(plugin, lines(MAX_COLOURED_LINES));
-    await vi.advanceTimersByTimeAsync(1_000);
-    const grown = ask(plugin, lines(MAX_COLOURED_LINES + 5));
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(words(grown)).toBe(lines(MAX_COLOURED_LINES + 5));
-    expect([grown!.tokens[0][0].color, grown!.tokens.at(-1)![0].color]).toEqual(["red", "inherit"]);
-    expect(highlight).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a finished block for when it is drawn again, and no more than its limit", async () => {
     const { plugin, highlight } = library();
-    const block = (name: string) => `${name}\n${"x".repeat(MAX_KEPT_CODE / 4)}`;
-    for (const name of ["a", "b"]) { ask(plugin, block(name)); await vi.advanceTimersByTimeAsync(1); }
+    const block = (name: string) => `${name}\n${`${"x".repeat(999)}\n`.repeat(MAX_KEPT_CODE / 4_000)}`;
+    for (const name of ["a", "b"]) { ask(plugin, block(name)); await vi.advanceTimersByTimeAsync(1_000); }
+    highlight.mockClear();
     expect(words(ask(plugin, block("a")))).toBe(block("a"));
-    expect(highlight).toHaveBeenCalledTimes(2);
-    for (const name of ["c", "d", "e"]) { ask(plugin, block(name)); await vi.advanceTimersByTimeAsync(1); }
+    expect(highlight).not.toHaveBeenCalled();
+    for (const name of ["c", "d", "e"]) { ask(plugin, block(name)); await vi.advanceTimersByTimeAsync(1_000); }
     // "b" was drawn longest ago.
     expect(ask(plugin, block("e"))).not.toBeNull();
     expect(ask(plugin, block("b"))).toBeNull();
