@@ -31,6 +31,7 @@ import {
   type LockScreenShow,
   type NotificationSettings,
 } from "./model";
+import { groupLiveActivities } from "./live-activity-group";
 import { loadNotificationSettings } from "./store";
 
 /** Canonical turn lifecycle states for Live Activities & Android 16 Live Updates. */
@@ -62,6 +63,8 @@ export interface LiveActivitySessionInput {
 export interface LiveActivitiesControllerOptions {
   /** Optional native module override for tests; defaults to dynamic `getTxLiveActivitiesModule()`. */
   nativeModule?: TxLiveActivitiesNativeModule | null;
+  /** Where the native module comes from when none is given; defaults to `getTxLiveActivitiesModule`. */
+  resolveNative?: () => TxLiveActivitiesNativeModule | null;
   /** Optional settings loader override for tests; defaults to `loadNotificationSettings`. */
   loadSettings?: () => Promise<NotificationSettings>;
   /** Optional clock override for deterministic tests. */
@@ -287,6 +290,7 @@ export function buildLiveActivityPayload(
       title,
       detail: genericDetailForSessionName(input.state),
       shortChip,
+      ...(sessionTitle ? { sessionTitle } : {}),
       progress: null,
       updatedAtMs,
       privacyMode: "sessionName",
@@ -335,6 +339,7 @@ export function buildLiveActivityPayload(
     sessionId: input.sessionId,
     hostName: combinedHostLabel,
     ...(cleanProject ? { projectName: cleanProject } : {}),
+    ...(sessionTitle ? { sessionTitle } : {}),
     status,
     title,
     detail: specificDetail,
@@ -407,7 +412,7 @@ export function createLiveActivitiesController(
   options: LiveActivitiesControllerOptions = {},
 ): LiveActivitiesController {
   const resolveNative = (): TxLiveActivitiesNativeModule | null =>
-    options.nativeModule !== undefined ? options.nativeModule : getTxLiveActivitiesModule();
+    options.nativeModule !== undefined ? options.nativeModule : (options.resolveNative ?? getTxLiveActivitiesModule)();
   const readSettings = options.loadSettings ?? loadNotificationSettings;
   const now = options.now ?? Date.now;
 
@@ -768,7 +773,20 @@ export function createLiveActivitiesController(
 }
 
 /** Shared app-wide Live Activities runtime controller. */
-export const liveActivitiesController = createLiveActivitiesController();
+let grouped: TxLiveActivitiesNativeModule | null | undefined;
+/**
+ * iOS shows one activity for all sessions, where the installed app can draw it: its JavaScript may be newer than it is.
+ * Android keeps a notification for each session, as its shade groups them itself.
+ */
+function sharedNative(): TxLiveActivitiesNativeModule | null {
+  if (grouped === undefined) {
+    const native = getTxLiveActivitiesModule();
+    grouped = native?.showsAllSessions?.() ? groupLiveActivities(native) : native;
+  }
+  return grouped;
+}
+
+export const liveActivitiesController = createLiveActivitiesController({ resolveNative: sharedNative });
 
 export const syncLiveActivitiesFromSessions: LiveActivitiesController["syncSessions"] = (params) =>
   liveActivitiesController.syncSessions(params);

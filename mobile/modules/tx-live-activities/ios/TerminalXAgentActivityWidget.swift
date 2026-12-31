@@ -1,6 +1,7 @@
 // MIT License — TerminalX Mobile WidgetKit Live Activity views (Lock Screen & Dynamic Island).
-// Renders Onyx dark/light surfaces and semantic status states (`working`, `needs_approval`,
-// `needs_answer`, `done`, `error`, `stale`) matching `TxAgentActivityAttributes`.
+// One activity stands for every session, led by what needs the person most (`live-activity-group.ts`).
+// The system owns the island's shape and movement; what is in it is drawn here, with the app's own
+// four-dot mark, words and colours. Nothing here can move by itself except a clock.
 import Foundation
 
 #if canImport(ActivityKit) && canImport(WidgetKit) && canImport(SwiftUI)
@@ -8,91 +9,294 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-// MARK: - Onyx Dark / Light Design Tokens
+// MARK: - Colours
 
+/// The app's colours in the dark (`src/ui/theme.tsx`): the island is black, and the card on the Lock Screen is too.
 @available(iOS 16.1, *)
-private struct TxOnyxActivityPalette {
-  let background: Color
-  let surface: Color
-  let pillBackground: Color
-  let ink: Color
-  let muted: Color
-  let hairline: Color
-  let info: Color
-  let warning: Color
-  let success: Color
-  let danger: Color
-  let neutral: Color
+private enum TxInk {
+  static let strong = Color.white
+  static let muted = Color.white.opacity(0.70)
+  static let control = Color.white.opacity(0.13)
+  static let quiet = Color(red: 0.67, green: 0.67, blue: 0.67)
 
-  static func forScheme(_ scheme: ColorScheme) -> TxOnyxActivityPalette {
-    if scheme == .light {
-      return TxOnyxActivityPalette(
-        background: Color(txHex: "#f8f7f4"),
-        surface: Color(txHex: "#ffffff"),
-        pillBackground: Color(txHex: "#f2f0ec"),
-        ink: Color(txHex: "#29282b"),
-        muted: Color(txHex: "#706d70"),
-        hairline: Color(txHex: "#29282b").opacity(0.12),
-        info: Color(txHex: "#1e40af"),
-        warning: Color(txHex: "#78350f"),
-        success: Color(txHex: "#14532d"),
-        danger: Color(txHex: "#991b1b"),
-        neutral: Color(txHex: "#706d70")
-      )
+  static func tone(_ state: TxAgentVisualState) -> Color {
+    switch state {
+    case .working:
+      return Color(red: 0.490, green: 0.690, blue: 1.0)
+    case .needsApproval, .needsAnswer:
+      return Color(red: 0.949, green: 0.725, blue: 0.353)
+    case .done:
+      return Color(red: 0.384, green: 0.851, blue: 0.569)
+    case .error:
+      return Color(red: 1.0, green: 0.478, blue: 0.478)
+    case .stale:
+      return quiet
     }
-    return TxOnyxActivityPalette(
-      background: Color(txHex: "#111113"),
-      surface: Color(txHex: "#1a1a1d"),
-      pillBackground: Color(txHex: "#212124"),
-      ink: Color(txHex: "#f2f2f3"),
-      muted: Color(txHex: "#a0a0a6"),
-      hairline: Color.white.opacity(0.10),
-      info: Color(txHex: "#5b8def"),
-      warning: Color(txHex: "#d6a744"),
-      success: Color(txHex: "#55b979"),
-      danger: Color(txHex: "#db695f"),
-      neutral: Color(txHex: "#a0a0a6")
-    )
+  }
+}
+
+// MARK: - What it says
+
+/// The activity as it is to be drawn now. Past its date nothing in it is claimed to be true any more.
+@available(iOS 16.1, *)
+private struct TxGlance {
+  let state: TxAgentActivityAttributes.ContentState
+  let isOld: Bool
+  let sessionId: String
+
+  init(_ context: ActivityViewContext<TxAgentActivityAttributes>) {
+    state = context.state
+    if #available(iOS 16.2, *) {
+      // What is over stays true. Only work and requests can have gone on without the phone hearing of it.
+      isOld = context.isStale && (context.state.visualState == .working || context.state.visualState.waits)
+    } else {
+      isOld = false
+    }
+    sessionId = context.state.sessionId ?? context.attributes.sessionId
   }
 
-  func accent(for state: TxAgentActivityAttributes.ContentState, scheme: ColorScheme) -> Color {
-    if state.privacyMode == "nothing" {
-      return neutral
+  var visual: TxAgentVisualState {
+    isOld ? .stale : state.visualState
+  }
+
+  var word: String {
+    if isOld { return "Not updated" }
+    if state.visualState == .working, let count = state.count { return "\(count) working" }
+    return state.visualState.word
+  }
+
+  /// The other side of the camera: how many more there are.
+  var note: String? {
+    if isOld { return nil }
+    if state.visualState.waits {
+      if let count = state.count { return "1 of \(count)" }
+      if let working = state.working, working > 0 { return "\(working) working" }
     }
-    if scheme == .dark, let custom = Color(txOptionalHex: state.accentColorHex) {
-      return custom
-    }
+    return nil
+  }
+
+  /// A clock the system counts on by itself: no update from us, and none missed.
+  var clock: Date? {
+    !isOld && state.visualState == .working && state.count == nil ? state.sinceDate : nil
+  }
+
+  /// Several sessions and none that asks: the list says more than one name.
+  var rows: [TxAgentActivityAttributes.Row] {
+    guard let rows = state.rows, rows.count > 1, !state.visualState.waits || isOld else { return [] }
+    return Array(rows.prefix(3))
+  }
+
+  /// The session's name alone: the word beside the mark already says its state.
+  var title: String {
+    state.name ?? state.title
+  }
+
+  /// Opens the session, which is all it does: the whole request is there to read before it is answered.
+  var button: String? {
+    guard !isOld, state.allowInlineActions, !state.redacted else { return nil }
     switch state.visualState {
-    case .working:
-      return info
-    case .needsApproval, .needsAnswer:
-      return warning
-    case .done:
-      return success
-    case .error:
-      return danger
-    case .stale:
-      return neutral
+    case .needsApproval:
+      return "Review"
+    case .needsAnswer:
+      return "Answer"
+    default:
+      return nil
+    }
+  }
+
+  var link: URL? {
+    TxAgentActivityAttributes.link(to: sessionId)
+  }
+
+  var spoken: String {
+    [word, note, title, state.detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". ")
+  }
+}
+
+// MARK: - Parts
+
+/// Four dots in a plus, as everywhere in the app; a tick when the work is done.
+@available(iOS 16.1, *)
+private struct TxMark: View {
+  let state: TxAgentVisualState
+  var size: CGFloat = 16
+  var tint: Color?
+
+  var body: some View {
+    let color = tint ?? TxInk.tone(state)
+    ZStack {
+      if state == .done {
+        TxTick()
+          .stroke(color, style: StrokeStyle(lineWidth: size * 0.12, lineCap: .round, lineJoin: .round))
+      } else {
+        ForEach(0..<4, id: \.self) { arm in
+          Circle()
+            .fill(color)
+            .frame(width: size * 0.2375, height: size * 0.2375)
+            .offset(y: -size * 0.325)
+            .rotationEffect(.degrees(Double(arm) * 90))
+        }
+      }
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
+  }
+}
+
+@available(iOS 16.1, *)
+private struct TxTick: Shape {
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    path.move(to: CGPoint(x: rect.width * 0.2125, y: rect.height * 0.5375))
+    path.addLine(to: CGPoint(x: rect.width * 0.4, y: rect.height * 0.725))
+    path.addLine(to: CGPoint(x: rect.width * 0.7875, y: rect.height * 0.2875))
+    return path
+  }
+}
+
+/// What stands at the end of the first line: a number, a clock, or when it was last true.
+@available(iOS 16.1, *)
+private struct TxNote: View {
+  let glance: TxGlance
+
+  var body: some View {
+    Group {
+      if glance.isOld {
+        Text("since ") + Text(glance.state.updatedDate, style: .time)
+      } else if let clock = glance.clock {
+        Text(clock, style: .timer)
+          .multilineTextAlignment(.trailing)
+      } else if let note = glance.note {
+        Text(note)
+      }
+    }
+    .font(.footnote)
+    .monospacedDigit()
+    .foregroundStyle(TxInk.muted)
+    .lineLimit(1)
+  }
+}
+
+@available(iOS 16.1, *)
+private struct TxRows: View {
+  let glance: TxGlance
+  let isDimmed: Bool
+
+  var body: some View {
+    VStack(spacing: 10) {
+      ForEach(glance.rows, id: \.sessionId) { row in
+        let state: TxAgentVisualState = glance.isOld ? .stale : row.visualState
+        if let link = TxAgentActivityAttributes.link(to: row.sessionId) {
+          Link(destination: link) {
+            HStack(spacing: 10) {
+              Circle()
+                .fill(isDimmed ? TxInk.quiet : TxInk.tone(state))
+                .frame(width: 6, height: 6)
+              Text(row.title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(isDimmed ? TxInk.quiet : TxInk.strong)
+                .lineLimit(1)
+              Spacer(minLength: 8)
+              if !glance.isOld && row.visualState == .working {
+                Text(row.sinceDate, style: .timer)
+                  .font(.footnote)
+                  .monospacedDigit()
+                  .multilineTextAlignment(.trailing)
+                  .foregroundStyle(TxInk.muted)
+                  .frame(maxWidth: 72, alignment: .trailing)
+              } else {
+                Text(glance.isOld ? "Was \(row.visualState.word.lowercased())" : row.visualState.word)
+                  .font(.footnote)
+                  .foregroundStyle(TxInk.muted)
+                  .lineLimit(1)
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
 
 @available(iOS 16.1, *)
-private extension Color {
-  init(txHex hex: String) {
-    self = Color(txOptionalHex: hex) ?? Color(red: 0.357, green: 0.553, blue: 0.937)
+private struct TxOpenButton: View {
+  let label: String
+  let link: URL
+  let isDimmed: Bool
+  var fills = true
+
+  var body: some View {
+    Link(destination: link) {
+      Text(label)
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(isDimmed ? TxInk.quiet : Color.black)
+        .lineLimit(1)
+        .padding(.horizontal, 20)
+        .frame(maxWidth: fills ? .infinity : nil, minHeight: 36)
+        .background(
+          Capsule(style: .continuous)
+            .fill(isDimmed ? Color.clear : Color.white)
+        )
+        .overlay(
+          Capsule(style: .continuous)
+            .strokeBorder(TxInk.quiet.opacity(isDimmed ? 0.5 : 0), lineWidth: 1)
+        )
+    }
+  }
+}
+
+/// What is under the first line, the same in the island and on the Lock Screen.
+@available(iOS 16.1, *)
+private struct TxBody: View {
+  let glance: TxGlance
+  var isDimmed = false
+
+  private var words: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(glance.title)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(isDimmed ? TxInk.quiet : TxInk.strong)
+          .lineLimit(1)
+        if let project = glance.state.project {
+          Spacer(minLength: 0)
+          Text(project)
+            .font(.footnote)
+            .foregroundStyle(TxInk.muted)
+            .lineLimit(1)
+        }
+      }
+      if !glance.isOld && !glance.state.detail.isEmpty {
+        Text(glance.state.detail)
+          .font(glance.state.visualState == .needsApproval && !glance.state.redacted ? .footnote.monospaced() : .footnote)
+          .foregroundStyle(TxInk.muted)
+          .lineLimit(2)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  init?(txOptionalHex hex: String) {
-    let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
-      .replacingOccurrences(of: "#", with: "")
-    guard trimmed.count == 6, let value = UInt64(trimmed, radix: 16) else {
-      return nil
+  var body: some View {
+    if !glance.rows.isEmpty {
+      TxRows(glance: glance, isDimmed: isDimmed)
+    } else if let label = glance.button, let link = glance.link {
+      // On an iPad and an unfolded iPhone Duo there is room for the button beside the words.
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 16) {
+          words
+          TxOpenButton(label: label, link: link, isDimmed: isDimmed, fills: false)
+            .fixedSize()
+        }
+        // By its ideal width a view is chosen, and that of a long line is the whole line: only the room counts here.
+        .frame(minWidth: 480, idealWidth: 480, maxWidth: .infinity)
+        VStack(spacing: 10) {
+          words
+          TxOpenButton(label: label, link: link, isDimmed: isDimmed)
+        }
+      }
+    } else {
+      words
     }
-    let r = Double((value >> 16) & 0xFF) / 255.0
-    let g = Double((value >> 8) & 0xFF) / 255.0
-    let b = Double(value & 0xFF) / 255.0
-    self.init(red: r, green: g, blue: b)
   }
 }
 
@@ -100,254 +304,34 @@ private extension Color {
 
 @available(iOS 16.1, *)
 public struct TerminalXLockScreenActivityView: View {
-  @Environment(\.colorScheme) private var colorScheme
+  /// The always-on display: no filled shapes and no colour while it is dimmed.
+  @Environment(\.isLuminanceReduced) private var isDimmed
   public let context: ActivityViewContext<TxAgentActivityAttributes>
 
   public init(context: ActivityViewContext<TxAgentActivityAttributes>) {
     self.context = context
   }
 
-  private var state: TxAgentActivityAttributes.ContentState {
-    context.state
-  }
-
-  private var palette: TxOnyxActivityPalette {
-    TxOnyxActivityPalette.forScheme(colorScheme)
-  }
-
-  private var accent: Color {
-    palette.accent(for: state, scheme: colorScheme)
-  }
-
   public var body: some View {
+    let glance = TxGlance(context)
     VStack(alignment: .leading, spacing: 10) {
-      headerRow
-      contentBlock
-      progressSection
-      inlineActionsSection
+      HStack(spacing: 9) {
+        TxMark(state: glance.visual, tint: isDimmed ? TxInk.quiet : nil)
+        Text(glance.word)
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(isDimmed ? TxInk.quiet : TxInk.tone(glance.visual))
+          .lineLimit(1)
+        Spacer(minLength: 8)
+        TxNote(glance: glance)
+      }
+      TxBody(glance: glance, isDimmed: isDimmed)
     }
-    .padding(.horizontal, 16)
+    .padding(.horizontal, 18)
     .padding(.vertical, 14)
-    .background(palette.background)
+    // The system cuts what is taller than 160 points; past this size the words no longer fit in that.
+    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     .accessibilityElement(children: .combine)
-  }
-
-  private var headerRow: some View {
-    HStack(spacing: 8) {
-      ZStack {
-        Circle()
-          .fill(accent.opacity(colorScheme == .light ? 0.14 : 0.20))
-          .frame(width: 24, height: 24)
-        Image(systemName: state.visualState.symbolName)
-          .font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(accent)
-      }
-
-      Text(state.hostLabel)
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(palette.muted)
-        .lineLimit(1)
-
-      Spacer(minLength: 8)
-
-      statusChip
-    }
-  }
-
-  private var statusChip: some View {
-    HStack(spacing: 4) {
-      Circle()
-        .fill(accent)
-        .frame(width: 6, height: 6)
-      Text(state.shortChip)
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(accent)
-        .lineLimit(1)
-    }
-    .padding(.horizontal, 8)
-    .padding(.vertical, 4)
-    .background(
-      Capsule(style: .continuous)
-        .fill(accent.opacity(colorScheme == .light ? 0.12 : 0.18))
-    )
-    .overlay(
-      Capsule(style: .continuous)
-        .strokeBorder(accent.opacity(0.28), lineWidth: 0.75)
-    )
-  }
-
-  private var contentBlock: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(state.title)
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(palette.ink)
-        .lineLimit(1)
-
-      if !state.detail.isEmpty {
-        Text(state.detail)
-          .font(state.redacted ? .caption : .caption.monospaced())
-          .foregroundStyle(palette.muted)
-          .lineLimit(2)
-      }
-    }
-  }
-
-  @ViewBuilder
-  private var progressSection: some View {
-    if !state.redacted && (state.visualState == .working || state.visualState == .done) {
-      if let clamped = state.clampedProgress {
-        HStack(spacing: 8) {
-          ProgressView(value: clamped, total: 1.0)
-            .progressViewStyle(.linear)
-            .tint(accent)
-          Text("\(Int((clamped * 100.0).rounded()))%")
-            .font(.caption2.monospacedDigit().weight(.medium))
-            .foregroundStyle(palette.muted)
-        }
-      } else if state.visualState == .working {
-        GeometryReader { proxy in
-          ZStack(alignment: .leading) {
-            Capsule(style: .continuous)
-              .fill(palette.pillBackground)
-              .frame(height: 4)
-            Capsule(style: .continuous)
-              .fill(accent)
-              .frame(width: max(28, proxy.size.width * 0.36), height: 4)
-          }
-        }
-        .frame(height: 4)
-      }
-    }
-  }
-
-  @ViewBuilder
-  private var inlineActionsSection: some View {
-    if state.allowInlineActions && !state.redacted {
-      if state.visualState == .needsApproval {
-        HStack(spacing: 8) {
-          if let approveURL = context.attributes.deepLinkURL(action: "approve") {
-            Link(destination: approveURL) {
-              Label("Review & Allow", systemImage: "checkmark.shield.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(colorScheme == .light ? Color.white : Color(txHex: "#1a1204"))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .background(
-                  RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(accent)
-                )
-            }
-          }
-          if let denyURL = context.attributes.deepLinkURL(action: "deny") {
-            Link(destination: denyURL) {
-              Text("Deny")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.ink)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(
-                  RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(palette.pillBackground)
-                )
-                .overlay(
-                  RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(palette.hairline, lineWidth: 0.75)
-                )
-            }
-          }
-        }
-      } else if state.visualState == .needsAnswer, let openURL = context.attributes.deepLinkURL(action: "answer") {
-        Link(destination: openURL) {
-          Label("Answer in TerminalX", systemImage: "bubble.left.and.text.bubble.right.fill")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(palette.ink)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 7)
-            .background(
-              RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(palette.pillBackground)
-            )
-            .overlay(
-              RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(accent.opacity(0.45), lineWidth: 0.75)
-            )
-        }
-      }
-    }
-  }
-}
-
-// MARK: - Dynamic Island Helpers
-
-@available(iOS 16.1, *)
-private struct TerminalXIslandExpandedBottomView: View {
-  let context: ActivityViewContext<TxAgentActivityAttributes>
-  let accent: Color
-
-  private var state: TxAgentActivityAttributes.ContentState {
-    context.state
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(state.title)
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(Color(txHex: "#f2f2f3"))
-        .lineLimit(1)
-
-      if !state.detail.isEmpty {
-        Text(state.detail)
-          .font(state.redacted ? .caption : .caption.monospaced())
-          .foregroundStyle(Color(txHex: "#a0a0a6"))
-          .lineLimit(2)
-      }
-
-      if !state.redacted, let clamped = state.clampedProgress,
-         state.visualState == .working || state.visualState == .done {
-        ProgressView(value: clamped, total: 1.0)
-          .progressViewStyle(.linear)
-          .tint(accent)
-      }
-
-      if state.allowInlineActions && !state.redacted {
-        if state.visualState == .needsApproval {
-          HStack(spacing: 8) {
-            if let approveURL = context.attributes.deepLinkURL(action: "approve") {
-              Link(destination: approveURL) {
-                Text("Allow")
-                  .font(.caption2.weight(.semibold))
-                  .foregroundStyle(Color(txHex: "#1a1204"))
-                  .frame(maxWidth: .infinity)
-                  .padding(.vertical, 5)
-                  .background(Capsule(style: .continuous).fill(accent))
-              }
-            }
-            if let denyURL = context.attributes.deepLinkURL(action: "deny") {
-              Link(destination: denyURL) {
-                Text("Deny")
-                  .font(.caption2.weight(.semibold))
-                  .foregroundStyle(Color(txHex: "#f2f2f3"))
-                  .frame(maxWidth: .infinity)
-                  .padding(.vertical, 5)
-                  .background(Capsule(style: .continuous).fill(Color(txHex: "#212124")))
-              }
-            }
-          }
-          .padding(.top, 2)
-        } else if state.visualState == .needsAnswer,
-                  let answerURL = context.attributes.deepLinkURL(action: "answer") {
-          Link(destination: answerURL) {
-            Text("Answer")
-              .font(.caption2.weight(.semibold))
-              .foregroundStyle(Color(txHex: "#1a1204"))
-              .frame(maxWidth: .infinity)
-              .padding(.vertical, 5)
-              .background(Capsule(style: .continuous).fill(accent))
-          }
-          .padding(.top, 2)
-        }
-      }
-    }
+    .accessibilityLabel(glance.spoken)
   }
 }
 
@@ -359,71 +343,75 @@ public struct TerminalXAgentActivityWidget: Widget {
 
   public var body: some WidgetConfiguration {
     ActivityConfiguration(for: TxAgentActivityAttributes.self) { context in
-      let darkPalette = TxOnyxActivityPalette.forScheme(.dark)
-      let darkAccent = darkPalette.accent(for: context.state, scheme: .dark)
       TerminalXLockScreenActivityView(context: context)
-        .activityBackgroundTint(darkPalette.background)
-        .activitySystemActionForegroundColor(darkAccent)
-        .widgetURL(context.attributes.deepLinkURL())
+        .activityBackgroundTint(Color.black)
+        .activitySystemActionForegroundColor(Color.white)
+        .widgetURL(TxGlance(context).link)
     } dynamicIsland: { context in
-      let state = context.state
-      let darkPalette = TxOnyxActivityPalette.forScheme(.dark)
-      let accent = darkPalette.accent(for: state, scheme: .dark)
-      let compactLabel: String = {
-        if !state.redacted, state.visualState == .working, let progress = state.clampedProgress {
-          return "\(Int((progress * 100.0).rounded()))%"
-        }
-        return state.shortChip
-      }()
+      let glance = TxGlance(context)
 
       return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
-          HStack(spacing: 6) {
-            Image(systemName: state.visualState.symbolName)
-              .font(.system(size: 13, weight: .semibold))
-              .foregroundStyle(accent)
-            Text(state.hostLabel)
-              .font(.caption2.weight(.semibold))
-              .foregroundStyle(darkPalette.muted)
+          HStack(spacing: 8) {
+            TxMark(state: glance.visual)
+            Text(glance.word)
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(TxInk.tone(glance.visual))
               .lineLimit(1)
           }
-          .padding(.leading, 4)
+          .padding(.leading, 6)
         }
 
         DynamicIslandExpandedRegion(.trailing) {
-          Text(compactLabel)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(accent)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Capsule(style: .continuous).fill(accent.opacity(0.18)))
-            .padding(.trailing, 4)
+          TxNote(glance: glance)
+            .padding(.trailing, 6)
         }
 
         DynamicIslandExpandedRegion(.bottom) {
-          TerminalXIslandExpandedBottomView(context: context, accent: accent)
-            .padding(.horizontal, 4)
-            .padding(.bottom, 4)
+          TxBody(glance: glance)
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         }
       } compactLeading: {
-        Image(systemName: state.visualState.symbolName)
-          .font(.system(size: 12, weight: .semibold))
-          .foregroundStyle(accent)
-          .accessibilityLabel(state.visualState.accessibilityLabel)
+        TxMark(state: glance.visual)
+          .padding(.leading, 2)
       } compactTrailing: {
-        Text(compactLabel)
-          .font(.caption2.weight(.semibold))
-          .foregroundStyle(accent)
-          .lineLimit(1)
+        TxCompactNumber(glance: glance)
       } minimal: {
-        Image(systemName: state.visualState.symbolName)
-          .font(.system(size: 12, weight: .semibold))
-          .foregroundStyle(accent)
-          .accessibilityLabel(state.visualState.accessibilityLabel)
+        TxMark(state: glance.visual)
       }
-      .widgetURL(context.attributes.deepLinkURL())
-      .keylineTint(accent)
+      .widgetURL(glance.link)
+      .keylineTint(TxInk.tone(glance.visual))
     }
+  }
+}
+
+/// How many, how long, or since when: whatever says the most in the width of a few digits.
+@available(iOS 16.1, *)
+private struct TxCompactNumber: View {
+  let glance: TxGlance
+
+  var body: some View {
+    Group {
+      if glance.isOld {
+        Text(glance.state.updatedDate, style: .time)
+      } else if let clock = glance.clock {
+        // A clock asks for room for hours it may never show.
+        Text(clock, style: .timer)
+          .frame(maxWidth: 48)
+          .multilineTextAlignment(.trailing)
+      } else if glance.state.visualState.waits {
+        Text("\(max(glance.state.waiting ?? 1, 1))")
+      } else if let count = glance.state.count {
+        Text("\(count)")
+      }
+    }
+    .font(.footnote.weight(.semibold))
+    .monospacedDigit()
+    .foregroundStyle(TxInk.tone(glance.visual))
+    .lineLimit(1)
+    .accessibilityLabel(glance.spoken)
   }
 }
 

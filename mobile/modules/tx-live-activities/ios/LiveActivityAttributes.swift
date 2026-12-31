@@ -32,21 +32,24 @@ public enum TxAgentVisualState: String, Codable, Hashable, Sendable {
     }
   }
 
-  public var symbolName: String {
+  /// The state in a word, beside the mark. The same words as on the desktop.
+  public var word: String {
     switch self {
     case .working:
-      return "terminal.fill"
-    case .needsApproval:
-      return "hand.raised.fill"
-    case .needsAnswer:
-      return "questionmark.bubble.fill"
+      return "Working"
+    case .needsApproval, .needsAnswer:
+      return "Needs you"
     case .done:
-      return "checkmark.circle.fill"
+      return "Done"
     case .error:
-      return "exclamationmark.triangle.fill"
+      return "Failed"
     case .stale:
-      return "pause.circle.fill"
+      return "Idle"
     }
+  }
+
+  public var waits: Bool {
+    self == .needsApproval || self == .needsAnswer
   }
 
   public var defaultShortChip: String {
@@ -86,6 +89,29 @@ public enum TxAgentVisualState: String, Codable, Hashable, Sendable {
 
 @available(iOS 16.1, *)
 public struct TxAgentActivityAttributes: ActivityAttributes {
+  /// One session beside others.
+  public struct Row: Codable, Hashable, Sendable {
+    public var sessionId: String
+    public var title: String
+    public var status: String
+    public var sinceMs: Double
+
+    public init(sessionId: String, title: String, status: String, sinceMs: Double) {
+      self.sessionId = sessionId
+      self.title = title
+      self.status = status
+      self.sinceMs = sinceMs
+    }
+
+    public var visualState: TxAgentVisualState {
+      TxAgentVisualState(status: status)
+    }
+
+    public var sinceDate: Date {
+      Date(timeIntervalSince1970: sinceMs / 1000.0)
+    }
+  }
+
   public struct ContentState: Codable, Hashable, Sendable {
     public var status: String
     public var title: String
@@ -98,6 +124,16 @@ public struct TxAgentActivityAttributes: ActivityAttributes {
     public var accentColorHex: String
     public var progress: Double?
     public var updatedAtMs: Double
+    // Added later, so each may be missing from an update made by an older app.
+    /// The session the card is about. It changes while the activity lives, as its attributes cannot.
+    public var sessionId: String?
+    /// Its name, where the title also says its state.
+    public var name: String?
+    public var project: String?
+    public var waiting: Int?
+    public var working: Int?
+    public var sinceMs: Double?
+    public var rows: [Row]?
 
     public init(
       status: String,
@@ -108,9 +144,16 @@ public struct TxAgentActivityAttributes: ActivityAttributes {
       privacyMode: String = "everything",
       redacted: Bool = false,
       allowInlineActions: Bool = false,
-      accentColorHex: String = "#5b8def",
+      accentColorHex: String = "#7db0ff",
       progress: Double?,
-      updatedAtMs: Double
+      updatedAtMs: Double,
+      sessionId: String? = nil,
+      name: String? = nil,
+      project: String? = nil,
+      waiting: Int? = nil,
+      working: Int? = nil,
+      sinceMs: Double? = nil,
+      rows: [Row]? = nil
     ) {
       self.status = status
       self.title = title
@@ -123,6 +166,13 @@ public struct TxAgentActivityAttributes: ActivityAttributes {
       self.accentColorHex = accentColorHex
       self.progress = progress
       self.updatedAtMs = updatedAtMs
+      self.sessionId = sessionId
+      self.name = name
+      self.project = project
+      self.waiting = waiting
+      self.working = working
+      self.sinceMs = sinceMs
+      self.rows = rows
     }
 
     public var visualState: TxAgentVisualState {
@@ -137,6 +187,17 @@ public struct TxAgentActivityAttributes: ActivityAttributes {
     public var updatedDate: Date {
       Date(timeIntervalSince1970: updatedAtMs / 1000.0)
     }
+
+    public var sinceDate: Date? {
+      sinceMs.map { Date(timeIntervalSince1970: $0 / 1000.0) }
+    }
+
+    /// How many sessions the leading state is about, when that is worth a number.
+    public var count: Int? {
+      let many = visualState.waits ? waiting : visualState == .working ? working : nil
+      guard let many, many > 1 else { return nil }
+      return many
+    }
   }
 
   public var sessionId: String
@@ -147,7 +208,8 @@ public struct TxAgentActivityAttributes: ActivityAttributes {
     self.hostName = hostName
   }
 
-  public func deepLinkURL(action: String? = nil) -> URL? {
+  /// Opens a session in the app. Without one it is the session the activity was started for.
+  public static func link(to sessionId: String, action: String? = nil) -> URL? {
     let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
     var components = URLComponents()
     components.scheme = "terminalx"
@@ -157,6 +219,10 @@ public struct TxAgentActivityAttributes: ActivityAttributes {
       components.queryItems = [URLQueryItem(name: "action", value: action)]
     }
     return components.url
+  }
+
+  public func deepLinkURL(action: String? = nil) -> URL? {
+    Self.link(to: sessionId, action: action)
   }
 }
 #endif
