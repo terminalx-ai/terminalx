@@ -8,9 +8,9 @@ A person comes to a screen with one question. Name that question before you draw
 
 | Screen | The question |
 | --- | --- |
-| Home | What should be built next? |
+| Home | What needs me, what is ready, and what should be built next? |
 | Session | What is it doing, and does it need me? |
-| Overview | Which of my sessions need me now? |
+| Overview | How do all my sessions stand, and which need me? |
 | Changes | Is this good enough to merge? |
 | Automations | What runs by itself, and did the last run work? |
 | Bots | Who is on the team, and what are they waiting for? |
@@ -43,6 +43,8 @@ Place a control by how often it is used and by what it costs to get wrong.
 4. `Section` with `Rows`: the work. A row opens when pressed anywhere. It has a title, one line under it, a state word and a time. The rest waits for the pointer or the keyboard.
 5. `Section fold`: what is needed now and then.
 
+Home is the one page in another order: the sentence on how things stand, what needs this person, what is ready to review, one line for what is working, the recent projects, and the message box last, at the bottom, where nothing above it can move it. While nothing waits it is the greeting, that line and the projects. The sentence never says that somebody is clear while a place was not read; it names the place. A place that should have answered and did not is told in the sentence itself, with a way to look again. A paired computer that is not connected is how things are on most evenings: the greeting stays, and the line under it says which one it is and that what waits there is not known. In a low window the box is one line while something waits or is ready, and whole while nothing does.
+
 With nothing there yet, `Blank` takes the place of 3 to 5: what will be here, why someone would want it, the first step.
 
 Something with an order of work uses `Steps`, one step open at a time. Something the page must say uses `Notice`, with one action. A few facts use `Facts`.
@@ -65,6 +67,7 @@ Something with an order of work uses `Steps`, one step open at a time. Something
 
 - A press answers within a frame. A button that waits shows it in place (`busy`) and keeps its width.
 - What opens grows from what opened it. What unfolds pushes its neighbours; nothing jumps.
+- A row with an answer on it does not move under a pointer: a list that sorts itself holds still while someone is in it, and what was settled keeps its place, without its buttons, until the pointer is gone (`useDeskRows`).
 - Something that succeeded says so where it was pressed (`CopySwap`, a drawn tick), not in a corner of the window.
 - Prefer an undo to a question, where it can really be undone.
 - Reduce Motion keeps every change of state and drops the movement.
@@ -104,6 +107,9 @@ One thing has one name, on the desktop, on the phone and in Settings. Look here 
 | Bot | The tab of the right panel, in a bot's chat, with its Work, Chats, Apps and Settings | Inspector |
 | Check-in | A bounded, scheduled follow-up a bot sets in its chat | Wake, poll, cron |
 | Share… | Letting other people into a session | Share session… |
+| Needs you | What waits for this person, one entry for each thing | Attention, inbox |
+| Ready to review | Finished work that wants a decision, with what proves it | Done, finished |
+| Prove it | Running a pull request's checks in a fresh copy and recording them (Verify PR) | Validate |
 | Mark as read, Mark as unread | | Mark read, mark unread |
 
 - Sentence case everywhere, menus included. Capitals are for names of products, agents, people and organizations, for buttons quoted in a sentence, and for keys.

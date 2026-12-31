@@ -58,9 +58,13 @@ export function useRun(sessionId: string | undefined, enabled = true): Run | nul
 
 const NO_RUNS: Record<string, Run | null> = {};
 let everyRunRead = false;
+/** Whether every run was read since boot: with a read that failed, a plan may wait that nobody here knows of. */
+export type RunsRead = "asking" | "read" | "failed";
+let runsRead: RunsRead = "asking";
 async function readAll() {
   try {
     const all = await orchestration.runs();
+    runsRead = "read";
     // Newest per lead, as `upsert` keeps it; one read, one change for the listeners.
     const next = { ...runs };
     for (const run of all) {
@@ -70,7 +74,21 @@ async function readAll() {
     publish(next);
   } catch {
     everyRunRead = false;
+    runsRead = "failed";
+    publish({ ...runs });
   }
+}
+
+/** How reading every run went: a reader that says "nothing waits" has to know that it looked. */
+export function useRunsRead(): RunsRead {
+  return useSyncExternalStore(__subscribe_listeners, () => runsRead, () => runsRead);
+}
+
+/** Read every run again, after a read that failed. */
+export function readRunsAgain() {
+  if (everyRunRead) return;
+  everyRunRead = true;
+  void readAll();
 }
 
 /**
@@ -104,6 +122,7 @@ export function resetRunsForTests() {
   runs = {};
   booted = false;
   everyRunRead = false;
+  runsRead = "asking";
   listeners.clear();
 }
 

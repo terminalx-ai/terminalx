@@ -19,10 +19,12 @@ import type { CiFixAction, CiFixRound, CiFixStop, IssueKind, IssuePipeline, Issu
  */
 interface State {
   loaded: boolean;
+  /** The last list could not be read: what is here may leave out a pipeline that waits. */
+  failed: boolean;
   pipelines: IssuePipeline[];
 }
 
-let state: State = { loaded: false, pipelines: [] };
+let state: State = { loaded: false, failed: false, pipelines: [] };
 const listeners = new Set<() => void>();
 
 function set(patch: Partial<State>) {
@@ -67,15 +69,26 @@ async function listPipelines(since: number) {
     const newer = (id: string) => (announcedAt.get(id) ?? 0) > since;
     const before = state.pipelines;
     const fresh = listed.filter((value) => !newer(value.id));
-    set({ pipelines: [...fresh, ...before.filter((value) => newer(value.id))], loaded: true });
+    set({ pipelines: [...fresh, ...before.filter((value) => newer(value.id))], loaded: true, failed: false });
     // One that came to rest during a gap in the live connection is still news.
     for (const pipeline of fresh) {
       const previous = before.find((value) => value.id === pipeline.id);
       if (previous && previous.state !== pipeline.state) notePipelineState(pipeline, previous);
     }
   } catch {
-    set({ loaded: true });
+    set({ loaded: true, failed: true });
   }
+}
+
+/** How the last list of this computer's pipelines went: a reader that says "nothing waits" has to know that it looked. */
+export function usePipelinesRead(): "asking" | "read" | "failed" {
+  const read = () => (state.failed ? "failed" : state.loaded ? "read" : "asking");
+  return useSyncExternalStore(subscribeIssuePipelines, read, read);
+}
+
+/** List them again, after a list that could not be read. */
+export function readPipelinesAgain() {
+  void listPipelines(announcements);
 }
 
 let combined: { local: IssuePipeline[]; cloud: IssuePipeline[]; all: IssuePipeline[] } | null = null;

@@ -71,7 +71,7 @@ export function HomeProjects({ onError }: { onError: (message: string | null) =>
     : <FolderGit2 aria-hidden className="size-3.5 shrink-0 text-faint" />;
 
   return (
-    <div className="mt-4 grid gap-3 px-1 text-xs" data-testid="home-projects">
+    <div className="-mx-2.5 mt-4 grid gap-3 text-xs" data-testid="home-projects">
       {recent.length > 0 && (
         <section aria-labelledby="home-recent-projects" data-testid="recent-projects">
           <h2 id="home-recent-projects" className="px-2.5 pb-1 font-normal text-faint">Recent projects</h2>

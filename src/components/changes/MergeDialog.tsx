@@ -18,6 +18,18 @@ export interface MergeChoices {
   deleteBranch: boolean;
 }
 
+/**
+ * What "Archive this session after merge" asks of this session's workspace once the merge is through: where clean-up
+ * archives merged sessions, unticking it keeps this one; where it does not, ticking it opens the archive dialog. Only
+ * the session's own pull request offers the choice: merging a linked one says nothing about this workspace.
+ */
+export function afterMerge(current: boolean, choices: MergeChoices | undefined, cleanupOn: boolean): "hold" | "archive" | null {
+  if (!current || !choices) return null;
+  if (!choices.archive && cleanupOn) return "hold";
+  if (choices.archive && !cleanupOn) return "archive";
+  return null;
+}
+
 /** The words for a method on its row: what the person's commits become. */
 function description(method: MergeMethod, methods: PrMergeMethods | null | undefined, commits: number | null | undefined, base: string): string {
   if (!methodAllowed(methods, method)) return "Not allowed in this repository";
@@ -82,7 +94,7 @@ function changesSince(asked: MergeOffer, now: MergeOffer): string[] {
  * The panel behind reads GitHub again every half minute, so the question is kept as it was asked. What is merged is what
  * it showed: when the pull request is different by then, the dialog says how, and merges nothing until that was looked at.
  */
-export function MergeButton({ number, url, base, headSha, methods, commits, disabled, blocked, working, offered = true, size = "xs", archive, canDeleteBranch, shortcutMethod, stack, onAsking, onMerge }: {
+export function MergeButton({ number, url, base, headSha, methods, commits, disabled, blocked, working, offered = true, size = "xs", variant, name, archive, canDeleteBranch, shortcutMethod, stack, onAsking, onMerge }: {
   number: number;
   url: string;
   base: string;
@@ -97,6 +109,10 @@ export function MergeButton({ number, url, base, headSha, methods, commits, disa
   /** False once there is nothing to merge: the button goes, and a question that is open says why it cannot be answered. */
   offered?: boolean;
   size?: "xs" | "sm";
+  /** Quieter than the solid button, in a list where the merge is not the one thing to do. */
+  variant?: "secondary" | "ghost";
+  /** Whose pull request it is, for a screen reader, where several can be merged on one page. */
+  name?: string;
   /** The archive choice's starting value, or null where the session cannot be archived from here. */
   archive: boolean | null;
   canDeleteBranch: boolean;
@@ -120,6 +136,7 @@ export function MergeButton({ number, url, base, headSha, methods, commits, disa
   const [deleteBranch, setDeleteBranch] = useState(false);
   const answered = useRef(false);
   const group = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
   const tellAsking = useRef(onAsking);
   tellAsking.current = onAsking;
   useEffect(() => () => tellAsking.current?.(false), []);
@@ -175,9 +192,9 @@ export function MergeButton({ number, url, base, headSha, methods, commits, disa
   const heldLook = "aria-disabled:cursor-not-allowed aria-disabled:opacity-45";
   return (
     <>
-      {offered && <Button size={size} busy={working} disabled={disabled} onClick={ask}>Merge</Button>}
+      {offered && <Button size={size} ref={button} variant={variant} aria-label={name ? `Merge ${name}` : undefined} busy={working} disabled={disabled} onClick={ask}>Merge</Button>}
       <Dialog open={open} onOpenChange={(next) => { if (!next) cancel(); }}>
-        <DialogContent data-testid="merge-dialog">
+        <DialogContent data-testid="merge-dialog" onCloseAutoFocus={(event) => { if (button.current) { event.preventDefault(); button.current.focus({ preventScroll: true }); } }}>
           <DialogHeader>
             <DialogTitle className="text-base font-medium">Merge #{asked.number} into {into}?</DialogTitle>
             <DialogDescription className="text-sm text-muted-foreground">Everyone who works from {into} gets these changes. Only a new change can take them back.</DialogDescription>
