@@ -5361,7 +5361,7 @@ fn a_team_hears_of_a_refused_sign_in_in_both_kinds_of_chat() {
         let tmp = tempfile::tempdir().unwrap();
         let team = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
         assert!(rig.manager.set_swarm_host(Arc::new(crate::swarm_host::SwarmHost::new(team.clone(), Arc::new(rig.manager.clone())))));
-        let id = team.register_or_get_coordinator(SESSION, TAB, &tmp.path().to_string_lossy(), "Swarm", "Goal", None).unwrap().swarm_id;
+        let id = team.register_or_get_coordinator(SESSION, TAB, tmp.path().to_string_lossy(), "Swarm", "Goal", None).unwrap().swarm_id;
         if structured {
             {
                 let mut rt = rig.rt.lock().unwrap();
