@@ -880,6 +880,10 @@ fn load_cached() -> Result<IndexLookup> {
 }
 
 fn load_cached_at(path: &Path) -> Result<IndexLookup> {
+    Ok(load_cached_with_stamp_at(path)?.0)
+}
+
+fn load_cached_with_stamp_at(path: &Path) -> Result<(IndexLookup, Option<super::FileStamp>)> {
     #[cfg(test)]
     TEST_READS.with(|reads| reads.set(reads.get() + 1));
     let stamp = super::file_stamp(path).ok().flatten();
@@ -887,7 +891,7 @@ fn load_cached_at(path: &Path) -> Result<IndexLookup> {
         let guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.as_ref() {
             if cached.path == path && cached.stamp == stamp && stamp.is_some() {
-                return Ok((std::sync::Arc::clone(&cached.file), std::sync::Arc::clone(&cached.by_id)));
+                return Ok(((std::sync::Arc::clone(&cached.file), std::sync::Arc::clone(&cached.by_id)), stamp));
             }
         }
     }
@@ -904,7 +908,7 @@ fn load_cached_at(path: &Path) -> Result<IndexLookup> {
             by_id: std::sync::Arc::clone(&by_id),
         });
     }
-    Ok((file, by_id))
+    Ok(((file, by_id), post_stamp))
 }
 
 fn load_file() -> Result<IndexFile> {
@@ -1028,6 +1032,21 @@ pub fn load() -> Result<Vec<SessionEntry>> {
 pub(crate) fn session_cwds() -> Result<Vec<String>> {
     let (file, _) = load_cached()?;
     Ok(file.sessions.iter().map(|session| session.cwd.clone()).collect())
+}
+
+/// Visit the raw cached session entries without cloning [`SessionEntry`]s or
+/// projecting message activity, along with the index path, its current
+/// [`super::FileStamp`], and the in-process index [`revision`].
+pub(crate) fn with_cached_sessions<R>(
+    f: impl FnOnce(&Path, Option<super::FileStamp>, u64, &[SessionEntry]) -> Result<R>,
+) -> Result<R> {
+    let path = file_path()?;
+    // Sample `revision()` before reading the file stamp so a concurrent in-process
+    // write can only force one harmless refresh, never pair stale entries with a
+    // newer revision.
+    let rev = revision();
+    let ((file, _), stamp) = load_cached_with_stamp_at(&path)?;
+    f(&path, stamp, rev, &file.sessions)
 }
 
 /// Replace the sessions. What the file holds besides them (tab layouts,
@@ -2423,5 +2442,62 @@ mod tests {
         std::fs::remove_file(file_path().unwrap()).unwrap();
         assert!(session_cwds().unwrap().is_empty());
         assert!(load().unwrap().is_empty());
+    }
+
+    #[test]
+    fn with_cached_sessions_tracks_stamp_revision_and_matches_load() {
+        let _home = crate::store::temp_home();
+        let (initial_ids, initial_stamp) = with_cached_sessions(|_, stamp, _, sessions| {
+            Ok((sessions.iter().map(|s| (s.id.clone(), s.cwd.clone())).collect::<Vec<_>>(), stamp))
+        })
+        .unwrap();
+        assert!(initial_ids.is_empty());
+        assert!(initial_stamp.is_none());
+
+        let mut a = entry("a");
+        a.cwd = "/workspace/alpha".into();
+        let mut b = entry("b");
+        b.cwd = "/workspace/beta".into();
+        save(&[a, b]).unwrap();
+
+        let (pairs, stamp1, rev1) = with_cached_sessions(|_, stamp, rev, sessions| {
+            Ok((
+                sessions.iter().map(|s| (s.id.clone(), s.cwd.clone())).collect::<Vec<_>>(),
+                stamp,
+                rev,
+            ))
+        })
+        .unwrap();
+        assert!(stamp1.is_some());
+        assert_eq!(
+            pairs,
+            vec![("a".into(), "/workspace/alpha".into()), ("b".into(), "/workspace/beta".into())]
+        );
+
+        update(|sessions| {
+            sessions.retain(|s| s.id != "b");
+            Ok(())
+        })
+        .unwrap();
+        let (pairs2, stamp2, rev2) = with_cached_sessions(|_, stamp, rev, sessions| {
+            Ok((
+                sessions.iter().map(|s| (s.id.clone(), s.cwd.clone())).collect::<Vec<_>>(),
+                stamp,
+                rev,
+            ))
+        })
+        .unwrap();
+        assert!(stamp2.is_some());
+        assert!(rev2 > rev1);
+        assert_eq!(pairs2, vec![("a".into(), "/workspace/alpha".into())]);
+
+        // External deletion clears entries and drops stamp to None immediately.
+        std::fs::remove_file(file_path().unwrap()).unwrap();
+        let (pairs3, stamp3) = with_cached_sessions(|_, stamp, _, sessions| {
+            Ok((sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), stamp))
+        })
+        .unwrap();
+        assert!(pairs3.is_empty());
+        assert!(stamp3.is_none());
     }
 }
