@@ -2447,7 +2447,11 @@ fn summaries_with_row_statuses(row_statuses: Value) -> Result<Value> {
 }
 
 fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: bool) -> Result<Value> {
-    let snippets: HashMap<_, _> = summaries::collect(None)?
+    let live: Vec<_> = store::conversation_titles::backfill()?
+        .into_iter()
+        .filter(|session| include_archived || !session.archived)
+        .collect();
+    let snippets: HashMap<_, _> = summaries::collect_for_sessions(&live)?
         .into_iter()
         .map(|summary| (summary.session_id.clone(), summary))
         .collect();
@@ -2465,10 +2469,6 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
             }));
         }
     }
-    let live: Vec<_> = store::conversation_titles::backfill()?
-        .into_iter()
-        .filter(|session| include_archived || !session.archived)
-        .collect();
     let ranks = pinned_ranks(&live, &index::sidebar_order()?);
     // Where each session's own pipeline stands; older phones ignore it.
     let mut pipelines = super::phase2_issues_pipeline::pipelines_by_author();
