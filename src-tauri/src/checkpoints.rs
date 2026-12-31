@@ -307,28 +307,393 @@ fn load(session: &str, tab: &str) -> Result<State> {
         Err(e) => Err(e.into()),
     }
 }
+const META_CACHE_CAP: usize = 16_384;
+const STATE_CACHE_CAP: usize = 1_024;
+const STORE_INDEX_CAP: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_JSON_PARSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TEST_DIR_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Bounded LRU map backed by a hash table plus monotonic access-tick order.
+/// Evicts only the single oldest entry at capacity so crossing the cap never
+/// triggers a full-cache wipe cliff.
+struct LruMap<K, V> {
+    cap: usize,
+    tick: u64,
+    map: std::collections::HashMap<K, (V, u64)>,
+    order: BTreeMap<u64, K>,
+}
+
+impl<K: Eq + std::hash::Hash + Clone, V> LruMap<K, V> {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            tick: 0,
+            map: std::collections::HashMap::new(),
+            order: BTreeMap::new(),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        if self.tick == 0 {
+            self.recompact_ticks();
+            self.tick = (self.order.len() as u64) + 1;
+        }
+        self.tick
+    }
+
+    fn recompact_ticks(&mut self) {
+        let keys: Vec<K> = self.order.values().cloned().collect();
+        self.order.clear();
+        for (idx, key) in keys.into_iter().enumerate() {
+            let tick = (idx as u64) + 1;
+            if let Some((_, entry_tick)) = self.map.get_mut(&key) {
+                *entry_tick = tick;
+                self.order.insert(tick, key);
+            }
+        }
+    }
+
+    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        let old_tick = self.map.get(key)?.1;
+        let new_tick = self.next_tick();
+        self.order.remove(&old_tick);
+        self.order.insert(new_tick, key.clone());
+        let entry = self.map.get_mut(key)?;
+        entry.1 = new_tick;
+        Some(&mut entry.0)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        let new_tick = self.next_tick();
+        if let Some((existing, old_tick)) = self.map.get_mut(&key) {
+            self.order.remove(old_tick);
+            *existing = value;
+            *old_tick = new_tick;
+            self.order.insert(new_tick, key);
+            return;
+        }
+        while self.map.len() >= self.cap {
+            if let Some((_, victim)) = self.order.pop_first() {
+                self.map.remove(&victim);
+            } else {
+                break;
+            }
+        }
+        self.order.insert(new_tick, key.clone());
+        self.map.insert(key, (value, new_tick));
+    }
+
+    fn remove(&mut self, key: &K) -> Option<V> {
+        let (value, tick) = self.map.remove(key)?;
+        self.order.remove(&tick);
+        Some(value)
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+        self.tick = 0;
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
 struct CachedCheckpoint {
     stamp: store::FileStamp,
     state: std::sync::Arc<State>,
 }
 
-static CHECKPOINT_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, CachedCheckpoint>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+#[derive(Clone)]
+struct CachedFileMeta {
+    stamp: store::FileStamp,
+    kind: FileMetaKind,
+}
 
-fn cache_put_checkpoint(path: PathBuf, state: State) {
+#[derive(Clone)]
+enum FileMetaKind {
+    /// Summary extracted from a successfully parsed [`State`].
+    Parsed {
+        /// Deduplicated non-empty workspace paths referenced by `turns`, `damaged`, or `unpictured`.
+        cwds: Vec<String>,
+        /// True when `damaged` or `unpictured` has an empty wildcard `cwd` (matches every workspace).
+        wildcard: bool,
+    },
+    /// Raw file scanned without JSON deserialization: guaranteed to contain no
+    /// `"damaged"`, `"unpictured"`, `\u`, `\/`, or any workspace in `not_about`.
+    /// Valid only when `!may_stand_in(session.cwd, cwd)`.
+    SkippedNotAbout {
+        not_about: BTreeSet<String>,
+    },
+}
+
+impl FileMetaKind {
+    fn from_state(state: &State) -> Self {
+        let mut cwds: Vec<String> = Vec::new();
+        let mut wildcard = false;
+        for turn in &state.turns {
+            if !turn.cwd.is_empty() && !cwds.iter().any(|existing| existing == &turn.cwd) {
+                cwds.push(turn.cwd.clone());
+            }
+        }
+        let mut push_cwd = |cwd: &str| {
+            if cwd.is_empty() {
+                wildcard = true;
+            } else if !cwds.iter().any(|existing| existing == cwd) {
+                cwds.push(cwd.to_string());
+            }
+        };
+        if let Some(damaged) = &state.damaged {
+            push_cwd(&damaged.cwd);
+        }
+        for work in &state.unpictured {
+            push_cwd(&work.cwd);
+        }
+        Self::Parsed { cwds, wildcard }
+    }
+
+    fn is_about(&self, cwd: &str, session_may_stand_in: bool) -> Option<bool> {
+        match self {
+            Self::Parsed { cwds, wildcard } => Some(*wildcard || cwds.iter().any(|c| c == cwd)),
+            Self::SkippedNotAbout { not_about } => {
+                if !session_may_stand_in && not_about.contains(cwd) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn is_wildcard(&self) -> bool {
+        matches!(self, Self::Parsed { wildcard: true, .. })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IndexKey {
+    stamp: Option<store::FileStamp>,
+    revision: u64,
+    wildcard_stamp: Option<store::FileStamp>,
+}
+
+struct IndexedSession {
+    cwd: String,
+    dir_stamp: Option<store::FileStamp>,
+    tabs: Vec<String>,
+    dir_scanned: bool,
+}
+
+struct WorkspaceIndex {
+    /// Sessions whose `session.cwd` passed [`may_stand_in`] or whose checkpoints referenced `cwd`.
+    candidate_sessions: BTreeSet<String>,
+    /// Sessions whose `session.cwd` passed [`may_stand_in`] (used by [`retention_state`]).
+    inside_candidates: BTreeSet<String>,
+    /// Sessions added or whose `cwd` changed since this workspace was last synced.
+    pending_sessions: BTreeSet<String>,
+    synced_key: IndexKey,
+}
+
+#[derive(Default)]
+struct StoreIndex {
+    index_key: Option<IndexKey>,
+    session_id_cwds: Vec<(String, String)>,
+    sessions: std::collections::HashMap<String, IndexedSession>,
+    wildcard_sessions: BTreeSet<String>,
+    corrupt_sessions: BTreeSet<String>,
+    workspaces: std::collections::HashMap<String, WorkspaceIndex>,
+}
+
+impl StoreIndex {
+    fn sync_sessions(&mut self, key: IndexKey, entries: &[index::SessionEntry]) -> Result<()> {
+        // Cross-process wildcard write invalidates workspace candidate lists so
+        // every workspace rescans once and discovers the wildcard session.
+        if self.index_key.is_some_and(|prev| prev.wildcard_stamp != key.wildcard_stamp) {
+            self.workspaces.clear();
+        }
+        if self.index_key == Some(key) {
+            return Ok(());
+        }
+        let same_id_cwds = self.index_key.is_some()
+            && self.session_id_cwds.len() == entries.len()
+            && self
+                .session_id_cwds
+                .iter()
+                .zip(entries.iter())
+                .all(|((id, cwd), s)| *id == s.id && *cwd == s.cwd);
+        if same_id_cwds {
+            self.index_key = Some(key);
+            for ws in self.workspaces.values_mut() {
+                if ws.pending_sessions.is_empty() {
+                    ws.synced_key = key;
+                }
+            }
+            return Ok(());
+        }
+
+        // Validate every session id before mutating the index, matching the original error behavior.
+        for session in entries {
+            trees::reference(&session.id, "validate", "start")?;
+        }
+
+        let live_ids: std::collections::HashSet<&str> = entries.iter().map(|s| s.id.as_str()).collect();
+        let removed: Vec<String> = self
+            .sessions
+            .keys()
+            .filter(|id| !live_ids.contains(id.as_str()))
+            .cloned()
+            .collect();
+        for id in &removed {
+            self.sessions.remove(id);
+            self.wildcard_sessions.remove(id);
+            self.corrupt_sessions.remove(id);
+            for ws in self.workspaces.values_mut() {
+                ws.candidate_sessions.remove(id);
+                ws.inside_candidates.remove(id);
+                ws.pending_sessions.remove(id);
+            }
+        }
+
+        let mut changed_ids: Vec<String> = Vec::new();
+        for session in entries {
+            match self.sessions.get_mut(&session.id) {
+                Some(existing) if existing.cwd == session.cwd => {}
+                Some(existing) => {
+                    existing.cwd = session.cwd.clone();
+                    changed_ids.push(session.id.clone());
+                }
+                None => {
+                    self.sessions.insert(
+                        session.id.clone(),
+                        IndexedSession {
+                            cwd: session.cwd.clone(),
+                            dir_stamp: None,
+                            tabs: Vec::new(),
+                            dir_scanned: false,
+                        },
+                    );
+                    changed_ids.push(session.id.clone());
+                }
+            }
+        }
+
+        for id in &changed_ids {
+            for ws in self.workspaces.values_mut() {
+                ws.inside_candidates.remove(id);
+                ws.pending_sessions.insert(id.clone());
+            }
+        }
+        self.session_id_cwds = entries.iter().map(|s| (s.id.clone(), s.cwd.clone())).collect();
+        self.index_key = Some(key);
+        Ok(())
+    }
+}
+
+struct CheckpointCache {
+    meta: LruMap<PathBuf, CachedFileMeta>,
+    states: LruMap<PathBuf, CachedCheckpoint>,
+    stores: LruMap<PathBuf, StoreIndex>,
+}
+
+impl CheckpointCache {
+    fn new() -> Self {
+        Self {
+            meta: LruMap::new(META_CACHE_CAP),
+            states: LruMap::new(STATE_CACHE_CAP),
+            stores: LruMap::new(STORE_INDEX_CAP),
+        }
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.meta.clear();
+        self.states.clear();
+        self.stores.clear();
+    }
+
+    fn remove_path(&mut self, path: &PathBuf) {
+        self.meta.remove(path);
+        self.states.remove(path);
+    }
+}
+
+static CHECKPOINT_CACHE: std::sync::LazyLock<std::sync::Mutex<CheckpointCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(CheckpointCache::new()));
+
+fn wildcard_stamp_path(store_root: &Path) -> PathBuf {
+    store_root.join("checkpoints-wildcard.stamp")
+}
+
+fn touch_wildcard_stamp(store_root: &Path) {
+    static WILDCARD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = WILDCARD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let ts = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+    let payload = format!("{}:{ts}:{seq}", std::process::id());
+    let _ = store::write_atomic_nosync(&wildcard_stamp_path(store_root), payload.as_bytes());
+}
+
+fn cache_put_checkpoint(store_root: &Path, session: &str, tab: &str, path: PathBuf, state: State) {
     let Ok(Some(stamp)) = store::file_stamp(&path) else {
-        CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
+        CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove_path(&path);
         return;
     };
+    let meta_kind = FileMetaKind::from_state(&state);
+    let wildcard_transition = if meta_kind.is_wildcard() {
+        let stamp_path = wildcard_stamp_path(store_root);
+        let prev = store::file_stamp(&stamp_path).ok().flatten();
+        touch_wildcard_stamp(store_root);
+        let next = store::file_stamp(&stamp_path).ok().flatten();
+        Some((prev, next))
+    } else {
+        None
+    };
+    let state = std::sync::Arc::new(state);
     let mut cache = CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() >= 1024 && !cache.contains_key(&path) {
-        cache.clear();
+    cache.meta.insert(path.clone(), CachedFileMeta { stamp, kind: meta_kind.clone() });
+    cache.states.insert(path, CachedCheckpoint { stamp, state });
+    if let Some(store_idx) = cache.stores.get_mut(&store_root.to_path_buf()) {
+        if let Some(indexed) = store_idx.sessions.get_mut(session) {
+            if !indexed.tabs.iter().any(|existing| existing == tab) {
+                indexed.tabs.push(tab.to_string());
+            }
+            // Leave `dir_stamp` unchanged so any file another process created
+            // in the same directory is still discovered on the next check.
+        }
+        if let FileMetaKind::Parsed { cwds, wildcard } = meta_kind {
+            if wildcard {
+                store_idx.wildcard_sessions.insert(session.to_string());
+                if let Some((prev, next)) = wildcard_transition {
+                    if let Some(key) = store_idx.index_key.as_mut() {
+                        if key.wildcard_stamp == prev {
+                            key.wildcard_stamp = next;
+                            for ws in store_idx.workspaces.values_mut() {
+                                ws.synced_key.wildcard_stamp = next;
+                            }
+                        }
+                    }
+                }
+            }
+            for cwd in cwds {
+                if let Some(ws) = store_idx.workspaces.get_mut(&cwd) {
+                    ws.candidate_sessions.insert(session.to_string());
+                }
+            }
+        }
     }
-    cache.insert(path, CachedCheckpoint { stamp, state: std::sync::Arc::new(state) });
 }
 
 fn save(session: &str, tab: &str, state: &State) -> Result<()> {
-    let path = file(session, tab)?;
+    let store_root = store::root()?;
+    trees::reference(session, tab, "start")?;
+    let path = store_root.join("sessions").join(session).join(format!("checkpoints-{tab}.json"));
     store::ensure_dir(path.parent().unwrap().to_path_buf())?;
     let mut state = state.clone();
     let mut aside = None;
@@ -346,7 +711,7 @@ fn save(session: &str, tab: &str, state: &State) -> Result<()> {
         }
         return Err(error);
     }
-    cache_put_checkpoint(path, state);
+    cache_put_checkpoint(&store_root, session, tab, path, state);
     Ok(())
 }
 /// Whether the record at `path` cannot be read now.
@@ -390,70 +755,439 @@ fn file_paths(turn: &Checkpoint) -> BTreeSet<String> {
 
 /// Atomic state files include closed tabs; the index includes archived sessions.
 fn workspace_states(cwd: &str) -> Result<Vec<(String, String, State)>> {
-    workspace_states_in(cwd, &index::load()?)
+    Ok(workspace_states_and_inside_candidates(cwd)?.0)
 }
 
-fn workspace_states_in(cwd: &str, sessions: &[index::SessionEntry]) -> Result<Vec<(String, String, State)>> {
-    let mut states = Vec::new();
-    let directory = store::root()?.join("sessions");
-    let wanted = serde_json::to_string(cwd)?;
-    let mut inside = workspace_folders(cwd);
-    for session in sessions {
-        trees::reference(&session.id, "validate", "start")?;
-        let entries = match std::fs::read_dir(directory.join(&session.id)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
+struct SessionPlan {
+    id: String,
+    cwd: String,
+    dir_stamp: Option<store::FileStamp>,
+    tabs: Vec<String>,
+    dir_scanned: bool,
+    was_inside: bool,
+    evaluate_inside: bool,
+}
+
+type WorkspaceStates = Vec<(String, String, State)>;
+type InsideCandidates = Vec<(String, String)>;
+
+enum FileCheck {
+    HitAbout(std::sync::Arc<State>),
+    HitNotAbout,
+    Miss,
+}
+
+fn read_session_tabs(session_dir: &Path, session_id: &str) -> Result<(Option<store::FileStamp>, Vec<String>, bool)> {
+    let stamp_before = store::file_stamp(session_dir)?;
+    #[cfg(test)]
+    TEST_DIR_READS.with(|count| count.set(count.get() + 1));
+    let entries = match std::fs::read_dir(session_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let stamp_after = store::file_stamp(session_dir).ok().flatten();
+            return Ok((None, Vec::new(), stamp_before.is_none() && stamp_after.is_none()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut tabs = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(tab) = name.strip_prefix("checkpoints-").and_then(|n| n.strip_suffix(".json")) else {
+            continue;
         };
-        for entry in entries {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let Some(tab) = name.strip_prefix("checkpoints-").and_then(|n| n.strip_suffix(".json")) else {
+        trees::reference(session_id, tab, "start")?;
+        tabs.push(tab.to_string());
+    }
+    let stamp_after = store::file_stamp(session_dir).ok().flatten();
+    let stable = stamp_before.is_some() && stamp_before == stamp_after;
+    Ok((stamp_after, tabs, stable))
+}
+
+/// Fast pre-check matching the non-Git prefix of [`stands_in`].
+/// Returns `false` only when `stands_in(candidate, cwd)` is guaranteed to return `Some(false)`.
+fn may_stand_in(candidate: &str, cwd: &str) -> bool {
+    let Ok(folder) = crate::paths::canonicalize(candidate) else {
+        return false;
+    };
+    if !folder.starts_with(cwd) {
+        return false;
+    }
+    let own = folder
+        .ancestors()
+        .take_while(|above| *above != Path::new(cwd))
+        .find(|above| above.join(".git").exists());
+    !own.is_some_and(is_repository_top)
+}
+
+fn contains_str(bytes: &[u8], text: Option<&str>, needle: &str) -> bool {
+    match text {
+        Some(s) => s.contains(needle),
+        None => contains(bytes, needle.as_bytes()),
+    }
+}
+
+fn workspace_states_and_inside_candidates(cwd: &str) -> Result<(WorkspaceStates, InsideCandidates)> {
+    let store_root = store::root()?;
+    let sessions_dir = store_root.join("sessions");
+    let wildcard_stamp = store::file_stamp(&wildcard_stamp_path(&store_root)).ok().flatten();
+
+    let (current_key, full_scan, plan, existing_inside) = index::with_cached_sessions(|_index_path, index_stamp, index_rev, entries| {
+        if entries.is_empty() && index_stamp.is_none() {
+            CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).stores.remove(&store_root);
+            return Ok((None, false, Vec::new(), Vec::new()));
+        }
+        let key = IndexKey {
+            stamp: index_stamp,
+            revision: index_rev,
+            wildcard_stamp,
+        };
+        let mut cache = CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let store_idx = match cache.stores.get_mut(&store_root) {
+            Some(existing) => existing,
+            None => {
+                cache.stores.insert(store_root.clone(), StoreIndex::default());
+                cache.stores.get_mut(&store_root).expect("just inserted")
+            }
+        };
+        store_idx.sync_sessions(key, entries)?;
+
+        let (full_scan, ids_to_visit, pending_set, existing_inside_ids): (
+            bool,
+            Vec<String>,
+            BTreeSet<String>,
+            BTreeSet<String>,
+        ) = match store_idx.workspaces.get(cwd) {
+            Some(ws) => {
+                let mut visit: BTreeSet<String> = ws.candidate_sessions.clone();
+                visit.extend(ws.pending_sessions.iter().cloned());
+                visit.extend(store_idx.wildcard_sessions.iter().cloned());
+                visit.extend(store_idx.corrupt_sessions.iter().cloned());
+                (
+                    false,
+                    visit.into_iter().collect(),
+                    ws.pending_sessions.clone(),
+                    ws.inside_candidates.clone(),
+                )
+            }
+            None => (
+                true,
+                store_idx.session_id_cwds.iter().map(|(id, _)| id.clone()).collect(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+            ),
+        };
+
+        let mut plan = Vec::with_capacity(ids_to_visit.len());
+        for id in ids_to_visit {
+            if let Some(s) = store_idx.sessions.get(&id) {
+                let was_inside = existing_inside_ids.contains(&id);
+                let evaluate_inside = full_scan || pending_set.contains(&id);
+                plan.push(SessionPlan {
+                    id,
+                    cwd: s.cwd.clone(),
+                    dir_stamp: s.dir_stamp,
+                    tabs: s.tabs.clone(),
+                    dir_scanned: s.dir_scanned,
+                    was_inside,
+                    evaluate_inside,
+                });
+            }
+        }
+        let existing_inside: Vec<(String, String)> = existing_inside_ids
+            .into_iter()
+            .filter_map(|id| store_idx.sessions.get(&id).map(|s| (id, s.cwd.clone())))
+            .collect();
+        Ok((Some(key), full_scan, plan, existing_inside))
+    })?;
+
+    let Some(current_key) = current_key else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+
+    let wanted = serde_json::to_string(cwd)?;
+    let mut inside_git = workspace_folders(cwd);
+    let mut may_inside_memo: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    let mut states = Vec::new();
+
+    struct SessionOutcome {
+        id: String,
+        cwd: String,
+        dir_update: Option<(Option<store::FileStamp>, Vec<String>, bool)>,
+        evaluated_inside: Option<bool>,
+        matched_cwd: bool,
+        has_wildcard: bool,
+        has_corrupt: bool,
+        extra_cwds: Vec<String>,
+    }
+
+    let mut outcomes = Vec::with_capacity(plan.len());
+    let mut meta_updates: Vec<(PathBuf, CachedFileMeta)> = Vec::new();
+    let mut state_updates: Vec<(PathBuf, CachedCheckpoint)> = Vec::new();
+    let mut removed_paths: Vec<PathBuf> = Vec::new();
+
+    for item in plan {
+        let session_may_stand_in = if item.evaluate_inside {
+            if let Some(&known) = may_inside_memo.get(&item.cwd) {
+                known
+            } else {
+                let res = may_stand_in(&item.cwd, cwd);
+                may_inside_memo.insert(item.cwd.clone(), res);
+                res
+            }
+        } else {
+            item.was_inside
+        };
+
+        let session_dir = sessions_dir.join(&item.id);
+        let current_dir_stamp = store::file_stamp(&session_dir)?;
+        let (tabs, dir_update) = if item.dir_scanned && current_dir_stamp == item.dir_stamp {
+            (item.tabs, None)
+        } else {
+            let (new_stamp, new_tabs, stable) = read_session_tabs(&session_dir, &item.id)?;
+            (new_tabs.clone(), Some((new_stamp, new_tabs, stable)))
+        };
+
+        let mut matched_cwd = false;
+        let mut has_wildcard = false;
+        let mut has_corrupt = false;
+        let mut extra_cwds: Vec<String> = Vec::new();
+
+        for tab in &tabs {
+            let path = session_dir.join(format!("checkpoints-{tab}.json"));
+            let stamp_before = store::file_stamp(&path).ok().flatten();
+            let Some(stamp_before) = stamp_before else {
+                removed_paths.push(path);
                 continue;
             };
-            let path = file(&session.id, tab)?;
-            let stamp = store::file_stamp(&path).ok().flatten();
-            if let Some(stamp) = stamp {
-                let hit = {
-                    let cache = CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                    cache.get(&path).filter(|c| c.stamp == stamp).map(|c| {
-                        if c.state.is_about(cwd) {
-                            Some(std::sync::Arc::clone(&c.state))
-                        } else {
-                            None
-                        }
-                    })
-                };
-                if let Some(matched) = hit {
-                    if let Some(state) = matched {
-                        states.push((session.id.clone(), tab.to_string(), (*state).clone()));
+
+            let cached_check = {
+                let mut cache = CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(meta) = cache.meta.get_mut(&path).filter(|m| m.stamp == stamp_before).cloned() {
+                    if meta.kind.is_wildcard() {
+                        has_wildcard = true;
                     }
+                    match meta.kind.is_about(cwd, session_may_stand_in) {
+                        Some(false) => FileCheck::HitNotAbout,
+                        Some(true) => {
+                            if let Some(cached) = cache.states.get_mut(&path).filter(|c| c.stamp == stamp_before) {
+                                FileCheck::HitAbout(std::sync::Arc::clone(&cached.state))
+                            } else {
+                                FileCheck::Miss
+                            }
+                        }
+                        None => FileCheck::Miss,
+                    }
+                } else {
+                    FileCheck::Miss
+                }
+            };
+
+            match cached_check {
+                FileCheck::HitAbout(state) => {
+                    matched_cwd = true;
+                    states.push((item.id.clone(), tab.clone(), (*state).clone()));
                     continue;
                 }
+                FileCheck::HitNotAbout => {
+                    continue;
+                }
+                FileCheck::Miss => {}
             }
+
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    removed_paths.push(path);
+                    continue;
+                }
                 Err(error) => return Err(error.into()),
             };
-            let named = may_name(&bytes, &wanted);
+            let stamp_after = store::file_stamp(&path).ok().flatten();
+            let stable_stamp = (stamp_after == Some(stamp_before)).then_some(stamp_before);
+
+            let text = std::str::from_utf8(&bytes).ok();
+            let named = may_name_in(&bytes, text, &wanted);
+            let needs_parse = named
+                || session_may_stand_in
+                || contains_str(&bytes, text, "\\/")
+                || contains_str(&bytes, text, "\"damaged\"")
+                || contains_str(&bytes, text, "\"unpictured\"");
+
+            if !needs_parse {
+                // Proven equivalent to parsing: valid JSON without `wanted`, `\u`, `\/`,
+                // `"damaged"`, or `"unpictured"` cannot satisfy `State::is_about(cwd)`, and
+                // corrupt JSON with `!named && !may_stand_in(session.cwd, cwd)` is skipped.
+                if let Some(stamp) = stable_stamp {
+                    let mut not_about = BTreeSet::new();
+                    not_about.insert(cwd.to_string());
+                    meta_updates.push((path, CachedFileMeta { stamp, kind: FileMetaKind::SkippedNotAbout { not_about } }));
+                }
+                continue;
+            }
+
+            #[cfg(test)]
+            TEST_JSON_PARSES.with(|count| count.set(count.get() + 1));
+
             let state = match serde_json::from_slice::<State>(&bytes) {
                 Ok(parsed) => {
-                    cache_put_checkpoint(path, parsed.clone());
+                    let meta_kind = FileMetaKind::from_state(&parsed);
+                    if let FileMetaKind::Parsed { cwds, wildcard } = &meta_kind {
+                        if *wildcard {
+                            has_wildcard = true;
+                        }
+                        for c in cwds {
+                            if c != cwd && !extra_cwds.iter().any(|existing| existing == c) {
+                                extra_cwds.push(c.clone());
+                            }
+                        }
+                    }
+                    if let Some(stamp) = stable_stamp {
+                        meta_updates.push((path.clone(), CachedFileMeta { stamp, kind: meta_kind }));
+                        state_updates.push((path, CachedCheckpoint { stamp, state: std::sync::Arc::new(parsed.clone()) }));
+                    }
                     parsed
                 }
                 // Another chat's record that cannot be read stops nothing here,
                 // but what it did in this checkout is not known any more.
-                Err(_) if named || inside(&session.cwd) => State::damaged(cwd.to_string()),
-                Err(_) => continue,
+                Err(_) => {
+                    has_corrupt = true;
+                    removed_paths.push(path);
+                    if named || inside_git(&item.cwd) {
+                        State::damaged(cwd.to_string())
+                    } else {
+                        continue;
+                    }
+                }
             };
             if state.is_about(cwd) {
-                states.push((session.id.clone(), tab.to_string(), state));
+                matched_cwd = true;
+                states.push((item.id.clone(), tab.clone(), state));
+            }
+        }
+
+        outcomes.push(SessionOutcome {
+            id: item.id,
+            cwd: item.cwd,
+            dir_update,
+            evaluated_inside: item.evaluate_inside.then_some(session_may_stand_in),
+            matched_cwd,
+            has_wildcard,
+            has_corrupt,
+            extra_cwds,
+        });
+    }
+
+    // Build the final `inside_candidates` list for `retention_state`.
+    let mut inside_map: BTreeMap<String, String> = if full_scan {
+        BTreeMap::new()
+    } else {
+        existing_inside.into_iter().collect()
+    };
+    for out in &outcomes {
+        if let Some(is_in) = out.evaluated_inside {
+            if is_in {
+                inside_map.insert(out.id.clone(), out.cwd.clone());
+            } else {
+                inside_map.remove(&out.id);
             }
         }
     }
-    Ok(states)
+    let inside_sessions: Vec<(String, String)> = inside_map.into_iter().collect();
+
+    // Commit per-file cache updates and, if `index_key` is still unchanged, workspace index updates.
+    {
+        let mut cache = CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        for path in removed_paths {
+            cache.remove_path(&path);
+        }
+        for (path, new_meta) in meta_updates {
+            let merged = match (cache.meta.get_mut(&path), new_meta.kind) {
+                (
+                    Some(existing),
+                    FileMetaKind::SkippedNotAbout { not_about },
+                ) if existing.stamp == new_meta.stamp => match &mut existing.kind {
+                    FileMetaKind::Parsed { .. } => None,
+                    FileMetaKind::SkippedNotAbout { not_about: prev } => {
+                        prev.extend(not_about);
+                        None
+                    }
+                },
+                (_, kind) => Some(CachedFileMeta { stamp: new_meta.stamp, kind }),
+            };
+            if let Some(entry) = merged {
+                cache.meta.insert(path, entry);
+            }
+        }
+        for (path, state_entry) in state_updates {
+            cache.states.insert(path, state_entry);
+        }
+
+        if let Some(store_idx) = cache.stores.get_mut(&store_root) {
+            if store_idx.index_key == Some(current_key) {
+                for out in &outcomes {
+                    if let Some((dir_stamp, tabs, stable)) = &out.dir_update {
+                        if let Some(indexed) = store_idx.sessions.get_mut(&out.id) {
+                            if *stable {
+                                indexed.dir_stamp = *dir_stamp;
+                                indexed.tabs = tabs.clone();
+                                indexed.dir_scanned = true;
+                            } else {
+                                indexed.dir_scanned = false;
+                            }
+                        }
+                    }
+                    if out.has_wildcard {
+                        store_idx.wildcard_sessions.insert(out.id.clone());
+                    } else {
+                        store_idx.wildcard_sessions.remove(&out.id);
+                    }
+                    if out.has_corrupt {
+                        store_idx.corrupt_sessions.insert(out.id.clone());
+                    } else {
+                        store_idx.corrupt_sessions.remove(&out.id);
+                    }
+                    for other_cwd in &out.extra_cwds {
+                        if let Some(other_ws) = store_idx.workspaces.get_mut(other_cwd) {
+                            other_ws.candidate_sessions.insert(out.id.clone());
+                        }
+                    }
+                }
+
+                let ws = store_idx.workspaces.entry(cwd.to_string()).or_insert_with(|| WorkspaceIndex {
+                    candidate_sessions: BTreeSet::new(),
+                    inside_candidates: BTreeSet::new(),
+                    pending_sessions: BTreeSet::new(),
+                    synced_key: current_key,
+                });
+                if full_scan {
+                    ws.candidate_sessions.clear();
+                    ws.inside_candidates.clear();
+                    ws.pending_sessions.clear();
+                }
+                for out in outcomes {
+                    ws.pending_sessions.remove(&out.id);
+                    if let Some(is_in) = out.evaluated_inside {
+                        if is_in {
+                            ws.inside_candidates.insert(out.id.clone());
+                        } else {
+                            ws.inside_candidates.remove(&out.id);
+                        }
+                    }
+                    let is_in_ws = ws.inside_candidates.contains(&out.id);
+                    if is_in_ws || out.matched_cwd {
+                        ws.candidate_sessions.insert(out.id);
+                    } else {
+                        ws.candidate_sessions.remove(&out.id);
+                    }
+                }
+                ws.synced_key = current_key;
+            }
+        }
+    }
+
+    Ok((states, inside_sessions))
 }
 
 /// Whether a checkpoint file can hold a turn in the workspace whose path is
@@ -461,8 +1195,13 @@ fn workspace_states_in(cwd: &str, sessions: &[index::SessionEntry]) -> Result<Ve
 /// given string the same way every time, so a file naming that workspace
 /// holds those exact bytes. A file with a `\u` escape was written some other
 /// way, where the same path could be spelled differently: it may, and is read.
+fn may_name_in(bytes: &[u8], text: Option<&str>, encoded: &str) -> bool {
+    contains_str(bytes, text, encoded) || contains_str(bytes, text, "\\u")
+}
+
+#[cfg(test)]
 fn may_name(bytes: &[u8], encoded: &str) -> bool {
-    contains(bytes, encoded.as_bytes()) || contains(bytes, b"\\u")
+    may_name_in(bytes, std::str::from_utf8(bytes).ok(), encoded)
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -483,8 +1222,7 @@ pub(crate) struct RetentionState {
 /// overlap window, not just the active turn: newer completed turns may include
 /// the active agent's edits, and must remain available for its eventual diff.
 pub(crate) fn retention_state(cwd: &str) -> Result<RetentionState> {
-    let sessions = index::load()?;
-    let states = workspace_states_in(cwd, &sessions)?;
+    let (states, inside_sessions) = workspace_states_and_inside_candidates(cwd)?;
     let oldest_running = states
         .iter()
         .flat_map(|(_, _, state)| &state.turns)
@@ -508,10 +1246,10 @@ pub(crate) fn retention_state(cwd: &str) -> Result<RetentionState> {
         }
     }
     let mut inside = workspace_folders(cwd);
-    let discard_prefixes = sessions
+    let discard_prefixes = inside_sessions
         .iter()
-        .filter(|session| inside(&session.cwd))
-        .map(|session| format!("refs/raccoon-checkpoints/{}/discard-", session.id))
+        .filter(|(_, session_cwd)| inside(session_cwd))
+        .map(|(session_id, _)| format!("refs/raccoon-checkpoints/{session_id}/discard-"))
         .collect();
     Ok(RetentionState {
         owned,
@@ -1942,11 +2680,12 @@ pub fn prune(session: &index::SessionEntry) -> Result<()> {
             }
         }
         for path in metadata {
-            match std::fs::remove_file(path) {
+            match std::fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
+            CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove_path(&path);
         }
         Ok(())
     })
@@ -3280,5 +4019,439 @@ mod tests {
         assert!(state.turns.last().unwrap().end.is_none(), "active turn must be preserved");
         assert_eq!(state.turns.last().unwrap().number, active_number);
         assert_eq!(state.turns.last().map_or(1, |t| t.number + 1), active_number + 1);
+    }
+
+    fn take_test_json_parses() -> u64 {
+        TEST_JSON_PARSES.with(|count| count.replace(0))
+    }
+
+    fn take_test_dir_reads() -> u64 {
+        TEST_DIR_READS.with(|count| count.replace(0))
+    }
+
+    fn synthetic_state(cwd: &str, turns: usize, salt: usize) -> State {
+        let mut state = State {
+            repository: Some(format!("{cwd}/.git")),
+            ..State::default()
+        };
+        for t in 1..=turns {
+            state.turns.push(Checkpoint {
+                seq: (t * 2 - 1) as u64,
+                number: t,
+                cwd: cwd.to_string(),
+                start: format!("{:040x}", salt * 1000 + t * 2),
+                index: Some(format!("{:040x}", salt * 1000 + t * 2 + 1)),
+                end: Some(format!("{:040x}", salt * 1000 + t * 2 + 2)),
+                end_index: Some(format!("{:040x}", salt * 1000 + t * 2 + 3)),
+                reviewed: t < turns,
+                undone: false,
+                files: vec![git::ChangedFile {
+                    path: format!("src/mod_{salt}/turn_{t}.rs"),
+                    old_path: None,
+                    blob_hash: Some(format!("{:040x}", salt * 10000 + t)),
+                    status: git::ChangeStatus::Modified,
+                    additions: 5,
+                    deletions: 2,
+                }],
+                started_at: Some(1_700_000_000_000_000 + (t as i64) * 10_000_000),
+                ended_at: Some(1_700_000_000_000_000 + (t as i64) * 10_000_000 + 5_000_000),
+                concurrent_paths: BTreeSet::new(),
+                concurrent_unknown: false,
+                backup: None,
+                restored: false,
+                backup_ref: None,
+                unavailable_reason: None,
+                abandoned: false,
+                start_kept: None,
+                end_kept: None,
+                expires_in: None,
+                unrecorded: false,
+                closed: false,
+            });
+        }
+        state
+    }
+
+    fn seed_many_sessions(
+        total_sessions: usize,
+        matching_sessions: usize,
+        turns_per_file: usize,
+    ) -> (tempfile::TempDir, String, Vec<index::SessionEntry>) {
+        let dir = tempfile::tempdir().unwrap();
+        let active_repo = dir.path().join("active-repo");
+        std::fs::create_dir_all(&active_repo).unwrap();
+        git::run(&active_repo, &["init", "-q", "-b", "main"]).unwrap();
+        git::run(&active_repo, &["config", "user.email", "test@example.com"]).unwrap();
+        git::run(&active_repo, &["config", "user.name", "Test"]).unwrap();
+        std::fs::write(active_repo.join("a.txt"), "init\n").unwrap();
+        git::run(&active_repo, &["add", "."]).unwrap();
+        git::run(&active_repo, &["commit", "-qm", "init"]).unwrap();
+        let active_cwd = root(active_repo.to_str().unwrap()).unwrap();
+
+        let other_root = dir.path().join("others");
+        std::fs::create_dir_all(&other_root).unwrap();
+
+        let template = crate::session_ops::create_quick_chat_entry(crate::session_ops::NewQuickChat {
+            cwd: Some(active_cwd.clone()),
+            tab: Some(crate::session_ops::NewTab {
+                transport: Default::default(),
+                harness: "claude".into(),
+                model: String::new(),
+                effort: None,
+                permission_mode: None,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let sessions_dir = store::sessions_dir().unwrap();
+        let mut entries = Vec::with_capacity(total_sessions);
+        for i in 0..total_sessions {
+            let sid = format!("s-{i:05}");
+            let tab_id = format!("t-{i:05}");
+            let cwd = if i < matching_sessions {
+                active_cwd.clone()
+            } else {
+                format!("{}/workspace-{i:05}", other_root.display())
+            };
+            let mut entry = template.clone();
+            entry.id = sid.clone();
+            entry.project_path = cwd.clone();
+            entry.cwd = cwd.clone();
+            entry.tabs[0].id = tab_id.clone();
+            entry.active_tab = Some(tab_id.clone());
+            entries.push(entry);
+
+            let sdir = sessions_dir.join(&sid);
+            std::fs::create_dir_all(&sdir).unwrap();
+            let state = synthetic_state(&cwd, turns_per_file, i);
+            std::fs::write(
+                sdir.join(format!("checkpoints-{tab_id}.json")),
+                serde_json::to_vec(&state).unwrap(),
+            )
+            .unwrap();
+        }
+        index::save(&entries).unwrap();
+        (dir, active_cwd, entries)
+    }
+
+    #[test]
+    fn lru_map_evicts_only_the_oldest_entry_without_wiping_the_cache() {
+        let mut map = LruMap::new(3);
+        map.insert("a", 1);
+        map.insert("b", 2);
+        map.insert("c", 3);
+        assert_eq!(*map.get_mut(&"a").unwrap(), 1);
+        map.insert("d", 4);
+        assert_eq!(map.len(), 3);
+        assert!(map.get_mut(&"b").is_none(), "least recently used entry evicted");
+        assert_eq!(*map.get_mut(&"a").unwrap(), 1);
+        assert_eq!(*map.get_mut(&"c").unwrap(), 3);
+        assert_eq!(*map.get_mut(&"d").unwrap(), 4);
+    }
+
+    #[test]
+    fn more_than_1100_checkpoint_files_do_not_trigger_a_cache_wipe_cliff() {
+        let _home = store::temp_home();
+        let (_dir, active_cwd, entries) = seed_many_sessions(1_200, 3, 2);
+        CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        take_test_json_parses();
+        take_test_dir_reads();
+
+        // Cold scan: only the 3 matching sessions should be deserialized; the 1,197 unrelated files are cold-skipped.
+        let cold = workspace_states(&active_cwd).unwrap();
+        assert_eq!(cold.len(), 3);
+        assert_eq!(take_test_json_parses(), 3, "unrelated checkpoint files must not be parsed on cold scan");
+        assert_eq!(take_test_dir_reads(), 1_200);
+        {
+            let cache = CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(cache.meta.len(), 1_200, "all 1,200 files stay indexed in the metadata tier without wiping");
+            assert_eq!(cache.states.len(), 3, "only parsed workspace states occupy the full-state tier");
+        }
+
+        // Warm scans: zero JSON parses and zero directory enumerations.
+        for _ in 0..5 {
+            let warm = workspace_states(&active_cwd).unwrap();
+            assert_eq!(warm.len(), 3);
+        }
+        assert_eq!(take_test_json_parses(), 0, "warm scans must hit cache with zero parses");
+        assert_eq!(take_test_dir_reads(), 0, "warm scans must not call read_dir on unchanged directories");
+
+        // Saving the active tab and updating tab status in index.json keeps the warm hit rate at 100% with zero parses.
+        let mut active = load(&entries[0].id, &entries[0].tabs[0].id).unwrap();
+        for turn in 0..3 {
+            active.turns[0].reviewed = turn % 2 == 0;
+            save(&entries[0].id, &entries[0].tabs[0].id, &active).unwrap();
+            index::update_tab(&entries[0].id, &entries[0].tabs[0].id, |t| {
+                t.status = if turn % 2 == 0 { index::TabStatus::InProgress } else { index::TabStatus::Completed };
+                Ok(())
+            })
+            .unwrap();
+            let res = workspace_states(&active_cwd).unwrap();
+            assert_eq!(res.len(), 3);
+        }
+        assert_eq!(take_test_json_parses(), 0, "save() populates cache so subsequent turns parse zero files");
+        assert!(take_test_dir_reads() <= 3, "only the saved active session directory is re-checked, never the 1,197 unrelated ones");
+    }
+
+    #[test]
+    fn external_create_modify_corrupt_and_delete_are_observed_immediately() {
+        let _home = store::temp_home();
+        let (_dir, active_cwd, entries) = seed_many_sessions(20, 3, 1);
+        CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        assert_eq!(workspace_states(&active_cwd).unwrap().len(), 3);
+
+        // External file creation in a matching session directory.
+        let ext_path = store::sessions_dir().unwrap().join(&entries[1].id).join("checkpoints-ext-tab.json");
+        let mut ext_state = synthetic_state(&active_cwd, 1, 777);
+        std::fs::write(&ext_path, serde_json::to_vec(&ext_state).unwrap()).unwrap();
+        let after_create = workspace_states(&active_cwd).unwrap();
+        assert_eq!(after_create.len(), 4);
+        assert!(after_create.iter().any(|(s, t, st)| s == &entries[1].id && t == "ext-tab" && st.turns.len() == 1));
+
+        // External in-place modification (same filename, updated contents).
+        ext_state.turns.push(synthetic_state(&active_cwd, 2, 778).turns.pop().unwrap());
+        std::fs::write(&ext_path, serde_json::to_vec(&ext_state).unwrap()).unwrap();
+        let after_modify = workspace_states(&active_cwd).unwrap();
+        assert!(after_modify.iter().any(|(s, t, st)| s == &entries[1].id && t == "ext-tab" && st.turns.len() == 2));
+
+        // External in-place corruption turns it into a damaged state immediately.
+        std::fs::write(&ext_path, b"{truncated").unwrap();
+        let after_corrupt = workspace_states(&active_cwd).unwrap();
+        assert!(after_corrupt.iter().any(|(s, t, st)| s == &entries[1].id && t == "ext-tab" && st.damaged.is_some()));
+
+        // External deletion removes it immediately.
+        std::fs::remove_file(&ext_path).unwrap();
+        let after_delete = workspace_states(&active_cwd).unwrap();
+        assert_eq!(after_delete.len(), 3);
+        assert!(!after_delete.iter().any(|(_, t, _)| t == "ext-tab"));
+
+        // External cross-process wildcard write (damaged with empty cwd + wildcard stamp touched).
+        let other_path = store::sessions_dir()
+            .unwrap()
+            .join(&entries[10].id)
+            .join(format!("checkpoints-{}.json", entries[10].tabs[0].id));
+        let wildcard_state = State {
+            damaged: Some(Damaged { at: 42, cwd: String::new(), in_place: false }),
+            ..State::default()
+        };
+        std::fs::write(&other_path, serde_json::to_vec(&wildcard_state).unwrap()).unwrap();
+        touch_wildcard_stamp(&store::root().unwrap());
+        let after_wildcard = workspace_states(&active_cwd).unwrap();
+        assert_eq!(after_wildcard.len(), 4);
+        assert!(after_wildcard.iter().any(|(s, _, st)| s == &entries[10].id && st.damaged.is_some()));
+
+        // Moving a session's cwd away in index.json keeps its historical checkpoint in workspace_states
+        // while excluding it from retention_state discard_prefixes.
+        index::update(|all| {
+            all.iter_mut().find(|s| s.id == entries[2].id).unwrap().cwd = "/moved/elsewhere".into();
+            Ok(())
+        })
+        .unwrap();
+        let after_move = workspace_states(&active_cwd).unwrap();
+        assert!(after_move.iter().any(|(s, _, _)| s == &entries[2].id), "moved session still reports its turn in the old workspace");
+        let ret = retention_state(&active_cwd).unwrap();
+        assert!(
+            !ret.discard_prefixes.iter().any(|p| p.contains(&entries[2].id)),
+            "moved session must no longer receive discard prefixes for the old workspace"
+        );
+    }
+
+    #[test]
+    fn cold_scan_skip_matches_full_deserialization_across_edge_cases() {
+        let _home = store::temp_home();
+        let (dir, active_cwd, mut entries) = seed_many_sessions(12, 2, 1);
+        let sessions_dir = store::sessions_dir().unwrap();
+        let write_raw = |entry: &index::SessionEntry, bytes: &[u8]| {
+            let p = sessions_dir
+                .join(&entry.id)
+                .join(format!("checkpoints-{}.json", entry.tabs[0].id));
+            std::fs::write(p, bytes).unwrap();
+        };
+
+        // 0: normal matching session (already seeded)
+        // 1: corrupt JSON inside active_cwd -> must produce State::damaged
+        write_raw(&entries[1], b"\x00\x00\x00\xffcorrupt");
+        // 2: unrelated session with \u-escaped active_cwd -> must be parsed and matched
+        let escaped_u = active_cwd.replacen('/', "\\u002f", 1);
+        write_raw(
+            &entries[2],
+            format!(
+                r#"{{"turns":[{{"seq":1,"number":1,"cwd":"{escaped_u}","start":"aaaa","index":null,"end":"bbbb","endIndex":null,"reviewed":false,"undone":false,"files":[]}}]}}"#
+            )
+            .as_bytes(),
+        );
+        // 3: unrelated session with \/-escaped active_cwd -> must be parsed and matched
+        let escaped_slash = active_cwd.replacen('/', "\\/", 1);
+        write_raw(
+            &entries[3],
+            format!(
+                r#"{{"turns":[{{"seq":1,"number":1,"cwd":"{escaped_slash}","start":"aaaa","index":null,"end":"bbbb","endIndex":null,"reviewed":false,"undone":false,"files":[]}}]}}"#
+            )
+            .as_bytes(),
+        );
+        // 4: unrelated session with wildcard damaged (empty cwd) -> must be parsed and matched
+        write_raw(
+            &entries[4],
+            &serde_json::to_vec(&State {
+                damaged: Some(Damaged { at: 10, cwd: String::new(), in_place: false }),
+                ..State::default()
+            })
+            .unwrap(),
+        );
+        // 5: unrelated session with wildcard unpictured (empty cwd) -> must be parsed and matched
+        write_raw(
+            &entries[5],
+            &serde_json::to_vec(&State {
+                unpictured: vec![Unpictured { cwd: String::new(), from: 10, until: None }],
+                ..State::default()
+            })
+            .unwrap(),
+        );
+        // 6: unrelated session with corrupt JSON naming active_cwd -> must produce State::damaged
+        write_raw(&entries[6], format!("corrupt {} tail", serde_json::to_string(&active_cwd).unwrap()).as_bytes());
+        // 7: unrelated session with corrupt non-UTF-8 JSON NOT naming active_cwd -> must be skipped
+        write_raw(&entries[7], b"\xff\xfe\x00not json");
+        // 8..11: normal unrelated sessions -> must be cold-skipped without JSON parsing!
+        // Symlinked session pointing to active_cwd with corrupt JSON -> must produce State::damaged
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("linked-active");
+            std::os::unix::fs::symlink(dir.path().join("active-repo"), &link).unwrap();
+            let mut sym = entries[0].clone();
+            sym.id = "s-sym".into();
+            sym.cwd = link.to_string_lossy().into_owned();
+            sym.tabs[0].id = "t-sym".into();
+            let sdir = sessions_dir.join(&sym.id);
+            std::fs::create_dir_all(&sdir).unwrap();
+            std::fs::write(sdir.join("checkpoints-t-sym.json"), b"broken").unwrap();
+            entries.push(sym);
+            index::save(&entries).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = &dir;
+
+        // Reference full-deserialization walk (no skip optimization, no cache).
+        let wanted = serde_json::to_string(&active_cwd).unwrap();
+        let mut inside = workspace_folders(&active_cwd);
+        let mut expected: BTreeMap<(String, String), (Vec<u64>, bool, usize)> = BTreeMap::new();
+        for session in &entries {
+            let tab = &session.tabs[0].id;
+            let bytes = std::fs::read(sessions_dir.join(&session.id).join(format!("checkpoints-{tab}.json"))).unwrap();
+            let named = may_name(&bytes, &wanted);
+            let state = match serde_json::from_slice::<State>(&bytes) {
+                Ok(parsed) => parsed,
+                Err(_) if named || inside(&session.cwd) => State::damaged(active_cwd.clone()),
+                Err(_) => continue,
+            };
+            if state.is_about(&active_cwd) {
+                expected.insert(
+                    (session.id.clone(), tab.clone()),
+                    (
+                        state.turns.iter().map(|t| t.seq).collect(),
+                        state.damaged.is_some(),
+                        state.unpictured.len(),
+                    ),
+                );
+            }
+        }
+
+        CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        take_test_json_parses();
+        let actual_vec = workspace_states(&active_cwd).unwrap();
+        let parses = take_test_json_parses();
+
+        let actual: BTreeMap<(String, String), (Vec<u64>, bool, usize)> = actual_vec
+            .into_iter()
+            .map(|(s, t, st)| {
+                (
+                    (s, t),
+                    (
+                        st.turns.iter().map(|turn| turn.seq).collect(),
+                        st.damaged.is_some(),
+                        st.unpictured.len(),
+                    ),
+                )
+            })
+            .collect();
+
+        assert_eq!(actual, expected, "cold-scan skip must produce the exact same result as full parsing");
+        // Sessions 7, 8, 9, 10, 11 (5 unrelated files) must NOT have been parsed!
+        assert_eq!(
+            parses,
+            (entries.len() - 5) as u64,
+            "unrelated files without damaged/unpictured/escapes must skip JSON parsing"
+        );
+    }
+
+    #[test]
+    fn switching_terminalx_home_does_not_leak_cached_checkpoints() {
+        let home_a = store::temp_home();
+        let (_dir_a, cwd_a, entries_a) = seed_many_sessions(5, 2, 1);
+        let res_a = workspace_states(&cwd_a).unwrap();
+        assert_eq!(res_a.len(), 2);
+        let ids_a: BTreeSet<String> = res_a.into_iter().map(|(id, _, _)| id).collect();
+        assert!(ids_a.contains(&entries_a[0].id));
+
+        // Switch TERMINALX_HOME while holding the temp_home lock: fresh empty home must see nothing from home_a.
+        let dir_b = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var("TERMINALX_HOME").unwrap();
+        std::env::set_var("TERMINALX_HOME", dir_b.path());
+        assert!(
+            workspace_states(&cwd_a).unwrap().is_empty(),
+            "switching to an empty TERMINALX_HOME must not leak cached states from the previous home"
+        );
+
+        // Populate home_b with a different session in the SAME workspace path cwd_a.
+        let mut entry_b = entries_a[0].clone();
+        entry_b.id = "home-b-only".into();
+        entry_b.tabs[0].id = "tab-b".into();
+        let sdir_b = store::sessions_dir().unwrap().join(&entry_b.id);
+        std::fs::create_dir_all(&sdir_b).unwrap();
+        std::fs::write(
+            sdir_b.join("checkpoints-tab-b.json"),
+            serde_json::to_vec(&synthetic_state(&cwd_a, 1, 99)).unwrap(),
+        )
+        .unwrap();
+        index::save(&[entry_b]).unwrap();
+
+        let res_b = workspace_states(&cwd_a).unwrap();
+        assert_eq!(res_b.len(), 1);
+        assert_eq!(res_b[0].0, "home-b-only");
+
+        // Switching back to home_a restores home_a's sessions without leaking home_b.
+        std::env::set_var("TERMINALX_HOME", &prev_home);
+        let res_a_again = workspace_states(&cwd_a).unwrap();
+        let ids_a_again: BTreeSet<String> = res_a_again.into_iter().map(|(id, _, _)| id).collect();
+        assert_eq!(ids_a_again, ids_a);
+        drop(home_a);
+    }
+
+    #[test]
+    fn concurrent_writers_and_readers_stay_consistent() {
+        let _home = store::temp_home();
+        let (_dir, active_cwd, entries) = seed_many_sessions(20, 4, 2);
+        CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        assert_eq!(workspace_states(&active_cwd).unwrap().len(), 4);
+
+        std::thread::scope(|scope| {
+            for (idx, entry) in entries.iter().enumerate().take(4) {
+                let cwd = active_cwd.clone();
+                let sid = entry.id.clone();
+                let tab = entry.tabs[0].id.clone();
+                scope.spawn(move || {
+                    for iter in 0..15usize {
+                        let mut st = synthetic_state(&cwd, 2, idx * 100 + iter);
+                        st.turns[0].reviewed = iter % 2 == 0;
+                        save(&sid, &tab, &st).unwrap();
+                        let res = workspace_states(&cwd).unwrap();
+                        assert_eq!(res.len(), 4);
+                    }
+                });
+            }
+        });
+
+        let final_states = workspace_states(&active_cwd).unwrap();
+        assert_eq!(final_states.len(), 4);
     }
 }
