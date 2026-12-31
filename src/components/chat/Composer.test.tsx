@@ -1758,25 +1758,24 @@ describe("while the chat waits for its usage limit", () => {
   const waiting = (onSend = vi.fn(async () => {}), onSendWithTrack = vi.fn(async () => {})) => {
     function Field() {
       const [draft, setDraft] = useState("Then add the tests");
-      return <Composer tab={tab} busy={false} sendsAt="2:10 AM" draft={draft} onDraftChange={setDraft} onSend={onSend} onSendWithTrack={onSendWithTrack} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+      return <Composer tab={tab} busy={false} waitsForLimit draft={draft} onDraftChange={setDraft} onSend={onSend} onSendWithTrack={onSendWithTrack} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
     }
     render(<Field />);
     return { onSend, onSendWithTrack };
   };
 
-  it("says on the send button when the message goes out, and sends it the usual way", async () => {
-    const { onSend, onSendWithTrack } = waiting();
-    fireEvent.click(screen.getByRole("button", { name: "Send at 2:10 AM", description: "" }));
+  it("has the usual send button, and a sent message joins the queue without being drawn as sent too", async () => {
+    let arrive = () => {};
+    const { onSend, onSendWithTrack } = waiting(vi.fn(() => new Promise<void>((done) => { arrive = done; })));
+    const sent = renderHook(() => useComposerSend(tab.id));
+    expect(document.body.textContent).not.toMatch(/Send (at|now)/);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("Then add the tests", []));
+    // On its way, but the queue shows it: the chat draws no second one.
+    expect(sent.result.current.pending).toBeTruthy();
+    expect(sent.result.current.pending?.message).toBeNull();
+    await act(async () => arrive());
     expect(onSendWithTrack).not.toHaveBeenCalled();
-  });
-
-  it("sends past the wait only when that is chosen", async () => {
-    const { onSend, onSendWithTrack } = waiting();
-    fireEvent.click(screen.getByTestId("sends-at-chip"));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /^Send now/ }));
-    await waitFor(() => expect(onSendWithTrack).toHaveBeenCalledExactlyOnceWith("interrupt", "Then add the tests", [], undefined));
-    expect(onSend).not.toHaveBeenCalled();
   });
 });
 

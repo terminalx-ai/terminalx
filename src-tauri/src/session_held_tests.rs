@@ -573,6 +573,25 @@ fn taking_the_timer_away_holds_the_queue_too() {
 }
 
 #[test]
+fn a_snooze_keeps_the_queue_until_the_later_time() {
+    let (rig, until) = waiting("after the break");
+    let later = rig.manager.auto_resume().snooze(SESSION, TAB, None).unwrap().unwrap().resume_at_ms;
+    assert!(later > until);
+    rig.wait("the queue waits longer", || waits_until(&rig) == Some(later));
+    assert_eq!(rig.manager.auto_resume().process_due(until), 0);
+    rig.manager.deliver_held(SESSION, TAB).unwrap();
+    assert!(!rig.typed().contains("after the break"), "nothing goes out at the old time");
+
+    assert_eq!(rig.manager.auto_resume().process_due(later), 1);
+    prompt(&rig, crate::session_recovery::AUTO_RESUME_PROMPT);
+    rig.wait("no time is shown any more", || queue(&rig).waits_for_limit.is_none());
+    hook(&rig, "Stop", json!({}));
+    prompt(&rig, "after the break");
+    rig.wait("it went out", || queue(&rig).items.is_empty());
+    assert_eq!(rig.said().iter().filter(|line| line.contains("after the break")).count(), 1);
+}
+
+#[test]
 fn a_limit_without_a_known_time_promises_none() {
     let rig = started();
     enqueue(&rig, "some day");

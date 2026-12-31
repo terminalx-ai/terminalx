@@ -158,6 +158,7 @@ describe("a queue at the plan's limit", () => {
   it("names the time it goes out, and the day when that is not the next one", () => {
     expect(limitWaitText(at(13), now, "en-GB")).toBe("Goes out at 02:10, when the limit resets");
     expect(limitWaitText(at(16), now, "en-GB")).toMatch(/^Goes out at Fri,? 02:10, when the limit resets$/);
+    expect(limitWaitText(at(16), now, "en-GB", true)).toBe("Goes out after the limit resets");
   });
 
   it("promises no time it does not know, and says nothing without a limit", () => {

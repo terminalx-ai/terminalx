@@ -6,7 +6,7 @@
 import type { KeyboardEvent } from "react";
 import { ChevronDown, Clock, CornerDownRight, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { cn } from "@/lib/cn";
 import { followUpRoute } from "@/lib/heldQueue";
@@ -244,35 +244,6 @@ export function TurnTrackChip({
             );
           })}
         </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-/**
- * Beside the send button while the chat waits for its plan's limit: when a message sent now goes out, and the way past
- * the wait, for example after a change of model.
- */
-export function SendsAtChip({ at, disabled = false, onSend, onSendNow }: { at: string; /** Nothing to send, or it cannot go. */ disabled?: boolean; onSend: () => void; onSendNow: () => void }) {
-  const menu = useRowMenu();
-  return (
-    <DropdownMenu {...menu.root}>
-      <DropdownMenuTrigger asChild {...menu.trigger}>
-        <Button type="button" variant="ghost" size="sm" data-testid="sends-at-chip" title="The usage limit is reached. Your message goes out when it resets." className="h-8 shrink-0 gap-1.5 px-2 text-muted-foreground">
-          <Clock aria-hidden className="size-3.5 shrink-0" />
-          <span className="tabular-nums whitespace-nowrap @max-[420px]:sr-only">Send at {at}</span>
-          <ChevronDown aria-hidden className="size-3 text-faint" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-[min(16rem,calc(100vw-2rem))]">
-        <DropdownMenuItem disabled={disabled} onSelect={onSend} className="flex-col items-start gap-0">
-          <span>Send at {at}</span>
-          <span className="text-xs text-muted-foreground">When the usage limit resets</span>
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={disabled} onSelect={onSendNow} className="flex-col items-start gap-0">
-          <span>Send now</span>
-          <span className="text-xs text-muted-foreground">For example after you changed the model</span>
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -180,7 +180,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
       >
         <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
           <Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          {autoResumeText(autoResume, autoResumeNow)}
+          {autoResumeText(autoResume, autoResumeNow, reset && !org ? limit?.resetsAt : null)}
         </span>
         {autoResume.entry.capped && isAutoResumePending(autoResume.entry) && (
           <span className="text-2xs text-muted-foreground">(capped at 24h)</span>

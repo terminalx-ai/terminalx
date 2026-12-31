@@ -95,13 +95,18 @@ export function resumeClock(atMs: number, nowMs = Date.now()): string {
   return limitTime(atMs, nowMs);
 }
 
-/** When the chat goes on by itself: at a time after a limit, in some seconds after a connection that was lost. */
-export function autoResumeText({ entry, queued = 0 }: Pick<AutoResumeControls, "entry" | "queued">, nowMs: number): string {
+/**
+ * When the chat goes on by itself: at a time after a limit, in some seconds after a connection that was lost.
+ * `resetSaid`: the reset the card names above. The time is left out only when it is that one, and not after a snooze.
+ */
+export function autoResumeText({ entry, queued = 0 }: Pick<AutoResumeControls, "entry" | "queued">, nowMs: number, resetSaid: number | null = null): string {
   if (entry.status === "dispatching") return "Going on now…";
   if (entry.status === "exhausted") return `It tried ${entry.attemptsUsed} ${entry.attemptsUsed === 1 ? "time" : "times"} and does not go on by itself any more`;
   if (entry.cutOff) return `Goes on in ${formatAutoResumeCountdown(entry.resumeAtMs, nowMs)}`;
   const then = queued > 0 ? `, then your ${queued === 1 ? "message follows" : `${queued} messages follow`}` : "";
-  return `Goes on at ${resumeClock(entry.resumeAtMs, nowMs)}${then}`;
+  // The runtime waits two seconds more than the limit.
+  const atReset = resetSaid !== null && entry.status === "armed" && !entry.capped && Math.abs(entry.resumeAtMs - resetSaid) < 60_000;
+  return `${atReset ? "Goes on by itself" : `Goes on at ${resumeClock(entry.resumeAtMs, nowMs)}`}${then}`;
 }
 
 /**

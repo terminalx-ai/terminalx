@@ -209,10 +209,11 @@ export function limitTime(until: number, now = Date.now(), locale?: string): str
   return `${day ? `${new Date(until).toLocaleDateString(locale, { weekday: "short" })} ` : ""}${clockTime(until, locale)}`;
 }
 
-/** What a queue at the plan's limit says; null while it does not wait for one. */
-export function limitWaitText(queue: Pick<HeldQueue, "waitsForLimit">, now = Date.now(), locale?: string): string | null {
+/** What a queue at the plan's limit says; null while it does not wait for one. `timeSaid`: the reset stands right above it, so it is not said again. */
+export function limitWaitText(queue: Pick<HeldQueue, "waitsForLimit">, now = Date.now(), locale?: string, timeSaid = false): string | null {
   const wait = queue.waitsForLimit;
   if (!wait) return null;
   if (wait.until === undefined) return "Paused by the usage limit. When it resets is not known.";
+  if (timeSaid) return "Goes out after the limit resets";
   return `Goes out at ${limitTime(wait.until, now, locale)}, when the limit resets`;
 }

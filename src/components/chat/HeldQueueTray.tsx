@@ -57,7 +57,7 @@ export function againNow(action: HeldQueueChange, target: number, queue: HeldQue
  * one card above the composer, a one-line row each. Editing one keeps the
  * queue running; a change that fails is said in a toast with Try again.
  */
-export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held", unavailable, row, onEditingChange, onOpenTerminal }: {
+export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held", unavailable, row, limitSaid = false, onEditingChange, onOpenTerminal }: {
   queue: HeldQueue;
   onChange(change: HeldQueueChange): Promise<void>;
   disabled?: boolean;
@@ -72,6 +72,8 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   unavailable?: { move?: string; pause?: string };
   /** Who sent a held message, and why this person may not change it, where that applies (a shared workspace). */
   row?: (id: string) => { author?: string | null; locked?: string | null; editLocked?: string | null } | undefined;
+  /** The limit's card stands above the tray and says when it resets. */
+  limitSaid?: boolean;
   /** Notifies the composer which 1-based held message is currently being edited, or null (PRO-208). */
   onEditingChange?: (index: number | null) => void;
   /** Opens the agent's terminal when the queue error asks the user to answer/clear it there. */
@@ -176,7 +178,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   const move = (id: string, beforeId: string | null) => { if (!moveOff) void change({ type: "move", id, beforeId }); };
   const count = queue.items.length;
   // At the plan's limit: with a time the queue goes out by itself then; without one it is paused until somebody tries.
-  const limitWait = limitWaitText(queue);
+  const limitWait = limitWaitText(queue, undefined, undefined, limitSaid);
   const goesAtReset = limitWait !== null && !queue.paused && queue.waitsForLimit?.until !== undefined;
   const limitPaused = limitWait !== null && queue.paused && queue.waitsForLimit?.until === undefined;
   const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-2xs font-medium text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50";

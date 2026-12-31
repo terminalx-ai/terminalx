@@ -289,9 +289,9 @@ describe("at the plan's limit", () => {
   const until = new Date();
   until.setHours(until.getHours() + 3, 10, 0, 0);
   const at = until.toLocaleTimeString(undefined, { timeStyle: "short" });
-  const show = (change: Partial<HeldQueue>) => {
+  const show = (change: Partial<HeldQueue>, limitSaid = false) => {
     const onChange = vi.fn(async (_change: HeldQueueChange) => {});
-    render(<HeldQueueTray queue={{ ...initial, ...change }} busy={false} onChange={onChange} />);
+    render(<HeldQueueTray queue={{ ...initial, ...change }} busy={false} limitSaid={limitSaid} onChange={onChange} />);
     return onChange;
   };
 
@@ -304,6 +304,13 @@ describe("at the plan's limit", () => {
     expect(onChange).toHaveBeenLastCalledWith({ type: "sendNow", id: "first" });
     fireEvent.click(await enabled(screen.getByText("Hold")));
     expect(onChange).toHaveBeenLastCalledWith({ type: "pause", paused: true });
+  });
+
+  it("leaves the time to the limit's card above it", () => {
+    show({ waitsForLimit: { until: until.getTime() } }, true);
+    expect(screen.getByTestId("held-waits-for-limit").textContent).toBe("Go out after the limit resets");
+    expect(screen.getByText("Send now")).toBeTruthy();
+    expect(screen.getByText("Hold")).toBeTruthy();
   });
 
   it("does not promise a time it does not know", () => {

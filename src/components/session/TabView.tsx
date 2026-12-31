@@ -100,7 +100,7 @@ import { otherCodeNotice } from "@/lib/recovery";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
 import { noteSecretApproved } from "@/lib/secretApprovals";
 import { CodexProjectNotice } from "./CodexProjectNotice";
-import { DEFAULT_AUTO_RESUME_SNOOZE_MS, isAutoResumePending, resumeClock, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
+import { DEFAULT_AUTO_RESUME_SNOOZE_MS, isAutoResumePending, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { getAccount, useAccount } from "@/lib/account";
 import { cloudSessionWebUrl } from "@/lib/cloudWorkspaceLinks";
@@ -746,7 +746,7 @@ export function TabView({
   // A cloud or machine tab's runtime holds its follow-ups itself (#1328); a local tab's are in its events.
   const remoteFollowUps = backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS;
   const remoteFollowUpsPaused = backend.outbox?.followUpsPaused?.(tab.id) ?? false;
-  /** While the chat waits for its limit, only a chosen "Send now" goes past the wait, not the usual way of sending. */
+  /** While the chat waits for its limit, only "Send now" in the queue goes past the wait, not a new message. */
   const waitsForLimit = useRef(false);
   const heldQueue = useMemo(
     () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused) : heldQueueFrom(events)),
@@ -820,7 +820,9 @@ export function TabView({
       }
       // A held follow-up's files (PRO-290) are stored now and held by reference, like a sent message's.
       const currentFollowUps = getPrefs().followUps ?? followUps;
-      const route = files?.length && !backend.storeFiles ? "now" : followUpRoute(currentFollowUps, alternate);
+      const asked = followUpRoute(currentFollowUps, alternate);
+      // At the plan's limit a message sent now would only be refused, and end the wait: it joins the queue.
+      const route = files?.length && !backend.storeFiles ? "now" : asked === "now" && waitsForLimit.current ? "hold" : asked;
       // "Now" on a cloud or machine tab whose runtime holds follow-ups (#1328): into the running turn,
       // as a local CLI takes a message mid-turn. Words only: a command, a goal or an attachment is held.
       const steerNow = !local && !!backend.changeHeldQueue && backend.caps.steer && route === "now" && tab.status === "in_progress"
@@ -1261,6 +1263,8 @@ export function TabView({
   const retry = (model?: string, surface: Surface = "banner", effort?: string | null) => {
     if (!model && recovery === "signed_out" && signInAgent && !loginIncident.cancelled) return requestSignIn();
     cancelLogin();
+    // The limit was the other model's: what waited for it follows this turn. A queue the person holds stays held.
+    const letGo = !!model && heldQueue.items.length > 0 && !heldQueue.paused && heldQueue.waitsForLimit?.until !== undefined;
     return recover(model ? "choose_model" : "retry", surface, async () => {
       // Await confirmed local exit before starting a replacement. Remote
       // outcomes remain unknown and the continuation asks to verify them.
@@ -1270,7 +1274,10 @@ export function TabView({
         if (effort !== undefined) await backend.setEffort(tab.id, effort);
         backend.patchTab(tab.id, { model, ...(effort !== undefined ? { effort } : {}) });
       }
-      return backend.send(tab.id, RECOVERY_PROMPT, []);
+      const out = await backend.send(tab.id, RECOVERY_PROMPT, []);
+      // The stop above paused the queue. Refused, it stays so, and shows Resume.
+      if (letGo) await changeHeldQueue({ type: "pause", paused: false }).catch(() => {});
+      return out;
     });
   };
 
@@ -2252,8 +2259,10 @@ export function TabView({
       }
     : null;
   // A message written while the chat waits for its limit joins the queue, and goes out when the limit resets.
-  const limitResetsAt = local && !working && isAutoResumePending(localAutoResumeState.entry) && !localAutoResumeState.entry?.cutOff ? localAutoResumeState.entry!.resumeAtMs : null;
-  waitsForLimit.current = limitResetsAt !== null;
+  const limitWaits = local && !working && isAutoResumePending(localAutoResumeState.entry) && !localAutoResumeState.entry?.cutOff;
+  waitsForLimit.current = limitWaits;
+  // The limit's card is above the queue then (`recoveryBanner`), and names the reset.
+  const limitSaid = recovery === "usage_limit" && !orgLimit && transcript.rateLimit?.resetsAt != null;
   const remoteMachineId = !local ? parseMachineKey(backend.key)?.machineId : undefined;
   const cloudWorkspaceName = cloudParsed
     ? (findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId)?.workspace.name ?? session.title ?? "Cloud VM")
@@ -3031,7 +3040,7 @@ export function TabView({
           tabId={tab.id}
           canSteer={canSteer}
           onSteer={steer}
-          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 @max-[520px]:px-3.5"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={working}
+          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 @max-[520px]:px-3.5"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={working} limitSaid={limitSaid}
             onEditingChange={setEditingHeldIndex}
             onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}
@@ -3082,7 +3091,7 @@ export function TabView({
             busy: working,
             canSteer: composerCanSteer,
             queuedCount: heldQueue.items.length,
-            sendsAt: limitResetsAt !== null && backend.changeHeldQueue && !heldQueue.paused ? resumeClock(limitResetsAt) : undefined,
+            waitsForLimit: limitWaits && !!backend.changeHeldQueue,
             onSendWithTrack: sendWithTrack,
             onAskSideQuestion: askSideQuestionResponder,
             onCancelSideQuestion: canAskSideQuestion ? cancelActiveSideQuestion : undefined,

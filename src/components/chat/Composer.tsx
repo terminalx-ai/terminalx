@@ -121,7 +121,6 @@ import {
   defaultTurnTrackForFollowUps,
   resolveTurnTrackAction,
   TurnTrackChip,
-  SendsAtChip,
   TurnTrackPill,
   turnTrackUsesAlternate,
   type TurnTrackMode,
@@ -297,7 +296,7 @@ export function Composer({
   onTurnTrackChange,
   canSteer,
   queuedCount = 0,
-  sendsAt,
+  waitsForLimit = false,
   onSendWithTrack,
   pasteAsChip = false,
   threadLabels,
@@ -344,8 +343,8 @@ export function Composer({
   canSteer?: boolean;
   /** Optional count of queued/held follow-ups displayed on the Queue pill. */
   queuedCount?: number;
-  /** The chat waits for its plan's limit until this time ("2:10 AM"): a message sent now goes out then, unless it is sent past the wait. */
-  sendsAt?: string;
+  /** The chat waits for its plan's limit: a message sent now joins the queue, which shows it. */
+  waitsForLimit?: boolean;
   /** Optional track-aware send handler invoked when `busy` is true. */
   onSendWithTrack?: (track: TurnTrackMode, text: string, images: ImageInput[], files?: FileInput[]) => Promise<void> | void;
   /** Automatically turn large pasted plain-text snippets into expandable paste chips (PRO-611). */
@@ -771,7 +770,7 @@ export function Composer({
   const dictation = useDictationInto(tab.id, draft, onDraftChange, ref, dictationContext);
   useDictationShortcuts(dictation, !!autoFocus);
   // A send asked for while dictating, held until the mic has closed (see `send`).
-  const [sendAfterDictation, setSendAfterDictation] = useState<{ alternate: boolean; pastWait: boolean; stage: "waiting" | "ready" } | null>(null);
+  const [sendAfterDictation, setSendAfterDictation] = useState<{ alternate: boolean; stage: "waiting" | "ready" } | null>(null);
   const keysOf = useShortcutKeycaps();
 
   const token = useMemo(() => tokenAtCaret(draft, caret), [draft, caret]);
@@ -1342,7 +1341,7 @@ export function Composer({
   }, [unifiedModels, models, tab.harness]);
 
   // `override`: the text to send when the draft state has not caught up with it yet.
-  const send = useCallback(async (alternate = false, override?: string, pastWait = false) => {
+  const send = useCallback(async (alternate = false, override?: string) => {
     const rawText = override ?? draft;
     const text = expandPasteChipsForSend(rawText, pasteChips).trim();
     // Sending means the reader is done talking. The mic closes first and the
@@ -1351,7 +1350,7 @@ export function Composer({
     if (override === undefined && dictation.dictating) {
       // Already finishing (the mic toggled off): asking again would stop nothing.
       if (dictation.state.phase !== "finishing") dictation.stop();
-      setSendAfterDictation({ alternate, pastWait, stage: "waiting" });
+      setSendAfterDictation({ alternate, stage: "waiting" });
       return;
     }
     if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions) return;
@@ -1563,7 +1562,7 @@ export function Composer({
         });
     // Enqueued follow-ups go directly into HeldQueueTray rather than rendering a transient SendingMessage bubble.
     const pendingPayload =
-      (busy && resolvedAction === "queue") || (!busy && sendsAt !== undefined && !pastWait)
+      (busy && resolvedAction === "queue") || (!busy && waitsForLimit)
         ? null
         : { text, images: previews, ...(fileNames.length ? { files: fileNames } : {}), pressedAt: Date.now(), afterSeq };
     const operation = beginComposerSend(sendScope, pendingPayload, afterSeq);
@@ -1593,8 +1592,6 @@ export function Composer({
     try {
       if (busy && onSendWithTrack && resolvedAction !== "send") {
         await onSendWithTrack(resolvedAction, text, images.images, images.files.length ? images.files : undefined);
-      } else if (pastWait && onSendWithTrack) {
-        await onSendWithTrack("interrupt", text, images.images, images.files.length ? images.files : undefined);
       } else if (images.files.length) {
         // Files go with their own argument; a message without any is sent exactly as before.
         await onSend(text, images.images, effectiveAlternate, images.files);
@@ -1632,7 +1629,7 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, sendsAt, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, swarmAllowed, effectiveSwarm, remoteSwarmClient, remoteSwarmProjectId, dictation.prepareSend, dictation.dictating, dictation.state.phase, dictation.stop, people, mentioning, peopleList, checkingMentions]);
+  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, waitsForLimit, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, swarmAllowed, effectiveSwarm, remoteSwarmClient, remoteSwarmProjectId, dictation.prepareSend, dictation.dictating, dictation.state.phase, dictation.stop, people, mentioning, peopleList, checkingMentions]);
 
   useEffect(() => {
     if (!sendAfterDictation || dictation.dictating) return;
@@ -1643,7 +1640,7 @@ export function Composer({
       return;
     }
     setSendAfterDictation(null);
-    void send(sendAfterDictation.alternate, undefined, sendAfterDictation.pastWait);
+    void send(sendAfterDictation.alternate);
   }, [sendAfterDictation, dictation.dictating, send]);
 
   const voiceMode = useVoiceModeSession({
@@ -1810,7 +1807,7 @@ export function Composer({
 
   const alternateKeys = joinKeycaps(keysOf("composer.sendAlternate"));
   const sendLabel = !busy
-    ? (sendsAt ? `Send at ${sendsAt}` : "Send")
+    ? "Send"
     : activeTurnTrack === "queue"
       ? "Queue until the turn ends"
       : activeTurnTrack === "interrupt"
@@ -2679,10 +2676,6 @@ export function Composer({
 
           <div aria-hidden className="min-w-0 flex-1" />
           <div className="flex shrink-0 items-center gap-1">
-            {!busy && sendsAt && onSendWithTrack && (
-              <SendsAtChip at={sendsAt} disabled={disabled || !!heldReason || sending || checkingMentions || prMention.attaching || (!draft.trim() && !sendable.length && !pasteChips.length)}
-                onSend={() => void send()} onSendNow={() => void send(false, undefined, true)} />
-            )}
             {contextQuotaIndicator === "inline" && !isNarrow && (
               <ContextPopover
                 tab={tab}
@@ -2763,7 +2756,7 @@ export function Composer({
                     size="icon-sm"
                     className={cn(CORNER, "size-8")}
                     variant={draft.trim() || sendable.length || pasteChips.length ? "accent" : "secondary"}
-                    aria-label={sending ? "Sending" : !busy && sendsAt ? sendLabel : "Send"}
+                    aria-label={sending ? "Sending" : "Send"}
                     aria-busy={sending}
                     disabled={disabled || !!heldReason || sending || checkingMentions || prMention.attaching || (!draft.trim() && !sendable.length && !pasteChips.length)}
                     onClick={() => void send()}

@@ -1,3 +1,4 @@
+import { clockTime } from "@terminalx/portable/heldQueue";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { classifyRecovery } from "@/lib/recovery";
@@ -453,6 +454,24 @@ describe("continuing on another account", () => {
     expect(p.onContinue).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(p.onRetry).toHaveBeenCalledOnce();
+  });
+
+  it("says the time of the reset once, and again only where the chat goes on at another one", () => {
+    const now = Date.now();
+    const resetsAt = now + 3 * 3_600_000;
+    const entry = { sessionId: "s1", tabId: "t1", dispatchId: "d1", status: "armed" as const, resetsAtMs: resetsAt, resumeAtMs: resetsAt + 2_000, armedAtMs: now, updatedAtMs: now, window: "five_hour", capped: false, attemptsUsed: 0, maxAttempts: 3, snoozeCount: 0, isSwarmWorker: false };
+    const card = (change: Partial<typeof entry> | { status: "snoozed"; resumeAtMs: number }, limit: { window: string; resetsAt?: number } = { window: "five_hour", resetsAt }) =>
+      <RecoveryBanner {...props()} kind="usage_limit" limit={limit} autoResume={{ entry: { ...entry, ...change }, queued: 2 }} />;
+    const { rerender } = render(card({}));
+    const chip = () => screen.getByTestId("auto-resume-countdown-chip").textContent;
+    expect(screen.getByTestId("usage-limit-reset").textContent).toMatch(/resets .+\(in /);
+    expect(chip()).toBe("Goes on by itself, then your 2 messages follow");
+    rerender(card({ status: "snoozed", resumeAtMs: resetsAt + 15 * 60_000 }));
+    expect(chip()).toBe(`Goes on at ${clockTime(resetsAt + 15 * 60_000)}, then your 2 messages follow`);
+    // The card does not know the reset: only this line has a time.
+    rerender(card({}, { window: "five_hour" }));
+    expect(screen.queryByTestId("usage-limit-reset")).toBeNull();
+    expect(chip()).toContain(`Goes on at ${clockTime(resetsAt + 2_000)}`);
   });
 
   it("renders live auto-resume countdown chip with Cancel, Snooze, and Switch account controls on usage_limit", () => {
