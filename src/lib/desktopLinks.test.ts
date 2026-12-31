@@ -51,6 +51,8 @@ vi.mock("@/lib/clipboard", () => ({ copyText: app.copy }));
 
 const { DESKTOP_LINK_REQUESTED, asDesktopLink, asDesktopLinks, bootDesktopLinks, followDesktopLink, isLoopbackOrPrivateBrowserUrl } = await import("./desktopLinks");
 const { getErrorToasts, dismissError, runErrorAction } = await import("@/lib/errorToasts");
+// Followed links load the list of settings when they need it; loaded here, no test waits for the disk.
+await import("@/components/settings/settingsRegistry");
 
 const ping = () => { for (const handler of native.listeners.get(DESKTOP_LINK_REQUESTED) ?? []) handler(); };
 const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };

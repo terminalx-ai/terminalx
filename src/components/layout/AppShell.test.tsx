@@ -1,3 +1,4 @@
+vi.mock("@/components/session/SessionDialogs", () => ({ SessionDialogs: () => <div data-testid="session-dialogs" /> }));
 vi.mock("@/lib/dataPrivacy", () => ({
   getDataPrivacy: () => ({ enabled: false, managed: false, ready: true }),
   PRIVACY_MESSAGE: "Turned off by data privacy mode",
@@ -1379,4 +1380,28 @@ it("routes view === 'portfolio' to PortfolioView only when experimental.portfoli
   });
   expect(openPortfolio).toHaveBeenCalledWith("sec-schema");
   runShortcut.portfolio = false;
+});
+
+it("loads the dialogs of sessions, tabs and sidebar sections when one is asked for, and only then", async () => {
+  const dialogs = await import("@/lib/dialogs");
+  const sections = await import("@/lib/localSections");
+  const session = { id: "s1", tabs: [] } as never;
+  render(<AppShell />);
+  expect(screen.queryByTestId("session-dialogs")).toBeNull();
+  const requests: [() => void, () => void][] = [
+    [() => dialogs.openRenameSession("s1"), dialogs.closeRenameSession],
+    [() => dialogs.openMoveToProject("s1"), dialogs.closeMoveToProject],
+    [() => dialogs.openLinkIssue("s1"), dialogs.closeLinkIssue],
+    [() => dialogs.openLinkPr("s1"), dialogs.closeLinkPr],
+    [() => dialogs.openRenameTab("s1", "agent:t1"), dialogs.closeRenameTab],
+    [() => dialogs.openCloseTabs("s1", "others", "agent:t1"), dialogs.closeCloseTabs],
+    [() => dialogs.openAgentHandoff(session, { id: "t1" } as never, "codex"), dialogs.closeAgentHandoff],
+    [() => sections.openSectionDialog({ kind: "create" }), sections.closeSectionDialog],
+  ];
+  for (const [open, close] of requests) {
+    act(open);
+    expect(await screen.findByTestId("session-dialogs")).toBeTruthy();
+    act(close);
+    expect(screen.queryByTestId("session-dialogs")).toBeNull();
+  }
 });
