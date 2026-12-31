@@ -737,10 +737,16 @@ pub struct AccountManager {
     /// unreachable: no test asks the real one.
     #[cfg(test)]
     renewals: Mutex<Option<Renewals>>,
+    /// Tests: notified whenever [`Self::announce`] would emit [`STATUS_EVENT`].
+    #[cfg(test)]
+    on_announce: Mutex<Option<AnnounceHook>>,
 }
 
 #[cfg(test)]
 type Renewals = Box<dyn FnMut(&DesktopSession) -> Result<DesktopSession, CloudError> + Send>;
+
+#[cfg(test)]
+type AnnounceHook = Arc<dyn Fn(AccountStatus) + Send + Sync>;
 
 /// An access token the server refused before it was due to expire: its
 /// session ended there. Nothing is sent with it any more; it is renewed, or
@@ -774,7 +780,26 @@ fn refused_renew_wait(tries: u32) -> Duration {
 #[derive(Default)]
 struct RefreshActivity {
     active: bool,
+    bg_scheduled: bool,
     pauses: usize,
+}
+
+/// Clears [`RefreshActivity::bg_scheduled`] when a background status refresh
+/// finishes, panics, or fails to spawn.
+struct BackgroundRefreshSlot {
+    manager: Arc<AccountManager>,
+}
+
+impl Drop for BackgroundRefreshSlot {
+    fn drop(&mut self) {
+        let mut state = self
+            .manager
+            .refresh_activity
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.bg_scheduled = false;
+    }
 }
 
 /// Keeps new token refreshes paused while held (for example, while an updater
@@ -996,12 +1021,20 @@ impl AccountManager {
         let _ = self.app.set(app.clone());
     }
 
-    pub fn status(&self, app: &AppHandle) -> AccountStatus {
+    /// Return the current account status immediately without blocking on a
+    /// network token refresh. When the loaded session needs renewal, a single
+    /// deduplicated background refresh is started and announces the updated
+    /// snapshot via [`STATUS_EVENT`] once it completes.
+    pub fn status(self: &Arc<Self>, app: &AppHandle) -> AccountStatus {
         self.attach_app(app);
+        self.read_status()
+    }
+
+    fn read_status(self: &Arc<Self>) -> AccountStatus {
         self.ensure_loaded();
         self.adopt_runtime_rotation();
         self.retry_unsaved_store_if_needed(true);
-        self.refresh_if_needed();
+        self.spawn_refresh_if_needed();
         self.snapshot()
     }
 
@@ -2072,6 +2105,69 @@ impl AccountManager {
         })
     }
 
+    /// Whether the loaded session currently needs a token renewal.
+    fn needs_refresh(&self) -> bool {
+        if crate::data_privacy::enabled() || self.shutting_down.load(Ordering::Acquire) {
+            return false;
+        }
+        let inner = self.inner.lock().unwrap();
+        inner.session.as_ref().is_some_and(|session| {
+            should_refresh(session.expires_at, now_ms())
+                || inner.refused_renewal_due(&session.access_token, Instant::now())
+        })
+    }
+
+    /// Start at most one background token refresh when the loaded session is
+    /// due for renewal, returning immediately so status reads never stall on
+    /// slow or offline networks.
+    fn spawn_refresh_if_needed(self: &Arc<Self>) -> bool {
+        if !self.needs_refresh() {
+            return false;
+        }
+        {
+            let mut state = self
+                .refresh_activity
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.shutting_down.load(Ordering::Acquire)
+                || state.pauses > 0
+                || state.active
+                || state.bg_scheduled
+            {
+                return false;
+            }
+            state.bg_scheduled = true;
+        }
+        let slot = BackgroundRefreshSlot {
+            manager: Arc::clone(self),
+        };
+        if let Err(error) = std::thread::Builder::new()
+            .name("account-status-refresh".into())
+            .spawn(move || {
+                let manager = Arc::clone(&slot.manager);
+                let changed = if crate::data_privacy::enabled() {
+                    false
+                } else {
+                    manager.retry_unsaved_store_if_needed(false);
+                    manager
+                        .rotate_if_needed(None)
+                        .is_some_and(|(_, changed)| changed)
+                };
+                // Clear the in-flight background flag before announcing so a
+                // status read triggered by the event sees no stale slot.
+                drop(slot);
+                if changed {
+                    manager.announce();
+                }
+            })
+        {
+            log::warn!("could not spawn account-status-refresh thread: {error}");
+            return false;
+        }
+        true
+    }
+
     /// Rotate the tokens when they are about to expire; true when it asked.
     fn refresh_if_needed(&self) -> bool {
         if crate::data_privacy::enabled() { return false; }
@@ -2168,6 +2264,13 @@ impl AccountManager {
     fn announce(&self) {
         if let Some(app) = self.app.get() {
             self.emit(app);
+        }
+        #[cfg(test)]
+        {
+            let hook = self.on_announce.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook(self.snapshot());
+            }
         }
     }
 
@@ -5063,5 +5166,309 @@ mod tests {
         assert!(manager.retry_unsaved_store_at(Instant::now(), true));
         assert_eq!(manager.snapshot().last_error, None);
         assert_eq!(stored_session(&store).unwrap().refresh_token, "rotated-refresh");
+    }
+
+    fn expired_manager_with_store() -> (Arc<AccountManager>, MemorySecrets, tempfile::TempDir, i64) {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, store) = signed_in_with_store();
+        manager.use_store_root_for_test(dir.path().to_path_buf());
+        let expired = now_ms() - 60_000;
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            let session = inner.session.as_mut().unwrap();
+            session.access_token = "expired-access".into();
+            session.refresh_token = "drt_bg.token1".into();
+            session.expires_at = expired;
+            store
+                .set(TEST_SERVICE, KEYCHAIN_ACCOUNT, &serde_json::to_vec(session).unwrap())
+                .unwrap();
+            inner.revision = 1;
+            inner.stored_revision = 1;
+        }
+        (manager, store, dir, expired)
+    }
+
+    fn capture_announcements(manager: &AccountManager) -> mpsc::Receiver<AccountStatus> {
+        let (tx, rx) = mpsc::channel();
+        *manager.on_announce.lock().unwrap() = Some(Arc::new(move |status| {
+            let _ = tx.send(status);
+        }));
+        rx
+    }
+
+    #[test]
+    fn status_returns_cached_snapshot_immediately_and_announces_background_refresh() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let fresh = now_ms() + 3_600_000;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            // Simulate a slow network (2 s RTT) on the refresh endpoint.
+            std::thread::sleep(Duration::from_secs(2));
+            let body = serde_json::to_string(&json!({
+                "accessToken": "refreshed-access",
+                "refreshToken": "drt_bg.token2",
+                "expiresAt": fresh,
+                "cloud": {
+                    "cloudProfileId": "profile",
+                    "userId": "user",
+                    "email": "a@example.com",
+                    "displayName": "A",
+                    "activeOrgId": "org-a",
+                    "activeOrgName": "Test Organization",
+                    "linkedAt": 1
+                },
+                "organizations": [{ "orgId": "org-a", "name": "Acme", "role": "owner" }],
+                "capabilities": { "flags": {}, "refreshedAt": 1 }
+            }))
+            .unwrap();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let (manager, store, _dir, expired) = expired_manager_with_store();
+        let announced = capture_announcements(&manager);
+        let url = format!("http://{addr}{REFRESH_PATH}");
+        let agent = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).redirects(0).build();
+        *manager.renewals.lock().unwrap() = Some(Box::new(move |session| {
+            match agent
+                .post(&url)
+                .set("content-type", "application/json")
+                .send_json(json!({ "refreshToken": session.refresh_token }))
+            {
+                Ok(resp) => resp
+                    .into_json::<DesktopSession>()
+                    .map_err(|_| CloudError::InvalidSession)
+                    .and_then(normalize_session),
+                Err(ureq::Error::Status(code, _)) => Err(CloudError::Http(code)),
+                Err(ureq::Error::Transport(_)) => Err(CloudError::Transport),
+            }
+        }));
+
+        let start = Instant::now();
+        let initial = manager.read_status();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "status() must return immediately on slow network, took {elapsed:?}"
+        );
+        assert!(matches!(initial.state, AccountPhase::SignedIn));
+        assert_eq!(initial.expires_at, Some(expired));
+        assert_eq!(initial.identity.as_ref().map(|i| i.email.as_str()), Some("a@example.com"));
+
+        // Background refresh completes and emits STATUS_EVENT with the refreshed snapshot.
+        let updated = announced
+            .recv_timeout(Duration::from_secs(5))
+            .expect("background refresh must announce refreshed status");
+        assert!(matches!(updated.state, AccountPhase::SignedIn));
+        assert_eq!(updated.expires_at, Some(fresh));
+        assert_eq!(updated.last_error, None);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(manager.context().unwrap().access_token, "refreshed-access");
+        assert_eq!(stored_session(&store).unwrap().refresh_token, "drt_bg.token2");
+        server.join().unwrap();
+
+        // A dropped/failing refresh endpoint also returns immediately without signing out,
+        // announces the transient error, and clears the background slot for later retry.
+        let (failing_mgr, _store2, _dir2, _expired2) = expired_manager_with_store();
+        let failing_announced = capture_announcements(&failing_mgr);
+        let drop_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let drop_addr = drop_listener.local_addr().unwrap();
+        let drop_server = std::thread::spawn(move || {
+            let (stream, _) = drop_listener.accept().unwrap();
+            drop(stream);
+        });
+        let drop_url = format!("http://{drop_addr}{REFRESH_PATH}");
+        let drop_agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(2)).redirects(0).build();
+        *failing_mgr.renewals.lock().unwrap() = Some(Box::new(move |session| {
+            match drop_agent
+                .post(&drop_url)
+                .set("content-type", "application/json")
+                .send_json(json!({ "refreshToken": session.refresh_token }))
+            {
+                Ok(resp) => resp
+                    .into_json::<DesktopSession>()
+                    .map_err(|_| CloudError::InvalidSession)
+                    .and_then(normalize_session),
+                Err(ureq::Error::Status(code, _)) => Err(CloudError::Http(code)),
+                Err(ureq::Error::Transport(_)) => Err(CloudError::Transport),
+            }
+        }));
+        let start = Instant::now();
+        let snap = failing_mgr.read_status();
+        assert!(start.elapsed() < Duration::from_millis(50));
+        assert!(matches!(snap.state, AccountPhase::SignedIn));
+        let errored = failing_announced
+            .recv_timeout(Duration::from_secs(5))
+            .expect("failed background refresh must announce transient error");
+        assert!(matches!(errored.state, AccountPhase::SignedIn));
+        assert!(errored.last_error.is_some());
+        drop_server.join().unwrap();
+        assert!(
+            !failing_mgr.refresh_activity.0.lock().unwrap().bg_scheduled,
+            "background slot must clear before announce so retries can run"
+        );
+    }
+
+    #[test]
+    fn rapid_status_calls_coalesce_into_a_single_background_refresh() {
+        use std::sync::atomic::AtomicUsize;
+
+        let (manager, _store, _dir, _expired) = expired_manager_with_store();
+        let announced = capture_announcements(&manager);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let fresh = now_ms() + 3_600_000;
+        let hits_bg = Arc::clone(&hits);
+        *manager.renewals.lock().unwrap() = Some(Box::new(move |session| {
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+            let mut next = session.clone();
+            next.access_token = "coalesced-access".into();
+            next.refresh_token = "drt_bg.token2".into();
+            next.expires_at = fresh;
+            Ok(next)
+        }));
+
+        let barrier = Arc::new(std::sync::Barrier::new(20));
+        let mut handles = Vec::new();
+        for _ in 0..20 {
+            let mgr = Arc::clone(&manager);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                let start = Instant::now();
+                let status = mgr.read_status();
+                let elapsed = start.elapsed();
+                assert!(matches!(status.state, AccountPhase::SignedIn));
+                elapsed
+            }));
+        }
+        for h in handles {
+            let elapsed = h.join().unwrap();
+            assert!(
+                elapsed < Duration::from_millis(50),
+                "concurrent status() caller must not block, took {elapsed:?}"
+            );
+        }
+
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Additional rapid calls while refresh is in flight also coalesce.
+        for _ in 0..10 {
+            let start = Instant::now();
+            let status = manager.read_status();
+            assert!(start.elapsed() < Duration::from_millis(50));
+            assert!(matches!(status.state, AccountPhase::SignedIn));
+        }
+
+        release_tx.send(()).unwrap();
+        let updated = announced.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(updated.expires_at, Some(fresh));
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "burst must coalesce to exactly one refresh");
+        assert_eq!(manager.context().unwrap().access_token, "coalesced-access");
+    }
+
+    #[test]
+    fn background_refresh_revocation_and_rejection_transition_to_signed_out() {
+        use std::sync::atomic::AtomicUsize;
+
+        for (outcome, expected_org, expected_msg) in [
+            (
+                CloudError::AccessRevoked(Some("Acme Corp".into())),
+                Some("Acme Corp"),
+                "Your access to Acme Corp ended.",
+            ),
+            (
+                CloudError::SessionRejected,
+                None,
+                "Your TerminalX session expired. Sign in again.",
+            ),
+        ] {
+            let (manager, store, _dir, _expired) = expired_manager_with_store();
+            let announced = capture_announcements(&manager);
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_bg = Arc::clone(&hits);
+            let mut err = Some(outcome);
+            *manager.renewals.lock().unwrap() = Some(Box::new(move |_| {
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                Err(err.take().unwrap_or(CloudError::SessionRejected))
+            }));
+
+            let start = Instant::now();
+            let initial = manager.read_status();
+            assert!(start.elapsed() < Duration::from_millis(50));
+            assert!(matches!(initial.state, AccountPhase::SignedIn));
+
+            let revoked = announced
+                .recv_timeout(Duration::from_secs(5))
+                .expect("revocation/rejection must announce signed-out status");
+            assert!(matches!(revoked.state, AccountPhase::SignedOut));
+            assert_eq!(revoked.access_revoked_org.as_deref(), expected_org);
+            assert_eq!(revoked.last_error.as_deref(), Some(expected_msg));
+            assert!(stored_session(&store).is_none(), "revoked session must be removed from store");
+
+            let after = manager.read_status();
+            assert!(matches!(after.state, AccountPhase::SignedOut));
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn status_respects_pause_and_shutdown_for_background_refresh() {
+        use std::sync::atomic::AtomicUsize;
+
+        let (manager, _store, _dir, expired) = expired_manager_with_store();
+        let announced = capture_announcements(&manager);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let fresh = now_ms() + 3_600_000;
+        let hits_bg = Arc::clone(&hits);
+        *manager.renewals.lock().unwrap() = Some(Box::new(move |session| {
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let mut next = session.clone();
+            next.access_token = "resumed-bg-access".into();
+            next.refresh_token = "drt_bg.token2".into();
+            next.expires_at = fresh;
+            Ok(next)
+        }));
+
+        let pause = manager.pause_refreshes_and_flush();
+        let paused_status = manager.read_status();
+        assert!(matches!(paused_status.state, AccountPhase::SignedIn));
+        assert!(!manager.refresh_activity.0.lock().unwrap().bg_scheduled);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        drop(pause);
+        let _ = manager.read_status();
+        let updated = announced.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(updated.expires_at, Some(fresh));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Expire again and shut down: subsequent status reads must not spawn refreshes.
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            inner.session.as_mut().unwrap().expires_at = expired;
+        }
+        manager.shutdown();
+        let after_shutdown = manager.read_status();
+        assert!(matches!(after_shutdown.state, AccountPhase::SignedIn));
+        assert!(!manager.refresh_activity.0.lock().unwrap().bg_scheduled);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }
