@@ -80,7 +80,7 @@ export interface FrontDeskProps {
  */
 export function FrontDesk({ desk, hereId, activeSessionId, readyShown, onReadyShown, actionsFor, onLongPress, onOpen, onOpenReady, onWorking, onLookAgain, onLookAtAll, onAnswered }: FrontDeskProps) {
   const { palette } = useTheme();
-  const { things, ready, working, words, unread, others, placeOf } = desk;
+  const { things, ready, working, words, loading, unread, others, placeOf } = desk;
   const { rows, moved, still } = useDeskRows(things);
   const [waitingShown, setWaitingShown] = useState(WAITING_SHOWN);
   const shown = upTo(rows, waitingShown);
@@ -91,9 +91,10 @@ export function FrontDesk({ desk, hereId, activeSessionId, readyShown, onReadySh
   const asks = useWaitingAsks({ api: null as unknown as HostApi, hostId: null, connected: false, rows: chats.length ? chats : NO_ROWS, most: chats.length, placeOf: askPlace, onAnswered: (row) => { const id = hostOf.get(row.key); if (id) onAnswered(id); } });
 
   const finished = upTo(ready, readyShown);
-  const again = unread.length > 0 && (onLookAtAll && others
+  // Beside the words it belongs to: a computer that was not asked is only named once this one has answered.
+  const again = onLookAtAll && others && (!loading || unread.length > 0)
     ? <Button testID="desk-look-at-all" label="Look at all machines" kind="secondary" size="small" onPress={onLookAtAll} />
-    : <Button testID="desk-look-again" label="Look again" kind="secondary" size="small" onPress={onLookAgain} />);
+    : unread.length > 0 && <Button testID="desk-look-again" label="Look again" kind="secondary" size="small" onPress={onLookAgain} />;
 
   return <View testID="front-desk" style={styles.desk}>
     <View style={styles.head} onLayout={moved}>

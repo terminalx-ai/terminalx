@@ -18,8 +18,11 @@ import { chatRows, type ChatRow } from "./session-list";
  */
 
 export type ReadState = "asking" | "read" | "failed";
-/** How a place answered. `off`: a computer that said itself that TerminalX quit there, which is no failure. */
-export type PlaceState = ReadState | "off";
+/**
+ * How a place answered. `off`: a computer that said itself that TerminalX quit there, which is no failure.
+ * `unasked`: another computer of this phone, which is not asked while the phone is on one.
+ */
+export type PlaceState = ReadState | "off" | "unasked";
 
 /** What a computer tells beside its sessions: its bots' needs and its runs. Null for a kind it does not have, or did not tell. */
 export interface HostExtras { bots: BotsOverview | null; runs: readonly SanitizedRun[] | null; botsState: ReadState; runsState: ReadState; /** This phone may answer there, and not only look. */ drives: boolean }
@@ -35,7 +38,7 @@ export interface DeskHost {
   extras: HostExtras;
 }
 
-const isAway = ({ state }: DeskHost) => state === "failed" || state === "off";
+const isAway = ({ state }: DeskHost) => state === "failed" || state === "off" || state === "unasked";
 
 /** Whether a computer tells of its sessions now. `listed`: its list was read on this connection. */
 export function hostReadState(stage: ConnectionStage, listed: boolean): ReadState {

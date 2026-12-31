@@ -189,3 +189,16 @@ it("gives back the same rows while nothing changed", () => {
   const rows = nextRows([], things, 1);
   expect(nextRows(rows, things, 2)).toBe(rows);
 });
+
+it("offers to look at all machines beside the word that one was not looked at, and not before this one has answered", async () => {
+  const none = buildDesk({ hosts: [], now: clock });
+  const look = vi.fn();
+  const show = (loading: boolean) => page.show(<FrontDesk desk={{ ...none, loading, unread: [], off: [], others: true, placeOf: () => null, again: () => undefined, words: deskWords({ needs: [], ready: 0, loading, unread: [], unasked: ["build-01"] }) }}
+    hereId="h" readyShown={4} onReadyShown={() => undefined} actionsFor={() => []} onLongPress={() => undefined} onOpen={() => undefined} onOpenReady={() => undefined} onLookAgain={() => undefined} onLookAtAll={look} onAnswered={() => undefined} />);
+  await show(true);
+  expect(page.byId("desk-look-at-all")).toBeNull();
+  await show(false);
+  expect(page.byId("desk-note")!.textContent).toBe("build-01 was not looked at, so what waits there is not known.");
+  await page.press(page.byId("desk-look-at-all"));
+  expect(look).toHaveBeenCalledTimes(1);
+});
