@@ -637,26 +637,60 @@ pub fn read_json_or_quarantine<T: serde::de::DeserializeOwned + Default>(path: &
 
 /// Append one line to an event log.
 pub fn append_line(path: &Path, line: &str) -> Result<()> {
-    let mut f = fs::OpenOptions::new().create(true).append(true).open(path)?;
-    f.write_all(line.as_bytes())?;
-    f.write_all(b"\n")?;
+    append_whole(path, line, false)
+}
+
+/// [`append_line`], on the disk before it returns.
+pub fn append_line_durable(path: &Path, line: &str) -> Result<()> {
+    append_whole(path, line, true)
+}
+
+/// A line that could not be written whole is taken off again, and one that was cut short earlier (a full disk, a power
+/// cut) is ended first: the next one glued to it would be lost with it.
+fn append_whole(path: &Path, line: &str, durable: bool) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
+    let before = f.metadata()?.len();
+    let mut bytes = Vec::with_capacity(line.len() + 2);
+    if before > 0 {
+        let mut last = [0u8];
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+        if last != *b"\n" {
+            bytes.push(b'\n');
+        }
+    }
+    bytes.extend_from_slice(line.as_bytes());
+    bytes.push(b'\n');
+    let written = f.write_all(&bytes).and_then(|()| if durable { f.sync_data() } else { Ok(()) });
+    if let Err(error) = written {
+        // Windows does not shorten a file that is open for appending.
+        drop(f);
+        if let Ok(f) = fs::OpenOptions::new().write(true).open(path) {
+            if f.metadata().is_ok_and(|now| now.len() <= before + bytes.len() as u64) {
+                let _ = f.set_len(before);
+            }
+        }
+        return Err(error.into());
+    }
     Ok(())
 }
 
 /// Read every line of a log as `T`, skipping lines that no longer parse so one
-/// event written by a newer build can't hide the whole conversation.
+/// event written by a newer build can't hide the whole conversation, nor one cut
+/// short in the middle of a character.
 pub fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
     let mut out = Vec::new();
-    for line in text.lines() {
-        if line.trim().is_empty() {
+    for line in bytes.split(|byte| *byte == b'\n') {
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        match serde_json::from_str::<T>(line) {
+        match serde_json::from_slice::<T>(line) {
             Ok(v) => out.push(v),
             Err(e) => {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log");
@@ -668,7 +702,7 @@ pub fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>>
 }
 
 /// The last `seq` in a log, read from the tail so a long log is not parsed whole
-/// just to continue the counter.
+/// just to continue the counter: further back only while no whole line with a number is found.
 pub fn last_seq(path: &Path) -> Result<u64> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = match fs::File::open(path) {
@@ -677,20 +711,26 @@ pub fn last_seq(path: &Path) -> Result<u64> {
         Err(e) => return Err(e.into()),
     };
     let len = f.metadata()?.len();
-    let window = len.min(64 * 1024);
-    f.seek(SeekFrom::Start(len - window))?;
-    let mut buf = String::new();
-    f.read_to_string(&mut buf)?;
-    let mut best = 0u64;
-    for line in buf.lines().rev() {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-            if let Some(seq) = v.get("seq").and_then(|s| s.as_u64()) {
-                best = seq;
-                break;
-            }
-        }
+    #[derive(serde::Deserialize)]
+    struct Numbered {
+        seq: u64,
     }
-    Ok(best)
+    let mut window = 64 * 1024u64;
+    let mut buf = Vec::new();
+    loop {
+        let from = len.saturating_sub(window);
+        f.seek(SeekFrom::Start(from))?;
+        buf.clear();
+        f.read_to_end(&mut buf)?;
+        let last = buf.split(|byte| *byte == b'\n').rev().find_map(|line| serde_json::from_slice::<Numbered>(line).ok());
+        if let Some(last) = last {
+            return Ok(last.seq);
+        }
+        if from == 0 {
+            return Ok(0);
+        }
+        window = window.saturating_mul(8);
+    }
 }
 
 /// Tests that touch `~/.raccoon` point it at a temp dir. The env var is
@@ -784,6 +824,33 @@ mod tests {
         }
         assert_eq!(last_seq(&p).unwrap(), 500);
         assert_eq!(last_seq(&dir.path().join("none")).unwrap(), 0);
+
+        // One entry that is longer than what is read first, and special characters where that begins.
+        append_line(&p, &format!("{{\"seq\":501,\"pad\":\"{}\"}}", "ü".repeat(400_000))).unwrap();
+        assert_eq!(last_seq(&p).unwrap(), 501);
+        for more in 0..3 {
+            append_line(&p, &format!("{{\"seq\":{},\"pad\":\"{}{}\"}}", 502 + more, "x".repeat(more), "€".repeat(30_000))).unwrap();
+            assert_eq!(last_seq(&p).unwrap(), 502 + more as u64);
+        }
+        // The last line was cut short: the one before it counts.
+        fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"seq\":505,\"pad\":\"").unwrap();
+        assert_eq!(last_seq(&p).unwrap(), 504);
+    }
+
+    #[test]
+    fn a_line_cut_short_costs_only_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("log.jsonl");
+        append_line(&p, "{\"seq\":1}").unwrap();
+        // The disk was full, or the power went, in the middle of a character.
+        let whole = "{\"seq\":2,\"text\":\"ü".as_bytes();
+        fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(&whole[..whole.len() - 1]).unwrap();
+        let seqs = || read_lines::<serde_json::Value>(&p).unwrap().iter().map(|v| v["seq"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(seqs(), [1], "the rest can still be read");
+        append_line(&p, "{\"seq\":3}").unwrap();
+        append_line_durable(&p, "{\"seq\":4}").unwrap();
+        assert_eq!(seqs(), [1, 3, 4], "what comes after it is whole");
+        assert!(!fs::read(&p).unwrap().windows(2).any(|two| two == b"\n\n"), "no empty lines in between");
     }
 
     #[test]

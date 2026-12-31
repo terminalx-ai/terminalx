@@ -201,15 +201,8 @@ impl SessionManager {
     pub(super) fn save_held(&self, rt: &mut TabRuntime, queue: Queue) -> Result<AgentEvent> {
         let event = Self::held_event(rt, queue.clone());
         // Queue edits are durable before they are acknowledged, including a
-        // claim made before typing. Roll back a partial append on disk-full.
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&rt.log_path)?;
-        let before = file.metadata()?.len();
-        let line = format!("{}\n", serde_json::to_string(&event)?);
-        if let Err(error) = file.write_all(line.as_bytes()).and_then(|()| file.sync_data()) {
-            let _ = file.set_len(before);
-            return Err(error.into());
-        }
+        // claim made before typing. A partial append on a full disk is taken back.
+        store::append_line_durable(&rt.log_path, &serde_json::to_string(&event)?)?;
         rt.seq = event.seq;
         rt.held_queue = queue;
         self.note_held_start(rt);
