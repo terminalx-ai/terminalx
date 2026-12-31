@@ -1202,7 +1202,33 @@ const FLOW_STALL: Duration = Duration::from_secs(2);
 /// How long a pane's exit waits for the last of its output to be sent.
 const EXIT_AFTER_OUTPUT: Duration = Duration::from_millis(500);
 
-type LocalUrlsCache = HashMap<String, (u64, u64, Vec<String>)>;
+struct LocalUrlsEntry {
+    instance_id: u64,
+    scanner: Option<urls::IncrementalScanner>,
+    retained_len: u64,
+    urls: Vec<String>,
+}
+
+type LocalUrlsCache = HashMap<String, Arc<Mutex<LocalUrlsEntry>>>;
+
+/// Copy `[start..end)` from a ring-buffered `VecDeque<u8>` via contiguous slice copies.
+fn copy_deque_range(sb: &VecDeque<u8>, start: usize, end: usize, out: &mut Vec<u8>) {
+    let end = end.min(sb.len());
+    if start >= end {
+        return;
+    }
+    let (front, back) = sb.as_slices();
+    let front_len = front.len();
+    if start < front_len {
+        let front_end = end.min(front_len);
+        out.extend_from_slice(&front[start..front_end]);
+    }
+    if end > front_len {
+        let back_start = start.saturating_sub(front_len);
+        let back_end = end - front_len;
+        out.extend_from_slice(&back[back_start..back_end]);
+    }
+}
 
 pub struct Terminals {
     startup: Mutex<Option<Arc<crate::startup::Monitor>>>,
@@ -1218,7 +1244,7 @@ pub struct Terminals {
     emitted: Arc<Emitted>,
     /// Monotonic generator for `Pane::instance_id` to key per-pane caches across respawns.
     pane_instance_seq: AtomicU64,
-    /// Cached detected localhost URLs per pane keyed by `(instance_id, byte_stamp)`.
+    /// Per-pane incremental URL scanner and cached localhost URLs.
     local_urls_cache: Mutex<LocalUrlsCache>,
     /// Configurable per-pane scrollback limit and across-panes memory guard (PRO-192).
     scrollback_tracker: Arc<ScrollbackTracker>,
@@ -3540,31 +3566,181 @@ impl Terminals {
     }
 
     /// Parse the bounded output tail, including a retained pane after runtime
-    /// replacement. Reading the whole tail handles URLs split across PTY reads.
-    /// Results are cached per `(instance_id, printed_bytes)` so idle polling
-    /// never copies or regex-scans megabytes of unchanged scrollback.
+    /// replacement. Maintains a per-pane incremental streaming scanner so active
+    /// output polls copy and scan only the newly arrived delta (plus a tiny front
+    /// resync prefix on scrollback rollover) while matching `urls::detect` on the
+    /// full scrollback buffer.
     pub fn local_urls(&self, id: &str) -> Vec<String> {
         let live_meta = self
             .panes
             .lock()
             .unwrap()
             .get(id)
-            .map(|pane| (pane.instance_id, pane.printed.load(Ordering::Relaxed), pane.scrollback.clone()));
+            .map(|pane| (pane.instance_id, pane.printed.clone(), pane.scrollback.clone()));
         if let Some((instance_id, printed, scrollback)) = live_meta {
-            if let Some((cached_inst, cached_printed, urls)) =
-                self.local_urls_cache.lock().unwrap().get(id)
-            {
-                if *cached_inst == instance_id && *cached_printed == printed {
-                    return urls.clone();
+            let entry_arc = {
+                let mut cache = self.local_urls_cache.lock().unwrap();
+                cache
+                    .entry(id.to_string())
+                    .or_insert_with(|| {
+                        Arc::new(Mutex::new(LocalUrlsEntry {
+                            instance_id: 0,
+                            scanner: None,
+                            retained_len: u64::MAX,
+                            urls: Vec::new(),
+                        }))
+                    })
+                    .clone()
+            };
+            let mut entry = entry_arc.lock().unwrap();
+
+            enum Fetch {
+                Unchanged,
+                PureAppend(Vec<u8>),
+                EvictAndAppend {
+                    cur_start: i128,
+                    front_prefix: Vec<u8>,
+                    delta: Vec<u8>,
+                },
+                Full {
+                    cur_start: i128,
+                    bytes: Vec<u8>,
+                },
+            }
+
+            let fetch = {
+                let sb = scrollback.lock().unwrap();
+                // Read `printed` while holding `sb` so `(cur_start, cur_end)` matches the
+                // exact scrollback slice written by the emitter thread.
+                let cur_end = printed.load(Ordering::Relaxed) as i128;
+                let cur_len = sb.len();
+                let cur_start = cur_end - cur_len as i128;
+
+                if entry.instance_id == instance_id {
+                    if let Some(ref scanner) = entry.scanner {
+                        let old_start = scanner.window_start();
+                        let old_end = scanner.stream_end();
+                        if cur_start == old_start && cur_end == old_end && !scanner.is_overflowed() {
+                            Fetch::Unchanged
+                        } else if cur_start == old_start
+                            && cur_end > old_end
+                            && !scanner.is_overflowed()
+                        {
+                            let delta_len = (cur_end - old_end) as usize;
+                            let mut delta = Vec::with_capacity(delta_len);
+                            copy_deque_range(&sb, cur_len - delta_len, cur_len, &mut delta);
+                            Fetch::PureAppend(delta)
+                        } else if cur_start > old_start
+                            && cur_start < old_end
+                            && cur_end >= old_end
+                            && cur_len > urls::FRONT_RESYNC_BYTES
+                            && !scanner.is_overflowed()
+                        {
+                            let delta_len = (cur_end - old_end) as usize;
+                            let mut delta = Vec::with_capacity(delta_len);
+                            copy_deque_range(&sb, cur_len - delta_len, cur_len, &mut delta);
+                            let prefix_len = cur_len.min(urls::FRONT_RESYNC_BYTES);
+                            let mut front_prefix = Vec::with_capacity(prefix_len);
+                            copy_deque_range(&sb, 0, prefix_len, &mut front_prefix);
+                            Fetch::EvictAndAppend {
+                                cur_start,
+                                front_prefix,
+                                delta,
+                            }
+                        } else {
+                            let mut bytes = Vec::with_capacity(cur_len);
+                            copy_deque_range(&sb, 0, cur_len, &mut bytes);
+                            Fetch::Full { cur_start, bytes }
+                        }
+                    } else {
+                        let mut bytes = Vec::with_capacity(cur_len);
+                        copy_deque_range(&sb, 0, cur_len, &mut bytes);
+                        Fetch::Full { cur_start, bytes }
+                    }
+                } else {
+                    let mut bytes = Vec::with_capacity(cur_len);
+                    copy_deque_range(&sb, 0, cur_len, &mut bytes);
+                    Fetch::Full { cur_start, bytes }
+                }
+            };
+
+            match fetch {
+                Fetch::Unchanged => return entry.urls.clone(),
+                Fetch::PureAppend(delta) => {
+                    let updated = {
+                        let scanner = entry.scanner.as_mut().unwrap();
+                        scanner.append(&delta);
+                        (!scanner.is_overflowed()).then(|| scanner.urls())
+                    };
+                    if let Some(urls) = updated {
+                        entry.urls = urls;
+                        return entry.urls.clone();
+                    }
+                }
+                Fetch::EvictAndAppend {
+                    cur_start,
+                    front_prefix,
+                    delta,
+                } => {
+                    let updated = {
+                        let scanner = entry.scanner.as_mut().unwrap();
+                        if !delta.is_empty() {
+                            scanner.append(&delta);
+                        }
+                        (!scanner.is_overflowed()
+                            && scanner.evict_and_resync(cur_start, &front_prefix)
+                                == urls::EvictResult::Synced)
+                            .then(|| scanner.urls())
+                    };
+                    if let Some(urls) = updated {
+                        entry.urls = urls;
+                        return entry.urls.clone();
+                    }
+                }
+                Fetch::Full { cur_start, bytes } => {
+                    let urls = {
+                        let scanner = entry
+                            .scanner
+                            .get_or_insert_with(|| urls::IncrementalScanner::new(cur_start));
+                        scanner.reset_and_feed(cur_start, &bytes);
+                        if scanner.is_overflowed() {
+                            urls::detect(&bytes)
+                        } else {
+                            scanner.urls()
+                        }
+                    };
+                    entry.instance_id = instance_id;
+                    entry.urls = urls;
+                    return entry.urls.clone();
                 }
             }
-            let bytes: Vec<u8> = scrollback.lock().unwrap().iter().copied().collect();
-            let urls = urls::detect(&bytes);
-            self.local_urls_cache
-                .lock()
-                .unwrap()
-                .insert(id.to_string(), (instance_id, printed, urls.clone()));
-            return urls;
+
+            // Rare fallback when front resync did not converge within `FRONT_RESYNC_BYTES`
+            // (for example, an unterminated OSC sequence was evicted) or a giant unbroken
+            // segment containing a URL candidate exceeded its buffer limit.
+            let (cur_start, bytes) = {
+                let sb = scrollback.lock().unwrap();
+                let cur_end = printed.load(Ordering::Relaxed) as i128;
+                let cur_len = sb.len();
+                let cur_start = cur_end - cur_len as i128;
+                let mut bytes = Vec::with_capacity(cur_len);
+                copy_deque_range(&sb, 0, cur_len, &mut bytes);
+                (cur_start, bytes)
+            };
+            let urls = {
+                let scanner = entry
+                    .scanner
+                    .get_or_insert_with(|| urls::IncrementalScanner::new(cur_start));
+                scanner.reset_and_feed(cur_start, &bytes);
+                if scanner.is_overflowed() {
+                    urls::detect(&bytes)
+                } else {
+                    scanner.urls()
+                }
+            };
+            entry.instance_id = instance_id;
+            entry.urls = urls;
+            return entry.urls.clone();
         }
 
         let retained_len = self
@@ -3577,19 +3753,30 @@ impl Terminals {
             self.local_urls_cache.lock().unwrap().remove(id);
             return Vec::new();
         };
-        if let Some((cached_inst, cached_len, urls)) =
-            self.local_urls_cache.lock().unwrap().get(id)
-        {
-            if *cached_inst == 0 && *cached_len == len {
-                return urls.clone();
-            }
+        let entry_arc = {
+            let mut cache = self.local_urls_cache.lock().unwrap();
+            cache
+                .entry(id.to_string())
+                .or_insert_with(|| {
+                    Arc::new(Mutex::new(LocalUrlsEntry {
+                        instance_id: 0,
+                        scanner: None,
+                        retained_len: u64::MAX,
+                        urls: Vec::new(),
+                    }))
+                })
+                .clone()
+        };
+        let mut entry = entry_arc.lock().unwrap();
+        if entry.instance_id == 0 && entry.retained_len == len {
+            return entry.urls.clone();
         }
         let bytes = self.retained.lock().unwrap().get(id).map(|h| h.data.clone());
         let urls = bytes.map(|b| urls::detect(&b)).unwrap_or_default();
-        self.local_urls_cache
-            .lock()
-            .unwrap()
-            .insert(id.to_string(), (0, len, urls.clone()));
+        entry.instance_id = 0;
+        entry.scanner = None;
+        entry.retained_len = len;
+        entry.urls = urls.clone();
         urls
     }
 
@@ -6213,5 +6400,84 @@ time.sleep(60)
         let lines: Vec<&str> = dumped.lines().collect();
         assert_eq!(lines.len(), 10);
         assert!(lines.last().unwrap().contains("039999"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_urls_tracks_live_incremental_writes_rollover_budget_trim_and_respawn() {
+        let terminals = Terminals::new();
+        let cap = 20 * 1024;
+        terminals.set_scrollback_limits(cap, 64 * 1024);
+        let sink: Arc<dyn EventSink> = Arc::new(crate::sink::BroadcastSink::new(8));
+        let dir = tempfile::tempdir().unwrap();
+        pane(&terminals, &sink, &dir, "live:0", "sleep 60");
+
+        let append = |bytes: &[u8]| {
+            let (sb, printed) = {
+                let panes = terminals.panes.lock().unwrap();
+                let p = panes.get("live:0").unwrap();
+                (p.scrollback.clone(), p.printed.clone())
+            };
+            let mut guard = sb.lock().unwrap();
+            terminals.scrollback_tracker.append_live(&mut guard, bytes);
+            printed.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        };
+        let expected_from_scrollback = || {
+            let sb = terminals.panes.lock().unwrap().get("live:0").unwrap().scrollback.clone();
+            let bytes: Vec<u8> = sb.lock().unwrap().iter().copied().collect();
+            urls::detect(&bytes)
+        };
+
+        // Incremental split ANSI + split URL across multiple polls.
+        append(b"Booting \x1b[32mhttp://loc");
+        assert!(terminals.local_urls("live:0").is_empty());
+        append(b"alhost:5173/ap");
+        assert_eq!(terminals.local_urls("live:0"), vec!["http://localhost:5173/ap"]);
+        // Idle poll hits cache with exact result.
+        assert_eq!(terminals.local_urls("live:0"), vec!["http://localhost:5173/ap"]);
+        append(b"p\x1b[0m\r\n");
+        assert_eq!(terminals.local_urls("live:0"), vec!["http://localhost:5173/app"]);
+
+        // Append 8 more URLs so the 9th sits behind the 8-URL cap, plus enough filler
+        // to trigger ring rollover and evict the first URL (5173).
+        for port in 6001..=6008 {
+            append(format!("service http://localhost:{port}/ok\r\n").as_bytes());
+        }
+        assert_eq!(terminals.local_urls("live:0"), expected_from_scrollback());
+        assert_eq!(terminals.local_urls("live:0").len(), 8);
+        assert_eq!(terminals.local_urls("live:0")[0], "http://localhost:5173/app");
+
+        // Push filler until only the 5173 line rolls off the front of the 20 KiB ring, revealing 6008.
+        let current_len = terminals.panes.lock().unwrap().get("live:0").unwrap().scrollback.lock().unwrap().len();
+        let line = b"build step [12:34:56] compiling target/mod.rs:42:10 ok\r\n";
+        let needed = (cap + 64).saturating_sub(current_len);
+        let mut filler = line.repeat((needed / line.len()) + 1);
+        filler.truncate(needed);
+        append(&filler);
+        let after_rollover = terminals.local_urls("live:0");
+        assert_eq!(after_rollover, expected_from_scrollback());
+        assert!(!after_rollover.iter().any(|u| u.contains("5173")));
+        assert!(after_rollover.iter().any(|u| u.contains("6008")));
+
+        // Shrink per-pane limit without advancing `printed`, exercising front trim invalidation.
+        terminals.set_scrollback_limits(4096, 64 * 1024);
+        assert_eq!(terminals.local_urls("live:0"), expected_from_scrollback());
+
+        // Respawn creates a new pane instance and keeps prior output; cache must stay consistent.
+        terminals
+            .respawn(
+                sink.clone(),
+                "live:0",
+                PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command: Some("sleep 60"), env: &[] },
+            )
+            .unwrap();
+        assert_eq!(terminals.local_urls("live:0"), expected_from_scrollback());
+        append(b"\r\nAfter respawn: http://127.0.0.1:8123/ready\r\n");
+        let after_respawn = terminals.local_urls("live:0");
+        assert_eq!(after_respawn, expected_from_scrollback());
+        assert!(after_respawn.contains(&"http://127.0.0.1:8123/ready".to_string()));
+
+        terminals.kill("live:0");
+        assert!(terminals.local_urls("live:0").is_empty());
     }
 }
