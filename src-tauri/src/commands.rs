@@ -4213,10 +4213,15 @@ pub async fn sole_workspace_of(session_id: String) -> CmdResult<Option<String>> 
 // ------------------------------------------------------------------ harnesses
 
 #[tauri::command]
-pub async fn list_harnesses() -> CmdResult<Vec<harness::HarnessInfo>> {
-    // Re-reads the login shell's PATH, so it runs off the async runtime.
-    tauri::async_runtime::spawn_blocking(|| {
-        crate::binpath::recheck_missing();
+pub async fn list_harnesses(refresh: Option<bool>) -> CmdResult<Vec<harness::HarnessInfo>> {
+    let refresh = refresh.unwrap_or(false);
+    // Re-reads the login shell's PATH on explicit refresh, or scans PATH directories
+    // on a cold cache, so run off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || {
+        if refresh {
+            crate::binpath::recheck_missing();
+        }
+        crate::binpath::warm_duplicate_candidates();
         harness::offered()
     })
     .await
