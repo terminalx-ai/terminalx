@@ -571,11 +571,13 @@ fn line_clears_timeout_recovery(line: &[u8]) -> bool {
 /// lines (`tool_call_completed`, `assistant_text`, `reasoning`, etc.).
 fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
     use std::io::BufRead;
-    let file = match std::fs::File::open(path) {
+    let (opened, unsaved) = store::unsaved::with(path, || std::fs::File::open(path));
+    let file = match opened {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, Vec::new())),
         Err(error) => return Err(error.into()),
     };
+    let mut unsaved = unsaved.into_iter();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
     let mut reader = std::io::BufReader::with_capacity(128 * 1024, file);
     let mut buf = Vec::with_capacity(16 * 1024);
@@ -586,7 +588,8 @@ fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
         buf.clear();
         let n = reader.read_until(b'\n', &mut buf)?;
         if n == 0 {
-            break;
+            let Some(line) = unsaved.next() else { break };
+            buf.extend_from_slice(line.as_bytes());
         }
         let line = buf.trim_ascii();
         if line.is_empty() {
@@ -851,22 +854,30 @@ fn read_forward_page_from_disk(
         },
         None => 0,
     };
-    let mut file = match std::fs::File::open(path) {
-        Ok(file) => file,
+    let (opened, unsaved) = store::unsaved::with(path, || {
+        let file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok::<_, std::io::Error>((file, len))
+    });
+    let (mut file, len) = match opened {
+        Ok(opened) => opened,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
         }
         Err(error) => return Err(error.into()),
     };
-    let len = file.metadata()?.len();
-    if start_offset >= len {
+    // What waits to be saved comes behind the end of the file.
+    let mut unsaved = unsaved.into_iter();
+    if start_offset >= len && unsaved.len() == 0 {
         return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
     }
     if start_offset > 0 {
         file.seek(SeekFrom::Start(start_offset))?;
     }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
-    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+    // Kept entries that are written meanwhile are not read twice.
+    let limit = if unsaved.len() == 0 { u64::MAX } else { len.saturating_sub(start_offset) };
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, std::io::Read::take(file, limit));
     let mut buf = Vec::with_capacity(4096);
     let mut events = Vec::new();
     let mut has_more = false;
@@ -876,7 +887,8 @@ fn read_forward_page_from_disk(
         buf.clear();
         let n = reader.read_until(b'\n', &mut buf)?;
         if n == 0 {
-            break;
+            let Some(line) = unsaved.next() else { break };
+            buf.extend_from_slice(line.as_bytes());
         }
         let trimmed = buf.trim_ascii();
         if trimmed.is_empty() {
@@ -1284,6 +1296,40 @@ mod events_tail_tests {
         assert_eq!(collected, expected_seqs);
     }
 
+    /// Entries that wait to be saved are part of the chat for everybody who reads it, in pages too.
+    #[test]
+    fn pages_and_the_count_go_on_behind_the_disk_with_what_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        // One that is read from its start, and one long enough to be searched.
+        for turns in [2u64, 100] {
+            let path = dir.path().join(format!("kept-{turns}.jsonl"));
+            let pad = "b".repeat(2048);
+            let line = |seq: u64| serde_json::to_string(&if seq % 2 == 1 { user_event(seq, "turn") } else { text_event(seq, &pad) }).unwrap();
+            let last = turns * 2;
+            for seq in 1..=last {
+                store::append_line(&path, &line(seq)).unwrap();
+            }
+            for seq in last + 1..=last + 4 {
+                store::unsaved::keep(&path, &line(seq));
+            }
+            let seqs = |events: Vec<AgentEvent>| events.iter().map(|event| event.seq).collect::<Vec<_>>();
+            let after = |since: u64| seqs(read_forward_page_from_disk(&path, Some(since), None, 512 * 1024).unwrap().events);
+            assert_eq!(after(last - 1), (last..=last + 4).collect::<Vec<_>>());
+            assert_eq!(after(last), (last + 1..=last + 4).collect::<Vec<_>>());
+            assert_eq!(after(last + 3), [last + 4]);
+            assert!(after(last + 4).is_empty());
+            let before = |cursor: Option<u64>| {
+                let page = read_tail_page_from_disk(&path, cursor, 2, 1024 * 1024, None, false, false).unwrap();
+                assert!(page.has_more_older || turns == 2);
+                seqs(page.events)
+            };
+            assert_eq!(before(None), [last + 1, last + 2, last + 3, last + 4]);
+            assert_eq!(before(Some(last + 3)), [last - 1, last, last + 1, last + 2]);
+            assert_eq!(before(Some(last + 1)), [last - 3, last - 2, last - 1, last]);
+            assert_eq!(scan_reconciliation_events(&path).unwrap().0, last + 4);
+        }
+    }
+
     #[test]
     fn find_after_offset_and_read_forward_page_paginate_large_log_without_gaps_or_duplicates() {
         let dir = tempfile::tempdir().unwrap();
@@ -1334,6 +1380,56 @@ mod events_tail_tests {
         }
         assert!(pages >= 4, "expected multiple forward pages across the large log, got {pages}");
         assert_eq!(collected, expected_seqs);
+    }
+
+    #[test]
+    fn what_a_chat_gets_while_its_log_cannot_be_written_is_there_after_a_restart() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("unsaved-checkout");
+        std::fs::create_dir(&cwd).unwrap();
+        let session: index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "s-unsaved", "projectPath": cwd, "cwd": cwd, "title": "Unsaved", "created": "now", "modified": "now",
+            "tabs": [{ "id": "t", "harness": "antigravity", "model": "", "created": "now" }]
+        }))
+        .unwrap();
+        index::save(std::slice::from_ref(&session)).unwrap();
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let start = || SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(64)),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(pty::Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let manager = start();
+        let say = |manager: &SessionManager, text: &str| manager.publish_external("s-unsaved", "t", Payload::Status { text: text.into(), handoff: None }).unwrap().seq;
+        let said = |manager: &SessionManager| {
+            let texts = |events: Vec<AgentEvent>| events.into_iter().filter_map(|event| match event.payload { Payload::Status { text, .. } => Some((event.seq, text)), _ => None }).collect::<Vec<_>>();
+            let all = texts(manager.load_events("s-unsaved", "t").unwrap());
+            assert_eq!(texts(manager.load_events_tail("s-unsaved", "t", None, Some(5), true).unwrap().events), all);
+            all
+        };
+        let first = say(&manager, "one");
+        let log = store::log_path("s-unsaved", "t").unwrap();
+        let aside = log.with_extension("aside");
+        std::fs::rename(&log, &aside).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        say(&manager, "two");
+        say(&manager, "three");
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&aside, &log).unwrap();
+        let all = vec![(first, "one".to_string()), (first + 1, "two".into()), (first + 2, "three".into())];
+        assert_eq!(said(&manager), all, "shown before it is saved");
+        // An orderly end saves it.
+        manager.kill_all();
+        let on_disk = std::fs::read_to_string(&log).unwrap();
+        assert!(on_disk.contains("two") && on_disk.contains("three"), "{on_disk}");
+        drop(manager);
+        let again = start();
+        assert_eq!(said(&again), all);
+        assert_eq!(say(&again, "four"), first + 3);
     }
 
     #[test]
@@ -5430,10 +5526,7 @@ impl SessionManager {
                     .as_deref()
                     != Some(psid.as_str());
                 if needs_index_update {
-                    let _ = index::update_tab(session_id, tab_id, |t| {
-                        t.provider_session_id = Some(psid.clone());
-                        Ok(())
-                    });
+                    store::unsaved::save_link(session_id, tab_id, psid, false);
                 }
                 Self::clear_fork_from_if_materialized(session_id, tab_id);
             }
@@ -6018,12 +6111,7 @@ impl SessionManager {
                 {
                     Ok(Some(info)) => {
                         if let Some(minted) = minted_provider_session_id.as_ref() {
-                            let _ = index::update_tab(&entry.id, &tab.id, |t| {
-                                if t.provider_session_id.is_none() {
-                                    t.provider_session_id = Some(minted.clone());
-                                }
-                                Ok(())
-                            });
+                            store::unsaved::save_link(&entry.id, &tab.id, minted, true);
                         }
                         let mut latest_provider_session_id = None;
                         if let Ok(latest_session) = index::get(&entry.id) {
@@ -6183,12 +6271,7 @@ impl SessionManager {
             {
                 Ok(info) => {
                     if let Some(minted) = minted_provider_session_id.as_ref() {
-                        let _ = index::update_tab(&session_id, &tab_id, |t| {
-                            if t.provider_session_id.is_none() {
-                                t.provider_session_id = Some(minted.clone());
-                            }
-                            Ok(())
-                        });
+                        store::unsaved::save_link(&session_id, &tab_id, minted, true);
                     }
                     info
                 }
@@ -6771,7 +6854,7 @@ impl SessionManager {
                                                     },
                                                 };
                                                 if let Ok(line) = serde_json::to_string(&ev) {
-                                                    let _ = store::append_line(&rt.log_path, &line);
+                                                    store::append_or_keep(&rt.log_path, &line);
                                                 }
                                                 emitted.push(ev);
                                             }
@@ -6805,7 +6888,7 @@ impl SessionManager {
                                                 },
                                             };
                                             if let Ok(line) = serde_json::to_string(&ev) {
-                                                let _ = store::append_line(&rt.log_path, &line);
+                                                store::append_or_keep(&rt.log_path, &line);
                                             }
                                             emitted.push(ev);
                                         }
@@ -6841,7 +6924,7 @@ impl SessionManager {
                                                 },
                                             };
                                             if let Ok(line) = serde_json::to_string(&ev) {
-                                                let _ = store::append_line(&rt.log_path, &line);
+                                                store::append_or_keep(&rt.log_path, &line);
                                             }
                                             emitted.push(ev);
                                         }
@@ -8063,9 +8146,7 @@ impl SessionManager {
                         },
                     };
                     if let Ok(line) = serde_json::to_string(&ev) {
-                        if let Err(e) = store::append_line(&rt.log_path, &line) {
-                            log::error!("append {}: {e:#}", rt.log_path.display());
-                        }
+                        store::append_or_keep(&rt.log_path, &line);
                     }
                     ev
                 };
@@ -8206,9 +8287,7 @@ impl SessionManager {
         }
         if ev.payload.is_persisted() {
             if let Ok(line) = serde_json::to_string(&ev) {
-                if let Err(e) = store::append_line(&rt.log_path, &line) {
-                    log::error!("append {}: {e:#}", rt.log_path.display());
-                }
+                store::append_or_keep(&rt.log_path, &line);
             }
         }
         if ev.subagent.is_none() && matches!(&ev.payload, Payload::UserMessage { .. }) {
@@ -9264,7 +9343,7 @@ impl SessionManager {
                         payload: Payload::Status { text, handoff: None },
                     };
                     if let Ok(line) = serde_json::to_string(&ev) {
-                        let _ = store::append_line(&rt.log_path, &line);
+                        store::append_or_keep(&rt.log_path, &line);
                     }
                     ev
                 };
@@ -9286,7 +9365,7 @@ impl SessionManager {
                     payload: Payload::Status { text, handoff: None },
                 };
                 if let Ok(line) = serde_json::to_string(&event) {
-                    let _ = store::append_line(&log, &line);
+                    store::append_or_keep(&log, &line);
                 }
                 sink.emit("agent_event", &event);
             }
@@ -12357,12 +12436,7 @@ impl SessionManager {
                     {
                         Ok(Some(info)) => {
                             if let Some(minted) = minted_provider_session_id.as_ref() {
-                                let _ = index::update_tab(session_id, tab_id, |t| {
-                                    if t.provider_session_id.is_none() {
-                                        t.provider_session_id = Some(minted.clone());
-                                    }
-                                    Ok(())
-                                });
+                                store::unsaved::save_link(session_id, tab_id, minted, true);
                             }
                             let mut rt = rt_arc.lock().unwrap();
                             let superseded = rt.stopping
@@ -15191,6 +15265,7 @@ impl SessionManager {
 
     pub fn kill_all(&self) {
         self.closing();
+        store::unsaved::save_now();
         if let Err(error) = store::activity::shutdown() {
             log::error!("flush activity on shutdown: {error:#}");
         }
@@ -19205,12 +19280,7 @@ impl SessionManager {
         // only edits the index value and never reacquires runtime.
         let rt = rt_arc.lock().unwrap();
         if !Self::has_tail(&rt, tail) { return; }
-        let _ = index::update_tab(&rt.session_id, &rt.tab_id, |t| {
-            if t.provider_session_id.as_deref() != Some(&id) {
-                t.provider_session_id = Some(id);
-            }
-            Ok(())
-        });
+        store::unsaved::save_link(&rt.session_id, &rt.tab_id, &id, false);
     }
 
     /// Turn a permission hook into the chat's own card and wait for it to be
@@ -19827,12 +19897,7 @@ impl SessionManager {
             Payload::TurnStarted { provider_session_id: Some(pid), .. } => {
                 let (s, t, pid) = (rt.session_id.clone(), rt.tab_id.clone(), pid.clone());
                 std::thread::spawn(move || {
-                    let _ = index::update_tab(&s, &t, |tab| {
-                        if tab.provider_session_id.as_deref() != Some(&pid) {
-                            tab.provider_session_id = Some(pid);
-                        }
-                        Ok(())
-                    });
+                    store::unsaved::save_link(&s, &t, &pid, false);
                 });
             }
             Payload::PermissionRequested { request_id, tool_use_id, tool_name, input, .. } => {

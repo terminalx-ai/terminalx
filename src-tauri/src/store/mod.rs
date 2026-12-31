@@ -22,6 +22,7 @@ pub mod workstreams;
 pub mod environment;
 pub mod configuration;
 mod config_files;
+pub mod unsaved;
 pub(crate) mod managed_configuration;
 // Dormant transactional journal primitive; no live event publisher uses it.
 #[allow(dead_code)]
@@ -645,9 +646,21 @@ pub fn append_line_durable(path: &Path, line: &str) -> Result<()> {
     append_whole(path, line, true)
 }
 
+/// [`append_line`] for an entry of a chat, which has happened whether it can be saved or not: kept until it can.
+pub fn append_or_keep(path: &Path, line: &str) {
+    if let Err(error) = append_line(path, line) {
+        log::error!("append {}: {error:#}. It is kept and tried again.", path.display());
+        unsaved::keep(path, line);
+    }
+}
+
+fn append_whole(path: &Path, line: &str, durable: bool) -> Result<()> {
+    unsaved::behind(path, || append_raw(path, line, durable))
+}
+
 /// A line that could not be written whole is taken off again, and one that was cut short earlier (a full disk, a power
 /// cut) is ended first: the next one glued to it would be lost with it.
-fn append_whole(path: &Path, line: &str, durable: bool) -> Result<()> {
+fn append_raw(path: &Path, line: &str, durable: bool) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
     let before = f.metadata()?.len();
@@ -680,13 +693,14 @@ fn append_whole(path: &Path, line: &str, durable: bool) -> Result<()> {
 /// event written by a newer build can't hide the whole conversation, nor one cut
 /// short in the middle of a character.
 pub fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
-    let bytes = match fs::read(path) {
+    let (bytes, kept) = unsaved::with(path, || fs::read(path));
+    let bytes = match bytes {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.into()),
     };
     let mut out = Vec::new();
-    for line in bytes.split(|byte| *byte == b'\n') {
+    for line in bytes.split(|byte| *byte == b'\n').chain(kept.iter().map(|line| line.as_bytes())) {
         if line.trim_ascii().is_empty() {
             continue;
         }
@@ -705,16 +719,20 @@ pub fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>>
 /// just to continue the counter: further back only while no whole line with a number is found.
 pub fn last_seq(path: &Path) -> Result<u64> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = match fs::File::open(path) {
+    #[derive(serde::Deserialize)]
+    struct Numbered {
+        seq: u64,
+    }
+    let (f, kept) = unsaved::with(path, || fs::File::open(path));
+    if let Some(last) = kept.iter().rev().find_map(|line| serde_json::from_str::<Numbered>(line).ok()) {
+        return Ok(last.seq);
+    }
+    let mut f = match f {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e.into()),
     };
     let len = f.metadata()?.len();
-    #[derive(serde::Deserialize)]
-    struct Numbered {
-        seq: u64,
-    }
     let mut window = 64 * 1024u64;
     let mut buf = Vec::new();
     loop {

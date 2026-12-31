@@ -616,6 +616,8 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
         }
     };
     let _terminals_thaw = TerminalsThawGuard(&runtime.terminals);
+    // What could not be saved is in this program's memory only. On a disk still full the record cannot be written either.
+    crate::store::unsaved::save_now();
     // Quiesce new structured launches and freeze/drain all live structured
     // readers BEFORE acquiring tab mutexes in `hold_tabs`: reader callbacks
     // acquire tab mutexes, so draining readers while holding tab locks would

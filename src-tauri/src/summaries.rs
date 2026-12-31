@@ -59,6 +59,8 @@ pub struct TailLines {
     tail_chunks: Vec<Vec<u8>>,
     scanned: u64,
     max_scan: Option<u64>,
+    /// What waits to be saved behind the end of the file, oldest first.
+    unsaved: Vec<String>,
 }
 
 impl TailLines {
@@ -77,8 +79,8 @@ impl TailLines {
     /// the file's length) so cursor-based tail paging can seek directly to a
     /// line boundary instead of re-reading from EOF.
     pub fn open_at_offset(path: &Path, offset: u64) -> io::Result<Self> {
-        let file = fs::File::open(path)?;
-        let start = offset.min(file.metadata()?.len());
+        let (file, end, unsaved) = Self::open_end(path)?;
+        let start = offset.min(end);
         Ok(Self {
             file,
             start,
@@ -87,12 +89,22 @@ impl TailLines {
             tail_chunks: Vec::new(),
             scanned: 0,
             max_scan: None,
+            unsaved,
         })
     }
 
+    fn open_end(path: &Path) -> io::Result<(fs::File, u64, Vec<String>)> {
+        let (opened, unsaved) = crate::store::unsaved::with(path, || {
+            let file = fs::File::open(path)?;
+            let end = file.metadata()?.len();
+            Ok::<_, io::Error>((file, end))
+        });
+        let (file, end) = opened?;
+        Ok((file, end, unsaved))
+    }
+
     fn open_with_limit(path: &Path, max_scan: Option<u64>) -> io::Result<Self> {
-        let file = fs::File::open(path)?;
-        let start = file.metadata()?.len();
+        let (file, start, unsaved) = Self::open_end(path)?;
         Ok(Self {
             file,
             start,
@@ -101,6 +113,7 @@ impl TailLines {
             tail_chunks: Vec::new(),
             scanned: 0,
             max_scan,
+            unsaved,
         })
     }
 
@@ -127,6 +140,9 @@ impl TailLines {
     /// The next line counting back from the end, or `None` at the start of the
     /// file or once the scan cap is reached. Blank lines are skipped.
     pub fn next_line(&mut self) -> io::Result<Option<String>> {
+        if let Some(line) = self.unsaved.pop() {
+            return Ok(Some(line));
+        }
         loop {
             if let Some(i) = self.block[..self.cursor].iter().rposition(|b| *b == b'\n') {
                 let end = self.cursor;
