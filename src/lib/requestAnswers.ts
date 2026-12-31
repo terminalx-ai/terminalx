@@ -27,6 +27,11 @@ export const UNKNOWN_WORDS = "Not known whether your answer arrived. Open it to 
 
 /** Enough for a day of answers; the oldest are long settled. */
 const KEPT = 200;
+/**
+ * How long an answer that is settled is remembered. By then its session has gone on. An agent that started again may
+ * count its requests from the beginning, and a new request must not look answered; the phone forgets after as long.
+ */
+export const REMEMBERED_MS = 60_000;
 let answers: ReadonlyMap<string, Answered> = new Map();
 const listeners = new Set<() => void>();
 export const subscribeAnswers = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -38,6 +43,7 @@ function note(key: string, answered: Answered | null) {
   while (next.size > KEPT) next.delete(next.keys().next().value as string);
   answers = next;
   for (const listener of [...listeners]) listener();
+  if (answered?.state === "sent" || answered?.state === "late") setTimeout(() => { if (answers.get(key) === answered) note(key, null); }, REMEMBERED_MS);
 }
 
 /** Request ids are the agent's own, so two sessions could share one. `session`: its id, or its key where it is not on this computer. */

@@ -1865,11 +1865,12 @@ pub(super) fn try_session<R>(session_id: &str, f: impl FnOnce(&mut SessionEntry)
 /// ([`TabEntry::parked`]). Neither is something done in the session, so
 /// neither changes when it was last modified.
 pub fn set_parked(session_id: &str, tab_id: &str, parked: bool) -> Result<()> {
-    try_session(session_id, |session| {
-        if let Some(tab) = session.tab_mut(tab_id) { tab.parked = parked; }
-        Ok(())
+    update_file_preserve_sessions(true, |file, by_id| {
+        let at = session_index(&file.sessions, by_id, session_id);
+        let tab = at.and_then(|at| file.sessions[at].tab_mut(tab_id)).filter(|tab| tab.parked != parked);
+        let changed = tab.map(|tab| tab.parked = parked).and(at);
+        Ok(((), SerializeDelta::Sessions(changed.into_iter().collect())))
     })
-    .map(|_| ())
 }
 
 /// Read state is not conversation activity: preserve its dashboard position.
