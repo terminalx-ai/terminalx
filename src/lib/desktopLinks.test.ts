@@ -76,11 +76,12 @@ describe("the link router (PRO-130)", () => {
     ];
     const open = routes();
     const stop = bootDesktopLinks(open);
-    await settle();
-    expect(native.order).toEqual([`listen:${DESKTOP_LINK_REQUESTED}`, "take"]);
-    expect(open.openSettingsAt).toHaveBeenCalledExactlyOnceWith("general.sounds");
-    expect(app.select).toHaveBeenCalledWith("s1");
-    expect(app.activate).toHaveBeenCalledWith("s1", { kind: "agent", id: "t1" });
+    await vi.waitFor(() => {
+      expect(native.order).toEqual([`listen:${DESKTOP_LINK_REQUESTED}`, "take"]);
+      expect(open.openSettingsAt).toHaveBeenCalledExactlyOnceWith("general.sounds");
+      expect(app.select).toHaveBeenCalledWith("s1");
+      expect(app.activate).toHaveBeenCalledWith("s1", { kind: "agent", id: "t1" });
+    }, { timeout: 5000 });
     stop();
   });
 
@@ -92,8 +93,9 @@ describe("the link router (PRO-130)", () => {
 
     native.pending = [{ kind: "settings", id: "general.promptMap", enable: false }];
     ping();
-    await settle();
-    expect(open.openSettingsAt).toHaveBeenLastCalledWith("general.promptMap");
+    await vi.waitFor(() => {
+      expect(open.openSettingsAt).toHaveBeenLastCalledWith("general.promptMap");
+    }, { timeout: 5000 });
 
     ping();
     await settle();

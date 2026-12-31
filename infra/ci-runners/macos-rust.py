@@ -27,9 +27,9 @@ import tomllib
 
 APPLE_CFG = re.compile(rb'target_(?:os\s*=\s*"macos"|vendor\s*=\s*"apple")')
 
-# A change to the workflow, or to this selector and its policy tests, runs
+# A change to the workflows, or to this selector and its policy tests, runs
 # everything: nothing else would show that the jobs still work.
-EVERYTHING = (".github/workflows/ci.yml", "infra/ci-runners/")
+EVERYTHING = (".github/workflows/ci.yml", ".github/workflows/pr-ci.yml", "infra/ci-runners/")
 
 # Modules that are compiled only for Apple systems: a file or folder behind a
 # `#[cfg(target_os = "macos")] mod …;`, a file holding such a module inline, or
