@@ -1289,9 +1289,10 @@ async fn factory_upgrades_end_to_end_cross_feature_proof() {
     assert_eq!(req_changes["ok"], true, "requestPlanChanges failed: {req_changes}");
     assert_eq!(req_changes["result"]["pipeline"]["stage"], "plan");
 
-    // Wait for the author turn triggered by feedback to complete, then submit revised 4-step plan.
-    serve.wait_events(&tab43, "feedback turn completed", |events| {
-        count(events, "turn_completed") > turns_before_feedback
+    // Wait for the author turn triggered by feedback to complete, then submit revised 4-step plan. That turn brings no
+    // plan, so the author is reminded once at the moment it ends: a message sent then would only be queued behind it.
+    serve.wait_events(&tab43, "feedback turn and the reminder's turn completed", |events| {
+        count(events, "turn_completed") > turns_before_feedback + 1
     });
 
     let turns_before_revised = count(&serve.events(&tab43), "turn_completed");
