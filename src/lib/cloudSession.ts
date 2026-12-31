@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { WorkspaceStatus } from "@/lib/cloudPendingMessages";
 import { useRuntimeModels } from "@/lib/cloudModels";
+import { goesOnSoon } from "@terminalx/portable/goesOn";
 import type { RuntimeSession, RuntimeSessionTab, WorkspaceConnectionState, WorkspaceYou } from "@terminalx/portable/workspace";
 import { collabGranted } from "@terminalx/portable/workspaceCollab";
 import { RemoteGit, listRepositories, type RemoteRepository } from "@terminalx/portable/workspaceGit";
@@ -432,7 +433,10 @@ export function terminalProcess(info: CloudAgentTab["info"]): CloudAgentTab["inf
 export function tabEntry(tab: CloudAgentTab, asleep: boolean, listed?: RuntimeSessionTab): TabEntry {
   const { info } = tab;
   // The list may be older than the tab: at work or asking, the chat has gone on already.
-  const goesOn = !asleep && info.status !== "in_progress" && !info.pendingPermissions.length;
+  const quiet = !asleep && info.status !== "in_progress" && !info.pendingPermissions.length;
+  const goesOnAt = (quiet && listed?.goesOnAt) || undefined;
+  // It ended and nobody has looked: opening it here reads it, as a finished one.
+  const failed = quiet && !goesOnSoon(goesOnAt) && listed?.turnFailed === true;
   return {
     id: tab.tabId,
     harness: info.harness,
@@ -444,8 +448,9 @@ export function tabEntry(tab: CloudAgentTab, asleep: boolean, listed?: RuntimeSe
     requestedEffort: info.requestedEffort,
     permissionMode: info.permissionMode,
     requestedPermissionMode: info.requestedPermissionMode,
-    status: statusShown(tab, asleep),
-    ...(goesOn && listed?.goesOnAt ? { goesOnAt: listed.goesOnAt } : {}),
+    status: failed ? "completed" : statusShown(tab, asleep),
+    ...(failed ? { turnFailed: true } : {}),
+    ...(goesOnAt ? { goesOnAt } : {}),
     created: info.created,
     modified: info.modified,
     // A stopped workspace is read only from what was saved; nothing more is on its way.

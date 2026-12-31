@@ -1559,6 +1559,16 @@ describe("account read markers and local unread", () => {
     expect(send).toHaveBeenCalledWith(scope.organizationId, scope.workspaceId, "2026-11-14T10:00:00.000Z", "s-1");
     expect(getCloudAgents(scope).tabs[0].unread).toBe(false);
   });
+  it("tells the runtime that a failed turn was looked at, though its warning keeps the tab waiting, and never of one that asks", async () => {
+    const markAgentTabRead = vi.fn(async () => undefined);
+    const client = { connection: { state: "connected" }, markAgentTabRead } as unknown as Parameters<typeof markCloudAgentRead>[2];
+    applyLiveTabs(scope, [tabInfo({ status: "waiting", pendingPermissions: [{}] as never })]);
+    await markCloudAgentRead(scope, "t-1", client);
+    expect(markAgentTabRead).not.toHaveBeenCalled();
+    applyLiveTabs(scope, [tabInfo({ status: "waiting", pendingPermissions: [] })]);
+    await markCloudAgentRead(scope, "t-1", client);
+    expect(markAgentTabRead).toHaveBeenCalledWith("s-1", "t-1");
+  });
 });
 
 

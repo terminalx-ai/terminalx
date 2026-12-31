@@ -364,6 +364,20 @@ describe("useMachineSession repository discovery retry (S13)", () => {
     expect(result.current?.session.issue).toBeUndefined();
   });
 
+  it("shows a failed turn as one that ended unread, so that opening the chat tells the machine it was read", () => {
+    const info = { sessionId: "s1", tabId: "t1", title: "Chat", harness: "claude", model: "opus", effort: null, permissionMode: "auto", status: "waiting", process: "exited", pendingPermissions: [], followUps: [], lastSeq: 4, created: "", modified: "" };
+    machineMocks.tabs = [{ tabId: "t1", info, historyRead: true }] as unknown as typeof machineMocks.tabs;
+    machineMocks.session = { id: "s1", projectId: "p1", cwd: "/Users/me/code/terminalx", title: "Session 1", tabs: [{ id: "t1", turnFailed: true }], activeTab: null } as unknown as typeof machineMocks.session;
+    const { result, rerender } = renderHook(() => useMachineSession("machine:m1:p1:s1"));
+    expect(result.current?.session.tabs[0]).toMatchObject({ status: "completed", turnFailed: true });
+    // At work again: the list may be older than the tab.
+    machineMocks.tabs = [{ tabId: "t1", info: { ...info, status: "in_progress", process: "running" }, historyRead: true }] as unknown as typeof machineMocks.tabs;
+    rerender();
+    expect(result.current?.session.tabs[0].status).toBe("in_progress");
+    expect(result.current?.session.tabs[0].turnFailed).toBeUndefined();
+    machineMocks.tabs = [];
+  });
+
   it("knows from the machine's session list when a chat goes on by itself", () => {
     const info = { sessionId: "s1", tabId: "t1", title: "Chat", harness: "claude", model: "opus", effort: null, permissionMode: "auto", status: "waiting", process: "exited", pendingPermissions: [], followUps: [], lastSeq: 4, created: "", modified: "" };
     machineMocks.tabs = [{ tabId: "t1", info, historyRead: true }] as unknown as typeof machineMocks.tabs;
