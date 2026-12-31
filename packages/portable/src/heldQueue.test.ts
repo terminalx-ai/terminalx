@@ -163,6 +163,8 @@ describe("a queue at the plan's limit", () => {
 
   it("promises no time it does not know, and says nothing without a limit", () => {
     expect(limitWaitText({ waitsForLimit: {} }, now)).toBe("Paused by the usage limit. When it resets is not known.");
+    // The reset stands right above it, so it is known: only this queue does not go on by itself.
+    expect(limitWaitText({ waitsForLimit: {} }, now, undefined, true)).toBe("Paused by the usage limit.");
     expect(limitWaitText(EMPTY_HELD_QUEUE, now)).toBeNull();
   });
 });

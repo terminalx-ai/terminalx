@@ -320,6 +320,13 @@ describe("at the plan's limit", () => {
     expect(onChange).toHaveBeenLastCalledWith({ type: "pause", paused: false });
   });
 
+  it("does not call a reset unknown that the limit's card above it names", () => {
+    const onChange = show({ paused: true, waitsForLimit: {} }, true);
+    expect(screen.getByTestId("held-paused").textContent).toBe("Paused by the usage limit.");
+    fireEvent.click(screen.getByText("Try now"));
+    expect(onChange).toHaveBeenLastCalledWith({ type: "pause", paused: false });
+  });
+
   it("stays paused, in the usual words, when the person paused it", () => {
     show({ paused: true, waitsForLimit: { until: until.getTime() } });
     expect(screen.getByTestId("held-paused").textContent).toBe("Paused");
