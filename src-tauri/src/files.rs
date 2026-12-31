@@ -494,6 +494,9 @@ pub struct TextFile {
     /// The file is not UTF-8: `content` holds replacement characters where its bytes could not be read,
     /// so writing `content` back would damage it.
     pub lossy: bool,
+    /// What `content` was decoded from, when that is not UTF-8. A save hands it back, so the file keeps it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -516,6 +519,9 @@ pub enum LocalPathKind {
 }
 
 const MAX_TEXT: u64 = 4 * 1024 * 1024;
+
+/// The largest file the editor reads whole, and so may write.
+const MAX_EDIT: u64 = 50 * 1024 * 1024;
 
 /// Whether reading `bytes` as text loses something. A character cut in half at the end of a truncated
 /// read is the cut's doing, not the file's.
@@ -544,7 +550,7 @@ pub fn read_text(path: &Path) -> Result<TextFile> {
     let binary = bytes.iter().take(8192).any(|&b| b == 0);
     let content = if binary { String::new() } else { String::from_utf8_lossy(&bytes).into_owned() };
     let truncated = size > MAX_TEXT;
-    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated, lossy: !binary && is_lossy(&bytes, truncated) })
+    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated, lossy: !binary && is_lossy(&bytes, truncated), encoding: None })
 }
 
 /// The most a file tab copies to the clipboard (PRO-297): far past what the
@@ -1737,7 +1743,37 @@ fn read_text_from_file(mut file: std::fs::File) -> Result<TextFile> {
     let binary = bytes.iter().take(8192).any(|&b| b == 0);
     let content = if binary { String::new() } else { String::from_utf8_lossy(&bytes).into_owned() };
     let truncated = size > MAX_TEXT;
-    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated, lossy: !binary && is_lossy(&bytes, truncated) })
+    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated, lossy: !binary && is_lossy(&bytes, truncated), encoding: None })
+}
+
+/// A file for the editor: whole up to `MAX_EDIT`, and with its own letters when it is not UTF-8. Of a larger one,
+/// only the start, as [`read_text_from_file`] reads it.
+fn read_to_edit_from_file(mut file: std::fs::File) -> Result<TextFile> {
+    use std::io::Read;
+    let meta = file.metadata()?;
+    anyhow::ensure!(meta.is_file(), "Not a regular file");
+    if meta.len() > MAX_EDIT {
+        return read_text_from_file(file);
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.by_ref().take(MAX_EDIT + 1).read_to_end(&mut bytes)?;
+    // It grew while it was read. What follows is unknown, so it is not one to write back.
+    let truncated = bytes.len() as u64 > MAX_EDIT;
+    let mut read = TextFile { content: String::new(), mtime_ms: mtime_ms(&meta), size: meta.len(), binary: false, truncated, lossy: false, encoding: None };
+    if bytes.iter().take(8192).any(|&b| b == 0) && !crate::text_encoding::is_utf16(&bytes) {
+        read.binary = true;
+        return Ok(read);
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => read.content = text,
+        Err(error) => match (!truncated).then(|| crate::text_encoding::decode(error.as_bytes())).flatten() {
+            Some(decoded) => (read.content, read.encoding) = (decoded.text, Some(decoded.encoding)),
+            // Zeros and a mark, but no whole UTF-16 text.
+            None if crate::text_encoding::is_utf16(error.as_bytes()) => read.binary = true,
+            None => (read.content, read.lossy) = (String::from_utf8_lossy(error.as_bytes()).into_owned(), is_lossy(error.as_bytes(), truncated)),
+        },
+    }
+    Ok(read)
 }
 
 fn read_whole_text_from_file(mut file: std::fs::File) -> Result<String> {
@@ -1793,6 +1829,11 @@ pub fn read_text_confined(path: &Path, allow_link_grants: bool) -> Result<TextFi
     read_text_from_file(file)
 }
 
+pub fn read_to_edit_confined(path: &Path, allow_link_grants: bool) -> Result<TextFile> {
+    let (_, file) = open_confined_read_with_links(path, &allowed_read_roots(), true, allow_link_grants, true)?;
+    read_to_edit_from_file(file)
+}
+
 pub fn read_whole_text_confined(path: &Path, allow_link_grants: bool) -> Result<String> {
     let (_, file) = open_confined_read_with_links(path, &allowed_read_roots(), true, allow_link_grants, true)?;
     read_whole_text_from_file(file)
@@ -1807,8 +1848,9 @@ const CHANGED_SINCE_READ: &str = "The file changed on disk since it was read, so
 static SAVING: Mutex<()> = Mutex::new(());
 
 /// Refuse to replace a file an editor cannot have read whole: one that changed (or went away) since
-/// `base_mtime_ms`, or one that is not UTF-8, whose text in the editor already lost characters.
-fn ensure_replaceable(root: &Path, target: &Path, base_mtime_ms: Option<u64>) -> Result<()> {
+/// `base_mtime_ms`, or one that is neither UTF-8 nor in the `encoding` it was read in, whose text in the editor
+/// already lost characters. A person who asks for UTF-8 has chosen to change it.
+fn ensure_replaceable(root: &Path, target: &Path, base_mtime_ms: Option<u64>, encoding: Option<&str>) -> Result<()> {
     use std::io::Read;
     let mut file = match crate::workspace_file::open(root, target) {
         Ok(file) => file,
@@ -1823,29 +1865,33 @@ fn ensure_replaceable(root: &Path, target: &Path, base_mtime_ms: Option<u64>) ->
     anyhow::ensure!(base_mtime_ms.is_none_or(|base| base == mtime_ms(&meta)), CHANGED_SINCE_READ);
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
+    // UTF-8 may replace another encoding, but only one that could be read.
+    let known = |name: &str| if name == crate::text_encoding::UTF_8 { crate::text_encoding::decode(&bytes).is_some() } else { crate::text_encoding::holds(&bytes, name) };
     anyhow::ensure!(
-        !is_lossy(&bytes, false),
+        !is_lossy(&bytes, false) || encoding.is_some_and(known),
         "This file is not UTF-8 text. Saving it here would damage its special characters, so it was not saved."
     );
     Ok(())
 }
 
 /// Save an editor's text. `base_mtime_ms` is the version it was read at; without one, the current version is replaced.
-fn save_text_confined_in(path: &Path, content: &str, base_mtime_ms: Option<u64>, allowed_roots: &[PathBuf]) -> Result<u64> {
+/// `encoding` is the one it was read in, and none for UTF-8.
+fn save_text_confined_in(path: &Path, content: &str, base_mtime_ms: Option<u64>, encoding: Option<&str>, allowed_roots: &[PathBuf]) -> Result<u64> {
     anyhow::ensure!(crate::media_types::media_type(path).is_none(), "Media files are read-only in the file pane");
     let (root, target) = resolve_write_target_in(path, allowed_roots)?;
+    let encoded = encoding.map(|name| crate::text_encoding::encode(content, name)).transpose()?;
     let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_replaceable(&root, &target, base_mtime_ms)?;
-    write_version_in_root(&root, &target, content.as_bytes(), false, base_mtime_ms)
+    ensure_replaceable(&root, &target, base_mtime_ms, encoding)?;
+    write_version_in_root(&root, &target, encoded.as_deref().unwrap_or(content.as_bytes()), false, base_mtime_ms)
 }
 
 #[cfg(test)]
 pub fn write_text_confined_in(path: &Path, content: &str, allowed_roots: &[PathBuf]) -> Result<u64> {
-    save_text_confined_in(path, content, None, allowed_roots)
+    save_text_confined_in(path, content, None, None, allowed_roots)
 }
 
-pub fn write_text_confined(path: &Path, content: &str, base_mtime_ms: Option<u64>) -> Result<u64> {
-    save_text_confined_in(path, content, base_mtime_ms, &registered_workspace_roots())
+pub fn write_text_confined(path: &Path, content: &str, base_mtime_ms: Option<u64>, encoding: Option<&str>) -> Result<u64> {
+    save_text_confined_in(path, content, base_mtime_ms, encoding, &registered_workspace_roots())
 }
 
 pub fn create_text_confined_in(path: &Path, content: &str, allowed_roots: &[PathBuf]) -> Result<u64> {
@@ -1854,8 +1900,13 @@ pub fn create_text_confined_in(path: &Path, content: &str, allowed_roots: &[Path
     write_bytes_in_root(&root, &target, content.as_bytes(), true)
 }
 
-pub fn create_text_confined(path: &Path, content: &str) -> Result<u64> {
-    create_text_confined_in(path, content, &registered_workspace_roots())
+/// `encoding` as for a save: a file that is brought back keeps the one it had.
+pub fn create_text_confined(path: &Path, content: &str, encoding: Option<&str>) -> Result<u64> {
+    let Some(name) = encoding else { return create_text_confined_in(path, content, &registered_workspace_roots()) };
+    anyhow::ensure!(crate::media_types::media_type(path).is_none(), "Media files are read-only in the file pane");
+    let bytes = crate::text_encoding::encode(content, name)?;
+    let (root, target) = resolve_write_target_in(path, &registered_workspace_roots())?;
+    write_bytes_in_root(&root, &target, &bytes, true)
 }
 
 pub fn stat_mtime_confined(path: &Path, allow_link_grants: bool) -> Option<u64> {
@@ -2760,7 +2811,7 @@ mod tree_tests {
         std::fs::write(&path, "theirs").unwrap();
         let later = std::time::UNIX_EPOCH + std::time::Duration::from_millis(base + 1000);
         std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(later).unwrap();
-        let error = save_text_confined_in(&path, "mine", Some(base), &roots).unwrap_err();
+        let error = save_text_confined_in(&path, "mine", Some(base), None, &roots).unwrap_err();
         // The window knows the refusal by these words.
         assert!(error.to_string().contains("changed on disk since it was read"), "{error}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
@@ -2771,14 +2822,14 @@ mod tree_tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
 
         // On the version that is there, the save goes through, and the next one follows from its answer.
-        let saved = save_text_confined_in(&path, "mine", Some(base + 1000), &roots).unwrap();
+        let saved = save_text_confined_in(&path, "mine", Some(base + 1000), None, &roots).unwrap();
         assert_eq!(stat_mtime(&path), Some(saved));
-        save_text_confined_in(&path, "mine again", Some(saved), &roots).unwrap();
+        save_text_confined_in(&path, "mine again", Some(saved), None, &roots).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine again");
 
         // Deleted meanwhile: not brought back without asking.
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(save_text_confined_in(&path, "mine", Some(saved), &roots).unwrap_err().to_string(), CHANGED_SINCE_READ);
+        assert_eq!(save_text_confined_in(&path, "mine", Some(saved), None, &roots).unwrap_err().to_string(), CHANGED_SINCE_READ);
         assert_eq!(write_version_in_root(&root, &target, b"mine", false, Some(saved)).unwrap_err().to_string(), CHANGED_SINCE_READ);
         assert!(!path.exists());
     }
@@ -2792,7 +2843,7 @@ mod tree_tests {
         let read = read_text_confined_in(&latin, &roots).unwrap();
         assert!(read.lossy && !read.binary && !read.truncated);
         for base in [Some(read.mtime_ms), None] {
-            assert!(save_text_confined_in(&latin, &read.content, base, &roots).unwrap_err().to_string().contains("not UTF-8"));
+            assert!(save_text_confined_in(&latin, &read.content, base, None, &roots).unwrap_err().to_string().contains("not UTF-8"));
         }
         assert_eq!(std::fs::read(&latin).unwrap(), [0x63, 0x61, 0x66, 0xe9]);
 
@@ -2806,6 +2857,75 @@ mod tree_tests {
         std::fs::write(&big, format!("{}\u{e9} and more", "a".repeat(MAX_TEXT as usize - 1))).unwrap();
         let read = read_text_confined_in(&big, &roots).unwrap();
         assert!(read.truncated && !read.lossy);
+    }
+
+    /// As the editor reads a file, by its path.
+    fn to_edit(path: &Path) -> TextFile {
+        read_to_edit_from_file(std::fs::File::open(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_file_in_another_encoding_is_edited_and_keeps_it() {
+        let workspace = tempfile::tempdir().unwrap();
+        let roots = vec![workspace.path().canonical().unwrap()];
+        let path = workspace.path().join("customers.csv");
+        let before = b"name;note\r\nJos\xE9;prefers caf\xE9\r\nAnna;tea\r\n";
+        std::fs::write(&path, before).unwrap();
+        let read = to_edit(&path);
+        assert_eq!((read.lossy, read.binary, read.encoding), (false, false, Some("windows-1252")));
+        assert!(read.content.contains("José;prefers café"));
+
+        // Saved with nothing typed, it is the same file; with a line changed, only that line is.
+        let saved = save_text_confined_in(&path, &read.content, Some(read.mtime_ms), read.encoding, &roots).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let edited = read.content.replace("tea", "crème");
+        save_text_confined_in(&path, &edited, Some(saved), read.encoding, &roots).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"name;note\r\nJos\xE9;prefers caf\xE9\r\nAnna;cr\xE8me\r\n");
+
+        // A character without a place in it changes nothing on the disk; asked for UTF-8, the file is.
+        let now = std::fs::read(&path).unwrap();
+        let wide = edited.replace("crème", "日本");
+        let error = save_text_confined_in(&path, &wide, None, read.encoding, &roots).unwrap_err().to_string();
+        assert!(error.contains("“日” cannot be written in this file's encoding"), "{error}");
+        // Nor is it written in an encoding the file is not in, or in none.
+        for wrong in [Some("UTF-16LE"), None] {
+            assert!(save_text_confined_in(&path, &wide, None, wrong, &roots).is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), now);
+        save_text_confined_in(&path, &wide, None, Some(crate::text_encoding::UTF_8), &roots).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), wide);
+        assert_eq!(to_edit(&path).encoding, None);
+
+        // UTF-8 with a broken byte is nobody's other encoding: it is shown, and not written over, in UTF-8 either.
+        let damaged = b"Jos\xC3\xA9;caf\xC3\xA9\nBj\xF6rn\n";
+        std::fs::write(&path, damaged).unwrap();
+        let read = to_edit(&path);
+        assert_eq!((read.lossy, read.encoding), (true, None));
+        for encoding in [None, Some(crate::text_encoding::UTF_8)] {
+            assert!(save_text_confined_in(&path, &read.content, None, encoding, &roots).is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), damaged);
+    }
+
+    #[test]
+    fn the_editor_reads_a_large_file_whole_and_a_larger_one_not_at_all_to_write() {
+        let workspace = tempfile::tempdir().unwrap();
+        let roots = vec![workspace.path().canonical().unwrap()];
+        let path = workspace.path().join("orders.sql");
+        let row = "INSERT INTO orders VALUES (1, 'paid');\n";
+        std::fs::write(&path, row.repeat(5 * 1024 * 1024 / row.len())).unwrap();
+        let read = to_edit(&path);
+        assert!(!read.truncated && read.content.len() as u64 == read.size && read.size > MAX_TEXT);
+        // Everybody else still gets the start only.
+        assert!(read_text_confined_in(&path, &roots).unwrap().truncated);
+        save_text_confined_in(&path, &format!("{}-- end\n", read.content), Some(read.mtime_ms), None, &roots).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), read.size + 7);
+
+        let huge = workspace.path().join("huge.log");
+        std::fs::write(&huge, "a".repeat(9000)).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&huge).unwrap().set_len(MAX_EDIT + 1).unwrap();
+        let read = to_edit(&huge);
+        assert!(read.truncated && read.content.len() as u64 == MAX_TEXT);
     }
 
     #[test]
@@ -2980,7 +3100,7 @@ mod tree_tests {
         // Outside and unregistered directories are strictly rejected.
         assert!(read_text_confined(&file_out, false).is_err());
         assert!(read_text_confined(&file_a, false).is_err());
-        assert!(write_text_confined(&proj_a.join("new.txt"), "x").is_err());
+        assert!(write_text_confined(&proj_a.join("new.txt"), "x", None, None).is_err());
         assert!(search_confined(&proj_a, "a", 10, false).is_err());
         assert!(stat_mtime_confined(&file_a, false).is_none());
 
@@ -2989,7 +3109,7 @@ mod tree_tests {
         let r_after_add = rebuilds();
         assert_eq!(read_text_confined(&file_a, false).unwrap().content, "alpha");
         assert_eq!(rebuilds(), r_after_add + 1);
-        assert!(write_text_confined(&proj_a.join("written.txt"), "ok").is_ok());
+        assert!(write_text_confined(&proj_a.join("written.txt"), "ok", None, None).is_ok());
         assert!(search_confined(&proj_a, "a.txt", 10, false).is_ok());
         assert!(stat_mtime_confined(&file_a, false).is_some());
         assert!(list_dir_confined(&proj_a, "").is_ok());
@@ -2999,8 +3119,8 @@ mod tree_tests {
         // Removing the project immediately revokes all confined access.
         crate::store::projects::remove(&added_a.path).unwrap();
         assert!(read_text_confined(&file_a, false).is_err());
-        assert!(write_text_confined(&proj_a.join("after_remove.txt"), "no").is_err());
-        assert!(create_text_confined(&proj_a.join("after_remove_create.txt"), "no").is_err());
+        assert!(write_text_confined(&proj_a.join("after_remove.txt"), "no", None, None).is_err());
+        assert!(create_text_confined(&proj_a.join("after_remove_create.txt"), "no", None).is_err());
         assert!(search_confined(&proj_a, "a.txt", 10, false).is_err());
         assert!(stat_mtime_confined(&file_a, false).is_none());
         assert!(list_dir_confined(&proj_a, "").is_err());
@@ -3060,7 +3180,7 @@ mod tree_tests {
         };
         crate::store::index::save(&[session]).unwrap();
         assert_eq!(read_text_confined(&file_wt, false).unwrap().content, "worktree");
-        assert!(write_text_confined(&wt_dir.join("wt_new.txt"), "ok").is_ok());
+        assert!(write_text_confined(&wt_dir.join("wt_new.txt"), "ok", None, None).is_ok());
 
         crate::store::index::update(|sessions| {
             sessions.clear();
@@ -3068,7 +3188,7 @@ mod tree_tests {
         })
         .unwrap();
         assert!(read_text_confined(&file_wt, false).is_err());
-        assert!(write_text_confined(&wt_dir.join("wt_after.txt"), "no").is_err());
+        assert!(write_text_confined(&wt_dir.join("wt_after.txt"), "no", None, None).is_err());
 
         // Creating Chats and attachments after warmup invalidates cache immediately;
         // attachments is read-only (in allowed_read_roots, not registered_workspace_roots).
@@ -3078,7 +3198,7 @@ mod tree_tests {
         let chat_file = chats_dir.join("note.md");
         std::fs::write(&chat_file, "chat").unwrap();
         assert_eq!(read_text_confined(&chat_file, false).unwrap().content, "chat");
-        assert!(write_text_confined(&chats_dir.join("chat_w.md"), "ok").is_ok());
+        assert!(write_text_confined(&chats_dir.join("chat_w.md"), "ok", None, None).is_ok());
 
         let att_dir = store_root.join("attachments/s1");
         std::fs::create_dir_all(&att_dir).unwrap();
@@ -3086,7 +3206,7 @@ mod tree_tests {
         std::fs::write(&att_file, "attached").unwrap();
         assert_eq!(read_text_confined(&att_file, false).unwrap().content, "attached");
         assert!(
-            write_text_confined(&att_dir.join("evil.txt"), "no").is_err(),
+            write_text_confined(&att_dir.join("evil.txt"), "no", None, None).is_err(),
             "attachments must remain read-only"
         );
         std::fs::remove_dir_all(store_root.join("attachments")).unwrap();

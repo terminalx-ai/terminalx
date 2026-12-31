@@ -23,7 +23,7 @@ const SESSION = "editor-save";
 const ROOT = "/workspace";
 
 /** One file on this computer, with the conditional write the backend does. */
-let disk: { text: string; mtime: number; truncated: boolean; lossy: boolean; binary: boolean } | null;
+let disk: { text: string; mtime: number; truncated: boolean; lossy: boolean; binary: boolean; encoding?: string } | null;
 const onDisk = (text: string, extra: Partial<NonNullable<typeof disk>> = {}) => {
   disk = { text, mtime: (disk?.mtime ?? 0) + 1, truncated: false, lossy: false, binary: false, ...extra };
 };
@@ -33,15 +33,16 @@ beforeEach(() => {
   vi.mocked(fs.mtime).mockImplementation(async () => disk?.mtime ?? null);
   vi.mocked(fs.readText).mockImplementation(async (): Promise<TextFile> => {
     if (!disk) throw new Error("No such file");
-    return { content: disk.text, mtimeMs: disk.mtime, size: disk.text.length, binary: disk.binary, truncated: disk.truncated, lossy: disk.lossy };
+    return { content: disk.text, mtimeMs: disk.mtime, size: disk.text.length, binary: disk.binary, truncated: disk.truncated, lossy: disk.lossy, encoding: disk.encoding };
   });
-  vi.mocked(fs.writeText).mockImplementation(async (_path, text, base) => {
+  vi.mocked(fs.writeText).mockImplementation(async (_path, text, base, encoding) => {
     if (base !== undefined && base !== disk?.mtime) throw "The file changed on disk since it was read, so it was not saved.";
-    onDisk(text);
+    if (encoding === "windows-1252" && text.includes("日")) throw "“日” cannot be written in this file's encoding, windows-1252, so it was not saved.";
+    onDisk(text, { encoding: encoding === "UTF-8" ? undefined : encoding });
     return disk!.mtime;
   });
-  vi.mocked(fs.createText).mockImplementation(async (_path, text) => {
-    onDisk(text);
+  vi.mocked(fs.createText).mockImplementation(async (_path, text, encoding) => {
+    onDisk(text, { encoding });
     return disk!.mtime;
   });
 });
@@ -71,8 +72,8 @@ const settle = () => act(async () => { await new Promise((done) => setTimeout(do
 const lookAgain = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
 
 it.each([
-  ["it only read the first 4 MB of", { truncated: true }, /over 4 MB/],
-  ["that is not UTF-8 text", { lossy: true }, /not UTF-8/],
+  ["it only read the start of", { truncated: true }, /over 50 MB/],
+  ["in an encoding nobody can tell", { lossy: true }, /cannot tell this file's encoding/],
 ])("does not save a file %s", async (_name, extra, reason) => {
   onDisk("first part", extra);
   const { view } = await mount("big.sql");
@@ -332,4 +333,121 @@ it("finds a kept buffer saved when the save ended after its view went away", asy
   await show();
   await waitFor(() => expect(entry().dirty).toBe(false));
   expect(screen.queryByText("This file changed on disk while you were editing.")).toBeNull();
+});
+
+it("asks for the whole file, and names an encoding that is not UTF-8", async () => {
+  onDisk("José\r\n", { encoding: "windows-1252" });
+  const { view } = await mount();
+  expect(fs.readText).toHaveBeenCalledWith("/workspace/notes.txt", { toEdit: true });
+  expect(screen.getByText(/windows-1252/)).toBeTruthy();
+  expect(screen.queryByTestId("editor-locked")).toBeNull();
+  expect(view.state.readOnly).toBe(false);
+});
+
+it("saves a file in the encoding it was read in, also after a reload", async () => {
+  onDisk("José\r\n", { encoding: "windows-1252" });
+  const { view } = await mount();
+  insert(view, "X");
+  pressSave(view);
+  await waitFor(() => expect(fs.writeText).toHaveBeenLastCalledWith("/workspace/notes.txt", "XJosé\r\n", 1, "windows-1252"));
+  onDisk("Это\n", { encoding: "windows-1251" });
+  await lookAgain();
+  await waitFor(() => expect(view.state.doc.toString()).toBe("Это\n"));
+  insert(view, "Y");
+  pressSave(view);
+  await waitFor(() => expect(fs.writeText).toHaveBeenLastCalledWith("/workspace/notes.txt", "YЭто\n", 3, "windows-1251"));
+});
+
+it("keeps what was typed when the encoding has no place for it, and saves it as UTF-8 when asked", async () => {
+  onDisk("José\n", { encoding: "windows-1252" });
+  const { view } = await mount();
+  insert(view, "日");
+  pressSave(view);
+  const note = await screen.findByTestId("editor-needs-utf8");
+  expect(note.textContent).toMatch(/日.*cannot be written in this file's encoding/);
+  expect(disk!.text).toBe("José\n");
+  expect(getEditors().editors[0]).toMatchObject({ dirty: true });
+  fireEvent.click(within(note).getByRole("button", { name: "Save as UTF-8" }));
+  await waitFor(() => expect(disk).toMatchObject({ text: "日José\n", encoding: undefined }));
+  await waitFor(() => expect(screen.queryByText(/windows-1252/)).toBeNull());
+  // It is an ordinary file from here on.
+  insert(view, "Z");
+  pressSave(view);
+  await waitFor(() => expect(fs.writeText).toHaveBeenLastCalledWith("/workspace/notes.txt", "Z日José\n", 2));
+});
+
+it("writes over a newer version in the encoding that one has", async () => {
+  onDisk("José\n", { encoding: "windows-1252" });
+  const { view } = await mount();
+  insert(view, "X");
+  // Meanwhile somebody made it UTF-8.
+  onDisk("José, new\n");
+  pressSave(view);
+  fireEvent.click(await screen.findByRole("button", { name: "Overwrite with mine" }));
+  await waitFor(() => expect(disk).toMatchObject({ text: "XJosé\n", encoding: undefined }));
+  await waitFor(() => expect(screen.queryByText(/windows-1252/)).toBeNull());
+});
+
+it("takes the new encoding when somebody else wrote the same text in it", async () => {
+  onDisk("José\n", { encoding: "windows-1252" });
+  const { view } = await mount();
+  insert(view, "X");
+  onDisk("XJosé\n");
+  pressSave(view);
+  await waitFor(() => expect(getEditors().editors[0]).toMatchObject({ dirty: false }));
+  insert(view, "Y");
+  pressSave(view);
+  await waitFor(() => expect(disk).toMatchObject({ text: "YXJosé\n", encoding: undefined }));
+});
+
+it("saves as UTF-8 over the version it was told to replace", async () => {
+  onDisk("José\n");
+  const { view } = await mount();
+  insert(view, "日");
+  onDisk("José, old\n", { encoding: "windows-1252" });
+  pressSave(view);
+  fireEvent.click(await screen.findByRole("button", { name: "Overwrite with mine" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save as UTF-8" }));
+  await waitFor(() => expect(disk).toMatchObject({ text: "日José\n", encoding: undefined }));
+  expect(screen.queryByRole("button", { name: "Overwrite with mine" })).toBeNull();
+});
+
+it("makes the file UTF-8 also when the letter that did not fit is gone again", async () => {
+  onDisk("José\n", { encoding: "windows-1252" });
+  const { view } = await mount();
+  insert(view, "日");
+  pressSave(view);
+  const note = await screen.findByTestId("editor-needs-utf8");
+  act(() => view.dispatch({ changes: { from: 0, to: 1 } }));
+  fireEvent.click(within(note).getByRole("button", { name: "Save as UTF-8" }));
+  await waitFor(() => expect(disk).toMatchObject({ text: "José\n", encoding: undefined }));
+});
+
+it("brings a deleted file back in the encoding it had", async () => {
+  onDisk("José\n", { encoding: "windows-1252" });
+  const { view } = await mount();
+  insert(view, "X");
+  disk = null;
+  pressSave(view);
+  fireEvent.click(await screen.findByRole("button", { name: "Overwrite with mine" }));
+  await waitFor(() => expect(fs.createText).toHaveBeenCalledWith("/workspace/notes.txt", "XJosé\n", "windows-1252"));
+});
+
+it("edits a file past 4 MB whole, and leaves the change marks out", async () => {
+  const text = "a line of an order\n".repeat(Math.ceil((4.5 * 1024 * 1024) / 19));
+  onDisk(text);
+  const { view } = await mount("orders.sql");
+  insert(view, "X");
+  pressSave(view);
+  await waitFor(() => expect(disk!.text.length).toBe(text.length + 1));
+  const { api } = await import("@/lib/api");
+  expect(api.headTree).not.toHaveBeenCalled();
+});
+
+it("shows only the start of a large file in the Preview, and says so", async () => {
+  onDisk("# Orders\n\n" + "x".repeat(4.5 * 1024 * 1024));
+  const id = openFile(SESSION, ROOT, "orders.md");
+  const entry = getEditors().editors.find((e): e is FileEditorEntry => e.id === id && e.kind === "text")!;
+  baseRender(<EditorPane entry={{ ...entry, viewMode: "preview" }} visible />, { wrapper: TooltipProvider });
+  expect((await screen.findByTestId("editor-preview-start")).textContent).toMatch(/first 1 MB/);
 });

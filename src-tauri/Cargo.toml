@@ -148,6 +148,9 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 tauri-plugin-global-shortcut = { version = "~2.3", optional = true }
 # Unpacks workspace SSH payloads and stages Verify PR commit snapshots across platforms.
 tar = "0.4.46"
+# Text files that are not UTF-8: read with their own letters, and written back in the same encoding.
+encoding_rs = "0.8"
+chardetng = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -33,7 +33,7 @@ import { useTheme } from "@/lib/theme";
 import { syncTufteSidenotes } from "@/lib/tufteSidenotes";
 import { diffLines } from "@/lib/diff";
 import { clearJump, editorLinkContext, getEditors, isExcalidraw, isMarkdown, setEditorDirty, setViewMode, type FileEditorEntry } from "@/lib/editors";
-import { changedSince, fileErrorText, isConflict, saveBase, stashBuffer, takeStashedBuffer, useFileSource, type FileForm, type FileState, type SourceText } from "@/lib/workspaceFiles";
+import { changedSince, fileErrorText, isConflict, isEncodingRefusal, saveBase, stashBuffer, takeStashedBuffer, useFileSource, type FileForm, type FileState, type SourceText } from "@/lib/workspaceFiles";
 import { useShortcut, useShortcutKeys } from "@/lib/hotkeys";
 import { cn } from "@/lib/cn";
 import { EditorToolbar } from "./EditorToolbar";
@@ -144,21 +144,34 @@ const toBuffer = (content: string) => (content.startsWith(BOM) ? content.slice(1
 const PLAIN: FileForm = { eol: "\n", bom: false, mixed: false };
 
 /** What `toBuffer` leaves out, to write the file back with: the line ending most of its lines have, and its mark. */
-function formOf(content: string): FileForm {
+function formOf({ content, encoding }: SourceText): FileForm {
   const crlf = content.match(/\r\n/g)?.length ?? 0;
   const cr = (content.match(/\r/g)?.length ?? 0) - crlf;
   const lf = (content.match(/\n/g)?.length ?? 0) - crlf;
   const eol = crlf > lf && crlf >= cr ? "\r\n" : cr > lf ? "\r" : "\n";
-  return { eol, bom: content.startsWith(BOM), mixed: [crlf, cr, lf].filter(Boolean).length > 1 };
+  return { eol, bom: content.startsWith(BOM), mixed: [crlf, cr, lf].filter(Boolean).length > 1, encoding };
 }
+
+/** How the file is encoded now, whatever the buffer was read from: UTF-16 is told by its mark, so they go together. */
+const encodingOf = ({ content, encoding }: SourceText) => ({ bom: content.startsWith(BOM), encoding });
 
 /** Why the buffer is not the whole file. Such a buffer is never written: it would replace the file with what was read of it. */
 type Lock = "truncated" | "encoding" | "binary";
 const lockOf = (file: SourceText): Lock | null => (file.binary ? "binary" : file.truncated ? "truncated" : file.lossy ? "encoding" : null);
 const LOCK_REASON: Partial<Record<Lock, string>> = {
-  truncated: "Read-only: this file is over 4 MB and only its start is shown. Copy file contents and Download take the whole file.",
-  encoding: "Read-only: this file is not UTF-8 text, so saving it here would damage its special characters.",
+  truncated: "Read-only: this file is over 50 MB and only its start is shown. Copy file contents and Download take the whole file.",
+  encoding: "Read-only: TerminalX cannot tell this file's encoding, so saving it here would damage its special characters.",
 };
+
+/**
+ * Past this, only what the editor itself draws is kept up while typing. The
+ * change marks and the Preview work on the whole text at once: they would
+ * hold up every key in a large file.
+ */
+const WHOLE_TEXT_WORK = 4 * 1024 * 1024;
+/** What the Preview shows of a file past that: enough to read, and drawn in seconds. */
+const PREVIEW_START = 1024 * 1024;
+const previewOf = (doc: Text) => (doc.length > WHOLE_TEXT_WORK ? doc.sliceString(0, PREVIEW_START) : doc.toString());
 
 const editing = (on: boolean): Extension => [EditorState.readOnly.of(!on), EditorView.editable.of(on)];
 
@@ -175,7 +188,8 @@ const downloadName = (rel: string) => rel.slice(rel.lastIndexOf("/") + 1) || "fi
  * edit made meanwhile (by an agent, or another device) is never
  * overwritten without an explicit choice, and an unsaved cloud buffer
  * survives reconnects and the workspace page closing. A file that could not
- * be read whole (too large, not UTF-8) is shown but never written.
+ * be read whole (too large, or in an encoding nobody can tell) is shown but
+ * never written.
  */
 export function EditorPane({ entry, visible, embedded = false }: { entry: FileEditorEntry; visible: boolean; embedded?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
@@ -189,6 +203,12 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const [changedOnDisk, setChangedOnDisk] = useState(false);
   // A save was refused: the file changed since the buffer was read.
   const [conflict, setConflict] = useState(false);
+  // A save was refused: a character was typed that the file's encoding has no place for.
+  const [needsUtf8, setNeedsUtf8] = useState<string | null>(null);
+  /** The version the refused save was to replace. */
+  const utf8Base = useRef<string | null | undefined>(undefined);
+  // Shown in the toolbar when the file is not UTF-8.
+  const [encoding, setEncoding] = useState<string | undefined>();
   const [dirty, setDirty] = useState(false);
   const [lock, setLock] = useState<Lock | null>(null);
   const lockRef = useRef<Lock | null>(null);
@@ -241,6 +261,8 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const updateMarks = useCallback(() => {
     const view = viewRef.current;
     if (!view || headDoc.current == null) return;
+    // Git's own copy is read as UTF-8, so in another encoding every line with a letter of its own would look changed.
+    if (form.current.encoding || view.state.doc.length > WHOLE_TEXT_WORK || headDoc.current.length > WHOLE_TEXT_WORK) return;
     view.dispatch({ effects: setMarks.of(gitMarks(headDoc.current, view.state.doc.toString())) });
   }, []);
 
@@ -269,6 +291,8 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       if (view) setEditorDirty(entry.id, typed);
       setChangedOnDisk(false);
       setConflict(false);
+      setNeedsUtf8(null);
+      setEncoding(form.current.encoding);
       setError(null);
     },
     [entry.id],
@@ -288,23 +312,32 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         // The file may have been read again, and locked, while this save waited for its turn.
         if (lockRef.current) return false;
         // Nothing to save: writing would only touch the file, or even out its line endings.
-        if (base === undefined && text === savedDoc.current) return true;
+        // Not so for a change to UTF-8: the same text is then other bytes.
+        if (base === undefined && text === savedDoc.current && form.current.encoding !== "UTF-8") return true;
         const written = fileText(text);
         try {
-          markSaved(text, await source.writeText(entry.rel, written, base === undefined ? saveBase(source, fileState.current) : base));
+          markSaved(text, await source.writeText(entry.rel, written, base === undefined ? saveBase(source, fileState.current) : base, form.current.encoding));
           if (form.current.mixed) {
             form.current = { ...form.current, mixed: false };
             flash("Saved. The file mixed different line endings; now they are all the same");
           }
           return true;
         } catch (e) {
+          if (isEncodingRefusal(e)) {
+            utf8Base.current = base;
+            // The version to replace was chosen; a change after that is another conflict.
+            setConflict(false);
+            setNeedsUtf8(e instanceof Error ? e.message : String(e));
+            return false;
+          }
           if (!isConflict(e)) {
             setError(describeError(e));
             return false;
           }
           // Another view, or an agent, may have written this very text: then there is nothing to choose.
-          const now = await source.readText(entry.rel).catch(() => null);
+          const now = await source.readText(entry.rel, { toEdit: true }).catch(() => null);
           if (now && !lockOf(now) && now.content === written) {
+            form.current = { ...form.current, encoding: now.encoding };
             markSaved(text, { version: now.version, etag: now.etag });
             return true;
           }
@@ -319,6 +352,17 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   );
 
   const save = useCallback(() => write(), [write]);
+
+  /** The way out when the file's encoding has no place for what was typed. A mark is dropped: UTF-8 needs none. */
+  const saveAsUtf8 = useCallback(async () => {
+    const before = form.current;
+    form.current = { ...before, encoding: "UTF-8", bom: false };
+    const saved = await write(utf8Base.current);
+    form.current = saved ? { ...form.current, encoding: undefined } : before;
+    if (!saved) return;
+    setEncoding(undefined);
+    flash("Saved. The file is UTF-8 now");
+  }, [write, flash]);
 
   /**
    * Lock or unlock the buffer after each read. A locked one takes no edits,
@@ -423,6 +467,9 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         setError("The file in the workspace is too large to compare; it was not overwritten.");
         return;
       }
+      // It may have been written in another encoding meanwhile: that one stays.
+      const read = now ? await source.readText(entry.rel, { toEdit: true }).catch(() => null) : null;
+      if (read && !lockOf(read)) form.current = { ...form.current, ...encodingOf(read) };
       // Gone meanwhile: recreate it, refusing if it reappears first (a
       // save conditional on "must not exist").
       await write(now ? saveBase(source, now) : null);
@@ -440,8 +487,11 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
     setChangedOnDisk(false);
     if (!source) return;
     saves.current = saves.current.then(async () => {
-      const now = await source.readText(entry.rel).catch(() => null);
-      if (now && !lockOf(now) && viewRef.current) markSaved(toBuffer(now.content), { version: now.version, etag: now.etag });
+      const now = await source.readText(entry.rel, { toEdit: true }).catch(() => null);
+      if (now && !lockOf(now) && viewRef.current) {
+        form.current = { ...form.current, ...encodingOf(now) };
+        markSaved(toBuffer(now.content), { version: now.version, etag: now.etag });
+      }
     });
   }, [source, entry.rel, markSaved]);
 
@@ -453,7 +503,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       return;
     }
     try {
-      const f = await source.readText(entry.rel);
+      const f = await source.readText(entry.rel, { toEdit: true });
       const currentView = viewRef.current;
       if (!currentView) return;
       if (!force && (dirtyRef.current || !docEqualsString(currentView.state.doc, savedDoc.current))) {
@@ -461,11 +511,11 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         return;
       }
       const text = toBuffer(f.content);
-      form.current = formOf(f.content);
+      form.current = formOf(f);
       applyLock(currentView, lockOf(f));
       savedDoc.current = text;
       currentView.dispatch({ changes: { from: 0, to: currentView.state.doc.length, insert: text } });
-      if (previewRef.current) setDocText(text);
+      if (previewRef.current) setDocText(previewOf(currentView.state.doc));
       markSaved(text, { version: f.version, etag: f.etag });
       if (f.binary) {
         setStatus("binary");
@@ -502,19 +552,20 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           savedDoc.current = stash.saved;
           fileState.current = stash.state;
         } else {
-          const f = await source.readText(entry.rel);
+          const f = await source.readText(entry.rel, { toEdit: true });
           if (cancelled) return;
           if (f.binary) {
             setStatus("binary");
             return;
           }
           doc = toBuffer(f.content);
-          form.current = formOf(f.content);
+          form.current = formOf(f);
           savedDoc.current = doc;
           fileState.current = { version: f.version, etag: f.etag };
           locked = lockOf(f);
         }
-        if (previewRef.current) setDocText(doc);
+        if (previewRef.current) setDocText(doc.length > WHOLE_TEXT_WORK ? doc.slice(0, PREVIEW_START) : doc);
+        setEncoding(form.current.encoding);
         const restoredDirty = doc !== savedDoc.current;
         dirtyRef.current = restoredDirty;
         setDirty(restoredDirty);
@@ -607,7 +658,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
             if (previewRef.current) {
               window.clearTimeout(textTimer);
               textTimer = window.setTimeout(() => {
-                if (previewRef.current) setDocText(u.state.doc.toString());
+                if (previewRef.current) setDocText(previewOf(u.state.doc));
               }, 150);
             }
           }),
@@ -629,13 +680,13 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           const now = await source.stat(entry.rel).catch(() => fileState.current);
           if (!cancelled && changedSince(fileState.current, now)) {
             // A save that ended after the view went away: the file already holds this text.
-            const held = await source.readText(entry.rel).catch(() => null);
+            const held = await source.readText(entry.rel, { toEdit: true }).catch(() => null);
             if (cancelled) return;
             if (held && !lockOf(held) && held.content === fileText(view.state.doc.toString())) markSaved(view.state.doc.toString(), { version: held.version, etag: held.etag });
             else setChangedOnDisk(true);
           }
         }
-        if (source.kind !== "local" || attachment || entry.readOnly) return;
+        if (source.kind !== "local" || attachment || entry.readOnly || form.current.encoding || view.state.doc.length > WHOLE_TEXT_WORK) return;
         try {
           const tree = await api.headTree(entry.root);
           if (cancelled || !tree) return;
@@ -698,7 +749,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   // Sync Markdown preview text only when Preview mode becomes active.
   useEffect(() => {
     if (preview && status === "ready" && viewRef.current) {
-      setDocText(viewRef.current.state.doc.toString());
+      setDocText(previewOf(viewRef.current.state.doc));
     }
   }, [preview, status]);
 
@@ -780,6 +831,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         readOnly={readOnly || !!lock}
         dirty={dirty}
         truncated={truncated}
+        encoding={encoding}
         saveDisabled={!dirty || readOnly || !!lock || !source}
         saveKeys={saveKeys}
         onSave={() => void save()}
@@ -791,7 +843,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       {conflict && (
         <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-destructive/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-conflict">
           <AlertTriangle className="size-3.5 text-destructive" />
-          Not saved: this file changed in the workspace since you opened it. Your changes are still here.
+          <span className="min-w-0 flex-1 basis-64">Not saved: this file changed in the workspace since you opened it. Your changes are still here.</span>
           <span className="ml-auto flex gap-1">
             <Button variant="outline" size="xs" onClick={() => void overwrite()}>
               Overwrite with mine
@@ -803,6 +855,15 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
               Copy mine
             </Button>
           </span>
+        </div>
+      )}
+      {needsUtf8 && !conflict && (
+        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-destructive/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-needs-utf8">
+          <AlertTriangle className="size-3.5 text-destructive" />
+          <span className="min-w-0 flex-1 basis-64">{needsUtf8} Save as UTF-8 keeps every letter as it is shown here.</span>
+          <Button variant="outline" size="xs" className="ml-auto" onClick={() => void saveAsUtf8()}>
+            Save as UTF-8
+          </Button>
         </div>
       )}
       {changedOnDisk && !conflict && (
@@ -819,6 +880,9 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       )}
       {lock && !readOnly && status === "ready" && LOCK_REASON[lock] && (
         <div className="shrink-0 bg-warning/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-locked">{LOCK_REASON[lock]}</div>
+      )}
+      {preview && status === "ready" && (viewRef.current?.state.doc.length ?? 0) > WHOLE_TEXT_WORK && (
+        <div className="shrink-0 bg-warning/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-preview-start">The preview shows the first 1 MB. Source has the whole file.</div>
       )}
       {error && <div className="shrink-0 px-3 py-1.5 text-xs text-destructive">{error}</div>}
       {tooLarge && cloud && source?.readBytes && (

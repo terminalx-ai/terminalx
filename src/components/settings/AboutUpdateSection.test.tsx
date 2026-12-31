@@ -72,24 +72,6 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
     expect(screen.getByText("You have the latest version.")).toBeTruthy();
   });
 
-  it("says when it last knew that the version is the latest, also after later checks failed", async () => {
-    vi.resetModules();
-    const now = vi.spyOn(Date, "now");
-    const start = Date.parse("2026-12-01T10:00:00Z");
-    now.mockReturnValue(start);
-    mocks.check.mockResolvedValueOnce(null);
-    const { AboutUpdatesSection } = await import("./AboutUpdateSection");
-    const { checkForUpdate } = await import("@/lib/updates");
-    await checkForUpdate();
-    const view = render(<AboutUpdatesSection version="0.2.43" />);
-    expect(view.container.textContent).toContain("You have the latest version. Checked just now.");
-    view.unmount();
-    now.mockReturnValue(start + 3 * 24 * 60 * 60 * 1000);
-    mocks.check.mockRejectedValueOnce(new Error("offline"));
-    await checkForUpdate({ quiet: true });
-    expect(render(<AboutUpdatesSection version="0.2.43" />).container.textContent).toContain("You have the latest version. Checked 3d ago.");
-  });
-
   it("says that data privacy mode stops update checks, and offers none", async () => {
     vi.resetModules();
     mocks.invoke.mockImplementation(async (command: string) => (command === "data_privacy_status" ? { enabled: true, managed: false } : undefined));

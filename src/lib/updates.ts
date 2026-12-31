@@ -82,8 +82,6 @@ let lastInstallFailure: UpdateFailure | null = null;
 let lastRolloutResult: RolloutEvaluationResult | null = null;
 let remoteUpdatePhase: RemoteUpdatePhase | null = null;
 let deferredRolloutReason: string | null = null;
-/** When the update server last answered: what is said about versions is from then. */
-let checkedAt: number | null = null;
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
@@ -103,7 +101,6 @@ export interface UpdateSnapshot {
   lastRolloutResult: RolloutEvaluationResult | null;
   remoteUpdatePhase: RemoteUpdatePhase | null;
   deferredRolloutReason: string | null;
-  checkedAt: number | null;
 }
 
 /** What React reads: replaced on every change, the corner card's dismissal included. */
@@ -116,7 +113,6 @@ let snapshot: UpdateSnapshot = {
   lastRolloutResult: null,
   remoteUpdatePhase: null,
   deferredRolloutReason: null,
-  checkedAt,
 };
 
 // Retire discovered updates and deferred choices on activation. An off/on
@@ -148,7 +144,6 @@ function publish() {
     lastRolloutResult,
     remoteUpdatePhase,
     deferredRolloutReason,
-    checkedAt,
   };
   for (const listener of listeners) listener();
 }
@@ -422,7 +417,6 @@ export async function checkForUpdate({
     const update = await check({ headers: { "X-Raccoon-Channel": channel } });
     if (!admitted(generation) || channel !== getPrefs().updateChannel) return state;
     dismissErrorKey(CHECKING_TOAST_KEY);
-    checkedAt = Date.now();
     if (update?.version) {
       const metadata = update as Update & { date?: string | null; publishedAt?: string | null };
       const publishedAt = metadata.publishedAt ?? metadata.date ?? null;
@@ -679,7 +673,6 @@ export function useUpdate(): {
   lastRolloutResult: RolloutEvaluationResult | null;
   remoteUpdatePhase: RemoteUpdatePhase | null;
   deferredRolloutReason: string | null;
-  checkedAt: number | null;
 } {
   const current = useSyncExternalStore(
     __subscribe_listeners,
@@ -695,7 +688,6 @@ export function useUpdate(): {
     lastRolloutResult: current.lastRolloutResult,
     remoteUpdatePhase: current.remoteUpdatePhase,
     deferredRolloutReason: current.deferredRolloutReason,
-    checkedAt: current.checkedAt,
   };
 }
 

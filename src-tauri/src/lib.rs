@@ -152,6 +152,7 @@ mod transcription;
 mod events;
 mod file_changes;
 mod files;
+mod text_encoding;
 mod workspace_file;
 mod foreground;
 mod found_projects;

@@ -4320,6 +4320,8 @@ export interface TextFile {
   truncated: boolean;
   /** Not UTF-8: `content` lost characters, so it must not be written back. */
   lossy?: boolean;
+  /** What a file that is not UTF-8 was decoded from. A save hands it back, so the file keeps it. */
+  encoding?: string;
 }
 export interface TextHit {
   path: string;
@@ -4367,12 +4369,16 @@ export const fs = {
   openMedia: (root: string, rel: string) => invoke<MediaFile>("open_media_file", { root, rel }),
   closeMedia: (token: string) => invoke<void>("close_media_file", { token }),
   listDir: (root: string, rel: string) => invoke<DirEntry[]>("list_dir", { root, rel }),
-  readText: (path: string) => invoke<TextFile>("read_text_file", { path }),
-  /** `baseMtimeMs`: refuse when the file is no longer the version read at that time. */
-  writeText: (path: string, content: string, baseMtimeMs?: number) => invoke<number>("write_text_file", { path, content, baseMtimeMs }),
+  /** `toEdit`, for the editor: whole up to 50 MB, and decoded when it is not UTF-8. */
+  readText: (path: string, options?: { toEdit?: boolean }) => invoke<TextFile>("read_text_file", { path, ...options }),
+  /**
+   * `baseMtimeMs`: refuse when the file is no longer the version read at that time.
+   * `encoding`: the one it was read in, or "UTF-8" to change it; left out for a UTF-8 file.
+   */
+  writeText: (path: string, content: string, baseMtimeMs?: number, encoding?: string) => invoke<number>("write_text_file", { path, content, baseMtimeMs, encoding }),
   /** Exclusive create: rejects when the path already exists, leaving that file as it is. */
-  createText: (path: string, content: string) => invoke<number>("create_text_file", { path, content }),
-  /** A file's whole text, past the 4 MB the editor shows (the file tab's Copy file contents). */
+  createText: (path: string, content: string, encoding?: string) => invoke<number>("create_text_file", { path, content, encoding }),
+  /** A file's whole text, past what the editor shows (the file tab's Copy file contents). */
   readWholeText: (path: string) => invoke<string>("read_whole_text_file", { path }),
   /** Save a copy at `to`: the exact bytes of the local file `from`, or `content`. */
   exportFile: (to: string, source: { from: string } | { content: string }) =>

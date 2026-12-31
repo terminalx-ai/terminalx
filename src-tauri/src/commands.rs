@@ -6335,23 +6335,24 @@ pub async fn list_dir(root: String, rel: String) -> CmdResult<Vec<crate::files::
 }
 
 #[tauri::command]
-pub async fn read_text_file(window: tauri::WebviewWindow, path: String) -> CmdResult<crate::files::TextFile> {
+pub async fn read_text_file(window: tauri::WebviewWindow, path: String, to_edit: Option<bool>) -> CmdResult<crate::files::TextFile> {
     let allow_link_grants = require_main_window(&window).is_ok();
-    tauri::async_runtime::spawn_blocking(move || crate::files::read_text_confined(Path::new(&path), allow_link_grants))
+    let read = if to_edit == Some(true) { crate::files::read_to_edit_confined } else { crate::files::read_text_confined };
+    tauri::async_runtime::spawn_blocking(move || read(Path::new(&path), allow_link_grants))
         .await
         .map_err(err)?
         .map_err(err)
 }
 
 #[tauri::command]
-pub async fn write_text_file(path: String, content: String, base_mtime_ms: Option<u64>) -> CmdResult<u64> {
-    tauri::async_runtime::spawn_blocking(move || crate::files::write_text_confined(Path::new(&path), &content, base_mtime_ms)).await.map_err(err)?.map_err(err)
+pub async fn write_text_file(path: String, content: String, base_mtime_ms: Option<u64>, encoding: Option<String>) -> CmdResult<u64> {
+    tauri::async_runtime::spawn_blocking(move || crate::files::write_text_confined(Path::new(&path), &content, base_mtime_ms, encoding.as_deref())).await.map_err(err)?.map_err(err)
 }
 
 /// Exclusive create: refused when the path already exists.
 #[tauri::command]
-pub async fn create_text_file(path: String, content: String) -> CmdResult<u64> {
-    tauri::async_runtime::spawn_blocking(move || crate::files::create_text_confined(Path::new(&path), &content)).await.map_err(err)?.map_err(err)
+pub async fn create_text_file(path: String, content: String, encoding: Option<String>) -> CmdResult<u64> {
+    tauri::async_runtime::spawn_blocking(move || crate::files::create_text_confined(Path::new(&path), &content, encoding.as_deref())).await.map_err(err)?.map_err(err)
 }
 
 #[tauri::command]
