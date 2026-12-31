@@ -5870,8 +5870,8 @@ impl SessionManager {
             for mut payload in payloads {
                 // Providers on this path report no duration. Without one the chat
                 // falls back to wall-clock time from prompt to end, which counts
-                // hours the machine slept. The turn's monotonic clock does not on
-                // Linux, where cloud and local VMs run (on Windows it does).
+                // hours the machine slept. The turn's own clock (`ActiveInstant`)
+                // does not, on any system.
                 if let Payload::TurnCompleted { duration_ms: duration_ms @ None, .. } = &mut payload {
                     *duration_ms = rt.turn_started_at.filter(|_| rt.turn_open).map(|t| t.elapsed().as_millis() as u64);
                 }
