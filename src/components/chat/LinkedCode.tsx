@@ -72,7 +72,11 @@ export const LinkedCode = memo(function LinkedCode({ code, language, mode, plugi
   useLayoutEffect(() => {
     if (streaming && atEnd.current && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [streaming, parts]);
-  const drawn = parts.map((part, index) => <Part key={index} {...part} mode={mode} context={context} links={links} />);
+  const drawn = parts.map((part, index) => {
+    const lines = <Part key={index} {...part} mode={mode} context={context} links={links} />;
+    // A box of its own, so that a change in one part does not lay out the lines of all others again.
+    return parts.length > 1 ? <span key={index} className="block">{lines}</span> : lines;
+  });
   if (inline) return <>{drawn}</>;
   if (!links) return <CodeBlockContainer dir="ltr" language={language}>
     <CodeBlockHeader language={language} />

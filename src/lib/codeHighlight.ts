@@ -27,6 +27,8 @@ export const MAX_KEPT_CODE = 500_000;
 /** What is coloured in one go. The window stands still meanwhile, for up to 1.5 ms a line. */
 export const PIECE_LINES = 50;
 export const PIECE_CODE = 10_000;
+/** How long the small steps between two pieces may keep the window. */
+const TURN_MS = 12;
 /** The most lines read again before a piece. */
 export const LEAD_LINES = 150;
 /** A block of more lines is drawn in parts (`LinkedCode`) and shows each piece as it comes, any other its colours in one go. */
@@ -143,8 +145,15 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
   const run = async (block: Block, options: HighlightOptions) => {
     const code = block.latest, lines = linesOf(code), me = { startedAt: performance.now() };
     block.run = me;
-    /** The window's turn. False when the block was stopped or begun again meanwhile. */
-    const pause = async () => { await new Promise((go) => setTimeout(go)); return block.run === me; };
+    let turnAt = me.startedAt;
+    /** The window's turn, after what is shown or a good while of work: each one waits for a frame. False when the block was stopped or begun again meanwhile. */
+    const pause = async (shown: boolean) => {
+      if (shown || performance.now() - turnAt > TURN_MS) {
+        await new Promise((go) => setTimeout(go));
+        turnAt = performance.now();
+      }
+      return block.run === me;
+    };
     for (let at = block.finished.length; at < lines.length;) {
       const end = pieceEnd(lines, at);
       if (end === at) {
@@ -170,11 +179,11 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
       }
       at = end;
       if (last) break;
-      if (!await pause()) return;
+      if (!await pause(true)) return;
       let lead: string[] | undefined;
       for (const some of piece.grammarState ? [[], enclosing(lines, end), lead0] : []) {
         const tried = await colour(some, options);
-        if (!await pause()) return;
+        if (!await pause(false)) return;
         if (sameEnd(tried, piece)) { lead = some; break; }
       }
       // The piece itself always leads there. Only where even that is too long can a colour be another than in one go.

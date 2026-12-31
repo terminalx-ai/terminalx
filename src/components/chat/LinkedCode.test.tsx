@@ -33,6 +33,8 @@ it("draws a long block at once with all its words, and its colours and frame as 
   await waitFor(() => { for (const view of [short, long]) expect(body(view).querySelector("span[style]")).not.toBeNull(); }, patiently);
   await waitFor(() => expect([...body(long).querySelectorAll("span[style]")].filter((span) => span.textContent === "const")).toHaveLength(code.filter(Boolean).length), patiently);
   expect(body(long).textContent).toBe(code.join("\n"));
+  // Each part is a box of its own: else the browser lays out all lines for each.
+  expect(body(long).querySelectorAll(":scope > span.block")).toHaveLength(9);
   expect(colourOf(long, "const")).toBe("rgb(215, 58, 73)");
   // One frame, one place that scrolls sideways, a button to copy.
   const frame = (view: { container: HTMLElement }) => ["code-block", "code-block-header", "code-block-actions", "code-block-body"].map((name) => view.container.querySelector(`[data-streamdown="${name}"]`)?.className);
