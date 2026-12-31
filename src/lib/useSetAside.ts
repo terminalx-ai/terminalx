@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { asideFamilies, readAside } from "@terminalx/portable/setAside";
 import { useSessionPipelines } from "@/lib/issuePipeline";
 import { useRowStatesUnreadable, useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { bringSessionBack } from "@/lib/sessions";
-import { isSetAside, wantsPerson } from "@/lib/setAside";
 import type { SessionEntry } from "@/types/session";
 
 const NONE: ReadonlySet<string> = new Set();
@@ -35,37 +35,17 @@ function useNowAt(times: readonly number[]): number {
  * question is answered.
  */
 export function useSetAside(sessions: readonly SessionEntry[]): ReadonlySet<string> {
-  const families = useMemo(() => {
-    const marked = sessions.filter((session) => session.setAside && !session.archived);
-    if (!marked.length) return [];
-    const children = new Map<string, SessionEntry[]>();
-    for (const session of sessions) {
-      const parent = session.parent?.sessionId;
-      if (parent && !session.archived) children.set(parent, [...(children.get(parent) ?? []), session]);
-    }
-    return marked.map((lead) => {
-      const members = new Set([lead]);
-      for (const member of members) for (const child of children.get(member.id) ?? []) members.add(child);
-      return { lead, started: [...members].slice(1) };
-    });
-  }, [sessions]);
+  const families = useMemo(() => asideFamilies(sessions, (session) => session.parent?.sessionId), [sessions]);
   // Rows that are not drawn are not asked about otherwise, and a pull request can start to need the person meanwhile.
   const watched = useMemo(() => [...new Set(families.flatMap(({ lead, started }) => [lead, ...started]))], [families]);
   const facts = useSessionRowFacts(watched);
   const unreadable = useRowStatesUnreadable();
   const pipelines = useSessionPipelines();
   const now = useNowAt(useMemo(() => families.flatMap(({ lead }) => (lead.setAside?.until ? [Date.parse(lead.setAside.until)] : [])), [families]));
-  const { aside, back } = useMemo(() => {
-    const aside = new Set<string>();
-    const back: string[] = [];
-    for (const { lead, started } of families) {
-      const stays = isSetAside(lead, now, facts[lead.id] ?? lead.rowStatus, pipelines.get(lead.id))
-        && !started.some((session) => wantsPerson(session, facts[session.id] ?? session.rowStatus, pipelines.get(session.id)));
-      if (!stays) back.push(lead.id);
-      else for (const session of [lead, ...started]) aside.add(session.id);
-    }
-    return { aside, back };
-  }, [families, now, facts, pipelines]);
+  const { aside, back } = useMemo(
+    () => readAside(families, now, (session) => facts[session.id] ?? session.rowStatus, (session) => pipelines.get(session.id)),
+    [families, now, facts, pipelines],
+  );
   const clearing = useRef(new Set<string>());
   useEffect(() => {
     for (const id of back) {

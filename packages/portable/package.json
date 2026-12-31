@@ -36,6 +36,7 @@
     "./workspaceGit": "./src/workspaceGit.ts",
     "./workspaceMirror": "./src/workspaceMirror.ts",
     "./sessionStatus": "./src/sessionStatus.ts",
+    "./setAside": "./src/setAside.ts",
     "./supportReports": "./src/supportReports.ts"
   },
   "dependencies": {

@@ -2515,6 +2515,10 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
                 .map(str::to_string)
                 .unwrap_or_else(|| session.title.clone())
         };
+        let aside = session.set_aside.clone().map(|aside| {
+            let said = session.tabs.iter().map(|tab| tab.unknown.get("lastMessageAt").cloned().unwrap_or(Value::Null)).collect::<Vec<_>>();
+            (aside, said)
+        });
         let mut row = json!({
             "id": session.id,
             "kind": if quick { "quick" } else { "project" },
@@ -2549,6 +2553,14 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         // Left out, not null, for a session with none: as an older host answers.
         if let Some(pipeline) = pipeline { row["pipeline"] = pipeline; }
         if let Some(checkin) = checkins_by_session.remove(&session.id) { row["checkIn"] = checkin; }
+        // Put aside by the person, and the session that started this one, whose mark holds for it too: the phone
+        // leaves both out by the desktop's rule (`packages/portable/src/setAside.ts`). Older phones ignore them.
+        if let Some((aside, said)) = aside {
+            row["setAside"] = json!(aside);
+            // What was said since then brings it back.
+            for (tab, said) in row["tabs"].as_array_mut().into_iter().flatten().zip(said) { tab["lastMessageAt"] = said; }
+        }
+        if let Some(parent) = &session.parent { row["parentId"] = json!(parent.session_id); }
         sessions.push(row);
     }
     sessions.sort_by(|left, right| {
@@ -7260,6 +7272,33 @@ mod tests {
         assert_eq!(tabs[1]["modified"], "2026-01-03T09:30:00Z");
     }
 
+    /// The phone leaves a session that was put aside out of its list by the
+    /// desktop's rule, which also reads who started a session and when each
+    /// tab last had a message.
+    fn the_phone_summary_says_what_is_set_aside() {
+        let _home = store::temp_home();
+        let session = |id: &str, more: Value| -> SessionEntry {
+            let mut value = json!({
+                "id": id, "projectPath": "/p", "cwd": "/p", "title": id, "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+                "tabs": [{ "id": format!("{id}-tab"), "harness": "claude", "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z" }],
+            });
+            value.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        index::save(&[
+            session("lead", json!({ "setAside": { "until": null, "at": "2026-01-02T00:00:00Z" } })),
+            session("child", json!({ "parent": { "sessionId": "lead" } })),
+        ]).unwrap();
+        let summaries = summaries_with_row_statuses(Value::Null).unwrap();
+        let row = |id: &str| summaries["sessions"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap().clone();
+        assert_eq!(row("lead")["setAside"], json!({ "until": null, "at": "2026-01-02T00:00:00Z" }));
+        assert!(row("lead").get("parentId").is_none());
+        assert_eq!(row("child")["parentId"], "lead");
+        assert!(row("child").get("setAside").is_none(), "left out, not null, for a session that is not set aside");
+        assert!(row("lead")["tabs"][0].as_object().unwrap().contains_key("lastMessageAt"));
+        assert!(row("child")["tabs"][0].get("lastMessageAt").is_none());
+    }
+
     fn a_prompt_image_is_read_only_from_its_session_attachments() {
         let _home = store::temp_home();
         let session: SessionEntry = serde_json::from_value(json!({
@@ -9071,6 +9110,7 @@ mod tests {
         the_phone_summary_carries_pins_and_the_macs_pinned_order();
         the_phone_summary_names_a_tab_by_its_generated_title_beside_its_own();
         summaries_date_each_tab_by_its_own_last_activity();
+        the_phone_summary_says_what_is_set_aside();
         a_prompt_image_is_read_only_from_its_session_attachments();
         a_row_is_named_by_its_branch_as_the_project_list_names_it();
         a_prefetch_read_stops_at_its_next_check_once_it_is_no_longer_wanted();
