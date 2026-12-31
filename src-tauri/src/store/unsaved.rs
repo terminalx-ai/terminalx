@@ -245,6 +245,15 @@ fn links() -> MutexGuard<'static, BTreeMap<(String, String), Link>> {
 /// Save that the agent of a tab goes on in its conversation `id`, or keep that until it can be saved. With `first`,
 /// only when none is saved yet.
 pub fn save_link(session: &str, tab: &str, id: &str, first: bool) {
+    // Told with each turn, and nearly always the one that is saved: the list of chats is not written for that.
+    let kept = index::get(session).ok().and_then(|entry| entry.tab(tab).and_then(|tab| tab.provider_session_id.clone()));
+    if kept.is_some_and(|kept| first || kept == id) {
+        if !first {
+            // The tab is back in it, so another one that still waits is the older.
+            links().remove(&(session.to_owned(), tab.to_owned()));
+        }
+        return;
+    }
     let saved = index::update_tab(session, tab, |tab| {
         if tab.provider_session_id.as_deref() != Some(id) && !(first && tab.provider_session_id.is_some()) {
             tab.provider_session_id = Some(id.to_owned());
@@ -398,6 +407,21 @@ mod tests {
         // The first one saved stays where only a first one is offered.
         save_link("s", "a", "other", true);
         assert_eq!(link("a").as_deref(), Some("one"));
+
+        // The same one again, as with each turn, writes nothing.
+        let writes = || index::TEST_WRITES.with(|writes| writes.get());
+        let before = writes();
+        save_link("s", "a", "one", false);
+        assert_eq!(writes(), before);
+
+        // Back in the saved one before another could be saved: that one is not written over it later.
+        full();
+        save_link("s", "a", "three", false);
+        assert_eq!(links().len(), 1);
+        save_link("s", "a", "one", false);
+        free();
+        write_links();
+        assert_eq!((link("a").as_deref(), links().len()), (Some("one"), 0));
     }
 
     #[test]

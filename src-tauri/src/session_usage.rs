@@ -363,10 +363,14 @@ pub fn spent_on_day(cwd: &str, tab: &TabEntry, homes: &dyn Transcripts, day: &st
 /// Read a tab's usage again and keep it on its entry. Returns the session as
 /// it is now when the totals changed, for the windows to be told.
 pub fn refresh_tab(session_id: &str, tab_id: &str) -> anyhow::Result<Option<SessionEntry>> {
+    refresh(session_id, tab_id, Context::default())
+}
+
+fn refresh(session_id: &str, tab_id: &str, context: Context) -> anyhow::Result<Option<SessionEntry>> {
     let session = index::get(session_id)?;
     let Some(tab) = session.tabs.iter().find(|tab| tab.id == tab_id) else { return Ok(None) };
-    let Some(usage) = read_tab(tab.effective_cwd(&session.cwd), tab, &AgentHomes(tab)) else { return Ok(None) };
-    store(session_id, tab_id, usage)
+    let usage = read_tab(tab.effective_cwd(&session.cwd), tab, &AgentHomes(tab));
+    store(session_id, tab_id, usage, context)
 }
 
 /// Read every tab of a session again (`sessions usage`, the header's
@@ -377,7 +381,7 @@ pub fn refresh_session(session_id: &str) -> anyhow::Result<(SessionEntry, bool)>
     let (mut latest, mut changed) = (session.clone(), false);
     for tab in &session.tabs {
         if let Some(usage) = read_tab(tab.effective_cwd(&session.cwd), tab, &AgentHomes(tab)) {
-            if let Some(updated) = store(session_id, &tab.id, usage)? {
+            if let Some(updated) = store(session_id, &tab.id, Some(usage), Context::default())? {
                 latest = updated;
                 changed = true;
             }
@@ -386,48 +390,77 @@ pub fn refresh_session(session_id: &str) -> anyhow::Result<(SessionEntry, bool)>
     Ok((latest, changed))
 }
 
-/// Tabs whose totals are being read, and whether another turn ended since
-/// the read began.
-static PENDING: std::sync::Mutex<BTreeMap<(String, String), bool>> = std::sync::Mutex::new(BTreeMap::new());
+/// How full a turn left the context window, and how much that holds. `None`
+/// where its agent did not say, which leaves what is kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Context {
+    pub used: Option<u64>,
+    pub max: Option<u64>,
+}
 
-/// Read a tab's totals again off the caller's thread, after a turn end. Turn
-/// ends that come while a read is under way (a conversation read from its
-/// start ends many at once) make one more read, not one each. `changed` is
-/// told the session when the totals moved.
-pub fn schedule(session_id: &str, tab_id: &str, changed: impl Fn(SessionEntry) + Send + 'static) {
+/// What came for a tab while its totals were being read.
+#[derive(Default)]
+struct Pending {
+    /// Another turn ended since the read began.
+    again: bool,
+    context: Context,
+}
+
+/// Tabs whose totals are being read.
+static PENDING: std::sync::Mutex<BTreeMap<(String, String), Pending>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Read a tab's totals again off the caller's thread, after a turn end, and
+/// keep them together with the `context` that turn left: the list of chats is
+/// written whole, so once for both. Turn ends that come while a read is under
+/// way (a conversation read from its start ends many at once) make one more
+/// read, not one each. `changed` is told the session when the totals moved.
+pub fn schedule(session_id: &str, tab_id: &str, mut context: Context, changed: impl Fn(SessionEntry) + Send + 'static) {
     let key = (session_id.to_string(), tab_id.to_string());
     {
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(again) = pending.get_mut(&key) {
-            *again = true;
+        if let Some(waiting) = pending.get_mut(&key) {
+            waiting.again = true;
+            waiting.context = Context { used: context.used.or(waiting.context.used), max: context.max.or(waiting.context.max) };
             return;
         }
-        pending.insert(key.clone(), false);
+        pending.insert(key.clone(), Pending::default());
     }
     std::thread::spawn(move || loop {
-        match refresh_tab(&key.0, &key.1) {
+        match refresh(&key.0, &key.1, context) {
             Ok(Some(entry)) => changed(entry),
             Ok(None) => {}
             Err(error) => log::warn!("session usage {}/{}: {error:#}", key.0, key.1),
         }
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        if pending.get(&key) == Some(&true) {
-            pending.insert(key.clone(), false);
-            continue;
-        }
-        pending.remove(&key);
-        break;
+        let Some(next) = pending.get_mut(&key).filter(|waiting| waiting.again).map(std::mem::take) else {
+            pending.remove(&key);
+            break;
+        };
+        context = next.context;
     });
 }
 
-fn store(session_id: &str, tab_id: &str, usage: TabUsage) -> anyhow::Result<Option<SessionEntry>> {
+/// Keep a tab's totals and its context, in one write, and in none when both
+/// are kept already. Returns the session when the totals moved.
+fn store(session_id: &str, tab_id: &str, usage: Option<TabUsage>, context: Context) -> anyhow::Result<Option<SessionEntry>> {
+    let moved = |tab: &TabEntry| usage.as_ref().is_some_and(|usage| tab.usage.as_ref().is_none_or(|kept| kept.models != usage.models));
+    let filled = |tab: &TabEntry| (context.used.is_some() && tab.context_used != context.used) || (context.max.is_some() && tab.context_max != context.max);
+    // Asked first: the write takes the whole list of chats, under a lock every chat waits for.
+    if !index::get(session_id)?.tab(tab_id).is_some_and(|tab| moved(tab) || filled(tab)) {
+        return Ok(None);
+    }
     index::update_session(session_id, |session| {
         let Some(tab) = session.tab_mut(tab_id) else { return Ok(None) };
-        if tab.usage.as_ref().is_some_and(|kept| kept.models == usage.models) {
+        if filled(tab) {
+            tab.context_used = context.used.or(tab.context_used);
+            tab.context_max = context.max.or(tab.context_max);
+            tab.modified = index::now();
+        }
+        if !moved(tab) {
             return Ok(None);
         }
         // Not `modified`: totals read again are not the tab changing.
-        tab.usage = Some(usage);
+        tab.usage.clone_from(&usage);
         Ok(Some(session.clone()))
     })
 }
