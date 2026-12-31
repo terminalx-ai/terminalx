@@ -550,7 +550,8 @@ pub fn turn_left_open(events: &[crate::events::AgentEvent]) -> bool { replay(eve
 fn replay(events: &[crate::events::AgentEvent]) -> (Option<RecoveryKind>, bool) {
     let mut recovery = None;
     let mut open = false;
-    let mut unconfirmed = false;
+    // The messages of which it is not known whether they arrived.
+    let mut unconfirmed = std::collections::HashSet::new();
     // A lost connection was taken down, so the turn it was about is over,
     // though nothing in the log ended it. Only the agent's own work after it,
     // or a wait for it, says that the turn went on.
@@ -562,14 +563,16 @@ fn replay(events: &[crate::events::AgentEvent]) -> (Option<RecoveryKind>, bool) 
             Payload::Recovery { kind: None } if recovery == Some(RecoveryKind::Disconnected) => { open = false; recovery = None; let_go = true; }
             // Older logs raised one for every failed tool, mid-turn (#400).
             Payload::Recovery { kind } => recovery = kind.filter(|kind| *kind != RecoveryKind::Tool)
-                .map(|kind| if kind == RecoveryKind::Unsent && unconfirmed { RecoveryKind::DeliveryUnconfirmed } else { kind }),
-            Payload::UserMessage { queued: false, .. } => { open = true; recovery = None; unconfirmed = false; }
-            Payload::TurnStarted { .. } => { open = true; recovery = None; unconfirmed = false; }
+                .map(|kind| if kind == RecoveryKind::Unsent && !unconfirmed.is_empty() { RecoveryKind::DeliveryUnconfirmed } else { kind }),
+            Payload::UserMessage { queued: false, .. } => { open = true; recovery = None; unconfirmed.clear(); }
+            Payload::TurnStarted { .. } => { open = true; recovery = None; unconfirmed.clear(); }
             // Native submission is acknowledged before turn/started. That
             // interval is already an accepted turn, even after a crash.
-            Payload::PromptAbsorbed { .. } if !open => { open = true; recovery = None; unconfirmed = false; }
-            Payload::PromptWithdrawn { unconfirmed: true, .. } => {
-                unconfirmed = true;
+            Payload::PromptAbsorbed { .. } if !open => { open = true; recovery = None; unconfirmed.clear(); }
+            // Looked at since: it certainly never arrived.
+            Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } => { unconfirmed.remove(prompt_seq); }
+            Payload::PromptWithdrawn { prompt_seq, unconfirmed: true } => {
+                unconfirmed.insert(*prompt_seq);
                 if !open && recovery.is_none() { recovery = Some(RecoveryKind::DeliveryUnconfirmed); }
             }
             Payload::TurnCompleted { status, auth_failed, .. } => {
@@ -579,10 +582,10 @@ fn replay(events: &[crate::events::AgentEvent]) -> (Option<RecoveryKind>, bool) 
                     recovery = None;
                 }
             }
-            Payload::Status { text, .. } if text == SESSION_CLOSED_MESSAGE => { open = false; recovery = None; unconfirmed = false; let_go = false; }
+            Payload::Status { text, .. } if text == SESSION_CLOSED_MESSAGE => { open = false; recovery = None; unconfirmed.clear(); let_go = false; }
             // Another conversation took the tab's terminal (#437): whatever
             // was owed to the one before is not owed by this one.
-            Payload::Conversation { .. } => { open = false; recovery = None; unconfirmed = false; let_go = false; }
+            Payload::Conversation { .. } => { open = false; recovery = None; unconfirmed.clear(); let_go = false; }
             Payload::PermissionDecided { label, .. } if label == "Lapsed" => recovery = Some(RecoveryKind::PermissionExpired),
             payload if recovery == Some(RecoveryKind::Timeout) && is_timeout_clearing_progress(payload) => {
                 recovery = None;
@@ -878,6 +881,10 @@ mod lifecycle_tests {
             event(Payload::Recovery { kind: Some(RecoveryKind::Unsent) }),
         ];
         assert_eq!(from_history(&events), Some(RecoveryKind::DeliveryUnconfirmed));
+        // Looked at since: this very message certainly never arrived.
+        let settled = |prompt_seq| [&events[..2], &[event(Payload::PromptWithdrawn { prompt_seq, unconfirmed: false }), event(Payload::Recovery { kind: Some(RecoveryKind::Unsent) })]].concat();
+        assert_eq!(from_history(&settled(1)), Some(RecoveryKind::Unsent));
+        assert_eq!(from_history(&settled(2)), Some(RecoveryKind::DeliveryUnconfirmed), "another message says nothing about this one");
     }
 
     fn restore_failure_stop_and_unknown_delivery() {

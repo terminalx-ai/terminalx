@@ -89,6 +89,18 @@ impl Asked {
         self.hook("UserPromptSubmit", json!({ "prompt": prompt, "source": "user" }));
     }
 
+    /// The CLI writes `prompt` into its own file, and the tab has read it there.
+    fn writes_down(&self, prompt: &str) {
+        let path = self.rig.transcript();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let record = json!({ "parentUuid": null, "isSidechain": false, "type": "user", "uuid": "u-1", "userType": "external", "cwd": self.rig.checkout, "sessionId": CONVERSATION,
+            "timestamp": index::now(), "origin": { "kind": "human" }, "message": { "role": "user", "content": prompt } });
+        use std::io::Write;
+        std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap().write_all(format!("{record}\n").as_bytes()).unwrap();
+        let written = std::fs::metadata(&path).unwrap().len();
+        self.rig.wait("the tab to read it", || matches!(&self.rig.rt().lock().unwrap().engine, Engine::Cli(cli) if cli.tail.offset() == written));
+    }
+
     fn hook(&self, event: &str, payload: Value) {
         let token = match &self.rig.rt().lock().unwrap().engine { Engine::Cli(cli) => cli.origin.token.clone(), _ => panic!("CLI") };
         self.rig.manager.on_hook(HookFrame { session: SESSION.into(), tab: TAB.into(), token, event: event.into(), payload });
@@ -453,6 +465,7 @@ fn a_turn_that_a_restart_cut_off_is_taken_up_once() {
     manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap();
     asked.rig.up();
     asked.takes(TEXT);
+    asked.writes_down(TEXT);
     let resumes = manager.auto_resume();
     let (kept, none) = (HashSet::from([(SESSION.to_string(), TAB.to_string())]), HashSet::new());
     manager.continue_cut_off_turns(&kept, &none);
@@ -476,6 +489,21 @@ fn a_turn_that_a_restart_cut_off_is_taken_up_once() {
 fn loses_its_connection(asked: &Asked) {
     let lost = Payload::TurnCompleted { status: TurnStatus::Error, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: Some("API Error: Connection error.".into()) };
     asked.rig.manager.apply(&mut asked.rig.rt().lock().unwrap(), lost, None);
+}
+
+/// The connection was lost before the agent had the message: there is nothing to go on with, and the message is offered
+/// again.
+#[test]
+fn a_message_a_terminal_never_took_is_offered_again_after_a_lost_connection() {
+    let asked = Asked::new();
+    asked.rig.manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap();
+    asked.rig.up();
+    loses_its_connection(&asked);
+    let recovery = || asked.rig.rt().lock().unwrap().recovery;
+    asked.rig.wait("it to be offered again", || recovery() == Some(RecoveryKind::Unsent));
+    assert_eq!(timer(&asked).map(|armed| armed.dispatch_id), None);
+    assert_eq!(asked.rig.manager.unsent_prompt(SESSION, TAB).unwrap().0, TEXT);
+    assert_eq!(asked.rig.rt().lock().unwrap().status, TabStatus::Waiting);
 }
 
 fn waiting(asked: &Asked) -> Option<crate::session_recovery::AutoResumeEntry> {
@@ -814,6 +842,7 @@ fn a_members_turn_that_a_restart_cut_off_is_taken_up_only_for_a_driver() {
         let cloud = Cloud::new();
         cloud.lists(&[("member", Role::Driver)]);
         cloud.sends("member", false);
+        cloud.asked.writes_down(TEXT);
         // As the next runtime finds the tab: nobody known in it, and a list of its own.
         {
             let rt = cloud.asked.rig.rt();
@@ -908,6 +937,7 @@ fn a_phones_turn_that_a_restart_cut_off_is_taken_up_only_while_it_is_paired() {
         phone.send(manager, SESSION, TAB, TEXT);
         asked.rig.up();
         asked.takes(TEXT);
+        asked.writes_down(TEXT);
         if !paired { phone.revoke(manager); }
         // As the next runtime finds the tab: nobody known in it, and no end in its transcript.
         {

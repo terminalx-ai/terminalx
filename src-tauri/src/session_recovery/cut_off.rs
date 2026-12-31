@@ -16,7 +16,9 @@
 //! - Work that an automation, a run or a bot's own duty reports on does not:
 //!   it counts as failed by then. Nor does a paused bot's.
 //! - After a restart the mark is not enough: the transcript must show that the
-//!   turn never ended ([`left_open`]).
+//!   turn never ended ([`left_open`]), and the agent must have had its message
+//!   (`unsent::took`): into an empty conversation "go on" does nothing, and
+//!   the work looks finished.
 //! - The agent is told what happened, and which calls had started without a
 //!   result ([`prompt`]). Nothing is run again on its behalf.
 //! - A turn that ends well starts the count anew. After three tries in a row
@@ -196,16 +198,25 @@ pub fn left_open(events: &[AgentEvent], since: u64, now_ms: i64, asking: &HashSe
 /// happened without it hearing of it.
 pub fn prompt(entry: &AutoResumeEntry) -> String {
     let Some(cut_off) = &entry.cut_off else { return AUTO_RESUME_PROMPT.to_string() };
-    let what = match cut_off.cause {
-        Cause::Disconnected => "The connection was lost in the middle of your last turn, and TerminalX sends this by itself.",
-        Cause::Restarted => "TerminalX was restarted in the middle of your last turn, and sends this by itself.",
-    };
+    let what = what_happened(cut_off.cause);
     if cut_off.unfinished.is_empty() {
         return format!("{what} {AUTO_RESUME_PROMPT} If you had started something whose result you have not seen, look at what it did before you do it again.");
     }
     let mut calls: Vec<String> = cut_off.unfinished.iter().take(NAMED).map(|call| format!("- {call}")).collect();
     if cut_off.unfinished.len() > NAMED { calls.push(format!("- and {} more", cut_off.unfinished.len() - NAMED)); }
     format!("{what} {AUTO_RESUME_PROMPT}\n\nThese had started, and how they ended is not known. They may have run to the end, or not at all. Look at what each one did before you run it again:\n{}", calls.join("\n"))
+}
+
+/// Whether `text` is what a session was sent to go on ([`prompt`]), and nobody's own words.
+pub fn own_words(text: &str) -> bool {
+    text.starts_with(AUTO_RESUME_PROMPT) || [Cause::Disconnected, Cause::Restarted].iter().any(|cause| text.starts_with(what_happened(*cause)))
+}
+
+fn what_happened(cause: Cause) -> &'static str {
+    match cause {
+        Cause::Disconnected => "The connection was lost in the middle of your last turn, and TerminalX sends this by itself.",
+        Cause::Restarted => "TerminalX was restarted in the middle of your last turn, and sends this by itself.",
+    }
 }
 
 /// Whether a turn that was cut off goes on is being looked at, until this is dropped.

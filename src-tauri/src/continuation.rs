@@ -511,7 +511,8 @@ fn session_history(
         .collect()
 }
 
-fn resolve(cwd: &str, tab: &index::TabEntry) -> Option<PathBuf> {
+/// The file the tab's agent keeps of its conversation, for an agent that keeps one. It may not be there.
+pub(crate) fn resolve(cwd: &str, tab: &index::TabEntry) -> Option<PathBuf> {
     let id = tab.provider_session_id.as_deref()?;
     // Index ids are provider identities, never relative filesystem paths.
     if id.contains(['/', '\\']) || id == "." || id == ".." { return None; }

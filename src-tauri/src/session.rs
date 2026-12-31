@@ -13242,6 +13242,8 @@ impl SessionManager {
             let tab_id = rt.tab_id.clone();
             let observed_gen = rt.turn_generation;
             let owner = rt.turn_owner.clone();
+            // Claude Code's own terminal said that it has the message, maybe before it wrote that down.
+            let heard = matches!(&rt.engine, Engine::Cli(cli) if cli.harness == CliKind::Claude && cli.awaiting_delivery.is_none());
             // Capture the tab's invalidation revision synchronously BEFORE leaving the
             // runtime lock so any concurrent Stop, account switch, or manual send fences
             // this async observer even when no timer exists yet.
@@ -13265,6 +13267,16 @@ impl SessionManager {
                         return;
                     }
                 }
+                // An agent that ended before it had the message has nothing to go on with, whatever its end was called.
+                let events = match mgr.load_events_tail(&session_id, &tab_id, None, Some(1), true) {
+                    Ok(page) => page.events,
+                    Err(error) => { log::warn!("a turn that was cut off does not go on by itself: {error:#}"); return; }
+                };
+                match if heard { Ok(true) } else { mgr.agent_can_go_on(&session_id, &tab_id, &events, None, reset.is_some()) } {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(error) => { log::warn!("a turn that was cut off does not go on by itself: {error:#}"); return; }
+                }
                 let armed = match reset {
                     Some(reset) => mgr.auto_resume.arm_if_revision(
                         crate::session_recovery::ArmAutoResumeRequest { resets_at_ms: reset.resets_at_ms, window: reset.window, ..req },
@@ -13272,7 +13284,7 @@ impl SessionManager {
                         now_ms,
                     ),
                     None => {
-                        let unfinished = mgr.load_events_tail(&session_id, &tab_id, None, Some(1), true).map(|page| cut_off::unfinished(&page.events, &Default::default())).unwrap_or_default();
+                        let unfinished = cut_off::unfinished(&events, &Default::default());
                         mgr.auto_resume.continue_cut_off(req, cut_off::CutOff { cause: cut_off::Cause::Disconnected, unfinished }, 0, expected_rev, now_ms)
                     }
                 };
@@ -13407,6 +13419,7 @@ impl SessionManager {
         let asking = cut_off::asking(&read_tail_page_from_disk(&log, None, 1, DEFAULT_TAIL_MAX_BYTES, None, false, false)?.events);
         let page = self.load_events_tail(session_id, tab_id, None, Some(1), true)?;
         let Some(unfinished) = cut_off::left_open(&page.events, seq, now_ms, &asking) else { return Ok(false) };
+        if !self.agent_can_go_on(session_id, tab_id, &page.events, Some(seq), false)? { return Ok(false); }
         {
             let rt_arc = self.runtime(session_id, tab_id)?;
             let mut rt = rt_arc.lock().unwrap();
@@ -13427,10 +13440,11 @@ impl SessionManager {
         let mut rt = rt_arc.lock().unwrap();
         // Somebody may have written, or stopped the timer, since it was set.
         // A card that was open when the runtime was killed was noted as expired when the chat was read: nobody has to
-        // do anything about it where the chat goes on by itself.
+        // do anything about it where the chat goes on by itself. Nor about a message that nobody had acknowledged: it goes
+        // on only where the agent is known to have it.
         let quiet = match rt.recovery {
             None => rt.status == TabStatus::Idle,
-            Some(RecoveryKind::PermissionExpired) => matches!(rt.status, TabStatus::Idle | TabStatus::Waiting) && rt.pending.is_empty(),
+            Some(RecoveryKind::PermissionExpired | RecoveryKind::DeliveryUnconfirmed) => matches!(rt.status, TabStatus::Idle | TabStatus::Waiting) && rt.pending.is_empty(),
             Some(_) => false,
         };
         let waits = !rt.turn_open && !rt.stopping && self.auto_resume.goes_on_at(session_id, tab_id).is_some();

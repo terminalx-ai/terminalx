@@ -8539,6 +8539,14 @@ fn a_chat_over_pipes_is_at_work_in_the_lists_until_it_goes_on() {
 impl Rig {
     /// A chat over pipes in a turn that the person at this computer asked for.
     fn asked_over_pipes() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
+        let (rig, engine) = Self::sent_over_pipes();
+        index::update_tab(SESSION, TAB, |tab| { tab.provider_session_id = Some("conv-1".into()); Ok(()) }).unwrap();
+        writes_down("Fix the check.", &index::now());
+        (rig, engine)
+    }
+
+    /// The same before its agent has read the message.
+    fn sent_over_pipes() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
         let (rig, engine) = Rig::chatting("opus");
         index::update_tab(SESSION, TAB, |tab| { tab.transport = index::AgentTransport::StructuredStdio; Ok(()) }).unwrap();
         // Where the app itself reads a chat, as whoever waits for one does.
@@ -8650,6 +8658,221 @@ impl Rig {
     }
 
     fn open_the_chat(&self) { self.manager.load_events_tail(SESSION, TAB, None, None, true).unwrap(); }
+}
+
+/// The tab's agent writes `text`, said to it at `at`, into the file it keeps of the conversation.
+fn writes_down(text: &str, at: &str) {
+    let entry = index::get(SESSION).unwrap();
+    let tab = entry.tab(TAB).unwrap();
+    let id = tab.provider_session_id.as_deref().unwrap();
+    let (file, record) = if tab.harness == "codex" {
+        let day = codex::home::managed_root().unwrap().join("sessions/2026/12/31");
+        (day.join(format!("rollout-2026-12-31T10-00-00-{id}.jsonl")),
+            json!({ "timestamp": at, "type": "event_msg", "payload": { "type": "item_completed", "item": { "type": "UserMessage", "id": "user-1", "content": [{ "type": "text", "text": text, "text_elements": [] }] } } }))
+    } else {
+        (claude::transcript::transcript_in(&crate::agent_data::claude_projects_root().unwrap(), tab.effective_cwd(&entry.cwd), id),
+            json!({ "timestamp": at, "parentUuid": null, "isSidechain": false, "type": "user", "uuid": "u-1", "userType": "external", "sessionId": id, "origin": { "kind": "human" }, "message": { "role": "user", "content": text } }))
+    };
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    use std::io::Write;
+    std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap().write_all(format!("{record}\n").as_bytes()).unwrap();
+}
+
+/// A chat whose runtime was killed, as its transcript and its agent's own file have it, and the runtime after it.
+struct Killed {
+    manager: SessionManager,
+    seq: u64,
+    _dir: tempfile::TempDir,
+    _home: store::TempHome,
+}
+
+const TERMINAL: &str = "pty";
+const PIPES: &str = "structuredStdio";
+const NATIVE: &str = "experimentalCodexStdio";
+/// Every agent whose own file is read, by the way it runs.
+const ENGINES: [(&str, &str); 5] = [("claude", TERMINAL), ("codex", TERMINAL), ("codex", NATIVE), ("claude", PIPES), ("codex", PIPES)];
+
+impl Killed {
+    fn new(harness: &str, transport: &str, conversation: Option<&str>) -> Self {
+        let home = store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let mut tab = json!({ "id": TAB, "harness": harness, "providerSessionId": conversation, "created": index::now() });
+        if transport != TERMINAL { tab["transport"] = json!(transport); }
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": SESSION, "projectPath": dir.path(), "cwd": dir.path(), "title": "killed", "created": index::now(), "modified": index::now(), "tabs": [tab]
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+        Self { manager: Self::runtime(), seq: 0, _dir: dir, _home: home }
+    }
+
+    fn runtime() -> SessionManager {
+        let manager = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(64)), Arc::new(crate::sink::NoObserver), Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+            Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap());
+        manager.enable_local_auto_resume();
+        manager
+    }
+
+    fn logged_at(&mut self, at: &str, payload: serde_json::Value) -> u64 {
+        self.seq += 1;
+        let event = json!({ "id": format!("before-{}", self.seq), "sessionId": SESSION, "tabId": TAB, "harness": self.tab().harness, "seq": self.seq, "ts": at, "payload": payload });
+        store::append_line(&store::log_path(SESSION, TAB).unwrap(), &event.to_string()).unwrap();
+        self.seq
+    }
+
+    fn logged(&mut self, payload: serde_json::Value) -> u64 { self.logged_at(&index::now(), payload) }
+
+    /// A message of the person's, as the tab's transport writes it, and what the app says before its agent has read it.
+    fn sent(&mut self, text: &str) -> u64 {
+        let native = codex_stdio::selected(&self.tab());
+        let seq = self.logged(json!({ "type": "user_message", "text": text, "queued": native }));
+        match self.tab().transport {
+            index::AgentTransport::StructuredStdio => { self.logged(json!({ "type": "turn_started" })); }
+            _ if !native => { self.logged(json!({ "type": "context_window_changed", "contextMax": 200_000 })); }
+            _ => {}
+        }
+        seq
+    }
+
+    /// A turn that ended well a while ago, in the transcript and in the agent's own file.
+    fn did(&mut self, text: &str, reply: &str) {
+        let at = (chrono::Utc::now() - chrono::Duration::minutes(10)).to_rfc3339();
+        let native = codex_stdio::selected(&self.tab());
+        let seq = self.logged_at(&at, json!({ "type": "user_message", "text": text, "queued": native }));
+        if native {
+            self.logged_at(&at, json!({ "type": "prompt_absorbed", "promptSeq": seq }));
+            self.logged_at(&at, json!({ "type": "turn_started", "promptSeq": seq }));
+        }
+        self.logged_at(&at, json!({ "type": "assistant_text", "text": reply }));
+        self.logged_at(&at, json!({ "type": "turn_completed", "status": "ok" }));
+        writes_down(text, &at);
+    }
+
+    fn tab(&self) -> TabEntry { index::get(SESSION).unwrap().tab(TAB).unwrap().clone() }
+
+    /// The next runtime starts, and looks at the turn of the message `seq`: whether it goes on by itself, and what the
+    /// chat says then.
+    fn starts(&self, seq: u64) -> (bool, Option<RecoveryKind>) {
+        self.manager.auto_resume().leave_cut_off_for_tests(SESSION, TAB, seq);
+        self.manager.continue_cut_off_turns(&HashSet::new(), &HashSet::new());
+        let goes_on = self.manager.auto_resume().get(SESSION, TAB).is_some_and(|entry| entry.status.is_pending());
+        assert_eq!(self.tab().status, TabStatus::Waiting, "the row says so before anybody opens the chat");
+        (goes_on, self.recovery(&self.manager))
+    }
+
+    fn recovery(&self, manager: &SessionManager) -> Option<RecoveryKind> {
+        manager.load_events_tail(SESSION, TAB, None, None, true).unwrap();
+        manager.runtime(SESSION, TAB).unwrap().lock().unwrap().recovery
+    }
+}
+
+/// Killed before its agent had the first message, a chat has nothing to go on with: "go on" said into an empty
+/// conversation is answered with nothing, and the work looks finished. The message is offered again, also by the runtime
+/// after.
+#[test]
+fn a_chat_killed_before_its_first_message_arrived_offers_it_again_and_does_not_go_on() {
+    for (harness, transport) in ENGINES {
+        let engine = format!("{harness}, {transport}");
+        // Claude Code's conversation has its name before the first message, and Codex's only with it.
+        let mut chat = Killed::new(harness, transport, (harness == "claude").then_some("conv-1"));
+        let seq = chat.sent("First task.");
+        assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Unsent)), "{engine}");
+        assert_eq!(chat.manager.unsent_prompt(SESSION, TAB).unwrap().0, "First task.", "{engine}: what is sent again");
+        idle_orphaned_tabs();
+        let later = Killed::runtime();
+        assert_eq!(chat.recovery(&later), Some(RecoveryKind::Unsent), "{engine}, after another start");
+        assert_eq!(later.unsent_prompt(SESSION, TAB).unwrap().0, "First task.", "{engine}, after another start");
+    }
+}
+
+/// A later message that never arrived: the agent has the conversation, but "go on" would make it do the task before once
+/// more.
+#[test]
+fn a_chat_killed_before_a_later_message_arrived_does_not_do_the_task_before_again() {
+    for (harness, transport) in ENGINES {
+        let engine = format!("{harness}, {transport}");
+        let mut chat = Killed::new(harness, transport, Some("conv-1"));
+        chat.did("First task.", "First done.");
+        chat.did("Second task.", "Second done.");
+        let seq = chat.sent("Third task.");
+        assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Unsent)), "{engine}");
+        assert_eq!(chat.manager.unsent_prompt(SESSION, TAB).unwrap().0, "Third task.", "{engine}: what is sent again");
+    }
+    // The same words as before: the file has them, but not from now. Which it was is not known, so it is asked.
+    let mut chat = Killed::new("codex", TERMINAL, Some("conv-1"));
+    chat.did("Second task.", "Second done.");
+    let seq = chat.sent("Second task.");
+    assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::DeliveryUnconfirmed)));
+}
+
+/// A message that arrived goes on by itself, though the agent had said nothing yet: its own file has it, or it said so.
+#[test]
+fn a_chat_killed_after_its_message_arrived_goes_on_by_itself() {
+    let goes_on = (true, Some(RecoveryKind::Disconnected));
+    for (harness, transport) in ENGINES {
+        for later in [false, true] {
+            let engine = format!("{harness}, {transport}, later: {later}");
+            let mut chat = Killed::new(harness, transport, Some("conv-1"));
+            if later { chat.did("First task.", "First done."); }
+            let seq = chat.sent("Second task.");
+            writes_down("Second task.", &index::now());
+            assert_eq!(chat.starts(seq), goes_on, "{engine}");
+        }
+    }
+    // Native Codex names the message it took.
+    let mut chat = Killed::new("codex", NATIVE, Some("conv-1"));
+    chat.did("First task.", "First done.");
+    let seq = chat.sent("Second task.");
+    chat.logged(json!({ "type": "prompt_absorbed", "promptSeq": seq }));
+    assert_eq!(chat.starts(seq), goes_on);
+}
+
+/// An agent that keeps no file this app reads: what it said is the proof, and without it the person is asked.
+#[test]
+fn a_chat_of_an_agent_without_a_file_goes_on_once_it_has_said_something() {
+    for (said, starts) in [(false, (false, Some(RecoveryKind::DeliveryUnconfirmed))), (true, (true, Some(RecoveryKind::Disconnected)))] {
+        let mut chat = Killed::new("cursor", PIPES, None);
+        let seq = chat.sent("First task.");
+        if said { chat.logged(json!({ "type": "assistant_text", "text": "I am looking at it." })); }
+        assert_eq!(chat.starts(seq), starts, "said something: {said}");
+    }
+}
+
+/// What the app sent to go on is about the message before it: with that one in the file the chat goes on again. Without
+/// it nobody is offered the app's own words to send again.
+#[test]
+fn a_chat_killed_while_it_was_told_to_go_on_goes_on_only_with_the_message_before() {
+    const GO_ON: &str = "TerminalX was restarted in the middle of your last turn, and sends this by itself. Continue where you left off.";
+    for (arrived, starts) in [(true, (true, Some(RecoveryKind::Disconnected))), (false, (false, Some(RecoveryKind::DeliveryUnconfirmed)))] {
+        let mut chat = Killed::new("codex", TERMINAL, Some("conv-1"));
+        chat.did("First task.", "First done.");
+        chat.sent("Second task.");
+        if arrived { writes_down("Second task.", &index::now()); }
+        chat.logged(json!({ "type": "recovery", "kind": "disconnected" }));
+        let seq = chat.sent(GO_ON);
+        assert_eq!(chat.starts(seq), starts, "the message before arrived: {arrived}");
+    }
+}
+
+/// What a tab was opened with is sent again by its next launch: nothing goes on beside that, and it is not offered too.
+#[test]
+fn a_chat_killed_before_it_had_its_brief_neither_goes_on_nor_offers_it() {
+    let mut chat = Killed::new("claude", TERMINAL, Some("conv-1"));
+    let seq = chat.sent("Continue work from the prior conversation.");
+    index::update_tab(SESSION, TAB, |tab| { tab.continuation = Some(seq); Ok(()) }).unwrap();
+    assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Disconnected)));
+}
+
+/// The connection was lost before the agent had the message, as when it could not be handed over: no timer here either.
+#[test]
+fn a_message_that_a_lost_connection_kept_from_its_agent_is_offered_again() {
+    let (rig, engine) = Rig::sent_over_pipes();
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &failed("Broken pipe (os error 32)"), &Mutex::new(String::new()));
+    let until = Instant::now() + Duration::from_secs(10);
+    while rig.recovery() != Some(RecoveryKind::Unsent) { assert!(Instant::now() < until, "{:?}", rig.recovery()); std::thread::sleep(MOMENT); }
+    assert_eq!((rig.timer(), rig.status(), rig.banner()), (None, TabStatus::Waiting, Some(RecoveryKind::Unsent)));
+    assert_eq!(rig.manager.unsent_prompt(SESSION, TAB).unwrap().0, "Fix the check.");
+    let _ = engine.stop_session(SESSION, TAB);
 }
 
 /// The card has lapsed, but nobody has to do anything: the chat says that it goes on, as one cut off without a card

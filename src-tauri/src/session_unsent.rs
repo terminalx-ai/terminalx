@@ -63,6 +63,8 @@ fn the_apps_own(payload: &Value) -> bool {
     match payload["type"].as_str() {
         // The size of the model's context and its settings are told by the CLI's status line before any prompt.
         Some("status" | "recovery" | "error" | "settings_changed" | "context_window_changed" | "prompt_withdrawn") => true,
+        // Of nobody's message: a chat over pipes says it as soon as its agent is up.
+        Some("turn_started") => payload["promptSeq"].is_null() && payload["startedBy"].is_null(),
         // A CLI that exits with a turn open has the turn closed for it.
         Some("turn_completed") => payload["status"].as_str() != Some("ok"),
         _ => false,
@@ -147,6 +149,120 @@ pub(super) fn said_in(log: &Path, conversation: Option<&str>) -> Said {
     said
 }
 
+/// Whether the agent had a message when its turn was cut off ([`took`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Took {
+    /// It is known that it had it.
+    Yes,
+    /// It is known that it never had it, and "Resend last prompt" sends this one.
+    Never,
+    /// Neither is known.
+    Unknown,
+    /// The conversation it was sent into is gone.
+    Gone,
+}
+
+/// The message `seq` in `events`, or the last one that was sent.
+fn message_of(events: &[AgentEvent], seq: Option<u64>) -> Option<&AgentEvent> {
+    events.iter().rev().find(|event| event.subagent.is_none() && matches!(event.payload, Payload::UserMessage { .. }) && seq.is_none_or(|seq| event.seq == seq))
+}
+
+/// Whether anything in `events` can only come from an agent that had the message `seq`. A queued one is told by its
+/// number alone: what else the agent says may be about the turn before. A turn that starts without a number is no sign:
+/// a chat over pipes says that when its agent is up, before it has read a word. Nor is what a subagent says or a call
+/// that ends: both may have been left running by the turn before.
+fn shows_it_had(events: &[AgentEvent], seq: u64) -> bool {
+    let queued = events.iter().any(|event| event.seq == seq && matches!(event.payload, Payload::UserMessage { queued: true, .. }));
+    events.iter().filter(|event| event.seq > seq && event.subagent.is_none()).any(|event| match &event.payload {
+        Payload::PromptAbsorbed { prompt_seq } | Payload::PromptReplaced { prompt_seq } | Payload::PromptChanged { prompt_seq, .. }
+        | Payload::PromptJoined { prompt_seq, .. } | Payload::TurnStarted { prompt_seq: Some(prompt_seq), .. } => *prompt_seq == seq,
+        Payload::AssistantText { .. } | Payload::Reasoning { .. } | Payload::ToolCallStarted { .. } | Payload::SubagentStarted { .. }
+        | Payload::PermissionRequested { .. } | Payload::QuestionsAsked { .. } => !queued,
+        _ => false,
+    })
+}
+
+/// Whether `record`, the file an agent keeps of its conversation, has the message `text`, sent at `at`, where the log
+/// has nothing of the agent's after it: then it is the last one there. `None` where the file does not settle it, as when
+/// its last message has the same words and is older, or its end was not written whole.
+fn in_record(record: &Path, codex: bool, text: &str, at: &str) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 2 * 1024 * 1024;
+    let mut file = std::fs::File::open(record).ok()?;
+    let from = file.metadata().ok()?.len().saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let whole = bytes.is_empty() || bytes.ends_with(b"\n");
+    let words = |text: &str| format!(" {} ", text.split_whitespace().collect::<Vec<_>>().join(" "));
+    let time = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
+    let none = std::collections::HashSet::new();
+    let last = String::from_utf8_lossy(&bytes).lines().rev().find_map(|line| {
+        let mut said = Vec::new();
+        if codex { codex::rollout::decode_line(line, &none, &mut said); } else { claude::transcript::decode_line(line, &none, &mut said); }
+        let text = said.into_iter().find_map(|payload| match payload { Payload::UserMessage { text, .. } => Some(text), _ => None })?;
+        Some((text, serde_json::from_str::<Value>(line).ok().and_then(|line| time(line["timestamp"].as_str()?))))
+    });
+    let Some((said, written)) = last else { return (whole && from == 0).then_some(false) };
+    let same = text.trim().is_empty() || words(&said).contains(&words(text));
+    let since = written? >= time(at)? - chrono::Duration::seconds(1);
+    match (same, since) {
+        (true, true) => Some(true),
+        (false, false) if whole => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether `tab`'s agent had the message `seq` (or the last one) when its turn was cut off, and which message that is.
+/// `events` is the end of the tab's `log`. The one rule for every agent: what only an agent that had it can have said,
+/// and where there is none of that, the file it keeps of the conversation. A turn goes on by itself only on a
+/// [`Took::Yes`]: into a conversation without the message, "go on" does nothing, or the work before it once more.
+pub(super) fn took(tab: &TabEntry, cwd: &str, log: &Path, events: &[AgentEvent], seq: Option<u64>) -> (Took, Option<u64>) {
+    let all: Vec<AgentEvent>;
+    let (events, message) = match message_of(events, seq) {
+        Some(message) => (events, message),
+        // Much was said since: it lies before the end that was read.
+        None => {
+            all = store::read_lines(log).unwrap_or_default();
+            let Some(message) = message_of(&all, seq) else { return (Took::Unknown, seq) };
+            (&all[..], message)
+        }
+    };
+    (took_message(tab, cwd, log, events, message), Some(message.seq))
+}
+
+fn took_message(tab: &TabEntry, cwd: &str, log: &Path, events: &[AgentEvent], message: &AgentEvent) -> Took {
+    let Payload::UserMessage { text, .. } = &message.payload else { return Took::Unknown };
+    let keeps_record = matches!(tab.harness.as_str(), "claude" | "codex");
+    let native = codex_stdio::selected(tab);
+    let record = keeps_record.then(|| {
+        let own = crate::continuation::resolve(cwd, tab).filter(|path| path.is_file());
+        own.or_else(|| codex::home::find_rollout(&codex::home::native_root_if_made()?, tab.provider_session_id.as_deref().filter(|_| tab.harness == "codex")?))
+    }).flatten();
+    let said = said_in(log, tab.follow.conversation.as_deref());
+    // A fork without a file of its own is made from its parent again, which still has what was answered.
+    let gone = !native && keeps_record && record.is_none() && tab.provider_session_id.is_some() && tab.fork_from.is_none() && said.answered;
+    if gone { return Took::Gone; }
+    if shows_it_had(events, message.seq) { return Took::Yes; }
+    let has = record.as_deref().map(|record| in_record(record, tab.harness == "codex", text, &message.ts));
+    if has == Some(Some(true)) { return Took::Yes; }
+    // What the app sent to go on asks nothing of its own: it is about the message before it, and is never offered again.
+    if crate::session_recovery::cut_off::own_words(text) {
+        let all: Vec<AgentEvent> = store::read_lines(log).unwrap_or_default();
+        let before = all.iter().rev().find(|event| event.seq < message.seq && event.subagent.is_none()
+            && matches!(&event.payload, Payload::UserMessage { text, .. } if !crate::session_recovery::cut_off::own_words(text)));
+        return match before.map(|before| took_message(tab, cwd, log, &all, before)) { Some(Took::Yes) => Took::Yes, _ => Took::Unknown };
+    }
+    // Certain only where "Resend last prompt" sends this very message.
+    let offered = if native { said.since.iter().any(|sent| sent.seq == message.seq) } else { said.since.last().is_some_and(|sent| sent.seq == message.seq) };
+    match has {
+        // A command leaves no message in the file.
+        Some(Some(false)) if offered && !tui::is_slash_command(text) => Took::Never,
+        None if keeps_record && offered && !said.answered => Took::Never,
+        _ => Took::Unknown,
+    }
+}
+
 /// The message the tab published under `seq`, as its log has it: the
 /// reader's own, not a subagent's.
 pub(super) fn sent_at(log: &Path, seq: u64) -> Option<Sent> {
@@ -196,6 +312,35 @@ pub(super) fn image_input(image: &ImageRef) -> Result<ImageInput> {
 }
 
 impl SessionManager {
+    /// Whether a turn that was cut off is one the agent can go on with: that of the message `seq`, or of the last one. If
+    /// not, the person is asked, at once: nothing else would ever say that their work was not done. `limited`: the turn
+    /// ended at a usage limit, which is the provider's answer to it, and stands unless the message certainly never came.
+    pub(super) fn agent_can_go_on(&self, session_id: &str, tab_id: &str, events: &[AgentEvent], seq: Option<u64>, limited: bool) -> Result<bool> {
+        let entry = index::get(session_id)?;
+        let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?;
+        let native = codex_stdio::selected(tab);
+        let (took, seq) = took(tab, tab.effective_cwd(&entry.cwd), &store::log_path(session_id, tab_id)?, events, seq);
+        // The brief of a tab is sent again by its next launch, whatever the person writes: not offered beside that.
+        // Native Codex sends nothing again by itself.
+        let briefs = !native && seq.is_some() && tab.continuation == seq;
+        let (kind, source) = match took {
+            Took::Yes => return Ok(true),
+            Took::Unknown if limited => return Ok(true),
+            Took::Never if !briefs => (RecoveryKind::Unsent, crate::recovery_log::Source::Unsent),
+            Took::Unknown => (RecoveryKind::DeliveryUnconfirmed, crate::recovery_log::Source::Delivery),
+            Took::Never | Took::Gone => (RecoveryKind::Disconnected, crate::recovery_log::Source::History),
+        };
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut rt = rt_arc.lock().unwrap();
+        // Somebody may have written meanwhile. What the chat already asks for by itself stands, but for a guess.
+        let asks = rt.recovery.is_some_and(|stood| stood == kind || !matches!(stood, RecoveryKind::Disconnected | RecoveryKind::DeliveryUnconfirmed | RecoveryKind::PermissionExpired));
+        if rt.turn_open || rt.stopping || !rt.pending.is_empty() || asks { return Ok(false); }
+        // Taken back as unconfirmed when the chat was opened, before anybody had looked: that would refuse to send it again.
+        if let (Took::Never, true, Some(seq)) = (took, native, seq) { self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: seq, unconfirmed: false }, None); }
+        self.needs_recovery(&mut rt, kind, source);
+        Ok(false)
+    }
+
     /// Say what a launch found, and act on it. Run once the CLI is in the
     /// tab, so a prompt sent again is typed into it. `prompting` is whether a
     /// prompt of the reader's is about to follow this launch: the banner
