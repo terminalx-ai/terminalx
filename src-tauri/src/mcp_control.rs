@@ -910,15 +910,15 @@ impl ControlService {
 
         match action {
             "status" => {
-                let snap = mgr.get_swarm_snapshot(&swarm_id).map_err(|err| {
+                let meta = mgr.get_swarm_meta(&swarm_id).map_err(|err| {
                     let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&format!("manage_swarm(status): {err:#}")));
                     ControlError::internal(err)
                 })?;
                 let _ = mgr.record_host_tool_event(&swarm_id, false, None);
-                let head = snap.messages.last().map_or(0, |m| m.seq);
+                let head = meta.head_seq;
                 // Briefs and killed members are opt-in: together they made each call huge.
                 let (include_briefs, include_killed) = Self::roster_flags(&params);
-                let roster: Vec<crate::swarm_board::SwarmMember> = snap
+                let roster: Vec<crate::swarm_board::SwarmMember> = meta
                     .workers
                     .into_iter()
                     .filter(|m| include_killed || m.is_live())
@@ -931,13 +931,13 @@ impl ControlService {
                     .collect();
                 Ok(json!({
                     "swarmId": swarm_id,
-                    "rootDir": snap.root_dir,
+                    "rootDir": meta.root_dir,
                     "member": member_name,
                     "role": if member_name == "coordinator" { "coordinator" } else { "worker" },
                     "head": head,
                     "roster": roster,
-                    "overview": snap.overview,
-                    "hostStats": snap.host_stats,
+                    "overview": meta.overview,
+                    "hostStats": meta.host_stats,
                     "swarmUrl": url,
                 }))
             }
@@ -1512,12 +1512,10 @@ impl ControlService {
                 ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
 
-        let snap = mgr.get_swarm_snapshot(&swarm_id).map_err(ControlError::internal)?;
-        let current_last_read = snap
-            .workers
-            .iter()
-            .find(|m| m.name == member_name)
-            .map_or(0, |m| m.last_read_seq);
+        let current_last_read = mgr
+            .member_cursor(&swarm_id, &member_name)
+            .map_err(ControlError::internal)?
+            .map_or(0, |(_, seq)| seq);
         let since = params
             .get("since")
             .and_then(Value::as_u64)
