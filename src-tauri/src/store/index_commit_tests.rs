@@ -201,10 +201,7 @@ fn an_answer_that_rests_on_a_change_that_was_not_saved_is_an_error() {
             }));
             entered.recv().unwrap();
             let mut gone = false;
-            let looked = part(&path, &lock, super::super::TRANSACTION_TIMEOUT, |open| {
-                gone = open.file.sessions.is_empty();
-                Ok(((), Touched { delta: SerializeDelta::NOTHING, ports: None, reset_logs: false }))
-            });
+            let looked = edit(&path, &lock, super::super::TRANSACTION_TIMEOUT, |edit| { gone = edit.sessions().is_empty(); Ok(()) });
             assert!(first.join().unwrap().is_err());
             assert_eq!(looked.is_err(), gone, "nobody is told of a change that never happened");
             gone
@@ -294,11 +291,11 @@ fn a_part_that_is_written_never_differs_from_the_whole() {
         let read: IndexFile = serde_json::from_slice(&bytes).unwrap();
         let cache = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let cached = cache.as_ref().unwrap();
-        assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::to_value(&*cached.file).unwrap(), "step {step}");
-        assert_eq!(serde_json::to_vec(&*cached.file).unwrap(), bytes, "step {step}");
-        assert_eq!(cached.by_id.len(), read.sessions.len(), "step {step}");
-        for (at, session) in read.sessions.iter().enumerate() { assert_eq!(cached.by_id.get(&session.id), Some(&at), "step {step}"); }
-        if let Some(ports) = cached.workspace_ports_index.get() { assert!(ports.agrees_with(&read), "step {step}"); }
+        assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::to_value(&*cached.snapshot.file).unwrap(), "step {step}");
+        assert_eq!(serde_json::to_vec(&*cached.snapshot.file).unwrap(), bytes, "step {step}");
+        assert_eq!(cached.snapshot.by_id.len(), read.sessions.len(), "step {step}");
+        for (at, session) in read.sessions.iter().enumerate() { assert_eq!(cached.snapshot.by_id.get(&session.id), Some(&at), "step {step}"); }
+        if let Some(ports) = cached.snapshot.ports_index.get() { assert!(ports.agrees_with(&read), "step {step}"); }
     }
     assert!(!load().unwrap().is_empty());
 }

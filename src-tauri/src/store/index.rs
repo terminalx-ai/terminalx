@@ -587,24 +587,30 @@ impl SetAside {
 /// started, so the mark that hides it can sit on any of them. Returns the ids
 /// that had one.
 pub fn bring_back(sessions: &mut [SessionEntry], id: &str) -> Vec<String> {
-    let (mut back, mut seen) = (Vec::new(), std::collections::HashSet::new());
-    let mut next = Some(id.to_string());
-    while let Some(id) = next.take().filter(|id| seen.insert(id.clone())) {
-        let Some(session) = sessions.iter_mut().find(|session| session.id == id) else { break };
-        if session.set_aside.take().is_some() { back.push(id); }
-        next = session.parent.as_ref().map(|parent| parent.session_id.clone());
-    }
-    back
+    set_aside_line(sessions, id).into_iter().map(|at| { sessions[at].set_aside = None; sessions[at].id.clone() }).collect()
 }
 
-/// Whether [`bring_back`] would find a mark, for a look at sessions that are not copied.
-pub fn is_set_aside(sessions: &[SessionEntry], id: &str) -> bool {
-    let (mut next, mut seen) = (Some(id), std::collections::HashSet::new());
-    while let Some(session) = next.take().filter(|id| seen.insert(*id)).and_then(|id| sessions.iter().find(|session| session.id == id)) {
-        if session.set_aside.is_some() { return true; }
-        next = session.parent.as_ref().map(|parent| parent.session_id.as_str());
+/// The places of the sessions [`bring_back`] would take the mark off.
+fn set_aside_line(sessions: &[SessionEntry], id: &str) -> Vec<usize> {
+    let (mut marked, mut seen) = (Vec::new(), std::collections::HashSet::new());
+    let mut next = Some(id);
+    while let Some(id) = next.take().filter(|id| seen.insert(*id)) {
+        let Some(at) = sessions.iter().position(|session| session.id == id) else { break };
+        if sessions[at].set_aside.is_some() { marked.push(at); }
+        next = sessions[at].parent.as_ref().map(|parent| parent.session_id.as_str());
     }
-    false
+    marked
+}
+
+/// [`bring_back`], saved. Most sessions are not set aside: for those the index
+/// is only looked at.
+pub fn bring_back_now(id: &str) -> Result<Vec<String>> {
+    if set_aside_line(&stored()?, id).is_empty() { return Ok(Vec::new()); }
+    edit_file(|edit| Ok(set_aside_line(edit.sessions(), id).into_iter().map(|at| {
+        let session = edit.session(at);
+        session.set_aside = None;
+        session.id.clone()
+    }).collect()))
 }
 
 /// As [`stored_manual_status`]: one that cannot be read is none, and costs nothing else.
@@ -916,10 +922,10 @@ thread_local! {
     /// How often this thread read the index, for tests of what must not (PRO-468).
     pub(crate) static TEST_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// How many sessions this thread copied out of the shared index to read them.
-    pub(crate) static TEST_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How often this thread read and parsed `index.json` from disk (cache misses).
     pub(crate) static TEST_DISK_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many sessions this thread copied out of the shared index to read them.
+    pub(crate) static TEST_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -968,27 +974,23 @@ impl SerializedIndex {
         Ok(Some(Self { sessions, tail, total_len }))
     }
 
-    fn with_delta(&self, file: &mut IndexFile, delta: &SerializeDelta) -> Result<Option<Self>> {
-        if self.sessions.len() != file.sessions.len() {
+    /// These slices after `dirty`, or `None` when they are no longer those of
+    /// `file` and all of it has to be written out again.
+    fn with_delta(&self, file: &mut IndexFile, dirty: &Dirty) -> Result<Option<Self>> {
+        if dirty.all || self.sessions.len() != file.sessions.len() {
             return Ok(None);
         }
-        let (indices, update_tail): (&[usize], bool) = match delta {
-            SerializeDelta::Full => return Ok(None),
-            SerializeDelta::TailOnly => (&[], true),
-            SerializeDelta::Sessions(indices) => (indices.as_slice(), false),
-            SerializeDelta::SessionsAndTail(indices) => (indices.as_slice(), true),
-        };
         let mut sessions = self.sessions.clone();
         let mut total_len = self.total_len;
-        for &idx in indices {
-            let Some(session) = file.sessions.get(idx) else {
+        for &at in &dirty.sessions {
+            let Some(session) = file.sessions.get(at) else {
                 return Ok(None);
             };
             let encoded = serde_json::to_vec(session)?;
-            total_len = total_len - sessions[idx].len() + encoded.len();
-            sessions[idx] = std::sync::Arc::from(encoded);
+            total_len = total_len - sessions[at].len() + encoded.len();
+            sessions[at] = std::sync::Arc::from(encoded);
         }
-        let tail = if update_tail {
+        let tail = if dirty.rest {
             let Some(new_tail) = Self::serialize_tail(file)? else {
                 return Ok(None);
             };
@@ -1000,15 +1002,19 @@ impl SerializedIndex {
         Ok(Some(Self { sessions, tail, total_len }))
     }
 
-    /// Whether `bytes` are exactly these slices, stitched.
-    fn is(&self, bytes: &[u8]) -> bool {
-        let mut rest = bytes;
-        let mut next = |part: &[u8]| rest.strip_prefix(part).map(|left| rest = left).is_some();
-        bytes.len() == self.total_len
-            && next(b"{\"sessions\":[")
-            && self.sessions.iter().enumerate().all(|(i, session)| (i == 0 || next(b",")) && next(session))
-            && next(b"]")
-            && next(&self.tail)
+    /// Whether `bytes` are what [`Self::stitch`] would write, without writing it.
+    fn matches(&self, bytes: &[u8]) -> bool {
+        if bytes.len() != self.total_len { return false; }
+        let Some(mut rest) = bytes.strip_prefix(b"{\"sessions\":[") else { return false };
+        for (at, session) in self.sessions.iter().enumerate() {
+            if at > 0 {
+                let Some(after) = rest.strip_prefix(b",") else { return false };
+                rest = after;
+            }
+            let Some(after) = rest.strip_prefix(&session[..]) else { return false };
+            rest = after;
+        }
+        rest.strip_prefix(b"]").is_some_and(|tail| *tail == self.tail[..])
     }
 
     fn stitch(&self) -> Vec<u8> {
@@ -1027,35 +1033,74 @@ impl SerializedIndex {
     }
 }
 
-enum SerializeDelta {
-    Full,
-    TailOnly,
-    Sessions(Vec<usize>),
-    SessionsAndTail(Vec<usize>),
+/// What a commit changed, so that saving it writes out only that again and
+/// keeps every lookup that still fits. [`commit::Edit`] fills it in by itself.
+#[derive(Default)]
+struct Dirty {
+    /// Anything may have changed, the order and the number of sessions too.
+    all: bool,
+    /// The places of the sessions that changed. None moved, and none has another id.
+    sessions: std::collections::BTreeSet<usize>,
+    /// What the file holds beside the sessions.
+    rest: bool,
+    /// Which log belongs to a tab.
+    logs: bool,
+    ports: PortsIndex,
 }
 
-impl SerializeDelta {
-    const NOTHING: Self = Self::Sessions(Vec::new());
+/// The lookup of port blocks after a commit.
+#[derive(Default)]
+enum PortsIndex {
+    #[default]
+    Same,
+    New(std::sync::Arc<std::sync::OnceLock<workspace_ports::WorkspacePortsIndex>>),
+    /// Built again when somebody asks.
+    Gone,
 }
 
-/// What a change to an open index touched.
-struct Touched {
-    delta: SerializeDelta,
-    /// The lookup that goes with new port assignments. `None`: they are as before.
-    ports: Option<std::sync::Arc<std::sync::OnceLock<workspace_ports::WorkspacePortsIndex>>>,
-    /// Whether a tab may now write another log.
-    reset_logs: bool,
+impl Dirty {
+    fn all() -> Self {
+        Self { all: true, ..Self::default() }
+    }
+
+    fn any(&self) -> bool {
+        self.all || self.rest || !self.sessions.is_empty()
+    }
+}
+
+/// What the disk held when a snapshot was cached, to tell without parsing
+/// whether it still does ([`working_copy_at`]).
+#[derive(Clone)]
+enum Content {
+    /// As another process wrote it.
+    Bytes(std::sync::Arc<[u8]>),
+    /// As this one wrote it: also what the next save starts from. The rest of
+    /// such a snapshot was tidied ([`tidy`]) before it was written.
+    Slices(std::sync::Arc<SerializedIndex>),
+}
+
+impl Content {
+    fn matches(&self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Bytes(known) => known[..] == *bytes,
+            Self::Slices(known) => known.matches(bytes),
+        }
+    }
 }
 
 struct CachedIndex {
     path: PathBuf,
     stamp: Option<super::FileStamp>,
+    snapshot: Snapshot,
+}
+
+/// The index at one moment, with the lookups that fit it.
+#[derive(Clone)]
+struct Snapshot {
     file: std::sync::Arc<IndexFile>,
     by_id: std::sync::Arc<std::collections::HashMap<String, usize>>,
-    workspace_ports_index: std::sync::Arc<std::sync::OnceLock<workspace_ports::WorkspacePortsIndex>>,
-    /// What this process wrote, if it did: `sidebar_order`, `local_sections` and
-    /// `closed_tabs` of `file` are then in order. Not known to a plain reader.
-    serialized: Option<std::sync::Arc<SerializedIndex>>,
+    ports_index: std::sync::Arc<std::sync::OnceLock<workspace_ports::WorkspacePortsIndex>>,
+    content: Content,
 }
 
 static INDEX_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<CachedIndex>>> =
@@ -1065,196 +1110,46 @@ fn build_id_map(sessions: &[SessionEntry]) -> std::collections::HashMap<String, 
     sessions.iter().enumerate().map(|(i, s)| (s.id.clone(), i)).collect()
 }
 
-struct CachedIndexHandle {
-    file: std::sync::Arc<IndexFile>,
-    by_id: std::sync::Arc<std::collections::HashMap<String, usize>>,
-    workspace_ports_index: std::sync::Arc<std::sync::OnceLock<workspace_ports::WorkspacePortsIndex>>,
-}
-
-struct UpdateReuse {
-    by_id: std::sync::Arc<std::collections::HashMap<String, usize>>,
-    workspace_ports_index: std::sync::Arc<std::sync::OnceLock<workspace_ports::WorkspacePortsIndex>>,
-    serialized: std::sync::Arc<SerializedIndex>,
-}
-
-struct SaveOptions {
-    prev_stamp: Option<super::FileStamp>,
-    reuse_by_id: Option<std::sync::Arc<std::collections::HashMap<String, usize>>>,
-    reuse_ports_index: Option<std::sync::Arc<std::sync::OnceLock<workspace_ports::WorkspacePortsIndex>>>,
-    prev_serialized: Option<std::sync::Arc<SerializedIndex>>,
-    dirty: SerializeDelta,
-    already_normalized: bool,
-    reset_log_unchanged: bool,
-}
-
-impl SaveOptions {
-    fn full(prev_stamp: Option<super::FileStamp>) -> Self {
-        Self {
-            prev_stamp,
-            reuse_by_id: None,
-            reuse_ports_index: None,
-            prev_serialized: None,
-            dirty: SerializeDelta::Full,
-            already_normalized: false,
-            reset_log_unchanged: false,
-        }
-    }
-}
-
 type IndexLookup = (std::sync::Arc<IndexFile>, std::sync::Arc<std::collections::HashMap<String, usize>>);
 
 fn load_cached() -> Result<IndexLookup> {
-    let handle = load_cached_full()?;
-    Ok((handle.file, handle.by_id))
+    let snapshot = load_cached_full()?;
+    Ok((snapshot.file, snapshot.by_id))
 }
 
-fn load_cached_full() -> Result<CachedIndexHandle> {
-    let path = file_path()?;
-    Ok(load_cached_handle_with_stamp_at(&path)?.0)
+fn load_cached_full() -> Result<Snapshot> {
+    Ok(load_cached_with_stamp_at(&file_path()?)?.0)
 }
 
-fn load_cached_handle_with_stamp_at(path: &Path) -> Result<(CachedIndexHandle, Option<super::FileStamp>)> {
+fn load_cached_with_stamp_at(path: &Path) -> Result<(Snapshot, Option<super::FileStamp>)> {
     #[cfg(test)]
     TEST_READS.with(|reads| reads.set(reads.get() + 1));
     let stamp = super::file_stamp(path).ok().flatten();
-    {
+    if stamp.is_some() {
         let guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = guard.as_ref() {
-            if cached.path == path && cached.stamp == stamp && stamp.is_some() {
-                return Ok((
-                    CachedIndexHandle {
-                        file: std::sync::Arc::clone(&cached.file),
-                        by_id: std::sync::Arc::clone(&cached.by_id),
-                        workspace_ports_index: std::sync::Arc::clone(&cached.workspace_ports_index),
-                    },
-                    stamp,
-                ));
-            }
+        if let Some(cached) = guard.as_ref().filter(|cached| cached.path == path && cached.stamp == stamp) {
+            return Ok((cached.snapshot.clone(), stamp));
         }
     }
     #[cfg(test)]
     TEST_DISK_READS.with(|reads| reads.set(reads.get() + 1));
-    let parsed = super::read_json_or_quarantine::<IndexFile>(path)?;
-    let by_id = std::sync::Arc::new(build_id_map(&parsed.sessions));
-    let file = std::sync::Arc::new(parsed);
-    let workspace_ports_index = std::sync::Arc::new(std::sync::OnceLock::new());
-    let post_stamp = super::file_stamp(path).ok().flatten();
+    let (parsed, bytes) = super::read_json_bytes_or_quarantine::<IndexFile>(path)?.unwrap_or_default();
+    let snapshot = Snapshot {
+        by_id: std::sync::Arc::new(build_id_map(&parsed.sessions)),
+        file: std::sync::Arc::new(parsed),
+        ports_index: Default::default(),
+        content: Content::Bytes(bytes.into()),
+    };
     // Replaced while it was read, it is not known which of the two this is.
     // Kept under the new one's stamp, the old list would be shown until the
     // next save.
-    if post_stamp.is_some() && post_stamp == stamp {
+    if stamp.is_some() && super::file_stamp(path).ok().flatten() == stamp {
         let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(CachedIndex {
-            path: path.to_path_buf(),
-            stamp: post_stamp,
-            file: std::sync::Arc::clone(&file),
-            by_id: std::sync::Arc::clone(&by_id),
-            workspace_ports_index: std::sync::Arc::clone(&workspace_ports_index),
-            serialized: None,
-        });
+        *guard = Some(CachedIndex { path: path.to_path_buf(), stamp, snapshot: snapshot.clone() });
     }
-    Ok((
-        CachedIndexHandle {
-            file,
-            by_id,
-            workspace_ports_index,
-        },
-        post_stamp,
-    ))
-}
-
-fn load_cached_with_stamp_at(path: &Path) -> Result<(IndexLookup, Option<super::FileStamp>)> {
-    let (handle, stamp) = load_cached_handle_with_stamp_at(path)?;
-    Ok(((handle.file, handle.by_id), stamp))
-}
-
-/// The index as it stands on the disk, to change under the cross-process write
-/// lock. Reuses `INDEX_CACHE` when the disk still holds what this process wrote.
-/// A stamp is not enough to tell: another process may have saved within the same
-/// tick of the clock, and building on what it replaced would undo its change. So
-/// the bytes are compared, which costs far less than parsing them. A corrupt
-/// index is an error here, never quarantined and overwritten.
-fn load_for_update_at(path: &Path) -> Result<OpenIndex> {
-    #[cfg(test)]
-    TEST_READS.with(|reads| reads.set(reads.get() + 1));
-    let stamp = super::file_stamp(path)?;
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error.into()),
-    };
-    if bytes.is_empty() { return Ok(OpenIndex::new(IndexFile::default(), stamp, None)); }
-    let known = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-        .filter(|cached| cached.path == path)
-        .and_then(|cached| cached.serialized.as_ref().map(|serialized| (std::sync::Arc::clone(&cached.file), UpdateReuse {
-            by_id: std::sync::Arc::clone(&cached.by_id),
-            workspace_ports_index: std::sync::Arc::clone(&cached.workspace_ports_index),
-            serialized: std::sync::Arc::clone(serialized),
-        })));
-    if let Some((file, reuse)) = known.filter(|(_, reuse)| reuse.serialized.is(&bytes)) {
-        return Ok(OpenIndex::new((*file).clone(), stamp, Some(reuse)));
-    }
-    #[cfg(test)]
-    TEST_DISK_READS.with(|reads| reads.set(reads.get() + 1));
-    let file = serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?;
-    Ok(OpenIndex::new(file, stamp, None))
-}
-
-/// A working copy of the index, and what was touched in it since it was read.
-struct OpenIndex {
-    file: IndexFile,
-    prev_stamp: Option<super::FileStamp>,
-    /// What of the last write still holds, so far as nothing touched it.
-    reuse: Option<UpdateReuse>,
-    /// Sessions came, went or moved, or something else than what follows changed.
-    all: bool,
-    sessions: std::collections::BTreeSet<usize>,
-    tail: bool,
-    reset_logs: bool,
-}
-
-impl OpenIndex {
-    fn new(file: IndexFile, prev_stamp: Option<super::FileStamp>, reuse: Option<UpdateReuse>) -> Self {
-        Self { file, prev_stamp, reuse, all: false, sessions: Default::default(), tail: false, reset_logs: false }
-    }
-
-    /// Where each session is, unless that is not known without looking.
-    fn by_id(&self) -> Option<std::sync::Arc<std::collections::HashMap<String, usize>>> {
-        self.reuse.as_ref().filter(|_| !self.all).map(|reuse| std::sync::Arc::clone(&reuse.by_id))
-    }
-
-    fn index_of(&self, session_id: &str) -> Option<usize> {
-        session_index(&self.file.sessions, self.by_id().as_deref(), session_id)
-    }
-
-    fn touch(&mut self, touched: Touched) {
-        match touched.delta {
-            SerializeDelta::Full => self.all = true,
-            SerializeDelta::TailOnly => self.tail = true,
-            SerializeDelta::Sessions(at) => self.sessions.extend(at),
-            SerializeDelta::SessionsAndTail(at) => { self.sessions.extend(at); self.tail = true; }
-        }
-        if let (Some(ports), Some(reuse)) = (touched.ports, &mut self.reuse) { reuse.workspace_ports_index = ports; }
-        self.reset_logs |= touched.reset_logs;
-    }
-
-    fn save_at(self, path: &Path) -> Result<()> {
-        let Self { file, prev_stamp, reuse, all, sessions, tail, reset_logs } = self;
-        let Some(reuse) = reuse.filter(|_| !all) else {
-            return save_file_with_options_at(path, file, SaveOptions { reset_log_unchanged: !all && !reset_logs, ..SaveOptions::full(prev_stamp) });
-        };
-        let sessions = sessions.into_iter().collect();
-        save_file_with_options_at(path, file, SaveOptions {
-            prev_stamp,
-            reuse_by_id: Some(reuse.by_id),
-            reuse_ports_index: Some(reuse.workspace_ports_index),
-            prev_serialized: Some(reuse.serialized),
-            dirty: if tail { SerializeDelta::SessionsAndTail(sessions) } else { SerializeDelta::Sessions(sessions) },
-            // Only a list that this process wrote is reused, and it puts each in order.
-            already_normalized: true,
-            reset_log_unchanged: !reset_logs,
-        })
-    }
+    // For the same reason with the stamp from before: at worst the caller
+    // looks once more than it had to.
+    Ok((snapshot, stamp))
 }
 
 #[cfg(test)]
@@ -1265,7 +1160,7 @@ fn load_file() -> Result<IndexFile> {
 /// A copy of the whole index, to change. A reader borrows from [`load_cached`].
 #[cfg(test)]
 fn load_file_at(path: &Path) -> Result<IndexFile> {
-    let file = load_cached_handle_with_stamp_at(path)?.0.file;
+    let file = load_cached_with_stamp_at(path)?.0.file;
     count_copies(file.sessions.len());
     Ok((*file).clone())
 }
@@ -1298,73 +1193,96 @@ pub fn revision() -> u64 {
     REVISION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn save_file_with_options_at(path: &Path, mut file: IndexFile, opts: SaveOptions) -> Result<()> {
-    if !opts.already_normalized {
-        if let Some(order) = &mut file.sidebar_order {
-            reconcile_sidebar_sessions(&mut order.sessions, &file.sessions);
-        }
-        if !file.local_sections.is_empty() {
-            local_sections::prune(&mut file);
-        }
-        if !file.closed_tabs.is_empty() {
-            // A closed tab goes with its session: there is nothing left to reopen it into.
-            let IndexFile { sessions, closed_tabs, .. } = &mut file;
-            let live_ids: std::collections::HashSet<&str> =
-                sessions.iter().map(|session| session.id.as_str()).collect();
-            closed_tabs.retain(|closed| live_ids.contains(closed.session_id.as_str()));
-        }
-    }
-    let next_serialized = if opts.already_normalized {
-        match opts.prev_serialized.as_deref() {
-            Some(prev) => match prev.with_delta(&mut file, &opts.dirty)? {
-                Some(updated) => Some(updated),
-                None => SerializedIndex::build(&mut file)?,
-            },
-            None => SerializedIndex::build(&mut file)?,
-        }
-    } else {
-        SerializedIndex::build(&mut file)?
+/// What a commit starts from.
+struct Base {
+    stamp: Option<super::FileStamp>,
+    /// The cached snapshot the working copy is a copy of, when it is one.
+    snapshot: Option<Snapshot>,
+}
+
+/// The index as it stands on the disk, to change under the write lock. A stamp
+/// is not enough here: another process may have saved twice within one tick of
+/// the clock, and building on what it replaced would undo its change. The bytes
+/// are read and compared instead, which costs far less than parsing them.
+fn working_copy_at(path: &Path) -> Result<(IndexFile, Base)> {
+    #[cfg(test)]
+    TEST_READS.with(|reads| reads.set(reads.get() + 1));
+    let stamp = super::file_stamp(path)?;
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
     };
-    let bytes = match &next_serialized {
-        Some(serialized) => serialized.stitch(),
-        None => {
-            let capacity_hint = opts
-                .prev_stamp
-                .map(|s| (s.len() as usize).saturating_add(4096))
-                .unwrap_or(0);
-            let mut buf = Vec::with_capacity(capacity_hint);
-            serde_json::to_writer(&mut buf, &file)?;
-            buf
-        }
+    if bytes.is_empty() { return Ok((IndexFile::default(), Base { stamp, snapshot: None })); }
+    let cached = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .filter(|cached| cached.path == path).map(|cached| cached.snapshot.clone());
+    if let Some(snapshot) = cached.filter(|snapshot| snapshot.content.matches(&bytes)) {
+        return Ok(((*snapshot.file).clone(), Base { stamp, snapshot: Some(snapshot) }));
+    }
+    #[cfg(test)]
+    TEST_DISK_READS.with(|reads| reads.set(reads.get() + 1));
+    // Not set aside when it cannot be read, as a plain reader does: that would
+    // write a new list over real data.
+    let file = serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?;
+    Ok((file, Base { stamp, snapshot: None }))
+}
+
+/// Drop what refers to sessions that are gone.
+fn tidy(file: &mut IndexFile) {
+    if let Some(order) = &mut file.sidebar_order {
+        reconcile_sidebar_sessions(&mut order.sessions, &file.sessions);
+    }
+    if !file.local_sections.is_empty() {
+        local_sections::prune(file);
+    }
+    if !file.closed_tabs.is_empty() {
+        // A closed tab goes with its session: there is nothing left to reopen it into.
+        let IndexFile { sessions, closed_tabs, .. } = file;
+        let live_ids: std::collections::HashSet<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+        closed_tabs.retain(|closed| live_ids.contains(closed.session_id.as_str()));
+    }
+}
+
+/// Write `file`, which is what `base` was with the changes `dirty` names.
+fn save_file_at(path: &Path, mut file: IndexFile, base: Base, dirty: Dirty) -> Result<()> {
+    // After a change to everything, nothing that fitted before is known to fit.
+    let known = base.snapshot.filter(|_| !dirty.all);
+    let slices = known.as_ref().and_then(|known| match &known.content {
+        Content::Slices(slices) => Some(slices),
+        Content::Bytes(_) => None,
+    });
+    if slices.is_none() || dirty.rest { tidy(&mut file); }
+    let slices = match slices.map(|slices| slices.with_delta(&mut file, &dirty)).transpose()?.flatten() {
+        Some(slices) => Some(slices),
+        None => SerializedIndex::build(&mut file)?,
+    };
+    let bytes = match &slices {
+        Some(slices) => slices.stitch(),
+        None => serde_json::to_vec(&file)?,
     };
     super::write_atomic_bytes(path, &bytes, false)?;
     #[cfg(test)]
     TEST_WRITES.with(|writes| writes.set(writes.get() + 1));
     let post_stamp = super::file_stamp(path).ok().flatten();
-    if opts.reset_log_unchanged {
-        super::refresh_log_path_cache_stamp(path, opts.prev_stamp, post_stamp);
-    } else {
+    if dirty.all || dirty.logs {
         super::sync_log_path_cache_from_index(path, post_stamp, &file.sessions, &file.closed_tabs);
+    } else {
+        super::refresh_log_path_cache_stamp(path, base.stamp, post_stamp);
     }
-    {
-        let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = post_stamp.map(|stamp| {
-            let by_id = opts
-                .reuse_by_id
-                .unwrap_or_else(|| std::sync::Arc::new(build_id_map(&file.sessions)));
-            let workspace_ports_index = opts
-                .reuse_ports_index
-                .unwrap_or_else(|| std::sync::Arc::new(std::sync::OnceLock::new()));
-            CachedIndex {
-                path: path.to_path_buf(),
-                stamp: Some(stamp),
-                file: std::sync::Arc::new(file),
-                by_id,
-                workspace_ports_index,
-                serialized: next_serialized.map(std::sync::Arc::new),
-            }
-        });
-    }
+    let by_id = known.as_ref().map(|known| std::sync::Arc::clone(&known.by_id));
+    let ports_index = match dirty.ports {
+        PortsIndex::Same => known.map(|known| known.ports_index),
+        PortsIndex::New(index) => Some(index),
+        PortsIndex::Gone => None,
+    };
+    let snapshot = Snapshot {
+        by_id: by_id.unwrap_or_else(|| std::sync::Arc::new(build_id_map(&file.sessions))),
+        file: std::sync::Arc::new(file),
+        ports_index: ports_index.unwrap_or_default(),
+        content: slices.map_or_else(|| Content::Bytes(bytes.into()), |slices| Content::Slices(slices.into())),
+    };
+    *INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+        post_stamp.map(|stamp| CachedIndex { path: path.to_path_buf(), stamp: Some(stamp), snapshot });
     REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
@@ -1402,42 +1320,19 @@ fn with_file_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
     with_locked_path(|_| f())
 }
 
+/// Change anything in the index. What changes only some sessions or only what
+/// is kept beside them goes through [`edit_file`] or [`try_session`]: they
+/// write out, and copy to go back to, no more than that.
 fn update_file<R>(f: impl FnOnce(&mut IndexFile) -> Result<R>) -> Result<R> {
     let path = file_path()?;
     commit::whole(&path, &path.with_extension("lock"), TRANSACTION_TIMEOUT, f)
 }
 
-/// Update for mutators that never add, remove, or reorder sessions, never
-/// change any session's `id` or `cwd`, and never edit `local_sections`
-/// or `workspace_ports`. Skips port relocation, writes
-/// anew only what `f` says it touched, and preserves cached `by_id` and
-/// `workspace_ports_index` across the write. Touching nothing saves nothing.
-fn update_file_preserve_sessions<R>(
-    reset_log_unchanged: bool,
-    f: impl FnOnce(&mut IndexFile, Option<&std::collections::HashMap<String, usize>>) -> Result<(R, SerializeDelta)>,
-) -> Result<R> {
+/// Change what `f` asks its [`commit::Edit`] for, and nothing else. When it
+/// asks for nothing, nothing is saved.
+fn edit_file<R>(f: impl FnOnce(&mut commit::Edit) -> Result<R>) -> Result<R> {
     let path = file_path()?;
-    commit::part(&path, &path.with_extension("lock"), TRANSACTION_TIMEOUT, |open| {
-        let by_id = open.by_id();
-        let (r, delta) = f(&mut open.file, by_id.as_deref())?;
-        Ok((r, Touched { delta, ports: None, reset_logs: !reset_log_unchanged }))
-    })
-}
-
-fn session_index(
-    sessions: &[SessionEntry],
-    by_id: Option<&std::collections::HashMap<String, usize>>,
-    session_id: &str,
-) -> Option<usize> {
-    if let Some(map) = by_id {
-        if let Some(&idx) = map.get(session_id) {
-            if sessions.get(idx).is_some_and(|s| s.id == session_id) {
-                return Some(idx);
-            }
-        }
-        return None;
-    }
-    sessions.iter().position(|s| s.id == session_id)
+    commit::edit(&path, &path.with_extension("lock"), TRANSACTION_TIMEOUT, f)
 }
 
 /// Whether this version can read `bytes` as the sessions' index.
@@ -1517,8 +1412,8 @@ pub(crate) fn with_cached_sessions<R>(
     // write can only force one harmless refresh, never pair stale entries with a
     // newer revision.
     let rev = revision();
-    let ((file, _), stamp) = load_cached_with_stamp_at(&path)?;
-    f(&path, stamp, rev, &file.sessions)
+    let (snapshot, stamp) = load_cached_with_stamp_at(&path)?;
+    f(&path, stamp, rev, &snapshot.file.sessions)
 }
 
 /// Replace the sessions. What the file holds besides them (tab layouts,
@@ -1528,12 +1423,10 @@ pub(crate) fn with_cached_sessions<R>(
 pub fn save(sessions: &[SessionEntry]) -> Result<()> {
     // The sessions are written whatever the file held before, as they always were.
     with_locked_path(|path| {
-        let (mut file, prev_stamp) = match load_cached_handle_with_stamp_at(path) {
-            Ok((handle, stamp)) => ((*handle.file).clone(), stamp),
-            Err(_) => (IndexFile::default(), None),
-        };
+        let stamp = super::file_stamp(path).ok().flatten();
+        let mut file = load_file_at(path).unwrap_or_default();
         file.sessions = sessions.to_vec();
-        save_file_with_options_at(path, file, SaveOptions::full(prev_stamp))
+        save_file_at(path, file, Base { stamp, snapshot: None }, Dirty::all())
     })
 }
 
@@ -1656,7 +1549,8 @@ pub fn sidebar_order() -> Result<SidebarOrder> {
 }
 
 pub fn set_sidebar_order(patch: SidebarOrderPatch) -> Result<SidebarOrder> {
-    update_file_preserve_sessions(true, |file, _| {
+    edit_file(|edit| {
+        let file = edit.rest();
         // Read after acquiring the index lock so a waiting drop sees newly attached projects.
         let attached = super::projects::list()?.0;
         // Seed only once, in this transaction, so enabling custom order keeps the
@@ -1688,7 +1582,7 @@ pub fn set_sidebar_order(patch: SidebarOrderPatch) -> Result<SidebarOrder> {
             merge_sidebar_order(&mut order.projects, projects);
         }
         order.revision = order.revision.saturating_add(1);
-        Ok((order.clone(), SerializeDelta::TailOnly))
+        Ok(order.clone())
     })
 }
 
@@ -1702,48 +1596,46 @@ pub fn set_sidebar_order(patch: SidebarOrderPatch) -> Result<SidebarOrder> {
 pub fn set_tab_layout(workspace: &str, mut layout: TabLayout) -> Result<Vec<SessionEntry>> {
     let mut seen = std::collections::HashSet::new();
     layout.order.retain(|key| seen.insert(key.clone()));
-    update_file_preserve_sessions(true, |file, _| {
+    edit_file(|edit| {
         let rank: std::collections::HashMap<&str, usize> =
             layout.order.iter().enumerate().filter_map(|(at, key)| key.strip_prefix(AGENT_TAB).map(|id| (id, at))).collect();
-        let mut moved = Vec::new();
-        let mut moved_indices = Vec::new();
-        for (idx, session) in file.sessions.iter_mut().enumerate() {
-            let before: Vec<String> = session.tabs.iter().map(|tab| tab.id.clone()).collect();
+        let place = |tab: &TabEntry| rank.get(tab.id.as_str()).copied().unwrap_or(usize::MAX);
+        let out_of_place: Vec<usize> = edit.sessions().iter().enumerate()
+            .filter(|(_, session)| !session.tabs.is_sorted_by_key(place)).map(|(at, _)| at).collect();
+        let moved = out_of_place.into_iter().map(|at| {
+            let session = edit.session(at);
             // Stable: tabs the layout does not name keep their places after the ones it does.
-            session.tabs.sort_by_key(|tab| rank.get(tab.id.as_str()).copied().unwrap_or(usize::MAX));
-            if session.tabs.iter().map(|tab| &tab.id).ne(before.iter()) {
-                moved.push(session.clone());
-                moved_indices.push(idx);
-            }
-        }
+            session.tabs.sort_by_key(place);
+            session.clone()
+        }).collect();
+        let layouts = &mut edit.rest().workspace_tabs;
         if layout.is_empty() {
-            file.workspace_tabs.remove(workspace);
+            layouts.remove(workspace);
         } else {
-            file.workspace_tabs.insert(workspace.to_string(), layout);
+            layouts.insert(workspace.to_string(), layout);
         }
-        Ok((moved, SerializeDelta::SessionsAndTail(moved_indices)))
+        Ok(moved)
     })
 }
 
 /// Explicit legacy layout cleanup. Window startup must retain owner shells.
 #[cfg_attr(not(test), expect(dead_code, reason = "Preserve the explicit layout maintenance API; desktop attachment must not call it."))]
 pub fn forget_shell_tabs() -> Result<()> {
-    update_file_preserve_sessions(true, |file, _| {
-        let mut changed = false;
-        for layout in file.workspace_tabs.values_mut() {
-            let before = layout.order.len() + layout.pinned.len() + layout.muted.len() + layout.titles.len();
-            let shell = |key: &String| key.starts_with(SHELL_TAB);
+    edit_file(|edit| {
+        let shell = |key: &String| key.starts_with(SHELL_TAB);
+        let names_one = |layout: &TabLayout| {
+            layout.order.iter().chain(&layout.pinned).chain(&layout.muted).chain(layout.titles.keys()).any(shell)
+        };
+        if !edit.file().workspace_tabs.values().any(names_one) { return Ok(()); }
+        let layouts = &mut edit.rest().workspace_tabs;
+        for layout in layouts.values_mut() {
             layout.order.retain(|key| !shell(key));
             layout.pinned.retain(|key| !shell(key));
             layout.muted.retain(|key| !shell(key));
             layout.titles.retain(|key, _| !shell(key));
-            changed |= before != layout.order.len() + layout.pinned.len() + layout.muted.len() + layout.titles.len();
         }
-        if !changed {
-            return Ok(((), SerializeDelta::NOTHING));
-        }
-        file.workspace_tabs.retain(|_, layout| !layout.is_empty());
-        Ok(((), SerializeDelta::TailOnly))
+        layouts.retain(|_, layout| !layout.is_empty());
+        Ok(())
     })
 }
 
@@ -1751,13 +1643,12 @@ pub fn forget_shell_tabs() -> Result<()> {
 /// reader arranged for the shell (its place in the row, a pin, a mute, a
 /// title) is the tab's from here on. Returns whether any layout named it.
 pub fn shell_became_tab(pane: &str, tab_id: &str) -> Result<bool> {
-    update_file_preserve_sessions(true, |file, _| {
+    edit_file(|edit| {
         let (shell, tab) = (format!("{SHELL_TAB}{pane}"), format!("{AGENT_TAB}{tab_id}"));
-        let mut renamed = false;
-        for layout in file.workspace_tabs.values_mut() {
-            renamed |= layout.rename(&shell, &tab);
-        }
-        Ok((renamed, if renamed { SerializeDelta::TailOnly } else { SerializeDelta::NOTHING }))
+        // Most agents start in a tab nobody arranged: nothing is written for them.
+        if !edit.file().workspace_tabs.values().any(|layout| layout.clone().rename(&shell, &tab)) { return Ok(false); }
+        for layout in edit.rest().workspace_tabs.values_mut() { layout.rename(&shell, &tab); }
+        Ok(true)
     })
 }
 
@@ -1765,12 +1656,10 @@ pub fn shell_became_tab(pane: &str, tab_id: &str) -> Result<bool> {
 /// returns the tabs (session id, tab id) whose logs nothing refers to any
 /// more: this one when it is not kept, and the closed tabs it pushed out.
 pub fn close_tab(session_id: &str, tab_id: &str, keep: bool) -> Result<Vec<(String, String)>> {
-    update_file_preserve_sessions(false, |file, by_id| {
-        let idx = session_index(&file.sessions, by_id, session_id)
-            .ok_or_else(|| anyhow!("session {session_id} not found"))?;
-        let session = &mut file.sessions[idx];
+    edit_file(|edit| {
+        let session = edit.session_by_id(session_id).ok_or_else(|| anyhow!("session {session_id} not found"))?;
         let Some(at) = session.tabs.iter().position(|tab| tab.id == tab_id) else {
-            return Ok((Vec::new(), SerializeDelta::NOTHING));
+            return Ok(Vec::new());
         };
         session.modified = now();
         let tab = session.tabs.remove(at);
@@ -1778,13 +1667,14 @@ pub fn close_tab(session_id: &str, tab_id: &str, keep: bool) -> Result<Vec<(Stri
             session.active_tab = session.tabs.last().map(|t| t.id.clone());
         }
         if !keep {
-            return Ok((vec![(session_id.to_string(), tab.id)], SerializeDelta::Sessions(vec![idx])));
+            return Ok(vec![(session_id.to_string(), tab.id)]);
         }
-        file.closed_tabs.push(ClosedTab { session_id: session_id.to_string(), tab, closed_at: now() });
-        let mine = file.closed_tabs.iter().filter(|closed| closed.session_id == session_id).count();
+        let closed_tabs = edit.closed_tabs();
+        closed_tabs.push(ClosedTab { session_id: session_id.to_string(), tab, closed_at: now() });
+        let mine = closed_tabs.iter().filter(|closed| closed.session_id == session_id).count();
         let mut over = mine.saturating_sub(CLOSED_TABS_KEPT);
         let mut dropped = Vec::new();
-        file.closed_tabs.retain(|closed| {
+        closed_tabs.retain(|closed| {
             if over == 0 || closed.session_id != session_id {
                 return true;
             }
@@ -1792,7 +1682,7 @@ pub fn close_tab(session_id: &str, tab_id: &str, keep: bool) -> Result<Vec<(Stri
             dropped.push((closed.session_id.clone(), closed.tab.id.clone()));
             false
         });
-        Ok((dropped, SerializeDelta::SessionsAndTail(vec![idx])))
+        Ok(dropped)
     })
 }
 
@@ -1804,24 +1694,21 @@ pub fn is_closed_tab(session_id: &str, tab_id: &str) -> Result<bool> {
 /// Put a closed tab back into its session, as its active tab. Its log and the
 /// agent's own conversation were never touched, so it resumes where it was.
 pub fn reopen_tab(session_id: &str, tab_id: &str) -> Result<TabEntry> {
-    update_file_preserve_sessions(false, |file, by_id| {
-        let at = file
-            .closed_tabs
-            .iter()
+    edit_file(|edit| {
+        let at = edit.file().closed_tabs.iter()
             .position(|closed| closed.session_id == session_id && closed.tab.id == tab_id)
             .ok_or_else(|| anyhow!("tab {tab_id} is not a closed tab of session {session_id}"))?;
-        let idx = session_index(&file.sessions, by_id, session_id)
-            .ok_or_else(|| anyhow!("session {session_id} not found"))?;
-        let session = &mut file.sessions[idx];
-        let mut tab = file.closed_tabs.remove(at).tab;
+        if edit.position(session_id).is_none() { return Err(anyhow!("session {session_id} not found")); }
+        let mut tab = edit.closed_tabs().remove(at).tab;
         // Nothing ran while it was closed, and the pane it lived in went with it.
         tab.status = TabStatus::Idle;
         tab.lose_pane();
+        let session = edit.session_by_id(session_id).expect("looked up above");
         session.tabs.retain(|other| other.id != tab.id);
         session.tabs.push(tab.clone());
         session.active_tab = Some(tab.id.clone());
         session.modified = now();
-        Ok((tab, SerializeDelta::SessionsAndTail(vec![idx])))
+        Ok(tab)
     })
 }
 
@@ -1837,12 +1724,9 @@ pub fn find(session_id: &str) -> Result<Option<SessionEntry>> {
     by_id.get(session_id).and_then(|&at| sessions.get(at)).map(|session| sessions.whole(session)).transpose()
 }
 
-fn snapshot_session_reset_logs(session: &SessionEntry) -> Vec<(String, Option<serde_json::Value>)> {
-    session
-        .tabs
-        .iter()
-        .filter_map(|tab| tab.unknown.get("resetLogId").map(|v| (tab.id.clone(), Some(v.clone()))))
-        .collect()
+/// The logs a session's tabs were reset to, by tab.
+fn snapshot_session_reset_logs(session: &SessionEntry) -> Vec<(&str, &serde_json::Value)> {
+    session.tabs.iter().filter_map(|tab| tab.unknown.get("resetLogId").map(|log| (tab.id.as_str(), log))).collect()
 }
 
 pub fn update_session<R>(session_id: &str, f: impl FnOnce(&mut SessionEntry) -> Result<R>) -> Result<R> {
@@ -1865,12 +1749,11 @@ pub(super) fn try_session<R>(session_id: &str, f: impl FnOnce(&mut SessionEntry)
 /// ([`TabEntry::parked`]). Neither is something done in the session, so
 /// neither changes when it was last modified.
 pub fn set_parked(session_id: &str, tab_id: &str, parked: bool) -> Result<()> {
-    update_file_preserve_sessions(true, |file, by_id| {
-        let at = session_index(&file.sessions, by_id, session_id);
-        let tab = at.and_then(|at| file.sessions[at].tab_mut(tab_id)).filter(|tab| tab.parked != parked);
-        let changed = tab.map(|tab| tab.parked = parked).and(at);
-        Ok(((), SerializeDelta::Sessions(changed.into_iter().collect())))
+    try_session(session_id, |session| {
+        if let Some(tab) = session.tab_mut(tab_id) { tab.parked = parked; }
+        Ok(())
     })
+    .map(|_| ())
 }
 
 /// Read state is not conversation activity: preserve its dashboard position.
@@ -1894,19 +1777,16 @@ pub fn set_tabs_unread(tabs: &[UnreadTab], unread: bool) -> Result<Vec<SessionEn
     for tab in tabs {
         requested.entry(&tab.session_id).or_default().insert(&tab.tab_id);
     }
-    update_file_preserve_sessions(true, |file, by_id| {
-        let mut matched: Vec<(usize, std::collections::HashSet<&str>)> = Vec::with_capacity(requested.len());
+    edit_file(|edit| {
+        let mut matched = Vec::with_capacity(requested.len());
         for (session_id, tab_ids) in requested {
-            let idx = session_index(&file.sessions, by_id, session_id)
-                .ok_or_else(|| anyhow!("session {session_id} not found"))?;
-            matched.push((idx, tab_ids));
+            matched.push((edit.position(session_id).ok_or_else(|| anyhow!("session {session_id} not found"))?, tab_ids));
         }
-        // Preserve `file.sessions` order for the returned changed rows.
-        matched.sort_unstable_by_key(|(idx, _)| *idx);
+        // The changed rows are returned in the order the index has them.
+        matched.sort_unstable_by_key(|(at, _)| *at);
         let mut changed = Vec::new();
-        let mut changed_indices = Vec::new();
-        for (idx, mut tab_ids) in matched {
-            let session = &mut file.sessions[idx];
+        for (at, mut tab_ids) in matched {
+            let session = edit.session(at);
             let mut dirty = false;
             for tab in &mut session.tabs {
                 if !tab_ids.remove(tab.id.as_str()) { continue; }
@@ -1917,23 +1797,19 @@ pub fn set_tabs_unread(tabs: &[UnreadTab], unread: bool) -> Result<Vec<SessionEn
                 }
             }
             if let Some(missing) = tab_ids.into_iter().next() { return Err(anyhow!("tab {missing} not found")); }
-            if dirty {
-                changed.push(session.clone());
-                changed_indices.push(idx);
-            }
+            if dirty { changed.push(session.clone()); }
         }
-        // Project before saving so a projection failure cannot report an
-        // error after the transaction has already committed.
-        if !changed.is_empty() { super::message_activity::project(&mut changed)?; }
-        Ok((changed, SerializeDelta::Sessions(changed_indices)))
+        // Projected here, so that a failure cannot be reported for a change
+        // that was saved all the same.
+        super::message_activity::project(&mut changed)?;
+        Ok(changed)
     })
 }
 
 pub fn update_tab<R>(session_id: &str, tab_id: &str, f: impl FnOnce(&mut TabEntry) -> Result<R>) -> Result<R> {
     update_session(session_id, |s| {
-        let modified = s.modified.clone();
         let t = s.tab_mut(tab_id).ok_or_else(|| anyhow!("tab {tab_id} not found"))?;
-        t.modified = modified;
+        t.modified = now();
         f(t)
     })
 }

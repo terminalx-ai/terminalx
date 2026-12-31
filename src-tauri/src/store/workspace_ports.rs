@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 use anyhow::{bail, ensure, Result};
-use super::{IndexFile, SerializeDelta, SessionEntry, Touched};
+use super::{IndexFile, SessionEntry};
 
 const FIRST: u16 = 20000;
 const LAST: u16 = 49000;
@@ -210,7 +210,7 @@ fn first_port(cwd: &str) -> Result<Option<u16>> {
     {
         let cached = super::load_cached_full()?;
         let ports_index = cached
-            .workspace_ports_index
+            .ports_index
             .get_or_init(|| WorkspacePortsIndex::build(&cached.file));
         match ports_index.closest_workspace(&canon_cwd) {
             None => return Ok(None),
@@ -226,27 +226,22 @@ fn first_port(cwd: &str) -> Result<Option<u16>> {
     // Cold miss (unallocated workspace, stale entries to prune, or corrupt port
     // map): acquire the cross-process index lock, re-check against the latest
     // committed snapshot, and allocate/persist if needed.
-    let path = super::file_path()?;
-    super::commit::part(&path, &path.with_extension("lock"), super::TRANSACTION_TIMEOUT, |open| {
+    super::edit_file(|edit| {
         #[cfg(test)]
         TEST_LOCKED_PORT_CALLS.with(|count| count.set(count.get() + 1));
 
-        // The lookup of the last write holds until sessions come, go or move.
-        let known = open.reuse.as_ref().filter(|_| !open.all).map(|reuse| Arc::clone(&reuse.workspace_ports_index)).unwrap_or_default();
-        let ports_index = known.get_or_init(|| WorkspacePortsIndex::build(&open.file));
+        let known = edit.ports_index().unwrap_or_default();
+        let ports_index = known.get_or_init(|| WorkspacePortsIndex::build(edit.file()));
         let Some(workspace) = ports_index.closest_workspace(&canon_cwd) else {
-            return Ok((None, Touched { delta: SerializeDelta::NOTHING, ports: None, reset_logs: false }));
+            return Ok(None);
         };
-        let workspaces = Arc::clone(&ports_index.workspaces);
-        let previous = open.file.workspace_ports.clone();
-        open.file.workspace_ports.retain(|path, _| workspaces.canonical_set.contains(path));
-        let first = allocate(&mut open.file.workspace_ports, workspace)?;
-        let (delta, ports) = if open.file.workspace_ports == previous { (SerializeDelta::NOTHING, None) } else {
-            let next = OnceLock::new();
-            let _ = next.set(WorkspacePortsIndex { workspaces, ports_clean: true });
-            (SerializeDelta::TailOnly, Some(Arc::new(next)))
-        };
-        Ok((Some(first), Touched { delta, ports, reset_logs: false }))
+        let mut blocks = edit.file().workspace_ports.clone();
+        blocks.retain(|path, _| ports_index.workspaces.canonical_set.contains(path));
+        let first = allocate(&mut blocks, workspace)?;
+        if blocks != edit.file().workspace_ports {
+            edit.port_blocks(blocks, WorkspacePortsIndex { workspaces: Arc::clone(&ports_index.workspaces), ports_clean: true });
+        }
+        Ok(Some(first))
     })
 }
 

@@ -8676,9 +8676,7 @@ impl SessionManager {
     /// A session that wants the person is no longer set aside. Done here and
     /// not in a window: a question can come and go with none open.
     pub(crate) fn bring_back(&self, session_id: &str) {
-        // Most sessions are not: nothing is written for them.
-        if !index::stored().is_ok_and(|sessions| index::is_set_aside(&sessions, session_id)) { return; }
-        match index::update(|sessions| Ok(index::bring_back(sessions, session_id))) {
+        match index::bring_back_now(session_id) {
             Ok(back) => for id in back {
                 if let Ok(session) = index::get(&id) { self.sink.emit("session_updated", &session); }
             },
