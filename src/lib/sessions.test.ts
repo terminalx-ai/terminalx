@@ -555,6 +555,17 @@ describe("resting navigation", () => {
   });
 });
 
+it("takes the kept pastes of a deleted chat along, and leaves those of an archived one", async () => {
+  const drafts = await import("@/lib/composerDrafts");
+  const tab = { id: "tab-of-deleted", title: "", harness: "claude", model: "", permissionMode: "auto", status: "idle", created: "", modified: "" } as SessionEntry["tabs"][number];
+  sessions.upsertSession({ ...attached, id: "deleted", tabs: [tab] });
+  drafts.stashSessionDraft(tab.id, "Put aside");
+  sessions.patchSession("deleted", { archived: true });
+  expect(drafts.listSessionStashes(tab.id)).toHaveLength(1);
+  sessions.removeSessions(["deleted"]);
+  expect(drafts.listSessionStashes(tab.id)).toEqual([]);
+});
+
 it("retains newer message time when delayed metadata events and refreshes arrive", async () => {
   const latest = "2026-10-05T00:00:00Z";
   mocks.listeners.get("session_updated")?.({ payload: { ...attached, lastMessageAt: latest } });

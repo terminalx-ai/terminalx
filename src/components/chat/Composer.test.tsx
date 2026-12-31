@@ -2486,3 +2486,48 @@ describe("composer textarea scrollbar gating", () => {
   });
 });
 
+describe("a paste or a stash the window cannot keep", () => {
+  const drafts = () => import("@/lib/composerDrafts");
+  function Field({ id }: { id: string }) {
+    const [draft, setDraft] = useState("");
+    return <Composer tab={{ ...tab, id }} draft={draft} onDraftChange={setDraft} working={false} onSend={vi.fn()} onStop={vi.fn()} onConfigure={vi.fn()} />;
+  }
+  const said = () => screen.queryByTestId("composer-draft-unkept")?.textContent ?? null;
+  const type = (value: string) => fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+  const stash = () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", ctrlKey: true });
+  afterEach(async () => { vi.restoreAllMocks(); (await drafts()).resetComposerDraftsForTest(); });
+
+  it("says so while the pasted text cannot be written, and no longer once it can", async () => {
+    const store = await drafts();
+    const { createPasteSnippetChip } = await import("@/lib/composerChips");
+    store.saveSessionDraftSnapshot("tab-full", "", [createPasteSnippetChip("line\n".repeat(40))]);
+    render(<Field id="tab-full" />);
+    expect(said()).toBeNull();
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+    type("look at this");
+    await waitFor(() => expect(said()).toBe("The pasted text can't be kept after TerminalX closes: its storage is full."));
+    stash();
+    expect(said()).toBe("Couldn't stash this draft: its storage is full.");
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("look at this");
+    full.mockRestore();
+    type("look at this again");
+    await waitFor(() => expect(said()).toBeNull());
+  });
+
+  it("says how many are stashed already when no more fit, until the draft changes", async () => {
+    const store = await drafts();
+    for (let i = 0; i < store.MAX_STASHES_PER_SESSION; i++) store.stashSessionDraft("tab-many", `Draft ${i}`);
+    render(<Field id="tab-many" />);
+    type("one more");
+    stash();
+    expect(said()).toBe("Couldn't stash this draft: there are 25 in this chat already.");
+    type("one more thing");
+    expect(said()).toBeNull();
+    cleanup();
+    for (let i = 0; i < 75; i++) store.stashSessionDraft(`tab-other-${i % 5}`, `Draft ${i}`);
+    render(<Field id="tab-few" />);
+    type("and here");
+    stash();
+    expect(said()).toBe("Couldn't stash this draft: there are 100 in all chats already.");
+  });
+});

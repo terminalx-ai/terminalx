@@ -36,6 +36,14 @@ export type StashDraftResult =
   | { ok: true; entry: StashedDraft; durable: boolean }
   | { ok: false; reason: "empty" | "full" | "storage-error"; durable: false };
 
+/** Why a draft could not be stashed, in words; null where there was nothing to stash. */
+export function stashRefusal(sessionId: string, reason: "empty" | "full" | "storage-error"): string | null {
+  if (reason === "empty") return null;
+  if (reason === "storage-error") return "Couldn't stash this draft: its storage is full.";
+  const here = listSessionStashes(sessionId).length;
+  return `Couldn't stash this draft: there are ${here >= MAX_STASHES_PER_SESSION ? `${here} in this chat` : `${MAX_TOTAL_STASHES} in all chats`} already.`;
+}
+
 interface PersistedDraftPayload {
   version: 1;
   stashes: Record<string, StashedDraft[]>;
@@ -48,6 +56,13 @@ let stashesBySession = new Map<string, readonly StashedDraft[]>();
 let snapshotsBySession = new Map<string, SessionDraftSnapshot>();
 let stashIdCounter = 0;
 let hydrated = false;
+/** Text typed beside a paste is written once the typing rests: every write holds the pastes of all chats. */
+const WRITE_AFTER_MS = 400;
+let writeTimer: ReturnType<typeof setTimeout> | null = null;
+/** The chats whose text is not written yet. */
+const unwritten = new Set<string>();
+/** The last write failed: what is kept here is gone once the app closes. */
+let writeFailed = false;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -171,12 +186,26 @@ export function reloadComposerDraftsFromStorage(emit = true): void {
       /* corrupt storage payload: start clean without throwing */
     }
   }
+  // What was typed here and is not written yet is newer than what is read.
+  for (const sessionId of unwritten) {
+    const snap = snapshotsBySession.get(sessionId);
+    if (snap) nextSnapshots.set(sessionId, snap);
+  }
   stashesBySession = nextStashes;
   snapshotsBySession = nextSnapshots;
   if (emit) notify();
 }
 
+function noteWrite(failed: boolean) {
+  if (writeFailed === failed) return;
+  writeFailed = failed;
+  notify();
+}
+
 function persistState(): { written: boolean; durable: boolean } {
+  if (writeTimer) clearTimeout(writeTimer);
+  writeTimer = null;
+  unwritten.clear();
   const storage = getLocalStorage();
   if (!storage) return { written: true, durable: false };
   const stashes: Record<string, StashedDraft[]> = {};
@@ -190,8 +219,10 @@ function persistState(): { written: boolean; durable: boolean } {
   const payload: PersistedDraftPayload = { version: 1, stashes, snapshots };
   try {
     storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(payload));
+    noteWrite(false);
     return { written: true, durable: true };
   } catch {
+    noteWrite(true);
     return { written: false, durable: false };
   }
 }
@@ -249,6 +280,8 @@ export function stashSessionDraft(
   if (!persisted.written) {
     if (prevList) stashesBySession.set(sessionId, prevList);
     else stashesBySession.delete(sessionId);
+    // Without the refused draft, what was there before may well fit.
+    persistState();
     return { ok: false, reason: "storage-error", durable: false };
   }
 
@@ -287,6 +320,20 @@ export function deleteSessionStash(sessionId: string, stashId: string): boolean 
   return true;
 }
 
+/** Forget all that is kept for tabs whose chat was deleted: nobody can get back to it, and the store has a limit. */
+export function forgetComposerDrafts(tabIds: Iterable<string>): void {
+  hydrateIfNeeded();
+  let had = false;
+  for (const id of tabIds) {
+    const stash = stashesBySession.delete(id);
+    const snapshot = snapshotsBySession.delete(id);
+    had ||= stash || snapshot;
+  }
+  if (!had) return;
+  persistState();
+  notify();
+}
+
 /** Clear all stashed drafts belonging to a session. */
 export function clearSessionStashes(sessionId: string): void {
   hydrateIfNeeded();
@@ -296,7 +343,7 @@ export function clearSessionStashes(sessionId: string): void {
   notify();
 }
 
-/** Save the active draft (text + paste chips) for a session so it survives switches & reloads. */
+/** Save the active draft (text + paste chips) for a session so it survives switches & reloads. False when it could not be written. */
 export function saveSessionDraftSnapshot(
   sessionId: string,
   text: string,
@@ -311,20 +358,22 @@ export function saveSessionDraftSnapshot(
     return written;
   }
   const existing = snapshotsBySession.get(sessionId);
-  if (
-    existing &&
-    existing.text === text &&
+  const samePastes = !!existing &&
     existing.pasteChips.length === pasteChips.length &&
-    existing.pasteChips.every((c, idx) => c.id === pasteChips[idx]?.id && c.content === pasteChips[idx]?.content)
-  ) {
-    return true;
-  }
+    existing.pasteChips.every((c, idx) => c.id === pasteChips[idx]?.id && c.content === pasteChips[idx]?.content);
+  if (samePastes && existing.text === text) return true;
   snapshotsBySession.set(sessionId, {
     sessionId,
     text,
     pasteChips: pasteChips.map((chip) => ({ ...chip })),
     updatedAt: new Date().toISOString(),
   });
+  if (samePastes) {
+    unwritten.add(sessionId);
+    writeTimer ??= setTimeout(persistState, WRITE_AFTER_MS);
+    notify();
+    return true;
+  }
   const { written } = persistState();
   notify();
   return written;
@@ -364,10 +413,19 @@ export function useSessionDraftSnapshot(sessionId: string): SessionDraftSnapshot
   return useSyncExternalStore(subscribeComposerDrafts, getSnapshot, () => null);
 }
 
+/** Whether what is kept here could not be written, and so ends with the app. */
+export function useComposerDraftsUnwritten(): boolean {
+  return useSyncExternalStore(subscribeComposerDrafts, () => writeFailed, () => false);
+}
+
 /** Reset module state (and optionally `localStorage`) between unit tests. */
 export function resetComposerDraftsForTest(clearStorage = true): void {
   stashesBySession = new Map();
   snapshotsBySession = new Map();
+  if (writeTimer) clearTimeout(writeTimer);
+  writeTimer = null;
+  unwritten.clear();
+  writeFailed = false;
   stashIdCounter = 0;
   hydrated = true;
   if (clearStorage) {
@@ -381,6 +439,9 @@ export function resetComposerDraftsForTest(clearStorage = true): void {
 }
 
 if (typeof window !== "undefined") {
+  const writeNow = () => { if (writeTimer) persistState(); };
+  window.addEventListener("pagehide", writeNow);
+  window.addEventListener("blur", writeNow);
   window.addEventListener("storage", (event) => {
     if (event.key !== COMPOSER_DRAFTS_STORAGE_KEY && event.key !== null) return;
     reloadComposerDraftsFromStorage(true);
