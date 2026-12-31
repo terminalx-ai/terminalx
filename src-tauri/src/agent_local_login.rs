@@ -367,18 +367,6 @@ pub fn local_identity(agent: &str) -> Identity {
     }
 }
 
-/// When the sign-in of `account` (`local`: this computer's own) was last written to its file. `None` where there is none,
-/// as for Claude Code on a Mac, which keeps it in the Keychain.
-pub fn written_at(agent: &str, account: &str) -> Option<std::time::SystemTime> {
-    let added = crate::agent_accounts::directory(agent, account).ok().flatten();
-    let file = match agent {
-        "claude" => added.or_else(|| env_dir("CLAUDE_CONFIG_DIR")).or_else(|| Some(dirs::home_dir()?.join(".claude")))?.join(".credentials.json"),
-        "codex" => added.or_else(crate::harness::codex::home::user_root)?.join("auth.json"),
-        _ => return None,
-    };
-    std::fs::metadata(file).ok()?.modified().ok()
-}
-
 /// This computer's Codex sign-in, as far as it may be lent. A custom
 /// `CODEX_HOME` is where Codex itself would look, so it is read instead.
 pub fn codex() -> Result<LocalLogin, LocalLoginError> {

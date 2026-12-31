@@ -672,7 +672,7 @@ impl SwarmSessionDriver for crate::session::SessionManager {
     fn signed_in_at(&self, session_id: &str, tab_id: &str) -> Option<std::time::SystemTime> {
         let entry = crate::store::index::get(session_id).ok()?;
         let tab = entry.tab(tab_id)?;
-        crate::agent_local_login::written_at(&tab.harness, crate::session_ops::tab_running_account(tab).unwrap_or(crate::agent_accounts::LOCAL))
+        crate::agent_accounts::sign_in_written_at(&tab.harness, crate::session_ops::tab_running_account(tab).unwrap_or(crate::agent_accounts::LOCAL))
     }
 
     fn send_after_sign_in(&self, session_id: &str, tab_id: &str, prompt: String) -> Result<()> {

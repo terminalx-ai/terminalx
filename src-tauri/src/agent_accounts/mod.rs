@@ -735,6 +735,21 @@ pub fn directory(harness: &str, id: &str) -> Result<Option<PathBuf>> {
     })
 }
 
+/// When the sign-in of `harness`'s account `id` (`local`: this computer's own) was last written to its file. `None` where
+/// there is none, as for Claude Code on a Mac, which keeps it in the Keychain. Only the file's time is read.
+pub fn sign_in_written_at(harness: &str, id: &str) -> Option<std::time::SystemTime> {
+    let added = directory(harness, id).ok().flatten();
+    let file = match harness {
+        "claude" => added
+            .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from))
+            .or_else(|| Some(dirs::home_dir()?.join(".claude")))?
+            .join(".credentials.json"),
+        "codex" => added.or_else(crate::harness::codex::home::user_root)?.join("auth.json"),
+        _ => return None,
+    };
+    std::fs::metadata(file).ok()?.modified().ok()
+}
+
 #[cfg(feature = "desktop")]
 fn cli() -> login::Cli {
     login::Cli { programs: login::Programs::installed() }

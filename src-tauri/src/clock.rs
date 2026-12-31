@@ -125,6 +125,7 @@ impl Moment {
     }
 
     /// How long it slept since `earlier`. A clock set forwards looks the same.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     pub fn asleep_since(&self, earlier: &Self) -> Duration {
         self.wall_since(earlier).saturating_sub(self.ran_since(earlier))
     }
