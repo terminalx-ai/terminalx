@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { FolderGit2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { useMinute } from "@/lib/statusTime";
 import { errorMessage } from "@/lib/api";
 import { homeShort, useHome } from "@/lib/homePath";
 import { thisComputer } from "@/lib/platform";
@@ -23,6 +24,7 @@ const ROW = "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text
  * opens on its new-session view with one click (a found one is added first). With neither, nothing is shown.
  */
 export function HomeProjects({ onError }: { onError: (message: string | null) => void }) {
+  useMinute();
   const store = useSessionStore();
   const home = useHome();
   const [found, setFound] = useState<FoundProject[]>([]);

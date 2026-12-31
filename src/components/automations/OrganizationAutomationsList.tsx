@@ -8,6 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Notice, type Tone } from "@/components/ui/page";
 import { InlineError, NoAccessNote, SkeletonRows } from "@/components/ui/SurfaceState";
 import { Cloud, EllipsisVertical } from "@/icons";
+import { useMinute } from "@/lib/statusTime";
 import { ago } from "@/lib/time";
 import { relativeNext } from "@/lib/automationSchedule";
 import { api, type CloudAutomationDto, type CloudScheduleRun } from "@/lib/api";
@@ -72,6 +73,7 @@ function cloudRunTone(state: CloudScheduleRun["state"]): Tone {
 }
 
 function ScopedList({ organizationId, listVersion, locals, localLoading, actions, empty, cloudAllowed }: Props & { cloudAllowed: boolean }) {
+  useMinute();
   const [cloud, setCloud] = useState<CloudAutomationDto[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);

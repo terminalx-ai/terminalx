@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import type { PrActivity, PrConversation as Conversation, PrConversationAccess, PrConversationAction, PrReviewer } from "@terminalx/portable/workspaceGit";
 import { ArrowDownUp, ArrowUp, Check, CircleCheck, CircleX, Clock, GitMerge, MessageSquare, RefreshCw, UserPlus } from "@/icons";
+import { useMinute } from "@/lib/statusTime";
 import { cn } from "@/lib/cn";
 import { authorInitials, authorTint } from "@/lib/prLinks";
 import { relativeTime } from "@/lib/time";
@@ -303,6 +304,7 @@ function Avatar({ login }: { login: string }) {
 const age = (at: string | null | undefined) => at ? relativeTime(at) : "";
 
 function ReviewerState({ reviewer }: { reviewer: PrReviewer }) {
+  useMinute();
   const when = age(reviewer.at);
   const [Icon, label, tone] = reviewer.requested ? [Clock, "Requested", "text-muted-foreground"]
     : reviewer.state === "APPROVED" ? [CircleCheck, "Approved", "text-add"]
@@ -337,6 +339,7 @@ function ago(at: string): string {
  * 05.12). The method is only said when it is known: chosen here, or a merge commit GitHub shows with two parents.
  */
 function MergedCard({ number, base, url, conversation }: { number: number; base: string; url: string; conversation: Conversation | null }) {
+  useMinute();
   const merged = conversation?.merged ?? null;
   const method = rememberedMergeMethod(url) ?? (merged?.mergeCommit ? "merge" : null);
   const by = merged?.by ?? null;
@@ -370,6 +373,7 @@ function activityVerb(item: PrActivity): string {
  * under its line, at the panel's 12.5px, never chat size.
  */
 const ActivityItem = memo(function ActivityItem({ item }: { item: PrActivity }) {
+  useMinute();
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const text = item.kind === "commit" || item.kind === "force_push" ? "" : item.body.trim();

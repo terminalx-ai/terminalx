@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Issue, WorkClaim } from "@/lib/api";
@@ -136,4 +136,17 @@ describe("pipeline chip (#725)", () => {
     const answeredWord = screen.getByText("Answered");
     expect(answeredWord.closest("span")?.parentElement?.className).toContain("text-muted-foreground");
   });
+});
+
+it("keeps the age of an issue moving while its list stands open", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(now);
+    const { container } = render(<IssueListItem issue={{ ...issue, updatedAt: new Date(now - 5 * 60_000).toISOString() }} work={[]} now={now} />);
+    expect(container.textContent).toContain("5m");
+    act(() => { vi.advanceTimersByTime(10 * 60_000); });
+    expect(container.textContent).toContain("15m");
+  } finally {
+    vi.useRealTimers();
+  }
 });
