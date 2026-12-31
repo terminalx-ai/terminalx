@@ -1221,8 +1221,9 @@ impl ControlService {
                 }
                 match host.kill_worker_reported(&swarm_id, name) {
                     Ok(killed) => {
-                        let kept = killed.kept_worktree.as_ref().map(|path| {
-                            format!("@{} may still be running, so its worktree was kept: {path}", killed.member.name)
+                        let kept = killed.kept_worktree.as_ref().map(|path| match killed.kept_because {
+                            Some(why) => format!("@{} was stopped. Its worktree was kept, because {why}: {path}", killed.member.name),
+                            None => format!("@{} may still be running, so its worktree was kept: {path}", killed.member.name),
                         });
                         let kept = kept.or_else(|| {
                             killed.still_running.as_ref().filter(|_| !killed.member.machine_target.kind.is_local()).map(|why| {
@@ -1234,7 +1235,9 @@ impl ControlService {
                                 }
                             })
                         });
-                        let _ = mgr.record_host_tool_event(&swarm_id, kept.is_some(), kept.as_deref());
+                        // Work that is kept is no failure.
+                        let failed = kept.as_deref().filter(|_| killed.kept_because.is_none());
+                        let _ = mgr.record_host_tool_event(&swarm_id, failed.is_some(), failed);
                         let mut answer = json!({
                             "swarmId": swarm_id,
                             "member": killed.member,

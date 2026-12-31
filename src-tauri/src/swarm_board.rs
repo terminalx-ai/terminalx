@@ -5746,18 +5746,15 @@ impl SwarmManager {
             (updated, root_dir, worktrees_dir, inst.tx.clone())
         };
         let mut still_running = None;
-        let kept_worktree = match stop(&member) {
-            Ok(()) => {
-                remove_own_workspace(swarm_id, &member, &root_dir, &worktrees_dir);
-                None
-            }
+        let (kept_worktree, kept_because) = match stop(&member) {
+            Ok(()) => remove_own_workspace(swarm_id, &member, &root_dir, &worktrees_dir).unzip(),
             Err(why) => {
                 let kept = own_workspace(&member, &worktrees_dir).map(str::to_owned);
                 if let Some(path) = &kept {
                     log::warn!("worker '@{handle}' of swarm '{swarm_id}' may still run ({why}): its worktree {path} was kept");
                 }
                 still_running = Some(why);
-                kept
+                (kept, None)
             }
         };
         if still_running.is_none() && member.stop_pending {
@@ -5774,6 +5771,7 @@ impl SwarmManager {
         Ok(Some(KilledWorker {
             member,
             kept_worktree,
+            kept_because,
             still_running,
         }))
     }
@@ -5869,18 +5867,15 @@ impl SwarmManager {
             (updated, killed_before, root_dir, worktrees_dir, inst.tx.clone())
         };
         let mut still_running = None;
-        let kept_worktree = match stop(&member) {
-            Ok(()) => {
-                remove_own_workspace(swarm_id, &member, &root_dir, &worktrees_dir);
-                None
-            }
+        let (kept_worktree, kept_because) = match stop(&member) {
+            Ok(()) => remove_own_workspace(swarm_id, &member, &root_dir, &worktrees_dir).unzip(),
             Err(why) => {
                 let kept = own_workspace(&member, &worktrees_dir).map(str::to_owned);
                 if let Some(path) = &kept {
                     log::warn!("worker '@{handle}' of swarm '{swarm_id}' may still run ({why}): its worktree {path} was kept");
                 }
                 still_running = Some(why);
-                kept
+                (kept, None)
             }
         };
         if member.stop_pending && (still_running.is_none() || killed_before) {
@@ -5896,7 +5891,7 @@ impl SwarmManager {
             },
         );
 
-        Ok(KilledWorker { member, kept_worktree, still_running })
+        Ok(KilledWorker { member, kept_worktree, kept_because, still_running })
     }
 
     /// List all known swarms sorted newest-updated first.
@@ -6476,10 +6471,13 @@ pub(crate) fn prepare_worker_workspace(
 /// (a `branch` worker's, or a `share` worker's from older builds that gave it one): a `share`
 /// worker otherwise works in a folder that is not its own (the swarm's root, or another
 /// worker's worktree), whatever its mode.
-pub(crate) fn remove_own_workspace(swarm_id: &str, member: &SwarmMember, root_dir: &str, worktrees_dir: &Path) {
-    if let Some(path) = own_workspace(member, worktrees_dir) {
-        cleanup_worker_workspace(root_dir, worktrees_dir, Path::new(path), &swarm_branch_name(swarm_id, &member.name));
-    }
+///
+/// Returns the worktree and why it was kept, when it was.
+pub(crate) fn remove_own_workspace(swarm_id: &str, member: &SwarmMember, root_dir: &str, worktrees_dir: &Path) -> Option<(String, &'static str)> {
+    let path = own_workspace(member, worktrees_dir)?;
+    let why = cleanup_worker_workspace(root_dir, worktrees_dir, Path::new(path), &swarm_branch_name(swarm_id, &member.name))?;
+    log::info!("keeping swarm worktree {path}: {why}");
+    Some((path.to_owned(), why))
 }
 
 /// The worktree the swarm made for `member` alone, if it has one.
@@ -6494,11 +6492,13 @@ fn own_workspace<'a>(member: &'a SwarmMember, worktrees_dir: &Path) -> Option<&'
     member.worktree_path.as_deref().filter(|path| Path::new(path) == own_workspace)
 }
 
-/// A killed worker, and the worktree kept because its agent may still run there.
+/// A killed worker, and its worktree when that was kept.
 #[derive(Clone, Debug)]
 pub struct KilledWorker {
     pub member: SwarmMember,
     pub kept_worktree: Option<String>,
+    /// Why, when it was looked into. Without a reason its agent may still run there.
+    pub kept_because: Option<&'static str>,
     /// Why its agent may still run, when it could not be stopped.
     pub still_running: Option<String>,
 }
@@ -6578,9 +6578,10 @@ fn worktree_is_empty_of_work(target: &Path) -> bool {
 /// checks cannot run (git missing, a `safe.directory` refusal, a broken `.git`): a folder git
 /// cannot check is removed only when it is empty. Never touches anything outside the swarm's
 /// worktrees directory or any branch other than the one the swarm created for this worker.
-fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path, swarm_branch: &str) {
+/// Returns why it was kept, as the coordinator is told.
+fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path, swarm_branch: &str) -> Option<&'static str> {
     if !target.starts_with(worktrees_dir) {
-        return;
+        return None;
     }
     let repo = Path::new(root_dir);
     let repo_for_target: Option<PathBuf> = if root_dir.is_empty() || !is_git_repo(target) {
@@ -6603,14 +6604,10 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
     };
     let Some(owner_repo) = repo_for_target else {
         // `remove_dir` refuses a folder with anything in it.
-        if fs::remove_dir(target).is_err() && target.exists() {
-            log::info!("keeping swarm workspace {} (its contents could not be checked)", target.display());
-        }
-        return;
+        return (fs::remove_dir(target).is_err() && target.exists()).then_some("what is in it could not be checked");
     };
     if !worktree_is_empty_of_work(target) {
-        log::info!("keeping swarm worktree {} (uncommitted changes)", target.display());
-        return;
+        return Some("it has files that are not committed");
     }
     let branch = git_output(target, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .filter(|b| !b.is_empty());
@@ -6621,9 +6618,10 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
         ),
         None => git_output(target, &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"]),
     };
-    if own_commits.as_deref() != Some("0") {
-        log::info!("keeping swarm worktree {} (commits of its own)", target.display());
-        return;
+    match own_commits.as_deref() {
+        Some("0") => {}
+        Some(_) => return Some("it has commits that are on no other branch"),
+        None => return Some("its commits could not be checked"),
     }
     // No `--force`: git checks once more and refuses a worktree it finds changed.
     let removed = git_in_dir(&owner_repo)
@@ -6633,10 +6631,12 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
         .output()
         .is_ok_and(|out| out.status.success());
     if !removed {
-        log::info!("keeping swarm worktree {} (git could not remove it)", target.display());
-    } else if branch.as_deref() == Some(swarm_branch) {
+        return Some("Git could not remove it");
+    }
+    if branch.as_deref() == Some(swarm_branch) {
         let _ = git_in_dir(&owner_repo).args(["branch", "-D", swarm_branch]).output();
     }
+    None
 }
 
 // ---------------------------------------------------------------------------

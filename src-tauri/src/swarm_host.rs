@@ -3923,6 +3923,33 @@ mod tests {
         assert!(wt.join("README.md").exists(), "a worker that did not exit keeps its worktree");
     }
 
+    /// The coordinator can take the work over only when it hears where it is.
+    #[test]
+    fn a_stopped_workers_worktree_with_work_in_it_is_named_with_the_reason() {
+        let stopped = |work: &dyn Fn(&std::path::Path)| {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = git_repo(tmp.path())?;
+            let (host, _mgr, _driver, swarm_id) = host_with_coordinator(&tmp, &repo);
+            let wt = branch_worker(&host, &swarm_id);
+            work(&wt);
+            let killed = host.kill_worker_reported(&swarm_id, "w").unwrap();
+            assert!(killed.still_running.is_none());
+            assert_eq!(killed.kept_worktree.is_some(), wt.exists());
+            assert!(killed.kept_worktree.is_none_or(|path| std::path::Path::new(&path) == wt));
+            Some(killed.kept_because)
+        };
+        let Some(nothing) = stopped(&|_| {}) else { return };
+        assert_eq!(nothing, None);
+        let write = |wt: &std::path::Path| std::fs::write(wt.join("new.txt"), "x").unwrap();
+        assert_eq!(stopped(&write), Some(Some("it has files that are not committed")));
+        let commit = |wt: &std::path::Path| {
+            write(wt);
+            git_in(wt, &["add", "new.txt"]);
+            git_in(wt, &["commit", "-q", "-m", "work"]);
+        };
+        assert_eq!(stopped(&commit), Some(Some("it has commits that are on no other branch")));
+    }
+
     /// A swarm's root accepts the top of a git work tree as well as non-git folders (including
     /// multi-repo parent directories), while rejecting subdirectories nested inside a git repo,
     /// bare repos / `.git` directories, and missing/non-directory paths on every route that sets it.
