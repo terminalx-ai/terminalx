@@ -42,22 +42,34 @@ export function preloadChatChunks(): void {
   }
   let timeoutId: number | null = null;
   let frameId: number | null = null;
+  let secondFrameId: number | null = null;
   const run = () => {
     cancelScheduled = null;
     void preloadChatChunksNow();
   };
+  // Wait for two animation frames (after initial paint commits) plus a short
+  // settle delay so warming heavy chat chunks never contends with cold-boot
+  // first paint, while still finishing well under 500ms (and immediately on
+  // composer focus via `preloadChatChunksNow()`).
   if (typeof window.requestAnimationFrame === "function") {
     frameId = window.requestAnimationFrame(() => {
       frameId = null;
-      timeoutId = window.setTimeout(run, 0);
+      secondFrameId = window.requestAnimationFrame(() => {
+        secondFrameId = null;
+        timeoutId = window.setTimeout(run, 180);
+      });
     });
   } else {
-    timeoutId = window.setTimeout(run, 0);
+    timeoutId = window.setTimeout(run, 180);
   }
   cancelScheduled = () => {
     if (frameId !== null && typeof window.cancelAnimationFrame === "function") {
       window.cancelAnimationFrame(frameId);
       frameId = null;
+    }
+    if (secondFrameId !== null && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(secondFrameId);
+      secondFrameId = null;
     }
     if (timeoutId !== null) {
       window.clearTimeout(timeoutId);

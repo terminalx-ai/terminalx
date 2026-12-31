@@ -11,9 +11,9 @@ import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems, sectionRows } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject, useSyncExternalStore } from "react";
+import { createContext, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject, useSyncExternalStore } from "react";
 import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, CheckCircle2, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Monitor, Moon, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, Undo2, X, PanelsTopLeft } from "@/icons";
-import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
+const ProjectSharedMemoryDialog = lazy(() => import("@/components/project/ProjectSharedMemory").then((m) => ({ default: m.ProjectSharedMemoryDialog })));
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { confirmInApp } from "@/lib/confirm";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -62,7 +62,7 @@ import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/R
 import { AccountSidebarEntry } from "@/components/account/AccountSidebarEntry";
 import { AnnouncementCard } from "./AnnouncementCard";
 import { SidebarTitlebar, ViewMenu, passesSidebarViewFilters } from "./SidebarTitlebar";
-import { IssuePipelineSettingsDialog } from "@/components/issues/IssuePipelineSettingsDialog";
+const IssuePipelineSettingsDialog = lazy(() => import("@/components/issues/IssuePipelineSettingsDialog").then((m) => ({ default: m.IssuePipelineSettingsDialog })));
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { cn } from "@/lib/cn";
 import { agent, errorMessage } from "@/lib/api";
@@ -85,7 +85,7 @@ import { openRenameSession, openWorktreeCleanup } from "@/lib/dialogs";
 import { LOCAL_HOST, mergedNote, useMergedCleanup, useMergedStatus, type HostedStatus } from "@/lib/mergedCleanup";
 import { useAccount } from "@/lib/account";
 import { copyShareLink } from "@/lib/localSharing";
-import { ContinuationDialog } from "@/components/session/ContinuationDialog";
+const ContinuationDialog = lazy(() => import("@/components/session/ContinuationDialog").then((m) => ({ default: m.ContinuationDialog })));
 import { openSettle, openWorkspaceRestore } from "@/lib/dialogs";
 import { confirmDeleteSession } from "@/lib/deleteSessionFlow";
 import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
@@ -103,7 +103,7 @@ import { useSessionRowFacts, useSessionRowStatus } from "@/lib/sessionRowStatus"
 import { AppDestinations, ProjectAppearance, ProjectGlyph, SidebarVisibilityContext, useResolvedSidebarVisibility, useSidebarVisibility, type RailProps } from "./ProjectRail";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { MachinesSection } from "@/components/machines/MachinesSection";
-import { OpenSshHostDialog } from "@/components/machines/OpenSshHostDialog";
+const OpenSshHostDialog = lazy(() => import("@/components/machines/OpenSshHostDialog").then((m) => ({ default: m.OpenSshHostDialog })));
 import { CloudOrganizations, useHasCloudOrganizations } from "./CloudOrganizations";
 import { RenameBranchDialog } from "./RenameBranchDialog";
 import { isPlaceholderBranch } from "@/lib/worktreeNames";
@@ -1196,15 +1196,21 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       </QuickJumpContext.Provider>
       </SidebarVisibilityContext.Provider>
       {moving && (
-        <ContinuationDialog
-          session={moving.session}
-          source={moving.source}
-          into={{ project: moving.project, worktree: moving.worktree }}
-          onClose={() => setMoving(null)}
-          onLateError={setError}
-        />
+        <Suspense fallback={null}>
+          <ContinuationDialog
+            session={moving.session}
+            source={moving.source}
+            into={{ project: moving.project, worktree: moving.worktree }}
+            onClose={() => setMoving(null)}
+            onLateError={setError}
+          />
+        </Suspense>
       )}
-      <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
+      {sshHostOpen && (
+        <Suspense fallback={null}>
+          <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
+        </Suspense>
+      )}
 
       <AnnouncementCard />
       <SidebarBulkBar sessions={store.sessions} listRef={navRef} />
@@ -2184,14 +2190,20 @@ const ProjectGroup = memo(function ProjectGroup({
           </DropdownMenuItem>
         </DropdownMenuContent>
         {/* Mounted only while open: a row per project would otherwise each hold a dialog. */}
-        {pipelineOpen && group.project && <IssuePipelineSettingsDialog project={group.project} open onOpenChange={setPipelineOpen} />}
+        {pipelineOpen && group.project && (
+          <Suspense fallback={null}>
+            <IssuePipelineSettingsDialog project={group.project} open onOpenChange={setPipelineOpen} />
+          </Suspense>
+        )}
         {sharedMemoryOpen && (
-          <ProjectSharedMemoryDialog
-            open={sharedMemoryOpen}
-            onOpenChange={setSharedMemoryOpen}
-            projectPath={group.path}
-            projectName={group.name}
-          />
+          <Suspense fallback={null}>
+            <ProjectSharedMemoryDialog
+              open={sharedMemoryOpen}
+              onOpenChange={setSharedMemoryOpen}
+              projectPath={group.path}
+              projectName={group.name}
+            />
+          </Suspense>
         )}
       </DropdownMenu>
       {/* The branches slide open and closed: a grid row that grows from nothing to its content's height, which a height alone cannot animate. */}

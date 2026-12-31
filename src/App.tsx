@@ -11,11 +11,27 @@ import { AppShell } from "@/components/layout/AppShell";
 import { isCompactWindow } from "@/lib/appWindow";
 import { useNativeMenus } from "@/lib/nativeMenuBridge";
 import { useGitForWindowsCheck } from "@/lib/gitForWindows";
+import { useSendFeedbackRequested } from "@/lib/localDiagnostics";
+import { useSupportReportRequested } from "@/lib/supportReportDialog";
+import { useIssueConfirmationNeeded } from "@/lib/issueConfirmationSignal";
 
 const FloatingShell = lazy(() => import("@/components/floating/FloatingShell").then((m) => ({ default: m.FloatingShell })));
 const IssueConfirmation = lazy(() => import("@/components/issues/IssueConfirmation").then((m) => ({ default: m.IssueConfirmation })));
 const SupportReportDialog = lazy(() => import("@/components/SupportReportDialog").then((m) => ({ default: m.SupportReportDialog })));
 const SendFeedbackDialog = lazy(() => import("@/components/SendFeedbackDialog").then((m) => ({ default: m.SendFeedbackDialog })));
+
+function LazyGlobalDialogs() {
+  const issueConfirmationNeeded = useIssueConfirmationNeeded();
+  const supportRequested = useSupportReportRequested();
+  const feedbackRequested = useSendFeedbackRequested();
+  return (
+    <Suspense fallback={null}>
+      {issueConfirmationNeeded && <IssueConfirmation />}
+      {supportRequested && <SupportReportDialog />}
+      {feedbackRequested && <SendFeedbackDialog />}
+    </Suspense>
+  );
+}
 
 /**
  * Every window loads this page. The main one draws the workbench; chat
@@ -37,11 +53,7 @@ export default function App() {
           <McpGatewayApprovalHost />
           <ConnectAppHost />
           <SignInRequestHost />
-          <Suspense fallback={null}>
-            <IssueConfirmation />
-            <SupportReportDialog />
-            <SendFeedbackDialog />
-          </Suspense>
+          <LazyGlobalDialogs />
         </>
       )}
       <LocalRuntimeNotice />

@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox, TextField } from "@/components/ui/controls";
 import { StateWord } from "@/components/ui/page";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage, pty } from "@/lib/api";
 import { closeAgentHandoff, closeCloseTabs, closeRenameTab, useDialogs, type TabRequest } from "@/lib/dialogs";
-import { ContinuationDialog } from "./ContinuationDialog";
+const ContinuationDialog = lazy(() => import("./ContinuationDialog").then((m) => ({ default: m.ContinuationDialog })));
 import { useSessionStore } from "@/lib/sessions";
 import { paneRow, hasOwnTitle, isShellPeer, peerLabel, peerPaneId, peerShell, useTabRow, type PeerTab } from "@/lib/sessionTabs";
 import { BULK_CLOSE_LABEL, busyTabs, closeTabs, planBulkClose, renamePeer, type BulkClose } from "@/lib/tabActions";
@@ -26,7 +26,11 @@ export function TabDialogs() {
   const closing = sessions.find((session) => session.id === dialogs.closeTabs?.sessionId);
   return (
     <>
-      {dialogs.agentHandoff && <ContinuationDialog session={dialogs.agentHandoff.session} source={dialogs.agentHandoff.source} initialHarness={dialogs.agentHandoff.harness} initialModel={dialogs.agentHandoff.model} initialEffort={dialogs.agentHandoff.effort} reviewPrompt={dialogs.agentHandoff.reviewPrompt} retry={dialogs.agentHandoff.retry} attachments={dialogs.agentHandoff.attachments} onClose={closeAgentHandoff} />}
+      {dialogs.agentHandoff && (
+        <Suspense fallback={null}>
+          <ContinuationDialog session={dialogs.agentHandoff.session} source={dialogs.agentHandoff.source} initialHarness={dialogs.agentHandoff.harness} initialModel={dialogs.agentHandoff.model} initialEffort={dialogs.agentHandoff.effort} reviewPrompt={dialogs.agentHandoff.reviewPrompt} retry={dialogs.agentHandoff.retry} attachments={dialogs.agentHandoff.attachments} onClose={closeAgentHandoff} />
+        </Suspense>
+      )}
       {renaming && dialogs.renameTab && <RenameTabDialog key={dialogs.renameTab.tab} session={renaming} request={dialogs.renameTab} onClose={closeRenameTab} />}
       {closing && dialogs.closeTabs && <CloseTabsDialog session={closing} request={dialogs.closeTabs} onClose={closeCloseTabs} />}
     </>

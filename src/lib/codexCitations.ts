@@ -3,13 +3,12 @@ import {
   CODEX_FILE_CITATION_MAX_LENGTH,
   CODEX_FILE_CITATION_OPEN,
   codexFileCitationLabel,
-  codexFileCitationName,
   codexFileCitationParts,
-  googleFileLabel,
   isCodexFileOutput,
   matchCodexFileCitation,
 } from "@terminalx/portable/codexCitations";
 import { CITATION_DATA, citedFileHref, routedChatHref } from "./chatLinks";
+export { citedFileKind, type CitedFileKind } from "./citedFileKind";
 
 /*
  * Codex's `:codex-file-citation{…}` markers in rendered Markdown (#776). The
@@ -123,28 +122,4 @@ export function completeStreamingMarkdown(text: string): string {
   const markers: string[] = [];
   const held = codexFileCitationParts(text).map((part) => part.citation ? `\uE000${markers.push(part.text) - 1}\uE001` : part.text).join("");
   return remend(held).replace(HELD, (whole, index: string) => markers[Number(index)] ?? whole);
-}
-
-export type CitedFileKind = "spreadsheet" | "presentation" | "pdf" | "image" | "document" | "file";
-
-const GOOGLE_KINDS: Record<string, CitedFileKind> = {
-  "Google Sheets file": "spreadsheet",
-  "Google Docs file": "document",
-  "Google Slides file": "presentation",
-};
-const EXTENSION_KINDS: Record<string, CitedFileKind> = Object.fromEntries([
-  ...["xlsx", "xlsm", "xls", "csv", "tsv", "ods", "numbers"].map((ext) => [ext, "spreadsheet"]),
-  ...["pptx", "ppt", "key", "odp"].map((ext) => [ext, "presentation"]),
-  ["pdf", "pdf"],
-  ...["png", "jpg", "jpeg", "gif", "webp", "svg", "heic"].map((ext) => [ext, "image"]),
-  ...["docx", "doc", "odt", "rtf", "pages", "md", "txt"].map((ext) => [ext, "document"]),
-]);
-
-/** What kind of file a cited file's chip shows an icon for, Drive files included. */
-export function citedFileKind(href: string): CitedFileKind {
-  const google = googleFileLabel(href);
-  if (google) return GOOGLE_KINDS[google] ?? "file";
-  const name = codexFileCitationName(href);
-  const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
-  return EXTENSION_KINDS[ext] ?? "file";
 }
