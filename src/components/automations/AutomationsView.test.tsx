@@ -1012,6 +1012,50 @@ describe("an automation's first check", () => {
     expect(within(lastRun).getByText(/docs\/RELEASING\.md would be overwritten/)).toBeTruthy();
   });
 
+  it("resets first-check fold state when LastRun changes runs and ignores missing or NaN repeatCount", async () => {
+    automationStore.runs = { "automation-1": [run({
+      runId: "run-60",
+      runNumber: 60,
+      status: "completed",
+      sessionId: "session-60",
+      repeatCount: undefined as unknown as number,
+      precheck: { exitCode: 0, stdoutTail: "RELEASE_BASE=abc", stderrTail: "", truncated: false, timedOut: false, durationMs: 1200 },
+    })] };
+    const { rerender } = render(<AutomationsView initialAutomationId="automation-1" />);
+    const lastRun = await screen.findByTestId("automation-last-run");
+    expect(within(lastRun).queryByText(/times in a row/)).toBeNull();
+    expect(within(lastRun).getByRole("button", { name: /First check · exit 0/ }).getAttribute("aria-expanded")).toBe("false");
+
+    // Transition directly from a completed run with precheck to a failed precheck run with no session.
+    automationStore.runs = { "automation-1": [run({
+      runId: "run-61",
+      runNumber: 61,
+      status: "failed",
+      sessionId: null,
+      tabId: null,
+      worktreeName: null,
+      finalMessage: null,
+      error: "The first check exited with status 1.",
+      repeatCount: Number.NaN,
+      precheck: { exitCode: 1, stdoutTail: "", stderrTail: "dirty tree", truncated: false, timedOut: false, durationMs: 900 },
+    })] };
+    rerender(<AutomationsView initialAutomationId="automation-1" />);
+    expect(within(lastRun).queryByText(/times in a row/)).toBeNull();
+    expect(within(lastRun).getByRole("button", { name: /First check · exit 1/ }).getAttribute("aria-expanded")).toBe("true");
+
+    // Transition back to a completed run with precheck: fold must return to closed.
+    automationStore.runs = { "automation-1": [run({
+      runId: "run-62",
+      runNumber: 62,
+      status: "completed",
+      sessionId: "session-62",
+      repeatCount: 1,
+      precheck: { exitCode: 0, stdoutTail: "RELEASE_BASE=def", stderrTail: "", truncated: false, timedOut: false, durationMs: 1100 },
+    })] };
+    rerender(<AutomationsView initialAutomationId="automation-1" />);
+    expect(within(lastRun).getByRole("button", { name: /First check · exit 0/ }).getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("handles clearing Starts datetime without RangeError and formats local wall-clock time (U-07)", async () => {
     await openNew();
     const starts = screen.getByLabelText("Starts") as HTMLInputElement;

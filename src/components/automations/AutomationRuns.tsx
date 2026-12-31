@@ -58,7 +58,7 @@ function timing(run: AutomationRun, nowMs: number): { when: string; took: string
 }
 
 function repeatSummary(run: AutomationRun, nowMs: number): string | null {
-  if (run.repeatCount <= 1) return null;
+  if (!(run.repeatCount > 1)) return null;
   const repeated = Date.parse(run.lastRepeatAt ?? run.endedAt ?? "");
   return `${run.repeatCount} times in a row${Number.isFinite(repeated) ? `, last ${ago(repeated, nowMs)}` : ""}`;
 }
@@ -274,9 +274,10 @@ function PrecheckDetails({ run }: { run: AutomationRun }) {
     precheck.truncated ? "output cut short" : null,
   ].filter(Boolean).join(" · ");
   const box = "tx-notice max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg px-3 py-2 font-mono text-xs scrollbar-thin";
+  const openByDefault = run.status === "skippedPrecheck" || (didNotWork(run.status) && !run.sessionId);
   return (
     // Where the check ended the run, its output is the answer; otherwise it is there to be looked up.
-    <Fold label={`First check · ${facts}`} defaultOpen={run.status === "skippedPrecheck" || (didNotWork(run.status) && !run.sessionId)}>
+    <Fold key={`${run.runId}:${openByDefault}`} label={`First check · ${facts}`} defaultOpen={openByDefault}>
       <div className="flex flex-col gap-2 p-1">
         {precheck.stdoutTail.trim() ? <pre className={`${box} text-foreground`}>{precheck.stdoutTail}</pre> : <p className="text-xs text-faint">It printed nothing.</p>}
         {precheck.stderrTail && <pre className={`${box} text-muted-foreground`}>{precheck.stderrTail}</pre>}

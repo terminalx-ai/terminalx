@@ -1432,10 +1432,16 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
         error: "The first check exited with status 1.",
       };
       let calls = 0;
+      let resolveSlowPoll: (() => void) | null = null;
       const api = makeHostApiMocks({ automations: [sampleLocal()], runs: [pendingRun, foldedRun] });
       api.automationsRuns = vi.fn(async () => {
         calls += 1;
-        return { automationId: "loc-linear", runs: calls === 1 ? [pendingRun, foldedRun] : [finishedRun, foldedRun] };
+        if (calls === 1) return { automationId: "loc-linear", runs: [pendingRun, foldedRun] };
+        if (calls === 2) {
+          await new Promise<void>((resolve) => { resolveSlowPoll = resolve; });
+          return { automationId: "loc-linear", runs: [pendingRun, foldedRun] };
+        }
+        return { automationId: "loc-linear", runs: [finishedRun, foldedRun] };
       });
       mocks.app.api = api;
       mocks.params = { automationId: "loc-linear", source: "local" };
@@ -1445,13 +1451,28 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
 
       expect(byId("run-row-run-61")?.textContent).toContain("3×");
       expect(byId("run-row-run-62")?.textContent).toContain("Queued");
+      const listCallsBeforePoll = api.automationsList.mock.calls.length;
 
+      // First 3s tick starts poll #2 (in-flight); a second 3s tick must not overlap or call state.refresh().
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_500);
+      });
+      expect(calls).toBe(2);
+      expect(api.automationsList.mock.calls.length).toBe(listCallsBeforePoll);
+
+      // Finish poll #2 (still pending), then let poll #3 complete the run and trigger one summary refresh.
+      await act(async () => {
+        resolveSlowPoll?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3_500);
       });
 
-      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(calls).toBe(3);
       expect(byId("run-row-run-62")?.textContent).toContain("Failed");
+      expect(api.automationsList.mock.calls.length).toBe(listCallsBeforePoll + 1);
     } finally {
       vi.useRealTimers();
     }
