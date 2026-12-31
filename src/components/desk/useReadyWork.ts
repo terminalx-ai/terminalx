@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PullRequest } from "@/lib/api";
 import { proofOf, provesSomething, type Proof } from "@/lib/deskProof";
 import { localGitSource } from "@/lib/gitSource";
+import { useDocumentVisible } from "@/lib/recoveryReports";
 import { sessionPrs, type SessionPr } from "@/lib/sessionPrs";
 import { parseGithubPrTarget, verifyPr } from "@/lib/verifyPr";
 import type { SessionEntry } from "@/types/session";
@@ -9,6 +10,8 @@ import type { SessionEntry } from "@/types/session";
 /** How often a row that is on screen looks at GitHub again, and how often while something runs there or here. */
 const AGAIN_MS = 60_000;
 const SOON_MS = 10_000;
+/** How old a reading may be to merge on, as the pull request panel has it: it reads again this often while it is seen. */
+const MERGE_ON_MS = 30_000;
 /** How often for one far down a long list. */
 const FURTHER_MS = 5 * 60_000;
 
@@ -52,8 +55,10 @@ const NOTHING: ReadyWork = { row: null, pr: null, stacked: false, stackUnread: f
  * The pull request of a finished chat on this computer and what proves it, read the way its own panel reads it. Only
  * for rows that are on screen: `session` is null for a chat with no open pull request, and nothing is asked then. A row
  * that is out of sight asks nothing either; what it knew stays, and is read again when it is seen, if it is old by then.
+ * A window that was hidden reads at once when it is seen again. `asking`: somebody is asked whether to merge, so what
+ * is said has to be as new as the panel's; `current` tells that at the press itself, also after the computer slept.
  */
-export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"> | null, { seen = true, further = false }: { seen?: boolean; further?: boolean } = {}): ReadyWork & { again: () => void } {
+export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"> | null, { seen = true, further = false, asking = false }: { seen?: boolean; further?: boolean; asking?: boolean } = {}): ReadyWork & { again: () => void; current: () => boolean } {
   const [work, setWork] = useState<ReadyWork>(NOTHING);
   const [turn, setTurn] = useState(0);
   /** When the last reading ended; 0 for none that still counts. */
@@ -62,14 +67,23 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
   const id = session?.id ?? "";
   const cwd = session?.cwd ?? "";
   const branch = session?.branch ?? null;
+  const current = useCallback(() => Date.now() - readAt.current <= MERGE_ON_MS + 1_000, []);
   const soon = useRef(false);
+  const visible = useDocumentVisible();
   useEffect(() => { readAt.current = 0; setWork(NOTHING); }, [id, cwd, branch]);
   useEffect(() => {
-    if (!id || !cwd || !branch || !seen) return;
+    if (visible) return;
+    // Nothing is read meanwhile, and whatever happens on GitHub happens unseen.
+    readAt.current = 0;
+    setWork((before) => (before.fresh ? { ...before, fresh: false } : before));
+  }, [visible]);
+  useEffect(() => {
+    if (!id || !cwd || !branch || !seen || !visible) return;
     let live = true;
     let timer: number | undefined;
     const read = async () => {
-      if (document.visibilityState === "hidden") return;
+      // As in the panel: nobody says yes to what is just being looked up again.
+      if (asking) setWork((before) => (before.fresh ? { ...before, fresh: false } : before));
       const source = localGitSource(cwd);
       try {
         const { rows, error } = await sessionPrs(source, id, branch, () => live);
@@ -97,11 +111,11 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
         setWork((before) => ({ ...before, fresh: false, error: source.errorMessage(cause) }));
       }
     };
-    const pace = () => (soon.current ? SOON_MS : further ? FURTHER_MS : AGAIN_MS);
+    const pace = () => (soon.current ? SOON_MS : asking ? MERGE_ON_MS : further ? FURTHER_MS : AGAIN_MS);
     const go = () => void read().finally(() => { if (live) timer = window.setTimeout(go, pace()); });
     const wait = readAt.current ? readAt.current + pace() - Date.now() : 0;
     if (wait > 0) timer = window.setTimeout(go, wait); else go();
     return () => { live = false; window.clearTimeout(timer); };
-  }, [id, cwd, branch, turn, seen, further]);
-  return { ...work, again };
+  }, [id, cwd, branch, turn, seen, further, visible, asking]);
+  return { ...work, again, current };
 }

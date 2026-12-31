@@ -55,3 +55,38 @@ it("is in sight only while the page says so", () => {
   act(() => tell([{ isIntersecting: false }]));
   expect(result.current).toBe(false);
 });
+
+/** The window goes out of sight, or comes back. */
+const look = (state: "hidden" | "visible") => act(async () => { vi.spyOn(document, "visibilityState", "get").mockReturnValue(state); document.dispatchEvent(new Event("visibilitychange")); });
+
+it("reads at once when the window is seen again, and takes nothing from before for new until then", async () => {
+  const { result } = renderHook(() => useReadyWork(session, { further: true }));
+  await pass(1);
+  expect(result.current.fresh).toBe(true);
+  await look("hidden");
+  await pass(120);
+  expect(mocks.prs).toHaveBeenCalledTimes(1);
+  let arrive = () => {};
+  mocks.prs.mockImplementationOnce(() => new Promise((resolve) => { arrive = () => resolve({ rows: [], error: null }); }));
+  await look("visible");
+  expect(mocks.prs).toHaveBeenCalledTimes(2);
+  expect(result.current.fresh).toBe(false);
+  await act(async () => arrive());
+  expect(result.current.fresh).toBe(true);
+  vi.restoreAllMocks();
+});
+
+it("reads again before somebody may say yes to a merge, and keeps that as new as the panel does", async () => {
+  const { result, rerender } = renderHook(({ asking }) => useReadyWork(session, { further: true, asking }), { initialProps: { asking: false } });
+  await pass(100);
+  expect(result.current.current()).toBe(false);
+  let arrive = () => {};
+  mocks.prs.mockImplementationOnce(() => new Promise((resolve) => { arrive = () => resolve({ rows: [], error: null }); }));
+  await act(async () => rerender({ asking: true }));
+  expect(mocks.prs).toHaveBeenCalledTimes(2);
+  expect(result.current.fresh).toBe(false);
+  await act(async () => arrive());
+  expect([result.current.fresh, result.current.current()]).toEqual([true, true]);
+  await pass(31);
+  expect(mocks.prs).toHaveBeenCalledTimes(3);
+});

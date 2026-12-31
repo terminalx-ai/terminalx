@@ -69,11 +69,11 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   const local = session && !isCloudDashboardSession(session) && !isMachineDashboardSession(session) && !session.worktreeRemoved ? session as SessionEntry : null;
   const [place, setPlace] = useState<HTMLElement | null>(null);
   const seen = useInSight(place);
+  const [asking, setAsking] = useState(false);
   const status = (session?.rowStatus ?? null) as SessionStatusInput | null;
   const known = status?.branchStatus?.pr?.state === "OPEN" ? status.branchStatus.pr.number : session?.pipeline?.pr?.state === "open" ? session.pipeline.pr.number : null;
-  const { row, pr, stacked, stackUnread, proof, recorded, empty, fresh, error, again } = useReadyWork(local && known !== null ? local : null, { seen, further });
+  const { row, pr, stacked, stackUnread, proof, recorded, empty, fresh, error, again, current } = useReadyWork(local && known !== null ? local : null, { seen, further, asking });
   const [proving, setProving] = useState(false);
-  const [asking, setAsking] = useState(false);
   const [working, setWorking] = useState(false);
   const [done, setDone] = useState<{ ok: boolean; text: string } | null>(null);
   const busy = useRef(false);
@@ -88,6 +88,8 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
 
   const merge = async (method: MergeMethod, choices: MergeChoices, asked: { number: number; headSha: string | undefined }) => {
     if (!local || !row || !pr || busy.current) return;
+    // The computer slept over the question: what it was asked about is looked up first.
+    if (!current()) return again();
     busy.current = true;
     setWorking(true);
     setDone(null);
