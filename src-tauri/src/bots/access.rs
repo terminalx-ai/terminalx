@@ -1153,11 +1153,15 @@ fn own_settings(
             // word of its own a folder is read below, but for those in a list or behind a name (`--from-file name=/`).
             let files = args.iter().enumerate().filter(|_| name == "kubectl").flat_map(|(at, arg)| {
                 let long = ["--from-file=", "--from-env-file=", "--filename=", "--kustomize=", "--www="].iter().find_map(|option| arg.strip_prefix(option));
-                let short = arg.char_indices().take(5).filter(|(at, c)| *at > 0 && matches!(c, 'f' | 'k' | 'w') && !arg.starts_with("--") && arg.starts_with('-'));
+                let short = arg.strip_prefix('-').unwrap_or_default().char_indices().take_while(|(_, c)| c.is_ascii_alphabetic()).filter(|(_, c)| matches!(c, 'f' | 'k' | 'w'));
                 let separate = at.checked_sub(1).filter(|before| args[*before].starts_with('-') && !args[*before].contains('=')).map(|_| *arg);
-                long.or(separate).into_iter().chain(short.map(|(at, _)| arg[at + 1..].trim_start_matches('=')))
+                long.or(separate).into_iter().chain(short.map(|(at, _)| arg[at + 2..].trim_start_matches('=')))
             });
-            let names = |file: &str| above(file).or_else(|| above(file.split_once('=')?.1));
+            // Each may stand in quotes of its own.
+            let names = |file: &str| {
+                let file = file.replace('"', "");
+                above(&file).or_else(|| above(file.split_once('=')?.1))
+            };
             if let Some(what) = files.flat_map(|files| files.split(',')).filter(|file| !file.is_empty()).find_map(names) {
                 return Some(what);
             }
