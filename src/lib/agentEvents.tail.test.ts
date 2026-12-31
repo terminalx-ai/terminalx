@@ -642,6 +642,8 @@ it("keeps the word that a chat waits to be saved out of the chat itself", async 
   store.holdPieces("s1", "t1");
   store.holdPiece(word);
   store.showLiveText("s1", "t1", { seq: 2, blocks: [] });
-  expect(store.getTabLog("s1", "t1")).toMatchObject({ events: before.events, stream: [], lastProgressSeq: before.lastProgressSeq });
+  const after = store.getTabLog("s1", "t1");
+  expect(after).toMatchObject({ events: before.events, stream: [] });
+  expect(after.lastProgressSeq, "and is no sign of work").toBe(before.lastProgressSeq);
   store.applyEvent({ ...word, payload: { type: "delta", delta: "unsaved", waiting: false, full: false, cut: false } });
 });

@@ -8285,7 +8285,7 @@ mod tests {
         fs::remove_dir(&checkpoint).unwrap();
         fs::write(&checkpoint, kept).unwrap();
         let again = SwarmManager::with_root(tmp.path().into()).unwrap();
-        assert_eq!(again.read_board(&id, None, None, None).unwrap(), [sent.clone()]);
+        assert_eq!(again.read_board(&id, None, None, None).unwrap(), std::slice::from_ref(&sent));
         assert_eq!(again.take_wake_if(&id, |_| true).unwrap().through, sent.seq);
     }
 
