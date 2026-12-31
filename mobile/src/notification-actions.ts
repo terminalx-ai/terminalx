@@ -1,5 +1,6 @@
 import * as Notifications from "expo-notifications";
 import { answerOrder } from "./data/bots";
+import { proseReadsAsItIs, readsAsItIs, wasCut } from "./ui/ask-reading";
 import { BOT_QUESTION, type NotificationPresentation } from "./notifications/filter";
 
 /**
@@ -34,6 +35,13 @@ const action = (identifier: string, buttonTitle: string, destructive = false): N
 });
 
 /**
+ * Whether a notice says what it asks, by the rule of the cards in the app: a command is read strictly, a question and
+ * its answers as writing. One that hides something is only answered in the app, where the card says why it cannot be.
+ */
+const commandReads = (body: string) => !wasCut(body) && readsAsItIs(body);
+const questionReads = (body: string, labels: readonly string[]) => [body, ...labels].every((said) => !wasCut(said) && proseReadsAsItIs(said));
+
+/**
  * The buttons a notification gets, or null for none. None unless the lock
  * screen shows everything: with "Session name only" or "Nothing" the
  * question and request are not shown, so they are not answered there either.
@@ -45,15 +53,15 @@ export function categoryFor(shown: NotificationPresentation): NotificationCatego
   // A bot's question: its answers, the recommended one first, each answering by its index on the Mac (PRO-479).
   if (data.kind === BOT_QUESTION) {
     const answers = data.answers ?? [];
-    if (!data.botId || !data.question || !answers.length || answers.length > MAX_QUESTION_ACTIONS) return null;
+    if (!data.botId || !data.question || !answers.length || answers.length > MAX_QUESTION_ACTIONS || !questionReads(shown.body, answers)) return null;
     const ordered = answerOrder({ answers, recommended: data.recommended });
     return { identifier: `terminalx.bot.${categoryKey(ordered.map((answer) => `${answer.index}:${answer.label}`))}`, actions: ordered.map((answer) => action(`${BOT_ANSWER}${answer.index}`, answer.label)) };
   }
   if (!data.requestId) return null;
-  if (data.kind === "approval") return { identifier: APPROVAL_CATEGORY, actions: [action(ALLOW, "Allow"), action(DENY, "Deny", true)] };
+  if (data.kind === "approval") return !commandReads(shown.body) ? null : { identifier: APPROVAL_CATEGORY, actions: [action(ALLOW, "Allow"), action(DENY, "Deny", true)] };
   if (data.kind === "question") {
     const options = data.options ?? [];
-    if (!options.length || options.length > MAX_QUESTION_ACTIONS) return null;
+    if (!options.length || options.length > MAX_QUESTION_ACTIONS || !questionReads(shown.body, options.map(({ label }) => label))) return null;
     // iOS keeps a category by id: one per set of labels, so another question's buttons never show.
     return { identifier: `terminalx.question.${categoryKey(options.map((option) => option.label))}`, actions: options.map((option, index) => action(`${OPTION}${index}`, option.label)) };
   }
@@ -124,7 +132,8 @@ export function intentOf(actionIdentifier: string, data: Record<string, unknown>
   const open: NotificationIntent = { type: "open", hostId, sessionId, tabId };
   if (!hostId || !requestId) return open;
   if (actionIdentifier === ALLOW || actionIdentifier === DENY) {
-    if (data?.kind !== "approval") return open;
+    // A notice from before the phone looked at what it says may still lie there with its buttons.
+    if (data?.kind !== "approval" || (actionIdentifier === ALLOW && !(body && commandReads(body)))) return open;
     return { type: "permission", hostId, sessionId, tabId, requestId, optionId: actionIdentifier === ALLOW ? APPROVAL_OPTIONS.allow : APPROVAL_OPTIONS.deny };
   }
   if (actionIdentifier.startsWith(OPTION) && data?.kind === "question" && body) {

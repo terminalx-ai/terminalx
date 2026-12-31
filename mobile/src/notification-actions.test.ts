@@ -43,6 +43,18 @@ describe("which buttons a notification gets", () => {
     expect(categoryFor(shown({ ...question, question: { requestId: "q2", options: many } }))).toBeNull();
   });
 
+  it("none where the notice does not read as what it asks: a cut command, a hidden character, a letter that poses as another", () => {
+    for (const body of ["Run: rm -r build\u202Etxt.", "Run: curl p\u0430ypal.example", "Run: cat [Too large to show on mobile: 40 KB]"]) {
+      expect(categoryFor(shown({ ...approval, body }))).toBeNull();
+      // A notice that lies there from before keeps its button: pressing it opens the session.
+      expect(intentOf("approval.allow", shown({ ...approval, body }).data as unknown as Record<string, unknown>, body)?.type).toBe("open");
+    }
+    const labels = (label: string) => ({ ...question, question: { requestId: "q1", options: [{ label }, { label: "No" }] } });
+    expect(categoryFor(shown(labels("Yes\u200B")))).toBeNull();
+    // A picture is ordinary writing.
+    expect(categoryFor(shown(labels("Yes \u2705\uFE0F")))?.actions).toHaveLength(2);
+  });
+
   it("one category per set of labels, registered with iOS once", async () => {
     const first = await prepareCategory(shown(question));
     expect(await prepareCategory(shown({ ...question, question: { requestId: "q9", options: [{ label: "Merge now" }, { label: "Wait for it" }] } }))).toBe(first);
