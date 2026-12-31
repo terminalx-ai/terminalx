@@ -76,8 +76,9 @@ export function noLongerWaits(sessionId: string, tabId: string) { letGo(keyOf(se
 const untilKnown = new Map<string, ReturnType<typeof setTimeout>>();
 
 /**
- * For a chat of another computer, whose rows tell by themselves when it goes on: it says that it waits a moment before
- * it says when it goes on, or that it failed. `say` is called once that is known, and looks then what there is to say.
+ * For a chat of another computer or a cloud workspace, whose rows tell by themselves when it goes on: it says that it
+ * waits a moment before it says when it goes on, or that it failed. `say` is called once that is known, and looks then
+ * what there is to say.
  */
 export function onceKnown(key: string, say: () => void) {
   clearTimeout(untilKnown.get(key));

@@ -873,7 +873,20 @@ export function raiseCloudAttention({ kind, session, tab }: CloudAttention) {
 function onCloudSessions() {
   // Attention and badge counts deliberately use ALL live organizations, never the sidebar visibility projection.
   observeCloud ??= createCloudAttentionTracker();
-  for (const event of observeCloud(getCloudDashboard())) raiseCloudAttention(event);
+  for (const event of observeCloud(getCloudDashboard())) {
+    const { kind, session, tab } = event;
+    // A request is one, whatever else is known. Any other wait may be that of a chat about to go on by itself.
+    if (kind !== "waiting" || tab.requestIds.length || tab.from !== "live") {
+      raiseCloudAttention(event);
+      continue;
+    }
+    onceKnown(`${session.key}/${tab.tabId}`, () => {
+      const now = getCloudDashboard().find((other) => other.key === session.key)?.tabs.find((other) => other.tabId === tab.tabId);
+      if (now?.turnFailed) raiseCloudAttention({ ...event, kind: "failed" });
+      // Rather one call too many than none: also for a chat that is not known here any more.
+      else if (!now || now.status === "waiting") raiseCloudAttention(event);
+    });
+  }
 }
 
 // ---- sessions on paired machines (PRO-346)

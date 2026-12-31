@@ -84,11 +84,16 @@ for (const [colorScheme, width] of [["light", 1280], ["dark", 760]]) {
       fits: element.scrollWidth <= element.clientWidth + 1 && box.right <= innerWidth && box.bottom <= composer.top + 1 };
   });
   if (screenshots) await page.screenshot({ path: `${screenshots}/cloud-goes-on-soon-${colorScheme}.png` });
+  // What the sidebar says of the same chat.
+  const row = page.locator("[data-testid=cloud-session-row]");
+  await row.getByTestId("status-working").waitFor({ timeout: 4_000 }).catch(() => {});
+  const beside = { row: await row.locator("[data-status-tone]").evaluateAll((marks) => marks.map((mark) => mark.dataset.statusTone).join(" ")), needsYou: await page.getByTestId("sidebar-rail").getByRole("button", { name: /[1-9]\d* needs you/ }).count() };
   failed += report(`goes on by itself, ${colorScheme}, ${width}px`, {
     "it says so above the composer, inside the window": shown && look.fits,
     "it lies on the quiet ground, with no line around it": shown && look.ground === look.quiet && look.edge === "0px 0px 0px 0px",
     "Continue is not offered: a second message would go out": (await page.getByTestId("turn-cut-off").count()) === 0,
-  }, look);
+    "its row and Overview call nobody either": beside.row === "working" && beside.needsYou === 0,
+  }, { ...look, ...beside });
   await page.close();
 }
 
