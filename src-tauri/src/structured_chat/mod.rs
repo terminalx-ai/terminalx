@@ -4209,8 +4209,9 @@ pub(crate) mod tests {
         assert!(caps.providers.len() >= 5);
         for p in &caps.providers {
             assert!(!p.uses_pty, "provider {} must not use PTY", p.provider);
-            assert!(p.token_streaming);
-            assert!(p.structured_cancel);
+            // A vendor's cloud hands over whole messages, and Claude's cannot be told to stop its turn.
+            assert_eq!(p.token_streaming, !vendor_cloud::is_vendor_cloud_harness(&p.provider), "provider {}", p.provider);
+            assert_eq!(p.structured_cancel, p.provider != vendor_cloud::CLAUDE_CLOUD_HARNESS, "provider {}", p.provider);
         }
         assert!(caps
             .providers
