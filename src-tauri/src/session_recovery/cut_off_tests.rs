@@ -109,6 +109,26 @@ fn each_call_that_may_have_run_is_named_once_and_none_that_was_not_allowed() {
     assert_eq!(told(vec![done(12, "a"), done(13, "b"), next, call(15, "b", "commandExecution", json!({ "command": "make release", "cwd": "/w" }))]), [second], "the same name in the next turn");
 }
 
+/// A command that its sandbox stopped has run already when Codex asks to run it without one.
+#[test]
+fn a_call_whose_card_came_while_it_ran_may_have_run() {
+    let told = |card: serde_json::Value, decided: Option<&str>| {
+        let mut events = asked();
+        events.push(event(7, json!({ "type": "tool_call_started", "callId": "a", "name": "commandExecution", "toolType": "shell", "input": { "command": "make" } })));
+        events.push(event(8, json!({ "type": "permission_requested", "requestId": "r", "toolUseId": "a", "toolName": "item/commandExecution/requestApproval", "input": card, "options": [] })));
+        if let Some(label) = decided { events.push(event(9, json!({ "type": "permission_decided", "requestId": "r", "allowed": false, "label": label, "automatic": true }))); }
+        unfinished(&events, &asking(&events))
+    };
+    for decided in [None, Some("Cancelled"), Some("Deny")] {
+        for before in [json!({ "command": "make" }), json!({ "command": "make", "reason": "It needs the network", "approvalId": null })] {
+            assert!(told(before.clone(), decided).is_empty(), "{before} {decided:?}");
+        }
+        for during in [json!({ "reason": "command failed; retry without sandbox?" }), json!({ "approvalId": "part" }), json!({ "networkApprovalContext": { "host": "example.com" } })] {
+            assert_eq!(told(during.clone(), decided), ["make"], "{during} {decided:?}");
+        }
+    }
+}
+
 #[test]
 fn the_agent_is_told_what_happened_and_what_may_have_run() {
     let (worker, sent) = worker(None);

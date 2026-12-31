@@ -93,13 +93,21 @@ fn named(name: &str, title: Option<&str>, input: &serde_json::Value) -> String {
     line.chars().take(NAME_CHARS - 1).chain(std::iter::once('…')).collect()
 }
 
+/// Whether a card with this `input` stands before anything of its call has run. Codex also asks in the middle of one:
+/// to run a command again outside the sandbox that stopped it, for a network address, or for a program it starts. The
+/// two fields and the sentence are taken from the text of its program (0.180) and were never recorded.
+fn asks_before_it_runs(input: &serde_json::Value) -> bool {
+    input["approvalId"].is_null() && input["networkApprovalContext"].is_null() && input["reason"] != "command failed; retry without sandbox?"
+}
+
 /// The calls that wait for somebody's permission at the end of `events`. Read before the transcript is opened
 /// again: that notes such a card as lapsed, as is one that the agent's own terminal took over, where it may be given.
 pub fn asking(events: &[AgentEvent]) -> HashSet<String> {
     let mut open: HashMap<&str, &str> = HashMap::new();
     for event in events {
         match &event.payload {
-            Payload::PermissionRequested { request_id, tool_use_id, .. } => { open.insert(request_id, tool_use_id); }
+            Payload::PermissionRequested { request_id, tool_use_id, input, .. } if asks_before_it_runs(input) => { open.insert(request_id, tool_use_id); }
+            Payload::PermissionRequested { request_id, .. } => { open.remove(request_id.as_str()); }
             Payload::PermissionDecided { request_id, .. } => { open.remove(request_id.as_str()); }
             _ => {}
         }
@@ -127,7 +135,8 @@ pub fn unfinished(events: &[AgentEvent], asking: &HashSet<String>) -> Vec<String
                 }
             }
             Payload::ToolCallCompleted { call_id, .. } => { over.insert(call_id); }
-            Payload::PermissionRequested { request_id, tool_use_id, .. } => { cards.insert(request_id, tool_use_id); }
+            Payload::PermissionRequested { request_id, tool_use_id, input, .. } if asks_before_it_runs(input) => { cards.insert(request_id, tool_use_id); }
+            Payload::PermissionRequested { request_id, .. } => { cards.remove(request_id.as_str()); }
             Payload::PermissionDecided { request_id, allowed: false, label, .. } if label != "Lapsed" => {
                 if let Some(call) = cards.get(request_id.as_str()).copied().filter(|call| !call.is_empty()) { over.insert(call); }
             }
