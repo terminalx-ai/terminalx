@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Goal, Payload, Question } from "./events";
 import { buildTranscript, compactionStatus, ConversationView, conversationEvents, cutOffByRestart, isAppendOnlyContinuation, questionAnswers, questionsLabel, lateAnswer, replaceUsageEventInPlace, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, withoutStatusBlock, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
+import { RECOVERY_PROMPT, recoveryFromEvents } from "./recovery";
+import { EMPTY_HELD_QUEUE, heldQueueFrom, type HeldQueue } from "./heldQueue";
 
 it("carries only checklist events through repeated follow-ups without rescanning old activity", () => {
   const turn = (seq: number): Turn => ({
@@ -1278,5 +1280,82 @@ describe("ConversationView lazy snapshots and append-only continuity", () => {
     expect(isAppendOnlyContinuation(events, 2, first, nextUsage, 1).ok).toBe(false);
     view.update(events);
     expect(view.transcript(false).turns[0].prompt?.text).toBe("Rewritten");
+  });
+
+  it("maintains exact incremental recovery, heldQueue, changeRangeEvents, and lastUserTurnSeq across appends, prepends, resets, and multi-conversation logs", () => {
+    const view = new ConversationView("conv-a", true, false, "conv-a");
+    const held: HeldQueue = {
+      items: [{ id: "h1", text: "Next prompt", images: [] }],
+      paused: false,
+      sending: "h1",
+      next: null,
+      error: null,
+    };
+
+    const log: AgentEvent[] = [
+      mk(10, { type: "user_message", text: "Initial", queued: false, baseline: "b10" }),
+      mk(11, { type: "recovery", kind: "timeout" }),
+      mk(12, { type: "held_queue", queue: held }),
+      mk(13, { type: "assistant_text", text: "Making progress" }),
+    ];
+    view.update(log);
+    expect(view.recovery()).toBeNull();
+    expect(view.recovery()).toBe(recoveryFromEvents(view.events()));
+    expect(view.heldQueue()).toEqual(held);
+    expect(view.heldQueue()).toEqual(heldQueueFrom(view.events()));
+    expect(view.lastUserTurnSeq()).toBe(10);
+    expect(view.changeRangeEvents().map((e) => e.seq)).toEqual([10]);
+    expect(view.tailEvents().map((e) => e.seq)).toEqual([13]);
+
+    // Appending non-boundary events keeps changeRangeEvents reference stable.
+    const stableChangeEvents = view.changeRangeEvents();
+    const versionBefore = view.eventVersion();
+    log.push(mk(14, { type: "recovery", kind: "failed" }));
+    log.push(mk(15, { type: "user_message", text: RECOVERY_PROMPT, queued: false }));
+    view.update(log);
+    expect(view.eventVersion()).toBe(versionBefore + 1);
+    expect(view.changeRangeEvents()).toBe(stableChangeEvents);
+    // RECOVERY_PROMPT clears recovery but does not advance lastUserTurnSeq.
+    expect(view.recovery()).toBeNull();
+    expect(view.recovery()).toBe(recoveryFromEvents(view.events()));
+    expect(view.lastUserTurnSeq()).toBe(10);
+
+    // Matching user_message clears claimed held item and turn_completed updates changeRangeEvents.
+    log.push(mk(16, { type: "user_message", text: "Next prompt", queued: false, baseline: "b16" }));
+    log.push(mk(17, { type: "turn_completed", status: "ok", head: "h17", authFailed: false }));
+    view.update(log);
+    expect(view.heldQueue().items).toEqual([]);
+    expect(view.heldQueue()).toEqual(heldQueueFrom(view.events()));
+    expect(view.changeRangeEvents().map((e) => e.seq)).toEqual([16, 17]);
+    expect(view.lastUserTurnSeq()).toBe(16);
+
+    // Events in another conversation do not alter conv-a's incremental state.
+    log.push(mk(18, { type: "conversation", id: "conv-b" }));
+    log.push(mk(19, { type: "recovery", kind: "signed_out" }));
+    log.push(mk(20, { type: "user_message", text: "Other thread", queued: false, baseline: "b20" }));
+    view.update(log);
+    expect(view.recovery()).toBeNull();
+    expect(view.lastUserTurnSeq()).toBe(16);
+    expect(view.changeRangeEvents().map((e) => e.seq)).toEqual([16, 17]);
+
+    // Pagination prepend (new array with older events before existing events) rebuilds cleanly.
+    const prepended: AgentEvent[] = [
+      mk(1, { type: "user_message", text: "Oldest", queued: false, baseline: "b1" }),
+      mk(2, { type: "recovery", kind: "capacity" }),
+      ...log,
+    ];
+    view.update(prepended);
+    expect(view.recovery()).toBe(recoveryFromEvents(view.events()));
+    expect(view.heldQueue()).toEqual(heldQueueFrom(view.events()));
+    expect(view.changeRangeEvents().map((e) => e.seq)).toEqual([16, 17]);
+    expect(view.lastUserTurnSeq()).toBe(16);
+
+    // Full reset to an empty or shorter log clears all incremental state.
+    view.update([]);
+    expect(view.recovery()).toBeNull();
+    expect(view.heldQueue()).toEqual(EMPTY_HELD_QUEUE);
+    expect(view.changeRangeEvents()).toEqual([]);
+    expect(view.lastUserTurnSeq()).toBeUndefined();
+    expect(view.tailEvents()).toEqual([]);
   });
 });

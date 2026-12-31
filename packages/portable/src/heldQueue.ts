@@ -28,6 +28,60 @@ function matchesUserMessage(
   );
 }
 
+interface HeldQueueSnapshotCache {
+  len: number;
+  first: AgentEvent | undefined;
+  last: AgentEvent | undefined;
+  queue: HeldQueue;
+}
+
+const heldQueueSnapshotCache = new WeakMap<readonly AgentEvent[], HeldQueueSnapshotCache>();
+
+/**
+ * Record the exact held-queue state for an immutable event snapshot (such as
+ * `ConversationView.events()`), avoiding a rescan when callers pass it to
+ * `heldQueueFrom`.
+ */
+export function cacheHeldQueueForSnapshot(events: readonly AgentEvent[], queue: HeldQueue): void {
+  heldQueueSnapshotCache.set(events, {
+    len: events.length,
+    first: events[0],
+    last: events[events.length - 1],
+    queue,
+  });
+}
+
+/** Advance held-queue state by one event in O(1), matching `heldQueueFrom`. */
+export function stepHeldQueue(queue: HeldQueue, event: AgentEvent): HeldQueue {
+  if (event.subagent) return queue;
+  const { payload } = event;
+  if (payload.type === "held_queue") {
+    return payload.queue;
+  }
+  if (payload.type === "user_message") {
+    const targetId = queue.sending ?? queue.uncertain ?? null;
+    if (
+      targetId &&
+      queue.items.some((item) => item.id === targetId && matchesUserMessage(item, event, payload))
+    ) {
+      const clearedUncertain = queue.uncertain === targetId;
+      return {
+        ...queue,
+        items: queue.items.filter((item) => item.id !== targetId),
+        sending: queue.sending === targetId ? null : queue.sending,
+        next: queue.next === targetId ? null : queue.next,
+        ...(clearedUncertain
+          ? {
+              uncertain: null,
+              error: queue.error === UNCERTAIN_DELIVERY_MESSAGE ? null : queue.error,
+            }
+          : {}),
+      };
+    }
+  }
+  return queue;
+}
+
 /**
  * Runtime snapshots are authoritative; a claimed or uncertain delivery's
  * logged `user_message` removes it even if the runtime exited before writing
@@ -37,32 +91,35 @@ export function heldQueueFrom(
   events: readonly AgentEvent[],
   snapshot?: { seq: number; held: HeldQueue } | null,
 ): HeldQueue {
+  const len = events.length;
+  if (len === 0) return snapshot?.held ?? EMPTY_HELD_QUEUE;
+  if (!snapshot) {
+    const cached = heldQueueSnapshotCache.get(events);
+    if (cached && cached.len === len && cached.first === events[0] && cached.last === events[len - 1]) {
+      return cached.queue;
+    }
+  }
+  // Scan backwards for the latest authoritative `held_queue` snapshot; anything
+  // before it is superseded. Only `user_message` events after it matter, and only
+  // while `sending` or `uncertain` is non-null.
   let queue = snapshot?.held ?? EMPTY_HELD_QUEUE;
-  for (const event of events) {
-    const { payload, subagent, seq } = event;
-    if (subagent || (snapshot && seq <= snapshot.seq)) continue;
-    if (payload.type === "held_queue") {
-      queue = payload.queue;
-    } else if (payload.type === "user_message") {
-      const targetId = queue.sending ?? queue.uncertain ?? null;
-      if (
-        targetId &&
-        queue.items.some((item) => item.id === targetId && matchesUserMessage(item, event, payload))
-      ) {
-        const clearedUncertain = queue.uncertain === targetId;
-        queue = {
-          ...queue,
-          items: queue.items.filter((item) => item.id !== targetId),
-          sending: queue.sending === targetId ? null : queue.sending,
-          next: queue.next === targetId ? null : queue.next,
-          ...(clearedUncertain
-            ? {
-                uncertain: null,
-                error: queue.error === UNCERTAIN_DELIVERY_MESSAGE ? null : queue.error,
-              }
-            : {}),
-        };
-      }
+  let startIndex = 0;
+  for (let i = len - 1; i >= 0; i--) {
+    const event = events[i];
+    if (event.subagent || (snapshot && event.seq <= snapshot.seq)) continue;
+    if (event.payload.type === "held_queue") {
+      queue = event.payload.queue;
+      startIndex = i + 1;
+      break;
+    }
+  }
+  if (queue.sending == null && queue.uncertain == null) return queue;
+  for (let i = startIndex; i < len; i++) {
+    const event = events[i];
+    if (event.subagent || (snapshot && event.seq <= snapshot.seq)) continue;
+    if (event.payload.type === "user_message") {
+      queue = stepHeldQueue(queue, event);
+      if (queue.sending == null && queue.uncertain == null) break;
     }
   }
   return queue;
