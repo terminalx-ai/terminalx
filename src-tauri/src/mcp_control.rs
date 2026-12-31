@@ -910,15 +910,15 @@ impl ControlService {
 
         match action {
             "status" => {
-                let snap = mgr.get_swarm_team(&swarm_id).map_err(|err| {
+                let meta = mgr.get_swarm_meta(&swarm_id).map_err(|err| {
                     let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&format!("manage_swarm(status): {err:#}")));
                     ControlError::internal(err)
                 })?;
                 let _ = mgr.record_host_tool_event(&swarm_id, false, None);
-                let head = snap.messages.last().map_or(0, |m| m.seq);
+                let head = meta.head_seq;
                 // Briefs and killed members are opt-in: together they made each call huge.
                 let (include_briefs, include_killed) = Self::roster_flags(&params);
-                let roster: Vec<crate::swarm_board::SwarmMember> = snap
+                let roster: Vec<crate::swarm_board::SwarmMember> = meta
                     .workers
                     .into_iter()
                     .filter(|m| include_killed || m.is_live())
@@ -931,13 +931,13 @@ impl ControlService {
                     .collect();
                 Ok(json!({
                     "swarmId": swarm_id,
-                    "rootDir": snap.root_dir,
+                    "rootDir": meta.root_dir,
                     "member": member_name,
                     "role": if member_name == "coordinator" { "coordinator" } else { "worker" },
                     "head": head,
                     "roster": roster,
-                    "overview": snap.overview,
-                    "hostStats": snap.host_stats,
+                    "overview": meta.overview,
+                    "hostStats": meta.host_stats,
                     "swarmUrl": url,
                 }))
             }
@@ -1478,9 +1478,7 @@ impl ControlService {
         let (include_briefs, include_killed) = Self::roster_flags(&params);
         // Only what is handed over counts as read; the rest wakes it again. So it begins at the first one not read,
         // also when the agent names a later place: it may take the head it was told for what it has read.
-        let mark = mgr.get_swarm_team(&swarm_id).ok()
-            .and_then(|snap| snap.workers.into_iter().find(|m| m.name == member_name))
-            .map_or(0, |m| m.last_read_seq);
+        let mark = mgr.member_cursor(&swarm_id, &member_name).ok().flatten().map_or(0, |(_, seq)| seq);
         let asked = since.filter(|since| *since > 0);
         let read = mgr.read_for_member_keeping_rest(&swarm_id, &member_name, asked.map_or(mark, |since| since.min(mark)), limit)
             // With no place named and nothing left to read, the newest.
@@ -1527,12 +1525,10 @@ impl ControlService {
                 ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
 
-        let snap = mgr.get_swarm_team(&swarm_id).map_err(ControlError::internal)?;
-        let current_last_read = snap
-            .workers
-            .iter()
-            .find(|m| m.name == member_name)
-            .map_or(0, |m| m.last_read_seq);
+        let current_last_read = mgr
+            .member_cursor(&swarm_id, &member_name)
+            .map_err(ControlError::internal)?
+            .map_or(0, |(_, seq)| seq);
         let since = params
             .get("since")
             .and_then(Value::as_u64)
@@ -2259,7 +2255,7 @@ mod swarm_mcp_tests {
         assert_eq!((texts(&part), &part["more"]), (vec!["@coordinator more 0".to_string()], &json!(true)));
         let waits = service.execute_for_tests("mcp.swarm_wait", json!({"since": part["head"], "caller": caller})).unwrap();
         assert_eq!(waits["parked"], true, "{waits}");
-        let nudged = mgr.get_swarm_team(&swarm_id).unwrap().workers.iter().find(|m| m.name == "coordinator").unwrap().last_nudged_seq;
+        let nudged = mgr.get_member(&swarm_id, "coordinator").unwrap().unwrap().last_nudged_seq;
         assert_eq!(json!(nudged), part["head"], "it is woken for the rest at once");
         assert_eq!(texts(&read(json!({"since": part["head"]}))), ["@coordinator more 1", "@coordinator more 2"]);
 

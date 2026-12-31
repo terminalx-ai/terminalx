@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, createContext, memo, useContext, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@terminalx/portable/events";
@@ -10,11 +10,14 @@ import {
   buildPromptMap,
   buildSideQuestionContext,
   buildTranscriptSearchHits,
+  countPromptTurns,
   isSafeWorktreeRelativePath,
+  latestPromptTurnSeq,
   TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE,
   useChatFind,
   useCloudMediaPreviewLoader,
   useMediaPreviewLoader,
+  usePromptMap,
   useSideQuestion,
   useTurnCheckpoints,
   type ChatFindController,
@@ -169,36 +172,92 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
     container.remove();
   });
 
-  it("navigates in-chat search hits cyclically via useChatFind", async () => {
+  it("skips scanning while closed and navigates in-chat search hits cyclically once opened via useChatFind", async () => {
     const events = [
       makeEvent(1, { type: "user_message", text: "alpha beta alpha", queued: false }),
       makeEvent(2, { type: "assistant_text", text: "alpha reply" }),
     ];
     let latest!: ChatFindController;
-    function Harness() {
-      latest = useChatFind(events);
+    function Harness({ list }: { list: AgentEvent[] }) {
+      latest = useChatFind(list);
       return null;
     }
 
     await act(async () => {
-      root.render(<Harness />);
+      root.render(<Harness list={events} />);
     });
     expect(latest.counterLabel).toBe("");
 
+    // While closed, even a non-empty query must skip scanning `events`.
     await act(async () => {
       latest.setQuery("alpha");
     });
-    expect(latest.hits).toHaveLength(3);
-    expect(latest.counterLabel).toBe("1 / 3");
+    expect(latest.hits).toEqual([]);
+    expect(latest.counterLabel).toBe("");
+
+    // Streaming updates while closed keep skipping work.
+    const streamed = [...events, makeEvent(3, { type: "assistant_text", text: "more alpha" })];
+    await act(async () => {
+      root.render(<Harness list={streamed} />);
+    });
+    expect(latest.hits).toEqual([]);
+
+    // Opening Find immediately computes exact hits for the current transcript.
+    await act(async () => {
+      latest.setOpen(true);
+    });
+    expect(latest.hits).toHaveLength(4);
+    expect(latest.counterLabel).toBe("1 / 4");
 
     await act(async () => latest.next());
-    expect(latest.counterLabel).toBe("2 / 3");
+    expect(latest.counterLabel).toBe("2 / 4");
     await act(async () => latest.next());
-    expect(latest.counterLabel).toBe("3 / 3");
+    expect(latest.counterLabel).toBe("3 / 4");
     await act(async () => latest.next());
-    expect(latest.counterLabel).toBe("1 / 3");
+    expect(latest.counterLabel).toBe("4 / 4");
+    await act(async () => latest.next());
+    expect(latest.counterLabel).toBe("1 / 4");
     await act(async () => latest.prev());
-    expect(latest.counterLabel).toBe("3 / 3");
+    expect(latest.counterLabel).toBe("4 / 4");
+  });
+
+  it("skips scanning in usePromptMap while closed and computes exact entries immediately upon opening", async () => {
+    const events = [
+      makeEvent(1, { type: "user_message", text: "First prompt", queued: false }),
+      makeEvent(2, { type: "assistant_text", text: "Working on it" }),
+      makeEvent(3, { type: "turn_completed", status: "ok", authFailed: false }),
+      makeEvent(4, { type: "user_message", text: "Second prompt", queued: false }),
+    ];
+    let latest!: ReturnType<typeof usePromptMap>;
+    function Harness({ list, open }: { list: AgentEvent[]; open: boolean }) {
+      latest = usePromptMap(list, { open, isRunning: true });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness list={events} open={false} />);
+    });
+    const closedResult = latest;
+    expect(closedResult.entries).toEqual([]);
+    expect(closedResult.count).toBe(0);
+    expect(closedResult.hasMap).toBe(false);
+
+    // Streaming updates while closed keep the exact same idle object reference.
+    const nextEvents = [...events, makeEvent(5, { type: "assistant_text", text: "streaming chunk" })];
+    await act(async () => {
+      root.render(<Harness list={nextEvents} open={false} />);
+    });
+    expect(latest).toBe(closedResult);
+    expect(countPromptTurns(nextEvents)).toBe(2);
+    expect(latestPromptTurnSeq(nextEvents)).toBe(4);
+
+    // Opening immediately computes the full Prompt map matching `buildPromptMap`.
+    await act(async () => {
+      root.render(<Harness list={nextEvents} open={true} />);
+    });
+    expect(latest.count).toBe(2);
+    expect(latest.hasMap).toBe(true);
+    expect(latest.entries).toEqual(buildPromptMap(nextEvents, { isRunning: true }));
   });
 
   it("runs ephemeral SideQuestion ask/cancel without mutating main events and enforces Driver scope", async () => {
@@ -608,5 +667,70 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
     await act(async () => { latest.cancel?.("long.mp4"); release(); await pending; });
     expect(latest.get("long.mp4").status).toBe("idle");
     expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns referentially stable loaders across streaming ticks so React.memo transcript rows skip re-renders", async () => {
+    const LoaderCtx = createContext<{ loader: MediaPreviewLoader } | null>(null);
+    let finalizedRenders = 0;
+    let activeRenders = 0;
+
+    const FinalizedRow = memo(function FinalizedRow({ text }: { text: string }) {
+      const ctx = useContext(LoaderCtx);
+      finalizedRenders += 1;
+      return <span>{text}:{ctx?.loader.supported ? "1" : "0"}</span>;
+    });
+    const ActiveRow = memo(function ActiveRow({ text }: { text: string }) {
+      const ctx = useContext(LoaderCtx);
+      activeRenders += 1;
+      return <span>{text}:{ctx?.loader.supported ? "1" : "0"}</span>;
+    });
+
+    const pairedSnapshots: MediaPreviewLoader[] = [];
+    const cloudSnapshots: MediaPreviewLoader[] = [];
+    const client = { call: vi.fn() } as unknown as WorkspaceRpcClient;
+
+    function PairedHarness({ tick }: { tick: number }) {
+      const loader = useMediaPreviewLoader(null, "s1");
+      pairedSnapshots.push(loader);
+      const value = useMemo(() => ({ loader }), [loader]);
+      return (
+        <LoaderCtx.Provider value={value}>
+          <FinalizedRow text="committed" />
+          <ActiveRow text={`stream-${tick}`} />
+        </LoaderCtx.Provider>
+      );
+    }
+
+    function CloudHarness({ tick }: { tick: number }) {
+      const loader = useCloudMediaPreviewLoader(null, client);
+      cloudSnapshots.push(loader);
+      const value = useMemo(() => ({ loader }), [loader]);
+      return (
+        <LoaderCtx.Provider value={value}>
+          <FinalizedRow text="committed" />
+          <ActiveRow text={`stream-${tick}`} />
+        </LoaderCtx.Provider>
+      );
+    }
+
+    await act(async () => root.render(<PairedHarness tick={0} />));
+    finalizedRenders = 0;
+    activeRenders = 0;
+    for (let tick = 1; tick <= 10; tick += 1) {
+      await act(async () => root.render(<PairedHarness tick={tick} />));
+    }
+    expect(pairedSnapshots.every((snap) => snap === pairedSnapshots[0])).toBe(true);
+    expect(finalizedRenders).toBe(0);
+    expect(activeRenders).toBe(10);
+
+    await act(async () => root.render(<CloudHarness tick={0} />));
+    finalizedRenders = 0;
+    activeRenders = 0;
+    for (let tick = 1; tick <= 10; tick += 1) {
+      await act(async () => root.render(<CloudHarness tick={tick} />));
+    }
+    expect(cloudSnapshots.every((snap) => snap === cloudSnapshots[0])).toBe(true);
+    expect(finalizedRenders).toBe(0);
+    expect(activeRenders).toBe(10);
   });
 });

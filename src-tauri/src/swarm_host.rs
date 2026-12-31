@@ -26,7 +26,7 @@ use crate::swarm_board::{
     parse_machine_target_value, HeldWakeReason, KilledWorker, MemberBoardRead, PostMessageOptions,
     PublishedSwarmOverview, SwarmBoardMessage, SwarmHostStats, SwarmMachineKind,
     SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState, SwarmOverviewInput, SwarmPlan,
-    SwarmPlanTask, SwarmSnapshot, SwarmSummary, SwarmThread, SwarmTurnOutcome, SwarmWakeMode,
+    SwarmPlanTask, SwarmMeta, SwarmSnapshot, SwarmSummary, SwarmThread, SwarmTurnOutcome, SwarmWakeMode,
     SwarmWorkspaceMode, WorkerWorkspaceRequest, SWARM_BOARD_EVENT,
 };
 
@@ -899,10 +899,7 @@ impl SwarmHost {
         if let Some(seq) = turn_seq {
             let member = self
                 .manager
-                .get_swarm_team(&swarm_id)?
-                .workers
-                .into_iter()
-                .find(|m| m.name == worker_name)
+                .get_member(&swarm_id, &worker_name)?
                 .filter(|m| self.manager.remote_turn_reported(&swarm_id, &m.id, tab_id, seq));
             if let Some(member) = member {
                 // Answered as taken, so the window does not send it once more.
@@ -1129,7 +1126,7 @@ impl SwarmHost {
                         "tab ({session_id}/{tab_id}) is already bound to '@{member_name}' in swarm '{existing_swarm_id}'"
                     );
                 }
-                let prev = self.manager.get_swarm_team(&existing_swarm_id)?;
+                let prev = self.manager.get_swarm_meta(&existing_swarm_id)?;
                 for m in prev
                     .workers
                     .iter()
@@ -1206,12 +1203,7 @@ impl SwarmHost {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
-        let existing = self
-            .manager
-            .get_swarm_team(swarm_id)?
-            .workers
-            .into_iter()
-            .find(|m| m.name == handle);
+        let existing = self.manager.get_member(swarm_id, &handle)?;
 
         let mut confirmed_model: Option<String> = None;
         if let Some(member) = existing.as_ref() {
@@ -1384,7 +1376,7 @@ impl SwarmHost {
     /// its workspace, creating a real live child tab (or dispatching remotely when targeting a
     /// non-local host), and sending its initial brief.
     pub fn spawn_worker(&self, swarm_id: &str, input: SpawnWorkerInput) -> Result<SwarmMember> {
-        let snap = self.manager.get_swarm_team(swarm_id)?;
+        let snap = self.manager.get_swarm_meta(swarm_id)?;
         let orch = crate::store::settings::load().orchestrator;
         let project_swarm = orch.resolved_swarm_for_project(
             (!snap.root_dir.trim().is_empty()).then_some(snap.root_dir.as_str()),
@@ -1782,7 +1774,7 @@ impl SwarmHost {
         if inputs.is_empty() {
             bail!("sharded worker spawn requires at least one worker");
         }
-        let snap = self.manager.get_swarm_team(swarm_id)?;
+        let snap = self.manager.get_swarm_meta(swarm_id)?;
         let requested_cap = inputs.iter().filter_map(|i| i.max_members).next();
         let max_members = configured_max_members(
             (!snap.root_dir.trim().is_empty()).then_some(snap.root_dir.as_str()),
@@ -2065,10 +2057,8 @@ impl SwarmHost {
         // One that called swarm_wait has nothing to say; one whose turn just ended may have forgotten.
         let parked_itself = self
             .manager
-            .get_swarm_team(&swarm_id)?
-            .workers
-            .iter()
-            .any(|m| m.name == member_name && m.wake_mode != SwarmWakeMode::Working);
+            .get_member(&swarm_id, &member_name)?
+            .is_some_and(|m| m.wake_mode != SwarmWakeMode::Working);
         if let SwarmTurnOutcome::Failed(why) = &outcome {
             if member_name != "coordinator" {
                 if let Err(err) = self.manager.post_message(&swarm_id, &member_name, failed_turn_report(why)) {
@@ -2159,9 +2149,12 @@ impl SwarmHost {
             let (sid, tid) = (&entry.session_id, &entry.tab_id);
             let Some((swarm_id, name)) = host.manager.lookup_member_by_tab(sid, tid) else { return };
             // Only one that was seen to wait: until its turn's end is told, it is at work.
-            let waits = host.manager.get_swarm_team(&swarm_id).is_ok_and(|swarm| {
-                swarm.workers.iter().any(|m| m.name == name && m.limit_until.is_some())
-            });
+            let waits = host
+                .manager
+                .get_member(&swarm_id, &name)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.limit_until.is_some());
             if !waits || entry.status == AutoResumeStatus::Dispatching { return; }
             let until = host.driver.goes_on_after_limit(sid, tid);
             if let Err(err) = host.manager.wait_for_limit(&swarm_id, &name, until) {
@@ -2390,7 +2383,7 @@ impl SwarmHost {
             if swarm.superseded_by.is_some() {
                 continue;
             }
-            let Ok(snap) = self.manager.get_swarm_team(&swarm_id) else { continue };
+            let Ok(snap) = self.manager.get_swarm_meta(&swarm_id) else { continue };
             let mut cut_off = false;
             let mut coordinator_goes_on = false;
             for member in snap.workers.iter().filter(|m| m.is_live() && m.machine_target.kind.is_local()) {
@@ -2449,13 +2442,11 @@ impl SwarmHost {
     /// The permission mode of the coordinator's tab, which a worker on another device starts in.
     /// Refused when it cannot be read: the device's own default may ask for nothing.
     fn coordinator_permission_mode(&self, swarm_id: &str) -> Result<String> {
-        let snap = self.manager.get_swarm_team(swarm_id)?;
-        let tab = snap
-            .workers
-            .iter()
-            .find(|m| m.name == "coordinator")
-            .and_then(|c| c.session_id.as_deref().zip(c.tab_id.as_deref()))
-            .and_then(|(sid, tid)| self.driver.tab_meta(sid, tid).ok());
+        let tab = self
+            .manager
+            .get_member(swarm_id, "coordinator")?
+            .and_then(|c| c.session_id.zip(c.tab_id))
+            .and_then(|(sid, tid)| self.driver.tab_meta(&sid, &tid).ok());
         match tab {
             // A tab that names no mode gives its worker the one that asks for everything.
             Some(tab) => Ok(tab.permission_mode.unwrap_or_else(|| "manual".to_string())),
@@ -2466,13 +2457,13 @@ impl SwarmHost {
     /// A device answers again: stop the workers killed while it was away, then deliver what
     /// waits for the ones on it. Returns the number of wakes delivered.
     pub fn resume_remote_workers(&self) -> usize {
-        let swarms: Vec<SwarmSnapshot> = self
+        let swarms: Vec<SwarmMeta> = self
             .manager
             .list_swarms()
             .into_iter()
-            .filter_map(|swarm| self.manager.get_swarm_team(&swarm.swarm_id).ok())
-            .filter(|snap| {
-                snap.workers
+            .filter_map(|swarm| self.manager.get_swarm_meta(&swarm.swarm_id).ok())
+            .filter(|meta| {
+                meta.workers
                     .iter()
                     .any(|m| !m.machine_target.kind.is_local() && (m.is_live() || m.stop_pending))
             })
@@ -2481,13 +2472,13 @@ impl SwarmHost {
         std::thread::scope(|scope| {
             let resuming: Vec<_> = swarms
                 .iter()
-                .map(|snap| scope.spawn(move || self.resume_swarm(snap)))
+                .map(|meta| scope.spawn(move || self.resume_swarm(meta)))
                 .collect();
             resuming.into_iter().map(|swarm| swarm.join().unwrap_or(0)).sum()
         })
     }
 
-    fn resume_swarm(&self, snap: &SwarmSnapshot) -> usize {
+    fn resume_swarm(&self, snap: &SwarmMeta) -> usize {
         for member in snap.workers.iter().filter(|m| m.stop_pending) {
             let late = killed_long_ago(member, chrono::Utc::now());
             if !late && self.stop_worker(member).is_err() {
@@ -2517,7 +2508,7 @@ impl SwarmHost {
     /// connects, or a report that came from one meanwhile, is no person who writes.
     fn held_since_restart(&self, swarm_id: &str) -> HashSet<String> {
         let settling = self.settling.load(std::sync::atomic::Ordering::SeqCst);
-        let Ok(snap) = self.manager.get_swarm_team(swarm_id) else { return HashSet::new() };
+        let Ok(snap) = self.manager.get_swarm_meta(swarm_id) else { return HashSet::new() };
         snap.workers
             .into_iter()
             .filter(|m| m.machine_target.kind.is_local())
@@ -2618,9 +2609,8 @@ impl SwarmHost {
         let mut failed_this_pass = skip;
         let root_for_cap = self
             .manager
-            .get_swarm_team(swarm_id)
+            .swarm_root_dir(swarm_id)
             .ok()
-            .map(|s| s.root_dir)
             .filter(|s| !s.trim().is_empty());
         // A finished worker woken again runs again, so it needs a slot under the cap.
         let max_members = configured_max_members(root_for_cap.as_deref(), None) as usize;
@@ -2687,10 +2677,9 @@ impl SwarmHost {
                 // delivered range only after dispatch succeeds.
                 let (member_id, since_seq) = self
                     .manager
-                    .get_swarm_team(swarm_id)
+                    .member_cursor(swarm_id, &wake.member)
                     .ok()
-                    .and_then(|s| s.workers.into_iter().find(|m| m.name == wake.member))
-                    .map(|m| (m.id, m.last_read_seq))
+                    .flatten()
                     .unwrap_or_default();
                 match self.manager.begin_remote_wake(swarm_id, &member_id, &tid, since_seq, wake.through) {
                     Ok(through) => wake.through = through,

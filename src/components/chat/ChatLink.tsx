@@ -27,7 +27,7 @@ import { OpenInContextSubmenu } from "@/components/external/OpenInButton";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/menu";
 import { copyText } from "@/lib/clipboard";
 import { fileManager, isMac, revealInFileManager } from "@/lib/platform";
-import { citedFileKind, type CitedFileKind } from "@/lib/codexCitations";
+import { citedFileKind, type CitedFileKind } from "@/lib/citedFileKind";
 import { File, FileImage, FilePdf, FileSpreadsheet, FileText, Presentation } from "@/icons";
 import { SwarmBeeIcon } from "./SwarmBeeIcon";
 

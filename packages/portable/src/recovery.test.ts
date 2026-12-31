@@ -233,4 +233,35 @@ describe("the recovery offer the desktop and the phone share", () => {
     expect(checkoutRefusalNotice("Provider error: This checkout is reserved for conflict resolution.")).toBeNull();
     expect(checkoutRefusalNotice("provider exited (1)")).toBeNull();
   });
+
+  it("matches forward state-machine semantics when scanning backwards across queued prompts, subagent events, and multiple recoveries", () => {
+    const mk = (seq: number, payload: AgentEvent["payload"], subagent?: { id: string }): AgentEvent => ({
+      id: `r-${seq}`, seq, sessionId: "s", tabId: "t", harness: "claude", ts: "", payload,
+      ...(subagent ? { subagent } : {}),
+    });
+    expect(recoveryFromEvents([])).toBeNull();
+    // Queued user_message does not clear an active recovery; non-queued user_message does.
+    expect(recoveryFromEvents([
+      mk(1, { type: "recovery", kind: "capacity" }),
+      mk(2, { type: "user_message", text: "still queued", queued: true }),
+    ])).toBe("capacity");
+    expect(recoveryFromEvents([
+      mk(1, { type: "recovery", kind: "capacity" }),
+      mk(2, { type: "user_message", text: "sent", queued: false }),
+      mk(3, { type: "assistant_text", text: "ok" }),
+    ])).toBeNull();
+    // Subagent recovery and subagent progress are ignored.
+    expect(recoveryFromEvents([
+      mk(1, { type: "recovery", kind: "timeout" }),
+      mk(2, { type: "assistant_text", text: "child progress" }, { id: "sub-1" }),
+      mk(3, { type: "recovery", kind: "failed" }, { id: "sub-1" }),
+    ])).toBe("timeout");
+    // A newer recovery overrides an older one even when progress happened between them.
+    expect(recoveryFromEvents([
+      mk(1, { type: "recovery", kind: "timeout" }),
+      mk(2, { type: "assistant_text", text: "cleared timeout" }),
+      mk(3, { type: "recovery", kind: "signed_out" }),
+      mk(4, { type: "assistant_text", text: "does not clear signed_out" }),
+    ])).toBe("signed_out");
+  });
 });

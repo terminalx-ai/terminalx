@@ -1168,4 +1168,80 @@ describe("a long chat", () => {
     live.length = 0;
     expect(extractIncremental(live)).toEqual(extractFresh(live));
   });
+
+  it("extracts PR states, inline titles, and boundaries accurately across large multi-PR blobs without dynamic regexes", () => {
+    const pad80 = " ".repeat(80);
+    const pad81 = " ".repeat(81);
+    const blob = [
+      "Summary of pull requests:",
+      "Merged [PR #10](https://github.com/acme/repo/pull/10) and Closed #11 (https://github.com/acme/repo/pull/11).",
+      `#12${pad80}merged https://github.com/acme/repo/pull/12`,
+      `#13${pad81}merged https://github.com/acme/repo/pull/13`,
+      "#14 closed and merged https://github.com/acme/repo/pull/14",
+      "#15 — `Fast scanner` (https://github.com/acme/repo/pull/15)",
+      "#16draft https://github.com/acme/repo/pull/16",
+      "#17merged https://github.com/acme/repo/pull/17",
+      "draft pr #18 https://github.com/acme/repo/pull/18",
+      "draft pr 19 https://github.com/acme/repo/pull/19",
+      "#200 is draft so #20 should stay open https://github.com/acme/repo/pull/20 https://github.com/acme/repo/pull/200",
+      "#21 # other merged https://github.com/acme/repo/pull/21",
+      "#22 - Leading zero URL\nhttps://github.com/acme/repo/pull/022",
+      "#23: First title\n#23: Second title\nhttps://github.com/acme/repo/pull/23",
+    ].join("\n");
+
+    const events: AgentEvent[] = [
+      {
+        id: "e-multi",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 1,
+        ts: "2026-12-08T10:00:00Z",
+        payload: { type: "tool_call_completed", callId: "c1", result: { text: blob, isError: false } },
+      },
+    ];
+
+    const prs = extractOverviewPullRequests(events, []);
+    const byNum = new Map(prs.map((p) => [p.number, p]));
+
+    expect(byNum.get(10)?.state).toBe("merged");
+    expect(byNum.get(11)?.state).toBe("closed");
+    expect(byNum.get(12)?.state).toBe("merged");
+    expect(byNum.get(13)?.state).toBeUndefined();
+    expect(byNum.get(14)?.state).toBe("merged");
+    expect(byNum.get(15)?.title).toBe("Fast scanner");
+    expect(byNum.get(16)?.state).toBeUndefined();
+    expect(byNum.get(17)?.state).toBeUndefined();
+    expect(byNum.get(18)?.state).toBe("draft");
+    expect(byNum.get(19)?.state).toBe("draft");
+    expect(byNum.get(20)?.state).toBeUndefined();
+    expect(byNum.get(200)?.state).toBe("draft");
+    expect(byNum.get(21)?.state).toBeUndefined();
+    expect(byNum.get(22)?.title).toBe("Leading zero URL");
+    expect(byNum.get(23)?.title).toBe("First title");
+
+    // Verify 200 PR URLs in a large 50KB blob all extract cleanly with exact titles and states.
+    const filler = "x".repeat(25_000);
+    const lines = Array.from({ length: 200 }, (_, i) => {
+      const n = 500 + i;
+      const status = i % 3 === 0 ? `#${n} was merged` : i % 3 === 1 ? `#${n} was closed` : `draft pr #${n}`;
+      return `#${n} — Title ${n}\n${status}\nhttps://github.com/acme/repo/pull/${n}`;
+    }).join("\n");
+    const bigEvents: AgentEvent[] = [
+      {
+        id: "e-big",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 1,
+        ts: "2026-12-08T10:00:00Z",
+        payload: { type: "tool_call_completed", callId: "c-big", result: { text: `${filler}\n${lines}\n${filler}`, isError: false } },
+      },
+    ];
+    const bigPrs = extractOverviewPullRequests(bigEvents, []);
+    expect(bigPrs).toHaveLength(200);
+    expect(bigPrs[0]).toMatchObject({ number: 500, title: "Title 500", state: "merged" });
+    expect(bigPrs[1]).toMatchObject({ number: 501, title: "Title 501", state: "closed" });
+    expect(bigPrs[2]).toMatchObject({ number: 502, title: "Title 502", state: "draft" });
+  });
 });

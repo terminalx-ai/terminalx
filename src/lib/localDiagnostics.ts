@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { useSyncExternalStore } from "react";
 
 export interface LocalAppInfo {
   version: string;
@@ -96,8 +97,31 @@ export const MAX_FEEDBACK_ATTACHMENTS = 5;
 
 const OPEN_SEND_FEEDBACK = "terminalx:open-send-feedback";
 
+let feedbackOpenCount = 0;
+let pendingFeedbackOpen = false;
+const feedbackListeners = new Set<() => void>();
+const subscribeFeedback = (listener: () => void) => {
+  feedbackListeners.add(listener);
+  return () => {
+    feedbackListeners.delete(listener);
+  };
+};
+
 export function openSendFeedback(): void {
+  feedbackOpenCount += 1;
+  pendingFeedbackOpen = true;
+  for (const listener of [...feedbackListeners]) listener();
   window.dispatchEvent(new Event(OPEN_SEND_FEEDBACK));
+}
+
+export function consumePendingSendFeedbackOpen(): boolean {
+  if (!pendingFeedbackOpen) return false;
+  pendingFeedbackOpen = false;
+  return true;
+}
+
+export function useSendFeedbackRequested(): boolean {
+  return useSyncExternalStore(subscribeFeedback, () => feedbackOpenCount > 0, () => false);
 }
 
 export function onOpenSendFeedback(listener: () => void): () => void {

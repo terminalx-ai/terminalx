@@ -4,11 +4,8 @@ import { useState } from "react";
 import { Lock, MinusCircle } from "@/icons";
 import { Switch } from "@/components/ui/controls";
 import { cn } from "@/lib/cn";
-import { PRIVACY_MESSAGE, setDataPrivacy, useDataPrivacy } from "@/lib/dataPrivacy";
-
-export function PrivacyEmptyState() {
-  return <p role="status" className="px-2 py-4 text-xs text-muted-foreground">{PRIVACY_MESSAGE}</p>;
-}
+import { setDataPrivacy, useDataPrivacy } from "@/lib/dataPrivacy";
+export { PrivacyEmptyState } from "./PrivacyEmptyState";
 
 /** What data privacy mode turns off, each with what it covers (design 14.20). */
 const TURNED_OFF: readonly { label: string; detail: string }[] = [

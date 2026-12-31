@@ -5,7 +5,7 @@
  * (`desktopLinks.ts`) with every other `terminalx://` route.
  */
 import { useSyncExternalStore } from "react";
-import { movedRowAgent, settingById, type SettingId } from "@/components/settings/settingsRegistry";
+import type { SettingId } from "@/components/settings/settingsRegistry";
 import { enableSetting } from "@/lib/settingsLinks";
 import { SETTING_TOAST_MS, showSettingEnabled, showSettingNotLinkable } from "@/lib/settingsToasts";
 
@@ -25,6 +25,7 @@ export type OpenSettingsAt = (row: SettingId | null) => void;
  * says no setting matches.
  */
 export async function followSettingDeepLink(link: SettingDeepLink, open: OpenSettingsAt): Promise<void> {
+  const { movedRowAgent, settingById } = await import("@/components/settings/settingsRegistry");
   const row = settingById(link.id);
   if (!row) {
     open(null);

@@ -894,13 +894,89 @@ describe("patchTab and archived state synchronization", () => {
     expect(setArchivedSpy).toHaveBeenCalledTimes(1);
     expect(setArchivedSpy.mock.calls[0][0]).not.toContain("s-patch");
 
-    // Removing a tab via upsertSession still forgets closed tab views.
+    // Removing a tab via upsertSession still forgets closed tab views without rescanning archived sessions.
     const current = sessions.getSessionStore().sessions.find((s) => s.id === "s-patch")!;
+    setArchivedSpy.mockClear();
     sessions.upsertSession({ ...current, tabs: [current.tabs[0]] });
     expect(forgetViewsSpy).toHaveBeenCalledWith(["tab-b"]);
+    expect(setArchivedSpy).not.toHaveBeenCalled();
+
+    // Adding a tab without changing archived state skips both forgetClosedTabViews and setArchivedTerminalSessions.
+    forgetViewsSpy.mockClear();
+    setArchivedSpy.mockClear();
+    const afterRemove = sessions.getSessionStore().sessions.find((s) => s.id === "s-patch")!;
+    sessions.upsertSession({
+      ...afterRemove,
+      tabs: [...afterRemove.tabs, { ...attached.tabs[0], id: "tab-c", status: "idle" }],
+    });
+    expect(forgetViewsSpy).not.toHaveBeenCalled();
+    expect(setArchivedSpy).not.toHaveBeenCalled();
 
     setArchivedSpy.mockRestore();
     forgetViewsSpy.mockRestore();
+  });
+
+  it("batches upsertSessions into a single notification and handles archive, selection, tab removal, and duplicates", async () => {
+    const terminal = await import("@/lib/terminal");
+    const tabViews = await import("@/lib/tabViews");
+    const setArchivedSpy = vi.spyOn(terminal, "setArchivedTerminalSessions");
+    const forgetViewsSpy = vi.spyOn(tabViews, "forgetClosedTabViews");
+
+    const s1 = {
+      ...attached,
+      id: "batch-1",
+      archived: false,
+      tabs: [
+        { ...attached.tabs[0], id: "batch-1-t1", status: "idle" as const },
+        { ...attached.tabs[0], id: "batch-1-t2", status: "idle" as const },
+      ],
+    };
+    const s2 = {
+      ...attached,
+      id: "batch-2",
+      archived: false,
+      tabs: [{ ...attached.tabs[0], id: "batch-2-t1", status: "idle" as const }],
+    };
+    sessions.upsertSessions([s1, s2]);
+    sessions.selectSession("batch-1");
+    setArchivedSpy.mockClear();
+    forgetViewsSpy.mockClear();
+
+    let notifications = 0;
+    const unsubscribe = sessions.subscribeSessionStore(() => { notifications++; });
+    try {
+      // Single batch updates both sessions, drops a tab on batch-1, archives selected batch-1,
+      // and applies sequential duplicate entries for batch-2 in one store commit.
+      sessions.upsertSessions([
+        { ...s1, archived: true, tabs: [s1.tabs[0]] },
+        { ...s2, title: "Intermediate" },
+        { ...s2, title: "Final", archived: true },
+      ]);
+      expect(notifications).toBe(1);
+      expect(setArchivedSpy).toHaveBeenCalledTimes(1);
+      expect(setArchivedSpy.mock.calls[0][0]).toEqual(expect.arrayContaining(["batch-1", "batch-2"]));
+      expect(forgetViewsSpy).toHaveBeenCalledWith(["batch-1-t2"]);
+      expect(sessions.getSessionStore().selectedSessionId).toBeNull();
+      expect(sessions.getSessionStore().view).toBe("welcome");
+      expect(sessions.getSessionStore().sessions.find((s) => s.id === "batch-2")?.title).toBe("Final");
+
+      // Unarchiving both in a batch clears them from archived terminal sessions in one call.
+      notifications = 0;
+      setArchivedSpy.mockClear();
+      sessions.upsertSessions([
+        { ...s1, archived: false, tabs: [s1.tabs[0]] },
+        { ...s2, title: "Final", archived: false },
+      ]);
+      expect(notifications).toBe(1);
+      expect(setArchivedSpy).toHaveBeenCalledTimes(1);
+      expect(setArchivedSpy.mock.calls[0][0]).not.toContain("batch-1");
+      expect(setArchivedSpy.mock.calls[0][0]).not.toContain("batch-2");
+    } finally {
+      unsubscribe();
+      sessions.removeSessions(["batch-1", "batch-2"]);
+      setArchivedSpy.mockRestore();
+      forgetViewsSpy.mockRestore();
+    }
   });
 });
 

@@ -178,4 +178,65 @@ describe("TranscriptList streaming render stability", () => {
     expect(loadingCallback).not.toHaveBeenCalled();
     expect(playingCallback).toHaveBeenCalledWith("a-1", "Hello voice");
   });
+
+  it("lazily attaches Read aloud only to the final block of a multi-block markdown reply and assembles full text on tap", () => {
+    const onReadAloud = vi.fn();
+    const items = [
+      { key: "prompt:1:0", kind: "turn", row: { key: "prompt:1:0", kind: "prompt", text: "Explain it", startsTurn: true } },
+      { key: "final:t1:0", kind: "turn", row: { key: "final:t1:0", kind: "markdown", token: { type: "paragraph", raw: "First paragraph." }, startsTurn: false } },
+      { key: "final:t1:1", kind: "turn", row: { key: "final:t1:1", kind: "markdown", token: { type: "paragraph", raw: "Second paragraph." }, startsTurn: false } },
+    ];
+    const keyExtractor = (item: (typeof items)[number]) => item.key;
+    const renderItem = ({ item }: { item: (typeof items)[number] }) => <span>{item.key}</span>;
+
+    act(() => root.render(
+      <TranscriptList
+        data={items}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        onReadAloud={onReadAloud}
+        readingItemId={null}
+      />,
+    ));
+
+    const props = flatListProps.at(-1)!;
+    const findPressable = (node: any, testID: string): any => {
+      if (!node || typeof node !== "object") return undefined;
+      if (node.props?.testID === testID) return node;
+      const kids = Array.isArray(node.props?.children) ? node.props.children : [node.props?.children];
+      for (const child of kids) {
+        const found = findPressable(child, testID);
+        if (found) return found;
+      }
+      return undefined;
+    };
+
+    // Newest-first index 0 is `final:t1:1` (the final markdown block); index 1 is `final:t1:0`; index 2 is the prompt.
+    const lastBlockCell = props.renderItem({ item: props.data[0], index: 0 });
+    const firstBlockCell = props.renderItem({ item: props.data[1], index: 1 });
+    const promptCell = props.renderItem({ item: props.data[2], index: 2 });
+
+    expect(findPressable(promptCell, "read-aloud-action-final:t1")).toBeUndefined();
+    expect(findPressable(firstBlockCell, "read-aloud-action-final:t1")).toBeUndefined();
+    const readBtn = findPressable(lastBlockCell, "read-aloud-action-final:t1");
+    expect(readBtn).toBeDefined();
+
+    // Even if earlier history is prepended before the user taps, lazy lookup still resolves the full joined text.
+    const prepended = [
+      { key: "prompt:0:0", kind: "turn", row: { key: "prompt:0:0", kind: "prompt", text: "Earlier", startsTurn: true } },
+      ...items,
+    ];
+    act(() => root.render(
+      <TranscriptList
+        data={prepended}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        onReadAloud={onReadAloud}
+        readingItemId={null}
+      />,
+    ));
+
+    readBtn.props.onPress();
+    expect(onReadAloud).toHaveBeenCalledWith("final:t1", "First paragraph.\n\nSecond paragraph.");
+  });
 });

@@ -95,9 +95,10 @@ export class TerminalScreen {
     this.disposables.push(
       this.term.onScroll(() => {
         if (this.term.buffer.active.type === "normal") this.scrollEvents++;
+        this.markDirty();
       }),
       this.term.buffer.onBufferChange(() => {
-        this.dirty = true;
+        this.markDirty();
       }),
     );
   }
@@ -110,8 +111,9 @@ export class TerminalScreen {
   /** Parse output; resolves once it is on the screen. */
   write(data: string): Promise<void> {
     if (this.disposed || !data) return Promise.resolve();
+    this.markDirty();
     return new Promise((resolve) => this.term.write(data, () => {
-      this.dirty = true;
+      this.markDirty();
       resolve();
     }));
   }
@@ -119,6 +121,12 @@ export class TerminalScreen {
   resize(cols: number, rows: number) {
     if (this.disposed || (cols === this.term.cols && rows === this.term.rows) || cols < 1 || rows < 1) return;
     this.term.resize(cols, rows);
+    this.invalidateScrollback();
+  }
+
+  reset() {
+    if (this.disposed) return;
+    this.term.reset();
     this.invalidateScrollback();
   }
 
@@ -145,7 +153,9 @@ export class TerminalScreen {
     }
     const cell = buffer.getNullCell();
     if (buffer.type === "alternate") {
-      const viewport = this.extractRange(buffer, buffer.baseY, buffer.length, cell);
+      const viewport = !this.dirty && this.cachedViewport !== null && this.cachedBufferType === "alternate"
+        ? this.cachedViewport
+        : this.extractRange(buffer, buffer.baseY, buffer.length, cell);
       this.cachedBufferType = "alternate";
       this.cachedViewport = viewport;
       this.cachedLines = viewport;
@@ -193,7 +203,9 @@ export class TerminalScreen {
     this.lastBaseY = baseY;
     this.lastScrollEvents = this.scrollEvents;
 
-    const viewport = this.extractRange(buffer, baseY, buffer.length, cell);
+    const viewport = !this.dirty && this.cachedViewport !== null && this.cachedBufferType === "normal"
+      ? this.cachedViewport
+      : this.extractRange(buffer, baseY, buffer.length, cell);
     const combined = this.cachedScrollback.length
       ? this.cachedScrollback.map((entry) => entry.row).concat(viewport)
       : viewport;
@@ -276,17 +288,29 @@ export class TerminalScreen {
   /** Only what the screen shows now, its history aside. */
   viewport(): Row[] {
     const buffer = this.term.buffer.active;
-    if (!this.dirty && this.cachedViewport && this.cachedBufferType === buffer.type) {
+    if (!this.dirty && this.cachedViewport !== null && this.cachedBufferType === buffer.type) {
       return this.cachedViewport;
     }
     const cell = buffer.getNullCell();
-    return this.extractRange(buffer, buffer.baseY, buffer.length, cell);
+    const rows = this.extractRange(buffer, buffer.baseY, buffer.length, cell);
+    // Clear `cachedLines` on mutations (`markDirty`) so marking `dirty = false` here
+    // can never cause a subsequent `lines()` call to return stale combined rows.
+    this.cachedViewport = rows;
+    this.cachedBufferType = buffer.type;
+    this.dirty = false;
+    return rows;
   }
 
   /** Whether the terminal kept a history of its own: lines that scrolled off a normal screen. */
   hasHistory(): boolean {
     const buffer = this.term.buffer.active;
     return buffer.type === "normal" && buffer.baseY > 0;
+  }
+
+  private markDirty() {
+    this.dirty = true;
+    this.cachedLines = null;
+    this.cachedViewport = null;
   }
 
   private invalidateScrollback() {

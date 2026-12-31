@@ -33,10 +33,8 @@ function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/** "3.2 GB", or "about 3.2 GB" when some of it is what the review measured. */
-export function freedText(sum: Pick<CleanupRunSummary, "freedBytes" | "freedEstimated">): string {
-  return `${sum.freedEstimated ? "about " : ""}${formatSize(sum.freedBytes)}`;
-}
+import { freedText } from "./cleanupText";
+export { freedText };
 
 /** What is freed so far against what the review expected: "3.2 GB of about 11 GB". */
 export function reclaimedText(sum: CleanupRunSummary): string {

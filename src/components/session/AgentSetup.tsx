@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Check, Download, RotateCw, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark, agentVendor } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
-import { TerminalView } from "@/components/terminal/TerminalView";
+import { lazyView } from "@/lib/lazyView";
+const TerminalView = lazyView(() => import("@/components/terminal/TerminalView").then((m) => ({ default: m.TerminalView })));
 import { copyText } from "@/lib/clipboard";
 import { READINESS_LABELS, type AgentReadiness } from "@/lib/agentReadiness";
 import { cancelAgentSetup, dismissAgentSetup, retryAgentSetup, setupActive, startAgentSetup, useAgentSetupFlow, useSetupTerminalHost, type AgentSetupFlow, type SetupProblem } from "@/lib/agentSetupFlow";
@@ -191,6 +192,11 @@ export function AgentSetupNotice({ harness, value, checking, onRefresh, blocking
   const flow = useAgentSetupFlow(harness.id);
   const active = setupActive(flow);
   const state = value?.state;
+  useEffect(() => {
+    if (active || state === "missing" || state === "signed_out") {
+      void TerminalView.preload().catch(() => {});
+    }
+  }, [active, state]);
   if (!active && state !== "missing" && state !== "signed_out") return null;
   if (active || open) return <div className="min-w-0">
     <AgentSetup newSession harness={harness} value={value} checking={checking} onRefresh={onRefresh} />
@@ -245,7 +251,7 @@ export function SetupRun({ harness, flow, card = false }: { harness: HarnessInfo
     {pane && <div data-testid="agent-setup-terminal" aria-label={`${harness.name} setup output`} role="region"
       className={cn("h-52 min-w-0 overflow-hidden rounded-md bg-background py-1", !(card && flow.phase !== "failed") && "mt-2")}>
       {host
-        ? <TerminalView id={pane} visible redraw={false} />
+        ? <Suspense fallback={null}><TerminalView id={pane} visible redraw={false} /></Suspense>
         : <p className="flex h-full items-center justify-center px-3 text-center text-faint">The output is showing in the view in front.</p>}
     </div>}
   </div>;
