@@ -57,6 +57,28 @@ describe("FoldBody", () => {
     expect(screen.getByTestId("fold").hasAttribute("inert")).toBe(true);
   });
 
+  it("defers evaluating render-function children until first open and preserves transition state on close", () => {
+    const factory = vi.fn(() => <p>Deferred rows</p>);
+    const { rerender } = render(<FoldBody open={false} testId="fold">{factory}</FoldBody>);
+    expect(factory).not.toHaveBeenCalled();
+    expect(screen.queryByText("Deferred rows")).toBeNull();
+
+    rerender(<FoldBody open testId="fold">{factory}</FoldBody>);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Deferred rows")).toBeTruthy();
+    const fold = screen.getByTestId("fold");
+    expect(fold.className).toContain("grid-rows-[1fr]");
+    expect(fold.className).toContain("duration-(--duration-panel)");
+    expect(fold.className).toContain("ease-(--ease-out-soft)");
+
+    // Once opened, closing keeps the body mounted so the CSS grid transition folds shut smoothly.
+    rerender(<FoldBody open={false} testId="fold">{factory}</FoldBody>);
+    expect(screen.getByText("Deferred rows")).toBeTruthy();
+    expect(fold.className).toContain("grid-rows-[0fr]");
+    expect(fold.hasAttribute("inert")).toBe(true);
+    expect(fold.getAttribute("aria-hidden")).toBe("true");
+  });
+
   it("puts the inner class on the clipped content box", () => {
     render(<FoldBody open testId="fold" className="px-2 pb-2">Rows</FoldBody>);
     const inner = screen.getByTestId("fold").firstElementChild as HTMLElement;
@@ -76,5 +98,15 @@ describe("Fold", () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(body.hasAttribute("inert")).toBe(false);
+  });
+
+  it("supports lazy render-function children on Fold", () => {
+    const factory = vi.fn(() => <span>Lazy body</span>);
+    render(<Fold label="More" testId="lazy-titled">{factory}</Fold>);
+    expect(factory).not.toHaveBeenCalled();
+    expect(screen.queryByText("Lazy body")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /More/ }));
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Lazy body")).toBeTruthy();
   });
 });
