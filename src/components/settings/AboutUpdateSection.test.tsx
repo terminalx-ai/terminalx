@@ -72,6 +72,37 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
     expect(screen.getByText("You have the latest version.")).toBeTruthy();
   });
 
+  it("says when it last knew that the version is the latest, also after later checks failed", async () => {
+    vi.resetModules();
+    const now = vi.spyOn(Date, "now");
+    const start = Date.parse("2026-12-01T10:00:00Z");
+    now.mockReturnValue(start);
+    mocks.check.mockResolvedValueOnce(null);
+    const { AboutUpdatesSection } = await import("./AboutUpdateSection");
+    const { checkForUpdate } = await import("@/lib/updates");
+    await checkForUpdate();
+    const view = render(<AboutUpdatesSection version="0.2.43" />);
+    expect(view.container.textContent).toContain("You have the latest version. Checked just now.");
+    view.unmount();
+    now.mockReturnValue(start + 3 * 24 * 60 * 60 * 1000);
+    mocks.check.mockRejectedValueOnce(new Error("offline"));
+    await checkForUpdate({ quiet: true });
+    expect(render(<AboutUpdatesSection version="0.2.43" />).container.textContent).toContain("You have the latest version. Checked 3d ago.");
+  });
+
+  it("says that data privacy mode stops update checks, and offers none", async () => {
+    vi.resetModules();
+    mocks.invoke.mockImplementation(async (command: string) => (command === "data_privacy_status" ? { enabled: true, managed: false } : undefined));
+    const { refreshDataPrivacy } = await import("@/lib/dataPrivacy");
+    await refreshDataPrivacy();
+    const { AboutUpdatesSection } = await import("./AboutUpdateSection");
+    const { container } = render(<AboutUpdatesSection version="0.2.43" />);
+    expect(container.textContent).toContain("Data privacy mode is on, so TerminalX does not look for new versions. Turn it off under Account to check.");
+    expect(container.textContent).not.toContain("by itself");
+    expect((screen.getByRole("button", { name: "Check for updates" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+  });
+
   it("never calls a version the latest when there is no update information for the system, and shows no error for it", async () => {
     vi.resetModules();
     const { NoUpdateFeed } = await import("@/lib/updateErrors");
@@ -238,7 +269,10 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
     const rolloutCard = screen.getByTestId("release-rollout-card");
     expect(rolloutCard).toBeTruthy();
     expect(screen.getByTestId("release-current-version").textContent).toContain("v0.3.0-beta.2 · Beta");
-    expect(screen.getByTestId("remote-update-status").textContent).toContain("None");
+    // It says only what happens: no staged release, and nothing about another device while none has asked.
+    expect(rolloutCard.textContent).toContain("A new version is offered to everyone on your channel at once.");
+    expect(rolloutCard.textContent).not.toMatch(/few computers|another device|paired device/i);
+    expect(screen.queryByTestId("remote-update-status")).toBeNull();
     expect(screen.getByTestId("watchdog-status-row").textContent).toContain("The window answers: yes");
 
     // Only one authoritative Stable/Beta channel switch is rendered (no duplicate inside ReleaseRolloutCard).

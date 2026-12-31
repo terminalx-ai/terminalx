@@ -179,6 +179,37 @@ fn home_chat(bot: &Bot) -> index::SessionEntry {
 
 #[test]
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_duty_hired_with_numbered_days_is_corrected_once_and_a_changed_one_never() {
+    let rig = rig();
+    let bot = rig.hire("chief-of-staff", "Atlas");
+    let write = |template: &str, cron: &str, checked: bool| {
+        let duty = duties_of(&bot.id).unwrap().into_iter().find(|duty| owner(duty).unwrap().template.as_deref() == Some(template)).unwrap();
+        automation_store::update(&duty.id, |duty| {
+            let mut owner = owner(duty).unwrap();
+            if !checked { owner.unknown.remove(DAYS_CHECKED); }
+            set_owner(duty, &owner);
+            duty.schedule.cron = Some(cron.into());
+            Ok(())
+        })
+        .unwrap()
+        .id
+    };
+    let cron = |id: &str| automation_store::get(id).unwrap().schedule.cron.unwrap();
+    // As an older TerminalX hired them; the second was changed by a person since.
+    let (old, changed) = (write("morning-brief", "0 8 * * 1-5", false), write("chase-quiet-work", "0 15 * * 2-6", false));
+    correct_days(rig.sink.as_ref()).unwrap();
+    assert_eq!((cron(&old).as_str(), cron(&changed).as_str()), ("0 8 * * MON-FRI", "0 15 * * 2-6"));
+    let next = automation_store::get(&old).unwrap().next_run_at.parse::<DateTime<Utc>>().unwrap();
+    assert!(next > Utc::now());
+
+    // From then on the numbers are what a person wrote.
+    write("morning-brief", "0 8 * * 1-5", true);
+    correct_days(rig.sink.as_ref()).unwrap();
+    assert_eq!(cron(&old), "0 8 * * 1-5");
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
 fn a_roles_scheduled_duties_arrive_switched_off_at_hire() {
     let mut rig = rig();
     let bot = rig.hire("watcher", "Argus");

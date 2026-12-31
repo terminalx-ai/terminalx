@@ -870,7 +870,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "archiveOnComplete": { "type": "boolean", "description": "Archive each run's session when it completes." },
                     "keepLatestRunVisible": { "type": "boolean", "description": "Keep the newest completed run's session visible in the sidebar." },
                     "baseRef": { "type": "string", "description": "Optional git base ref for new worktrees." },
-                    "schedule": { "type": "object", "description": "Schedule object (`kind`: `preset`|`cron`|`once`, `preset`, `cron`, `hour`, `minute`, `weekdays`, `timezone`, `dtstart`). Auto-defaulted when `eventTrigger` or `issueTrigger` is provided." },
+                    "schedule": { "type": "object", "description": "Schedule object (`kind`: `preset`|`cron`|`once`, `preset`, `cron`, `hour`, `minute`, `weekdays`, `timezone`, `dtstart`). In `cron`, days of the week count from 1 (Sunday) to 7 (Saturday) and 0 is refused: write them as names, for example `0 9 * * MON-FRI`. Auto-defaulted when `eventTrigger` or `issueTrigger` is provided." },
                     "eventTrigger": { "type": "object", "description": "Event trigger (`source`: `{ kind: \"githubPullRequest\"|\"linearIssue\"|\"githubIssue\"|\"jiraIssue\", ... }`, `pollIntervalMinutes`, `maxRunsPerTick`, `maxRunsPerDay`)." },
                     "issueTrigger": { "type": "object", "description": "GitHub issue search trigger (`provider`: \"github\", `repo`, `query`, `pollIntervalMinutes`, `maxRunsPerTick`, `runOnExisting`, `report`, `maxRunsPerDay`)." },
                     "missedRunGraceMinutes": { "type": "integer", "minimum": 0, "description": "Grace window in minutes for missed scheduled runs (default 60)." },
@@ -2640,6 +2640,16 @@ mod tests {
             forwarded.sort_unstable();
             assert_eq!(offered, forwarded, "{tool}: the arguments it describes are the ones it passes on");
         }
+    }
+
+    #[test]
+    fn every_place_that_takes_a_cron_schedule_says_how_its_days_count() {
+        let ours = tool_definitions();
+        let described = ours.iter().find(|defined| defined["name"] == "automations_create").unwrap()["inputSchema"]["properties"]["schedule"]["description"].as_str().unwrap();
+        for text in [described, include_str!("mcp_full.rs"), include_str!("../../skill-guides/terminalx-cli.md")] {
+            assert!(text.contains("1 (Sunday) to 7 (Saturday)") && text.contains("0 9 * * MON-FRI"));
+        }
+        assert!(include_str!("cli.rs").contains("days count from Sunday = 1"));
     }
 
     #[test]

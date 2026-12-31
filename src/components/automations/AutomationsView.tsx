@@ -23,7 +23,8 @@ import { ResidentPersonasSection } from "./ResidentPersonasSection";
 import { AutomationDescribe } from "./AutomationDescribe";
 import { AutomationList, type AutomationRowModel } from "./AutomationList";
 import { EarlierRuns, LastRun, NoRuns, type RunFilter } from "./AutomationRuns";
-import { didNotWork, isLive, RUN_LABEL, runTone } from "./automationState";
+import { endedBadly, waitsInQueue } from "@/lib/automationOutcome";
+import { didNotWork, isLive, mayNotHaveWorked, RUN_LABEL, runTone } from "./automationState";
 import { AutomationEditor, type AutomationEditorPrefill } from "@/components/automations/AutomationEditor";
 import { AutomationStarterDialog, AutomationStarters, type StarterKind } from "@/components/automations/AutomationStarters";
 import { openSchedulesDialog } from "@/components/cloud/CloudSchedulesDialog";
@@ -246,7 +247,7 @@ export function AutomationsView({
   }, [catalog.orgs, organizationId]);
 
   // Why a run failed is the first thing asked of it, so the list says it without being opened.
-  const failing = owned.filter((automation) => automation.id !== selectedId && didNotWork(automation.lastOutcome) && !awayFrom(automation)).slice(0, 6);
+  const failing = owned.filter((automation) => automation.id !== selectedId && mayNotHaveWorked(automation.lastOutcome) && !awayFrom(automation)).slice(0, 6);
   const failingKey = failing.map((automation) => `${automation.id}@${automation.lastRunAt ?? ""}`).join(" ");
   useEffect(() => {
     for (const automation of failing) void loadAutomationRuns(automation.id).catch(() => {});
@@ -312,7 +313,13 @@ export function AutomationsView({
     setStoppingRunId(run.runId);
     setError(null);
     try {
-      await agent.stop(run.sessionId, tabId);
+      // Its message still waits behind someone else's turn there: that goes on, and the message is taken back.
+      if (waitsInQueue(run)) {
+        if (!run.continued?.item) throw new Error("Its message waits in the session. Open the session and delete it from the queue there.");
+        await agent.changeHeldQueue(run.sessionId, tabId, { type: "delete", id: run.continued.item });
+      } else {
+        await agent.stop(run.sessionId, tabId);
+      }
       await Promise.all([
         selected ? loadAutomationRuns(selected.id) : Promise.resolve(),
         refreshAutomations(),
@@ -451,7 +458,8 @@ export function AutomationsView({
       }}
     />
   );
-  const failure = error && <Notice tone="failed" onDismiss={() => setError(null)}><span className="break-words text-foreground">{error}</span></Notice>;
+  // Said below, with what to do, when it is why the list could not be read.
+  const failure = error && error !== store.error && <Notice tone="failed" onDismiss={() => setError(null)}><span className="break-words text-foreground">{error}</span></Notice>;
 
   if (selected) {
     const place = placeOf(selected);
@@ -565,12 +573,13 @@ export function AutomationsView({
     const watches = !!(automation.issueTrigger || automation.eventTrigger);
     const refused = isRefusedItsAgent(automation);
     const off = automation.enabled ? null : offWord(automation);
-    const failed = didNotWork(automation.lastOutcome) && !outcome?.waiting;
+    const lastEnded = automationStore.runs[automation.id]?.find((run) => mayNotHaveWorked(run.status));
+    const failed = (didNotWork(automation.lastOutcome) || (mayNotHaveWorked(automation.lastOutcome) && !!lastEnded && endedBadly(lastEnded))) && !outcome?.waiting;
     // One that was switched off is dealt with. One that ran its only time and failed is not.
     const attention = off !== "Paused" && (failed || !!outcome?.waiting || !!pollState?.lastPollError || !!pollState?.notice || refused);
     const why = refused
       ? `${agentOf(automation.id)?.name ?? agentName(automation.harness)} is not started on tickets. Choose another agent.`
-      : pollState?.lastPollError ?? pollState?.notice ?? (failed ? automationStore.runs[automation.id]?.find((run) => didNotWork(run.status))?.error : null);
+      : pollState?.lastPollError ?? pollState?.notice ?? (failed ? automationStore.runs[automation.id]?.find(endedBadly)?.error : null);
     const next = off ? off : away ? "Not connected" : watches
       ? (pollState?.lastPolledAt ? `Looked ${ago(Date.parse(pollState.lastPolledAt), nowMs)}` : "Waiting for its first look")
       : (relativeNext(automation.nextRunAt, nowMs) ? `Next ${relativeNext(automation.nextRunAt, nowMs)}` : "Scheduled");
@@ -607,7 +616,8 @@ export function AutomationsView({
     };
   });
   const starters = <AutomationStarters onChoose={setStarter} />;
-  const nothingYet = (
+  // Not known is not none: made again, every automation would run twice once the list is back.
+  const nothingYet = !store.error && (
     <section aria-label="Examples" data-testid="automations-empty-state">
       <h2 className="text-sm font-medium text-foreground">Nothing runs by itself yet</h2>
       <p className="mt-1 mb-3 max-w-[60ch] text-sm text-muted-foreground">Say above what you want done and when, or start from one of these. What each run did shows up here.</p>
@@ -652,6 +662,13 @@ export function AutomationsView({
       </PageHeader>
 
       {failure}
+      {store.error && (
+        <div data-testid="automations-unreadable">
+          <Notice tone="failed" title={`The automations on ${thisComputer} cannot be read`} action={<Button variant="secondary" size="sm" busy={refreshing} onClick={() => void refresh()}>Try again</Button>}>
+            <span className="break-words">{store.error}</span>
+          </Notice>
+        </div>
+      )}
       {reviews(null)}
 
       {drafts.length > 0 && (

@@ -808,7 +808,8 @@ pub(super) fn gate(app: &impl AutomationHost, automation: &Automation, run: &mut
     let Some(precheck) = configured(automation.precheck.as_ref()) else {
         return Ok(Some(prompt));
     };
-    if !agent_available(automation) {
+    // One that goes on in a conversation is answered by the agent there, whichever it names.
+    if !agent_available(automation) && !super::continued::is_continued(automation) {
         return Ok(Some(prompt));
     }
     let polled = POLL.with(|poll| match &*poll.borrow() {

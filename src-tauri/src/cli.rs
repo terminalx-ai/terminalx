@@ -229,6 +229,7 @@ Usage:
       [--archive-on-complete] [--keep-latest-run-visible] [--disabled]
       [--preset hourly|daily|weekdays|weekly | --cron EXPR | --once RFC3339 | --schedule JSON]
       [--hour H] [--minute M] [--weekday DAY]... [--timezone TZ]
+      (in --cron, days count from Sunday = 1: write names, as in "0 9 * * MON-FRI")
       [--event-trigger JSON | --issue-trigger JSON | --pr-repo OWNER/NAME [--pr-event EVENT]...]
       [--pr-base BRANCH] [--pr-author USER] [--pr-label LABEL]... [--pr-draft true|false] [--pr-from-forks]
       [--poll-interval MINUTES] [--max-runs-per-tick N] [--max-runs-per-day N]

@@ -152,7 +152,7 @@ describe("news of a machine nobody sits in front of", () => {
     machine.connect();
     await settle();
     expect(mocks.pipeline.mock.calls.map(([pipeline]) => pipeline.id).sort()).toEqual(["p1", "p2"]);
-    expect(mocks.failure).toHaveBeenCalledWith("Tickets", null, "build-box");
+    expect(mocks.failure).toHaveBeenCalledWith("Tickets", null, "build-box", expect.stringMatching(/^machine-automation:.*:a1$/));
     machine.connect("reconnecting");
     machine.connect();
     await settle();

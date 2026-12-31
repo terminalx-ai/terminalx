@@ -9,10 +9,13 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 const noteAutomationFailure = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/notify", () => ({ noteAutomationFailure }));
+const noteAutomationWaits = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/notify", () => ({ noteAutomationFailure, noteAutomationWaits }));
 const runNow = vi.hoisted(() => vi.fn());
+const list = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
 vi.mock("@/lib/api", () => ({
-  automationsApi: { list: vi.fn(async () => []), issueStates: vi.fn(async () => []), runNow },
+  automationsApi: { list, issueStates: vi.fn(async () => []), runNow },
+  errorMessage: (cause: unknown) => String(cause),
 }));
 
 const { bootAutomations, getAutomationStore, runAutomationNow } = await import("./automations");
@@ -52,6 +55,39 @@ describe("automation run history", () => {
   });
 });
 
+describe("a run behind a paused queue", () => {
+  it("is told once for each message, however often the queue is paused", async () => {
+    await bootAutomations();
+    handlers.get("automations_changed")!({ payload: [{ id: "a3", name: "Issues" }] });
+    const tell = (continued: AutomationRun["continued"], status: AutomationRun["status"] = "pending") =>
+      handlers.get("automation_run")!({ payload: { ...run("w1", 1), automationId: "a3", status, continued } });
+    tell({ item: "held-1" });
+    expect(noteAutomationWaits).not.toHaveBeenCalled();
+    tell({ item: "held-1", paused: true });
+    tell({ item: "held-1", paused: true });
+    expect(noteAutomationWaits.mock.calls.map(([name, told]) => [name, told.runId])).toEqual([["Issues", "w1"]]);
+    tell({ item: "held-1" });
+    tell({ item: "held-1", paused: true });
+    tell({ item: "held-1", message: 7 }, "running");
+    expect(noteAutomationWaits).toHaveBeenCalledTimes(1);
+    handlers.get("automation_run")!({ payload: { ...run("w2", 2), automationId: "a3", continued: { item: "held-2", paused: true } } });
+    expect(noteAutomationWaits).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a list that cannot be read", () => {
+  it("is not an empty one: it says why, keeps what was read, and is well again once it is read", async () => {
+    await bootAutomations();
+    handlers.get("automations_changed")!({ payload: [{ id: "a1", name: "Nightly" }] });
+    list.mockRejectedValueOnce("the runtime does not answer");
+    handlers.get("local_runtime_reattached")!({ payload: null });
+    await vi.waitFor(() => expect(getAutomationStore().error).toBe("the runtime does not answer"));
+    expect(getAutomationStore().automations.map((automation) => automation.name)).toEqual(["Nightly"]);
+    handlers.get("local_runtime_reattached")!({ payload: null });
+    await vi.waitFor(() => expect(getAutomationStore()).toMatchObject({ error: null, loaded: true, automations: [] }));
+  });
+});
+
 describe("a failed run's notice (PRO-492)", () => {
   it("is raised for an automation, and left to a bot's duty, which reports within its bot's quiet hours", async () => {
     await bootAutomations();
@@ -64,5 +100,28 @@ describe("a failed run's notice (PRO-492)", () => {
     expect(noteAutomationFailure).toHaveBeenCalledTimes(1);
     handlers.get("automation_run")!({ payload: { ...run("r2", 1), automationId: "d1", status: "failed" } });
     expect(noteAutomationFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("is raised for a run that ran out of time, and once for an agent that is not there", async () => {
+    await bootAutomations();
+    handlers.get("automations_changed")!({ payload: [{ id: "a2", name: "Nightly" }] });
+    noteAutomationFailure.mockClear();
+    const tell = (runId: string, runNumber: number, patch: Partial<AutomationRun>) =>
+      handlers.get("automation_run")!({ payload: { ...run(runId, runNumber), automationId: "a2", trigger: "scheduled", ...patch } });
+    tell("t1", 1, { status: "timedOut", sessionId: "s1" });
+    tell("t1", 1, { status: "timedOut", sessionId: "s1", finalMessage: "Late." });
+    expect(noteAutomationFailure.mock.calls.map(([name, told]) => [name, told.runId])).toEqual([["Nightly", "t1"]]);
+
+    // Each time that passes without the agent is a run of its own: said once, until a run had an agent again.
+    for (const [index, id] of ["u1", "u2", "u3"].entries()) tell(id, 2 + index, { status: "skippedUnavailable" });
+    expect(noteAutomationFailure).toHaveBeenCalledTimes(2);
+    tell("ok", 5, { status: "completed", sessionId: "s2" });
+    tell("u4", 6, { status: "skippedUnavailable" });
+    expect(noteAutomationFailure).toHaveBeenCalledTimes(3);
+
+    // A look for tickets that could not be made is said in the list, and no run was due.
+    tell("p1", 7, { status: "skippedUnavailable", trigger: "issue" });
+    tell("c1", 8, { status: "cancelled" });
+    expect(noteAutomationFailure).toHaveBeenCalledTimes(3);
   });
 });

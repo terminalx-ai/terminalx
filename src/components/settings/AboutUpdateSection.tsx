@@ -7,7 +7,9 @@ import { RegisteredSetting } from "./settingsRegistry";
 import { RestartWhenIdleRow } from "./GeneralBehaviorSettings";
 import { ReleaseRolloutCard } from "./ReleaseRolloutCard";
 import { SettingsCardGroup, SettingsFold } from "./SettingsCard";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { usePrefs } from "@/lib/prefs";
+import { ago } from "@/lib/time";
 import {
   checkForUpdate,
   evaluateDesktopRollout,
@@ -57,6 +59,18 @@ function useUiHangWatchdog() {
   );
 }
 
+/** The time, again each minute while `on`: an age on a page left open does not stand still. */
+function useMinuteClock(on: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!on) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [on]);
+  return now;
+}
+
 /**
  * Updates and Help rows for Settings → About (PRO-304 / PRO-618).
  *
@@ -89,7 +103,10 @@ export function AboutUpdatesSection({
     lastInstallFailure,
     retryableVersion,
     remoteUpdatePhase,
+    checkedAt,
   } = useUpdate();
+  const privacy = useDataPrivacy();
+  const nowMs = useMinuteClock(state.kind === "none");
   const watchdog = useUiHangWatchdog();
   const installId = useMemo(() => getOrCreateInstallId(), []);
   const checking = state.kind === "checking";
@@ -216,7 +233,7 @@ export function AboutUpdatesSection({
       remoteUpdate={remoteUpdatePhase ?? { phase: "idle" }}
       watchdog={watchdog}
       onChannelChange={(nextChannel, opts) => handleChannelChange(nextChannel, opts)}
-      onCheckRollout={handleCheckRollout}
+      onCheckRollout={privacy.enabled ? undefined : handleCheckRollout}
       onApplyRemoteUpdate={handleApplyRemoteUpdate}
     />
   );
@@ -230,8 +247,12 @@ export function AboutUpdatesSection({
               <div className="min-w-0 flex-1">
                 <RegisteredSetting setting="about.version"><div className="w-fit text-sm font-medium text-foreground">TerminalX <span className="font-normal tabular-nums text-muted-foreground">{version || "…"}</span></div></RegisteredSetting>
                 <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                  {state.kind === "none" && !showFailedInstall
-                    ? "You have the latest version."
+                  {privacy.enabled
+                    ? privacy.error
+                      ? "TerminalX does not look for new versions until it can read whether data privacy mode is on."
+                      : `Data privacy mode is on, so TerminalX does not look for new versions.${privacy.managed ? "" : " Turn it off under Account to check."}`
+                    : state.kind === "none" && !showFailedInstall
+                    ? <>You have the latest version.{checkedAt !== null && <span className="text-faint"> Checked {ago(checkedAt, Math.max(nowMs, checkedAt))}.</span>}</>
                     : state.kind === "noFeed"
                       ? `Couldn't check: there is no update information for this computer's system yet. You have ${version || "this version"}.`
                     : state.kind === "error" && !showFailedInstall && !showFailedDownload
@@ -256,7 +277,7 @@ export function AboutUpdatesSection({
                   variant="outline"
                  
                   aria-busy={checking || undefined}
-                  disabled={installing}
+                  disabled={installing || privacy.enabled}
                   onClick={() => void checkForUpdate()}
                 >
                   {checking ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
@@ -331,7 +352,7 @@ export function AboutUpdatesSection({
       {afterUpdates}
 
       {foldRollout ? (
-        <SettingsFold title="How new versions reach you" note="Release in stages, going back a version, updates from another device" data-testid="about-rollout-settings" open={advancedOpen} onOpenChange={setAdvancedOpen}>
+        <SettingsFold title="How new versions reach you" note="Your channel, and going back to an earlier version" data-testid="about-rollout-settings" open={advancedOpen} onOpenChange={setAdvancedOpen}>
           {rolloutCard}
         </SettingsFold>
       ) : (

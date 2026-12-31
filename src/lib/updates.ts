@@ -3,6 +3,8 @@ import { useSyncExternalStore } from "react";
 import { check, type Update } from "@/lib/nativeUpdater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { errorMessage, localRuntime, type LocalRuntimeWorkItem } from "@/lib/api";
+import { confirmInApp } from "@/lib/confirm";
+import { unsavedAnywhere } from "@/lib/editors";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
 import { fileManager, isMac, isWindows } from "@/lib/platform";
 import { isAppIdleForUpdate, subscribeIdleActivity } from "@/lib/idleUpdate";
@@ -80,6 +82,8 @@ let lastInstallFailure: UpdateFailure | null = null;
 let lastRolloutResult: RolloutEvaluationResult | null = null;
 let remoteUpdatePhase: RemoteUpdatePhase | null = null;
 let deferredRolloutReason: string | null = null;
+/** When the update server last answered: what is said about versions is from then. */
+let checkedAt: number | null = null;
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
@@ -99,6 +103,7 @@ export interface UpdateSnapshot {
   lastRolloutResult: RolloutEvaluationResult | null;
   remoteUpdatePhase: RemoteUpdatePhase | null;
   deferredRolloutReason: string | null;
+  checkedAt: number | null;
 }
 
 /** What React reads: replaced on every change, the corner card's dismissal included. */
@@ -111,6 +116,7 @@ let snapshot: UpdateSnapshot = {
   lastRolloutResult: null,
   remoteUpdatePhase: null,
   deferredRolloutReason: null,
+  checkedAt,
 };
 
 // Retire discovered updates and deferred choices on activation. An off/on
@@ -142,6 +148,7 @@ function publish() {
     lastRolloutResult,
     remoteUpdatePhase,
     deferredRolloutReason,
+    checkedAt,
   };
   for (const listener of listeners) listener();
 }
@@ -410,11 +417,12 @@ export async function checkForUpdate({
     lastFailure = null;
     emit({ kind: "checking" });
   }
+  const channel = getPrefs().updateChannel;
   try {
-    const channel = getPrefs().updateChannel;
     const update = await check({ headers: { "X-Raccoon-Channel": channel } });
-    if (!admitted(generation)) return state;
+    if (!admitted(generation) || channel !== getPrefs().updateChannel) return state;
     dismissErrorKey(CHECKING_TOAST_KEY);
+    checkedAt = Date.now();
     if (update?.version) {
       const metadata = update as Update & { date?: string | null; publishedAt?: string | null };
       const publishedAt = metadata.publishedAt ?? metadata.date ?? null;
@@ -447,7 +455,7 @@ export async function checkForUpdate({
       emit({ kind: "none" });
     }
   } catch (error) {
-    if (!admitted(generation)) return state;
+    if (!admitted(generation) || channel !== getPrefs().updateChannel) return state;
     dismissErrorKey(CHECKING_TOAST_KEY);
     if (error instanceof NoUpdateFeed) {
       deferredRolloutReason = null;
@@ -468,6 +476,22 @@ export async function checkForUpdate({
 /** What the relaunched app is to do with the runtime attached now. */
 interface RuntimePlan { epoch: string; forced: boolean; quietSince: number | null; stop: LocalRuntimeWorkItem[] }
 
+/** What a person agreed to lose by the restart of the install under way. */
+let agreedLoss: string | null = null;
+let asking = false;
+
+/** Whether the app may restart: nothing unsaved goes with it, or the person says that it may. */
+async function mayRestart(): Promise<boolean> {
+  const loss = await unsavedAnywhere();
+  if (!loss || loss === agreedLoss) return true;
+  const agreed = await confirmInApp({ title: "Restart to update now?", body: loss, action: "Restart anyway", cancel: "Not now", destructive: true });
+  if (agreed) agreedLoss = loss;
+  return agreed;
+}
+
+/** Downloaded, but not installed: something is unsaved. */
+class NotNow extends Error {}
+
 /**
  * Install the update found and relaunch into it, with its runtime. When
  * moving to that runtime would cut nothing short it just installs, and the
@@ -483,8 +507,16 @@ export async function installUpdate(): Promise<void> {
     : state.kind === "error" && lastAvailable
       ? lastAvailable
       : null;
-  if (!update) return;
+  if (!update || asking) return;
   const generation = privacyGeneration;
+  const found = state;
+  agreedLoss = null;
+  asking = true;
+  try {
+    if (!(await mayRestart()) || !admitted(generation) || state !== found) return;
+  } finally {
+    asking = false;
+  }
   lastFailure = null;
   dismissErrorKey(FAILURE_TOAST_KEY);
   emit({ kind: "installing", version: update.version, pct: 0 });
@@ -526,7 +558,7 @@ export async function chooseUpdate(choice: UpdateChoice | null): Promise<void> {
   await install(update, { epoch, forced: choice === "now", quietSince: null, stop: choice === "now" ? unkept : [] }, privacyGeneration);
 }
 
-async function install(update: Update, plan: RuntimePlan | null, generation: number, windows = isWindows): Promise<void> {
+async function install(update: Update, plan: RuntimePlan | null, generation: number, unattended = false, windows = isWindows): Promise<void> {
   if (!admitted(generation)) return;
   // Left for the relaunched app. Without it, that app waits by itself until nothing would be cut short, and says so:
   // the app is installed either way, and is relaunched into. A plan holds only for a newer app opened within minutes,
@@ -553,10 +585,13 @@ async function install(update: Update, plan: RuntimePlan | null, generation: num
       }
     // On Windows the installer ends this app before the install returns: the plan is left between download and install,
     // and the handover below is the relaunched app's.
-    }, windows ? async () => {
+    }, async () => {
+      // The download can take minutes, and a file may have been changed meanwhile.
+      if (unattended ? await unsavedAnywhere() : !(await mayRestart())) throw new NotNow();
+      if (!windows) return;
       downloaded = true;
       if (admitted(generation)) await leavePlan();
-    } : undefined);
+    });
     if (!admitted(generation)) return;
     lastFailure = null;
     lastInstallFailure = null;
@@ -572,6 +607,12 @@ async function install(update: Update, plan: RuntimePlan | null, generation: num
     if (admitted(generation)) await relaunch();
   } catch (error) {
     if (!admitted(generation)) return;
+    if (error instanceof NotNow) {
+      // The one that was found is used up by its download.
+      emit({ kind: "idle" });
+      void checkForUpdate({ quiet: true });
+      return;
+    }
     const { stage, raw } = classifyUpdateFailure(error, downloaded);
     const summary = stage === "download"
       ? formatDownloadStopped(pct, got, total)
@@ -638,6 +679,7 @@ export function useUpdate(): {
   lastRolloutResult: RolloutEvaluationResult | null;
   remoteUpdatePhase: RemoteUpdatePhase | null;
   deferredRolloutReason: string | null;
+  checkedAt: number | null;
 } {
   const current = useSyncExternalStore(
     __subscribe_listeners,
@@ -653,6 +695,7 @@ export function useUpdate(): {
     lastRolloutResult: current.lastRolloutResult,
     remoteUpdatePhase: current.remoteUpdatePhase,
     deferredRolloutReason: current.deferredRolloutReason,
+    checkedAt: current.checkedAt,
   };
 }
 
@@ -673,14 +716,15 @@ export async function maybeInstallWhenIdle(): Promise<boolean> {
   const update = state.update;
   idleInstallPending = true;
   try {
-    const reading = await localRuntime.work().catch((error: unknown) => {
+    const [reading, unsaved] = await Promise.all([localRuntime.work().catch((error: unknown) => {
       console.warn(`TerminalX update: ${errorMessage(error)}`);
       return null;
-    });
-    if (!admitted(generation) || state.kind !== "available" || state.update !== update) return false;
+    }), unsavedAnywhere()]);
+    if (!admitted(generation) || state.kind !== "available" || state.update !== update || asking) return false;
     if (!getPrefs().restartToUpdateWhenIdle || !isAppIdleForUpdate()) return false;
     // During reconnection the window can be empty while agents are working.
-    if (!reading || reading.work.length > 0) {
+    // And nobody is asked about unsaved files here: it waits until they are saved.
+    if (!reading || reading.work.length > 0 || unsaved) {
       // Reconnection and background task completion may leave the visible tabs unchanged.
       idleRetry ??= window.setTimeout(() => {
         idleRetry = undefined;
@@ -689,14 +733,33 @@ export async function maybeInstallWhenIdle(): Promise<boolean> {
       return false;
     }
     emit({ kind: "installing", version: update.version, pct: 0 });
-    await install(update, { epoch: reading.epoch, forced: false, quietSince: reading.readAt, stop: [] }, generation);
+    await install(update, { epoch: reading.epoch, forced: false, quietSince: reading.readAt, stop: [] }, generation, true);
     return true;
   } finally {
     idleInstallPending = false;
   }
 }
 
+let channelOfState = getPrefs().updateChannel;
+
+/** What was found, or known, is about the channel it was asked of. An install under way goes on. */
+function followChannel() {
+  const channel = getPrefs().updateChannel;
+  if (channel === channelOfState) return;
+  channelOfState = channel;
+  if (state.kind === "installing") return;
+  const known = state.kind !== "idle";
+  lastAvailable = null;
+  lastFailure = null;
+  lastInstallFailure = null;
+  deferredRolloutReason = null;
+  dismissErrorKey(FAILURE_TOAST_KEY);
+  emit({ kind: "idle" });
+  if (known) void checkForUpdate();
+}
+
 subscribePrefs(() => {
+  followChannel();
   if (getPrefs().restartToUpdateWhenIdle && state.kind === "available") {
     void maybeInstallWhenIdle();
   }
