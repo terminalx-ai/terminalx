@@ -2265,6 +2265,14 @@ impl SwarmInstance {
         Ok(())
     }
 
+    /// Save a turn that ended or a wake that arrived. Neither can be taken back because the disk is full: what is in
+    /// memory counts, and the next save that works writes all of it.
+    fn persist_what_happened(&self) {
+        if let Err(err) = self.persist_state_files().and_then(|()| self.persist_host_stats()) {
+            log::warn!("save the state of swarm '{}': {err:#}", self.plan.swarm_id);
+        }
+    }
+
     fn persist_host_stats(&self) -> Result<()> {
         crate::store::ensure_dir(self.dir.clone())?;
         crate::store::write_json(&self.host_path(), &self.host_stats)
@@ -4953,8 +4961,7 @@ impl SwarmManager {
                 }
                 inst.refresh_host_busy_flag();
                 inst.plan.updated_at = now;
-                inst.persist_state_files()?;
-                inst.persist_host_stats()?;
+                inst.persist_what_happened();
             } else {
                 if let Some(member) = inst.plan.members.iter().find(|m| m.name == handle) {
                     if member.is_live() && member.wake_mode != SwarmWakeMode::Working {
@@ -5175,8 +5182,7 @@ impl SwarmManager {
             } else {
                 None
             };
-            inst.persist_state_files()?;
-            inst.persist_host_stats()?;
+            inst.persist_what_happened();
             (
                 updated,
                 inst.tx.clone(),
@@ -8423,6 +8429,37 @@ mod tests {
         fs::remove_file(&checkpoint).unwrap();
         fs::create_dir(&checkpoint).unwrap();
         assert_eq!(mgr.read_for_member_keeping_rest(&id, "coordinator", 0, 100).unwrap().messages.len(), 1);
+    }
+
+    #[test]
+    fn a_full_disk_keeps_no_wake_and_no_end_of_a_turn_from_counting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let id = mgr.create_swarm("full", "test", "").unwrap().swarm_id;
+        mgr.park(&id, "coordinator", 0, SwarmWakeMode::Mentions).unwrap();
+        mgr.post_message(&id, "alice", "@coordinator hello").unwrap();
+        let wake = mgr.take_wake_if(&id, |_| true).unwrap();
+        let checkpoint = tmp.path().join(&id).join("checkpoint.json");
+        fs::remove_file(&checkpoint).unwrap();
+        fs::create_dir(&checkpoint).unwrap();
+        let mut events = mgr.subscribe_all();
+        let states = |events: &mut broadcast::Receiver<SwarmBoardEvent>| {
+            std::iter::from_fn(|| events.try_recv().ok())
+                .filter_map(|event| match event { SwarmBoardEvent::MemberStateChanged { state, .. } => Some(state), _ => None })
+                .collect::<Vec<_>>()
+        };
+        mgr.ack_wake(&id, &wake, true).unwrap();
+        assert_eq!(states(&mut events), [SwarmMemberState::Working], "the window is told");
+        mgr.read_for_member_keeping_rest(&id, "coordinator", 0, 100).unwrap();
+        let (member, _) = mgr.on_turn_finished_detailed(&id, "coordinator", SwarmTurnOutcome::Completed).unwrap();
+        assert_eq!((member.state, states(&mut events)), (SwarmMemberState::Waiting, vec![SwarmMemberState::Waiting]));
+
+        // Room again: the next save holds it all.
+        fs::remove_dir(&checkpoint).unwrap();
+        let next = mgr.post_message(&id, "alice", "@coordinator again").unwrap().seq;
+        assert_eq!(mgr.take_wake_if(&id, |_| true).unwrap().through, next);
+        let later = SwarmManager::with_root(tmp.path().into()).unwrap();
+        assert_eq!(later.get_swarm_team(&id).unwrap().workers[0].last_read_seq, member.last_read_seq);
     }
 
     #[test]
