@@ -928,8 +928,11 @@ struct Reader<'a> {
     open: Open,
     /// How many expansions and substitutions the one being read stands in.
     nested: usize,
-    /// Where the words begin that have a brace outside quotes.
-    braced: Vec<usize>,
+    /// Where the braces and commas stand that are neither quoted, escaped nor
+    /// part of an expansion, but for a brace that begins or ends a list of commands.
+    live: Vec<usize>,
+    /// Where each thing begins and ends that ends a word outside quotes.
+    stops: Vec<(usize, usize)>,
     /// The lines in backticks that have such words ([`braced_words`]).
     lines: Vec<BracedLine>,
     /// A `case` was read inside a substitution, where shells may end it differently.
@@ -938,8 +941,9 @@ struct Reader<'a> {
     flat: bool,
 }
 
-/// A line, and where in it the words with a brace outside quotes stand.
-type BracedLine = (String, Vec<std::ops::Range<usize>>);
+/// A line, and where in it the words with such braces stand, each with where
+/// in it these braces and commas are.
+type BracedLine = (String, Vec<(std::ops::Range<usize>, Vec<usize>)>);
 
 /// The lines of a command that have words with a brace outside quotes: its
 /// own, also in its substitutions, and those in backticks. The commands read
@@ -965,49 +969,23 @@ fn braced_words(command: &str) -> Vec<BracedLine> {
 pub(crate) fn written_out(command: &str) -> Option<Vec<String>> {
     let mut lines = Vec::new();
     for (line, words) in braced_words(command) {
-        let (mut out, mut at, mut any) = (String::new(), 0, false);
-        for word in words {
-            let source = &line[word.clone()];
-            // A `{` by itself opens a list of commands.
-            if source == "{" { continue; }
-            let mut stands_for = braces(source, true)?;
-            if stands_for.is_empty() { stands_for.push(source.to_string()); }
-            stands_for.reverse();
-            // A brace that is left is text (`a={x}`, `{}`): marked so, the command does not end at it.
-            let written = stands_for.iter().map(|word| escape_braces(word)).collect::<Vec<_>>().join(" ");
-            if written == source { continue; }
+        let (mut out, mut at) = (String::new(), 0);
+        for (word, live) in words {
+            let marked = line[word.clone()].char_indices().map(|(from, c)| (c, live.binary_search(&(word.start + from)).is_ok())).collect();
             out.push_str(&line[at..word.start]);
-            out.push_str(&written);
+            for (nth, written) in expand(marked)?.into_iter().enumerate() {
+                if nth > 0 { out.push(' '); }
+                for (c, live) in written {
+                    // A brace that is left is text (`a={x}`, `{}`): marked so, the command does not end at it.
+                    if live && c != ',' { out.push('\\'); }
+                    out.push(c);
+                }
+            }
             at = word.end;
-            any = true;
         }
-        if any { lines.push(out + &line[at..]); }
+        lines.push(out + &line[at..]);
     }
     Some(lines)
-}
-
-/// A word with a backslash before each brace that is neither quoted nor part of a `${…}`.
-fn escape_braces(word: &str) -> String {
-    let (mut out, mut quote, mut expansions) = (String::new(), None, 0usize);
-    let mut chars = word.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' if quote != Some('\'') => {
-                out.push(c);
-                out.extend(chars.next());
-                continue;
-            }
-            _ if quote == Some(c) => quote = None,
-            _ if quote.is_some() => {}
-            '\'' | '"' => quote = Some(c),
-            '{' if expansions > 0 || out.ends_with('$') => expansions += 1,
-            '}' if expansions > 0 => expansions -= 1,
-            '{' | '}' => out.push('\\'),
-            _ => {}
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// The letters a sequence in braces stands for (`h..k`, `a..z..2`), its step
@@ -1022,54 +1000,70 @@ fn letters(inside: &str) -> Option<Vec<char>> {
     Some(all)
 }
 
-/// The words a brace expansion stands for (`a/{b,c}/d`: `a/b/d`, `a/c/d`),
-/// lists only, and no more than a shell command would sensibly hold. A word
-/// with no list in braces stands for nothing here: it is read as it is
-/// (a sequence, `{a..c}`, which `bots::access` reads as a pattern). `None` when
-/// there are more than can be read, which is refused. With `quotes`, what is
-/// quoted or escaped in it is text, as it is to the shell.
+/// The words a brace expansion stands for (`a/{b,c}/d`: `a/b/d`, `a/c/d`).
+/// None for a word with no list or sequence of letters in braces, which is
+/// read as it is. `None` when there are more than can be read, which is
+/// refused. With `quotes`, what is quoted or escaped in it is text.
 pub(crate) fn braces(word: &str, quotes: bool) -> Option<Vec<String>> {
+    let mut marked: Marked = Vec::with_capacity(word.len());
+    let mut quote = None;
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        marked.push((c, quote.is_none()));
+        match c {
+            '\\' if quotes && quote != Some('\'') => marked.extend(chars.next().map(|c| (c, false))),
+            _ if quote == Some(c) => quote = None,
+            '\'' | '"' if quotes && quote.is_none() => quote = Some(c),
+            _ => {}
+        }
+    }
+    let written: Vec<String> = expand(marked)?.into_iter().map(|word| word.into_iter().map(|(c, _)| c).collect()).collect();
+    Some(if written.len() == 1 && written[0] == word { Vec::new() } else { written })
+}
+
+/// A word, each character with whether it means something to a brace expansion if it is a brace or a comma.
+type Marked = Vec<(char, bool)>;
+
+/// The words that `word` is written out as, itself when it has no list, and no
+/// more than a shell command would sensibly hold.
+fn expand(word: Marked) -> Option<Vec<Marked>> {
     const MOST: usize = 64;
     let mut done = Vec::new();
-    let mut open = vec![word.to_string()];
-    let mut expanded = false;
+    let mut open = vec![word];
     while let Some(word) = open.pop() {
         if done.len() + open.len() >= MOST { return None; }
         // The first list in it: each brace with its own end and the commas between them, found in one pass.
         let mut open_braces: Vec<(usize, Vec<usize>)> = Vec::new();
         let mut list: Option<(usize, usize, Vec<usize>)> = None;
-        let mut quote = None;
-        let mut chars = word.char_indices();
-        while let Some((at, c)) = chars.next() {
+        let sequence = |start: usize, end: usize| {
+            // `Z..a..-25` and the like are no longer than this.
+            (end - start < 32).then(|| letters(&word[start + 1..end].iter().map(|(c, _)| *c).collect::<String>())).flatten()
+        };
+        for (at, (c, _)) in word.iter().enumerate().filter(|(_, (_, live))| *live) {
             match c {
-                '\\' if quotes && quote != Some('\'') => { chars.next(); }
-                _ if quote == Some(c) => quote = None,
-                _ if quote.is_some() => {}
-                '\'' | '"' if quotes => quote = Some(c),
                 '{' => open_braces.push((at, Vec::new())),
                 ',' => if let Some((_, commas)) = open_braces.last_mut() { commas.push(at); },
                 '}' => if let Some((start, commas)) = open_braces.pop() {
-                    if (!commas.is_empty() || letters(&word[start + 1..at]).is_some()) && list.as_ref().is_none_or(|(first, ..)| start < *first) { list = Some((start, at, commas)); }
+                    if (!commas.is_empty() || sequence(start, at).is_some()) && list.as_ref().is_none_or(|(first, ..)| start < *first) { list = Some((start, at, commas)); }
                 },
                 _ => {}
             }
         }
         let Some((start, end, commas)) = list else { done.push(word); continue };
-        expanded = true;
-        // Before any is written out: each is as long as the word.
-        let sequence = if commas.is_empty() { letters(&word[start + 1..end]).unwrap_or_default() } else { Vec::new() };
-        if done.len() + open.len() + commas.len() + sequence.len() >= MOST { return None; }
-        if !sequence.is_empty() {
-            open.extend(sequence.iter().map(|letter| format!("{}{letter}{}", &word[..start], &word[end + 1..])));
-            continue;
-        }
-        let mut from = start + 1;
-        for to in commas.into_iter().chain([end]) {
-            open.push(format!("{}{}{}", &word[..start], &word[from..to], &word[end + 1..]));
-            from = to + 1;
-        }
+        let inside: Vec<Marked> = if commas.is_empty() {
+            sequence(start, end).unwrap_or_default().into_iter().map(|letter| vec![(letter, false)]).collect()
+        } else {
+            // Before any is written out: each is as long as the word.
+            if commas.len() >= MOST { return None; }
+            let mut from = start + 1;
+            commas.into_iter().chain([end]).map(|to| word[std::mem::replace(&mut from, to + 1)..to].to_vec()).collect()
+        };
+        if done.len() + open.len() + inside.len() > MOST { return None; }
+        open.extend(inside.into_iter().map(|part| [&word[..start], &part, &word[end + 1..]].concat()));
     }
-    Some(if expanded { done } else { Vec::new() })
+    // The last was taken first.
+    done.reverse();
+    Some(done)
 }
 
 /// The list of commands being read: the line's own, or that of a `$(…)` in it.
@@ -1077,8 +1071,6 @@ pub(crate) fn braces(word: &str, quotes: bool) -> Option<Vec<String>> {
 struct Open {
     simple: Simple,
     word: Option<Word>,
-    /// Where it begins, or the next one.
-    word_at: usize,
     /// A redirection operator was read, and the next word is what it points at.
     redirecting: bool,
     /// How many words stood before a `&>`. To bash and zsh it redirects; to a
@@ -1310,6 +1302,7 @@ impl<'a> Reader<'a> {
     /// The commands of a `$(…)` whose opening was just read, up to its end.
     fn substitution(&mut self) -> Result<(), &'static str> {
         self.nested = self.deeper()?;
+        self.stops.push((self.at - 1, self.at));
         let around = std::mem::take(&mut self.open);
         self.open.parens.push(Paren { at: self.at, commands: self.commands.len(), cases: 0, inner: None });
         let read = self.list(true);
@@ -1345,13 +1338,19 @@ impl<'a> Reader<'a> {
 
     /// Adds this line to [`Reader::lines`] when it has words with braces.
     fn keep_braced(&mut self) {
-        let mut words: Vec<std::ops::Range<usize>> = Vec::new();
-        for at in std::mem::take(&mut self.braced) {
-            // A word has one entry, however many braces.
-            if words.last().is_none_or(|last| last.end <= at) {
-                words.push(at..at + word_length(&self.source[at..]));
+        let mut words: Vec<(std::ops::Range<usize>, Vec<usize>)> = Vec::new();
+        for at in std::mem::take(&mut self.live) {
+            if let Some((_, live)) = words.last_mut().filter(|(word, _)| word.contains(&at)) {
+                live.push(at);
+                continue;
             }
+            let next = self.stops.partition_point(|(from, _)| *from < at);
+            let start = next.checked_sub(1).map_or(0, |before| self.stops[before].1);
+            let end = self.stops.get(next).map_or(self.source.len(), |(from, _)| *from);
+            words.push((start..end, vec![at]));
         }
+        // Commas alone make no list.
+        words.retain(|(_, live)| live.iter().any(|at| !self.source[*at..].starts_with(',')));
         if !words.is_empty() {
             self.lines.push((self.source.to_string(), words));
         }
@@ -1545,14 +1544,15 @@ impl<'a> Reader<'a> {
     /// The commands up to the end of the line, or of the `$(…)` they stand in.
     fn list(&mut self, substituted: bool) -> Result<(), &'static str> {
         loop {
-            if self.open.word.is_none() {
-                self.open.word_at = self.at;
-            }
+            let from = self.at;
             let Some(c) = self.next() else {
                 self.end_command();
                 return if substituted { Err("unterminated command substitution cannot be safely inspected") } else { Ok(()) };
             };
             let hash = std::mem::take(&mut self.open.hash);
+            if c.is_whitespace() || ";&|()<>".contains(c) {
+                self.stops.push((from, self.at));
+            }
             match c {
                 '\\' => {
                     let start = self.at;
@@ -1616,12 +1616,13 @@ impl<'a> Reader<'a> {
                     while self.next().is_some_and(|c| c != '}') {}
                 }
                 '{' | '}' => {
-                    if c == '{' {
-                        self.braced.push(self.open.word_at);
-                    }
+                    let begins = !self.open.after_brace && self.open.word.is_none();
                     self.open.simple.unclear |= self.open.word.is_some() || (c == '{' && self.peek().is_some_and(|next| !next.is_whitespace()));
-                    // A `{` where a command begins, with a space behind it, opens a list to every shell.
-                    let list = c == '{' && !self.open.after_brace && self.open.word.is_none() && self.begins() && self.peek().is_some_and(char::is_whitespace);
+                    // A `{` where a command begins, with a space behind it, opens a list to every shell, and a `}` there ends one.
+                    let list = begins && if c == '{' { self.begins() && self.peek().is_some_and(char::is_whitespace) } else { self.open.simple.words.is_empty() };
+                    if !list {
+                        self.live.push(from);
+                    }
                     self.end_command();
                     self.open.after_brace = !list;
                     self.open.hash = Hash::Word;
@@ -1663,6 +1664,9 @@ impl<'a> Reader<'a> {
                 }
                 c if c.is_whitespace() => self.end_word(),
                 c => {
+                    if c == ',' {
+                        self.live.push(from);
+                    }
                     let word = self.word();
                     if c == '~' {
                         word.tildes.push(word.exact.len());
@@ -1693,22 +1697,6 @@ fn only_calculates(text: &str) -> bool {
 /// brace were read differently.
 fn hides_commands(text: &str) -> bool {
     text.contains([';', '&', '|', '\n']) && text.contains(|c: char| c.is_whitespace() || "<>{},".contains(c))
-}
-
-/// How long the word is that a line begins with.
-fn word_length(line: &str) -> usize {
-    let mut quote = None;
-    let mut chars = line.char_indices();
-    while let Some((at, c)) = chars.next() {
-        match c {
-            '\\' if quote != Some('\'') => { chars.next(); }
-            _ if quote == Some(c) => quote = None,
-            '\'' | '"' if quote.is_none() => quote = Some(c),
-            _ if quote.is_none() && (c.is_whitespace() || ";&|()<>".contains(c)) => return at,
-            _ => {}
-        }
-    }
-    line.len()
 }
 
 /// Whether what follows in a `${…}` is a pattern, a replacement or an offset,
@@ -2286,7 +2274,7 @@ mod tests {
             "trap 'git push' EXIT", "trap -- 'cd x; git push' EXIT INT", "builtin trap 'git push' EXIT", "trap \"git push origin $branch\" EXIT", "find . -maxdepth 0 -exec git push \\;", "find . -execdir env A=b git push \\;", "find . -maxdepth 0 -exec bash -c 'git push' \\;", "find . -exec echo {} \\; -exec git push \\;", "find . -ok echo a \\; -okdir git push \\;",
             "git $'push'", "g$'i't push", "repeat 1 git push", "nocorrect git push", "=git push", "(- git push)", "if [[ b ]] git push", "coproc git push", "((git push))", "((case x in x) git push;; esac))",
             // A sequence of letters is a list too, and a brace that is text ends no command.
-            "git pus{h..h}", "{g..g}it push", "git pus{h..k}", "git -c a={x} push", "git -C {} push", "git -c a={1..2} push", "git -c a=${x}{y} push"] {
+            "git pus{h..h}", "{g..g}it push", "git pus{h..k}", "git -c a={x} push", "git -C {} push", "git -c a={1..2} push", "git -c a=${x}{y} push", "git -c a=\\${x} push", "git -c a=$${x} push", "git -c a=$'\\'{x}' push", "git -c a=x} push", "git -C { push", "git -c a=$(echo {a,b})y{z} push", "echo $(echo {a,b}) {git,push}; {git,push}"] {
             assert_eq!(limit_of(push), Some(Limit::Push), "{push}");
         }
         for plain in ["x=$(\n# don't stop here\nls\n)", "ls *(#qN) (#i)readme*", "echo \"${x//$'\\n'/ } ${y#'v'} ${z:-it's}\"", "echo $(case a in a) ls;; esac)", "echo $(case a in case) ls;; b|esac) ls;; esac)", "echo \"$(printf '%s' \"it's done\")\"", "echo ${x} # git push", "echo a#b ${x#y}", "echo \"${x:-\"a b\"}\"", "a=1 b+=2 cargo test", "git add {src,tests}", "git log --format='{git,push}'", "cp src/{a,b}.rs out", "{ git status; }", "echo {git,push}", "git diff HEAD~{1,2}", "for i in {1..100}; do echo $i; done", "touch {a..e}.txt", "git diff @{u}", "git stash show stash@{0}", "find . -name '*.rs' -exec wc -l {} \\;",
