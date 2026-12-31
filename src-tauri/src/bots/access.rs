@@ -1154,7 +1154,8 @@ fn own_settings(
             let files = args.iter().enumerate().filter(|_| name == "kubectl").flat_map(|(at, arg)| {
                 let long = ["--from-file=", "--from-env-file=", "--filename=", "--kustomize=", "--www="].iter().find_map(|option| arg.strip_prefix(option));
                 let short = arg.strip_prefix('-').unwrap_or_default().char_indices().take_while(|(_, c)| c.is_ascii_alphabetic()).filter(|(_, c)| matches!(c, 'f' | 'k' | 'w'));
-                let separate = at.checked_sub(1).filter(|before| args[*before].starts_with('-') && !args[*before].contains('=')).map(|_| *arg);
+                let takes = |option: &str| matches!(option, "--from-file" | "--from-env-file" | "--filename" | "--kustomize" | "--www") || (option.starts_with('-') && !option.starts_with("--") && option.ends_with(['f', 'k', 'w']));
+                let separate = at.checked_sub(1).filter(|before| takes(args[*before])).map(|_| *arg);
                 long.or(separate).into_iter().chain(short.map(|(at, _)| arg[at + 2..].trim_start_matches('=')))
             });
             // Each may stand in quotes of its own.

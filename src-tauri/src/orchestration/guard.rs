@@ -1160,10 +1160,15 @@ struct Open {
     after_brace: bool,
     /// The parentheses closed last stood in the value of an assignment.
     assigned: bool,
+    /// In the value of an array a sign was read that bash takes for none: it drops the line there and goes on
+    /// with the next, also when that one stands in a quoted text.
+    odd_value: bool,
     /// A pattern in parentheses was closed: what follows it belongs to the same command.
     after_pattern: bool,
     /// The subscript of a name is open (`x[1 # 2]=3`), where a `#` is no comment.
     subscript: usize,
+    /// The word being read holds a `[`.
+    bracketed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1282,6 +1287,7 @@ impl<'a> Reader<'a> {
     }
 
     fn end_word(&mut self) {
+        self.open.bracketed = false;
         let Some(done) = self.open.word.take() else { return };
         if std::mem::take(&mut self.open.redirecting) {
             // `>! file`: zsh writes to `file`, bash to `!` and takes `file` as an argument.
@@ -1576,6 +1582,8 @@ impl<'a> Reader<'a> {
         let mut inner = String::new();
         let mut literal = String::new();
         let (mut single, mut double) = (false, false);
+        // Up to where no `#` stands on the line.
+        let mut clear = 0;
         loop {
             match self.next().ok_or(OPEN)? {
                 '}' => break,
@@ -1617,7 +1625,15 @@ impl<'a> Reader<'a> {
                 }
                 // zsh ends the expansion after the `}` of this one, and a `#` behind it is then no comment.
                 // (In `${x:-{}}` both have read as far when they are done.)
-                '{' if !self.rest().starts_with("}}") && self.rest().split('\n').next().is_some_and(|line| line.contains('#')) => return Err(ENDS_DIFFER),
+                '{' if self.at >= clear && !self.rest().starts_with("}}") => {
+                    let line = self.rest().split('\n').next().unwrap_or_default();
+                    if line.contains('#') {
+                        return Err(ENDS_DIFFER);
+                    }
+                    clear = self.at + line.len();
+                    literal.push('{');
+                    inner.push('{');
+                }
                 c => {
                     literal.push(c);
                     inner.push(c);
@@ -1641,9 +1657,19 @@ impl<'a> Reader<'a> {
         self.source[paren.at..].starts_with('(') || self.source[..paren.at].ends_with("((")
     }
 
-    /// Refuses a quoted text that holds a `)` where a calculation may stand: a quote is none to zsh there.
-    fn quoted_in_calculation(&self, inner: &str) -> Result<(), &'static str> {
-        if inner.contains(')') && self.open.parens.iter().any(|paren| self.doubled(paren)) { Err(ENDS_DIFFER) } else { Ok(()) }
+    /// Whether what is joined to the `)` just read is the rest of a calculation (`(( a=(b+c)/2 ))`), with no word
+    /// behind it that could be a program.
+    fn calculates_on(&self) -> bool {
+        let rest = self.rest().split([')', ';', '\n']).next().unwrap_or_default();
+        let behind = rest.split_once([' ', '\t']).map_or("", |(_, behind)| behind);
+        self.open.parens.iter().any(|paren| self.doubled(paren))
+            && rest.chars().all(|c| c.is_ascii_alphanumeric() || " \t_+-*/%<>=!&|^~,?:".contains(c)) && !behind.contains(|c: char| c.is_ascii_alphabetic())
+    }
+
+    /// Refuses a quoted text that some shell ends elsewhere: one that holds a `)` where a calculation may stand,
+    /// in which zsh knows no quotes, and one of more lines in a value that bash does not read to its end.
+    fn quoted_whole(&self, inner: &str) -> Result<(), &'static str> {
+        if (inner.contains(')') && self.open.parens.iter().any(|paren| self.doubled(paren))) || (self.open.odd_value && inner.contains('\n')) { Err(ENDS_DIFFER) } else { Ok(()) }
     }
 
     /// Whether the `#` just read begins a comment.
@@ -1675,6 +1701,7 @@ impl<'a> Reader<'a> {
                 return if substituted { Err("unterminated command substitution cannot be safely inspected") } else { Ok(()) };
             };
             let hash = std::mem::take(&mut self.open.hash);
+            self.open.odd_value = self.open.parens.iter().any(|paren| paren.assigned) && (self.open.odd_value || "(&|;<>".contains(c));
             if " \t\n;&|()<>".contains(c) {
                 self.stops.entry(self.nested).or_default().push((from, self.at));
             }
@@ -1688,8 +1715,9 @@ impl<'a> Reader<'a> {
                         word.push(next);
                     } else {
                         // Signs on both sides of it are one to the shell (`(\` and `(`).
-                        let next = self.rest().trim_start_matches("\\\n").chars().next().filter(|c| !c.is_whitespace());
                         let before = self.source[..from].chars().next_back().filter(|c| !c.is_whitespace());
+                        // Looked for only behind a sign: a line may go on many times.
+                        let next = before.and_then(|_| self.rest().trim_start_matches("\\\n").chars().next()).filter(|c| !c.is_whitespace());
                         if before.zip(next).is_some_and(|(before, next)| "<>(){}=".contains(before) || "<>(){}#&|;".contains(next)) {
                             return Err(SPLIT);
                         }
@@ -1698,14 +1726,14 @@ impl<'a> Reader<'a> {
                 }
                 '\'' => {
                     let inner = self.single()?;
-                    self.quoted_in_calculation(inner)?;
+                    self.quoted_whole(inner)?;
                     let word = self.word();
                     word.quote(inner);
                     word.push(inner);
                 }
                 '"' => {
                     let inner = self.double()?;
-                    self.quoted_in_calculation(&inner.text)?;
+                    self.quoted_whole(&inner.text)?;
                     let word = self.word();
                     word.quote(&inner.literal);
                     word.text.push_str(&inner.text);
@@ -1722,7 +1750,7 @@ impl<'a> Reader<'a> {
                     let ansi = self.peek() == Some('\'');
                     let inner = self.dollar(false, true)?;
                     if ansi {
-                        self.quoted_in_calculation(&inner.literal)?;
+                        self.quoted_whole(&inner.literal)?;
                     }
                     let word = self.word();
                     if ansi {
@@ -1791,7 +1819,7 @@ impl<'a> Reader<'a> {
                         self.open.after_pattern = paren.pattern && paren.at < from;
                         // What is joined to it is part of the value, and the program comes after that (`x=(a)b git push`).
                         self.open.assigned = paren.assigned;
-                        if paren.assigned && self.peek().is_some_and(|next| !" \t\n;&|()<>".contains(next)) {
+                        if paren.assigned && !self.calculates_on() && self.peek().is_some_and(|next| !" \t\n;&|()<>".contains(next)) {
                             return Err("a value that goes on behind a `)` cannot be safely inspected");
                         }
                         if whole {
@@ -1835,8 +1863,11 @@ impl<'a> Reader<'a> {
                         self.live.entry(self.nested).or_default().push(from);
                     }
                     if c == '[' {
-                        let named = self.open.word.as_ref().is_some_and(|word| is_assignment(&format!("{}=", word.exact)));
-                        self.open.subscript += usize::from(named || self.open.subscript > 0);
+                        let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                        // Only before the first one in a word can a name stand.
+                        let first = !std::mem::replace(&mut self.open.bracketed, true);
+                        let named = first && self.open.word.as_ref().is_some_and(|word| word.exact.chars().all(name));
+                        self.open.subscript += usize::from(self.open.subscript > 0 || named);
                     } else if c == ']' {
                         self.open.subscript = self.open.subscript.saturating_sub(1);
                     }
@@ -2486,13 +2517,13 @@ mod tests {
         }
         // White space, comments, descriptors and options that shells read in ways of their own.
         for hidden in [
-            "echo x\u{a0}# ; CMD", "echo x\r# ; CMD", "(( 16 # 2 )); CMD", "f() (( 1 # )); CMD", "[[ a =~ (b #c) ]]; CMD", "x=()# ; CMD", "echo \"$(echo a;# )\"; CMD; # \"\n)\"", "echo \"$(# )\"; CMD; # \"\n)\"", "echo ${x:-{} # }; CMD", "[[ a==(#i)b ]]; CMD", "[[ a == {a}(#i)x ]]; CMD", "trap -- '-x; CMD' EXIT", "env -S 'CMD'", "env -i -S 'CMD'", "sudo env '-SCMD'", "env --split-string='CMD'", "<&-CMD", ">&-CMD", ">&-x CMD", "echo a==(\t#& CMD; echo b", "false && echo $[1 # 2]; CMD", "false && x[1 # 2]=3; CMD", ">&\\\n-CMD", ">\\\n&-CMD", "echo \"$\\\n(CMD)\"", "echo \"$(\\\n# )\"; CMD; # \"\n)\"", "x=()\\\n# ; CMD", "echo ${x:-{\\\n} # }; CMD", "env \"-\\\nS\" \"CMD\"", "(\\\n( 16 # 2 )); CMD", "ls &!# ; CMD", "ls &!\\\n# ; CMD", "env -S \"x\\_CMD\"", "env -S 'A=b\nCMD'", "env -S 'A=b\u{b}CMD'", "\"if\" (#|src); CMD", "time -p (a #|src); CMD", "false && x[y[1] # 2]=3; CMD", "false && x[[1] # 2]=3; CMD", "x=(a)b CMD", "x=(a)$'b' CMD", "x=(a)\"b\" CMD", "x=a(b)(c)d CMD", "time -p (#a) '\nCMD #'\n)", "case x in (x) (#a) '\nCMD #'\n) ;; esac", ">y (#a) '\nCMD #'\n)", "coproc (#a) '\nCMD #'\n)", "repeat 1 (#a) '\nCMD #'\n)", "function f (#a) '\nCMD #'\n); f", "(( '))\nCMD #'\n)", "(( $'))\nCMD #'\n)", "if(#a) '\nCMD #'\n); then :; fi", "time -p(#a) '\nCMD #'\n)", "env -viS 'CMD'", "env --split 'CMD'", "env --s='CMD'", "env -S 'x\\_CMD'", "env -S '-i CMD'", "env -S '-u X CMD'", "env -S '-S CMD'", "env -u -Sx -S 'CMD'", "env -u -S -S 'CMD'", ": \"$(:)\"{a,b}; CMD; : '\"' \\'"] {
+            "echo x\u{a0}# ; CMD", "echo x\r# ; CMD", "(( 16 # 2 )); CMD", "f() (( 1 # )); CMD", "[[ a =~ (b #c) ]]; CMD", "x=()# ; CMD", "echo \"$(echo a;# )\"; CMD; # \"\n)\"", "echo \"$(# )\"; CMD; # \"\n)\"", "echo ${x:-{} # }; CMD", "[[ a==(#i)b ]]; CMD", "[[ a == {a}(#i)x ]]; CMD", "trap -- '-x; CMD' EXIT", "env -S 'CMD'", "env -i -S 'CMD'", "sudo env '-SCMD'", "env --split-string='CMD'", "<&-CMD", ">&-CMD", ">&-x CMD", "echo a==(\t#& CMD; echo b", "false && echo $[1 # 2]; CMD", "false && x[1 # 2]=3; CMD", ">&\\\n-CMD", ">\\\n&-CMD", "echo \"$\\\n(CMD)\"", "echo \"$(\\\n# )\"; CMD; # \"\n)\"", "x=()\\\n# ; CMD", "echo ${x:-{\\\n} # }; CMD", "env \"-\\\nS\" \"CMD\"", "(\\\n( 16 # 2 )); CMD", "ls &!# ; CMD", "ls &!\\\n# ; CMD", "env -S \"x\\_CMD\"", "env -S 'A=b\nCMD'", "env -S 'A=b\u{b}CMD'", "\"if\" (#|src); CMD", "time -p (a #|src); CMD", "false && x[y[1] # 2]=3; CMD", "false && x[[1] # 2]=3; CMD", "x=(a)b CMD", "x=(a)$'b' CMD", "x=(a)\"b\" CMD", "x=a(b)(c)d CMD", "time -p (#a) '\nCMD #'\n)", "case x in (x) (#a) '\nCMD #'\n) ;; esac", ">y (#a) '\nCMD #'\n)", "coproc (#a) '\nCMD #'\n)", "repeat 1 (#a) '\nCMD #'\n)", "function f (#a) '\nCMD #'\n); f", "(( '))\nCMD #'\n)", "(( $'))\nCMD #'\n)", "if(#a) '\nCMD #'\n); then :; fi", "time -p(#a) '\nCMD #'\n)", "x=( ( $'\nCMD #' ) )", "x=( ( '\nCMD #' ) )", "x=( & \"\nCMD #\" )", "x=( a|b '\nCMD #' )", "((x=(a)/b CMD) )", "env -viS 'CMD'", "env --split 'CMD'", "env --s='CMD'", "env -S 'x\\_CMD'", "env -S '-i CMD'", "env -S '-u X CMD'", "env -S '-S CMD'", "env -u -Sx -S 'CMD'", "env -u -S -S 'CMD'", ": \"$(:)\"{a,b}; CMD; : '\"' \\'"] {
             for command in ["git push", "gh pr merge 3"] {
                 let line = hidden.replace("CMD", command);
                 assert!(refused(&line).is_some(), "{line}");
             }
         }
-        for plain in ["cp \"$(pwd)/a\"{,.bak}", "ls \"$(git rev-parse --show-toplevel)\"/{src,docs}", "cat \"$(pwd)\"/x{1,2}.txt", "ls # (a list)", "x=$(\n  # the first (of two)\n  ls\n)", "cat <&- 2>&-", "(\n cd src # go in (first)\n ls\n)", "x=(\n a # one (1)\n b\n)", "data=\"${1:-{}}\" # default", "cargo test \\\n  --lib \\\n  && ls a \\\n  # done", "echo \"a \\\n b\"", "env A=1 git log -Sfoo#1", "a[1]=2 # x", "x=(a b); y=(c) ls", "(x=(a b))", "ls a[[:digit:]] # x", "if (ls # a (b)\n); then ls; fi", "echo $[1+2] # sum", "f() (\n # one\n ls\n)", "env -i A=b cargo test", "env A=b sort -S 5M x", "env A=b git commit -S -m \"it's # 1\"", "cargo test 2>&1 >&-", "x=$({ case a in a) ls;; esac; })", "x=$(f() { case a in a) ls;; esac; }; f)", "x=$(for f in a b; do case $f in *.rs) echo \"$f\";; esac; done)", "echo $(echo use case study in docs)", "echo $(( 2 * ${#x} / (b + 1) ))"] {
+        for plain in ["cp \"$(pwd)/a\"{,.bak}", "ls \"$(git rev-parse --show-toplevel)\"/{src,docs}", "cat \"$(pwd)\"/x{1,2}.txt", "ls # (a list)", "x=$(\n  # the first (of two)\n  ls\n)", "cat <&- 2>&-", "(\n cd src # go in (first)\n ls\n)", "x=(\n a # one (1)\n b\n)", "data=\"${1:-{}}\" # default", "cargo test \\\n  --lib \\\n  && ls a \\\n  # done", "echo \"a \\\n b\"", "env A=1 git log -Sfoo#1", "a[1]=2 # x", "(( mid=(lo+hi)/2 ))", "echo $((x=(a+b)/2))", "for ((i=(n)*2; i<m; i++)); do ls; done", "x=(a 'b\nc')", "x=(a b); y=(c) ls", "(x=(a b))", "ls a[[:digit:]] # x", "if (ls # a (b)\n); then ls; fi", "echo $[1+2] # sum", "f() (\n # one\n ls\n)", "env -i A=b cargo test", "env A=b sort -S 5M x", "env A=b git commit -S -m \"it's # 1\"", "cargo test 2>&1 >&-", "x=$({ case a in a) ls;; esac; })", "x=$(f() { case a in a) ls;; esac; }; f)", "x=$(for f in a b; do case $f in *.rs) echo \"$f\";; esac; done)", "echo $(echo use case study in docs)", "echo $(( 2 * ${#x} / (b + 1) ))"] {
             assert_eq!(limit_of(plain), None, "{plain}");
         }
         // However deep, a line is read or refused at once.
@@ -2500,7 +2531,9 @@ mod tests {
             let deep = format!("echo {}true{}", open.repeat(20_000), close.repeat(20_000));
             assert!(refused(&deep).is_some(), "{open}");
         }
-        for slow in [format!(": || {}1{}; git push", "(".repeat(30_000), ")".repeat(30_000)), format!("echo {}; git push", "{a..a}".repeat(12_000)), format!("{}git push", "- ".repeat(50_000))] {
+        for slow in [format!(": || {}1{}; git push", "(".repeat(30_000), ")".repeat(30_000)), format!("echo {}; git push", "{a..a}".repeat(12_000)), format!("{}git push", "- ".repeat(50_000)),
+            format!(": {}; git push", "\\\n".repeat(50_000)), format!(": {{a,b}} {}; git push", "\\\n".repeat(50_000)), format!(": {}{}; git push", "a".repeat(30_000), "[".repeat(60_000)),
+            format!(": {}{}; git push", "a".repeat(90_000), "[]a".repeat(30_000))] {
             let start = std::time::Instant::now();
             assert!(refused(&slow).is_some());
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "{} took {:?}", &slow[..20], start.elapsed());
