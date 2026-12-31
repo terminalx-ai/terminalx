@@ -17,6 +17,7 @@
     "smoke:computer": "node scripts/computer-use-smoke.mjs",
     "test": "vitest run",
     "check": "tsc --noEmit && vitest run",
+    "hooks:install": "node scripts/install-hooks.mjs",
     "lint:type-scale": "node scripts/lint-type-scale.mjs",
     "codemod:type-scale": "node scripts/codemods/type-scale.mjs",
     "preview": "vite preview",
@@ -150,6 +151,6 @@
     "typescript": "~5.8.3",
     "vite": "^7.3.8",
     "vitest": "^4.1.11",
-    "ws": "8.23.1"
+    "ws": "8.23.4"
   }
 }
