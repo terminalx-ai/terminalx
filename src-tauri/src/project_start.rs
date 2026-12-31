@@ -837,6 +837,7 @@ mod tests {
 
     #[test]
     fn quick_start_makes_a_repository_worktrees_can_be_cut_from() {
+        let _home = crate::store::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("projects");
         let path = create_project(&parent.to_string_lossy(), " first-idea ", crate::project_templates::EMPTY).unwrap();
@@ -937,6 +938,7 @@ mod tests {
 
     #[test]
     fn a_failed_create_leaves_no_folder_behind() {
+        let _home = crate::store::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("project-templates.json");
         let parent = dir.path().join("new").join("projects");

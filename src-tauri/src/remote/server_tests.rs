@@ -1088,6 +1088,7 @@ async fn a_manage_attachment_that_names_no_person_loses_everything_once_members_
 /// everything until the list says who they are.
 #[tokio::test(flavor = "multi_thread")]
 async fn participants_are_refused_everything_until_the_member_list_arrives() {
+    let _home = crate::store::temp_home();
     let f = fixture();
     let _agents = with_tab(&f);
     std::fs::write(f.root.join("notes.txt"), "private").unwrap();
