@@ -3239,8 +3239,38 @@ impl ControlService {
             return self.sessions_reports(params);
         }
         let target = resolve_target(&required_string(&params, "session")?)?;
-        let events = self.manager.load_events(&target.session.id, &target.tab.id).map_err(ControlError::internal)?;
-        Ok(self.report_of(&target.session.id, &target.tab.id, &events))
+        self.load_report_of(&target.session.id, &target.tab.id).map_err(ControlError::internal)
+    }
+
+    /// Read the deciding tail turns for a tab's report, falling back to full
+    /// `load_events` whenever the bounded window cannot prove exact equivalence
+    /// (for example, a giant turn exceeding the tail cap or only status noise
+    /// at the end of the log).
+    fn load_report_of(&self, session_id: &str, tab_id: &str) -> anyhow::Result<Value> {
+        let (tail_events, has_more_older) = self.manager.load_events_recent_turns(session_id, tab_id, 2)?;
+        let open = open_turn(&self.manager.wait_view(session_id, tab_id));
+        let owed = crate::worker_report::expected(session_id, tab_id)
+            && !crate::issue_pipeline::store::is_waited_on(session_id, tab_id);
+        let tail_complete = if !has_more_older {
+            true
+        } else if open.is_some() {
+            tail_has_top_level_user_message(&tail_events)
+        } else {
+            tail_has_complete_deciding_turn(&tail_events)
+        };
+        if tail_complete {
+            let mut report = crate::worker_report::of_tab(&tail_events, open, owed);
+            // A `missing` row computes `reminded` from the latest top-level user
+            // message; if none appeared inside the truncated tail window, fall
+            // back to the full log so `reminded` and `reminderPending` stay exact.
+            if !has_more_older || report["status"] != "missing" || tail_has_top_level_user_message(&tail_events) {
+                report["sessionId"] = json!(session_id);
+                report["tabId"] = json!(tab_id);
+                return Ok(report);
+            }
+        }
+        let events = self.manager.load_events(session_id, tab_id)?;
+        Ok(self.report_of(session_id, tab_id, &events))
     }
 
     /// What `tab`'s last turn reported, as `sessions report` returns it.
@@ -3264,8 +3294,8 @@ impl ControlService {
         let reports: Vec<Value> = sessions.iter().filter(|session| session.started_by(&lead.session_id)).map(|session| {
             let tab = session.tabs.iter().filter(|tab| !tab.is_terminal()).min_by(|a, b| a.created.cmp(&b.created));
             let mut row = match tab {
-                Some(tab) => match self.manager.load_events(&session.id, &tab.id) {
-                    Ok(events) => self.report_of(&session.id, &tab.id, &events),
+                Some(tab) => match self.load_report_of(&session.id, &tab.id) {
+                    Ok(report) => report,
                     Err(error) => json!({"status": "missing", "reason": "unreadable", "detail": format!("{error:#}"), "sessionId": session.id, "tabId": tab.id}),
                 },
                 None => json!({"status": "missing", "reason": "noAgent", "detail": "This session has no agent tab.", "sessionId": session.id, "tabId": null}),
@@ -3344,18 +3374,22 @@ impl ControlService {
         let tail = params
             .get("tail")
             .and_then(Value::as_u64)
-            .map(|v| v as usize);
-        let mut events = self
-            .manager
-            .load_events(&target.session.id, &target.tab.id)
-            .map_err(ControlError::internal)?;
-        if let Some(seq) = since {
-            events.retain(|event| event.seq > seq);
-        }
-        if let Some(count) = tail {
-            let keep_from = events.len().saturating_sub(count);
-            events.drain(..keep_from);
-        }
+            .map(|v| usize::try_from(v).unwrap_or(usize::MAX));
+        let events = match (since, tail) {
+            (since, Some(count)) => self
+                .manager
+                .load_events_tail_count(&target.session.id, &target.tab.id, since, count)
+                .map_err(ControlError::internal)?,
+            (Some(seq), None) => self
+                .manager
+                .load_events_page_after(&target.session.id, &target.tab.id, Some(seq), None, usize::MAX)
+                .map_err(ControlError::internal)?
+                .events,
+            (None, None) => self
+                .manager
+                .load_events(&target.session.id, &target.tab.id)
+                .map_err(ControlError::internal)?,
+        };
         Ok(json!({"sessionId": target.session.id, "tabId": target.tab.id, "events": events}))
     }
 
@@ -3366,8 +3400,14 @@ impl ControlService {
         if params["withReply"] != true || !matches!(end, WaitEnd::Stop | WaitEnd::Stopped) {
             return;
         }
-        let Ok(events) = self.manager.load_events(&target.session.id, &target.tab.id) else { return };
-        if let Some((reply, more)) = crate::worker_report::last_reply(&events, LIMIT / share.max(1)) {
+        let Ok((tail_events, has_more_older)) = self.manager.load_events_recent_turns(&target.session.id, &target.tab.id, 2) else { return };
+        let reply = if !has_more_older || tail_has_complete_deciding_turn(&tail_events) {
+            crate::worker_report::last_reply(&tail_events, LIMIT / share.max(1))
+        } else {
+            let Ok(events) = self.manager.load_events(&target.session.id, &target.tab.id) else { return };
+            crate::worker_report::last_reply(&events, LIMIT / share.max(1))
+        };
+        if let Some((reply, more)) = reply {
             answer["reply"] = json!(reply);
             if more {
                 answer["replyShortened"] = json!(true);
@@ -6542,6 +6582,87 @@ pub(crate) fn open_turn(view: &WaitView) -> Option<crate::worker_report::OpenTur
         return Some(OpenTurn::Waiting);
     }
     (view.status == TabStatus::InProgress || (view.queued && view.running)).then_some(OpenTurn::Working)
+}
+
+fn tail_has_top_level_user_message(events: &[crate::events::AgentEvent]) -> bool {
+    events.iter().any(|event| {
+        event.subagent.is_none() && matches!(event.payload, crate::events::Payload::UserMessage { .. })
+    })
+}
+
+fn turn_carries_report_block(events: &[crate::events::AgentEvent], end: usize) -> bool {
+    use crate::events::Payload;
+    let has_block = |text: &str| {
+        crate::reply_block::last_block(text, crate::worker_report::REPORT_FENCE).is_some()
+    };
+    let Some((_, last_text)) = crate::reply_block::turn_reply(events, end) else {
+        return false;
+    };
+    if has_block(&last_text) {
+        return true;
+    }
+    events[..end]
+        .iter()
+        .rev()
+        .filter(|event| event.subagent.is_none())
+        .take_while(|event| {
+            !matches!(
+                event.payload,
+                Payload::TurnStarted { .. }
+                    | Payload::TurnCompleted { .. }
+                    | Payload::UserMessage { .. }
+            )
+        })
+        .any(|event| matches!(&event.payload, Payload::AssistantText { text, .. } if has_block(text)))
+}
+
+/// Whether a truncated tail slice (`has_more_older == true`) contains the full
+/// deciding turn inspected by `worker_report::of_tab` and `worker_report::last_reply`.
+fn tail_has_complete_deciding_turn(events: &[crate::events::AgentEvent]) -> bool {
+    use crate::events::{Payload, TurnStatus};
+    let is_top = |event: &crate::events::AgentEvent| event.subagent.is_none();
+    let ends = events
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, event)| is_top(event) && matches!(event.payload, Payload::TurnCompleted { .. }))
+        .map(|(index, _)| index);
+    for end in ends {
+        // `self_started`, `turn_reply`, and `reporting` all stop at the nearest
+        // preceding top-level `TurnStarted` or `TurnCompleted`. Without one in
+        // `events[..end]`, this turn started before the tail window.
+        let bounded_before_end = events[..end].iter().rev().any(|event| {
+            is_top(event)
+                && matches!(
+                    event.payload,
+                    Payload::TurnStarted { .. } | Payload::TurnCompleted { .. }
+                )
+        });
+        if !bounded_before_end {
+            return false;
+        }
+        let self_started = events[..end]
+            .iter()
+            .rev()
+            .filter(|event| is_top(event))
+            .take_while(|event| !matches!(event.payload, Payload::TurnCompleted { .. }))
+            .find_map(|event| match &event.payload {
+                Payload::TurnStarted { started_by, .. } => Some(started_by.is_some()),
+                _ => None,
+            })
+            .unwrap_or(false);
+        if !self_started {
+            return true;
+        }
+        let ok = matches!(
+            events[end].payload,
+            Payload::TurnCompleted { status: TurnStatus::Ok, .. }
+        );
+        if ok && turn_carries_report_block(events, end) {
+            return true;
+        }
+    }
+    false
 }
 
 fn resolve_permission(
@@ -11284,6 +11405,513 @@ mod tests {
 
         crate::hooks::TEST_CALLER_PID.with(|c| c.set(None));
         service.manager.terminals().kill(&chat.tabs[0].pane_id());
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_control_bounded_reads() {
+        use std::io::Write;
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let project = projects::add(dir.path().to_str().unwrap()).unwrap();
+        let (service, _sink) = headless_service();
+
+        let write_turns = |path: &std::path::Path, session_id: &str, tab_id: &str, turns: usize, extra_tail_tools: usize, corrupt_trailing: bool| -> (u64, u64) {
+            use crate::events::{AgentEvent, Payload, ToolResult, ToolType, TurnStatus};
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+            let mut seq = 0u64;
+            let tool_output = "x".repeat(7100);
+            let reasoning_body = "Checking handler path and invariants. ".repeat(24);
+            let assistant_body = "Completed step with verified output and details. ".repeat(18);
+            let mut emit = |payload: Payload| {
+                seq += 1;
+                let event = AgentEvent {
+                    id: format!("e{seq}"),
+                    session_id: session_id.into(),
+                    tab_id: tab_id.into(),
+                    harness: "codex".into(),
+                    seq,
+                    ts: "2026-11-10T10:00:00.000Z".into(),
+                    message_ts: None,
+                    prompt_request_id: None,
+                    subagent: None,
+                    payload,
+                };
+                serde_json::to_writer(&mut file, &event).unwrap();
+                file.write_all(b"\n").unwrap();
+            };
+            for t in 0..turns {
+                emit(Payload::UserMessage {
+                    author: None,
+                    bot: None,
+                    text: format!("Work on task #{t} in src/module_{t}.rs"),
+                    images: Vec::new(),
+                    files: Vec::new(),
+                    baseline: None,
+                    queued: false,
+                    cwd: None,
+                });
+                emit(Payload::TurnStarted {
+                    model: Some("gpt-5".into()),
+                    provider_session_id: None,
+                    prompt_seq: None,
+                    started_by: None,
+                    initiating_prompt: None,
+                });
+                emit(Payload::Reasoning { block: None, text: reasoning_body.clone() });
+                let tool_pairs = if t + 1 == turns && extra_tail_tools > 0 { extra_tail_tools } else { 1 };
+                for k in 0..tool_pairs {
+                    let cid = format!("call-{t}-{k}");
+                    emit(Payload::ToolCallStarted {
+                        call_id: cid.clone(),
+                        name: "Bash".into(),
+                        tool_type: ToolType::Shell,
+                        input: json!({"cmd": "cargo test --locked --lib"}),
+                        title: None,
+                    });
+                    emit(Payload::ToolCallCompleted {
+                        call_id: cid,
+                        result: ToolResult { text: tool_output.clone(), ..Default::default() },
+                    });
+                }
+                let reply = if t + 1 == turns {
+                    format!("{assistant_body}\n\n```terminalx-report\n{{\"status\":\"done\",\"result\":\"Finished turn {t}.\",\"evidence\":[\"cargo test: exit 0\"]}}\n```")
+                } else {
+                    format!("{assistant_body} (turn {t})")
+                };
+                emit(Payload::AssistantText { block: None, text: reply });
+                emit(Payload::TurnCompleted {
+                    status: TurnStatus::Ok,
+                    final_text: None,
+                    usage: None,
+                    duration_ms: Some(1200),
+                    head: None,
+                    auth_failed: false,
+                    detail: None,
+                });
+            }
+            if corrupt_trailing {
+                write!(file, "{{\"id\":\"partial\",\"seq\":{},\"payload\":{{\"type\":\"assistant_text\"", seq + 1).unwrap();
+            }
+            file.flush().unwrap();
+            let bytes = std::fs::metadata(path).unwrap().len();
+            (seq, bytes)
+        };
+
+        let make_session = |title: &str, parent: Option<&str>| {
+            let mut body = json!({
+                "projectPath": project.path,
+                "useWorktree": false,
+                "title": title,
+                "tab": {"harness": "codex"},
+            });
+            if let Some(p) = parent {
+                body["parent"] = json!({"sessionId": p});
+            }
+            crate::session_ops::create_session_entry(serde_json::from_value(body).unwrap()).unwrap()
+        };
+
+        fn median_ms(iters: usize, mut f: impl FnMut()) -> f64 {
+            f(); // warmup
+            let mut times = Vec::with_capacity(iters);
+            for _ in 0..iters {
+                let t0 = Instant::now();
+                f();
+                times.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            times[times.len() / 2]
+        }
+
+        for turns in [10usize, 1000, 3000] {
+            let session = make_session(&format!("bench-{turns}"), None);
+            let tab = session.tabs[0].id.clone();
+            let log = crate::store::log_path(&session.id, &tab).unwrap();
+            let (max_seq, bytes) = write_turns(&log, &session.id, &tab, turns, 0, false);
+            // Warm up runtime so we measure steady-state hot path (and also check cold first call).
+            let t_cold = Instant::now();
+            let rep = service.execute("sessions.report", json!({"session": session.id}), "cold").unwrap();
+            let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(rep["status"], "done");
+
+            let iters = if turns >= 1000 { 7 } else { 25 };
+            let read_tail_ms = median_ms(iters, || {
+                let out = service.execute("read", json!({"target": session.id, "tail": 20}), "r").unwrap();
+                assert_eq!(out["events"].as_array().unwrap().len(), 20);
+            });
+            let since_near = max_seq.saturating_sub(20);
+            let read_since_near_ms = median_ms(iters, || {
+                let out = service.execute("read", json!({"target": session.id, "since": since_near}), "r").unwrap();
+                assert_eq!(out["events"].as_array().unwrap().len(), 20);
+            });
+            let read_since_mid_ms = median_ms(iters, || {
+                let out = service.execute("read", json!({"target": session.id, "since": max_seq / 2}), "r").unwrap();
+                assert!(!out["events"].as_array().unwrap().is_empty());
+            });
+            let read_since_eof_ms = median_ms(iters, || {
+                let out = service.execute("read", json!({"target": session.id, "since": max_seq + 100}), "r").unwrap();
+                assert!(out["events"].as_array().unwrap().is_empty());
+            });
+            let read_since_start_tail_ms = median_ms(iters, || {
+                let out = service.execute("read", json!({"target": session.id, "since": 1, "tail": 20}), "r").unwrap();
+                assert_eq!(out["events"].as_array().unwrap().len(), 20);
+            });
+            let report_ms = median_ms(iters, || {
+                let out = service.execute("sessions.report", json!({"session": session.id}), "r").unwrap();
+                assert_eq!(out["status"], "done");
+            });
+            let target = resolve_target(&session.id).unwrap();
+            let reply_params = json!({"withReply": true});
+            let add_reply_ms = median_ms(iters, || {
+                let mut answer = json!({});
+                service.add_reply(&mut answer, WaitEnd::Stop, &reply_params, &target, 1);
+                assert!(answer["reply"].as_str().unwrap().contains("terminalx-report"));
+            });
+            let read_since_start_ms = median_ms(iters, || {
+                let out = service.execute("read", json!({"target": session.id, "since": 0}), "r").unwrap();
+                assert_eq!(out["events"].as_array().unwrap().len(), max_seq as usize);
+            });
+            let baseline_full_load_ms = median_ms(iters, || {
+                let evs = service.manager.load_events(&session.id, &tab).unwrap();
+                assert_eq!(evs.len(), max_seq as usize);
+            });
+
+            eprintln!(
+                "BENCH turns={turns} events={max_seq} size_mib={:.2} | baseline_load={baseline_full_load_ms:.3}ms | cold_report={cold_ms:.3}ms | read_tail20={read_tail_ms:.3}ms | read_since_near20={read_since_near_ms:.3}ms | read_since_mid={read_since_mid_ms:.3}ms | read_since_start={read_since_start_ms:.3}ms | read_since_eof={read_since_eof_ms:.3}ms | read_since1_tail20={read_since_start_tail_ms:.3}ms | report={report_ms:.3}ms | add_reply={add_reply_ms:.3}ms",
+                bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
+
+        // 20-worker sessions_reports burst (1,000 and 3,000 turns per worker)
+        for worker_turns in [1000usize, 3000] {
+            let lead = make_session(&format!("lead-{worker_turns}"), None);
+            let mut total_bytes = 0u64;
+            let mut worker_tabs = Vec::new();
+            for w in 0..20 {
+                let worker = make_session(&format!("w-{worker_turns}-{w}"), Some(&lead.id));
+                let tab = worker.tabs[0].id.clone();
+                let log = crate::store::log_path(&worker.id, &tab).unwrap();
+                let (_, bytes) = write_turns(&log, &worker.id, &tab, worker_turns, 0, false);
+                total_bytes += bytes;
+                // Warm runtime for steady-state measurement
+                let _ = service.execute("sessions.report", json!({"session": worker.id}), "warm").unwrap();
+                worker_tabs.push((worker.id, tab));
+            }
+            let baseline_burst_ms = median_ms(3, || {
+                for (sid, tid) in &worker_tabs {
+                    let evs = service.manager.load_events(sid, tid).unwrap();
+                    let row = service.report_of(sid, tid, &evs);
+                    assert_eq!(row["status"], "done");
+                }
+            });
+            let burst_ms = median_ms(3, || {
+                let out = service.execute("sessions.report", json!({"childrenOf": lead.id}), "burst").unwrap();
+                let reports = out["reports"].as_array().unwrap();
+                assert_eq!(reports.len(), 20);
+                assert!(reports.iter().all(|r| r["status"] == "done"));
+            });
+            eprintln!(
+                "BENCH burst_20_workers turns={worker_turns} total_mib={:.2} | baseline_load_all={baseline_burst_ms:.3}ms | sessions_reports={burst_ms:.3}ms",
+                total_bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
+
+        // Bad condition 1: giant single turn (>650 tool events = 700+ events) triggering fallback
+        {
+            let session = make_session("giant-turn", None);
+            let tab = session.tabs[0].id.clone();
+            let log = crate::store::log_path(&session.id, &tab).unwrap();
+            let (max_seq, bytes) = write_turns(&log, &session.id, &tab, 50, 350, false);
+            let _ = service.execute("sessions.report", json!({"session": session.id}), "warm").unwrap();
+            let expected = service.report_of(&session.id, &tab, &service.manager.load_events(&session.id, &tab).unwrap());
+            let baseline_giant_ms = median_ms(5, || {
+                let evs = service.manager.load_events(&session.id, &tab).unwrap();
+                assert_eq!(service.report_of(&session.id, &tab, &evs), expected);
+            });
+            let giant_report_ms = median_ms(5, || {
+                let out = service.execute("sessions.report", json!({"session": session.id}), "giant").unwrap();
+                assert_eq!(out, expected);
+            });
+            eprintln!(
+                "BENCH giant_single_turn events={max_seq} size_mib={:.2} | baseline_load={baseline_giant_ms:.3}ms | report_fallback={giant_report_ms:.3}ms",
+                bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
+
+        // Bad condition 2: corrupt partial trailing JSONL line at EOF
+        {
+            let session = make_session("corrupt-tail", None);
+            let tab = session.tabs[0].id.clone();
+            let log = crate::store::log_path(&session.id, &tab).unwrap();
+            let (max_seq, bytes) = write_turns(&log, &session.id, &tab, 1000, 0, true);
+            let _ = service.execute("sessions.report", json!({"session": session.id}), "warm").unwrap();
+            let baseline_corrupt_ms = median_ms(7, || {
+                let mut evs = service.manager.load_events(&session.id, &tab).unwrap();
+                let keep = evs.len().saturating_sub(20);
+                evs.drain(..keep);
+                assert_eq!(evs.len(), 20);
+            });
+            let corrupt_tail_ms = median_ms(7, || {
+                let out = service.execute("read", json!({"target": session.id, "tail": 20}), "corrupt").unwrap();
+                assert_eq!(out["events"].as_array().unwrap().len(), 20);
+                assert_eq!(out["events"].as_array().unwrap().last().unwrap()["seq"], max_seq);
+            });
+            let corrupt_report_ms = median_ms(7, || {
+                let out = service.execute("sessions.report", json!({"session": session.id}), "corrupt").unwrap();
+                assert_eq!(out["status"], "done");
+            });
+            eprintln!(
+                "BENCH corrupt_trailing_line events={max_seq} size_mib={:.2} | baseline_load={baseline_corrupt_ms:.3}ms | read_tail20={corrupt_tail_ms:.3}ms | report={corrupt_report_ms:.3}ms",
+                bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_read_matches_full_load_events_across_since_tail_and_corrupt_logs() {
+        use std::io::Write;
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let project = projects::add(dir.path().to_str().unwrap()).unwrap();
+        let (service, _sink) = headless_service();
+
+        // Empty / missing log file: all parameter shapes return an empty array.
+        let empty = crate::session_ops::create_session_entry(serde_json::from_value(json!({
+            "projectPath": project.path, "useWorktree": false, "title": "empty", "tab": {"harness": "codex"},
+        })).unwrap()).unwrap();
+        for params in [
+            json!({"target": empty.id}),
+            json!({"target": empty.id, "tail": 0}),
+            json!({"target": empty.id, "tail": 10}),
+            json!({"target": empty.id, "since": 0}),
+            json!({"target": empty.id, "since": 5, "tail": 10}),
+        ] {
+            let out = service.execute("read", params, "empty").unwrap();
+            assert_eq!(out["events"], json!([]));
+        }
+
+        // Multi-turn log with interspersed blank lines and a partial corrupt trailing line.
+        let session = crate::session_ops::create_session_entry(serde_json::from_value(json!({
+            "projectPath": project.path, "useWorktree": false, "title": "read-eq", "tab": {"harness": "codex"},
+        })).unwrap()).unwrap();
+        let tab = session.tabs[0].id.clone();
+        let log = crate::store::log_path(&session.id, &tab).unwrap();
+        let mut seq = 0u64;
+        let mut file = std::fs::File::create(&log).unwrap();
+        for t in 0..25 {
+            for payload in [
+                json!({"type": "user_message", "text": format!("Prompt {t}")}),
+                json!({"type": "turn_started"}),
+                json!({"type": "assistant_text", "text": format!("Reply {t}")}),
+                json!({"type": "turn_completed", "status": "ok"}),
+            ] {
+                seq += 1;
+                let ev = json!({"id": format!("e{seq}"), "sessionId": session.id, "tabId": tab, "harness": "codex", "seq": seq, "ts": "2026-11-10T10:00:00.000Z", "payload": payload});
+                writeln!(file, "{ev}").unwrap();
+            }
+            if t % 5 == 0 {
+                writeln!(file, "   ").unwrap();
+            }
+        }
+        write!(file, "{{\"id\":\"partial\",\"seq\":{},\"payload\":{{\"type\":\"assistant_text\"", seq + 1).unwrap();
+        file.flush().unwrap();
+
+        let full = service.manager.load_events(&session.id, &tab).unwrap();
+        assert_eq!(full.len(), 100);
+        let reference = |since: Option<u64>, tail: Option<usize>| -> Value {
+            let mut evs = full.clone();
+            if let Some(s) = since {
+                evs.retain(|e| e.seq > s);
+            }
+            if let Some(c) = tail {
+                let keep_from = evs.len().saturating_sub(c);
+                evs.drain(..keep_from);
+            }
+            json!({"sessionId": session.id, "tabId": tab, "events": evs})
+        };
+
+        for (since, tail) in [
+            (None, None),
+            (None, Some(0)),
+            (None, Some(1)),
+            (None, Some(7)),
+            (None, Some(100)),
+            (None, Some(500)),
+            (Some(0), None),
+            (Some(1), None),
+            (Some(50), None),
+            (Some(97), None),
+            (Some(100), None),
+            (Some(500), None),
+            (Some(0), Some(5)),
+            (Some(1), Some(0)),
+            (Some(50), Some(10)),
+            (Some(97), Some(10)),
+            (Some(97), Some(2)),
+            (Some(100), Some(10)),
+            (Some(500), Some(10)),
+        ] {
+            let mut params = json!({"target": session.id});
+            if let Some(s) = since {
+                params["since"] = json!(s);
+            }
+            if let Some(c) = tail {
+                params["tail"] = json!(c);
+            }
+            let actual = service.execute("read", params, "eq").unwrap();
+            assert_eq!(actual, reference(since, tail), "mismatch for since={since:?} tail={tail:?}");
+        }
+
+        // Non-monotonic log falls back cleanly without missing out-of-order events.
+        let non_mono = crate::session_ops::create_session_entry(serde_json::from_value(json!({
+            "projectPath": project.path, "useWorktree": false, "title": "non-mono", "tab": {"harness": "codex"},
+        })).unwrap()).unwrap();
+        let nm_tab = non_mono.tabs[0].id.clone();
+        let nm_log = crate::store::log_path(&non_mono.id, &nm_tab).unwrap();
+        for s in [10u64, 5, 20, 3] {
+            let ev = json!({"id": format!("nm{s}"), "sessionId": non_mono.id, "tabId": nm_tab, "harness": "codex", "seq": s, "ts": "2026-11-10T10:00:00.000Z", "payload": {"type": "assistant_text", "text": format!("msg {s}")}});
+            crate::store::append_line(&nm_log, &ev.to_string()).unwrap();
+        }
+        let nm_full = service.manager.load_events(&non_mono.id, &nm_tab).unwrap();
+        for (since, tail) in [(Some(6), None), (Some(6), Some(1)), (Some(6), Some(5)), (Some(15), Some(2))] {
+            let mut expected = nm_full.clone();
+            if let Some(s) = since {
+                expected.retain(|e| e.seq > s);
+            }
+            if let Some(c) = tail {
+                let keep = expected.len().saturating_sub(c);
+                expected.drain(..keep);
+            }
+            let mut params = json!({"target": non_mono.id});
+            if let Some(s) = since { params["since"] = json!(s); }
+            if let Some(c) = tail { params["tail"] = json!(c); }
+            let actual = service.execute("read", params, "nm").unwrap();
+            assert_eq!(actual["events"], json!(expected), "non-monotonic mismatch since={since:?} tail={tail:?}");
+        }
+    }
+
+    #[test]
+    fn bounded_sessions_report_and_add_reply_match_full_load_events_including_giant_turn_fallback() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let project = projects::add(dir.path().to_str().unwrap()).unwrap();
+        let (service, _sink) = headless_service();
+
+        let make_tab = |title: &str, parent: Option<&str>| {
+            let mut body = json!({
+                "projectPath": project.path, "useWorktree": false, "title": title, "tab": {"harness": "codex"},
+            });
+            if let Some(p) = parent {
+                body["parent"] = json!({"sessionId": p});
+            }
+            let s = crate::session_ops::create_session_entry(serde_json::from_value(body).unwrap()).unwrap();
+            let t = s.tabs[0].id.clone();
+            (s, t)
+        };
+        let append = |log: &std::path::Path, sid: &str, tid: &str, seq: &mut u64, payload: Value| {
+            *seq += 1;
+            let ev = json!({"id": format!("e{seq}"), "sessionId": sid, "tabId": tid, "harness": "codex", "seq": *seq, "ts": "2026-11-10T10:00:00.000Z", "payload": payload});
+            crate::store::append_line(log, &ev.to_string()).unwrap();
+        };
+        let assert_report_and_reply_eq = |sid: &str, tid: &str, label: &str| {
+            let full = service.manager.load_events(sid, tid).unwrap();
+            let expected_report = service.report_of(sid, tid, &full);
+            let actual_report = service.execute("sessions.report", json!({"session": sid}), label).unwrap();
+            assert_eq!(actual_report, expected_report, "sessions.report mismatch in {label}");
+
+            let target = resolve_target(sid).unwrap();
+            let mut actual_answer = json!({});
+            service.add_reply(&mut actual_answer, WaitEnd::Stop, &json!({"withReply": true}), &target, 1);
+            let mut expected_answer = json!({});
+            if let Some((reply, more)) = crate::worker_report::last_reply(&full, 12_000) {
+                expected_answer["reply"] = json!(reply);
+                if more {
+                    expected_answer["replyShortened"] = json!(true);
+                }
+            }
+            assert_eq!(actual_answer, expected_answer, "add_reply mismatch in {label}");
+        };
+
+        let (lead, _) = make_tab("lead", None);
+
+        // 1. Normal multi-turn worker with self-started background turn after the reported turn.
+        let (w_self, t_self) = make_tab("self-started-tail", Some(&lead.id));
+        let log_self = crate::store::log_path(&w_self.id, &t_self).unwrap();
+        let mut seq = 0;
+        for i in 0..10 {
+            append(&log_self, &w_self.id, &t_self, &mut seq, json!({"type": "user_message", "text": format!("Task {i}")}));
+            append(&log_self, &w_self.id, &t_self, &mut seq, json!({"type": "turn_started"}));
+            append(&log_self, &w_self.id, &t_self, &mut seq, json!({"type": "assistant_text", "text": format!("```terminalx-report\n{{\"status\":\"done\",\"result\":\"Turn {i}\",\"evidence\":[\"ok\"]}}\n```")}));
+            append(&log_self, &w_self.id, &t_self, &mut seq, json!({"type": "turn_completed", "status": "ok"}));
+        }
+        // Self-started background check with no report: deciding turn must stay Turn 9 with `laterTurn`.
+        append(&log_self, &w_self.id, &t_self, &mut seq, json!({"type": "turn_started", "startedBy": "background"}));
+        append(&log_self, &w_self.id, &t_self, &mut seq, json!({"type": "assistant_text", "text": "Background check finished."}));
+        append(&log_self, &w_self.id, &t_self, &mut seq, json!({"type": "turn_completed", "status": "ok"}));
+        assert_report_and_reply_eq(&w_self.id, &t_self, "self-started-tail");
+
+        // 2. Giant single turn (>650 events, exceeding DEFAULT_TAIL_MAX_EVENTS=600) where
+        // an earlier assistant_text in that same turn holds the report and the closing text
+        // does not: tail window is truncated mid-turn and must fall back to full load_events.
+        let (w_giant, t_giant) = make_tab("giant-turn", Some(&lead.id));
+        let log_giant = crate::store::log_path(&w_giant.id, &t_giant).unwrap();
+        let mut seq = 0;
+        append(&log_giant, &w_giant.id, &t_giant, &mut seq, json!({"type": "user_message", "text": "Run big refactor"}));
+        append(&log_giant, &w_giant.id, &t_giant, &mut seq, json!({"type": "turn_started"}));
+        append(&log_giant, &w_giant.id, &t_giant, &mut seq, json!({"type": "assistant_text", "text": "```terminalx-report\n{\"status\":\"done\",\"result\":\"Big refactor complete.\",\"evidence\":[\"cargo test: exit 0\"]}\n```"}));
+        for k in 0..650 {
+            append(&log_giant, &w_giant.id, &t_giant, &mut seq, json!({"type": "status", "text": format!("step {k}")}));
+        }
+        append(&log_giant, &w_giant.id, &t_giant, &mut seq, json!({"type": "assistant_text", "text": "Closing note after report."}));
+        append(&log_giant, &w_giant.id, &t_giant, &mut seq, json!({"type": "turn_completed", "status": "ok"}));
+        assert_report_and_reply_eq(&w_giant.id, &t_giant, "giant-turn-fallback");
+
+        // 3. Status-only noise (>650 events) after the last TurnCompleted: no TurnCompleted in tail.
+        let (w_noise, t_noise) = make_tab("status-noise-tail", Some(&lead.id));
+        let log_noise = crate::store::log_path(&w_noise.id, &t_noise).unwrap();
+        let mut seq = 0;
+        append(&log_noise, &w_noise.id, &t_noise, &mut seq, json!({"type": "user_message", "text": "Check status"}));
+        append(&log_noise, &w_noise.id, &t_noise, &mut seq, json!({"type": "turn_started"}));
+        append(&log_noise, &w_noise.id, &t_noise, &mut seq, json!({"type": "assistant_text", "text": "```terminalx-report\n{\"status\":\"partial\",\"result\":\"Halfway there.\",\"evidence\":[\"check: 1\"]}\n```"}));
+        append(&log_noise, &w_noise.id, &t_noise, &mut seq, json!({"type": "turn_completed", "status": "ok"}));
+        for k in 0..650 {
+            append(&log_noise, &w_noise.id, &t_noise, &mut seq, json!({"type": "status", "text": format!("heartbeat {k}")}));
+        }
+        assert_report_and_reply_eq(&w_noise.id, &t_noise, "status-noise-fallback");
+
+        // 4. Reminded worker whose missing report has >650 status events between reminder and completion:
+        // must fall back so `reminded: true` is preserved identically.
+        let (w_rem, t_rem) = make_tab("reminded-giant-turn", Some(&lead.id));
+        let log_rem = crate::store::log_path(&w_rem.id, &t_rem).unwrap();
+        let mut seq = 0;
+        append(&log_rem, &w_rem.id, &t_rem, &mut seq, json!({"type": "user_message", "text": crate::worker_report::reminder(&crate::worker_report::NoReport::NoBlock)}));
+        append(&log_rem, &w_rem.id, &t_rem, &mut seq, json!({"type": "turn_started"}));
+        for k in 0..650 {
+            append(&log_rem, &w_rem.id, &t_rem, &mut seq, json!({"type": "status", "text": format!("retry {k}")}));
+        }
+        append(&log_rem, &w_rem.id, &t_rem, &mut seq, json!({"type": "assistant_text", "text": "Still forgot the block."}));
+        append(&log_rem, &w_rem.id, &t_rem, &mut seq, json!({"type": "turn_completed", "status": "ok"}));
+        crate::worker_report::expect(&w_rem.id, &t_rem).unwrap();
+        assert_report_and_reply_eq(&w_rem.id, &t_rem, "reminded-giant-turn-fallback");
+
+        // 5. Empty worker (no log file yet).
+        let (w_empty, t_empty) = make_tab("empty-worker", Some(&lead.id));
+        assert_report_and_reply_eq(&w_empty.id, &t_empty, "empty-worker");
+
+        // 6. Multi-worker `sessions.report --children-of` returns identical rows for all children.
+        let batch = service.execute("sessions.report", json!({"childrenOf": lead.id}), "children").unwrap();
+        let rows = batch["reports"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        for row in rows {
+            let sid = row["sessionId"].as_str().unwrap();
+            let tid = row["tabId"].as_str().unwrap();
+            let mut expected = service.report_of(sid, tid, &service.manager.load_events(sid, tid).unwrap());
+            expected["title"] = row["title"].clone();
+            assert_eq!(row, &expected, "sessions_reports mismatch for {sid}");
+        }
     }
 }
 
