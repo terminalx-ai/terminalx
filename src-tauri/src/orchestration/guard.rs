@@ -891,14 +891,16 @@ fn parse_simple_commands(command: &str) -> Result<Vec<Simple>, &'static str> {
 /// when they are only those before an opaque construct.
 pub(crate) fn simple_commands(command: &str) -> (Vec<Simple>, Option<&'static str>) {
     let mut reader = Reader::new(command, 0);
-    let opaque = reader.list(false).err();
+    let mut opaque = reader.list(false).err();
     let mut commands = reader.commands;
     // bash before 4 ends a `$(…)` at the first `)` that no `(` opened, also at
     // that of a `case` pattern: the line is read that way as well.
     if reader.cased {
         let mut other = Reader { flat: true, ..Reader::new(command, 0) };
-        // What it cannot read to its end, the reading above did.
-        let _ = other.list(false);
+        // A quote left open there is a syntax error to that shell too. What else stops the reading may hide
+        // commands behind it that the reading above took for text.
+        let stopped = other.list(false).err().filter(|why| !why.starts_with("unterminated"));
+        opaque = opaque.or(stopped);
         other.end_command();
         if let Some(first) = other.commands.first_mut() {
             first.again = true;
@@ -965,17 +967,59 @@ pub(crate) fn written_out(command: &str) -> Option<Vec<String>> {
     for (line, words) in braced_words(command) {
         let (mut out, mut at, mut any) = (String::new(), 0, false);
         for word in words {
-            let mut stands_for = braces(&line[word.clone()], true)?;
-            if stands_for.is_empty() { continue; }
+            let source = &line[word.clone()];
+            // A `{` by itself opens a list of commands.
+            if source == "{" { continue; }
+            let mut stands_for = braces(source, true)?;
+            if stands_for.is_empty() { stands_for.push(source.to_string()); }
             stands_for.reverse();
+            // A brace that is left is text (`a={x}`, `{}`): marked so, the command does not end at it.
+            let written = stands_for.iter().map(|word| escape_braces(word)).collect::<Vec<_>>().join(" ");
+            if written == source { continue; }
             out.push_str(&line[at..word.start]);
-            out.push_str(&stands_for.join(" "));
+            out.push_str(&written);
             at = word.end;
             any = true;
         }
         if any { lines.push(out + &line[at..]); }
     }
     Some(lines)
+}
+
+/// A word with a backslash before each brace that is neither quoted nor part of a `${…}`.
+fn escape_braces(word: &str) -> String {
+    let (mut out, mut quote, mut expansions) = (String::new(), None, 0usize);
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quote != Some('\'') => {
+                out.push(c);
+                out.extend(chars.next());
+                continue;
+            }
+            _ if quote == Some(c) => quote = None,
+            _ if quote.is_some() => {}
+            '\'' | '"' => quote = Some(c),
+            '{' if expansions > 0 || out.ends_with('$') => expansions += 1,
+            '}' if expansions > 0 => expansions -= 1,
+            '{' | '}' => out.push('\\'),
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The letters a sequence in braces stands for (`h..k`, `a..z..2`), its step
+/// left out. Not those of numbers, which make no name that matters here.
+fn letters(inside: &str) -> Option<Vec<char>> {
+    let mut parts = inside.split("..");
+    let mut letter = || parts.next().and_then(|part| part.parse::<char>().ok()).filter(char::is_ascii_alphabetic);
+    let (from, to) = (letter()?, letter()?);
+    if parts.next().is_some_and(|step| step.parse::<i64>().is_err()) || parts.next().is_some() { return None; }
+    let mut all: Vec<char> = (from.min(to)..=from.max(to)).filter(char::is_ascii_alphabetic).collect();
+    if from > to { all.reverse(); }
+    Some(all)
 }
 
 /// The words a brace expansion stands for (`a/{b,c}/d`: `a/b/d`, `a/c/d`),
@@ -1005,7 +1049,7 @@ pub(crate) fn braces(word: &str, quotes: bool) -> Option<Vec<String>> {
                 '{' => open_braces.push((at, Vec::new())),
                 ',' => if let Some((_, commas)) = open_braces.last_mut() { commas.push(at); },
                 '}' => if let Some((start, commas)) = open_braces.pop() {
-                    if !commas.is_empty() && list.as_ref().is_none_or(|(first, ..)| start < *first) { list = Some((start, at, commas)); }
+                    if (!commas.is_empty() || letters(&word[start + 1..at]).is_some()) && list.as_ref().is_none_or(|(first, ..)| start < *first) { list = Some((start, at, commas)); }
                 },
                 _ => {}
             }
@@ -1013,7 +1057,12 @@ pub(crate) fn braces(word: &str, quotes: bool) -> Option<Vec<String>> {
         let Some((start, end, commas)) = list else { done.push(word); continue };
         expanded = true;
         // Before any is written out: each is as long as the word.
-        if done.len() + open.len() + commas.len() >= MOST { return None; }
+        let sequence = if commas.is_empty() { letters(&word[start + 1..end]).unwrap_or_default() } else { Vec::new() };
+        if done.len() + open.len() + commas.len() + sequence.len() >= MOST { return None; }
+        if !sequence.is_empty() {
+            open.extend(sequence.iter().map(|letter| format!("{}{letter}{}", &word[..start], &word[end + 1..])));
+            continue;
+        }
         let mut from = start + 1;
         for to in commas.into_iter().chain([end]) {
             open.push(format!("{}{}{}", &word[..start], &word[from..to], &word[end + 1..]));
@@ -2228,26 +2277,28 @@ mod tests {
     /// The reader drops a comment and nothing else: what it took for one by mistake no gate would see.
     #[test]
     fn a_command_after_an_expansion_or_a_prefix_is_still_read() {
-        for push in ["echo ${#x}; git push", "echo ${x}#; git push", "echo ${#x[@]} ${x%%#*}; git push", "echo a{#}; git push", "echo {a,b}#c; git push", "echo ${x:-'}'}#; git push", "echo \"${x:-\"'\"}\"; git push; echo \"'\"", "echo $'\\''; git push; echo $'\\''", "echo ${x:-$(git push)}", "echo ${x:-$(echo \\); git push)}", "echo \"${x:-$(case a in a) git push;; esac)}\"", "echo $(case a in (a) echo;; b) git push;; esac)", "echo \"$(echo \"it's\")\"; git push; echo \"it's\"", "echo \"$${\"; git push; echo \"}\"", "(# don't stop\ngit push\n# it's done\n)", "a=(# don't\n1); git push # it's",
+        for push in ["echo ${#x}; git push", "echo ${x}#; git push", "echo ${#x[@]} ${x%%#*}; git push", "echo a{#}; git push", "echo {a,b}#c; git push", "echo ${x:-'}'}#; git push", "echo \"${x:-\"'\"}\"; git push; echo \"'\"", "echo $'\\''; git push; echo $'\\''", "echo ${x:-$(git push)}", "echo ${x:-$(echo \\); git push)}", "echo $(case a in (a) echo;; b) git push;; esac)", "echo \"$(echo \"it's\")\"; git push; echo \"it's\"", "echo \"$${\"; git push; echo \"}\"", "(# don't stop\ngit push\n# it's done\n)", "a=(# don't\n1); git push # it's",
             // `case` and `esac` are words like others where a pattern stands.
             "echo \"$(case b in b) ;; case) ;; esac)\"; git push; echo \";esac)\"", "echo \"$(case b in case) ;; esac)\"; git push; echo \";esac)\"", "echo \"$(case b in a|case) ;; esac)\"; git push; echo \";esac)\"", "echo \"$(case b in (case) ;; esac)\"; git push; echo \";esac)\"", "echo \"$(case b in b) ;& case) ;; esac)\"; git push; echo \";esac)\"", "echo $(case esac in b|esac) git push;; esac)", "echo $(case esac in (esac) git push;; esac)", "echo \"$(case b in b) case b in b) ;; esac;; esac)\"; git push; echo \"it's\"", "x=$(# don't\ngit push)", "echo `echo \\`git push\\``", "x+=1 git push", "a[0]=1 git push", "a[i]+=1 git push",
             // Written out, a list in braces is a command like any other.
             "{git,push}", "{git,push,origin,main}", "git {push,origin}", "{sudo,git} push", "bash -c '{git,push}'", "echo $({git,push})", "echo `{git,push}`", "ls; {git,\"push\"} && ls",
             // What `trap` and `find` run is a command too, also past a `{}`.
             "trap 'git push' EXIT", "trap -- 'cd x; git push' EXIT INT", "builtin trap 'git push' EXIT", "trap \"git push origin $branch\" EXIT", "find . -maxdepth 0 -exec git push \\;", "find . -execdir env A=b git push \\;", "find . -maxdepth 0 -exec bash -c 'git push' \\;", "find . -exec echo {} \\; -exec git push \\;", "find . -ok echo a \\; -okdir git push \\;",
-            "git $'push'", "g$'i't push", "repeat 1 git push", "nocorrect git push", "=git push", "(- git push)", "if [[ b ]] git push", "coproc git push", "((git push))", "((case x in x) git push;; esac))"] {
+            "git $'push'", "g$'i't push", "repeat 1 git push", "nocorrect git push", "=git push", "(- git push)", "if [[ b ]] git push", "coproc git push", "((git push))", "((case x in x) git push;; esac))",
+            // A sequence of letters is a list too, and a brace that is text ends no command.
+            "git pus{h..h}", "{g..g}it push", "git pus{h..k}", "git -c a={x} push", "git -C {} push", "git -c a={1..2} push", "git -c a=${x}{y} push"] {
             assert_eq!(limit_of(push), Some(Limit::Push), "{push}");
         }
-        for plain in ["x=$(\n# don't stop here\nls\n)", "ls *(#qN) (#i)readme*", "echo \"${x//$'\\n'/ } ${y#'v'} ${z:-it's}\"", "echo $(case a in a) ls;; esac)", "echo $(case a in case) ls;; b|esac) ls;; esac)", "echo \"$(printf '%s' \"it's done\")\"", "echo ${x} # git push", "echo a#b ${x#y}", "echo \"${x:-\"a b\"}\"", "a=1 b+=2 cargo test", "git add {src,tests}", "git log --format='{git,push}'", "cp src/{a,b}.rs out", "{ git status; }", "echo {git,push}", "git diff HEAD~{1,2}",
+        for plain in ["x=$(\n# don't stop here\nls\n)", "ls *(#qN) (#i)readme*", "echo \"${x//$'\\n'/ } ${y#'v'} ${z:-it's}\"", "echo $(case a in a) ls;; esac)", "echo $(case a in case) ls;; b|esac) ls;; esac)", "echo \"$(printf '%s' \"it's done\")\"", "echo ${x} # git push", "echo a#b ${x#y}", "echo \"${x:-\"a b\"}\"", "a=1 b+=2 cargo test", "git add {src,tests}", "git log --format='{git,push}'", "cp src/{a,b}.rs out", "{ git status; }", "echo {git,push}", "git diff HEAD~{1,2}", "for i in {1..100}; do echo $i; done", "touch {a..e}.txt", "git diff @{u}", "git stash show stash@{0}", "find . -name '*.rs' -exec wc -l {} \\;",
             "trap - EXIT", "trap", "trap -p", "trap '' INT", "trap cleanup EXIT", "trap \"kill $pid\" EXIT; cargo test", "find . -name '*.rs' -exec wc -l {} +", "find src -exec sh -c 'wc -l \"$1\"' _ {} \\;", "find . -name push -exec git add {} +"] {
             assert_eq!(limit_of(plain), None, "{plain}");
         }
         // What shells read differently, or run inside an expansion, is refused.
-        for unread in ["echo ${x:-; git push}", "echo ${ git push; }", "echo ${| git push; }", "cat ${x:-<(git push)}", "echo \"${x%'}\"'}\"; git push; echo \\'", "echo $'\\'; git push; echo '\\'", "trap \"$later\" EXIT", "find . -exec sh {} \\;", "find . -exec $run \\;"] {
+        for unread in ["echo ${x:-; git push}", "echo \"${x:-$(case a in a) git push;; esac)}\"", "echo ${ git push; }", "echo ${| git push; }", "cat ${x:-<(git push)}", "echo \"${x%'}\"'}\"; git push; echo \\'", "echo $'\\'; git push; echo '\\'", "trap \"$later\" EXIT", "find . -exec sh {} \\;", "find . -exec $run \\;"] {
             assert!(refused(unread).is_some(), "{unread}");
         }
         // Where a `case` may be none, or a `)` end more to one shell than to another, nothing behind it is lost.
-        for hidden in ["\"$(echo {} case b)\"; CMD; echo \";esac)\"", "\"$(echo a{}case b)\"; CMD; echo \";esac)\"", "\"$(\\if case b)\"; CMD; echo \";esac)\"", "\"$(case b\nin\ncase) ;; esac)\"; CMD; echo \";esac)\"", "\"$(>x case b)\"; CMD; echo \";esac)\"", "\"$(case b in b)\"; CMD; echo \";; esac)\"", "\"$(case b in c) \\if esac;; b) CMD;; esac)\"", "\"$(case b in b) if :; then :; fi esac)\"; CMD; echo \";;esac)\"", "\"$(repeat 1 case b\nin b) CMD;; esac)\"", "\"$(case b in b) echo '\"' ;; esac)\"; echo \"$(echo {} case b)\"; CMD; echo \";esac)\"", "\"$(echo ${x:-)} x=()\"; CMD; echo \")\"", "\"$(case c in a) echo case b in esac;; c) CMD;; esac)\"", "\"$(case c in a) echo case b in x esac;; c) CMD;; esac)\""] {
+        for hidden in ["\"$(echo {} case b)\"; CMD; echo \";esac)\"", "\"$(echo a{}case b)\"; CMD; echo \";esac)\"", "\"$(\\if case b)\"; CMD; echo \";esac)\"", "\"$(case b\nin\ncase) ;; esac)\"; CMD; echo \";esac)\"", "\"$(>x case b)\"; CMD; echo \";esac)\"", "\"$(case b in b)\"; CMD; echo \";; esac)\"", "\"$(case b in c) \\if esac;; b) CMD;; esac)\"", "\"$(case b in b) if :; then :; fi esac)\"; CMD; echo \";;esac)\"", "\"$(repeat 1 case b\nin b) CMD;; esac)\"", "\"$(case b in b) echo '\"' ;; esac)\"; echo \"$(echo {} case b)\"; CMD; echo \";esac)\"", "\"$(echo ${x:-)} x=()\"; CMD; echo \")\"", "\"$(case c in a) echo case b in esac;; c) CMD;; esac)\"", "\"$(case c in a) echo case b in x esac;; c) CMD;; esac)\"", "\"$(case b in b)\"; cat <(true); CMD; echo \";; esac)\"", "\"$(case b in b)\"; cat <<<x; CMD; echo \";; esac)\""] {
             for command in ["git push", "gh pr merge 3"] {
                 let line = format!("echo {}", hidden.replace("CMD", command));
                 assert!(refused(&line).is_some(), "{line}");

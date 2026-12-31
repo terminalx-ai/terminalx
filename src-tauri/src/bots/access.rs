@@ -1060,6 +1060,11 @@ fn own_settings(
     // hidden names too (`*/id_rsa(D)`).
     for word in raw.iter().filter(|word| word.contains('(')) {
         let group = word.find('(').map(|at| &word[..at]).filter(|before| !matches!(*before, "" | "/") && !before.ends_with(['$', '=', '<', '>']));
+        // Written out as the alternatives they are: `/(Users|x)/me` is `/Users/me`, `/x/me`.
+        let Some(written) = guard::braces(&word.replace('(', "{").replace(')', ",}").replace('|', ","), true) else { return Some(LONG_BRACES) };
+        if let Some(what) = written.iter().find_map(|word| named(word)) {
+            return Some(what);
+        }
         let hidden = word.rsplit_once('(').filter(|(_, flags)| flags.contains('D')).map(|(before, _)| before);
         for pattern in group.map(|before| format!("{before}*")).into_iter().chain(hidden.map(str::to_owned)) {
             if let Some(what) = places.iter().find_map(|place| if spent(LOOKED_UP) { Some(TOO_MUCH) } else { guarded.pattern(&pattern, place.as_deref(), true) }) {
@@ -1100,10 +1105,11 @@ fn own_settings(
         };
         // What runs in a container names folders there (`docker run -w /`, `kubectl exec pod -- ls /`), but for those it
         // is given of this computer (`-v ~:/work`, `--mount type=bind,src=/,dst=/host`).
-        if matches!(name.as_str(), "docker" | "podman" | "kubectl") && plain.iter().take(2).any(|word| matches!(*word, "run" | "exec")) {
+        if matches!(name.as_str(), "docker" | "podman" | "kubectl") && plain.iter().take(2).any(|word| matches!(*word, "run" | "exec" | "create")) {
             return args.iter().flat_map(|arg| arg.split(',')).find_map(|part| {
-                let source = ["src=", "source="].iter().find_map(|key| part.rsplit_once(key)).map(|(_, source)| source);
-                let volume = || part.split_once(':').map(|(folder, _)| folder.trim_start_matches("--volume=").trim_start_matches("-v"));
+                let source = ["src=", "source=", "device="].iter().find_map(|key| part.rsplit_once(key)).map(|(_, source)| source);
+                // Joined to its option, a folder begins with the first character that can begin one (`-itv/:/h`, `-v=~:/h`).
+                let volume = || part.split_once(':').and_then(|(folder, _)| if folder.starts_with('-') { folder.find(['/', '~', '.', '$']).map(|at| &folder[at..]) } else { Some(folder) });
                 source.or_else(volume).filter(|folder| folder.starts_with(['/', '~', '.', '$'])).and_then(&above)
             });
         }
