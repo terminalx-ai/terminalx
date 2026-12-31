@@ -1149,14 +1149,16 @@ fn own_settings(
             if given.is_some() || runs {
                 return given;
             }
-            // Its options that take files of this computer, joined to them; as a word of its own a folder is read below.
-            let files = args.iter().filter_map(|arg| {
+            // The files of this computer its options take, joined to them, also behind other short ones (`-Rf/`). As a
+            // word of its own a folder is read below, but for those in a list or behind a name (`--from-file name=/`).
+            let files = args.iter().enumerate().filter(|_| name == "kubectl").flat_map(|(at, arg)| {
                 let long = ["--from-file=", "--from-env-file=", "--filename=", "--kustomize=", "--www="].iter().find_map(|option| arg.strip_prefix(option));
-                long.or_else(|| ["-f", "-k", "-w"].iter().find_map(|option| arg.strip_prefix(option)).map(|value| value.strip_prefix('=').unwrap_or(value)))
+                let short = arg.char_indices().take(5).filter(|(at, c)| *at > 0 && matches!(c, 'f' | 'k' | 'w') && !arg.starts_with("--") && arg.starts_with('-'));
+                let separate = at.checked_sub(1).filter(|before| args[*before].starts_with('-') && !args[*before].contains('=')).map(|_| *arg);
+                long.or(separate).into_iter().chain(short.map(|(at, _)| arg[at + 1..].trim_start_matches('=')))
             });
-            // Also `--from-file name=folder`.
-            let files = files.chain(args.windows(2).filter(|pair| pair[0] == "--from-file").map(|pair| pair[1]));
-            if let Some(what) = files.filter(|file| name == "kubectl" && !file.is_empty()).find_map(|file| above(file).or_else(|| above(file.split_once('=')?.1))) {
+            let names = |file: &str| above(file).or_else(|| above(file.split_once('=')?.1));
+            if let Some(what) = files.flat_map(|files| files.split(',')).filter(|file| !file.is_empty()).find_map(names) {
                 return Some(what);
             }
         }

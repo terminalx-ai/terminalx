@@ -1198,6 +1198,8 @@ enum Hash {
     Word,
     /// After a `(` in the middle of a command: zsh's `(#i)`, or nothing known.
     Flag,
+    /// After a `(` that may stand in the middle of a command or begin a list of them.
+    Unclear,
 }
 
 /// A part of a word that was read past what is nested in it.
@@ -1637,6 +1639,7 @@ impl<'a> Reader<'a> {
         match hash {
             Hash::Comment => Ok(true),
             Hash::Word => Ok(false),
+            Hash::Unclear => Err(NO_COMMENT),
             Hash::Flag => {
                 let flag = self.rest().split_once(')').map_or("", |(flag, _)| flag);
                 if flag.is_empty() || !flag.chars().all(|c| c.is_ascii_alphanumeric() || ",.:^/*+-".contains(c)) {
@@ -1742,6 +1745,9 @@ impl<'a> Reader<'a> {
                 '(' => {
                     // Also when another group stands right before it (`x=a(b)(c)`).
                     let assigned = self.open.word.as_ref().map_or(self.open.assigned && self.source[..from].ends_with(')'), |word| is_assignment(&word.exact));
+                    let begins = self.open.word.is_none() && self.begins();
+                    // A clause of a `case` begins behind a pattern (`case x in (x) (…)`).
+                    let begins = begins || (self.open.word.is_none() && self.open.cases > 0);
                     let list = !self.open.after_pattern && self.open.word.as_ref().map_or(self.begins() && self.begins_plainly(), |word| is_assignment(&word.exact) && word.exact.find('=') == Some(word.exact.len() - 1));
                     self.end_command();
                     if self.open.parens.len() >= Self::MOST_OPEN {
@@ -1750,7 +1756,7 @@ impl<'a> Reader<'a> {
                     let cases = std::mem::take(&mut self.open.cases);
                     self.open.pattern = self.open.pattern.map(|_| Pattern::Other);
                     self.open.parens.push(Paren { at: self.at, commands: self.commands.len(), cases, inner: None, pattern: !list, assigned });
-                    self.open.hash = if list { Hash::Comment } else { Hash::Flag };
+                    self.open.hash = if list { Hash::Comment } else if begins { Hash::Unclear } else { Hash::Flag };
                 }
                 ')' => {
                     self.end_command();
@@ -2460,7 +2466,7 @@ mod tests {
         }
         // White space, comments, descriptors and options that shells read in ways of their own.
         for hidden in [
-            "echo x\u{a0}# ; CMD", "echo x\r# ; CMD", "(( 16 # 2 )); CMD", "f() (( 1 # )); CMD", "[[ a =~ (b #c) ]]; CMD", "x=()# ; CMD", "echo \"$(echo a;# )\"; CMD; # \"\n)\"", "echo \"$(# )\"; CMD; # \"\n)\"", "echo ${x:-{} # }; CMD", "[[ a==(#i)b ]]; CMD", "[[ a == {a}(#i)x ]]; CMD", "trap -- '-x; CMD' EXIT", "env -S 'CMD'", "env -i -S 'CMD'", "sudo env '-SCMD'", "env --split-string='CMD'", "<&-CMD", ">&-CMD", ">&-x CMD", "echo a==(\t#& CMD; echo b", "false && echo $[1 # 2]; CMD", "false && x[1 # 2]=3; CMD", ">&\\\n-CMD", ">\\\n&-CMD", "echo \"$\\\n(CMD)\"", "echo \"$(\\\n# )\"; CMD; # \"\n)\"", "x=()\\\n# ; CMD", "echo ${x:-{\\\n} # }; CMD", "env \"-\\\nS\" \"CMD\"", "(\\\n( 16 # 2 )); CMD", "ls &!# ; CMD", "ls &!\\\n# ; CMD", "env -S \"x\\_CMD\"", "env -S 'A=b\nCMD'", "env -S 'A=b\u{b}CMD'", "\"if\" (#|src); CMD", "time -p (a #|src); CMD", "false && x[y[1] # 2]=3; CMD", "false && x[[1] # 2]=3; CMD", "x=(a)b CMD", "x=(a)$'b' CMD", "x=(a)\"b\" CMD", "x=a(b)(c)d CMD", "env -viS 'CMD'", "env --split 'CMD'", "env --s='CMD'", "env -S 'x\\_CMD'", "env -S '-i CMD'", "env -S '-u X CMD'", "env -S '-S CMD'", "env -u -Sx -S 'CMD'", "env -u -S -S 'CMD'", ": \"$(:)\"{a,b}; CMD; : '\"' \\'"] {
+            "echo x\u{a0}# ; CMD", "echo x\r# ; CMD", "(( 16 # 2 )); CMD", "f() (( 1 # )); CMD", "[[ a =~ (b #c) ]]; CMD", "x=()# ; CMD", "echo \"$(echo a;# )\"; CMD; # \"\n)\"", "echo \"$(# )\"; CMD; # \"\n)\"", "echo ${x:-{} # }; CMD", "[[ a==(#i)b ]]; CMD", "[[ a == {a}(#i)x ]]; CMD", "trap -- '-x; CMD' EXIT", "env -S 'CMD'", "env -i -S 'CMD'", "sudo env '-SCMD'", "env --split-string='CMD'", "<&-CMD", ">&-CMD", ">&-x CMD", "echo a==(\t#& CMD; echo b", "false && echo $[1 # 2]; CMD", "false && x[1 # 2]=3; CMD", ">&\\\n-CMD", ">\\\n&-CMD", "echo \"$\\\n(CMD)\"", "echo \"$(\\\n# )\"; CMD; # \"\n)\"", "x=()\\\n# ; CMD", "echo ${x:-{\\\n} # }; CMD", "env \"-\\\nS\" \"CMD\"", "(\\\n( 16 # 2 )); CMD", "ls &!# ; CMD", "ls &!\\\n# ; CMD", "env -S \"x\\_CMD\"", "env -S 'A=b\nCMD'", "env -S 'A=b\u{b}CMD'", "\"if\" (#|src); CMD", "time -p (a #|src); CMD", "false && x[y[1] # 2]=3; CMD", "false && x[[1] # 2]=3; CMD", "x=(a)b CMD", "x=(a)$'b' CMD", "x=(a)\"b\" CMD", "x=a(b)(c)d CMD", "time -p (#a) '\nCMD #'\n)", "case x in (x) (#a) '\nCMD #'\n) ;; esac", ">y (#a) '\nCMD #'\n)", "env -viS 'CMD'", "env --split 'CMD'", "env --s='CMD'", "env -S 'x\\_CMD'", "env -S '-i CMD'", "env -S '-u X CMD'", "env -S '-S CMD'", "env -u -Sx -S 'CMD'", "env -u -S -S 'CMD'", ": \"$(:)\"{a,b}; CMD; : '\"' \\'"] {
             for command in ["git push", "gh pr merge 3"] {
                 let line = hidden.replace("CMD", command);
                 assert!(refused(&line).is_some(), "{line}");
