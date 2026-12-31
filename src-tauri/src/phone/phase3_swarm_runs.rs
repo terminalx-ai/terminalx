@@ -786,8 +786,8 @@ pub(crate) fn runtime_execute_swarm(
             let swarm_id = resolve_swarm_id(mgr, payload)?;
             let head = match swarm_id.as_deref() {
                 Some(id) => mgr
-                    .get_swarm_snapshot(id)
-                    .map(|snap| snap.messages.last().map(|m| m.seq).unwrap_or(0))
+                    .get_swarm_meta(id)
+                    .map(|swarm| swarm.head_seq)
                     .unwrap_or(0),
                 None => 0,
             };
@@ -814,7 +814,7 @@ pub(crate) fn runtime_execute_swarm(
                 return Ok(json!({ "swarm": Value::Null }));
             };
             let snap = mgr
-                .get_swarm_snapshot(&swarm_id)
+                .get_swarm_team(&swarm_id)
                 .map_err(|e| tag_err("not_found", e.to_string()))?;
             Ok(json!({ "swarm": sanitize_swarm_overview(&snap)? }))
         }
@@ -835,15 +835,15 @@ pub(crate) fn runtime_execute_swarm(
                 .map(str::trim)
                 .filter(|t| !t.is_empty());
 
-            let snap = mgr
-                .get_swarm_snapshot(&swarm_id)
-                .map_err(|e| tag_err("not_found", e.to_string()))?;
-            let head = snap.messages.last().map(|m| m.seq).unwrap_or(0);
+            let head = mgr
+                .get_swarm_meta(&swarm_id)
+                .map_err(|e| tag_err("not_found", e.to_string()))?
+                .head_seq;
 
-            let mut filtered: Vec<_> = snap
-                .messages
+            let mut filtered: Vec<_> = mgr
+                .read_board(&swarm_id, Some(since), None, None)
+                .map_err(|e| tag_err("not_found", e.to_string()))?
                 .into_iter()
-                .filter(|m| m.seq > since)
                 .filter(|m| {
                     channel_filter.as_deref().is_none_or(|ch| {
                         m.channel
@@ -876,9 +876,9 @@ pub(crate) fn runtime_execute_swarm(
             let swarm_id = require_swarm_id(mgr, payload)?;
             let include_killed = payload["includeKilled"].as_bool().unwrap_or(true);
             let snap = mgr
-                .get_swarm_snapshot(&swarm_id)
+                .get_swarm_meta(&swarm_id)
                 .map_err(|e| tag_err("not_found", e.to_string()))?;
-            let head = snap.messages.last().map(|m| m.seq).unwrap_or(0);
+            let head = snap.head_seq;
             let members: Vec<Value> = snap
                 .workers
                 .iter()

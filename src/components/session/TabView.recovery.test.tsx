@@ -121,6 +121,15 @@ afterEach(() => {
   removeSessions(getSessionStore().sessions.map(s => s.id));
 });
 
+it.each(["chat", "terminal"])("says once that the chat can't be saved while it is shown as a %s", (mode) => {
+  mocks.views.views = { [session.tabs[0].id]: mode };
+  render(<Harness />);
+  emit({ type: "delta", delta: "unsaved", waiting: true, full: true, cut: false });
+  expect(screen.getAllByTestId("chat-unsaved").filter((notice) => !notice.closest("[aria-hidden='true'], .invisible"))).toHaveLength(1);
+  emit({ type: "delta", delta: "unsaved", waiting: false, full: false, cut: false });
+  expect(screen.queryByTestId("chat-unsaved")).toBeNull();
+});
+
 describe("a question the agent went on without, in a chat that needs recovery", () => {
   const lapse = () => {
     mocks.views.views = { [session.tabs[0].id]: "chat" };

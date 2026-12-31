@@ -13,6 +13,7 @@ import {
   popSessionStash,
   reloadComposerDraftsFromStorage,
   resetComposerDraftsForTest,
+  forgetComposerDrafts,
   saveSessionDraftSnapshot,
   stashSessionDraft,
   useSessionDraftSnapshot,
@@ -132,5 +133,46 @@ describe("composerDrafts (PRO-611)", () => {
     expect(stashesHook.current).toHaveLength(1);
     expect(stashesHook.current[0].text).toBe("Hooked stash");
     expect(snapHook.current?.text).toBe("Hooked draft");
+  });
+});
+
+describe("what is kept, and how often it is written", () => {
+  const chip = createPasteSnippetChip("line\n".repeat(40), { id: "p-long" });
+  const stored = () => localStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY) ?? "";
+
+  it("keeps a new paste at once, and what is typed beside it once the typing rests or the window is left", () => {
+    vi.useFakeTimers();
+    const write = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      saveSessionDraftSnapshot("tab-1", "", [chip]);
+      expect(write).toHaveBeenCalledTimes(1);
+      for (const text of ["l", "lo", "loo", "look"]) saveSessionDraftSnapshot("tab-1", text, [chip]);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(loadSessionDraftSnapshot("tab-1")?.text).toBe("look");
+      // Another window's change is read meanwhile: what is typed here still wins.
+      reloadComposerDraftsFromStorage();
+      expect(loadSessionDraftSnapshot("tab-1")?.text).toBe("look");
+      vi.advanceTimersByTime(1_000);
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(stored()).toContain('"look"');
+      saveSessionDraftSnapshot("tab-1", "look here", [chip]);
+      window.dispatchEvent(new Event("pagehide"));
+      expect(stored()).toContain('"look here"');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("forgets what belongs to deleted chats, and nothing else", () => {
+    for (const tab of ["gone", "stays"]) {
+      stashSessionDraft(tab, `Put aside in ${tab}`, [chip]);
+      saveSessionDraftSnapshot(tab, `Typed in ${tab}`, [chip]);
+    }
+    forgetComposerDrafts(["gone", "never-had-any"]);
+    expect(stored()).not.toContain("in gone");
+    reloadComposerDraftsFromStorage(false);
+    expect(listSessionStashes("gone")).toEqual([]);
+    expect(listSessionStashes("stays")).toHaveLength(1);
+    expect(loadSessionDraftSnapshot("stays")?.text).toBe("Typed in stays");
   });
 });

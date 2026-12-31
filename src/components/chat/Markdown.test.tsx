@@ -6,7 +6,7 @@ import { fs, type LocalPathInfo } from "@/lib/api";
 import { openBrowserPage, openBrowserTab } from "@/lib/browser";
 import { openPanelFile } from "@/lib/editors";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { Markdown } from "./Markdown";
+import { codePlugin, Markdown } from "./Markdown";
 import { setPrefs } from "@/lib/prefs";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -425,3 +425,18 @@ describe("step results in assistant text", () => {
     expect(screen.queryByTestId("step-result")).toBeNull();
   });
 });
+
+it("stops colouring a long block of code when it leaves the screen, and finishes one that stays", async () => {
+  const code = (name: string) => Array.from({ length: 1_500 }, (_, i) => `const ${name}${i} = ${i};`).join("\n");
+  const draw = (name: string) => render(<Markdown text={`\`\`\`ts\n${code(name)}\n\`\`\``} />);
+  // Its last line as the store has it, asked for as the chat asks.
+  const end = (name: string) => codePlugin.highlight({ code: code(name), language: "typescript", themes: codePlugin.getThemes() })?.tokens.at(-1);
+  draw("stays");
+  const leaving = draw("leaves");
+  // Its first colours are drawn, the rest is on its way.
+  await waitFor(() => expect(leaving.container.querySelector('pre code span[style*="color"]')).not.toBeNull(), { timeout: 8_000 });
+  leaving.unmount();
+  await waitFor(() => expect(end("stays")?.length).toBeGreaterThan(1), { timeout: 8_000 });
+  await new Promise((done) => setTimeout(done, 1_000));
+  expect(end("leaves")).toHaveLength(1);
+}, 12_000);

@@ -1,3 +1,4 @@
+import { useMinute } from "@/lib/statusTime";
 import { useMemo, useState, type ComponentType } from "react";
 import { ArrowUpCircle, CheckCircle2, FileText, Filter, Gauge, History, PanelsTopLeft, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,7 @@ export function PortfolioChangelog({ entries, loading, error, workstreams, kindF
   onSelectWorkstream: (sectionId: string) => void;
   onRefresh: () => void;
 }) {
+  useMinute();
   const [undoing, setUndoing] = useState<string | null>(null);
   const [undone, setUndone] = useState<Set<string>>(() => new Set());
   const [undoError, setUndoError] = useState<string | null>(null);

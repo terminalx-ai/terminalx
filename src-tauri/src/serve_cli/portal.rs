@@ -902,7 +902,8 @@ fn collect_active_swarm_snapshots(swarms: &SwarmManager) -> Vec<SwarmSnapshot> {
         .list_swarms()
         .into_iter()
         .filter(|summary| summary.superseded_by.is_none())
-        .filter_map(|summary| swarms.get_swarm_snapshot(&summary.swarm_id).ok())
+        // Only the newest messages are shown, so no more of a long board is copied.
+        .filter_map(|summary| swarms.get_swarm_page(&summary.swarm_id, None, 512 * 1024).ok())
         .collect()
 }
 

@@ -293,3 +293,37 @@ fn a_fork_with_cleared_fork_from_still_skips_inherited_parent_usage_even_after_p
     let usage = read_tab("/w", &forked, &files).unwrap();
     assert_eq!((usage.models[0].input_tokens, usage.models[0].output_tokens), (7, 3));
 }
+
+/// The list of chats is one file, written whole under a lock that every chat waits for.
+#[test]
+fn a_turns_end_writes_the_list_of_chats_once_and_not_at_all_when_nothing_moved() {
+    let _home = crate::store::temp_home();
+    let tab = tab("claude", "c");
+    let id = tab.id.clone();
+    let mut session: SessionEntry = serde_json::from_value(json!({
+        "id": "s", "projectPath": "/w", "cwd": "/w", "title": "T", "created": "before", "modified": "before", "tabs": []
+    }))
+    .unwrap();
+    session.tabs = vec![tab];
+    index::save(&[session]).unwrap();
+    let writes = || index::TEST_WRITES.with(|writes| writes.get());
+    let kept = || index::get("s").unwrap().tab(&id).cloned().unwrap();
+    let usage = |input_tokens| Some(TabUsage { models: vec![ModelUsage { model: "m".into(), input_tokens, ..Default::default() }], updated: index::now() });
+    let context = |used, max| Context { used, max };
+
+    let start = writes();
+    let told = store("s", &id, usage(5), context(Some(10), Some(200))).unwrap().expect("the totals moved");
+    assert_eq!(writes(), start + 1, "both in one");
+    assert_eq!(told.tab(&id).unwrap().context_used, Some(10), "the windows are told of both");
+    assert_eq!((kept().context_used, kept().context_max, kept().usage.unwrap().models[0].input_tokens), (Some(10), Some(200), 5));
+
+    let before = index::get("s").unwrap().modified;
+    assert!(store("s", &id, usage(5), context(Some(10), None)).unwrap().is_none());
+    assert_eq!((writes(), index::get("s").unwrap().modified), (start + 1, before), "nothing moved");
+
+    // An agent whose usage cannot be read still says how full its context is.
+    assert!(store("s", &id, None, context(Some(12), None)).unwrap().is_none());
+    assert_eq!((writes(), kept().context_used, kept().context_max), (start + 2, Some(12), Some(200)));
+    assert!(store("s", &id, usage(6), Context::default()).unwrap().is_some());
+    assert_eq!((writes(), kept().context_used), (start + 3, Some(12)));
+}

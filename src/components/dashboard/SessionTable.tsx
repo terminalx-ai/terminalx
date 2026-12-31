@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { ArrowDown, ArrowUp, Cloud, Laptop } from "@/icons";
+import { useMinute } from "@/lib/statusTime";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { cn } from "@/lib/cn";
 import { relativeTime } from "@/lib/time";
@@ -59,6 +60,7 @@ export function SessionTable({ containerRef, navigationRef, rows, hiddenColumns,
   /** Offer the Where column: a machine is paired. */
   where?: boolean;
 }) {
+  useMinute();
   const rowHeight = compact ? COMPACT_ROW_HEIGHT : ROW_HEIGHT;
   const columns = useMemo(() => tableColumns(where).filter(({ id }) => !hiddenColumns.includes(id)), [hiddenColumns, where]);
   const [viewport, setViewport] = useState({ top: 0, height: 480 });

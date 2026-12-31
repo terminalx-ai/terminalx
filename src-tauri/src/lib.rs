@@ -602,7 +602,7 @@ pub fn run() {
         .manage(media::MediaServer::default())
         .manage(artifact_preview::ArtifactPreviewRegistry::new())
         .manage(remote_dev_proxy::RemoteDevProxyRegistry::shared())
-        .manage(Arc::new(swarm_board::SwarmManager::open_default_or_fallback()))
+        .manage(Arc::new(swarm_board::SwarmManager::for_the_window()))
         .manage(secret_handle_store)
         .register_uri_scheme_protocol(artifact_preview::ARTIFACT_SCHEME, |ctx, request| {
             let registry = ctx.app_handle().state::<artifact_preview::ArtifactPreviewRegistry>();

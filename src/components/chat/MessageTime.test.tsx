@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render as baseRender, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MessageTime } from "./MessageTime";
 import { TurnBlock } from "./TurnBlock";
@@ -119,4 +119,21 @@ it.each([undefined, "/synthetic/repo"])("omits valid-looking legacy import times
   expect(times()).toEqual([new Date(sent).toISOString(), new Date(replied).toISOString()]);
   rerender(draw());
   expect(times()).toEqual([new Date(sent).toISOString(), new Date(replied).toISOString()]);
+});
+
+it("says the day of a message once that day is over, in a chat nobody touches", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date(2026, 9, 26, 23, 50));
+    const at = new Date(2026, 9, 26, 22, 54).toISOString();
+    const transcript = buildTranscript([event(1, at, events[0].payload), event(2, at, events[1].payload)], false);
+    const { container } = render(<><TurnBlock turn={transcript.turns[0]} sessionId="synthetic" stream={[]} working={false} /><MessageTime ts={at} /></>);
+    const shown = () => [...container.querySelectorAll("time")].map((time) => time.textContent);
+    expect(shown().length).toBeGreaterThan(1);
+    expect(shown().join()).not.toContain("Yesterday");
+    act(() => { vi.advanceTimersByTime(11 * 60_000); });
+    for (const time of shown()) expect(time).toMatch(/^Yesterday, /);
+  } finally {
+    vi.useRealTimers();
+  }
 });

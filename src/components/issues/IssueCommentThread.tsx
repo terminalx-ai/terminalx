@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { Markdown } from "@/components/chat/Markdown";
 import { MarkdownEditor } from "@/components/issues/MarkdownEditor";
+import { useMinute } from "@/lib/statusTime";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
@@ -49,6 +50,7 @@ export function IssueCommentItem({
   onEdit?: (body: string) => Promise<void>;
   onDelete?: () => Promise<void>;
 }) {
+  useMinute();
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

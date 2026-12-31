@@ -599,7 +599,8 @@ export async function refreshSessionSwarms(
             if (existing && existing.signature === sig) return;
             const epochBefore = invalidationEpochs.get(cacheKey) ?? 0;
             try {
-              const snapshot = await getSwarmSnapshot(summary.swarmId, remoteTarget);
+              // Read with each agent that starts or ends a turn, and kept: the members say all that is asked of it here.
+              const snapshot = await getSwarmSnapshot(summary.swarmId, remoteTarget, { withMessages: false });
               if (!snapshot || typeof snapshot.swarmId !== "string") return;
               // Do not write a stale snapshot back if a newer board event invalidated this
               // swarm while the fetch was in flight.

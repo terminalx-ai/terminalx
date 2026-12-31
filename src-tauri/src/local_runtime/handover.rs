@@ -649,6 +649,10 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
         let mut terminals = terminals;
         #[cfg(target_os = "linux")]
         runtime.terminals.refresh_frozen(&mut terminals);
+        // What could not be saved is in this program's memory only.
+        if !crate::store::unsaved::save_now() {
+            return Err(Unsettled("A chat can't be saved right now".into()).into());
+        }
         let (record, kept) = Record::of(runtime, hooks, terminals, held.tabs, structured)?;
         // It holds the agents' hook tokens: none of it is left behind.
         if let Err(error) = write(&path, &record) {

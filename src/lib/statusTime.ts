@@ -82,3 +82,17 @@ export function useRecentTime(iso: string): string {
   const label = () => recentTime(iso);
   return useSyncExternalStore(subscribeMinute, label, label);
 }
+
+const today = () => new Date().toDateString();
+
+/** For what says a time of today without its day: drawn again when the day is over, however long the window stands open. */
+export function useToday(): string {
+  return useSyncExternalStore(subscribeMinute, today, today);
+}
+
+const minute = () => Math.floor(Date.now() / MINUTE);
+
+/** For what says an age ("5m ago") on a page that can stand open: drawn again each minute. */
+export function useMinute(): number {
+  return useSyncExternalStore(subscribeMinute, minute, minute);
+}

@@ -100,6 +100,7 @@ import { otherCodeNotice } from "@/lib/recovery";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
 import { noteSecretApproved } from "@/lib/secretApprovals";
 import { CodexProjectNotice } from "./CodexProjectNotice";
+import { UnsavedChatNotice } from "./UnsavedChatNotice";
 import { DEFAULT_AUTO_RESUME_SNOOZE_MS, isAutoResumePending, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { getAccount, useAccount } from "@/lib/account";
@@ -3037,6 +3038,7 @@ export function TabView({
             <CodexProjectNotice sessionId={session.id} tabId={tab.id} moved={tab.status} />
           </div>
         )}
+        <UnsavedChatNotice sessionId={backend.logSessionId} tabId={tab.id} />
         <TabDraftComposer
           tabId={tab.id}
           canSteer={canSteer}
@@ -3374,6 +3376,7 @@ export function TabView({
     </div>}
     {permissionNotice && <p role="status" className="shrink-0 px-4 py-2 text-xs text-muted-foreground">{permissionNotice}</p>}
     {terminalMode && recoveryBanner("top")}
+    {terminalMode && !terminalTab && <UnsavedChatNotice sessionId={backend.logSessionId} tabId={tab.id} />}
     {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
       <span>{resetNotice(tab)}</span>
       <Button size="xs" variant="ghost" onClick={() => setResetTarget({ endSeq: null })}>Undo reset</Button>

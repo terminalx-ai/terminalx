@@ -877,7 +877,7 @@ fn scan_tab_at(root: &Path, session: &str, tab_id: &str, log: &Path) -> Result<S
     }
     let mut reader = BufReader::new(file);
     reader.seek(SeekFrom::Start(tab.offset))?;
-    let mut line = String::new();
+    let mut line = Vec::new();
     let mut changed = false;
     let start = tab.offset;
     for _ in 0..BATCH {
@@ -885,12 +885,12 @@ fn scan_tab_at(root: &Path, session: &str, tab_id: &str, log: &Path) -> Result<S
             break;
         }
         line.clear();
-        let bytes = reader.read_line(&mut line)?;
-        if bytes == 0 || !line.ends_with('\n') {
+        let bytes = reader.read_until(b'\n', &mut line)?;
+        if bytes == 0 || !line.ends_with(b"\n") {
             break;
         }
         tab.offset += bytes as u64;
-        if let Ok(event) = serde_json::from_str::<AgentEvent>(&line) {
+        if let Ok(event) = serde_json::from_slice::<AgentEvent>(&line) {
             if event.session_id != session || event.tab_id != tab_id {
                 continue;
             }
@@ -905,7 +905,7 @@ fn scan_tab_at(root: &Path, session: &str, tab_id: &str, log: &Path) -> Result<S
     }
     let bytes_scanned = tab.offset.saturating_sub(start);
     let scanned_tab = tab.clone();
-    let more = scanned_tab.offset < length && line.ends_with('\n');
+    let more = scanned_tab.offset < length && line.ends_with(b"\n");
     // Merge scanned history fields back into the latest cached entry so concurrent
     // live `record()` updates to `live` or newer `last_message_at` are never lost.
     let (merged, gen, session_changed) =

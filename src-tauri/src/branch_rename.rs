@@ -355,7 +355,7 @@ fn publish_status_notice(
             payload: Payload::Status { text, handoff: None },
         };
         if let Ok(line) = serde_json::to_string(&event) {
-            let _ = store::append_line(&log, &line);
+            store::append_or_keep(&log, &line);
         }
         sink.emit("agent_event", &event);
     }

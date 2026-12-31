@@ -517,3 +517,133 @@ it("joins the running text again when the history is read after a resume", async
   off();
   expect(texts()).toEqual(["one two three four"]);
 });
+
+/** `turns` turns of one message each as the runtime pages them: at most `limit` before the cursor, 15 unless asked for more. */
+function pagedChat(turns: number) {
+  mocks.loadEventsTail.mockImplementation(async (_session: string, _tab: string, options?: { before?: number; limit?: number }) => {
+    const end = (options?.before ?? turns + 1) - 1;
+    const start = Math.max(1, end - Math.min(options?.limit ?? 15, 50) + 1);
+    return { events: Array.from({ length: end - start + 1 }, (_, i) => msg(start + i, `turn ${start + i}`)), hasMoreOlder: start > 1, oldestSeq: start };
+  });
+}
+
+it("reads all of a long chat with one change to what is shown, however many pages it takes", async () => {
+  const store = await import("./agentEvents");
+  pagedChat(8_000);
+  await store.loadTab("s1", "t1");
+  const shown = new Set<number>();
+  const unsubscribe = store.subscribeTabLog("s1", "t1", () => { shown.add(store.getTabLog("s1", "t1").events.length); });
+  await store.loadAllOlderTabEvents("s1", "t1");
+  const log = store.getTabLog("s1", "t1");
+  expect(log.events.map((e) => e.seq)).toEqual(Array.from({ length: 8_000 }, (_, i) => i + 1));
+  expect(log).toMatchObject({ hasMoreOlder: false, loadingOlder: false, oldestLoadedSeq: 1 });
+  expect([...shown]).toEqual([15, 8_000]);
+  unsubscribe();
+});
+
+it("keeps the pages it got when reading all of a chat fails, and goes on from there", async () => {
+  const store = await import("./agentEvents");
+  pagedChat(200);
+  await store.loadTab("s1", "t1");
+  const paged = mocks.loadEventsTail.getMockImplementation()!;
+  let left = 2;
+  mocks.loadEventsTail.mockImplementation(async (...args: unknown[]) => {
+    if (left-- === 0) throw new Error("disk is busy");
+    return paged(...args);
+  });
+  await store.loadAllOlderTabEvents("s1", "t1");
+  expect(store.getTabLog("s1", "t1")).toMatchObject({ hasMoreOlder: true, loadingOlder: false, olderLoadError: "disk is busy", oldestLoadedSeq: 86 });
+  expect(store.getTabLog("s1", "t1").events[0].seq).toBe(86);
+  await store.loadAllOlderTabEvents("s1", "t1");
+  expect(store.getTabLog("s1", "t1").events).toHaveLength(200);
+  expect(store.getTabLog("s1", "t1").olderLoadError).toBeUndefined();
+});
+
+it("starts again when the history is read anew while all of a chat is being read", async () => {
+  const store = await import("./agentEvents");
+  mocks.listSessions.mockResolvedValue(mocks.sessions);
+  const unsubscribe = store.subscribeTabLog("s1", "t1", () => {});
+  pagedChat(120);
+  await store.loadTab("s1", "t1");
+  const paged = mocks.loadEventsTail.getMockImplementation()!;
+  let release!: () => void;
+  mocks.loadEventsTail.mockImplementationOnce(async (...args: unknown[]) => {
+    await new Promise<void>((resolve) => { release = resolve; });
+    return paged(...args);
+  });
+  const all = store.loadAllOlderTabEvents("s1", "t1");
+  await store.reconcileAgentEvents();
+  release();
+  await all;
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual(Array.from({ length: 120 }, (_, i) => i + 1));
+  expect(store.getTabLog("s1", "t1").loadingOlder).toBe(false);
+  unsubscribe();
+});
+
+it("loads a chat on screen whose first read a resume overtook", async () => {
+  const store = await import("./agentEvents");
+  mocks.listSessions.mockResolvedValue(mocks.sessions);
+  const unsubscribe = store.subscribeTabLog("s1", "t1", () => {});
+  let finish!: (page: EventsTailPage) => void;
+  mocks.loadEventsTail
+    .mockImplementationOnce(() => new Promise<EventsTailPage>((resolve) => { finish = resolve; }))
+    .mockResolvedValueOnce({ events: [msg(1, "hello")], hasMoreOlder: false, oldestSeq: 1 });
+  const first = store.loadTab("s1", "t1");
+  await store.reconcileAgentEvents();
+  finish({ events: [msg(1, "hello")], hasMoreOlder: false, oldestSeq: 1 });
+  await first;
+  expect(store.getTabLog("s1", "t1")).toMatchObject({ loaded: true, compactionContinuityKnown: true });
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([1]);
+  unsubscribe();
+});
+
+it("says that such a chat could not be read when that fails too, instead of loading without end", async () => {
+  const store = await import("./agentEvents");
+  mocks.listSessions.mockResolvedValue(mocks.sessions);
+  const unsubscribe = store.subscribeTabLog("s1", "t1", () => {});
+  let finish!: (page: EventsTailPage) => void;
+  mocks.loadEventsTail
+    .mockImplementationOnce(() => new Promise<EventsTailPage>((resolve) => { finish = resolve; }))
+    .mockRejectedValueOnce(new Error("runtime is away"));
+  const first = store.loadTab("s1", "t1");
+  await store.reconcileAgentEvents();
+  finish({ events: [], hasMoreOlder: false, oldestSeq: null });
+  await first;
+  expect(store.getTabLog("s1", "t1")).toMatchObject({ loaded: true, loadError: "runtime is away" });
+  unsubscribe();
+});
+
+it("reads once more when the runtime is attached again while the history is being read", async () => {
+  const store = await import("./agentEvents");
+  mocks.listSessions.mockResolvedValue(mocks.sessions);
+  const unsubscribe = store.subscribeTabLog("s1", "t1", () => {});
+  mocks.loadEventsTail.mockResolvedValueOnce({ events: [msg(1, "before")], hasMoreOlder: false, oldestSeq: 1 });
+  await store.loadTab("s1", "t1");
+  let finish!: (page: EventsTailPage) => void;
+  mocks.loadEventsTail
+    .mockImplementationOnce(() => new Promise<EventsTailPage>((resolve) => { finish = resolve; }))
+    .mockResolvedValueOnce({ events: [msg(1, "before"), msg(2, "missed")], hasMoreOlder: false, oldestSeq: 1 });
+  const resume = store.reconcileAgentEvents();
+  await vi.waitFor(() => expect(mocks.loadEventsTail).toHaveBeenCalledTimes(2));
+  const attached = store.reconcileAgentEvents({ runtimeRestarted: true });
+  finish({ events: [msg(1, "before")], hasMoreOlder: false, oldestSeq: 1 });
+  await Promise.all([resume, attached]);
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([1, 2]);
+  unsubscribe();
+});
+
+it("keeps the word that a chat waits to be saved out of the chat itself", async () => {
+  const store = await import("./agentEvents");
+  mocks.loadEventsTail.mockResolvedValueOnce({ events: [msg(1, "hello")], hasMoreOlder: false, oldestSeq: 1 });
+  await store.loadTab("s1", "t1");
+  const before = store.getTabLog("s1", "t1");
+  const word: AgentEvent = { ...msg(2, ""), payload: { type: "delta", delta: "unsaved", waiting: true, full: true, cut: false } };
+  store.applyEvent(word);
+  store.holdPieces("s1", "t1");
+  store.holdPiece(word);
+  store.showLiveText("s1", "t1", { seq: 2, blocks: [] });
+  const after = store.getTabLog("s1", "t1");
+  expect(after).toMatchObject({ events: before.events, stream: [] });
+  expect(after.lastProgressSeq, "and is no sign of work").toBe(before.lastProgressSeq);
+  store.applyEvent({ ...word, payload: { type: "delta", delta: "unsaved", waiting: false, full: false, cut: false } });
+});

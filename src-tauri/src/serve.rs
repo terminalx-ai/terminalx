@@ -1565,6 +1565,7 @@ fn shutdown(runtime: &mut Runtime, data_dir: &std::path::Path) {
     } else {
         None
     };
+    crate::store::unsaved::save_now();
     if let Err(error) = crate::store::activity::shutdown() {
         log::error!("flush activity on exit: {error:#}");
     }

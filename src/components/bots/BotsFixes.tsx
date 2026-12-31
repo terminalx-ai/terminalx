@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Fold, FoldBody } from "@/components/ui/Fold";
 import { Blank, NeedsYou, Notice, Page, Row, Rows, Section, StateWord, Toolbar, type NeedsYouItem } from "@/components/ui/page";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { useMinute } from "@/lib/statusTime";
 import { errorMessage } from "@/lib/api";
 import { botFixesApi, filesChangedLabel, fixStateWord, needsYouNote, suggestedNote, useBotFixes } from "@/lib/botFixes";
 import { useBotStore } from "@/lib/bots";
@@ -281,6 +282,7 @@ function FixRow({
   onToggle: () => void;
   onAct: (kind: "dismiss" | "apply" | "markApplied") => void;
 }) {
+  useMinute();
   const word = fixStateWord(fix.state);
   const when = relativeTime(fix.updatedAt);
   return (

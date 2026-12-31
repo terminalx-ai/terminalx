@@ -1744,10 +1744,29 @@ pub(crate) fn scrub_secrets_with(text: &str, secrets: &[String]) -> String {
     out
 }
 
+/// How long the chat's log was when the reply to a message was last looked for there and not found, by the message's
+/// id. One whose turn was lost is waited for for hours: its chat is read again only when something was added.
+static LOOKED: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+
+/// The reply `find` gives (`None` where the chat could not be read), unless it was looked for in vain in a log of the
+/// same length. A reply that was found is not noted: when it cannot be kept, it is looked for again.
+fn look_once(looked: &mut BTreeMap<String, u64>, message: &str, log: Option<u64>, find: impl FnOnce() -> Option<Option<Reply>>) -> Option<Reply> {
+    if log.is_some() && looked.get(message) == log.as_ref() {
+        return None;
+    }
+    let found = find();
+    if let (Some(None), Some(len)) = (&found, log) {
+        looked.insert(message.to_owned(), len);
+    }
+    found.flatten()
+}
+
 /// Queue the reply of each message whose turn has ended, to where it was asked; give up on one after [`REPLY_HOURS`].
 fn collect_replies(manager: &SessionManager, logins: &Logins) {
     let Ok(store) = read() else { return };
     let open: Vec<Inbound> = store.messages().filter(|message| message.state == DELIVERED && message.replied.is_none()).cloned().collect();
+    let mut looked = LOOKED.lock().unwrap_or_else(|error| error.into_inner());
+    looked.retain(|id, _| open.iter().any(|message| message.id == *id));
     if open.is_empty() {
         return;
     }
@@ -1764,12 +1783,15 @@ fn collect_replies(manager: &SessionManager, logins: &Logins) {
         let reply = if open_turn {
             None
         } else {
-            let events = loaded_events
-                .entry((session.to_owned(), tab.to_owned()))
-                .or_insert_with(|| manager.load_events(session, tab).ok());
-            events.as_deref().and_then(|events| {
-                let start = events.partition_point(|e| e.seq < after);
-                reply_in(&events[start..], after, &message.head)
+            let log = crate::store::log_path(session, tab).ok().and_then(|path| std::fs::metadata(path).ok()).map(|log| log.len());
+            look_once(&mut looked, &message.id, log, || {
+                let events = loaded_events
+                    .entry((session.to_owned(), tab.to_owned()))
+                    .or_insert_with(|| manager.load_events(session, tab).ok());
+                events.as_deref().map(|events| {
+                    let start = events.partition_point(|e| e.seq < after);
+                    reply_in(&events[start..], after, &message.head)
+                })
             })
         };
         let text = match (reply, stale) {

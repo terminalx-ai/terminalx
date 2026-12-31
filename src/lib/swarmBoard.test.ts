@@ -16,6 +16,7 @@ import {
   groupMessagesByThread,
   markSwarmBoardRead,
   parseDoneMarker,
+  reportIn,
   tokenizeMessageContent,
   type SwarmBoardState,
 } from "./swarmBoard";
@@ -153,6 +154,10 @@ describe("swarmBoard (PRO-616)", () => {
     ["```\n[done] example\n```", false],
   ])("takes %j as a report of finished work: %s", (text, report) => {
     expect(parseDoneMarker(text)).toBe(report);
+    // The two others are read by the same rule.
+    for (const word of ["done", "blocked", "failed"]) {
+      expect(reportIn(text.replaceAll("[done]", `[${word}]`)), word).toBe(report ? word : null);
+    }
   });
 
   it("computes live status counts and unread counts (overall and per-worker)", () => {
