@@ -18,7 +18,7 @@ use crate::remote::collab::Role;
 const LEASE_LIMIT: u32 = 16;
 const ATTACHED_POLL: Duration = Duration::from_secs(3);
 const IDLE_POLL: Duration = Duration::from_secs(20);
-const MAX_TEXT: usize = 48 * 1024;
+pub(crate) const MAX_TEXT: usize = 48 * 1024;
 /// Receipt category of a message that names an image the runtime does not hold.
 pub const ATTACHMENT_MISSING: &str = "attachment-missing";
 /// Said when a file a message names did not reach the runtime in full (PRO-407).

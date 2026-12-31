@@ -184,20 +184,65 @@ fn remote_call_error(method: &str, error: &crate::control::ControlError) -> anyh
     anyhow!("{}", error.message)
 }
 
-/// Longest board message sent whole to a worker on another device, which cannot read the rest
-/// from the board, and the length used when many are sent at once.
-const REMOTE_MESSAGE_CHARS: usize = 12_000;
-const REMOTE_MESSAGE_CHARS_MANY: usize = 2_000;
+/// The longest wake sent to a worker on another device, in bytes. A device refuses a longer message
+/// as a whole, and those with an older version keep this limit whatever this one would take.
+const REMOTE_WAKE_BYTES: usize = 48 * 1024;
+const _: () = assert!(REMOTE_WAKE_BYTES <= crate::cloud_agents::mailbox::MAX_TEXT);
 
-/// `text`, cut to `max` characters with a note of how many were left out.
+/// `text`, cut to `max` bytes together with a note of how many characters were left out.
 fn clipped_for_remote(text: &str, max: usize) -> String {
     let text = text.trim();
-    let total = text.chars().count();
-    if total <= max {
+    if text.len() <= max {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(max).collect();
-    format!("{kept}\n[{} more characters were left out. Ask @coordinator for the rest.]", total - max)
+    let note = |left: usize| format!("\n[{left} more characters were left out. Ask @coordinator for the rest.]");
+    let room = max.saturating_sub(note(text.chars().count()).len());
+    let (kept, left) = text.split_at(text.floor_char_boundary(room));
+    format!("{kept}{}", note(left.chars().count()))
+}
+
+/// The prompt that brings `member`, on another device, its unread `messages` up to `through`, and
+/// the place on the board it really reaches. It holds as many whole messages as fit; the rest stays
+/// unread and comes with the next wake. Only a message that is too long by itself is cut.
+///
+/// The same messages always give the same words: a device knows by them what it was sent before.
+fn remote_wake_prompt(member: &str, messages: &[SwarmBoardMessage], through: u64) -> (String, u64) {
+    // Its own reports are on the board too; it wrote those. What the host says is for the coordinator.
+    let for_it: Vec<_> = messages.iter().filter(|msg| msg.sender != member && msg.sender != HOST_HANDLE).collect();
+    let prompt = |through: u64, lines: &[String], later: usize| {
+        let mut all = vec![format!("Swarm wake through sequence {through} ({} new board message(s) for @{member}):", lines.len())];
+        all.extend_from_slice(lines);
+        if later > 0 {
+            all.push(format!("{later} more message(s) for you did not fit in here and come after this turn."));
+        }
+        all.push("Continue your assigned work and begin your report with [done], or with [blocked] if you are stuck.".to_string());
+        all.join("\n")
+    };
+    let start = |msg: &SwarmBoardMessage| format!("#{} @{}: ", msg.seq, msg.sender);
+    let mut lines: Vec<String> = for_it.iter().map(|msg| format!("{}{}", start(msg), msg.text.trim())).collect();
+    let whole = prompt(through, &lines, 0);
+    if whole.len() <= REMOTE_WAKE_BYTES {
+        return (whole, through);
+    }
+    // What stands around the messages, with room for the longest numbers it can name.
+    let around = prompt(through, &[], for_it.len()).len() + for_it.len().to_string().len();
+    let mut room = REMOTE_WAKE_BYTES.saturating_sub(around);
+    let fitting = lines
+        .iter()
+        .take_while(|line| {
+            let fits = line.len() < room;
+            room = room.saturating_sub(line.len() + 1);
+            fits
+        })
+        .count();
+    if fitting == 0 {
+        let start = start(for_it[0]);
+        let max = REMOTE_WAKE_BYTES.saturating_sub(around + 1 + start.len());
+        lines[0] = format!("{start}{}", clipped_for_remote(&for_it[0].text, max));
+    }
+    let sent = fitting.max(1);
+    let reached = if sent == for_it.len() { through } else { for_it[sent - 1].seq };
+    (prompt(reached, &lines[..sent], for_it.len() - sent), reached)
 }
 
 /// `text` without the marks the board acts on: an error's words, or what a failed turn had said,
@@ -2562,22 +2607,10 @@ impl SwarmHost {
                 }
                 let remote_prompt = match self.manager.peek_for_member(swarm_id, &wake.member, since_seq, wake.through, usize::MAX) {
                     Ok(messages) if !messages.is_empty() => {
-                        // Its own reports are on the board too; it wrote those. What the host says
-                        // is for the coordinator.
-                        let for_it: Vec<_> = messages.iter().filter(|msg| msg.sender != wake.member && msg.sender != HOST_HANDLE).collect();
-                        let per_msg_chars = if messages.len() > 20 { REMOTE_MESSAGE_CHARS_MANY } else { REMOTE_MESSAGE_CHARS };
-                        let mut lines = vec![format!(
-                            "Swarm wake through sequence {} ({} new board message(s) for @{}):",
-                            wake.through,
-                            for_it.len(),
-                            wake.member
-                        )];
-                        for msg in for_it {
-                            let body = clipped_for_remote(&msg.text, per_msg_chars);
-                            lines.push(format!("#{} @{}: {}", msg.seq, msg.sender, body));
-                        }
-                        lines.push("Continue your assigned work and begin your report with [done], or with [blocked] if you are stuck.".to_string());
-                        lines.join("\n")
+                        // Named and counted as read only as far as it really goes.
+                        let (prompt, reached) = remote_wake_prompt(&wake.member, &messages, wake.through);
+                        wake.through = reached;
+                        prompt
                     }
                     _ => wake_prompt(wake.through),
                 };
@@ -4472,6 +4505,9 @@ mod tests {
             prompt: String,
         ) -> Result<()> {
             self.reach()?;
+            if prompt.len() > crate::cloud_agents::mailbox::MAX_TEXT {
+                bail!("payload-invalid");
+            }
             self.prompts.lock().unwrap().push((
                 target.clone(),
                 session_id.to_string(),
@@ -4871,6 +4907,14 @@ mod tests {
                 .unwrap();
         }
 
+        /// The app started again, with the same board on disk and the same device.
+        fn restarted(self) -> Self {
+            let mgr = Arc::new(SwarmManager::with_root(self._tmp.path().join("swarms")).unwrap());
+            let host = Arc::new(SwarmHost::new(mgr, self.driver.clone()).with_remote_dispatcher(self.device.clone()));
+            *host.fleet_relay.write().unwrap() = Some(Arc::new(crate::fleet::FleetSwarmRelay::new(Arc::new(NoTransport))));
+            Self { host, ..self }
+        }
+
         /// The worker's turn on the device ends with `report`.
         fn report(&self, member: &SwarmMember, report: &str) {
             let (sid, tid) = (member.session_id.as_deref().unwrap(), member.tab_id.as_deref().unwrap());
@@ -4880,6 +4924,39 @@ mod tests {
 
         fn prompts(&self) -> Vec<String> {
             self.device.prompts.lock().unwrap().iter().map(|sent| sent.3.clone()).collect()
+        }
+
+        /// Posts `count` long messages for `w1` that nothing sends yet.
+        fn pile_up(&self, count: usize) {
+            for n in 0..count {
+                let text = format!("@w1 START-{n}. {} END-{n}.", "y".repeat(5_000));
+                self.host.manager().post_message(&self.swarm_id, "coordinator", text).unwrap();
+            }
+        }
+
+        /// Ends the worker's turns until nothing more is sent to it.
+        fn work_off(&self, member: &SwarmMember) {
+            for _ in 0..100 {
+                let sent = self.prompts().len();
+                self.report(member, "did that part");
+                if self.prompts().len() == sent {
+                    return;
+                }
+            }
+            panic!("the messages never end");
+        }
+
+        /// Every one of the `count` messages of [`Self::pile_up`] arrived whole, once and in order.
+        fn assert_all_arrived(&self, count: usize) {
+            let sent = self.prompts().join("\n");
+            let places: Vec<_> = (0..count)
+                .flat_map(|n| [format!("START-{n}."), format!("END-{n}.")])
+                .map(|mark| {
+                    assert_eq!(sent.matches(&mark).count(), 1, "{mark}");
+                    sent.find(&mark).unwrap()
+                })
+                .collect();
+            assert!(places.is_sorted());
         }
 
         fn member(&self, name: &str) -> SwarmMember {
@@ -5324,10 +5401,10 @@ mod tests {
         assert_eq!(swarm.prompts().len(), 2);
     }
 
-    /// A device that takes each message once, by its name, and whose answer to the first is lost.
+    /// A device that takes each message once, by its name and words, and whose answer to the first is lost.
     struct LostAnswer {
         device: Arc<MockRemoteDispatcher>,
-        taken: Mutex<HashSet<String>>,
+        taken: Mutex<HashSet<(String, String)>>,
         lose: AtomicBool,
         /// Runs once a message is taken, before the answer.
         on_taken: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -5339,7 +5416,7 @@ mod tests {
         fn cancel_remote_turn(&self, target: &SwarmMachineTarget, sid: &str, tid: &str) -> Result<()> { self.device.cancel_remote_turn(target, sid, tid) }
         fn is_remote_busy(&self, target: &SwarmMachineTarget, sid: &str, tid: &str) -> bool { self.device.is_remote_busy(target, sid, tid) }
         fn send_remote_wake(&self, target: &SwarmMachineTarget, sid: &str, tid: &str, prompt: String, delivery: &str) -> Result<()> {
-            if self.taken.lock().unwrap().insert(delivery.to_string()) {
+            if self.taken.lock().unwrap().insert((delivery.to_string(), prompt.clone())) {
                 self.device.send_remote_wake(target, sid, tid, prompt, delivery)?;
             }
             if let Some(on_taken) = self.on_taken.lock().unwrap().take() {
@@ -5904,9 +5981,106 @@ mod tests {
         swarm.post(format!("@w1 {} END-OF-MESSAGE", "y".repeat(5_000)));
         assert!(swarm.prompts()[0].contains("END-OF-MESSAGE"));
 
+        // Too long by itself: it arrives cut, and the one after it arrives too.
         swarm.report(&worker, "ready again");
-        swarm.post(format!("@w1 {}", "z".repeat(REMOTE_MESSAGE_CHARS)));
-        assert!(swarm.prompts()[1].contains("[4 more characters were left out. Ask @coordinator for the rest.]"));
+        swarm.host.manager().post_message(&swarm.swarm_id, "coordinator", format!("@w1 {}", "é".repeat(100_000))).unwrap();
+        swarm.post("@w1 and then this");
+        let cut = swarm.prompts()[1].clone();
+        let left: usize = cut.split_once("é\n[").unwrap().1.split_once(" more characters were left out. Ask @coordinator for the rest.]").unwrap().0.parse().unwrap();
+        assert_eq!(cut.matches('é').count() + left, 100_000);
+        assert!(!cut.contains("and then this"));
+        swarm.report(&worker, "read it");
+        assert!(swarm.prompts()[2].contains("and then this"));
+    }
+
+    #[test]
+    fn a_message_of_many_byte_characters_is_whole_up_to_the_last_byte_that_fits() {
+        let _home = crate::store::temp_home();
+        let swarm = RemoteSwarm::new();
+        let worker = swarm.add("w1");
+        swarm.report(&worker, "ready");
+        swarm.post("@w1 ");
+        let around = swarm.prompts()[0].len();
+        let filled = |bytes: usize| format!("@w1 {}{}", "x".repeat(bytes % 4), "😀".repeat(bytes / 4));
+
+        swarm.report(&worker, "ready again");
+        // The space after the name is trimmed when nothing follows it.
+        swarm.post(filled(REMOTE_WAKE_BYTES - around - 1));
+        let whole = swarm.prompts()[1].clone();
+        assert_eq!(whole.len(), REMOTE_WAKE_BYTES);
+        assert!(!whole.contains("left out"));
+
+        swarm.report(&worker, "and again");
+        swarm.post(filled(REMOTE_WAKE_BYTES - around));
+        let cut = swarm.prompts()[2].clone();
+        assert!(cut.len() <= REMOTE_WAKE_BYTES && cut.contains("more characters were left out"), "{}", cut.len());
+    }
+
+    #[test]
+    fn many_messages_reach_a_remote_worker_in_several_wakes_that_each_fit() {
+        let _home = crate::store::temp_home();
+        let swarm = RemoteSwarm::new();
+        let worker = swarm.add("w1");
+        // More than twenty, and far more than one prompt may hold.
+        swarm.pile_up(40);
+        swarm.work_off(&worker);
+        swarm.assert_all_arrived(40);
+
+        let prompts = swarm.prompts();
+        let (last, before) = prompts.split_last().unwrap();
+        assert!(before.iter().all(|prompt| prompt.contains("come after this turn")), "it knows that this is not all");
+        assert!(!last.contains("come after this turn"));
+        // Each is named by exactly what it carried, one after the other.
+        let mut read = None;
+        for (delivery, prompt) in swarm.device.deliveries.lock().unwrap().iter().zip(&prompts) {
+            let (since, through) = delivery.rsplit(' ').next().unwrap().split_once('-').unwrap();
+            assert!(read.is_none_or(|read| read == since), "{delivery}");
+            let last_message = prompt.lines().rfind(|line| line.starts_with('#')).unwrap();
+            assert!(last_message.starts_with(&format!("#{through} ")), "{delivery}");
+            read = Some(through.to_string());
+        }
+        assert_eq!(swarm.member("w1").state, SwarmMemberState::Waiting);
+    }
+
+    #[test]
+    fn a_part_of_many_messages_that_got_no_answer_is_known_when_it_comes_again() {
+        let _home = crate::store::temp_home();
+        let swarm = RemoteSwarm::new();
+        let worker = swarm.add("w1");
+        LostAnswer::of(&swarm, true);
+        swarm.pile_up(30);
+        swarm.report(&worker, "ready");
+        assert_eq!(swarm.prompts().len(), 1, "the device has the first part");
+        // More is posted before the part goes out again, which must not change its name or words.
+        swarm.post("@w1 one more");
+        swarm.work_off(&worker);
+        swarm.assert_all_arrived(30);
+        assert_eq!(swarm.prompts().join("\n").matches("one more").count(), 1);
+        let named = swarm.device.deliveries.lock().unwrap().clone();
+        assert_eq!(named.iter().collect::<HashSet<_>>().len(), named.len(), "nothing was taken twice: {named:?}");
+    }
+
+    #[test]
+    fn a_remote_worker_whose_messages_were_refused_as_too_long_gets_them_after_an_update() {
+        let _home = crate::store::temp_home();
+        let swarm = RemoteSwarm::new();
+        let worker = swarm.add("w1");
+        swarm.device.offline.store(true, Ordering::SeqCst);
+        swarm.report(&worker, "ready");
+        swarm.pile_up(30);
+        // What the version before left on disk: all of it as one message on its way.
+        let manager = swarm.host.manager();
+        let member = swarm.member("w1");
+        let head = manager.get_swarm_snapshot(&swarm.swarm_id).unwrap().messages.last().unwrap().seq;
+        manager.begin_remote_wake(&swarm.swarm_id, &member.id, member.tab_id.as_deref().unwrap(), member.last_read_seq, head).unwrap();
+
+        let swarm = swarm.restarted();
+        swarm.device.offline.store(false, Ordering::SeqCst);
+        assert_eq!(swarm.host.resume_remote_workers(), 1);
+        swarm.post("@w1 one more");
+        swarm.work_off(&worker);
+        swarm.assert_all_arrived(30);
+        assert!(swarm.prompts().last().unwrap().contains("one more"));
     }
 
     #[test]
