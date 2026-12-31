@@ -98,14 +98,14 @@ const fixture = (settings, none = false) => `(() => {
   const paired = [
     machine({ machineId: "m-mini", name: "Mac mini" }),
     machine({ machineId: "m-server", name: "dev-server", os: { family: "linux", version: "24.04" }, hasWindow: false }),
-    ${settings ? `machine({ machineId: "m-ci", name: "ci-box", os: { family: "linux", version: "24.04" }, version: "0.2.27", hasWindow: false }),
+    ${settings ? `machine({ machineId: "m-ci-box", name: "ci-box", os: { family: "linux", version: "24.04" }, version: "0.2.27", hasWindow: false }),
     machine({ machineId: "m-studio", name: "Studio", lastSeenAt: yesterday.getTime() }),` : ""}
   ];
   answers.machines_list = paired;
   const views = {
     "m-mini": { state: "direct", route: { kind: "tailscale", endpoint: "ws://100.64.0.7:6768/machine/1" }, since: Date.now(), rttMs: 9 },
     "m-server": { state: "relay", route: { kind: "relay", endpoint: null }, since: Date.now(), rttMs: 41 },
-    "m-ci": { state: "needsUpdate", version: "0.2.27", side: "machine" },
+    "m-ci-box": { state: "needsUpdate", version: "0.2.27", side: "machine" },
     "m-studio": { state: "offline", lastSeenAt: yesterday.getTime(), retryInMs: 10_000 },
   };
   answers.machines_connections = () => paired.map((m) => ({ machineId: m.machineId, state: views[m.machineId] }));
@@ -113,7 +113,8 @@ const fixture = (settings, none = false) => `(() => {
 
   // Computers that can operate this Mac (Settings → Machines).
   answers.machines_host_status = { allowOperating: true, keepAwake: true, status: { enabled: true, hostKey: "ready", machineId: "host-1", listening: "0.0.0.0:6768", takesPort: true, phoneRoute: false,
-    computers: [{ id: "computer-1", label: "Paresh’s MacBook Air", platform: "macos", approvedAt: Date.parse("2026-11-03T09:00:00Z"), lastSeenAt: Date.now(), connected: true }],
+    computers: [{ id: "computer-1", label: "Paresh’s MacBook Air", platform: "macos", keyId: "synthetic-key-1", approvedAt: Date.parse("2026-11-03T09:00:00Z"), lastSeenAt: Date.now(), connected: true },
+      { id: "computer-2", label: "Studio workstation", platform: "linux", keyId: "synthetic-key-2", approvedAt: Date.parse("2026-11-03T09:00:00Z"), lastSeenAt: Date.now(), connected: false, disconnectedAt: Date.now() }],
     error: null, pending: null, code: null, pausedUntil: null } };
 
   // ---- Their runtimes.
@@ -417,7 +418,7 @@ try {
       const { settings } = await openSettingsSection(page, "Updates and devices", { subTab: "Machines and SSH" });
       await settings.getByTestId("machines-settings").waitFor();
       // The card says its state itself since the designed page (PRO-349, #1029): ci-box's reads Needs update.
-      await settings.locator('[data-testid="paired-machine"][data-machine="m-ci"][data-state="needsUpdate"]').getByText("Needs update", { exact: true }).waitFor();
+      await settings.locator('[data-testid="paired-machine"][data-machine="m-ci-box"][data-state="needsUpdate"]').getByText("Needs update", { exact: true }).waitFor();
       await settings.getByTestId("machines-settings").getByText("Offline").first().waitFor();
       await page.waitForTimeout(300);
       await take(page, "21.02-settings-machines", "21.02.png");
@@ -435,19 +436,29 @@ try {
       await settings.getByTestId("ssh-fleet-section").scrollIntoViewIfNeeded();
       await take(page, "21.02-settings-machines-narrow");
       const narrow = await sshHeader();
-      // A computer's name went first when its buttons took the row.
-      const names = await settings.getByTestId("operating-computer").evaluateAll((rows) => rows.map((row) => {
-        const name = row.querySelector(".truncate");
-        const words = [...row.querySelectorAll("[data-testid^=computer-]")].map((word) => word.getBoundingClientRect());
-        const buttons = [...row.querySelectorAll("button")].map((button) => button.getBoundingClientRect());
-        return { shown: name.getBoundingClientRect().width > 40, clear: words.every((word) => buttons.every((button) => word.right <= button.left || button.top >= word.bottom)) };
-      }));
+      // A name went first when its row was short: a computer's, connected and held off, and a paired machine's
+      // (measured from 760 px, the narrowest the app's window gets).
+      const names = {};
+      const keepNames = async (width, what = width) => {
+        await page.setViewportSize({ width, height: 900 });
+        await page.waitForTimeout(300);
+        names[what] = await settings.locator(`[data-testid="operating-computer"]${width < 760 ? "" : ', [data-testid="paired-machine"]'}`).evaluateAll((rows) => rows.map((row) => {
+          const name = row.querySelector(".truncate");
+          const words = [...row.querySelectorAll("[data-testid^=computer-]")].map((word) => word.getBoundingClientRect());
+          const buttons = [...row.querySelectorAll("button")].map((button) => button.getBoundingClientRect());
+          return { name: name.textContent, width: name.clientWidth, needs: name.scrollWidth, clear: words.every((word) => buttons.every((button) => word.right <= button.left || button.top >= word.bottom)) };
+        }));
+      };
+      for (const width of [720, 760, 800, 900]) await keepNames(width);
+      await settings.getByTestId("operating-computer").first().getByRole("button", { name: "Revoke", exact: true }).click();
+      await keepNames(720, "revoking");
+      const cut = Object.entries(names).flatMap(([what, rows]) => rows.filter((row) => row.width === 0 || row.needs > row.width || !row.clear).map((row) => `${what}: ${row.name} ${row.width}/${row.needs}`));
       failed += report(`21.02 Settings → Machines (${mode})`, {
         ...common(m, ["Mac mini", "dev-server", "ci-box", "Studio", "Needs update", "Offline", "Computers that can operate this Mac", "Paresh’s MacBook Air"]),
         "the SSH hosts heading stands beside its buttons": wide.beside,
         "in a narrow window the SSH hosts heading has the whole width, above its buttons": narrow.below && Math.abs(narrow.text - narrow.row) < 1,
-        "in a narrow window a computer keeps its name, clear of its buttons": names.length > 0 && names.every((name) => name.shown && name.clear),
-      }, { small: m.small, wide, narrow, names });
+        "in a narrower window every computer and machine keeps its whole name, clear of its buttons": names[720].length === 2 && names[760].length === 6 && names.revoking.length === 2 && cut.length === 0,
+      }, { small: m.small, wide, narrow, cut });
       await page.close();
     }
   }
