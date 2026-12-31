@@ -13426,8 +13426,15 @@ impl SessionManager {
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
         // Somebody may have written, or stopped the timer, since it was set.
-        let waits = rt.status == TabStatus::Idle && !rt.turn_open && !rt.stopping && self.auto_resume.goes_on_at(session_id, tab_id).is_some();
-        if waits && rt.recovery.is_none() { self.needs_recovery(&mut rt, RecoveryKind::Disconnected, crate::recovery_log::Source::History); }
+        // A card that was open when the runtime was killed was noted as expired when the chat was read: nobody has to
+        // do anything about it where the chat goes on by itself.
+        let quiet = match rt.recovery {
+            None => rt.status == TabStatus::Idle,
+            Some(RecoveryKind::PermissionExpired) => matches!(rt.status, TabStatus::Idle | TabStatus::Waiting) && rt.pending.is_empty(),
+            Some(_) => false,
+        };
+        let waits = !rt.turn_open && !rt.stopping && self.auto_resume.goes_on_at(session_id, tab_id).is_some();
+        if waits && quiet { self.needs_recovery(&mut rt, RecoveryKind::Disconnected, crate::recovery_log::Source::History); }
         Ok(())
     }
 

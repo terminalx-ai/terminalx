@@ -8623,6 +8623,68 @@ fn a_turn_over_pipes_that_a_restart_cut_off_is_taken_up_once() {
     assert!(!resumes.get(SESSION, TAB).unwrap().status.is_pending());
 }
 
+impl Rig {
+    /// A chat over pipes whose runtime was killed while a command of its turn waited for its card, as the next runtime
+    /// finds it: no agent, and neither an end nor an answer in the transcript.
+    fn killed_over_an_open_card() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
+        let (rig, engine) = Rig::asked_over_pipes();
+        let mut rt = rig.rt.lock().unwrap();
+        for payload in [
+            json!({ "type": "tool_call_started", "callId": "call-1", "name": "commandExecution", "toolType": "other", "input": "/bin/zsh -lc 'make release'" }),
+            json!({ "type": "permission_requested", "requestId": "r1", "toolUseId": "call-1", "toolName": "item/commandExecution/requestApproval", "input": { "command": "make release" }, "options": [] }),
+        ] {
+            rig.manager.publish(&mut rt, serde_json::from_value(payload).unwrap(), None);
+        }
+        drop(rt);
+        engine.stop_session(SESSION, TAB).unwrap();
+        rig.next_runtime();
+        (rig, engine)
+    }
+
+    /// Nothing of the tab is in memory: what a runtime knows of it before anybody opened it.
+    fn next_runtime(&self) {
+        let mut rt = self.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.pending.clear();
+        (rt.turn_open, rt.turn_local_owner_generation, rt.recovery, rt.status, rt.history_reconciled) = (false, None, None, TabStatus::Idle, false);
+    }
+
+    fn open_the_chat(&self) { self.manager.load_events_tail(SESSION, TAB, None, None, true).unwrap(); }
+}
+
+/// The card has lapsed, but nobody has to do anything: the chat says that it goes on, as one cut off without a card
+/// does, whoever opened it before. Put off by the person, it waits for them with Continue, and stays so when it is opened
+/// anew.
+#[test]
+fn a_chat_killed_over_an_open_card_says_that_it_goes_on_and_not_that_the_card_expired() {
+    for opened_first in [false, true] {
+        let (rig, _engine) = Rig::killed_over_an_open_card();
+        if opened_first {
+            rig.open_the_chat();
+            assert_eq!(rig.recovery(), Some(RecoveryKind::PermissionExpired), "until it is known that it goes on");
+        }
+        rig.manager.continue_cut_off_turns(&HashSet::new(), &HashSet::new());
+        assert!(rig.timer().is_some(), "it goes on by itself, opened first: {opened_first}");
+        assert_eq!((rig.recovery(), rig.banner(), rig.status()), (Some(RecoveryKind::Disconnected), Some(RecoveryKind::Disconnected), TabStatus::Waiting), "opened first: {opened_first}");
+        rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+        assert_eq!(rig.recovery(), Some(RecoveryKind::Disconnected), "put off");
+        rig.next_runtime();
+        rig.open_the_chat();
+        assert_eq!(rig.recovery(), Some(RecoveryKind::Disconnected), "after another restart, opened first: {opened_first}");
+    }
+}
+
+/// Where nobody goes on with the turn, a card that lapsed is what the chat waits for.
+#[test]
+fn a_chat_that_does_not_go_on_by_itself_still_says_that_its_card_expired() {
+    let (rig, _engine) = Rig::killed_over_an_open_card();
+    // Its turn is nobody's to go on with, as an automation's or a run's is not.
+    rig.manager.auto_resume().on_turn_over(SESSION, TAB);
+    rig.open_the_chat();
+    rig.manager.continue_cut_off_turns(&HashSet::new(), &HashSet::new());
+    assert_eq!((rig.timer(), rig.recovery()), (None, Some(RecoveryKind::PermissionExpired)));
+}
+
 #[test]
 fn a_claude_chat_resumes_only_a_conversation_that_was_written_down() {
     let (rig, engine) = Rig::chatting("opus");
