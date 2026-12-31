@@ -2063,7 +2063,11 @@ export const RightPanel = memo(function RightPanel({
                         type="button"
                         role="tab"
                         data-testid={`panel-core-tab-${id}`}
-                        onClick={() => openCoreTab(id)}
+                        onClick={(event) => {
+                          // WebKit can leave a pointer-selected tab's tooltip over the controls below it.
+                          if (event.detail > 0) event.currentTarget.blur();
+                          openCoreTab(id);
+                        }}
                         aria-selected={active}
                         tabIndex={tabStop ? 0 : -1}
                         className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none"

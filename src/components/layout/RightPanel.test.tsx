@@ -289,6 +289,16 @@ it("renders dynamic open-tabs-only header (never all 8 static legacy tabs) and o
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
 });
 
+it("releases a clicked tab's tooltip but leaves keyboard focus on the selected tab", () => {
+  render(<RightPanel cwd="/bots/b1" isGit={false} botPage={<p>Its work</p>} sessionId="bot-chat" />);
+  const tab = screen.getByTestId("panel-core-tab-bot");
+  act(() => tab.focus());
+  fireEvent.click(tab, { detail: 0 });
+  expect(document.activeElement).toBe(tab);
+  fireEvent.click(tab, { detail: 1 });
+  expect(document.activeElement).not.toBe(tab);
+});
+
 it("opens a bot's chat on the Bot tab, its first, and offers it again in the launcher once closed", () => {
   render(<RightPanel cwd="/bots/b1" isGit={false} gitNote="No repository here" botPage={<p>Its work</p>} browser terminals sessionId="bot-chat" />);
   const tabs = () => within(screen.getByRole("tablist", { name: "Panel views" })).getAllByRole("tab").map((item) => item.textContent);
