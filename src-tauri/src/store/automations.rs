@@ -1,8 +1,8 @@
 //! Atomic automation definitions and append-only run histories.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,62 @@ pub const RUN_COMPACT_THRESHOLD: usize = RUN_RETENTION * 2;
 static RUN_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static DEFINITION_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static SEEN_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Maximum number of distinct store roots kept in the definitions cache (multi-home safe).
+const MAX_DEFINITIONS_CACHE_ROOTS: usize = 16;
+/// Maximum number of per-automation `runs.jsonl` active-run entries kept in memory.
+const MAX_ACTIVE_RUNS_CACHE_ENTRIES: usize = 512;
+
+struct CachedDefinitions {
+    stamp: super::FileStamp,
+    automations: Arc<Vec<Automation>>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct DefinitionsCache {
+    tick: u64,
+    by_path: HashMap<PathBuf, CachedDefinitions>,
+}
+
+struct CachedActiveRuns {
+    stamp: super::FileStamp,
+    active: Arc<Vec<AutomationRun>>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct ActiveRunsCache {
+    tick: u64,
+    by_path: HashMap<PathBuf, CachedActiveRuns>,
+}
+
+static DEFINITIONS_CACHE: LazyLock<Mutex<DefinitionsCache>> = LazyLock::new(Default::default);
+static ACTIVE_RUNS_CACHE: LazyLock<Mutex<ActiveRunsCache>> = LazyLock::new(Default::default);
+static EMPTY_AUTOMATIONS: LazyLock<Arc<Vec<Automation>>> = LazyLock::new(|| Arc::new(Vec::new()));
+static EMPTY_RUNS: LazyLock<Arc<Vec<AutomationRun>>> = LazyLock::new(|| Arc::new(Vec::new()));
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_DEFINITIONS_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static TEST_ACTIVE_RUNS_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn invalidate_definitions_cache(path: &Path) {
+    DEFINITIONS_CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .by_path
+        .remove(path);
+}
+
+fn invalidate_active_runs_cache(path: &Path) {
+    ACTIVE_RUNS_CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .by_path
+        .remove(path);
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,9 +108,85 @@ pub struct SeenState {
 }
 
 pub fn list() -> Result<Vec<Automation>> {
-    Ok(super::read_json::<AutomationFile>(&definitions_path()?)?
-        .unwrap_or_default()
-        .automations)
+    Ok((*list_cached()?).clone())
+}
+
+/// Cached read of `automations.json`, validated by `file_stamp` so unchanged
+/// definitions avoid disk reads, JSON parsing, and full vector clones while
+/// observing external cross-process writes immediately.
+pub(crate) fn list_cached() -> Result<Arc<Vec<Automation>>> {
+    Ok(list_cached_with_root()?.1)
+}
+
+/// Like [`list_cached`], also returning the resolved store root so callers
+/// scanning per-automation files do not re-resolve `store::root()` per item.
+pub(crate) fn list_cached_with_root() -> Result<(PathBuf, Arc<Vec<Automation>>)> {
+    let root = super::root()?;
+    let path = root.join("automations.json");
+    let Some(current_stamp) = super::file_stamp(&path)? else {
+        invalidate_definitions_cache(&path);
+        return Ok((root, Arc::clone(&EMPTY_AUTOMATIONS)));
+    };
+    {
+        let mut cache = DEFINITIONS_CACHE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let hit = cache
+            .by_path
+            .get(&path)
+            .is_some_and(|entry| entry.stamp == current_stamp);
+        if hit {
+            cache.tick = cache.tick.wrapping_add(1);
+            let tick = cache.tick;
+            let entry = cache.by_path.get_mut(&path).unwrap();
+            entry.last_used = tick;
+            return Ok((root, Arc::clone(&entry.automations)));
+        }
+    }
+
+    #[cfg(test)]
+    TEST_DEFINITIONS_READS.with(|count| count.set(count.get() + 1));
+
+    let loaded = match super::read_json::<AutomationFile>(&path) {
+        Ok(file) => file.unwrap_or_default().automations,
+        Err(error) => {
+            invalidate_definitions_cache(&path);
+            return Err(error);
+        }
+    };
+    let automations = if loaded.is_empty() {
+        Arc::clone(&EMPTY_AUTOMATIONS)
+    } else {
+        Arc::new(loaded)
+    };
+    // Only populate the cache when no concurrent write changed the file mid-read.
+    if super::file_stamp(&path)? == Some(current_stamp) {
+        let mut cache = DEFINITIONS_CACHE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        if !cache.by_path.contains_key(&path) && cache.by_path.len() >= MAX_DEFINITIONS_CACHE_ROOTS
+        {
+            if let Some(oldest) = cache
+                .by_path
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            {
+                cache.by_path.remove(&oldest);
+            }
+        }
+        cache.by_path.insert(
+            path,
+            CachedDefinitions {
+                stamp: current_stamp,
+                automations: Arc::clone(&automations),
+                last_used: tick,
+            },
+        );
+    }
+    Ok((root, automations))
 }
 
 #[cfg(test)]
@@ -66,18 +198,22 @@ pub fn save(automations: &[Automation]) -> Result<()> {
 }
 
 fn save_unlocked(automations: &[Automation]) -> Result<()> {
-    super::write_json(
-        &definitions_path()?,
+    let path = definitions_path()?;
+    let result = super::write_json(
+        &path,
         &AutomationFile {
             automations: automations.to_vec(),
         },
-    )
+    );
+    invalidate_definitions_cache(&path);
+    result
 }
 
 pub fn get(id: &str) -> Result<Automation> {
-    list()?
-        .into_iter()
+    list_cached()?
+        .iter()
         .find(|value| value.id == id)
+        .cloned()
         .ok_or_else(|| anyhow::anyhow!("automation {id} not found"))
 }
 
@@ -127,6 +263,7 @@ pub fn remove(id: &str) -> Result<()> {
         Ok(())
     })?;
     let dir = super::root()?.join("automations").join(id);
+    invalidate_active_runs_cache(&dir.join(RUNS_FILE));
     if dir.is_dir() {
         std::fs::remove_dir_all(dir)?;
     }
@@ -207,6 +344,7 @@ pub fn remove_keeping_runs(id: &str, deleted_at: &str) -> Result<()> {
         }
     }
     let runs = dir.join(RUNS_FILE);
+    invalidate_active_runs_cache(&runs);
     if std::fs::metadata(&runs).map_or(true, |meta| meta.len() == 0) {
         std::fs::remove_dir_all(dir)?;
         return Ok(());
@@ -223,7 +361,9 @@ pub fn remove_keeping_runs(id: &str, deleted_at: &str) -> Result<()> {
         }
     }
     if closed_any {
-        maybe_compact_unlocked(&runs, existing)?;
+        let compact = maybe_compact_unlocked(&runs, existing);
+        invalidate_active_runs_cache(&runs);
+        compact?;
     }
     super::write_json(
         &dir.join(DELETED_FILE),
@@ -304,7 +444,9 @@ pub fn append_run(run: &AutomationRun) -> Result<()> {
     let mut latest = resolve_runs(&path)?;
     super::append_line(&path, &serde_json::to_string(run)?)?;
     upsert_resolved(&mut latest, run.clone());
-    maybe_compact_unlocked(&path, latest)
+    let result = maybe_compact_unlocked(&path, latest);
+    invalidate_active_runs_cache(&path);
+    result
 }
 
 fn upsert_resolved(latest: &mut Vec<AutomationRun>, run: AutomationRun) {
@@ -347,6 +489,85 @@ pub fn list_runs(automation_id: &str) -> Result<Vec<AutomationRun>> {
     resolve_runs(&runs_path(automation_id)?)
 }
 
+/// Non-terminal runs of `automation_id`, cached per `(store_root, automation_id)`
+/// and validated by `file_stamp` so unchanged `runs.jsonl` files do zero disk
+/// reads and zero JSONL parsing while external writes invalidate immediately.
+pub(crate) fn list_active_runs(automation_id: &str) -> Result<Arc<Vec<AutomationRun>>> {
+    let root = super::root()?;
+    list_active_runs_in(&root, automation_id)
+}
+
+/// Like [`list_active_runs`], reusing a caller-resolved `store::root()` path
+/// and avoiding directory creation on read-only scans.
+pub(crate) fn list_active_runs_in(
+    root: &Path,
+    automation_id: &str,
+) -> Result<Arc<Vec<AutomationRun>>> {
+    let path = root.join("automations").join(automation_id).join(RUNS_FILE);
+    let Some(current_stamp) = super::file_stamp(&path)? else {
+        invalidate_active_runs_cache(&path);
+        return Ok(Arc::clone(&EMPTY_RUNS));
+    };
+    {
+        let mut cache = ACTIVE_RUNS_CACHE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let hit = cache
+            .by_path
+            .get(&path)
+            .is_some_and(|entry| entry.stamp == current_stamp);
+        if hit {
+            cache.tick = cache.tick.wrapping_add(1);
+            let tick = cache.tick;
+            let entry = cache.by_path.get_mut(&path).unwrap();
+            entry.last_used = tick;
+            return Ok(Arc::clone(&entry.active));
+        }
+    }
+
+    #[cfg(test)]
+    TEST_ACTIVE_RUNS_READS.with(|count| count.set(count.get() + 1));
+
+    let active_vec: Vec<AutomationRun> = resolve_runs(&path)?
+        .into_iter()
+        .filter(|run| !run.status.is_terminal())
+        .collect();
+    let active = if active_vec.is_empty() {
+        Arc::clone(&EMPTY_RUNS)
+    } else {
+        Arc::new(active_vec)
+    };
+    // Only populate the cache when no concurrent write changed the file mid-read.
+    if super::file_stamp(&path)? == Some(current_stamp) {
+        let mut cache = ACTIVE_RUNS_CACHE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        if !cache.by_path.contains_key(&path)
+            && cache.by_path.len() >= MAX_ACTIVE_RUNS_CACHE_ENTRIES
+        {
+            if let Some(oldest) = cache
+                .by_path
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            {
+                cache.by_path.remove(&oldest);
+            }
+        }
+        cache.by_path.insert(
+            path,
+            CachedActiveRuns {
+                stamp: current_stamp,
+                active: Arc::clone(&active),
+                last_used: tick,
+            },
+        );
+    }
+    Ok(active)
+}
+
 pub fn insert_run(mut run: AutomationRun) -> Result<AutomationRun> {
     let _guard = RUN_WRITE_LOCK
         .lock()
@@ -361,7 +582,9 @@ pub fn insert_run(mut run: AutomationRun) -> Result<AutomationRun> {
         + 1;
     super::append_line(&path, &serde_json::to_string(&run)?)?;
     upsert_resolved(&mut latest, run.clone());
-    maybe_compact_unlocked(&path, latest)?;
+    let compact = maybe_compact_unlocked(&path, latest);
+    invalidate_active_runs_cache(&path);
+    compact?;
     Ok(run)
 }
 
@@ -382,7 +605,9 @@ pub fn replace_run(
     update(run)?;
     let updated = run.clone();
     super::append_line(&path, &serde_json::to_string(&updated)?)?;
-    maybe_compact_unlocked(&path, latest)?;
+    let compact = maybe_compact_unlocked(&path, latest);
+    invalidate_active_runs_cache(&path);
+    compact?;
     Ok(updated)
 }
 
@@ -404,7 +629,9 @@ pub fn remove_run(automation_id: &str, run_id: &str) -> Result<()> {
     if !lines.is_empty() {
         lines.push('\n');
     }
-    super::write_atomic(&path, lines.as_bytes())?;
+    let result = super::write_atomic(&path, lines.as_bytes());
+    invalidate_active_runs_cache(&path);
+    result?;
     Ok(())
 }
 
@@ -602,5 +829,47 @@ mod tests {
                 .count(),
             RUN_RETENTION + 1
         );
+    }
+
+    #[test]
+    fn cached_definitions_and_active_runs_track_file_stamp_and_do_not_create_missing_dirs() {
+        let _home = crate::store::temp_home();
+        let root = crate::store::root().unwrap();
+        TEST_DEFINITIONS_READS.with(|c| c.set(0));
+        TEST_ACTIVE_RUNS_READS.with(|c| c.set(0));
+
+        // Missing automations.json and missing runs.jsonl return empty with zero reads and no dir creation.
+        assert!(list_cached().unwrap().is_empty());
+        assert!(list_active_runs("auto-never-ran").unwrap().is_empty());
+        assert!(!root.join("automations").join("auto-never-ran").exists());
+        assert_eq!(TEST_DEFINITIONS_READS.with(|c| c.get()), 0);
+        assert_eq!(TEST_ACTIVE_RUNS_READS.with(|c| c.get()), 0);
+
+        // Save definitions: first read parses once, repeated reads hit cache.
+        let definition = automation();
+        save(std::slice::from_ref(&definition)).unwrap();
+        assert_eq!(list_cached().unwrap().len(), 1);
+        assert_eq!(list_cached().unwrap().len(), 1);
+        assert_eq!(get(&definition.id).unwrap(), definition);
+        assert_eq!(TEST_DEFINITIONS_READS.with(|c| c.get()), 1);
+
+        // Corrupting automations.json externally invalidates cache and keeps returning Err.
+        let defs_path = definitions_path().unwrap();
+        std::fs::write(&defs_path, "{broken").unwrap();
+        assert!(list_cached().is_err());
+        assert!(list_cached().is_err());
+        save(std::slice::from_ref(&definition)).unwrap();
+        assert_eq!(list_cached().unwrap().len(), 1);
+
+        // Active runs cache hits on unchanged runs.jsonl and invalidates on external removal.
+        let active = run(AutomationRunStatus::Running);
+        append_run(&active).unwrap();
+        TEST_ACTIVE_RUNS_READS.with(|c| c.set(0));
+        assert_eq!(list_active_runs("auto-1").unwrap().len(), 1);
+        assert_eq!(list_active_runs("auto-1").unwrap().len(), 1);
+        assert_eq!(TEST_ACTIVE_RUNS_READS.with(|c| c.get()), 1);
+
+        std::fs::remove_file(runs_path("auto-1").unwrap()).unwrap();
+        assert!(list_active_runs("auto-1").unwrap().is_empty());
     }
 }
