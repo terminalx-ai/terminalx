@@ -1,0 +1,26 @@
+{
+  "mark": "waiting",
+  "count": 1,
+  "card": {
+    "id": "s1:t1:r1",
+    "tone": "waiting",
+    "word": "Needs you",
+    "agent": "codex",
+    "title": "Run a command?",
+    "detail": "Fix cart drawer focus trap · storefront",
+    "command": "pnpm vitest run cart-drawer",
+    "buttons": [
+      { "id": "deny", "label": "Deny" },
+      { "id": "allow", "label": "Allow", "solid": true }
+    ]
+  },
+  "list": {
+    "word": "1 needs you",
+    "tone": "waiting",
+    "note": "1 working",
+    "rows": [
+      { "id": "s1", "agent": "codex", "title": "Fix cart drawer focus trap", "project": "storefront", "state": "Needs approval", "tone": "waiting", "since": null },
+      { "id": "s2", "agent": "claude", "title": "Apply coupon codes at checkout", "project": "storefront", "state": "Working", "tone": "working", "since": 1798700000000 }
+    ]
+  }
+}
