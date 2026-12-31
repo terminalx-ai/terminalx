@@ -34,6 +34,11 @@ impl RuntimeObserver {
         let _ = self.local_automations.set(host);
     }
 
+    fn spawn_off_thread(&self, host: Arc<LocalHost>, work: impl FnOnce(&LocalHost) + Send + 'static) {
+        let spawned = std::thread::Builder::new().name("issue-pipeline".into()).spawn(crate::github_process::queued(move || work(&host)));
+        self.started(spawned);
+    }
+
     fn off_thread(&self, session_id: &str, tab_id: &str, work: impl FnOnce(&LocalHost) + Send + 'static) {
         let Some(host) = self.host.get().cloned() else {
             return;
@@ -41,8 +46,7 @@ impl RuntimeObserver {
         if !store::takes_part(session_id, tab_id) {
             return;
         }
-        let spawned = std::thread::Builder::new().name("issue-pipeline".into()).spawn(crate::github_process::queued(move || work(&host)));
-        self.started(spawned);
+        self.spawn_off_thread(host, work);
     }
 
     fn started(&self, spawned: std::io::Result<std::thread::JoinHandle<()>>) {
@@ -75,38 +79,48 @@ impl SessionObserver for RuntimeObserver {
         if let Some(host) = self.local_automations.get() {
             crate::automations::complete_from_turn(host, session_id, tab_id, final_message.clone(), generation);
         }
-        let (session, tab) = (session_id.to_string(), tab_id.to_string());
-        if !store::is_waited_on(session_id, tab_id) {
+        let Some(host) = self.host.get().cloned() else {
+            return;
+        };
+        let (takes_part, waited_on) = store::tab_participation(session_id, tab_id);
+        if !waited_on {
             // No pipeline waits for it: a worker that owes its lead a report is held to that instead.
-            if let Some(host) = self.host.get().cloned() {
-                if crate::worker_report::expected(session_id, tab_id) {
-                    let (session, tab, message) = (session.clone(), tab.clone(), final_message.clone());
-                    let spawned = std::thread::Builder::new().name("worker-report".into()).spawn(move || host.worker_turn_completed(&session, &tab, message.as_deref()));
-                    self.started(spawned);
-                } else {
-                    host.turn_ended_unowed(session_id, final_message.as_deref());
-                }
+            if crate::worker_report::expected(session_id, tab_id) {
+                let (session, tab, message) = (session_id.to_string(), tab_id.to_string(), final_message.clone());
+                let host_for_report = host.clone();
+                let spawned = std::thread::Builder::new().name("worker-report".into()).spawn(move || host_for_report.worker_turn_completed(&session, &tab, message.as_deref()));
+                self.started(spawned);
+            } else {
+                host.turn_ended_unowed(session_id, final_message.as_deref());
             }
         }
         // One on standby hears of it as well.
-        self.off_thread(session_id, tab_id, move |host| engine::turn_completed(host, &session, &tab, final_message.as_deref()));
+        if takes_part {
+            let (session, tab) = (session_id.to_string(), tab_id.to_string());
+            self.spawn_off_thread(host, move |host| engine::turn_completed(host, &session, &tab, final_message.as_deref()));
+        }
     }
 
     fn automation_failed(&self, session_id: &str, tab_id: &str, message: &str) {
         awake::beat();
         // The computer slept since it started: the turn may be taken up again,
         // which is known only once the pipeline has looked at it.
-        if let Some(app) = self.local_automations.get().filter(|_| awake::wakes() > 0 && self.host.get().is_some() && store::takes_part(session_id, tab_id)).cloned() {
-            let (session, tab, detail) = (session_id.to_string(), tab_id.to_string(), message.to_string());
-            return self.off_thread(session_id, tab_id, move |host| {
-                use crate::automations::{taken_up, ticket_claims};
-                let step = || {
-                    if ticket_claims::asks() { return engine::turn_failed_or_slept(host, &session, &tab, &detail); }
-                    engine::turn_failed(host, &session, &tab, &detail);
-                    false
-                };
-                taken_up::turn_failed(&app, &session, &tab, &detail, step, taken_up::ask_about);
-            });
+        if let (Some(host), Some(app)) = (
+            self.host.get().cloned(),
+            self.local_automations.get().filter(|_| awake::wakes() > 0).cloned(),
+        ) {
+            if store::takes_part(session_id, tab_id) {
+                let (session, tab, detail) = (session_id.to_string(), tab_id.to_string(), message.to_string());
+                return self.spawn_off_thread(host, move |host| {
+                    use crate::automations::{taken_up, ticket_claims};
+                    let step = || {
+                        if ticket_claims::asks() { return engine::turn_failed_or_slept(host, &session, &tab, &detail); }
+                        engine::turn_failed(host, &session, &tab, &detail);
+                        false
+                    };
+                    taken_up::turn_failed(&app, &session, &tab, &detail, step, taken_up::ask_about);
+                });
+            }
         }
         if let Some(host) = self.local_automations.get() {
             crate::automations::fail_from_hook(host, session_id, tab_id, message);
