@@ -195,3 +195,9 @@ export const PLATFORM_PROVIDER_NOTE = "Provided by TerminalX";
 export function cloudProviderBilled(provider: CloudProviderSummary): boolean {
   return provider.descriptor ? provider.descriptor.billedByProvider : provider.capabilities.pricing !== "unavailable";
 }
+
+/** A cloud provider's display name, from its descriptor (PRO-415). */
+export function cloudProviderName(provider: string | null | undefined): string {
+  if (!provider) return "Development runtime";
+  return cloudProviderLabel(provider);
+}

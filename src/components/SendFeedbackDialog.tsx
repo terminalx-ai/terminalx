@@ -9,6 +9,7 @@ import { errorMessage } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import {
+  consumePendingSendFeedbackOpen,
   MAX_FEEDBACK_ATTACHMENTS,
   onOpenSendFeedback,
   sendLocalFeedback,
@@ -34,7 +35,7 @@ function readFileAsBase64(file: File): Promise<string> {
  * Settings → About → Help and the Help menu.
  */
 export function SendFeedbackDialog() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => consumePendingSendFeedbackOpen());
   const [version, setVersion] = useState("");
   const [message, setMessage] = useState("");
   const [includeLogs, setIncludeLogs] = useState(true);
@@ -43,7 +44,10 @@ export function SendFeedbackDialog() {
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => onOpenSendFeedback(() => setOpen(true)), []);
+  useEffect(() => onOpenSendFeedback(() => {
+    consumePendingSendFeedbackOpen();
+    setOpen(true);
+  }), []);
 
   useEffect(() => {
     if (!open || version) return;

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { thisComputer } from "@/lib/platform";
 import { ChevronDown, Folder, FolderGit2, Plus, RotateCw, ShieldX, SquareTerminal, WifiOff } from "@/icons";
@@ -17,10 +17,10 @@ import { cn } from "@/lib/cn";
 import { machineSectionKey } from "@/types/target";
 import type { MachineConnectionState, PairedMachine } from "@/types/machines";
 import { MachineIcon, MachineStateMark, isSshTunnelRoute, lastSeenSentence, machineStateHint, machineStateLabel, useTick } from "./connectionStatus";
-import { AddMachineDialog } from "./AddMachineDialog";
-import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
+const AddMachineDialog = lazy(() => import("./AddMachineDialog").then((m) => ({ default: m.AddMachineDialog })));
+const AddMachineProjectDialog = lazy(() => import("./AddMachineProjectDialog").then((m) => ({ default: m.AddMachineProjectDialog })));
 import { MachineProjectGroup, shownMachineSessions } from "./MachineSidebarRows";
-import { OpenSshHostDialog } from "./OpenSshHostDialog";
+const OpenSshHostDialog = lazy(() => import("./OpenSshHostDialog").then((m) => ({ default: m.OpenSshHostDialog })));
 import { startMachineSession } from "./machineNewSession";
 
 /**
@@ -71,7 +71,11 @@ export function MachinesSection({ archivedOnly = false }: { archivedOnly?: boole
           />
         );
       })}
-      <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
+      {sshHostOpen && (
+        <Suspense fallback={null}>
+          <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
+        </Suspense>
+      )}
     </div>
   );
 }
@@ -237,15 +241,17 @@ function NewMachineSession({
           </Button>
         </WithTooltip>
         {addingProject && client && (
-          <AddMachineProjectDialog
-            machine={machine}
-            client={client}
-            onClose={() => setAddingProject(false)}
-            onAdded={(project) => {
-              setAddingProject(false);
-              startMachineSession(machine.machineId, project.projectId);
-            }}
-          />
+          <Suspense fallback={null}>
+            <AddMachineProjectDialog
+              machine={machine}
+              client={client}
+              onClose={() => setAddingProject(false)}
+              onAdded={(project) => {
+                setAddingProject(false);
+                startMachineSession(machine.machineId, project.projectId);
+              }}
+            />
+          </Suspense>
         )}
       </>
     );
@@ -332,7 +338,11 @@ export function MachineAwayCard({ machine, state }: { machine: PairedMachine; st
         )}
         {settings}
       </div>
-      {removed && <AddMachineDialog open={pairing} onOpenChange={setPairing} onPaired={() => void refreshPairedMachines().then(() => reconnectMachine(machine.machineId))} />}
+      {removed && pairing && (
+        <Suspense fallback={null}>
+          <AddMachineDialog open={pairing} onOpenChange={setPairing} onPaired={() => void refreshPairedMachines().then(() => reconnectMachine(machine.machineId))} />
+        </Suspense>
+      )}
     </div>
   );
 }

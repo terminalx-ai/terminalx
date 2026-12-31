@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
-import { BrowserImportDialog } from "@/components/browser/BrowserImportDialog";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+
+const BrowserImportDialog = lazy(() => import("@/components/browser/BrowserImportDialog").then((m) => ({ default: m.BrowserImportDialog })));
 import { ModelSelectionDialog, type ModelSelectionValue } from "@/components/models/ModelSelectionDialog";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
@@ -117,8 +118,12 @@ export function SetupExtras({ agent, onOpenSettings }: { agent: string | null; o
             actions={<Button size="sm" variant="secondary" onClick={() => onOpenSettings("machines")}>Add…</Button>} />
         )}
       </Rows>
-      <BrowserImportDialog open={importOpen} onOpenChange={setImportOpen}
-        onImported={(result) => setImported(`Imported the logins of ${result.domainsImported} ${result.domainsImported === 1 ? "site" : "sites"}`)} />
+      {importOpen && (
+        <Suspense fallback={null}>
+          <BrowserImportDialog open={importOpen} onOpenChange={setImportOpen}
+            onImported={(result) => setImported(`Imported the logins of ${result.domainsImported} ${result.domainsImported === 1 ? "site" : "sites"}`)} />
+        </Suspense>
+      )}
     </div>
   );
 }

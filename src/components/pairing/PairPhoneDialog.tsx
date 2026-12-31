@@ -10,7 +10,7 @@ import { Notice, Section } from "@/components/ui/page";
 import { FingerprintBox } from "@/components/machines/machineText";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { PrivacyImage } from "@/components/ui/privacy-image";
-import { PrivacyEmptyState } from "@/components/settings/DataPrivacySettings";
+import { PrivacyEmptyState } from "@/components/settings/PrivacyEmptyState";
 import { signIn, useAccount } from "@/lib/account";
 import { cn } from "@/lib/cn";
 import { useDataPrivacy } from "@/lib/dataPrivacy";

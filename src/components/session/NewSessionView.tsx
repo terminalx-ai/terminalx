@@ -10,7 +10,7 @@ import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { useClaudeStandbyPrewarm } from "@/lib/claudePrewarm";
 import { automates, launchOptions, usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
 import { ArrowUp, AtSign, Bug, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, FileText, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Network, Paperclip, Plus, Settings, ShieldCheck, SlashSquare, X, Zap } from "@/icons";
 import { compareProjectNames, focusProjectSearchOnArrowUp, keepProjectSearchFocus as keepSearchFocus, ProjectPickerSearch } from "./ProjectPickerSearch";
@@ -29,8 +29,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { DictationStatus, MicButton, NEW_SESSION_TARGET, useDictationInto, useDictationShortcuts } from "@/components/chat/Dictation";
-import { ComposerAiEditor } from "@/components/chat/ComposerAiEditor";
-import { insertNewLine } from "@/components/chat/Composer";
+const ComposerAiEditor = lazy(() => import("@/components/chat/ComposerAiEditor").then((m) => ({ default: m.ComposerAiEditor })));
+import { insertNewLine } from "@/components/chat/composerTextarea";
 import { ComposerPermissionMenu } from "@/components/chat/ComposerPermissionMenu";
 import { RunLocationPicker } from "@/components/chat/RunLocationPicker";
 import {
@@ -87,8 +87,8 @@ import { CaretPopover } from "@/components/chat/CaretPopover";
 import { PickerMenu, type PickerItem } from "@/components/chat/PickerMenu";
 import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName, type SlashIconSource } from "@/components/chat/slashCommands";
 import { useCommandChip } from "@/components/chat/CommandChip";
-import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
-import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
+import { useActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePluginsState";
+import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCommandMeta";
 import { useNewSessionPicker } from "./useNewSessionPicker";
 import { COMMANDS_RESTRICTED_NOTE, CloudImageError, remoteProjectFiles, type ComposerCommandList, type ComposerCommands, type ComposerFiles } from "@/lib/cloudComposer";
 import { localCommands } from "@/lib/localCommands";
@@ -365,7 +365,7 @@ function useNewSessionSlashPicker({
   }, [commandSource]);
 
   const marketplacePlugins = useMarketplacePlugins();
-  const pluginCommands = useMemo(() => getActivePluginSlashCommands(marketplacePlugins), [marketplacePlugins]);
+  const pluginCommands = useActivePluginSlashCommands(marketplacePlugins);
   const commands = commandList?.commands ?? [];
   const open = enabled && isSlash && key !== null && key !== dismissed;
 
@@ -2581,8 +2581,8 @@ export function NewSessionView({
                   data-new-session-prompt
                   {...textProps}
                   value={text}
-                  onFocus={() => void preloadChatChunksNow()}
-                  onChange={(e) => { updateText(e.target.value); setCaret(e.target.selectionStart); }}
+                  onFocus={() => preloadChatChunks()}
+                  onChange={(e) => { void preloadChatChunksNow(); updateText(e.target.value); setCaret(e.target.selectionStart); }}
                   onSelect={(e) => {
                     setCaret(e.currentTarget.selectionStart);
                     commandChip.onSelect(e);
@@ -2837,25 +2837,27 @@ export function NewSessionView({
                   )}
                   {/* It edits what is written, so it comes with the first words. */}
                   {prefs.aiEditor && (aiEditorOpen || !!text.trim()) && (
-                    <ComposerAiEditor
-                      draft={text}
-                      backend={aiEditorBackend}
-                      open={aiEditorOpen}
-                      onOpenChange={setAiEditorOpen}
-                      disabled={busy || !aiEditorBackend || dictation.dictating || !text.trim()}
-                      reason={dictation.dictating ? "Finish dictating first" : !text.trim() ? "Type something to edit" : null}
-                      canSend={canSend}
-                      onApply={(edited) => {
-                        updateText(edited);
-                        setAiEditorOpen(false);
-                        requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
-                      }}
-                      onApplyAndSend={(edited) => {
-                        updateText(edited);
-                        setAiEditorOpen(false);
-                        void create(false, edited);
-                      }}
-                    />
+                    <Suspense fallback={null}>
+                      <ComposerAiEditor
+                        draft={text}
+                        backend={aiEditorBackend}
+                        open={aiEditorOpen}
+                        onOpenChange={setAiEditorOpen}
+                        disabled={busy || !aiEditorBackend || dictation.dictating || !text.trim()}
+                        reason={dictation.dictating ? "Finish dictating first" : !text.trim() ? "Type something to edit" : null}
+                        canSend={canSend}
+                        onApply={(edited) => {
+                          updateText(edited);
+                          setAiEditorOpen(false);
+                          requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+                        }}
+                        onApplyAndSend={(edited) => {
+                          updateText(edited);
+                          setAiEditorOpen(false);
+                          void create(false, edited);
+                        }}
+                      />
+                    </Suspense>
                   )}
                   <MicButton dictation={dictation} disabled={busy} />
                   {/* Clean circular → submit button on the right. */}

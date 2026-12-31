@@ -14,7 +14,7 @@ import { Decoration, EditorView, WidgetType, keymap, placeholder as cmPlaceholde
 import { defaultKeymap, history as cmHistory, historyKeymap } from "@codemirror/commands";
 import { createRoot, type Root } from "react-dom/client";
 import { PluginGlyph } from "@/components/skills/PluginLogo";
-import { findCatalogPluginForCommand } from "@/lib/pluginCatalog";
+import { findPluginCommandMeta } from "@/lib/pluginCommandMeta";
 import { deleteChipBeforeCaret, findComposerChips, type ChipParseContext, type ComposerChipToken, type PastedSnippetChip } from "@/lib/composerChips";
 import { cn } from "@/lib/cn";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -68,7 +68,7 @@ class ComposerChipWidget extends WidgetType {
 
     const plugin =
       this.chip.kind === "command" || this.chip.kind === "skill"
-        ? findCatalogPluginForCommand(this.chip.raw.replace(/^\//, ""))
+        ? findPluginCommandMeta(this.chip.raw.replace(/^\//, ""))
         : null;
 
     if (plugin) {
