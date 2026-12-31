@@ -305,11 +305,11 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
 }
 
 /** A section's small uppercase heading, a summary after it and its action at the right (design 05.08). */
-export function SectionHead({ title, summary, action, wrap = false }: { title: string; summary?: ReactNode; action?: ReactNode; /** Its actions go to a line of their own where they do not fit. */ wrap?: boolean }) {
+export function SectionHead({ title, summary, action, wrap = false }: { title: string; summary?: ReactNode; action?: ReactNode; /** Its actions go to a line of their own where they do not fit, and to a second one where they still do not. */ wrap?: boolean }) {
   return <div className={cn("flex min-h-5 min-w-0 items-center gap-2", wrap && "flex-wrap gap-y-1")}>
     <h3 className="shrink-0 text-xs font-medium text-foreground">{title}</h3>
     {summary != null && summary !== "" && <span className="min-w-0 truncate text-xs text-muted-foreground">{summary}</span>}
-    {action && <span className="ml-auto flex shrink-0 items-center gap-2.5">{action}</span>}
+    {action && <span className={cn("ml-auto flex items-center gap-2.5", wrap ? "min-w-0 flex-wrap justify-end gap-y-1 [&>button]:whitespace-nowrap" : "shrink-0")}>{action}</span>}
   </div>;
 }
 
