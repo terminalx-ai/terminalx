@@ -71,6 +71,8 @@ Something with an order of work uses `Steps`, one step open at a time. Something
 - Use a 24 page inset (16 below 900). Align page names, headings, row contents and the message box. Hold marks in a 16 or 20 column and times at the far edge. Button heights are 24 for a compact icon, 28 for a row or toolbar, 32 by default and 40 for a dialog or touch.
 - Use named corners. For a nested control subtract the inset from the outer radius. Run `pnpm lint:spacing` and lower the saved limits with `--tighten` when removing exceptions.
 
+Home and the phone share the arrow, cross and underline from `resources/icon-source/logo.svg`. Use the 16 or 24 point drawing for small marks. Keep the cross solid there and at 80% from 32 up. The menu uses the small cut as a template.
+
 ## Motion
 
 - A press answers within a frame. A button that waits shows it in place (`busy`) and keeps its width.

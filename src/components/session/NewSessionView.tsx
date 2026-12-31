@@ -1,3 +1,4 @@
+import { TerminalXMark } from "@/components/ui/TerminalXMark";
 import { midSentence } from "@/lib/midSentence";
 import { basename } from "@/lib/paths";
 import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
@@ -179,39 +180,6 @@ function cloudBranchesRepo(directory: string | null | undefined): string | null 
 function setupScriptSummary(script: string | undefined): string | null {
   const lines = (script ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
   return lines.length ? lines[0] + (lines.length > 1 ? " …" : "") : null;
-}
-
-/** Solid monochrome TerminalX geometric mark centered above the Home / New Session heading. */
-function TerminalXEmblem({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 64 64"
-      fill="none"
-      aria-hidden="true"
-      data-testid="home-emblem"
-      className={cn("size-16 text-foreground", className)}
-    >
-      <path
-        d="M12 19L27 32L12 45"
-        stroke="currentColor"
-        strokeWidth="5.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M36 21L52 37M52 21L36 37"
-        stroke="currentColor"
-        strokeWidth="5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M36 45H52"
-        stroke="currentColor"
-        strokeWidth="4.5"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
 }
 
 const STARTER_ICONS: Record<StarterTask["id"], typeof FileCode2> = {
@@ -2268,7 +2236,7 @@ export function NewSessionView({
   const greeted = !compact && !modal;
   const greeting = useMemo(() => greeted && (
     <header className={cn("flex flex-col items-center text-center", !desk && "mb-7")} data-testid="new-session-heading">
-      <TerminalXEmblem className="mb-3 size-10 text-foreground" />
+      <TerminalXMark testId="home-emblem" className="mb-3 text-foreground" />
       <h1 className="text-title text-balance text-foreground">
         {homeGreeting}
       </h1>
