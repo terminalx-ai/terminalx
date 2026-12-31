@@ -5350,6 +5350,40 @@ fn a_structured_agent_refused_its_sign_in_is_ended_so_the_next_prompt_starts_sig
     assert_eq!(ends, 1);
 }
 
+/// The team hears that the sign-in was refused, and not only that a turn failed: such an agent stays in it.
+#[test]
+fn a_team_hears_of_a_refused_sign_in_in_both_kinds_of_chat() {
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
+    use crate::swarm_board::{HeldWakeReason, SwarmManager};
+    const REFUSED: &str = "Not logged in · Please run /login";
+    for structured in [true, false] {
+        let rig = if structured { Rig::new() } else { Rig::working(CliKind::Claude) };
+        let tmp = tempfile::tempdir().unwrap();
+        let team = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        assert!(rig.manager.set_swarm_host(Arc::new(crate::swarm_host::SwarmHost::new(team.clone(), Arc::new(rig.manager.clone())))));
+        let id = team.register_or_get_coordinator(SESSION, TAB, &tmp.path().to_string_lossy(), "Swarm", "Goal", None).unwrap().swarm_id;
+        if structured {
+            {
+                let mut rt = rig.rt.lock().unwrap();
+                rt.engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
+                rt.open_turn();
+            }
+            let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: REFUSED.into(), retry_attempts: 1 };
+            rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &refused, &Mutex::new(String::new()));
+        } else {
+            // As the terminal's log has it: an error of the provider, which the last words repeat.
+            let hash: [u8; 32] = Sha256::digest(REFUSED).into();
+            rig.rt.lock().unwrap().provider_diagnostics.insert(hash, RecoveryKind::SignedOut);
+            rig.hook("Stop", json!({ "last_assistant_message": REFUSED }));
+        }
+        // It is told on a thread of its own.
+        let held = || team.get_swarm_team(&id).unwrap().workers[0].held_wake.as_ref().map(|held| held.reason);
+        let until = Instant::now() + Duration::from_secs(10);
+        while held().is_none() && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+        assert_eq!(held(), Some(HeldWakeReason::SignedOut), "structured: {structured}");
+    }
+}
+
 #[test]
 fn a_prompt_queued_behind_a_refused_sign_in_is_not_sent_to_the_refused_agent() {
     use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};

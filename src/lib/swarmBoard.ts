@@ -212,7 +212,7 @@ const MARKERS = { done: marker("done"), blocked: marker("blocked"), failed: mark
 export interface SwarmHeldWake {
   since: string;
   unread: number;
-  reason: "noPlace" | "undelivered" | "restart";
+  reason: "noPlace" | "undelivered" | "restart" | "signedOut";
 }
 
 /** What an agent's state is called on screen, the same on every tab. */

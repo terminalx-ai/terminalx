@@ -423,6 +423,8 @@ pub enum HeldWakeReason {
     /// Its turn was cut off, or a message waited, when the runtime ended. Nothing starts it again
     /// but a person who writes, or news after the start.
     Restart,
+    /// Its agent is signed out. It goes on once the sign-in works again.
+    SignedOut,
 }
 
 /// A wake the host holds back or could not deliver, for the member's row on the board.
@@ -440,6 +442,11 @@ impl SwarmMember {
         self.state != SwarmMemberState::Killed
             && !self.desired_state.eq_ignore_ascii_case(MEMBER_STATE_KILLED)
             && !self.phase.eq_ignore_ascii_case(MEMBER_STATE_KILLED)
+    }
+
+    /// Its agent's sign-in was refused, and nobody has signed in since.
+    pub fn is_signed_out(&self) -> bool {
+        self.held_wake.as_ref().is_some_and(|held| held.reason == HeldWakeReason::SignedOut)
     }
 
     /// Effective model: `applied_model` when non-empty, otherwise `desired_model`.
@@ -1854,6 +1861,8 @@ pub enum SwarmTurnOutcome {
     /// like a clean turn.
     Stopped { as_error: Option<String> },
     Failed(String),
+    /// The provider refused the agent's sign-in, with what it said.
+    SignedOut(String),
 }
 
 /// After this many failed wake turns in a row the coordinator is treated as dead.
@@ -4731,6 +4740,10 @@ impl SwarmManager {
             let Some(idx) = inst.plan.members.iter().position(|m| m.name == handle && m.is_live()) else {
                 return Ok(None);
             };
+            // Signed out, no other reason is worth telling: it would not go on without it.
+            if reason != HeldWakeReason::SignedOut && inst.plan.members[idx].is_signed_out() {
+                return Ok(None);
+            }
             let waiting = inst.unread_wakes(&inst.plan.members[idx]);
             if waiting.is_empty() {
                 return Ok(None);
@@ -4790,6 +4803,90 @@ impl SwarmManager {
             },
         );
         Ok(())
+    }
+
+    /// The sign-in of `name`'s agent was refused. It stays on the team, holds no place and is not
+    /// woken; what it has not read waits. It goes on with [`Self::back_to_work`].
+    pub fn hold_signed_out(&self, swarm_id: &str, name: &str) -> Result<()> {
+        let handle = normalize_handle(name);
+        let now = Utc::now().to_rfc3339();
+        let (updated, tx) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let Some(idx) = inst.plan.members.iter().position(|m| m.name == handle && m.is_live()) else {
+                return Ok(());
+            };
+            inst.park_member_quietly(idx, &now);
+            let member = &mut inst.plan.members[idx];
+            // A message it was woken for and could not read does not count as ignored.
+            member.last_nudged_seq = member.last_nudged_seq.min(member.last_read_seq);
+            member.limit_until = None;
+            inst.wake_turns.remove(&handle);
+            inst.failed_turns.remove(&handle);
+            inst.rescan_pending_for_member(&handle);
+            let unread = inst.unread_wakes(&inst.plan.members[idx]).len() as u64;
+            inst.plan.members[idx].held_wake = Some(HeldWake { since: now.clone(), unread, reason: HeldWakeReason::SignedOut });
+            inst.refresh_host_busy_flag();
+            inst.plan.updated_at = now;
+            inst.persist_what_happened();
+            (inst.plan.members[idx].clone(), inst.tx.clone())
+        };
+        self.tell_whole_member(swarm_id, &tx, updated);
+        Ok(())
+    }
+
+    /// Set a member that was signed out to work again. Returns up to which message it has something
+    /// to read, or 0; `None` when it is not held for that any more, or as many as `max_members` work.
+    pub fn back_to_work(&self, swarm_id: &str, name: &str, max_members: usize) -> Result<Option<u64>> {
+        let handle = normalize_handle(name);
+        let (updated, tx, through) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let place = inst.members_at_work() < max_members;
+            let Some(idx) = inst.plan.members.iter().position(|m| m.name == handle && m.is_live() && m.is_signed_out()).filter(|_| place) else {
+                return Ok(None);
+            };
+            let through = inst.unread_wakes(&inst.plan.members[idx]).last().map_or(0, |msg| msg.seq);
+            let now = Utc::now().to_rfc3339();
+            let member = &mut inst.plan.members[idx];
+            member.held_wake = None;
+            member.last_nudged_seq = member.last_nudged_seq.max(through);
+            member.wake_mode = SwarmWakeMode::Working;
+            member.state = SwarmMemberState::Working;
+            member.last_active_at = Some(now.clone());
+            let read = member.last_read_seq;
+            inst.pending.remove(&handle);
+            inst.wake_turns.insert(handle.clone(), read);
+            inst.refresh_host_busy_flag();
+            inst.plan.updated_at = now;
+            inst.persist_what_happened();
+            (inst.plan.members[idx].clone(), inst.tx.clone(), through)
+        };
+        self.tell_whole_member(swarm_id, &tx, updated);
+        Ok(Some(through))
+    }
+
+    /// The members on this computer that are signed out, with their swarm.
+    pub fn signed_out_members(&self) -> Vec<(String, SwarmMember)> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        swarms
+            .iter()
+            .filter(|(_, inst)| inst.plan.superseded_by.is_none())
+            .flat_map(|(id, inst)| inst.plan.members.iter().filter(|m| m.is_live() && m.is_signed_out()).map(move |m| (id.clone(), m.clone())))
+            .collect()
+    }
+
+    /// The state, and then the whole member: no smaller event carries why it is held.
+    fn tell_whole_member(&self, swarm_id: &str, tx: &broadcast::Sender<SwarmBoardEvent>, member: SwarmMember) {
+        self.emit_event(
+            Some(tx),
+            SwarmBoardEvent::MemberStateChanged { swarm_id: swarm_id.to_string(), name: member.name.clone(), state: member.state },
+        );
+        self.emit_event(Some(tx), SwarmBoardEvent::MemberAdded { swarm_id: swarm_id.to_string(), member: Box::new(member) });
     }
 
     /// Whether messages that concern `name` are unread while it is not working.
@@ -5087,6 +5184,8 @@ impl SwarmManager {
                 Some(err) => SwarmTurnOutcome::Failed(err),
                 None => SwarmTurnOutcome::Completed,
             },
+            // One on this computer is held before it comes here ([`Self::hold_signed_out`]).
+            SwarmTurnOutcome::SignedOut(why) => SwarmTurnOutcome::Failed(why),
             other => other,
         };
 

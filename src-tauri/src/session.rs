@@ -5905,6 +5905,7 @@ impl SessionManager {
                     status,
                     ref detail,
                     ref final_text,
+                    auth_failed,
                     ..
                 } = payload
                 {
@@ -5919,6 +5920,7 @@ impl SessionManager {
                             .unwrap_or_else(|| "turn failed".to_string())
                     };
                     let outcome = match status {
+                        TurnStatus::Ok | TurnStatus::Error if auth_failed => crate::swarm_board::SwarmTurnOutcome::SignedOut(error_text()),
                         // Stopped by a signal from outside (the runtime restarting, a
                         // kill): not the person's choice, so the coordinator hears of a
                         // failure it can recover from, with the exit as its reason.
@@ -19284,6 +19286,7 @@ impl SessionManager {
         drop(rt);
         let swarm_outcome = match &result {
             Ok(_) => crate::swarm_board::SwarmTurnOutcome::Completed,
+            Err(RecoveryKind::SignedOut) => crate::swarm_board::SwarmTurnOutcome::SignedOut(RecoveryKind::SignedOut.message().to_string()),
             Err(kind) => crate::swarm_board::SwarmTurnOutcome::Failed(kind.message().to_string()),
         };
         match result {
@@ -20316,11 +20319,11 @@ impl SessionManager {
         let swarm_turn_outcome = if main {
             use crate::swarm_board::SwarmTurnOutcome;
             match &payload {
+                Payload::TurnCompleted { auth_failed: true, detail, .. } => {
+                    Some(SwarmTurnOutcome::SignedOut(detail.clone().unwrap_or_else(|| "authentication failed".to_string())))
+                }
                 Payload::TurnCompleted { status: TurnStatus::Error, detail, .. } => {
                     Some(SwarmTurnOutcome::Failed(detail.clone().unwrap_or_else(|| "turn failed".to_string())))
-                }
-                Payload::TurnCompleted { auth_failed: true, detail, .. } => {
-                    Some(SwarmTurnOutcome::Failed(detail.clone().unwrap_or_else(|| "authentication failed".to_string())))
                 }
                 // A stopped turn is the person's choice, not a failure.
                 Payload::TurnCompleted { status: TurnStatus::Aborted, .. } => Some(SwarmTurnOutcome::Stopped { as_error: None }),
