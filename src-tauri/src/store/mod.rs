@@ -61,6 +61,12 @@ pub(crate) struct FileStamp {
     ctime_nsec: i64,
 }
 
+impl FileStamp {
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+}
+
 pub(crate) fn file_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
     match fs::metadata(path) {
         Ok(meta) => {
@@ -206,6 +212,87 @@ fn invalidate_log_path_cache(path: &Path) {
     }
 }
 
+fn classify_reset_log_value(val: Option<&serde_json::Value>) -> Option<ResetLogEntry> {
+    match val {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(id)) if uuid::Uuid::parse_str(id).is_ok() => {
+            Some(ResetLogEntry::Valid(id.clone()))
+        }
+        Some(_) => Some(ResetLogEntry::Invalid),
+    }
+}
+
+/// Advance a warm `LOG_PATH_CACHE` entry's stamp after an index write that left
+/// every tab's `resetLogId` untouched, avoiding a disk re-read and JSON re-parse
+/// on the next `log_path_in` call. Evicts the entry if stamps disagree.
+pub(crate) fn refresh_log_path_cache_stamp(
+    index_path: &Path,
+    prev_stamp: Option<FileStamp>,
+    post_stamp: Option<FileStamp>,
+) {
+    let mut cache = LOG_PATH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    match (prev_stamp, post_stamp) {
+        (Some(prev), Some(post)) => {
+            if let Some(entry) = cache.by_index.get_mut(index_path) {
+                if entry.stamp == Some(prev) {
+                    entry.stamp = Some(post);
+                    return;
+                }
+                if entry.stamp == Some(post) {
+                    return;
+                }
+            }
+            cache.by_index.remove(index_path);
+        }
+        _ => {
+            cache.by_index.remove(index_path);
+        }
+    }
+}
+
+/// Refresh an existing `LOG_PATH_CACHE` entry directly from an already-in-memory
+/// index snapshot after writing `sessions/index.json` so `log_path_in` never
+/// re-reads and re-parses the file just written by this process.
+pub(crate) fn sync_log_path_cache_from_index(
+    index_path: &Path,
+    post_stamp: Option<FileStamp>,
+    sessions: &[index::SessionEntry],
+    closed_tabs: &[index::ClosedTab],
+) {
+    let mut cache = LOG_PATH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(stamp) = post_stamp else {
+        cache.by_index.remove(index_path);
+        return;
+    };
+    if !cache.by_index.contains_key(index_path) {
+        return;
+    }
+    let mut entries = HashMap::new();
+    // Active tabs take precedence over closed tabs, matching `parse_reset_log_entries`.
+    for session in sessions {
+        for tab in &session.tabs {
+            if let Some(entry) = classify_reset_log_value(tab.unknown.get("resetLogId")) {
+                entries.entry((session.id.clone(), tab.id.clone())).or_insert(entry);
+            }
+        }
+    }
+    for closed in closed_tabs {
+        if let Some(entry) = classify_reset_log_value(closed.tab.unknown.get("resetLogId")) {
+            entries.entry((closed.session_id.clone(), closed.tab.id.clone())).or_insert(entry);
+        }
+    }
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    cache.by_index.insert(
+        index_path.to_path_buf(),
+        CachedLogPaths {
+            stamp: Some(stamp),
+            entries,
+            last_used: tick,
+        },
+    );
+}
+
 fn parse_reset_log_entries(index_path: &Path) -> Result<HashMap<(String, String), ResetLogEntry>> {
     #[derive(serde::Deserialize, Default)]
     #[serde(rename_all = "camelCase")]
@@ -345,7 +432,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Atomic write+rename without `fsync`/`F_FULLFSYNC`, for derived or ephemeral
 /// caches that can be rebuilt on crash and must not stall on NVMe flush barriers.
 pub fn write_atomic_nosync(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic_inner(path, bytes, false, || false).map(|_| ())
+    write_atomic_inner(path, bytes, false, true, || false).map(|_| ())
 }
 
 /// [`write_atomic`], asking `abandon` once the new bytes are written and
@@ -355,14 +442,20 @@ pub fn write_atomic_nosync(path: &Path, bytes: &[u8]) -> Result<()> {
 /// which another program's write to `path` is lost: one landing after
 /// `abandon` answered and before the rename is still replaced.
 pub fn write_atomic_unless(path: &Path, bytes: &[u8], abandon: impl FnOnce() -> bool) -> Result<bool> {
-    write_atomic_inner(path, bytes, true, abandon)
+    write_atomic_inner(path, bytes, true, true, abandon)
 }
 
 fn temp_path(path: &Path) -> PathBuf {
     path.with_extension(format!("tmp.{}", std::process::id()))
 }
 
-fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool, abandon: impl FnOnce() -> bool) -> Result<bool> {
+fn write_atomic_inner(
+    path: &Path,
+    bytes: &[u8],
+    sync: bool,
+    invalidate_log_cache: bool,
+    abandon: impl FnOnce() -> bool,
+) -> Result<bool> {
     let _guard = write_lock_for(path).lock().unwrap_or_else(|e| e.into_inner());
     let tmp = temp_path(path);
     let written = (|| -> Result<()> {
@@ -397,7 +490,9 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool, abandon: impl FnOnc
     if sync {
         sync_parent_dir(path);
     }
-    invalidate_log_path_cache(path);
+    if invalidate_log_cache {
+        invalidate_log_path_cache(path);
+    }
     Ok(true)
 }
 
@@ -515,6 +610,12 @@ fn create_private(path: &Path, _keep: Option<u32>) -> std::io::Result<fs::File> 
 pub fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value)?;
     write_atomic(path, &bytes)
+}
+
+/// Write pre-serialized bytes atomically, optionally letting the caller manage
+/// `LOG_PATH_CACHE` synchronization for `sessions/index.json`.
+pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8], invalidate_log_cache: bool) -> Result<()> {
+    write_atomic_inner(path, bytes, true, invalidate_log_cache, || false).map(|_| ())
 }
 
 pub fn write_json_nosync<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
