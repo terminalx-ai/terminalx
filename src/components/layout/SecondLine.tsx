@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { StatusDescription } from "@terminalx/portable/sessionStatus";
 import type { SessionSummary } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -68,17 +68,21 @@ export function secondLine({ status, unread, summary, branch, pr, failing }: {
   return branch || pr ? { kind: "place", branch, pr, failing } : null;
 }
 
-/** Whether the element is in view, or near it. Without the observer (tests, an old webview) every row counts as in view. */
-function useInView(element: Element | null): boolean {
-  const [inView, setInView] = useState(false);
-  useEffect(() => {
-    if (!element) return setInView(false);
-    if (typeof IntersectionObserver === "undefined") return setInView(true);
-    const observer = new IntersectionObserver((entries) => setInView(entries[entries.length - 1].isIntersecting), { rootMargin: "64px" });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [element]);
-  return inView;
+/**
+ * Whether the element given to `ref` is in view, or near it, while that is `asked`. The element itself is no state: a
+ * row drawn afresh would be drawn twice for it. Without the observer (tests, an old webview) every row counts as in view.
+ */
+function useInView(asked: boolean): { inView: boolean; ref: (element: HTMLElement | null) => void } {
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === "undefined");
+  const observer = useRef<IntersectionObserver | null>(null);
+  const ref = useCallback((element: HTMLElement | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    if (!element || !asked || typeof IntersectionObserver === "undefined") return;
+    observer.current = new IntersectionObserver((entries) => setInView(entries[entries.length - 1].isIntersecting), { rootMargin: "64px" });
+    observer.current.observe(element);
+  }, [asked]);
+  return { inView, ref };
 }
 
 /**
@@ -95,9 +99,8 @@ export function useSecondLine({ session, on, selected, ...facts }: {
   on: boolean;
   selected: boolean;
 } & Omit<Parameters<typeof secondLine>[0], "summary">) {
-  const [element, setElement] = useState<HTMLElement | null>(null);
-  const inView = useInView(element);
   const wanted = on && (facts.unread || asksSomething(facts.status));
+  const { inView, ref } = useInView(wanted);
   const summary = useRowSummary(session, wanted && inView);
   const read = useRef<{ id: string; summary: SessionSummary } | null>(null);
   if (summary) read.current = { id: session.id, summary };
@@ -106,7 +109,7 @@ export function useSecondLine({ session, on, selected, ...facts }: {
   const held = useRef<{ id: string; line: SecondLineText } | null>(null);
   if (now?.kind === "said") held.current = { id: session.id, line: now };
   else if (!selected || facts.status.icon === "working" || held.current?.id !== session.id) held.current = null;
-  return { line: on && now?.kind !== "said" && now?.kind !== "reading" && held.current ? held.current.line : now, ref: setElement };
+  return { line: on && now?.kind !== "said" && now?.kind !== "reading" && held.current ? held.current.line : now, ref };
 }
 
 /** One line of 16 px, whatever it says, so a change of its words never moves a row. */
