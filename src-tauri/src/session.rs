@@ -571,13 +571,18 @@ fn line_clears_timeout_recovery(line: &[u8]) -> bool {
 /// lines (`tool_call_completed`, `assistant_text`, `reasoning`, etc.).
 fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
     use std::io::BufRead;
-    let (opened, unsaved) = store::unsaved::with(path, || std::fs::File::open(path));
-    let file = match opened {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, Vec::new())),
+    let (opened, unsaved) = store::unsaved::with(path, || {
+        let file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok::<_, std::io::Error>((file, len))
+    });
+    let mut unsaved = unsaved.into_iter();
+    let file: Box<dyn std::io::Read> = match opened {
+        // Kept entries that are written meanwhile are not read twice.
+        Ok((file, len)) => Box::new(std::io::Read::take(file, if unsaved.len() == 0 { u64::MAX } else { len })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Box::new(std::io::empty()),
         Err(error) => return Err(error.into()),
     };
-    let mut unsaved = unsaved.into_iter();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
     let mut reader = std::io::BufReader::with_capacity(128 * 1024, file);
     let mut buf = Vec::with_capacity(16 * 1024);
@@ -1310,7 +1315,7 @@ mod events_tail_tests {
                 store::append_line(&path, &line(seq)).unwrap();
             }
             for seq in last + 1..=last + 4 {
-                store::unsaved::keep(&path, &line(seq));
+                store::unsaved::keep(&path, &line(seq), true);
             }
             let seqs = |events: Vec<AgentEvent>| events.iter().map(|event| event.seq).collect::<Vec<_>>();
             let after = |since: u64| seqs(read_forward_page_from_disk(&path, Some(since), None, 512 * 1024).unwrap().events);
@@ -1394,8 +1399,24 @@ mod events_tail_tests {
         .unwrap();
         index::save(std::slice::from_ref(&session)).unwrap();
         let endpoint = crate::hooks::prepare_control().unwrap();
+        let sink = Arc::new(crate::sink::BroadcastSink::new(64));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = told.clone();
+        sink.listen("agent_event", Box::new(move |raw| {
+            let event: Value = serde_json::from_str(raw).unwrap();
+            if event["payload"]["delta"] == "unsaved" {
+                heard.lock().unwrap().push(event["payload"]["waiting"] == true);
+            }
+        }));
+        let until = |what: &str, done: &dyn Fn(&[bool]) -> bool| {
+            let began = Instant::now();
+            while !done(&told.lock().unwrap()) {
+                assert!(began.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
         let start = || SessionManager::new(
-            Arc::new(crate::sink::BroadcastSink::new(64)),
+            sink.clone(),
             Arc::new(crate::sink::NoObserver),
             Arc::new(Host::new()),
             Arc::new(pty::Terminals::new()),
@@ -1416,20 +1437,24 @@ mod events_tail_tests {
         let aside = log.with_extension("aside");
         std::fs::rename(&log, &aside).unwrap();
         std::fs::create_dir(&log).unwrap();
-        say(&manager, "two");
-        say(&manager, "three");
+        let second = say(&manager, "two");
+        let third = say(&manager, "three");
+        until("the windows are told, and again for one that comes later", &|told| told.len() > 2 && told.iter().all(|waits| *waits));
         std::fs::remove_dir(&log).unwrap();
         std::fs::rename(&aside, &log).unwrap();
-        let all = vec![(first, "one".to_string()), (first + 1, "two".into()), (first + 2, "three".into())];
+        assert!(first < second && second < third);
+        let all = vec![(first, "one".to_string()), (second, "two".into()), (third, "three".into())];
         assert_eq!(said(&manager), all, "shown before it is saved");
         // An orderly end saves it.
         manager.kill_all();
         let on_disk = std::fs::read_to_string(&log).unwrap();
         assert!(on_disk.contains("two") && on_disk.contains("three"), "{on_disk}");
+        until("and once when all is saved", &|told| told.last() == Some(&false));
+        assert_eq!(told.lock().unwrap().iter().filter(|waits| !**waits).count(), 1);
         drop(manager);
         let again = start();
         assert_eq!(said(&again), all);
-        assert_eq!(say(&again, "four"), first + 3);
+        assert_eq!(say(&again, "four"), third + 1);
     }
 
     #[test]
@@ -2312,6 +2337,8 @@ fn same_words(a: &str, b: &str) -> bool {
 /// How long a composer prompt waits for its echo once no turn is running.
 /// Longer than the ready wait, so a slow start is not mistaken for a miss.
 const COMPOSER_ECHO_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+/// How often a chat that waits to be saved is said to be so again.
+const UNSAVED_AGAIN: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 60 } else { 10_000 });
 /// How long a queued prompt waits once the turn it was queued behind is
 /// over. A CLI that held it that long takes it at once, so this is short: a
 /// queue the CLI discarded must not go on swallowing the same words typed
@@ -3308,6 +3335,8 @@ pub struct TabRuntime {
     /// could not append it to disk, so multi-page forward replays still deliver
     /// it on the final page until a subsequent `save_held` persists cleanly.
     pub(crate) unsaved_held_event: Option<AgentEvent>,
+    /// Somebody tells the windows for as long as entries of this chat wait to be saved ([`SessionManager::tell_unsaved`]).
+    pub(crate) unsaved_told: bool,
     pub log_path: std::path::PathBuf,
     /// Back-reference so work finished off-thread (an HTTP reply) can re-enter.
     pub me: std::sync::Weak<Mutex<TabRuntime>>,
@@ -8078,6 +8107,7 @@ impl SessionManager {
             asker: Asker::default(),
             history_reconciled: false,
             unsaved_held_event: None,
+            unsaved_told: false,
             log_path,
             me: std::sync::Weak::new(),
         }));
@@ -8189,6 +8219,57 @@ impl SessionManager {
         self.publish_event_with_checkpoint(&mut rt, payload, subagent, prompt_request_id, observed)
     }
 
+    /// Have the windows told when entries of this chat wait to be saved.
+    fn watch_unsaved(&self, rt: &mut TabRuntime) {
+        if rt.unsaved_told || store::unsaved::waiting(&rt.log_path).is_none() {
+            return;
+        }
+        let (manager, key) = (self.clone(), key_of(&rt.session_id, &rt.tab_id));
+        rt.unsaved_told = std::thread::Builder::new().name("unsaved-notice".into()).spawn(move || manager.tell_unsaved(&key)).is_ok();
+    }
+
+    /// Say whether entries of a chat wait to be saved: when it changes, and again in between for a window that opened
+    /// the chat since. Ends once all is saved.
+    fn tell_unsaved(&self, key: &str) {
+        let mut said: Option<(store::unsaved::Waiting, Instant)> = None;
+        loop {
+            let Some(rt_arc) = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned() else { return };
+            {
+                let mut rt = rt_arc.lock().unwrap_or_else(|e| e.into_inner());
+                let now = store::unsaved::waiting(&rt.log_path);
+                let news = match (&said, now) {
+                    (None, None) => false,
+                    (Some((before, at)), Some(now)) => *before != now || at.elapsed() >= UNSAVED_AGAIN,
+                    _ => true,
+                };
+                if news {
+                    said = now.map(|now| (now, Instant::now()));
+                    let store::unsaved::Waiting { full, cut } = now.unwrap_or_default();
+                    rt.seq += 1;
+                    let event = AgentEvent {
+                        id: uuid::Uuid::now_v7().to_string(),
+                        session_id: rt.session_id.clone(),
+                        tab_id: rt.tab_id.clone(),
+                        harness: rt.harness.clone(),
+                        seq: rt.seq,
+                        ts: index::now(),
+                        message_ts: None,
+                        prompt_request_id: None,
+                        subagent: None,
+                        payload: Payload::Delta(Delta::Unsaved { waiting: now.is_some(), full, cut }),
+                    };
+                    self.sink.emit("agent_event", &event);
+                }
+                if now.is_none() {
+                    rt.unsaved_told = false;
+                    return;
+                }
+            }
+            drop(rt_arc);
+            std::thread::sleep(Duration::from_millis(if cfg!(test) { 20 } else { 1000 }));
+        }
+    }
+
     fn publish_event(&self, rt: &mut TabRuntime, payload: Payload, subagent: Option<SubagentRef>, prompt_request_id: Option<uuid::Uuid>) -> AgentEvent {
         self.publish_event_with_checkpoint(rt, payload, subagent, prompt_request_id, None)
     }
@@ -8288,6 +8369,7 @@ impl SessionManager {
         if ev.payload.is_persisted() {
             if let Ok(line) = serde_json::to_string(&ev) {
                 store::append_or_keep(&rt.log_path, &line);
+                self.watch_unsaved(rt);
             }
         }
         if ev.subagent.is_none() && matches!(&ev.payload, Payload::UserMessage { .. }) {

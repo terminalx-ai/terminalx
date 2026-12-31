@@ -205,8 +205,7 @@ pub(crate) fn fork_into_tab_latest_contents(session_id: &str, tab_id: &str) -> R
     }
     let mut values: Vec<serde_json::Value> = store::log_path(&src.id, &tab.id)
         .ok()
-        .and_then(|from| std::fs::read_to_string(&from).ok())
-        .map(|text| text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect())
+        .and_then(|from| store::read_lines(&from).ok())
         .unwrap_or_default();
     if codex_fork_lost {
         let next_seq = values.iter().filter_map(|v| v["seq"].as_u64()).max().unwrap_or(0) + 1;
@@ -489,10 +488,7 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
             // Copy the log, re-stamping envelopes so the new tab owns them.
             if let (None, Ok(dir)) = (&conversation, store::sessions_dir()) {
                 let from = store::log_path(&src.id, &tab.id).map_err(err)?;
-                let mut values: Vec<serde_json::Value> = std::fs::read_to_string(&from)
-                    .ok()
-                    .map(|text| text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect())
-                    .unwrap_or_default();
+                let mut values: Vec<serde_json::Value> = store::read_lines(&from).unwrap_or_default();
                 if codex_fork_lost {
                     let next_seq = values.iter().filter_map(|v| v["seq"].as_u64()).max().unwrap_or(0) + 1;
                     values.push(fork_lost_status_envelope(&id, &new_tab.id, &new_tab.harness, next_seq));

@@ -631,3 +631,17 @@ it("reads once more when the runtime is attached again while the history is bein
   expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([1, 2]);
   unsubscribe();
 });
+
+it("keeps the word that a chat waits to be saved out of the chat itself", async () => {
+  const store = await import("./agentEvents");
+  mocks.loadEventsTail.mockResolvedValueOnce({ events: [msg(1, "hello")], hasMoreOlder: false, oldestSeq: 1 });
+  await store.loadTab("s1", "t1");
+  const before = store.getTabLog("s1", "t1");
+  const word: AgentEvent = { ...msg(2, ""), payload: { type: "delta", delta: "unsaved", waiting: true, full: true, cut: false } };
+  store.applyEvent(word);
+  store.holdPieces("s1", "t1");
+  store.holdPiece(word);
+  store.showLiveText("s1", "t1", { seq: 2, blocks: [] });
+  expect(store.getTabLog("s1", "t1")).toMatchObject({ events: before.events, stream: [], lastProgressSeq: before.lastProgressSeq });
+  store.applyEvent({ ...word, payload: { type: "delta", delta: "unsaved", waiting: false, full: false, cut: false } });
+});

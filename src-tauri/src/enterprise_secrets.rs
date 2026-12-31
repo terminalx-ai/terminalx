@@ -3666,7 +3666,7 @@ impl ApprovedSecretHandleStore {
                     block: _,
                     partial_json,
                 } => scrub_str(partial_json, &mut changed),
-                Delta::BlockStart { .. } | Delta::BlockStop { .. } => {}
+                Delta::BlockStart { .. } | Delta::BlockStop { .. } | Delta::Unsaved { .. } => {}
             },
             Payload::ToolCallStarted {
                 call_id: _,

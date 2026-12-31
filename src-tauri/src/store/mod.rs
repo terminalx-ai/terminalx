@@ -638,24 +638,17 @@ pub fn read_json_or_quarantine<T: serde::de::DeserializeOwned + Default>(path: &
 
 /// Append one line to an event log.
 pub fn append_line(path: &Path, line: &str) -> Result<()> {
-    append_whole(path, line, false)
+    unsaved::append(path, line, false)
 }
 
 /// [`append_line`], on the disk before it returns.
 pub fn append_line_durable(path: &Path, line: &str) -> Result<()> {
-    append_whole(path, line, true)
+    unsaved::append(path, line, true)
 }
 
 /// [`append_line`] for an entry of a chat, which has happened whether it can be saved or not: kept until it can.
 pub fn append_or_keep(path: &Path, line: &str) {
-    if let Err(error) = append_line(path, line) {
-        log::error!("append {}: {error:#}. It is kept and tried again.", path.display());
-        unsaved::keep(path, line);
-    }
-}
-
-fn append_whole(path: &Path, line: &str, durable: bool) -> Result<()> {
-    unsaved::behind(path, || append_raw(path, line, durable))
+    unsaved::append_or_keep(path, line);
 }
 
 /// A line that could not be written whole is taken off again, and one that was cut short earlier (a full disk, a power

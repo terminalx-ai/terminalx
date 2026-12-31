@@ -168,7 +168,9 @@ export type Delta =
   | { delta: "text_delta"; block: BlockRef; text: string }
   | { delta: "thinking_delta"; block: BlockRef; text: string }
   | { delta: "input_delta"; block: BlockRef; partialJson: string }
-  | { delta: "block_stop"; block: BlockRef };
+  | { delta: "block_stop"; block: BlockRef }
+  /** No piece of an answer: whether entries of this chat wait to be saved. Said again every few seconds while they do. */
+  | { delta: "unsaved"; waiting: boolean; full: boolean; cut: boolean };
 
 export type RecoveryKind = "capacity" | "usage_limit" | "context_limit" | "invalid_request" | "tool" | "timeout" | "delivery_unconfirmed" | "unsent" | "disconnected" | "permission_expired" | "signed_out" | "failed";
 

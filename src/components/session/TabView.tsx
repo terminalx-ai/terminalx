@@ -99,6 +99,7 @@ import { RecoveryBanner } from "./RecoveryBanner";
 import { otherCodeNotice } from "@/lib/recovery";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
 import { CodexProjectNotice } from "./CodexProjectNotice";
+import { UnsavedChatNotice } from "./UnsavedChatNotice";
 import { DEFAULT_AUTO_RESUME_SNOOZE_MS, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { getAccount, useAccount } from "@/lib/account";
@@ -3012,6 +3013,7 @@ export function TabView({
             <CodexProjectNotice sessionId={session.id} tabId={tab.id} moved={tab.status} />
           </div>
         )}
+        <UnsavedChatNotice sessionId={backend.logSessionId} tabId={tab.id} />
         <TabDraftComposer
           tabId={tab.id}
           canSteer={canSteer}

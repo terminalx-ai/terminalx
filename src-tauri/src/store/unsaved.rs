@@ -3,12 +3,13 @@
 //! Besides them the link of a tab to its agent's own conversation: without it the agent starts anew after a restart.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use super::index;
 
@@ -21,8 +22,16 @@ const TRY_AGAIN_EVERY: Duration = Duration::from_secs(if cfg!(test) { 3600 } els
 struct Kept {
     lines: VecDeque<String>,
     bytes: usize,
-    /// The log was there: once it is not, its chat was deleted.
-    existed: bool,
+    waiting: Waiting,
+}
+
+/// That entries of a log wait to be saved, as a person is told it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Waiting {
+    /// The last one could not be saved because the disk is full.
+    pub full: bool,
+    /// Some of them are gone: there were more than are kept.
+    pub cut: bool,
 }
 
 struct State {
@@ -38,15 +47,22 @@ struct Link {
     id: String,
 }
 
-/// By session and tab. Never held while anything else is locked.
+/// By session and tab. Held for a moment only, like [`STATE`]: never while a file is read or written.
 static LINKS: Mutex<BTreeMap<(String, String), Link>> = Mutex::new(BTreeMap::new());
-
 static STATE: Mutex<State> = Mutex::new(State { logs: BTreeMap::new(), trying: false });
-/// How many logs there are in [`STATE`]: almost always none, and then nobody waits for its lock.
+/// How many logs there are in [`STATE`]: almost always none.
 static LOGS: AtomicUsize = AtomicUsize::new(0);
+/// One of these is held while a log is written, and while it is read with something kept for it, so that nothing moves
+/// from memory to the disk meanwhile. A disk that hangs holds up the logs that share one, not every chat.
+static WRITES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn writes(path: &Path) -> MutexGuard<'static, ()> {
+    let at = BuildHasherDefault::<DefaultHasher>::default().hash_one(path) as usize % WRITES.len();
+    WRITES[at].lock().unwrap_or_else(|error| error.into_inner())
 }
 
 fn none() -> bool {
@@ -60,45 +76,65 @@ impl Kept {
         while self.bytes > max && self.lines.len() > 1 {
             if let Some(oldest) = self.lines.pop_front() {
                 self.bytes -= oldest.len();
+                self.waiting.cut = true;
             }
         }
-    }
-
-    /// Write what is kept, oldest first. What was written before an error is not written again.
-    fn write(&mut self, path: &Path) -> Result<()> {
-        // The folder that holds the chats is there and the chat is not: deleted, not a disk that is away.
-        let there = |up: usize| path.ancestors().nth(up).is_some_and(Path::exists);
-        if there(2) && (!there(1) || self.existed && !there(0)) {
-            *self = Self::default();
-        }
-        while let Some(line) = self.lines.front() {
-            super::append_raw(path, line, false)?;
-            self.bytes -= line.len();
-            self.lines.pop_front();
-        }
-        Ok(())
     }
 }
 
 impl State {
-    fn write(&mut self, path: &Path) -> Result<()> {
-        if let Some(kept) = self.logs.get_mut(path) {
-            kept.write(path)?;
-            self.logs.remove(path);
-            LOGS.store(self.logs.len(), Ordering::SeqCst);
+    fn forget(&mut self, path: &Path) {
+        self.logs.remove(path);
+        LOGS.store(self.logs.len(), Ordering::SeqCst);
+    }
+
+    fn start(&mut self) {
+        if !self.trying {
+            self.trying = std::thread::Builder::new().name("unsaved-entries".into()).spawn(try_again).is_ok();
         }
-        Ok(())
     }
 }
 
-/// Run `write`, which adds to the log at `path`, behind what is kept for it. When that cannot be saved, neither is this.
-pub(super) fn behind(path: &Path, write: impl FnOnce() -> Result<()>) -> Result<()> {
+/// Write what is kept for the log at `path`, all in one go. [`writes`] is held for it.
+fn write_kept(path: &Path) -> Result<()> {
     if none() {
-        return write();
+        return Ok(());
     }
-    let mut state = state();
-    state.write(path)?;
-    write()
+    let lines = state().logs.get(path).map(|kept| Vec::from_iter(kept.lines.iter().map(String::as_str)).join("\n"));
+    if let Some(lines) = lines {
+        super::append_raw(path, &lines, false)?;
+        state().forget(path);
+        log::info!("saved what waited for {}", path.display());
+    }
+    Ok(())
+}
+
+/// Add `line` to the log at `path`, behind what is kept for it. When that cannot be saved, neither is this.
+pub(super) fn append(path: &Path, line: &str, durable: bool) -> Result<()> {
+    let _writes = writes(path);
+    write_kept(path)?;
+    super::append_raw(path, line, durable)
+}
+
+/// [`append`], keeping `line` when that fails, before anybody else can add to the log.
+pub(super) fn append_or_keep(path: &Path, line: &str) {
+    let _writes = writes(path);
+    if let Err(error) = write_kept(path).and_then(|()| super::append_raw(path, line, false)) {
+        log::error!("append {}: {error:#}. It is kept and tried again.", path.display());
+        // The second is a quota, which a person meets as a full disk.
+        let full = error.downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::StorageFull || (cfg!(unix) && error.raw_os_error() == Some(122)));
+        keep(path, line, full);
+    }
+}
+
+/// Write what is kept for the log at `path` now, or say that it cannot be: for whoever takes the file as it is.
+pub fn save_log(path: &Path) -> Result<()> {
+    if none() {
+        return Ok(());
+    }
+    let _writes = writes(path);
+    write_kept(path).context("This chat can't be saved right now")
 }
 
 /// Run `read`, which looks at the log at `path`, and return what is kept for it besides, oldest first. Nothing moves
@@ -107,18 +143,43 @@ pub fn with<T>(path: &Path, read: impl FnOnce() -> T) -> (T, Vec<String>) {
     if none() {
         return (read(), Vec::new());
     }
-    let state = state();
-    let kept = state.logs.get(path).map(|kept| kept.lines.iter().cloned().collect()).unwrap_or_default();
+    let _writes = writes(path);
+    let kept = state().logs.get(path).map(|kept| kept.lines.iter().cloned().collect()).unwrap_or_default();
     (read(), kept)
 }
 
-/// Keep `line`, which could not be added to the log at `path`.
-pub(crate) fn keep(path: &Path, line: &str) {
+/// Whether entries of the log at `path` wait to be saved.
+pub fn waiting(path: &Path) -> Option<Waiting> {
+    if none() {
+        return None;
+    }
+    state().logs.get(path).map(|kept| kept.waiting)
+}
+
+/// Keep `line`, which could not be added to the log at `path`; `full`, because the disk is.
+pub(crate) fn keep(path: &Path, line: &str, full: bool) {
     let mut state = state();
-    let kept = state.logs.entry(path.to_path_buf()).or_insert_with(|| Kept { existed: path.exists(), ..Kept::default() });
+    let kept = state.logs.entry(path.to_path_buf()).or_default();
+    kept.waiting.full = full;
     kept.push(line.to_owned(), MAX_BYTES);
     LOGS.store(state.logs.len(), Ordering::SeqCst);
     state.start();
+}
+
+/// Whether the chat of a log was deleted: the log is surely not there, and the list of chats, which is, does not name
+/// it. Any other error is a disk that is away for a while.
+fn deleted(path: &Path) -> bool {
+    let Ok(root) = super::root() else { return false };
+    let there = |path: &Path| path.try_exists().ok();
+    if !path.starts_with(&root) || there(path) != Some(false) || there(&root.join("sessions").join("index.json")) != Some(true) {
+        return false;
+    }
+    let name = |path: Option<&Path>| path.and_then(Path::file_name).and_then(|name| name.to_str()).map(str::to_owned);
+    let (Some(session), Some(file)) = (name(path.parent()), name(Some(path))) else { return false };
+    let tab = file.split('.').next().unwrap_or_default();
+    let (Ok(sessions), Ok(tabs)) = (index::load(), index::tab_state()) else { return false };
+    !sessions.iter().any(|entry| entry.id == session && entry.tab(tab).is_some())
+        && !tabs.closed.iter().any(|closed| closed.session_id == session && closed.tab.id == tab)
 }
 
 fn links() -> MutexGuard<'static, BTreeMap<(String, String), Link>> {
@@ -168,25 +229,20 @@ fn write_links() {
     }
 }
 
-impl State {
-    fn start(&mut self) {
-        if !self.trying {
-            self.trying = std::thread::Builder::new().name("unsaved-entries".into()).spawn(try_again).is_ok();
-        }
-    }
-}
-
-/// Try to save all that is kept, now: before the runtime ends, too.
-pub fn save_now() {
+/// Try to save all that is kept, now: before the runtime ends, too. Returns whether nothing is kept any more.
+pub fn save_now() -> bool {
     if !none() {
-        let mut state = state();
-        for path in state.logs.keys().cloned().collect::<Vec<_>>() {
-            if state.write(&path).is_ok() {
-                log::info!("saved what waited for {}", path.display());
+        let paths: Vec<PathBuf> = state().logs.keys().cloned().collect();
+        for path in paths {
+            if deleted(&path) {
+                state().forget(&path);
+            } else if let Err(error) = save_log(&path) {
+                log::debug!("{}: {error:#}", path.display());
             }
         }
     }
     write_links();
+    none() && links().is_empty()
 }
 
 /// Until nothing is kept any more.
@@ -205,7 +261,7 @@ fn try_again() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{append_line, append_line_durable, append_or_keep, last_seq, read_lines};
+    use crate::store::{append_line, append_line_durable, last_seq, read_lines};
     use std::fs;
 
     fn line(seq: u64) -> String {
@@ -244,13 +300,14 @@ mod tests {
         work(&path);
         assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 1, "still to be written");
         assert_eq!((seqs(&path), last_seq(&path).unwrap()), (vec![1, 2, 3], 3), "but read already");
+        assert_eq!(waiting(&path), Some(Waiting { full: false, cut: false }), "a folder that is away is no full disk");
         let mut tail = crate::summaries::TailLines::open(&path).unwrap();
         let newest: Vec<String> = std::iter::from_fn(|| tail.next_line().unwrap()).collect();
         assert_eq!(newest, [line(3), line(2), line(1)]);
 
         append_line(&path, &line(5)).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), format!("{}\n{}\n{}\n{}\n", line(1), line(2), line(3), line(5)));
-        assert_eq!(seqs(&path), [1, 2, 3, 5], "once each");
+        assert_eq!((seqs(&path), waiting(&path)), (vec![1, 2, 3, 5], None), "once each");
     }
 
     /// The index can be read and not written.
@@ -288,16 +345,64 @@ mod tests {
     }
 
     #[test]
-    fn a_deleted_chat_does_not_come_back() {
+    fn only_a_chat_that_was_deleted_loses_what_is_kept() {
+        let _home = crate::store::temp_home();
+        let root = crate::store::root().unwrap();
+        let session: index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "s", "projectPath": root, "cwd": root, "title": "T", "created": "now", "modified": "now",
+            "tabs": [{ "id": "t", "harness": "claude", "model": "", "created": "now" }]
+        }))
+        .unwrap();
+        index::save(std::slice::from_ref(&session)).unwrap();
+        let path = crate::store::log_path("s", "t").unwrap();
+        keep(&path, &line(1), true);
+        // Its folder does not answer, and the chat is still in the list.
+        let (folder, away) = (path.parent().unwrap(), root.join("away"));
+        fs::rename(folder, &away).unwrap();
+        assert!(!save_now() && waiting(&path).is_some());
+        assert!(save_log(&path).is_err());
+        fs::rename(&away, folder).unwrap();
+        save_log(&path).unwrap();
+        assert_eq!(seqs(&path), [1]);
+
+        keep(&path, &line(2), true);
+        fs::remove_dir_all(folder).unwrap();
+        // The list cannot be read: nobody knows.
+        let list = root.join("sessions").join("index.json");
+        fs::rename(&list, &away).unwrap();
+        save_now();
+        assert!(waiting(&path).is_some());
+        fs::rename(&away, &list).unwrap();
+        index::save(&[]).unwrap();
+        save_now();
+        assert!(waiting(&path).is_none() && !path.exists());
+    }
+
+    /// Writers of one log that is full and free in turns: every line once, each writer's in its order.
+    #[test]
+    fn many_writers_and_a_disk_that_comes_and_goes_lose_and_double_nothing() {
         let (_dir, path) = log();
-        append_or_keep(&path, &line(1));
-        fail(&path);
-        append_or_keep(&path, &line(2));
-        work(&path);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
-        state().write(&path).unwrap();
-        assert!(!path.exists());
-        assert!(with(&path, || ()).1.is_empty());
+        std::thread::scope(|scope| {
+            for writer in 0..4u64 {
+                let path = &path;
+                scope.spawn(move || (0..50).for_each(|n| append_or_keep(path, &line(writer * 1000 + n))));
+            }
+            for _ in 0..20 {
+                // On Windows it can't be moved in the moment it is written to.
+                let (chats, away) = (path.ancestors().nth(2).unwrap(), path.ancestors().nth(3).unwrap().join("away"));
+                if fs::rename(chats, &away).is_ok() {
+                    std::thread::yield_now();
+                    while fs::rename(&away, chats).is_err() {}
+                }
+                let _ = seqs(&path);
+            }
+        });
+        save_log(&path).unwrap();
+        let all = seqs(&path);
+        for writer in 0..4 {
+            let mine: Vec<u64> = all.iter().copied().filter(|seq| seq / 1000 == writer).collect();
+            assert_eq!(mine, (writer * 1000..writer * 1000 + 50).collect::<Vec<_>>());
+        }
     }
 
     #[test]
@@ -307,6 +412,7 @@ mod tests {
             kept.push(line(seq), 27);
         }
         assert_eq!(kept.lines, [line(7), line(8), line(9)]);
+        assert!(kept.waiting.cut, "and it is said that some are gone");
         assert_eq!(kept.bytes, 27);
         kept.push("x".repeat(100), 27);
         assert_eq!(kept.lines.len(), 1, "the newest is kept, however long");

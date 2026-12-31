@@ -319,7 +319,7 @@ fn shrink_payload_for_wire(payload: &mut crate::events::Payload, max: usize) {
             Delta::InputDelta { partial_json, .. } => {
                 *partial_json = bounded_text(std::mem::take(partial_json), max).0;
             }
-            Delta::BlockStart { .. } | Delta::BlockStop { .. } => {}
+            Delta::BlockStart { .. } | Delta::BlockStop { .. } | Delta::Unsaved { .. } => {}
         },
         _ => {}
     }

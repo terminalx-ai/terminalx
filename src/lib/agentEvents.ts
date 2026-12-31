@@ -6,6 +6,7 @@ import { noteStatusChange } from "@/lib/notify";
 import { noteLocalComposerProgress } from "./composerSends";
 import { refreshSessionRowSoon, syncSessionTabStatus } from "./sessionRowStatus";
 import { onAppResume } from "@/lib/appResume";
+import { noteUnsaved } from "@/lib/unsavedChats";
 import { contextMaxForUsage, type AgentEvent, type BlockRef, type LiveText } from "@/types/events";
 import { replaceUsageEventInPlace } from "@terminalx/portable/transcript";
 import type { SessionEntry, TabStatus } from "@/types/session";
@@ -469,7 +470,7 @@ function retirePreviews(log: TabLog, p: AgentEvent["payload"], late = false) {
   }
 }
 
-type Piece = Extract<AgentEvent["payload"], { type: "delta" }>;
+type Piece = Exclude<Extract<AgentEvent["payload"], { type: "delta" }>, { delta: "unsaved" }>;
 
 /** Add one piece of a running answer to the previews. */
 function applyPiece(log: TabLog, p: Piece, messageTs?: string) {
@@ -533,6 +534,7 @@ export function holdPieces(sessionId: string, tabId: string) {
 
 /** Keep a piece for `showLiveText` without showing it yet. */
 export function holdPiece(ev: AgentEvent) {
+  if (noteUnsaved(ev)) return;
   logs.get(key(ev.sessionId, ev.tabId))?.heldPieces?.push(ev);
 }
 
@@ -560,7 +562,9 @@ export function showLiveText(sessionId: string, tabId: string, live: LiveText | 
     stream: live.blocks.map((b) => ({ ref: b.block, kind: b.kind, text: b.text, partialJson: "", done: false, ts: b.messageTs, startedAt: Date.now() })),
   };
   for (const ev of later) {
-    if (ev.payload.type === "delta") applyPiece(joined, ev.payload, ev.messageTs);
+    if (ev.payload.type === "delta") {
+      if (ev.payload.delta !== "unsaved") applyPiece(joined, ev.payload, ev.messageTs);
+    }
     else retirePreviews(joined, ev.payload);
   }
   const same = (a: StreamBlock, b: StreamBlock) => a.kind === b.kind && sameBlock(a.ref, b.ref);
@@ -610,6 +614,7 @@ function noteProgress(log: StoredLog, sessionId: string, tabId: string, ev: Agen
 }
 
 export function applyEvent(ev: AgentEvent) {
+  if (noteUnsaved(ev)) return;
   const k = key(ev.sessionId, ev.tabId);
   const log = getLog(k);
   const p = ev.payload;
@@ -625,7 +630,7 @@ export function applyEvent(ev: AgentEvent) {
   ) {
     refreshSessionRowSoon(ev.sessionId);
   }
-  if (p.type === "delta") {
+  if (p.type === "delta" && p.delta !== "unsaved") {
     if (ev.subagent) {
       if (progressed) touch(k);
       return; // one preview per tab; subagent output is drawn from committed events

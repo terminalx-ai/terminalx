@@ -1945,7 +1945,9 @@ impl Guest {
 
     fn retain(&self, record: &mut Record) -> Result<()> {
         let (session, tab) = worker(&record.task)?;
-        let log = fs::read(crate::store::log_path(&session, &tab)?)?;
+        let log = crate::store::log_path(&session, &tab)?;
+        crate::store::unsaved::save_log(&log)?;
+        let log = fs::read(log)?;
         self.keep(record, "transcript.jsonl", "application/x-ndjson", &log)?;
         let output = record.task.outcome.clone().unwrap_or_default();
         self.keep(record, "outcome.txt", "text/plain", output.as_bytes())?;
