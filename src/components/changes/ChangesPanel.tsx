@@ -648,7 +648,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
       {turnReview ? (
         <div
           data-testid="turn-review-header"
-          className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background px-2 py-1.5"
+          className="flex shrink-0 flex-wrap items-center gap-1.5 bg-background px-2 py-1.5"
         >
           <div className="flex min-w-36 flex-1 items-center gap-1.5">
             <div className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-xs">
@@ -667,7 +667,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
               </button>
             </div>
             {turnSearchOpen && (
-              <div className="flex min-w-0 flex-1 basis-28 max-w-52 items-center gap-1 rounded-[8px] border border-hairline bg-well/60 px-2 py-0.5 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/15">
+              <div className="flex min-w-0 flex-1 basis-28 max-w-52 items-center gap-1 tx-search rounded-[8px] px-2 py-0.5 transition-colors focus-within:ring-2 focus-within:ring-ring/40">
                 <Search aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                 <input
                   type="text"
@@ -714,7 +714,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
           </div>
         </div>
       ) : (
-        <div data-testid="changes-header" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background px-2.5 py-1.5">
+        <div data-testid="changes-header" className="flex shrink-0 flex-wrap items-center gap-1.5 bg-background px-2.5 py-1.5">
           <div className="flex min-w-[11.5rem] flex-1 items-center gap-1.5">
             {listable && diffViewMode === "combined" && (
               <WithTooltip label="Back to the file list">
@@ -734,7 +734,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
         </div>
       )}
       {!turnReview && behindTotal > 0 && source.canWrite && branchStep?.state !== "behind" && (
-        <div data-testid="pull-latest-banner" className="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-1.5 text-xs">
+        <div data-testid="pull-latest-banner" className="flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs">
           <ArrowDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate text-foreground">
             Pull latest from <span className="font-mono font-medium">{pullTargetLabel}</span>{" "}
@@ -746,7 +746,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
         </div>
       )}
       {pullNotice && (
-        <div role="status" className="flex shrink-0 items-center gap-1.5 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground">
+        <div role="status" className="flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs text-muted-foreground">
           <CheckCircle2 aria-hidden className="size-3 shrink-0 text-add" />
           <span className="min-w-0 truncate">{pullNotice}</span>
         </div>
@@ -804,7 +804,7 @@ function ReviewThreadsFooter({ view }: { view: ThreadView }) {
   const counts = threadCounts(view.snapshot?.threads ?? []);
   if (!counts.open && !counts.resolved) return null;
   return <button type="button" data-testid="changes-review-threads" onClick={() => showPanelTab("branch")}
-    className="flex min-w-0 shrink-0 items-center gap-2 border-t border-hairline px-3 py-2 text-start text-xs text-muted-foreground outline-none hover:bg-veil hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
+    className="flex min-w-0 shrink-0 items-center gap-2 px-3 py-2 text-start text-xs text-muted-foreground outline-none hover:bg-veil hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
     <MessageSquare aria-hidden className="size-3.5 shrink-0" />
     <span className="min-w-0 truncate text-foreground">{counts.open ? `${counts.open} open ${counts.open === 1 ? "thread" : "threads"} on #${view.pr.number}` : `All threads on #${view.pr.number} resolved`}</span>
     {counts.open > 0 && counts.resolved > 0 && <span className="shrink-0 tabular-nums">{counts.resolved} resolved</span>}

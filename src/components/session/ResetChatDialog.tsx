@@ -252,7 +252,7 @@ export function ResetChatDialog({
                 <div
                   role="status"
                   data-testid="reset-running-notice"
-                  className="rounded-lg border border-warning/30 px-3 py-2 text-xs text-foreground"
+                  className="rounded-lg px-3 py-2 text-xs text-foreground bg-warning/8"
                 >
                   The agent is working. It is interrupted first.
                 </div>
@@ -261,7 +261,7 @@ export function ResetChatDialog({
           )}
 
           {overlap && overlap.length > 0 && (
-            <div role="alert" className="rounded-lg border border-warning/30 p-3 text-xs">
+            <div role="alert" className="rounded-lg p-3 text-xs bg-warning/8">
               <p>
                 {overlap.length === 1 ? "This file was" : `${overlap.length} files were`} changed by another chat or by hand since {undo ? "the reset" : "this turn"}:
               </p>

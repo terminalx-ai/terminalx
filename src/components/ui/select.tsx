@@ -662,7 +662,7 @@ export function OnyxTimePicker({
               <button
                 type="button"
                 onClick={commitCustom}
-                className="h-7 shrink-0 rounded-lg border border-hairline bg-card px-2 text-2xs font-medium text-foreground transition-colors hover:border-hairline-strong hover:bg-surface-hover"
+                className="tx-control h-7 shrink-0 rounded-lg px-2 text-2xs font-medium text-foreground transition-colors"
               >
                 Set
               </button>

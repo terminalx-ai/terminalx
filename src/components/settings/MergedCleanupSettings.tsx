@@ -179,17 +179,17 @@ function RemovedList({ changes }: { changes: number }) {
     <RegisteredSetting setting="storage.removed"><div data-testid="merged-cleanup-records">
       <h3 className="mb-2 text-xs font-medium text-foreground">Removed automatically</h3>
       {hosts === null ? (
-        <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5">
+        <div className="tx-quiet overflow-hidden rounded-xl px-4 py-3.5">
           <p className="text-xs text-muted-foreground">Looking…</p>
         </div>
       ) : null}
       {hosts !== null && rows.length === 0 ? (
-        <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5">
+        <div className="tx-quiet overflow-hidden rounded-xl px-4 py-3.5">
           <p className="text-xs text-muted-foreground">Nothing has been removed yet.</p>
         </div>
       ) : null}
       {rows.length > 0 ? (
-        <ul aria-label="Workspaces removed after their pull request merged" className="flex flex-col divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+        <ul aria-label="Workspaces removed after their pull request merged" className="tx-quiet flex flex-col divide-y divide-hairline overflow-hidden rounded-xl">
           {(all ? rows : rows.slice(0, LISTED)).map(({ host, record }) => {
             const result = said[record.id];
             return (
@@ -328,7 +328,7 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
         <h3 id="merged-cleanup-title" className="mb-2 text-xs font-medium text-foreground">
           When a pull request is merged
         </h3>
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:px-4 [&>[data-setting-id]>div]:py-3.5">
+        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:px-4 [&>[data-setting-id]>div]:py-3.5">
           <RegisteredSetting setting="storage.mergedCleanup"
             control={<Switch aria-label="Delete a workspace once its pull request is merged" checked={settings.enabled} disabled={!ready} onCheckedChange={(enabled) => save({ enabled })} />}
           />
@@ -359,7 +359,7 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
 
       {projects.length + cloud.length > 0 ? (
         <SettingsFold title="By project" note="Projects that should do it differently">
-          <RegisteredSetting setting="storage.projects"><ul aria-label="Projects" className="flex flex-col divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+          <RegisteredSetting setting="storage.projects"><ul aria-label="Projects" className="tx-quiet flex flex-col divide-y divide-hairline overflow-hidden rounded-xl">
             {projects.map((project) => (
               <ProjectChoice
                 key={project.path}

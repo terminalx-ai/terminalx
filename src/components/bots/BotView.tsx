@@ -436,7 +436,7 @@ function PageActions({ children }: { children: ReactNode }) {
 /** Something the person asked for failed: why, and the way to ask again. */
 function FailureStrip({ failure, onDismiss, onFailed }: { failure: Failure; onDismiss?: () => void; onFailed?: (message: string) => void }) {
   return (
-    <div className="flex shrink-0 items-start gap-2 border-b border-hairline px-4 py-2" data-testid="bot-failure">
+    <div className="flex shrink-0 items-start gap-2 px-4 py-2" data-testid="bot-failure">
       <MachineHostError error={failure.message} onRestarted={() => (failure.retry ? failure.retry() : onDismiss?.())} onFailed={onFailed} className="min-w-0 flex-1 py-1 text-xs break-words" />
       {failure.retry && !restartRequired(failure.message) && <Button size="xs" variant="secondary" onClick={failure.retry} data-testid="bot-failure-retry">Try again</Button>}
       {onDismiss && <Button size="icon-xs" variant="ghost" aria-label="Dismiss" onClick={onDismiss}><X /></Button>}
@@ -665,7 +665,7 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
     <div
       role="status"
       className={cn(
-        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-4 py-2",
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2",
       )}
     >
       <Pause className={cn("size-4 shrink-0", asked ? "text-warning" : "text-muted-foreground")} />

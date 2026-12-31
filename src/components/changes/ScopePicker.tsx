@@ -41,7 +41,7 @@ export function scopeName(choice: ChangesChoice, checkpoint: TurnCheckpoint | un
   }
 }
 
-const triggerClass = "flex h-7 min-w-0 max-w-full shrink items-center gap-1 rounded-md border border-hairline px-2 text-xs whitespace-nowrap outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-selected";
+const triggerClass = "flex h-7 min-w-0 max-w-full shrink items-center gap-1 rounded-md px-2 text-xs whitespace-nowrap outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-selected";
 const panelClass = "z-(--z-menu) max-h-[min(560px,var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-lg bg-popover p-1 text-popover-foreground shadow-surface hairline animate-fade-in scrollbar-thin";
 
 type Summary = { count: number; additions: number; deletions: number };
@@ -141,7 +141,7 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
           <span className="truncate font-mono" title={currentBranch ?? undefined}>{currentBranch ?? "—"}</span>
           <span className="text-faint">Target branch</span>
           <button type="button" aria-label="Change target branch" onClick={() => { setOpen(false); onPickTarget(); }}
-            className="flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-hairline bg-veil-raised px-2 text-left font-mono outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40">
+            className="tx-control flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-left font-mono outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
             <GitBranch aria-hidden className="size-3 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate">{choice.target ?? target ?? "Automatic"}</span>
             <ChevronsUpDown aria-hidden className="size-3 shrink-0 text-faint" />

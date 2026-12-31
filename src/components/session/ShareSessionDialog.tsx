@@ -438,7 +438,7 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
                 </DialogDescription>
               </span>
             </DialogHeader>
-            <ul className="mb-5 flex flex-col divide-y divide-hairline rounded-xl bg-well hairline" data-testid="share-terms">
+            <ul className="tx-quiet mb-5 flex flex-col divide-y divide-hairline rounded-xl" data-testid="share-terms">
               <ShareTerm icon={<Eye />} title="Guests can watch">They see the transcript and terminal so far.</ShareTerm>
               <ShareTerm icon={<Terminal />} title="A driver can act">They can have the agent change files and run commands on this computer.</ShareTerm>
               <ShareTerm icon={<Link2 />} title="The link is the key">Anyone signed in with it can ask to join. While Approve each person is on, each waits until you admit them.</ShareTerm>
@@ -493,7 +493,7 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
                   <SecretLink key={link.id} link={link} revoke={() => void run(() => changeShare(sessionId, "revoke", { linkId: link.id, removeGuests: true }))} />
                 ) : (
                   <>
-                    <div className="flex size-[180px] items-center justify-center self-center rounded-xl border border-dashed border-hairline-strong bg-well p-4 text-center text-xs leading-4 text-faint">
+                    <div className="tx-quiet flex size-[180px] items-center justify-center self-center rounded-xl p-4 text-center text-xs leading-4 text-faint">
                       The link and its QR code appear here once it is made.
                     </div>
                     {/* The session's permissions, beside the link that shares it: a tab where nothing asks (Bypass, or Codex

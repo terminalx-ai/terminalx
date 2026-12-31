@@ -1981,7 +1981,7 @@ export function Composer({
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
     <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 @max-[520px]:px-3.5" data-tab-composer={tab.id}>
       {disabledReason && (
-        <div className="mb-2 flex items-start gap-2 rounded-md border border-warning/35 px-3 py-2 text-xs text-warning">
+        <div className="mb-2 flex items-start gap-2 rounded-md px-3 py-2 text-xs text-warning bg-warning/8">
           <span className="min-w-0 flex-1">{disabledReason}</span>
           {onStopFirst && <Button size="xs" variant="outline" className="shrink-0" onClick={onStopFirst}>Stop session</Button>}
           {onDismissDisabledReason && (
@@ -2066,7 +2066,7 @@ export function Composer({
       )}
       <div
         className={cn(
-          "relative rounded-composer border-[0.5px] border-hairline-strong bg-composer px-3 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
+          "relative rounded-composer border border-hairline-strong bg-composer px-3 pt-3 pb-2.5 shadow-(--shadow-composer) transition-[border-color,box-shadow] focus-within:border-foreground/20",
           isPlanMode && "border-info/45 bg-[color-mix(in_oklab,var(--color-composer)_96%,var(--color-info)_4%)] focus-within:border-info/60",
           (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
           attach.dragging && "border-accent/60 ring-2 ring-inset ring-accent/35",
@@ -2080,7 +2080,7 @@ export function Composer({
         {isPlanMode && canPlanMode && (
           <div
             data-testid="composer-plan-mode-banner"
-            className="mb-2 flex items-center justify-between gap-2 border-b border-info/20 pb-2 text-xs text-info"
+            className="mb-2 flex items-center justify-between gap-2 text-xs text-info"
           >
             <span className="flex min-w-0 items-center gap-1.5 font-medium">
               <Eye aria-hidden className="size-3.5 shrink-0 text-info" />
@@ -2092,7 +2092,7 @@ export function Composer({
               disabled={!canExitPlanMode}
               title={modeLock ?? undefined}
               onClick={exitPlanMode}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-info/30 bg-info/10 px-2 py-0.5 text-2xs font-medium text-info transition-colors outline-none hover:bg-info/18 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-info/10 px-2 py-0.5 text-2xs font-medium text-info transition-colors outline-none hover:bg-info/18 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
             >
               <span>Exit plan mode</span>
               {planShortcutHint && <span className="font-mono text-2xs text-info/75">{planShortcutHint}</span>}
@@ -2214,7 +2214,7 @@ export function Composer({
             {expandedPasteId && pasteChips.some((chip) => chip.id === expandedPasteId) && (
               <pre
                 data-testid="paste-chip-preview"
-                className="max-h-32 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-surface-subtle/75 p-2 font-mono text-2xs text-muted-foreground whitespace-pre-wrap break-words"
+                className="tx-quiet max-h-32 overflow-auto scrollbar-thin rounded-control p-2 font-mono text-2xs text-muted-foreground whitespace-pre-wrap break-words"
               >
                 {pasteChips.find((chip) => chip.id === expandedPasteId)?.preview}
               </pre>
@@ -2280,7 +2280,7 @@ export function Composer({
         )}
         {oversizedText !== null && (
           <div
-            className="mb-1 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-pill-warning-fg ring-1 ring-inset ring-pill-warning-border"
+            className="mb-1 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-pill-waiting-fg bg-pill-waiting-bg"
             role="alert"
             data-testid="composer-oversized-notice"
           >

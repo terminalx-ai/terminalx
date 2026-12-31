@@ -296,7 +296,7 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
           )}
         </DialogScrollArea>
         <div className="shrink-0 px-5 pb-4 pt-3">
-          <div className="overflow-hidden rounded-lg border border-border bg-raised" data-agent-config-preview>
+          <div className="tx-quiet overflow-hidden rounded-lg" data-agent-config-preview>
             <div className="flex h-8 items-center gap-2 border-b border-hairline px-3 text-xs text-muted-foreground">
               Preview · what will be written
               <span className="ml-auto flex items-center gap-2">
@@ -335,7 +335,7 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
             </p>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2 border-t border-hairline px-5 py-3">
+        <div className="flex shrink-0 items-center gap-2 px-5 py-3">
           <div className="flex items-start gap-2 text-xs text-faint">
             <Info aria-hidden className="mt-[3px] size-3.5 shrink-0" />
             <div>Agents pick up the change in new tabs.</div>

@@ -394,7 +394,7 @@ export function SecretRequestCard({
                 {scopes.map((scope) => (
                   <span
                     key={scope}
-                    className="rounded-control border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-2xs text-foreground"
+                    className="tx-quiet rounded-control px-2 py-0.5 font-mono text-2xs text-foreground"
                   >
                     {escapeUntrusted(scope)}
                   </span>
@@ -406,7 +406,7 @@ export function SecretRequestCard({
 
         <p
           id={`${id}-disclosure`}
-          className="mt-3.5 flex items-start gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+          className="tx-quiet mt-3.5 flex items-start gap-2 rounded-control px-3 py-2 text-xs leading-relaxed text-muted-foreground"
         >
           <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span>
@@ -465,7 +465,7 @@ export function SecretRequestCard({
 
 function SegmentPill({ label, value }: { label: string; value: string }) {
   return (
-    <span className="inline-flex max-w-full items-center gap-1 rounded-control border border-border-subtle bg-surface-subtle px-2 py-0.5">
+    <span className="tx-quiet inline-flex max-w-full items-center gap-1 rounded-control px-2 py-0.5">
       <span className="text-faint">{label}</span>
       <span className="truncate font-mono text-foreground">{escapeUntrusted(value)}</span>
     </span>
@@ -479,7 +479,7 @@ function DetailCode({ label, value }: { label: string; value: string }) {
       <dd className="mt-0.5">
         <code
           dir="ltr"
-          className="block whitespace-pre-wrap rounded-control border border-border-subtle bg-well px-2.5 py-1.5 font-mono text-xs text-foreground [overflow-wrap:anywhere] [unicode-bidi:isolate]"
+          className="tx-quiet block whitespace-pre-wrap rounded-control px-2.5 py-1.5 font-mono text-xs text-foreground [overflow-wrap:anywhere] [unicode-bidi:isolate]"
         >
           {escapeUntrusted(value)}
         </code>

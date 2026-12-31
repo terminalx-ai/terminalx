@@ -168,7 +168,7 @@ export function OrganizationSettings({ organization, page = "general", onDeleted
           </div></RegisteredSetting>
           <RegisteredSetting setting="organizations.console" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationConsoleLink organizationId={organization.id} organizationName={name} member={member} /></div></RegisteredSetting>
           <RegisteredSetting setting="organizations.workStatus" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationWorkStatusSettings key={organization.id} organization={organization} /></div></RegisteredSetting>
-          {!active && <RegisteredSetting setting="organizations.activate"><div className="rounded-lg border border-hairline p-3" data-testid="organization-settings-inactive">
+          {!active && <RegisteredSetting setting="organizations.activate"><div className="tx-quiet rounded-lg p-3" data-testid="organization-settings-inactive">
             <div className="text-sm font-medium">Other settings of {name}</div>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               {member ? "Diagnostics" : "Members, compute, GitHub, VM settings, environment, diagnostics and teardown"} of {name} are changed while it is your {activeLabel}.

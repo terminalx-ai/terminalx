@@ -247,7 +247,7 @@ export function ConfigureEnvironmentWithAgent({
       )}
 
       {stage.kind === "confirm" && (
-        <div className="flex flex-col gap-2 rounded-md border border-hairline p-2" aria-label="Before the machine starts">
+        <div className="tx-quiet flex flex-col gap-2 rounded-md p-2" aria-label="Before the machine starts">
           <ul className="flex list-disc flex-col gap-0.5 pl-4 text-xs">
             <li>
               This starts a cloud machine on the organization's {name} account. {name} bills that account for it: about {formatMicros(stage.offer.quote.activeHourlyMicros, stage.offer.quote.currency)} an hour
@@ -302,7 +302,7 @@ export function ConfigureEnvironmentWithAgent({
       )}
 
       {stage.kind === "running" && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline p-2" role="status">
+        <div className="tx-quiet flex flex-wrap items-center gap-2 rounded-md p-2" role="status">
           <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
           <p className="min-w-0 flex-1 text-xs">{phaseText(stage.phase)}</p>
           <Button size="sm" variant="outline" disabled={stage.phase.step === "stopping"} onClick={cancelEnvironmentRun}>
@@ -312,7 +312,7 @@ export function ConfigureEnvironmentWithAgent({
       )}
 
       {stage.kind === "review" && (
-        <div className="flex flex-col gap-3 rounded-md border border-hairline p-2" aria-label="Proposed recipe">
+        <div className="tx-quiet flex flex-col gap-3 rounded-md p-2" aria-label="Proposed recipe">
           <p className="text-xs">
             The agent's proposal, against the current template (revision {stage.baseRevision}). {machineSentence(stage.result.machine)} {checkSummary(stage.result.observations)}
           </p>
@@ -354,7 +354,7 @@ export function ConfigureEnvironmentWithAgent({
             const expired = (workspace.preparation?.stopAfter ?? 0) <= Date.now();
             const running = workspace.state === "ready" || workspace.state === "provisioning";
             return (
-              <li key={workspace.id} className="rounded-md border border-hairline p-2 text-xs">
+              <li key={workspace.id} className="tx-quiet rounded-md p-2 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="min-w-0">
                     <span className="font-medium">Preparation machine</span>

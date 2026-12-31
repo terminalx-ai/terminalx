@@ -150,7 +150,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     const stop = <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={busy} onClick={pressed(onStop)}>Stop session</Button>;
     return <section aria-label="Session recovery" className={placement === "composer"
       ? "mx-auto mb-2 flex max-h-[60vh] w-full max-w-[var(--conversation-max-width,780px)] shrink-0 flex-col gap-2.5 overflow-auto px-6 @max-[520px]:px-3.5"
-      : "flex max-h-[50vh] shrink-0 flex-col gap-2.5 overflow-auto border-b border-border-subtle p-3.5"}>
+      : "flex max-h-[50vh] shrink-0 flex-col gap-2.5 overflow-auto p-3.5"}>
       {asks.map((ask, i) => {
         const aside = i === asks.length - 1 ? stop : null;
         return <div key={ask.requestId}>{ask.kind === "permission" && ask.toolName === "ExitPlanMode"

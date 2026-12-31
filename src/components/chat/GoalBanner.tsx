@@ -46,7 +46,7 @@ export function GoalBanner({ goal, onCommand, onEdit }: {
 
   return (
     <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 px-6 pt-3 pb-1 @max-[520px]:px-3.5">
-      <section aria-label="Codex goal" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-pill-working-border bg-pill-working-bg/50 px-4 py-3">
+      <section aria-label="Codex goal" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel bg-pill-working-bg/50 px-4 py-3">
         <Target aria-hidden className="size-[15px] shrink-0 text-info" />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2 text-xs">

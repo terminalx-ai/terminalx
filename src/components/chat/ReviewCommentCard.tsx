@@ -43,7 +43,7 @@ export function ReviewCommentCard({ call, comment, linkContext }: { call: ToolCa
       {state !== "failed" && <p className="max-w-[70ch] text-sm whitespace-pre-wrap text-foreground wrap-anywhere select-text">{comment.note}</p>}
       {comment.lineText && (
         <Fold label={`Quoted lines${truncated ? ` (preview of ${count} ${count === 1 ? "line" : "lines"})` : ""}`} lazy className="mt-1">
-          <pre className="max-h-48 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere select-text hairline">{quote}</pre>
+          <pre className="tx-quiet max-h-48 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere select-text">{quote}</pre>
         </Fold>
       )}
     </ToolStep>

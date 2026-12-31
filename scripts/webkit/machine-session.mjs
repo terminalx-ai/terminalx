@@ -254,7 +254,7 @@ for (const colorScheme of ["light", "dark"]) {
     const items = await hub.getByRole("navigation", { name: "Right panel actions" }).getByRole("button").evaluateAll((buttons) => buttons.map((button) => ({ text: button.textContent.trim(), enabled: !button.disabled })));
     await shoot(page, `21.08-new-tab-menu-${colorScheme}`);
     failed += report(`side panel's + (${colorScheme})`, {
-      "it is the session's overview": await hub.getByText("Overview", { exact: true }).isVisible(),
+      "it opens with a search, the rest of its actions beside it": await hub.getByTestId("hub-search-input").isVisible() && await hub.getByTestId("hub-overflow-menu").isVisible(),
       "it offers a terminal": items.some((item) => /^Terminal/.test(item.text) && item.enabled),
       "no browser page, computer or Local VM can be opened": !items.some((item) => item.enabled && /Browser|Computer|Local VM/i.test(item.text)),
     }, { items });

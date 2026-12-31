@@ -185,7 +185,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
 
   if (!view || !draft) {
     return (
-      <div className="rounded-lg border border-hairline p-3">
+      <div className="tx-quiet rounded-lg p-3">
         <div className="text-sm font-medium">Cloud compute</div>
         {loading ? (
           <div className="tx-late mt-2 flex items-center gap-2 text-xs text-muted-foreground">
@@ -277,7 +277,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
     });
 
   return (
-    <div className="rounded-lg border border-hairline p-3">
+    <div className="tx-quiet rounded-lg p-3">
       <div className="flex items-center justify-between">
         <div className="text-sm font-medium">Cloud compute</div>
         <Button variant="ghost" size="icon-xs" aria-label="Refresh cloud compute" disabled={loading} onClick={() => void load()}>
@@ -304,12 +304,12 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
         <span>Running {usageText(counts.running, effectiveRunningLimit(view))}</span>
       </div>
       {policy.provisioningPaused && (
-        <p className="mt-2 rounded-md border border-warning/30 bg-warning/5 p-2 text-xs" role="status">
+        <p className="mt-2 rounded-md bg-warning/5 p-2 text-xs" role="status">
           New VMs are paused{policy.pausedReason ? `: ${policy.pausedReason}` : ""}. Existing VMs keep running and billing.
         </p>
       )}
       {(policy.computeSuspendedReason || usage?.managedCompute?.computeSuspendedReason) && (
-        <p className="mt-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive" role="alert" data-testid="compute-suspended-banner">
+        <p className="mt-2 rounded-md bg-destructive/10 p-2 text-xs text-destructive" role="alert" data-testid="compute-suspended-banner">
           TerminalX compute is suspended for this organization: {policy.computeSuspendedReason || usage?.managedCompute?.computeSuspendedReason}
         </p>
       )}
@@ -552,7 +552,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
 function ManagedComputePanel({ summary, organizationId }: { summary: ManagedComputeUsageSummary; organizationId: string | null }) {
   const runningShare = summary.runningHoursIncluded > 0 ? Math.min(100, Math.round((summary.runningHoursUsed / summary.runningHoursIncluded) * 100)) : 100;
   return (
-    <div className="rounded-md border border-hairline bg-well p-2.5 text-xs" aria-label="TerminalX compute hour pool" data-testid="managed-compute-usage">
+    <div className="tx-quiet rounded-md p-2.5 text-xs" aria-label="TerminalX compute hour pool" data-testid="managed-compute-usage">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium text-foreground">TerminalX compute</span>
         <span className="rounded bg-add/15 px-1.5 py-0.5 text-xs text-add">Managed · No cloud account needed</span>

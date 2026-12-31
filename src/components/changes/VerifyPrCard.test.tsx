@@ -1,5 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import type {
   PrCommentPublication,
   SuggestedVerifyPlan,
@@ -33,6 +34,8 @@ vi.mock("@/lib/verifyPr", async (importOriginal) => {
     },
   };
 });
+
+const render = (ui: Parameters<typeof rtlRender>[0]) => rtlRender(ui, { wrapper: TooltipProvider });
 
 vi.mock("@/lib/externalUrl", () => ({
   openExternalWebUrl: mocks.openExternalWebUrl,

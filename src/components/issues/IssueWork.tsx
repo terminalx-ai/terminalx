@@ -169,5 +169,5 @@ export function TakenIssueDialog({
 export function SessionIssueWork({ session, sessions, className }: { session: SessionEntry; sessions: SessionEntry[]; className?: string }) {
   const { workers, now } = useOthersOnIssue(session, sessions);
   if (!workers.length) return null;
-  return <IssueWorkChip workers={workers} now={now} className={cn("h-6 items-center rounded-md bg-veil-raised px-1.5 text-2xs hairline", className)} />;
+  return <IssueWorkChip workers={workers} now={now} className={cn("tx-quiet h-6 items-center rounded-md px-1.5 text-2xs", className)} />;
 }

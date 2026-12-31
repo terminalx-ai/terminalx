@@ -96,7 +96,7 @@ function Confirmation({ organization, contextRevision, unavailableReason, pendin
   };
 
   return (
-    <section className="rounded-lg border border-destructive/30 p-3" aria-label={text.title}>
+    <section className="rounded-lg p-3 bg-destructive/8" aria-label={text.title}>
       <h4 className="text-sm font-medium">{text.title}</h4>
       <p className="mt-1 text-xs text-muted-foreground">{text.warning(organization.name)}</p>
       {cleanupQueued ? <p role="status" className="mt-2 text-xs">{text.pending}</p> : unavailableReason ? <p className="mt-2 text-xs text-muted-foreground">{unavailableReason}</p> : (

@@ -131,7 +131,7 @@ export function RoutingTableSettings({ settings, project, save }: {
           <RotateCcw />{project ? "Follow the defaults" : "Reset to defaults"}
         </Button>
       </div>
-      <div role="table" aria-label="Routing table" className="rounded-lg bg-well hairline">
+      <div role="table" aria-label="Routing table" className="tx-quiet rounded-lg">
         <div role="row" className={cn("grid items-center gap-x-3 border-b border-hairline px-4 py-2", grid)}>
           <div role="columnheader" className={kicker}>Kind</div>
           <div role="columnheader" className={cn(kicker, "hidden @[860px]/routing:block")}>Used for</div>

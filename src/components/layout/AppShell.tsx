@@ -663,18 +663,11 @@ export function AppShell() {
 
             <div
               data-inset-sheet-frame
-              className={cn(
-                "flex min-h-0 min-w-0 flex-1",
-                !zenMode && "p-(--card-gap,8px)",
-              )}
+              className="flex min-h-0 min-w-0 flex-1"
             >
               <div
                 data-inset-sheet
-                className={cn(
-                  "relative flex min-h-0 min-w-0 flex-1 overflow-clip bg-background",
-                  !zenMode &&
-                    "rounded-[var(--card-radius,12px)] shadow-[var(--shadow-sheet,inset_0_0_0_0.5px_var(--card-edge,var(--border)))] after:pointer-events-none after:absolute after:inset-0 after:z-10 after:rounded-[var(--card-radius,12px)] after:shadow-[var(--shadow-sheet,inset_0_0_0_0.5px_var(--card-edge,var(--border)))]",
-                )}
+                className="relative flex min-h-0 min-w-0 flex-1 overflow-clip bg-background"
               >
             {machineSession ? (
               // A machine's session in the same SessionView as a local or cloud one (PRO-347, 21.08).

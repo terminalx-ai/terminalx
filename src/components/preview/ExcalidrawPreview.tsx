@@ -435,7 +435,7 @@ export function ExcalidrawPreview({
     >
       <div
         data-testid="excalidraw-toolbar"
-        className="flex h-9 shrink-0 items-center gap-1.5 border-b border-hairline px-2.5 text-xs"
+        className="flex h-9 shrink-0 items-center gap-1.5 px-2.5 text-xs"
       >
         <div className="ml-auto flex items-center gap-1">
           {fitMode ? null : (

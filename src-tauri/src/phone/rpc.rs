@@ -9654,10 +9654,13 @@ mod tests {
         // Only the author's row: a reviewer in its own session has none, nor has any other.
         assert!(row("s-reviewer").get("pipeline").is_none() && row("s-plain").get("pipeline").is_none());
 
+        // Its id is what the phone approves a plan by.
+        assert_eq!(carried["id"], "new");
+
         // Answered: at work again, with the stop it was answered out of.
         crate::store::write_json(&store::root().unwrap().join("issue-pipelines.json"), &json!({ "pipelines": [pipeline("new", "2026-10-12T00:00:00.000Z", json!({ "state": "working", "answered": { "kind": "localChecksFailed" } }))] })).unwrap();
         let answered = row("s-author")["pipeline"].clone();
-        assert_eq!(answered, json!({ "state": "working", "stage": "merge", "answered": { "kind": "localChecksFailed" } }));
+        assert_eq!(answered, json!({ "id": "new", "state": "working", "stage": "merge", "answered": { "kind": "localChecksFailed" } }));
 
         // Failed checks being fixed: how far, and none of what failed.
         crate::store::write_json(&store::root().unwrap().join("issue-pipelines.json"), &json!({ "pipelines": [pipeline("new", "2026-10-12T00:00:00.000Z", json!({

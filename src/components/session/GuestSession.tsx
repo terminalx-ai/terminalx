@@ -268,7 +268,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
   return (
     <section aria-label="Shared session" className="fixed inset-0 z-40 flex flex-col bg-background">
       <header
-        className="flex h-14 shrink-0 items-center gap-3 border-b border-hairline px-5 pl-24"
+        className="flex h-14 shrink-0 items-center gap-3 px-5 pl-24"
         data-tauri-drag-region="deep"
       >
         <h1 className="min-w-0 flex-1 truncate font-medium">{title}</h1>
@@ -303,7 +303,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
       ) : (
         <>
           <nav
-            className="flex shrink-0 flex-wrap gap-2 border-b border-hairline px-4 py-2"
+            className="flex shrink-0 flex-wrap gap-2 px-4 py-2"
             aria-label="Shared session tabs"
           >
             {tabs.map((t) => (
@@ -320,7 +320,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
               {terminal ? "Chat" : "Terminal"}
             </Button>
           </nav>
-          <div className="flex shrink-0 flex-wrap gap-3 border-b border-hairline px-4 py-2 text-xs">
+          <div className="flex shrink-0 flex-wrap gap-3 px-4 py-2 text-xs">
             {status.state?.people.map((p) => (
               <span key={p.person.userId}>
                 {p.person.displayName}
@@ -350,7 +350,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
                 />
               )}
               <form
-                className="shrink-0 space-y-2 border-t border-hairline p-4"
+                className="shrink-0 space-y-2 p-4"
                 onSubmit={(event) => {
                   event.preventDefault();
                   void run("session.send", { text }).then((sent) => {

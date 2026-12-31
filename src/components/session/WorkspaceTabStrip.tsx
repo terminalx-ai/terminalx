@@ -300,7 +300,7 @@ export function WorkspaceTabStrip({
 
   return (
     <>
-    <div className={cn("@container/strip flex w-full shrink-0 items-stretch gap-1 border-b border-hairline px-2", className)} data-testid="workspace-tab-strip">
+    <div className={cn("@container/strip flex w-full shrink-0 items-stretch gap-1 px-2", className)} data-testid="workspace-tab-strip">
       <div
         ref={scroller}
         role="tablist"

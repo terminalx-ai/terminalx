@@ -389,7 +389,7 @@ export function ToolCallRow({
 
 /**
  * Expanded leaf command card: subtle monospace `~/.../repo $ <full raw command>`
- * header bar with quiet exit status + copy action, hairline divider, and a
+ * header bar with quiet exit status + copy action, and a
  * bounded scrollable output body (`max-h-[280px] overflow-y-auto scrollbar-thin`).
  */
 function ShellLeafCard({
@@ -425,7 +425,7 @@ function ShellLeafCard({
 
   return (
     <div
-      className="mt-1.5 overflow-hidden rounded-xl border border-hairline bg-surface-subtle/75"
+      className="mt-1.5 overflow-hidden rounded-xl tx-quiet"
       data-testid="shell-leaf-card"
     >
       <div
@@ -466,7 +466,7 @@ function ShellLeafCard({
         </div>
       </div>
       {output ? (
-        <div className="border-t border-hairline">
+        <div>
           <pre
             className={cn(
               "max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin bg-well/60 px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
@@ -683,7 +683,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
                 <span className="rounded-control bg-veil-raised px-1.5 py-0.5 font-mono">raw call</span>
                 <span>This tool has no card yet, so its input and output are shown as sent.</span>
               </div>
-              <pre className="max-h-48 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
+              <pre className="tx-quiet max-h-48 overflow-auto scrollbar-thin rounded-control px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
                 {rawInputJson}
               </pre>
             </div>
@@ -695,8 +695,8 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
           {!shell && !prettyOutput && call.result?.text && (!call.edits?.length || failed) && (
             <pre
               className={cn(
-                "mt-1 max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin rounded-xl border border-hairline bg-well/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
-                failed && "border-pill-error-border text-destructive",
+                "mt-1 max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin rounded-xl tx-quiet px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+                failed && "text-destructive",
               )}
             >
               <span {...outputSection} data-chat-search-tool><LinkedText text={searching ? call.result.text : call.result.text.slice(0, 20000)} context={linkContext} /></span>

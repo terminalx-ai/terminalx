@@ -238,7 +238,7 @@ export function BotAgentPicker({
               }}
               data-testid="new-bot-agent-chat-default"
               className={cn(
-                "flex w-full shrink-0 items-center gap-2.5 border-b border-hairline px-3.5 py-2 text-left text-sm transition-colors hover:bg-surface-hover",
+                "flex w-full shrink-0 items-center gap-2.5 px-3.5 py-2 text-left text-sm transition-colors hover:bg-surface-hover",
                 useDefaultAgent ? "font-medium text-foreground" : "text-muted-foreground",
               )}
             >
@@ -304,7 +304,7 @@ export function BotAgentPicker({
 
               {/* Scrollable model list */}
               <div
-                className="flex min-h-0 min-w-0 flex-1 flex-col gap-0.5 overflow-y-auto rounded-xl border border-hairline bg-card/50 p-1.5 scrollbar-thin"
+                className="tx-quiet flex min-h-0 min-w-0 flex-1 flex-col gap-0.5 overflow-y-auto rounded-xl p-1.5 scrollbar-thin"
                 data-testid="new-bot-agent-models"
               >
                 {visibleModels.length === 0 ? (
@@ -344,7 +344,7 @@ export function BotAgentPicker({
               </div>
 
               {/* Effort + Fast column (kept like before: Default through Max + Fast) */}
-              <div className="flex w-36 shrink-0 flex-col rounded-xl border border-hairline bg-card/50 p-1.5">
+              <div className="tx-quiet flex w-36 shrink-0 flex-col rounded-xl p-1.5">
                 <span className="px-2 pb-1 pt-0.5 text-xs font-medium text-faint">Effort</span>
                 <div className="flex flex-col gap-0.5">
                   {EFFORT_OPTIONS.map((opt) => {

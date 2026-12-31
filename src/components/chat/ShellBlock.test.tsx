@@ -65,7 +65,7 @@ describe("a Claude Code `!` command in the chat (#1294)", () => {
     expect(screen.getByTestId("reader-message").textContent).toContain("<bash-input>ls</bash-input>");
   });
 
-  it("renders a bordered leaf card with prompt path header and bounded scrollable output", () => {
+  it("renders a leaf card on the quiet ground, with no border, a prompt path header and bounded scrollable output", () => {
     const [turn] = buildTranscript(
       [user(1, "<bash-input>git status</bash-input>"), user(2, "<bash-stdout>M a.ts\nM b.ts</bash-stdout><bash-stderr></bash-stderr>")],
       false,
@@ -73,7 +73,8 @@ describe("a Claude Code `!` command in the chat (#1294)", () => {
     render(<TooltipProvider><TurnBlock turn={turn} sessionId="s" cwd="/Users/developer/code/org/terminalx" stream={[]} working={false} /></TooltipProvider>);
     const block = screen.getByTestId("shell-block");
     expect(block.className).toContain("rounded-xl");
-    expect(block.className).toContain("hairline");
+    expect(block.className).toContain("tx-quiet");
+    expect(block.className).not.toMatch(/border|hairline/);
     expect(block.textContent).toContain("~/.../terminalx $ git status");
     const pre = block.querySelector("pre");
     expect(pre?.className).toContain("max-h-[280px]");

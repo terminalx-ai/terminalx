@@ -30,7 +30,7 @@ function DevicesTabContent() {
     <div className="flex flex-col gap-6">
       <section aria-label="Remote Control">
         <h3 className="mb-2 text-xs font-medium text-foreground">Remote Control</h3>
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl">
           <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
             <RegisteredSetting
               setting="devices.remoteControl"
@@ -48,7 +48,7 @@ function DevicesTabContent() {
               <div
                 role="alert"
                 data-testid="remote-control-error"
-                className="mb-3 flex items-start justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-xs"
+                className="mb-3 flex items-start justify-between gap-3 rounded-lg bg-destructive/5 px-3 py-2.5 text-xs"
               >
                 <div className="flex min-w-0 items-start gap-2">
                   <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
@@ -104,7 +104,7 @@ function DevicesTabContent() {
 
       <RegisteredSetting setting="devices.pairing"><section aria-label="Pair a phone">
         <h3 className="mb-2 text-xs font-medium text-foreground">Pair a phone</h3>
-        <div className="flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5">
+        <div className="tx-quiet flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl px-4 py-3.5">
           <div className="min-w-0 flex-1">
             <div className="text-sm font-medium text-foreground">Connect a mobile device</div>
             <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">

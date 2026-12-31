@@ -234,7 +234,7 @@ export function OrganizationGithubApp({
 
   if (notConfigured) {
     return (
-      <div className="rounded-lg border border-hairline p-3">
+      <div className="tx-quiet rounded-lg p-3">
         {header}
         <p className="mt-2 text-xs text-muted-foreground">
           The GitHub App is not configured on this server, so cloud VMs cannot reach GitHub through an installation. An administrator of this TerminalX server has to set it up first.
@@ -245,7 +245,7 @@ export function OrganizationGithubApp({
 
   if (!summary) {
     return (
-      <div className="rounded-lg border border-hairline p-3">
+      <div className="tx-quiet rounded-lg p-3">
         {header}
         {loading ? (
           <div className="tx-late mt-2 flex items-center gap-2 text-xs text-muted-foreground">
@@ -266,7 +266,7 @@ export function OrganizationGithubApp({
   const byInstallation = (installationId: string) => summary.repositories.filter((repository) => repository.installationId === installationId);
 
   return (
-    <div className="rounded-lg border border-hairline p-3">
+    <div className="tx-quiet rounded-lg p-3">
       {header}
       <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
         Cloud VMs reach GitHub through a GitHub App installed on your GitHub account or organization. Each VM gets short-lived access to the repositories chosen here, and nothing else.
@@ -425,7 +425,7 @@ function InstallationRow({
         <p className="mt-1 text-xs text-faint">No repositories chosen for cloud VMs.</p>
       )}
       {confirming && (
-        <div className="mt-2 rounded-md border border-destructive/25 bg-destructive/5 p-2">
+        <div className="mt-2 rounded-md bg-destructive/5 p-2">
           <p className="text-xs leading-relaxed text-muted-foreground">
             This organization’s cloud VMs will lose access to {installation.accountLogin}’s repositories and its selections will be cleared. The app stays installed on GitHub. Other TerminalX organizations keep their access.
           </p>
@@ -493,7 +493,7 @@ function RepositoryChooser({
   const total = keptElsewhere + draft.size;
   const tooMany = total > MAX_SELECTED_REPOSITORIES;
   return (
-    <div className="mt-3 rounded-md border border-hairline p-2" aria-label="Choose repositories" role="group">
+    <div className="tx-quiet mt-3 rounded-md p-2" aria-label="Choose repositories" role="group">
       <div className="flex items-center justify-between">
         <div className="text-xs font-medium">Choose repositories{live ? ` for ${live.installation.accountLogin}` : ""}</div>
         <Button variant="ghost" size="xs" onClick={onClose}>

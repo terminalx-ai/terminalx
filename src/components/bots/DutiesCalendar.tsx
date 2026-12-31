@@ -796,7 +796,7 @@ function WeekError({ error, onRestarted }: { error: string; onRestarted: () => v
 
 function CountedRow({ label, cells, testId }: { label: string; cells: { day: number; words: string; warn: boolean }[]; testId: string }) {
   return (
-    <div className="grid shrink-0 grid-cols-[44px_repeat(7,minmax(0,1fr))] border-t border-hairline pr-[var(--scrollbar-thin-size,8px)]" data-testid={testId}>
+    <div className="grid shrink-0 border-t border-hairline grid-cols-[44px_repeat(7,minmax(0,1fr))] pr-[var(--scrollbar-thin-size,8px)]" data-testid={testId}>
       <div className="flex h-7 items-center text-xs text-faint">{label}</div>
       {cells.map(({ day, words, warn }) => (
         <div key={day} className={cn("flex h-7 min-w-0 items-center border-l border-hairline px-2 text-xs", warn ? "text-warning" : "text-faint")} data-testid="calendar-count">

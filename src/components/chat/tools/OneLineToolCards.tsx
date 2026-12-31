@@ -50,7 +50,7 @@ export function BashOutputCard({ call, defaultOpen, linkContext }: ToolCardProps
         </div>
       )}
       {open && hasBody && (
-        <pre className={cn("mb-1 ml-3 mr-1 max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin rounded-xl border border-hairline bg-well/60 px-3 py-2 font-mono text-xs whitespace-pre-wrap select-text", failed && "text-destructive")}>
+        <pre className={cn("tx-quiet mb-1 ml-3 mr-1 max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin rounded-xl px-3 py-2 font-mono text-xs whitespace-pre-wrap select-text", failed && "text-destructive")}>
           <LinkedText text={call.result!.text.slice(0, 12000)} context={linkContext} />
         </pre>
       )}
@@ -125,7 +125,7 @@ export function ScheduleWakeupCard({ call }: ToolCardProps) {
   const failed = !!call.result?.isError;
 
   return (
-    <div className="my-1.5 flex min-w-0 items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs" data-testid="schedule-wakeup-card">
+    <div className="tx-quiet my-1.5 flex min-w-0 items-center gap-2 rounded-control px-3 py-1.5 text-xs" data-testid="schedule-wakeup-card">
       {!done ? (
         <StatusPinwheel state="working" decorative />
       ) : failed ? (
@@ -255,7 +255,7 @@ export function ToolSearchCard({ call, defaultOpen, linkContext }: ToolCardProps
       {open && hasBody && (
         <div className="mb-1.5 ml-6 mr-1 space-y-1.5">
           {query && (
-            <pre className="max-h-32 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
+            <pre className="tx-quiet max-h-32 overflow-auto scrollbar-thin rounded-control px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
               {query}
             </pre>
           )}
@@ -308,7 +308,7 @@ export function SendMessageCard({ call, defaultOpen, linkContext }: ToolCardProp
   );
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="send-message-card">
+    <div className="tx-quiet my-1.5 overflow-hidden rounded-control" data-testid="send-message-card">
       {hasBody ? (
         <button
           type="button"

@@ -293,8 +293,10 @@ async function localEnvironment() {
     await table.getByRole("button", { name: "Reveal ANTHROPIC_API_KEY" }).waitFor();
     const personal = await table.evaluate((root) => {
       const rows = [...root.querySelectorAll("tbody tr")];
-      const title = document.getElementById("settings-section-title").getBoundingClientRect();
-      const add = [...document.querySelectorAll("button")].find((b) => b.textContent === "Add variable").getBoundingClientRect();
+      // The variables are a section of the page: its own heading, with the buttons that add to it at the right.
+      const section = root.closest("section");
+      const title = section.querySelector("h2").getBoundingClientRect();
+      const add = [...section.querySelectorAll("button")].find((b) => b.textContent === "Add variable").getBoundingClientRect();
       const header = getComputedStyle(root.querySelector("th"));
       return {
         heights: rows.map((row) => Math.round(row.getBoundingClientRect().height)),
@@ -319,7 +321,7 @@ async function localEnvironment() {
       "no value wraps": personal.oneLineValues,
       "values are 13 px": personal.valueSize === "13px",
       "column headers are sentence case and readable": personal.kicker,
-      "Add variable sits beside the page title": personal.besideTitle,
+      "Add variable sits beside the heading of the variables": personal.besideTitle,
       "Add variables is a full-height sheet at the right edge": Math.round(box.x + box.width) === 1440 && box.y === 0 && Math.round(box.height) === 900 && box.width <= 460,
       "the sheet's footer counts the skipped line and the chosen variables": (await sheet.getByText("1 line skipped").count()) === 1 && (await sheet.getByRole("button", { name: "Add 3 variables" }).count()) === 1,
     }, personal);

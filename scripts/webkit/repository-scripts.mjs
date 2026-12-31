@@ -203,7 +203,7 @@ try {
     const rows = await list.evaluate((node) => {
       const style = getComputedStyle(node);
       return {
-        bordered: style.borderTopWidth !== "0px" && parseFloat(style.borderTopLeftRadius) >= 6,
+        quiet: style.borderTopWidth === "0px" && style.backgroundColor !== "rgba(0, 0, 0, 0)",
         heights: [...node.children].map((row) => Math.round(row.getBoundingClientRect().height)),
         kbd: [...node.children].map((row) => !!row.querySelector("kbd")),
         handles: node.querySelectorAll('button[aria-label^="Reorder "]').length,
@@ -217,7 +217,7 @@ try {
       "no raw project path": !actionsText.includes("/repos/terminalx-server\n"),
       "Run actions section with its description": actionsText.includes("Run actions") && actionsText.includes("The first visible one runs with"),
       "+ Add beside the description": (await page.getByRole("button", { name: "Add action" }).innerText()) === "Add",
-      "bordered card": rows.bordered,
+      "a quiet ground with no line around it": rows.quiet,
       "48px rows": rows.heights.every((h) => h >= 46 && h <= 52),
       "drag handle on each row": rows.handles === 4,
       "28px icon tiles": rows.tiles.every((w) => w === 28),

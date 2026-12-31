@@ -266,7 +266,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
           <Button size="sm" variant="ghost" disabled={!listing || saving} onClick={() => { setChosen(new Set(allUnits(folders).map((unit) => unit.path))); setExtras([]); }}>Select all</Button>
           <Button size="sm" variant="ghost" disabled={!listing || saving} onClick={() => { setChosen(new Set()); setExtras([]); }}>Clear</Button>
         </div>
-        <DialogScrollArea aria-label="Folders" className="mx-5 mr-3 mt-3 min-h-24 rounded-lg border border-hairline pr-0">
+        <DialogScrollArea aria-label="Folders" className="tx-quiet mx-5 mr-3 mt-3 min-h-24 rounded-lg pr-0">
           {listError ? (
             <p role="alert" className="break-words p-3 text-xs text-destructive">Could not list this repository's folders: {listError}</p>
           ) : !listing ? (
@@ -317,7 +317,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
           </div>
           {saveError && <p role="alert" className="mb-3 break-words text-xs text-destructive">Could not save: {saveError}</p>}
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline px-5 py-3">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 py-3">
           <span className="min-w-0 text-xs text-faint">Saved in <span className="font-mono">.terminalx/settings.json</span> for everyone on this project</span>
           <div className="ml-auto flex items-center gap-2">
             <Button variant="ghost" disabled={saving} onClick={onClose}>Cancel</Button>

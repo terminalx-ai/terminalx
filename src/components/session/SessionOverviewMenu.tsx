@@ -1347,7 +1347,7 @@ export function SessionOverviewMenu({
           {moreMenuOpen && (
             <div
               data-testid="session-overview-more-menu"
-              className="mx-1.5 mb-1.5 flex flex-col gap-0.5 rounded-xl border border-hairline bg-card/90 p-1"
+              className="tx-quiet mx-1.5 mb-1.5 flex flex-col gap-0.5 rounded-xl p-1"
             >
               {hasAnySection && (
                 <>

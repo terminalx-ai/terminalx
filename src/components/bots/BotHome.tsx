@@ -46,7 +46,7 @@ export function BotHome({ bot, onOpenItem }: { bot: Bot; onOpenItem: (number: nu
 
           {asking.length > 0 && (
             <Section label="Needs you" count={asking.length} accent testId="bot-home-needs-you">
-              <div className="divide-y divide-hairline overflow-hidden rounded-lg border border-warning/40 bg-card">
+              <div className="divide-y divide-hairline overflow-hidden rounded-lg bg-card">
                 {asking.map((entry) =>
                   entry.kind === "item" ? (
                     <ItemQuestionCard key={`item-${entry.item.number}`} bot={bot} item={entry.item} onOpen={() => onOpenItem(entry.item.number)} />
@@ -114,7 +114,7 @@ function Section({ label, count, accent = false, action, testId, children }: { l
 }
 
 function Empty({ children }: { children: ReactNode }) {
-  return <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-xs text-faint">{children}</p>;
+  return <p className="tx-quiet rounded-lg px-4 py-3 text-xs text-faint">{children}</p>;
 }
 
 function Fold({ label, count, open, onToggle }: { label: string; count: number; open: boolean; onToggle: () => void }) {
@@ -148,7 +148,7 @@ function subline(item: BotItem): string {
 
 function ItemRows({ items, onOpen }: { items: BotItem[]; onOpen: (number: number) => void }) {
   return (
-    <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card" aria-label="Items">
+    <ul className="tx-quiet divide-y divide-hairline overflow-hidden rounded-lg" aria-label="Items">
       {items.map((item) => {
         const lines = item.doneMeans ?? [];
         const met = lines.filter((line) => line.met).length;
@@ -190,7 +190,7 @@ function GiveWork({ bot, onClose, onGiven }: { bot: Bot; onClose: () => void; on
     giveBotWork(bot.id, title.trim(), summary.trim()).then(() => onGiven(), (cause) => setError(errorMessage(cause))).finally(() => setBusy(false));
   };
   return (
-    <form onSubmit={submit} className="flex min-w-0 flex-col gap-2 rounded-lg border border-hairline bg-card px-4 py-3" data-testid="bot-give-work-form" aria-label={`Give ${bot.name} work`}>
+    <form onSubmit={submit} className="tx-quiet flex min-w-0 flex-col gap-2 rounded-lg px-4 py-3" data-testid="bot-give-work-form" aria-label={`Give ${bot.name} work`}>
       <input
         autoFocus
         spellCheck={false}

@@ -28,7 +28,7 @@ const Label = ({ children }: { children: string }) => <h3 className="text-2xs fo
 
 /** The script, in the mono block the design shows under "After setup". */
 function Script({ text }: { text: string }) {
-  return <pre data-testid="setup-script" className="max-h-32 shrink-0 overflow-auto rounded-xl border border-hairline bg-surface-subtle px-3 py-2 font-mono text-xs leading-5 whitespace-pre text-foreground scrollbar-thin">{text}</pre>;
+  return <pre data-testid="setup-script" className="tx-quiet max-h-32 shrink-0 overflow-auto rounded-xl px-3 py-2 font-mono text-xs leading-5 whitespace-pre text-foreground scrollbar-thin">{text}</pre>;
 }
 
 /**
@@ -89,7 +89,7 @@ export function WorkspaceSetupPane({ run, sessionId, script }: { run?: Workspace
     {(error || run?.error) && <p role="alert" className="shrink-0 text-xs text-destructive">{error ?? run?.error}</p>}
     {run && <>
       <Label>Output</Label>
-      <div className="min-h-32 flex-1 overflow-hidden rounded-xl border border-hairline" data-testid="setup-output">
+      <div className="tx-quiet min-h-32 flex-1 overflow-hidden rounded-xl" data-testid="setup-output">
         {run.hasPane ? <TerminalView key={run.paneId} id={run.paneId} visible redraw={false} /> : <pre className="h-full overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-xs scrollbar-thin">{log}</pre>}
       </div>
     </>}

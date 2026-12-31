@@ -159,7 +159,7 @@ export function BedrockLoginDialog({ organization, stored, busy, failure, error,
             </p>
 
             {failure && (
-              <div role="alert" className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3" data-testid="bedrock-test-failed">
+              <div role="alert" className="space-y-2 rounded-lg bg-destructive/10 p-3" data-testid="bedrock-test-failed">
                 <p className="flex items-center gap-2 font-medium"><CircleAlert className="size-3.5 text-destructive" />Test failed · nothing was saved</p>
                 <p className="break-words font-mono text-muted-foreground">{bedrockErrorText(failure)}</p>
                 <p>

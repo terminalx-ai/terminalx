@@ -102,7 +102,7 @@ async function smallestWindowsWindow(colorScheme) {
   await inspector.getByTestId("inspector-tab-connectors").click();
   const channels = inspector.getByTestId("inspector-setup-channels");
   await channels.getByRole("button", { name: "Manage Slack" }).waitFor();
-  const cutNames = await channels.locator("li > span.truncate").evaluateAll((all) => all.filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.textContent));
+  const cutNames = await channels.locator("li > span.truncate").evaluateAll((all) => all.filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => `${node.textContent}: ${node.scrollWidth} px in ${node.clientWidth}`));
   failed += report(`bot page ${name}`, {
     "a notice's words are lines, not a column of letters": note.width >= 100 && note.lines <= 10,
     "each app is named in full": cutNames.length === 0,

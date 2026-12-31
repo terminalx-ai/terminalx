@@ -62,7 +62,7 @@ export function CloudAutomationTriggerPicker({
           if (trigger && !moving.current) onChange(trigger.kind);
         }}
         onKeyDownCapture={onKeyDown}
-        className="grid gap-1 rounded-xl border border-hairline bg-card p-1"
+        className="tx-quiet grid gap-1 rounded-xl p-1"
       >
         {offered.map(({ kind, label, description, icon: Icon }) => {
           const labelId = `${id}-${kind}-label`;
@@ -81,7 +81,7 @@ export function CloudAutomationTriggerPicker({
                 <span id={descriptionId} className="block text-xs text-muted-foreground">{description}</span>
               </span>
               {kind !== "timer" && <span className="rounded bg-accent/10 px-1.5 text-xs font-medium text-accent">Cloud</span>}
-              <span aria-hidden="true" className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-hairline-strong group-data-[state=checked]:border-accent">
+              <span aria-hidden="true" className="tx-quiet mt-0.5 grid size-4 shrink-0 place-items-center rounded-full group-data-[state=checked]:border-accent">
                 <RadioGroup.Indicator className="size-2 rounded-full bg-accent" />
               </span>
             </RadioGroup.Item>

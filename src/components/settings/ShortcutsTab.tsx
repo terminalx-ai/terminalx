@@ -251,7 +251,7 @@ export function ShortcutsTab() {
 
         {keySearchOpen && (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-veil-card/40 px-4 py-2.5 text-xs"
+            className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-xs"
             data-testid="press-keys-to-find-bar"
           >
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -330,7 +330,7 @@ export function ShortcutsTab() {
           );
         })
       ) : (
-        <div className="flex flex-col items-center gap-2 rounded-xl border border-hairline bg-veil-card/40 py-8 text-center" data-testid="shortcuts-no-match">
+        <div className="tx-quiet flex flex-col items-center gap-2 rounded-xl py-8 text-center" data-testid="shortcuts-no-match">
           <p className="text-sm text-muted-foreground">
             {filteringByKeys && keySearchChord
               ? `No shortcut uses ${bindingText(keySearchChord.chord || keySearchChord.physical)}.`
@@ -509,7 +509,7 @@ function ShortcutRow({
       </div>
       {unsaved && (
         <div
-          className="mb-2 flex flex-col gap-2 rounded-md border border-destructive/30 bg-well p-2.5 text-xs"
+          className="mb-2 flex flex-col gap-2 rounded-md bg-well p-2.5 text-xs"
           role="alert"
           data-testid={`unsaved-shortcut-alert-${action.id}`}
         >

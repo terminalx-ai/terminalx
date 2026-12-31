@@ -532,7 +532,7 @@ export function ExternalMcpSettings() {
           </div>
 
           {/* Effective MCP Endpoint + One-Time 6-Digit Consent PIN */}
-          <div className="flex flex-col gap-2 rounded-xl border border-hairline p-4">
+          <div className="tx-quiet flex flex-col gap-2 rounded-xl p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-xs font-medium text-foreground">Address to give the app</p>
@@ -561,7 +561,7 @@ export function ExternalMcpSettings() {
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     <span
                       data-testid="external-mcp-consent-pin"
-                      className="rounded bg-background px-2.5 py-1 font-mono text-base font-semibold tracking-widest text-foreground border border-hairline"
+                      className="tx-quiet rounded px-2.5 py-1 font-mono text-base font-semibold tracking-widest text-foreground"
                     >
                       {formatPin(activePin.pin)}
                     </span>
@@ -638,7 +638,7 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-xs text-foreground border border-hairline">
+                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-xs text-foreground">
                   {snippets.stdioJson}
                 </pre>
               </div>
@@ -654,7 +654,7 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-xs text-foreground border border-hairline">
+                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-xs text-foreground">
                   {snippets.httpJson}
                 </pre>
               </div>
@@ -670,7 +670,7 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-xs text-foreground border border-hairline">
+                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-xs text-foreground">
                   {snippets.responsesApiJson}
                 </pre>
               </div>
@@ -715,7 +715,7 @@ export function ExternalMcpSettings() {
                   Nothing yet. Your messages, passwords and files are never written down here.
                 </p>
               ) : (
-                <div className="max-h-56 overflow-auto rounded-md border border-hairline">
+                <div className="tx-quiet max-h-56 overflow-auto rounded-md">
                   <table className="w-full text-left text-xs" aria-label="External MCP audit log">
                     <thead className="border-b border-hairline bg-veil-raised text-muted-foreground">
                       <tr>

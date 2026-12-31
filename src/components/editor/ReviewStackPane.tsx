@@ -223,7 +223,7 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
   const nextFile = files?.find((file) => file.blobHash && !viewed.status(file).viewed);
 
   return <div tabIndex={-1} onKeyDown={onStackKeyDown} className="flex h-full min-h-0 flex-col outline-none" data-testid="review-stack">
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs" data-testid="review-stack-bar">
+    <div className="flex h-10 shrink-0 items-center gap-2 px-3 text-xs" data-testid="review-stack-bar">
       {!!files?.length && <>
         <span className="font-medium text-foreground tabular-nums">{viewedCount} of {files.length} viewed</span>
         <span className="font-mono tabular-nums"><span className="text-add">+{files.reduce((sum, file) => sum + file.additions, 0)}</span> <span className="text-destructive">−{files.reduce((sum, file) => sum + file.deletions, 0)}</span></span>

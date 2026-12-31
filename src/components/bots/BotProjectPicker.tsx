@@ -186,7 +186,7 @@ export function BotProjectPicker({
               </>
             )}
 
-            <div className="shrink-0 border-t border-hairline p-1.5">
+            <div className="shrink-0 p-1.5">
               <button
                 type="button"
                 disabled={adding}
@@ -220,7 +220,7 @@ export function BotProjectPicker({
   return (
     <div className="relative flex flex-wrap items-center gap-2 pt-0.5">
       {selectedProject ? (
-        <span className="inline-flex h-8 max-w-full items-center gap-1 rounded-full border border-hairline-strong bg-well pl-3 pr-1.5 text-xs font-medium text-foreground">
+        <span className="tx-quiet inline-flex h-8 max-w-full items-center gap-1 rounded-full pl-3 pr-1.5 text-xs font-medium text-foreground">
           <button
             ref={triggerRef}
             type="button"
@@ -253,7 +253,7 @@ export function BotProjectPicker({
           data-new-bot-trigger
           onClick={() => onOpenChange(!open)}
           aria-expanded={open}
-          className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-dashed border-hairline-strong px-3.5 text-xs font-medium text-muted-foreground transition-colors hover:border-solid hover:border-foreground/40 hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
+          className="tx-control inline-flex h-8 items-center gap-1.5 rounded-[10px] px-3.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
           data-testid="new-bot-link-project"
         >
           <Plus className="size-3.5" />

@@ -75,7 +75,7 @@ export function ExecutionLocation({ provider, name, className }: { provider: str
   useCloudProviderDescriptors();
   return (
     <span
-      className={cn("inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-hairline bg-well/80 px-2 py-0.5 text-xs text-muted-foreground", className)}
+      className={cn("tx-quiet inline-flex shrink-0 items-center gap-1 rounded-[6px] px-2 py-0.5 text-xs text-muted-foreground", className)}
       data-testid="cloud-execution-location"
       title={`Commands run in the cloud VM ${name} (${providerName(provider)}), not on this computer.`}
     >
@@ -346,7 +346,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         {cloudTarget && (
-          <div className="flex shrink-0 items-center justify-end border-b border-hairline px-3 py-1">
+          <div className="flex shrink-0 items-center justify-end px-3 py-1">
             <Button size="sm" variant="ghost" onClick={() => setSharing(true)}>
               <UserPlus className="size-3.5" /> People
             </Button>
@@ -361,7 +361,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-unified-rpc-target={unified.targetKey}>
       {sharing && cloudTarget && <CloudShareDialog orgId={cloudTarget.organizationId} workspaceId={cloudTarget.workspaceId} name={opened.name} onClose={() => setSharing(false)} />}
-      <div className="flex min-h-9 shrink-0 items-center gap-1.5 border-b border-hairline bg-background px-2.5 py-1">
+      <div className="flex min-h-9 shrink-0 items-center gap-1.5 bg-background px-2.5 py-1">
         <div
           className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 -my-1 scrollbar-none"
           role="tablist"

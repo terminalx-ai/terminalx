@@ -161,7 +161,7 @@ function SignInPanel({ ready }: { ready: boolean }) {
   const identity = account.status.state === "signed-in" ? account.status.identity : null;
   const waiting = account.busy || account.status.state === "signing-in";
   return (
-    <section aria-label="Sign in" className="relative flex w-full shrink-0 flex-col border-t border-hairline bg-card md:w-[46%] md:min-w-[360px] md:max-w-[680px] md:border-l md:border-t-0">
+    <section aria-label="Sign in" className="relative flex w-full shrink-0 border-t border-hairline flex-col md:w-[46%] md:min-w-[360px] md:max-w-[680px] md:border-l md:border-t-0">
       <div className="flex h-(--titlebar-h) shrink-0 items-center justify-end px-3">
         <Button variant="ghost" size="sm" onClick={() => void openUrl(repoFile("README.md"))}><CircleHelp /> Help</Button>
       </div>
@@ -216,7 +216,7 @@ function ReadyStep() {
       <p className="text-sm text-foreground">Next comes a short setup: an agent, a project, and how much the agent may do without asking. It takes about a minute.</p>
       <ul className="grid gap-2 sm:grid-cols-2">
         {READY_ACCOUNT.map(({ icon: Icon, title, detail }) => (
-          <li key={title} className="flex gap-3 rounded-xl border border-hairline bg-well px-3.5 py-2.5">
+          <li key={title} className="tx-quiet flex gap-3 rounded-xl px-3.5 py-2.5">
             <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <span className="min-w-0">
               <span className="block font-medium">{title}</span>
@@ -300,7 +300,7 @@ function NeedsYouPicture() {
         </span>
         <span className="text-2xs text-muted-foreground">answer</span>
       </div>
-      <div className="m-3.5 rounded-lg border border-destructive/50">
+      <div className="m-3.5 rounded-lg bg-destructive/8">
         <div className="flex items-center gap-2 border-b border-hairline px-3 py-2">
           <ShieldAlert className="size-3.5 text-destructive" />
           <span className="text-2xs font-semibold tracking-wide text-destructive">Approval</span>
@@ -311,7 +311,7 @@ function NeedsYouPicture() {
           <span className="text-add">+ return dedupeByToolUse(events).map(toCard);</span>
         </pre>
         <div className="flex justify-between border-t border-hairline px-3 py-2">
-          <span className="rounded-md border border-border px-2 py-0.5 text-muted-foreground">Deny</span>
+          <span className="tx-quiet rounded-md px-2 py-0.5 text-muted-foreground">Deny</span>
           <span className="flex items-center gap-1.5 rounded-md bg-accent px-2 py-0.5 font-medium text-accent-foreground">Allow <CornerDownLeft className="size-3" /></span>
         </div>
       </div>
