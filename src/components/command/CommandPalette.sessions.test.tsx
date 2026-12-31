@@ -345,4 +345,28 @@ describe("PRO-197: command palette tabs, richer session rows, tab results, chips
       expect(el.classList.contains("flex-1")).toBe(false);
     }
   });
+
+  it("nests session tabs via pre-grouped map and preserves exact search filtering across keystrokes and clear cycles", async () => {
+    const { input } = openPalette();
+    fireEvent.click(screen.getByRole("tab", { name: "Sessions" }));
+
+    // Empty query shows both nested tabs under s-needs and no nested tabs under archived sessions.
+    expect(document.getElementById("session:s-needs")).toBeTruthy();
+    expect(document.getElementById("session-tab:s-needs:t-codex")).toBeTruthy();
+    expect(document.getElementById("session-tab:s-needs:t-claude")).toBeTruthy();
+    expect(document.getElementById("session-tab:s-working:t-docs")).toBeTruthy();
+
+    // Typing character-by-character narrows accurately to the matching tab without duplicating sibling tabs.
+    for (const partial of ["a", "au", "aud", "audi", "audit"]) {
+      fireEvent.change(input, { target: { value: partial } });
+    }
+    await waitFor(() => expect(document.getElementById("session-tab:s-needs:t-claude")).toBeTruthy());
+    expect(document.getElementById("session-tab:s-needs:t-codex")).toBeNull();
+    expect(document.getElementById("session:s-working")).toBeNull();
+
+    // Clearing the query restores all sessions and nested tabs cleanly.
+    fireEvent.change(input, { target: { value: "" } });
+    await waitFor(() => expect(document.getElementById("session-tab:s-needs:t-codex")).toBeTruthy());
+    expect(document.getElementById("session-tab:s-working:t-docs")).toBeTruthy();
+  });
 });

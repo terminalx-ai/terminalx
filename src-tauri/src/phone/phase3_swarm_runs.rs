@@ -786,8 +786,8 @@ pub(crate) fn runtime_execute_swarm(
             let swarm_id = resolve_swarm_id(mgr, payload)?;
             let head = match swarm_id.as_deref() {
                 Some(id) => mgr
-                    .get_swarm_team(id)
-                    .map(|snap| snap.messages.last().map(|m| m.seq).unwrap_or(0))
+                    .get_swarm_meta(id)
+                    .map(|swarm| swarm.head_seq)
                     .unwrap_or(0),
                 None => 0,
             };
@@ -836,9 +836,9 @@ pub(crate) fn runtime_execute_swarm(
                 .filter(|t| !t.is_empty());
 
             let head = mgr
-                .get_swarm_team(&swarm_id)
+                .get_swarm_meta(&swarm_id)
                 .map_err(|e| tag_err("not_found", e.to_string()))?
-                .messages.last().map(|m| m.seq).unwrap_or(0);
+                .head_seq;
 
             let mut filtered: Vec<_> = mgr
                 .read_board(&swarm_id, Some(since), None, None)
@@ -876,9 +876,9 @@ pub(crate) fn runtime_execute_swarm(
             let swarm_id = require_swarm_id(mgr, payload)?;
             let include_killed = payload["includeKilled"].as_bool().unwrap_or(true);
             let snap = mgr
-                .get_swarm_team(&swarm_id)
+                .get_swarm_meta(&swarm_id)
                 .map_err(|e| tag_err("not_found", e.to_string()))?;
-            let head = snap.messages.last().map(|m| m.seq).unwrap_or(0);
+            let head = snap.head_seq;
             let members: Vec<Value> = snap
                 .workers
                 .iter()

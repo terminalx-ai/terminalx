@@ -144,6 +144,41 @@ describe("idempotent heldQueue with resume_token and uncertain delivery state", 
     expect(rebuilt.uncertain).toBeNull();
     expect(rebuilt.error).toBeNull();
   });
+
+  it("uses the latest authoritative held_queue event while respecting snapshot seq cutoffs and subagent filtering", () => {
+    const first: HeldQueue = {
+      items: [{ id: "h1", text: "First", images: [] }],
+      paused: false,
+      sending: "h1",
+      next: null,
+      error: null,
+    };
+    const second: HeldQueue = {
+      items: [{ id: "h2", text: "Second", images: [] }],
+      paused: true,
+      sending: null,
+      next: null,
+      error: null,
+    };
+    // Subagent held_queue after second is ignored; second wins over first.
+    const result = heldQueueFrom([
+      event({ type: "held_queue", queue: first }, 1),
+      event({ type: "held_queue", queue: second }, 2),
+      { ...event({ type: "held_queue", queue: EMPTY_HELD_QUEUE }, 3), subagent: { id: "child" } },
+    ]);
+    expect(result).toEqual(second);
+
+    // Snapshot cutoff ignores earlier held_queue events and still clears a claimed item via later user_message.
+    const withSnapshot = heldQueueFrom(
+      [
+        event({ type: "held_queue", queue: second }, 2),
+        event({ type: "user_message", text: "First", queued: false }, 6),
+      ],
+      { seq: 5, held: first },
+    );
+    expect(withSnapshot.items).toEqual([]);
+    expect(withSnapshot.sending).toBeNull();
+  });
 });
 
 describe("a queue at the plan's limit", () => {

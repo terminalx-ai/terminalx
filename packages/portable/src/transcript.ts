@@ -1,8 +1,10 @@
-import type { AgentEvent, BackgroundTask, BotMessage, FileEdit, FileRef, Goal, HandoffNote, Payload, PermissionOption, Question, ScreenPrompt, ToolResult, Usage } from "./events";
+import type { AgentEvent, BackgroundTask, BotMessage, FileEdit, FileRef, Goal, HandoffNote, HeldQueue, Payload, PermissionOption, Question, RecoveryKind, ScreenPrompt, ToolResult, Usage } from "./events";
 import { contextMaxForUsage } from "./events";
 import { shellRecord, withoutHarnessBlocks, type ShellRecord } from "./harnessText";
 import { compactionOperationKey, emptyCompactionLifecycle, reduceCompactionLifecycle, type CompactionLifecycle, type CompactionOperation } from "./compactionLifecycle";
 import { BackgroundTaskReplay } from "./backgroundTasks";
+import { cacheHeldQueueForSnapshot, EMPTY_HELD_QUEUE, stepHeldQueue } from "./heldQueue";
+import { cacheRecoveryForSnapshot, RECOVERY_PROMPT, stepRecovery } from "./recovery";
 
 export { backgroundTaskReport } from "./backgroundTasks";
 export * from "./swarmLinks";
@@ -1782,6 +1784,8 @@ export function isAppendOnlyContinuation(
   return { ok: false, usageReplacementVersion: latestVersion };
 }
 
+const EMPTY_AGENT_EVENTS: AgentEvent[] = [];
+
 /**
  * One conversation of a tab's log as the log grows (#727): its events and
  * its transcript, built on from what was there before. A log that was
@@ -1798,9 +1802,17 @@ export class ConversationView {
   private own: AgentEvent[] = [];
   private ownView: AgentEvent[] = [];
   private ownViewDirty = false;
+  private ownVersion = 0;
   private talked = new Set<string | null>();
   private talkedView: ReadonlySet<string | null> = new Set();
   private talkedViewDirty = false;
+  private recoveryState: RecoveryKind | null = null;
+  private heldState: HeldQueue = EMPTY_HELD_QUEUE;
+  private changeBaseEvent: AgentEvent | null = null;
+  private changeBaseSeq = -1;
+  private changeEventsView: AgentEvent[] = EMPTY_AGENT_EVENTS;
+  private lastNonRecoveryPromptSeq: number | undefined = undefined;
+  private tailEventsView: readonly AgentEvent[] = EMPTY_AGENT_EVENTS;
   private reducer: TranscriptReducer;
 
   /**
@@ -1821,6 +1833,26 @@ export class ConversationView {
     return new TranscriptReducer(this.whole
       ? { compactionContinuityKnown: this.compactionContinuityKnown }
       : { conversationId: this.conversation, compactionContinuityKnown: this.compactionContinuityKnown });
+  }
+
+  private applyDerivedEvent(event: AgentEvent): void {
+    this.recoveryState = stepRecovery(this.recoveryState, event);
+    this.heldState = stepHeldQueue(this.heldState, event);
+    const p = event.payload;
+    if (p.type === "turn_checkpoint") {
+      this.changeBaseEvent = event;
+      this.changeBaseSeq = event.seq;
+      this.changeEventsView = [event];
+    } else if (p.type === "user_message" && !p.queued && p.baseline) {
+      this.changeBaseEvent = event;
+      this.changeBaseSeq = event.seq;
+      this.changeEventsView = [event];
+    } else if (p.type === "turn_completed" && p.head && event.seq > this.changeBaseSeq) {
+      this.changeEventsView = this.changeBaseEvent ? [this.changeBaseEvent, event] : [event];
+    }
+    if (!event.subagent && p.type === "user_message" && !p.queued && p.text !== RECOVERY_PROMPT) {
+      this.lastNonRecoveryPromptSeq = event.seq;
+    }
   }
 
   /** Read what was appended to `events` since the last call. */
@@ -1897,6 +1929,13 @@ export class ConversationView {
       this.talked = new Set();
       this.talkedView = new Set();
       this.talkedViewDirty = false;
+      this.recoveryState = null;
+      this.heldState = EMPTY_HELD_QUEUE;
+      this.changeBaseEvent = null;
+      this.changeBaseSeq = -1;
+      this.changeEventsView = EMPTY_AGENT_EVENTS;
+      this.lastNonRecoveryPromptSeq = undefined;
+      this.tailEventsView = EMPTY_AGENT_EVENTS;
       this.reducer = this.fresh();
     }
     const before = this.own.length;
@@ -1908,13 +1947,20 @@ export class ConversationView {
       if (!this.whole && !inConversation(event, this.under, this.conversation)) continue;
       this.own.push(event);
       this.reducer.push(event);
+      this.applyDerivedEvent(event);
     }
     this.consumed = events.length;
     this.firstSeen = events[0];
     this.lastSeen = events[events.length - 1];
     // Defer copying `own` and `talked` until a caller actually reads them so
     // transcript-only consumers avoid O(N) array copies on every appended event.
-    if (this.own.length !== before || !appended || appliedUsageUpdate) this.ownViewDirty = true;
+    if (this.own.length !== before || !appended || appliedUsageUpdate) {
+      this.ownViewDirty = true;
+      this.ownVersion++;
+      const last = this.own.length > 0 ? this.own[this.own.length - 1] : undefined;
+      if (!last) this.tailEventsView = EMPTY_AGENT_EVENTS;
+      else if (this.tailEventsView[0] !== last) this.tailEventsView = [last];
+    }
     if (this.talked.size !== talkedBefore || !appended) this.talkedViewDirty = true;
     return this;
   }
@@ -1924,8 +1970,43 @@ export class ConversationView {
     if (this.ownViewDirty) {
       this.ownView = this.own.slice();
       this.ownViewDirty = false;
+      cacheRecoveryForSnapshot(this.ownView, this.recoveryState);
+      cacheHeldQueueForSnapshot(this.ownView, this.heldState);
     }
     return this.ownView;
+  }
+
+  /** Monotonic version incremented only when this conversation's own events change. */
+  eventVersion(): number {
+    return this.ownVersion;
+  }
+
+  /** Incremental recovery state for this conversation, matching `recoveryFromEvents(view.events())` in O(1). */
+  recovery(): RecoveryKind | null {
+    return this.recoveryState;
+  }
+
+  /** Incremental held follow-up queue for this conversation, matching `heldQueueFrom(view.events())` in O(1). */
+  heldQueue(): HeldQueue {
+    return this.heldState;
+  }
+
+  /**
+   * Minimal 0-, 1-, or 2-event slice sufficient for `changeRange(events, fallbackBase)`,
+   * keeping the same array reference across non-checkpoint/non-boundary events.
+   */
+  changeRangeEvents(): AgentEvent[] {
+    return this.changeEventsView;
+  }
+
+  /** Sequence number of the latest non-queued, non-recovery `user_message` in this conversation. */
+  lastUserTurnSeq(): number | undefined {
+    return this.lastNonRecoveryPromptSeq;
+  }
+
+  /** Immutable 0- or 1-element array containing this conversation's newest event. */
+  tailEvents(): readonly AgentEvent[] {
+    return this.tailEventsView;
   }
 
   /** The conversations of the log, this one or not, with a message in them. */

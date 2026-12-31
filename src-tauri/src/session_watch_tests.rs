@@ -5377,7 +5377,7 @@ fn a_team_hears_of_a_refused_sign_in_in_both_kinds_of_chat() {
             rig.hook("Stop", json!({ "last_assistant_message": REFUSED }));
         }
         // It is told on a thread of its own.
-        let held = || team.get_swarm_team(&id).unwrap().workers[0].held_wake.as_ref().map(|held| held.reason);
+        let held = || team.get_member(&id, "coordinator").unwrap().unwrap().held_wake.map(|held| held.reason);
         let until = Instant::now() + Duration::from_secs(10);
         while held().is_none() && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
         assert_eq!(held(), Some(HeldWakeReason::SignedOut), "structured: {structured}");

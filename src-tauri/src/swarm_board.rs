@@ -1257,6 +1257,26 @@ pub struct SwarmSnapshot {
     pub earlier_messages: usize,
 }
 
+/// Lightweight metadata snapshot of a swarm, omitting the full `messages` log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwarmMeta {
+    pub swarm_id: String,
+    pub title: String,
+    pub goal: String,
+    pub root_dir: String,
+    pub workers: Vec<SwarmMember>,
+    pub threads: Vec<SwarmThread>,
+    pub tasks: Vec<SwarmPlanTask>,
+    pub head_seq: u64,
+    pub message_count: usize,
+    pub last_read_seq: u64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub overview: Option<PublishedSwarmOverview>,
+    pub host_stats: Option<SwarmHostStats>,
+    pub superseded_by: Option<String>,
+}
+
 /// Lightweight summary returned by `list_swarms`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1475,6 +1495,49 @@ fn is_mention_boundary_after(next: Option<char>) -> bool {
     next.is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '-')
 }
 
+/// Scan `text` for Unicode word-boundary safe `@<handle>` and `@#<channel>` tokens without heap
+/// allocations, invoking `visit(is_channel, raw_token)` for each valid token in source order.
+/// Stops early if `visit` returns `ControlFlow::Break`.
+fn visit_mentions_and_channels<B>(
+    text: &str,
+    mut visit: impl FnMut(bool, &str) -> std::ops::ControlFlow<B>,
+) -> std::ops::ControlFlow<B> {
+    let mut pos = 0usize;
+    while let Some(rel) = text[pos..].find('@') {
+        let idx = pos + rel;
+        pos = idx + 1;
+        let prev_char = text[..idx].chars().next_back();
+        if !is_mention_boundary_before(prev_char) {
+            continue;
+        }
+        let after_at = &text[idx + 1..];
+        let (is_channel, body, max_len) = match after_at.strip_prefix('#') {
+            Some(after_hash) => (true, after_hash, 64usize),
+            None => (false, after_at, 32usize),
+        };
+        let mut token_len = 0usize;
+        for (off, b) in body.bytes().enumerate() {
+            let ok = if off == 0 {
+                b.is_ascii_alphanumeric()
+            } else {
+                b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+            };
+            if ok {
+                token_len = off + 1;
+            } else {
+                break;
+            }
+        }
+        if token_len > 0 && token_len <= max_len {
+            let next_char = body[token_len..].chars().next();
+            if is_mention_boundary_after(next_char) {
+                visit(is_channel, &body[..token_len])?;
+            }
+        }
+    }
+    std::ops::ControlFlow::Continue(())
+}
+
 /// Scan `text` for Unicode word-boundary safe `@<handle>` and `@#<channel>` tokens.
 fn scan_mentions_and_channels(text: &str) -> (Vec<String>, Vec<String>) {
     let mut seen_handles = HashSet::new();
@@ -1482,65 +1545,17 @@ fn scan_mentions_and_channels(text: &str) -> (Vec<String>, Vec<String>) {
     let mut seen_channels = HashSet::new();
     let mut channels = Vec::new();
 
-    let mut prev_char: Option<char> = None;
-
-    for (idx, ch) in text.char_indices() {
-        if ch == '@' && is_mention_boundary_before(prev_char) {
-            let after_at = &text[idx + 1..];
-            if let Some(after_hash) = after_at.strip_prefix('#') {
-                // Parse @#<channel>
-                let mut token_len = 0usize;
-                for (off, c) in after_hash.char_indices() {
-                    if off == 0 {
-                        if c.is_ascii_alphanumeric() {
-                            token_len = off + c.len_utf8();
-                        } else {
-                            break;
-                        }
-                    } else if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                        token_len = off + c.len_utf8();
-                    } else {
-                        break;
-                    }
-                }
-                if token_len > 0 && token_len <= 64 {
-                    let next_char = after_hash[token_len..].chars().next();
-                    if is_mention_boundary_after(next_char) {
-                        let chan = after_hash[..token_len].to_ascii_lowercase();
-                        if seen_channels.insert(chan.clone()) {
-                            channels.push(chan);
-                        }
-                    }
-                }
-            } else {
-                // Parse @<handle>
-                let mut token_len = 0usize;
-                for (off, c) in after_at.char_indices() {
-                    if off == 0 {
-                        if c.is_ascii_alphanumeric() {
-                            token_len = off + c.len_utf8();
-                        } else {
-                            break;
-                        }
-                    } else if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                        token_len = off + c.len_utf8();
-                    } else {
-                        break;
-                    }
-                }
-                if token_len > 0 && token_len <= 32 {
-                    let next_char = after_at[token_len..].chars().next();
-                    if is_mention_boundary_after(next_char) {
-                        let handle = after_at[..token_len].to_ascii_lowercase();
-                        if seen_handles.insert(handle.clone()) {
-                            handles.push(handle);
-                        }
-                    }
-                }
+    let _ = visit_mentions_and_channels(text, |is_channel, raw| {
+        let lowered = raw.to_ascii_lowercase();
+        if is_channel {
+            if seen_channels.insert(lowered.clone()) {
+                channels.push(lowered);
             }
+        } else if seen_handles.insert(lowered.clone()) {
+            handles.push(lowered);
         }
-        prev_char = Some(ch);
-    }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
 
     (handles, channels)
 }
@@ -1658,17 +1673,31 @@ pub fn concerned_by(
             if target == "coordinator" && is_report(message) {
                 return true;
             }
-            let (mentions, chan_mentions) = scan_mentions_and_channels(&message.text);
             let group_prefix = member_group_prefix(&target);
-            if mentions
-                .iter()
-                .any(|m| m == &target || m == "all" || group_prefix == Some(m.as_str()))
-            {
-                return true;
-            }
-            chan_mentions.iter().any(|ch| {
-                active_channels.contains(ch) && member_subscribed_to_channel(member, ch)
+            let can_match_channel = !active_channels.is_empty() && member.channels.is_some();
+            visit_mentions_and_channels(&message.text, |is_channel, raw| {
+                if !is_channel {
+                    if raw.eq_ignore_ascii_case(&target)
+                        || raw.eq_ignore_ascii_case("all")
+                        || group_prefix.is_some_and(|prefix| raw.eq_ignore_ascii_case(prefix))
+                    {
+                        return std::ops::ControlFlow::Break(());
+                    }
+                } else if can_match_channel {
+                    // Valid channel mentions are at most 64 ASCII bytes, so lowercase on the stack.
+                    let mut buf = [0u8; 64];
+                    let len = raw.len();
+                    for (dst, &src) in buf[..len].iter_mut().zip(raw.as_bytes()) {
+                        *dst = src.to_ascii_lowercase();
+                    }
+                    let ch = std::str::from_utf8(&buf[..len]).unwrap_or_default();
+                    if active_channels.contains(ch) && member_subscribed_to_channel(member, ch) {
+                        return std::ops::ControlFlow::Break(());
+                    }
+                }
+                std::ops::ControlFlow::Continue(())
             })
+            .is_break()
         }
     }
 }
@@ -2023,6 +2052,27 @@ impl SwarmInstance {
             host_stats: Some(self.host_stats.clone()),
             superseded_by: self.plan.superseded_by.clone(),
             earlier_messages: 0,
+        }
+    }
+
+    /// Build a lightweight metadata snapshot without cloning `self.messages`.
+    pub fn meta(&self) -> SwarmMeta {
+        SwarmMeta {
+            swarm_id: self.plan.swarm_id.clone(),
+            title: self.plan.title.clone(),
+            goal: self.plan.goal.clone(),
+            root_dir: self.plan.root_dir.clone(),
+            workers: self.plan.members.clone(),
+            threads: self.plan.threads.clone(),
+            tasks: self.plan.tasks.clone(),
+            head_seq: self.head_seq(),
+            message_count: self.messages.len(),
+            last_read_seq: self.plan.last_read_seq,
+            created_at: self.plan.created_at.clone(),
+            updated_at: self.plan.updated_at.clone(),
+            overview: self.overview.clone(),
+            host_stats: Some(self.host_stats.clone()),
+            superseded_by: self.plan.superseded_by.clone(),
         }
     }
 
@@ -6049,8 +6099,69 @@ impl SwarmManager {
         Ok(inst.snapshot())
     }
 
-    /// [`Self::get_swarm_snapshot`] for whoever asks for the team and not for what it wrote: of the messages it has the
-    /// newest alone, for its number, and no more than the beginning of a long one. A long board is many megabytes, and this is asked with each turn and each post.
+    /// Fetch swarm metadata for `swarm_id` without cloning the message log.
+    pub fn get_swarm_meta(&self, swarm_id: &str) -> Result<SwarmMeta> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        Ok(inst.meta())
+    }
+
+    /// Fetch only `root_dir` for `swarm_id` without cloning messages or roster state.
+    pub fn swarm_root_dir(&self, swarm_id: &str) -> Result<String> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        Ok(inst.plan.root_dir.clone())
+    }
+
+    /// Fetch `(root_dir, member_session_ids)` for ownership and project filtering without cloning
+    /// messages, briefs, or overview state.
+    pub fn swarm_ownership_info(&self, swarm_id: &str) -> Result<(String, Vec<String>)> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let sessions = inst
+            .plan
+            .members
+            .iter()
+            .filter_map(|m| m.session_id.clone())
+            .collect();
+        Ok((inst.plan.root_dir.clone(), sessions))
+    }
+
+    /// Fetch a single member by handle without cloning messages or other members.
+    pub fn get_member(&self, swarm_id: &str, name: &str) -> Result<Option<SwarmMember>> {
+        let handle = normalize_handle(name);
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        Ok(inst.plan.members.iter().find(|m| m.name == handle).cloned())
+    }
+
+    /// Fetch `(member.id, member.last_read_seq)` for a single member without cloning messages
+    /// or member briefs.
+    pub fn member_cursor(&self, swarm_id: &str, name: &str) -> Result<Option<(String, u64)>> {
+        let handle = normalize_handle(name);
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        Ok(inst
+            .plan
+            .members
+            .iter()
+            .find(|m| m.name == handle)
+            .map(|m| (m.id.clone(), m.last_read_seq)))
+    }
+
+    /// The team as a snapshot to hand on to a window or a device that asks for it without its messages: it has the newest
+    /// alone, for its number, and no more than the beginning of a long one. Here, [`Self::get_swarm_meta`] and
+    /// [`Self::get_member`] say the same for less.
     pub fn get_swarm_team(&self, swarm_id: &str) -> Result<SwarmSnapshot> {
         let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
         let inst = swarms.get(swarm_id).ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
@@ -7395,6 +7506,179 @@ mod tests {
         let parked_at_5 = test_member("worker-1", SwarmWakeMode::Mentions, 5);
         assert!(!concerned_by(&parked_at_5, &test_msg(5, "coordinator", "@worker-1 old"), &active));
         assert!(concerned_by(&parked_at_5, &test_msg(6, "coordinator", "@worker-1 new"), &active));
+    }
+
+    #[test]
+    fn get_swarm_meta_matches_snapshot_metadata_across_lifecycle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+
+        let assert_meta_matches_snapshot = |swarm_id: &str| {
+            let snap = mgr.get_swarm_snapshot(swarm_id).unwrap();
+            let meta = mgr.get_swarm_meta(swarm_id).unwrap();
+            assert_eq!(meta.swarm_id, snap.swarm_id);
+            assert_eq!(meta.title, snap.title);
+            assert_eq!(meta.goal, snap.goal);
+            assert_eq!(meta.root_dir, snap.root_dir);
+            assert_eq!(meta.workers, snap.workers);
+            assert_eq!(meta.threads, snap.threads);
+            assert_eq!(meta.tasks, snap.tasks);
+            assert_eq!(meta.head_seq, snap.messages.last().map_or(0, |m| m.seq));
+            assert_eq!(meta.message_count, snap.messages.len());
+            assert_eq!(meta.last_read_seq, snap.last_read_seq);
+            assert_eq!(meta.created_at, snap.created_at);
+            assert_eq!(meta.updated_at, snap.updated_at);
+            assert_eq!(meta.overview, snap.overview);
+            assert_eq!(meta.host_stats, snap.host_stats);
+            assert_eq!(meta.superseded_by, snap.superseded_by);
+
+            assert_eq!(mgr.swarm_root_dir(swarm_id).unwrap(), snap.root_dir);
+            let (own_root, own_sessions) = mgr.swarm_ownership_info(swarm_id).unwrap();
+            assert_eq!(own_root, snap.root_dir);
+            let expected_sessions: Vec<String> = snap
+                .workers
+                .iter()
+                .filter_map(|w| w.session_id.clone())
+                .collect();
+            assert_eq!(own_sessions, expected_sessions);
+
+            for worker in &snap.workers {
+                assert_eq!(mgr.get_member(swarm_id, &worker.name).unwrap().as_ref(), Some(worker));
+                assert_eq!(
+                    mgr.member_cursor(swarm_id, &worker.name).unwrap(),
+                    Some((worker.id.clone(), worker.last_read_seq))
+                );
+            }
+            assert_eq!(mgr.get_member(swarm_id, "does-not-exist").unwrap(), None);
+            assert_eq!(mgr.member_cursor(swarm_id, "does-not-exist").unwrap(), None);
+        };
+
+        // 1. Fresh active swarm (empty message log).
+        let first = mgr
+            .register_or_get_coordinator("sess-c", "tab-c", "/tmp/repo", "Wave 2", "Speed up", Some("m1".into()))
+            .unwrap();
+        assert_meta_matches_snapshot(&first.swarm_id);
+
+        // 2. Updated swarm: workers bound/killed, messages posted, cursor advanced, title/overview/host_stats updated.
+        mgr.add_worker(&first.swarm_id, "alpha", "Worker", "m1", SwarmWorkspaceMode::Inherit, "Own alpha", None).unwrap();
+        mgr.bind_member_tab(&first.swarm_id, "alpha", "sess-a", "tab-a").unwrap();
+        mgr.add_worker(&first.swarm_id, "beta", "Worker", "m1", SwarmWorkspaceMode::Inherit, "Own beta", None).unwrap();
+        mgr.bind_member_tab(&first.swarm_id, "beta", "sess-b", "tab-b").unwrap();
+        let msg = mgr.post_message(&first.swarm_id, "coordinator", "@alpha please run checks").unwrap();
+        mgr.advance_read_cursor(&first.swarm_id, "alpha", msg.seq).unwrap();
+        mgr.set_title(&first.swarm_id, "Wave 2 Updated").unwrap();
+        mgr.publish_overview(
+            &first.swarm_id,
+            SwarmOverviewInput {
+                version: 1,
+                goal: Some(SwarmOverviewGoal {
+                    title: "Ship metadata accessor".to_string(),
+                    line: Some("In progress".to_string()),
+                }),
+                threads: vec![SwarmOverviewThread {
+                    id: "th1".to_string(),
+                    title: "Core".to_string(),
+                    goal: None,
+                    tasks: vec!["t1".to_string()],
+                }],
+                tasks: vec![SwarmOverviewTask {
+                    id: "t1".to_string(),
+                    title: "Avoid snapshot clones".to_string(),
+                    owners: vec!["alpha".to_string()],
+                    state: Some("active".to_string()),
+                    note: None,
+                    progress: None,
+                }],
+            },
+        )
+        .unwrap();
+        mgr.record_host_tool_event(&first.swarm_id, false, None).unwrap();
+        mgr.kill_worker(&first.swarm_id, "beta").unwrap();
+        assert_meta_matches_snapshot(&first.swarm_id);
+
+        // 3. Superseded (archived/ended) swarm after starting a consecutive coordinator task.
+        let second = mgr
+            .start_new_task_on_coordinator("sess-c", "tab-c", "/tmp/repo", "Wave 3", "Next goal", Some("m1".into()), true)
+            .unwrap();
+        assert!(mgr.get_swarm_meta(&first.swarm_id).unwrap().superseded_by.is_some());
+        assert_meta_matches_snapshot(&first.swarm_id);
+        assert_meta_matches_snapshot(&second.swarm_id);
+
+        // 4. Missing swarm returns errors consistently across all metadata accessors.
+        assert!(mgr.get_swarm_meta("swarm-missing").is_err());
+        assert!(mgr.swarm_root_dir("swarm-missing").is_err());
+        assert!(mgr.swarm_ownership_info("swarm-missing").is_err());
+        assert!(mgr.get_member("swarm-missing", "alpha").is_err());
+        assert!(mgr.member_cursor("swarm-missing", "alpha").is_err());
+    }
+
+    #[test]
+    fn concerned_by_matches_scan_mentions_and_channels_and_legacy_messages() {
+        let mut active = HashSet::new();
+        active.insert("ops".to_string());
+        active.insert("release-eng".to_string());
+
+        let mut ops_member = test_member("worker-1", SwarmWakeMode::Mentions, 0);
+        ops_member.channels = Some(vec!["ops".to_string()]);
+        let mut wild_member = test_member("sre", SwarmWakeMode::Mentions, 0);
+        wild_member.channels = Some(vec!["*".to_string()]);
+        let mut plain_member = test_member("worker-2", SwarmWakeMode::Mentions, 0);
+        plain_member.channels = None;
+        let coord = test_member("coordinator", SwarmWakeMode::Mentions, 0);
+
+        let members = [&ops_member, &wild_member, &plain_member, &coord];
+
+        let cases = [
+            "plain text with no mentions at all",
+            "hey @WORKER-1 please look",
+            "group ping @worker check status",
+            "broadcast @ALL stop now",
+            "email dev@worker-1.com and café@worker-1 and @worker-1é must not match",
+            "channel ping @#OPS and @#Release-Eng!",
+            "channel miss @#inactive and foo@#ops",
+            "[done] finished everything without mentioning coordinator",
+            "[blocked] waiting on credentials",
+        ];
+
+        for (idx, text) in cases.iter().enumerate() {
+            let seq = (idx + 1) as u64;
+            let current = test_msg(seq, "alpha", text);
+            // Simulate a legacy persisted JSONL message whose `mentions` array was omitted.
+            let legacy_json = serde_json::json!({
+                "seq": seq,
+                "sender": "alpha",
+                "text": text,
+                "createdAt": "2026-12-04T00:00:00Z",
+                "isDone": parse_done_marker(text),
+            });
+            let legacy: SwarmBoardMessage = serde_json::from_value(legacy_json).unwrap();
+            assert!(legacy.mentions.is_empty());
+
+            let (expected_mentions, expected_channels) = scan_mentions_and_channels(text);
+            for member in members {
+                let target = normalize_handle(&member.name);
+                let group_prefix = member_group_prefix(&target);
+                let reference = (target == "coordinator" && is_report(&current))
+                    || expected_mentions.iter().any(|m| {
+                        m == &target || m == "all" || group_prefix == Some(m.as_str())
+                    })
+                    || expected_channels.iter().any(|ch| {
+                        active.contains(ch) && member_subscribed_to_channel(member, ch)
+                    });
+                assert_eq!(
+                    concerned_by(member, &current, &active),
+                    reference,
+                    "current mismatch for member={} text={text:?}",
+                    member.name
+                );
+                assert_eq!(
+                    concerned_by(member, &legacy, &active),
+                    reference,
+                    "legacy mismatch for member={} text={text:?}",
+                    member.name
+                );
+            }
+        }
     }
 
     #[test]
