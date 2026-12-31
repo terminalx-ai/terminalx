@@ -1038,7 +1038,7 @@ fn own_settings(
     if written.iter().any(sets) && (changes || written.iter().any(|word| !sets(word) && uses_home(word)) || written.iter().filter(|word| sets(word)).any(|word| word.split_once('=').is_some_and(|(_, value)| uses_home(&value.to_string())))) {
         return Some(OWN_HOME);
     }
-    let named = |word: &str| places.iter().find_map(|place| if spent(LOOKED_UP) { Some(TOO_MUCH) } else { guarded.word(word, place.as_deref()) });
+    let named = |word: &str| places.iter().find_map(|place| if spent(LOOKED_UP + word.len() / 32) { Some(TOO_MUCH) } else { guarded.word(word, place.as_deref()) });
     // Also the words a program takes before its subcommand, which the scan
     // below leaves out.
     if let Some(what) = written.iter().chain(&texts).find_map(|word| named(word)) {
@@ -1048,9 +1048,48 @@ fn own_settings(
     // expansion (`~/{.ssh,.aws}/config`) reaches it in pieces that name nothing.
     // Each such word is read as the shell would write it out.
     for word in raw.iter().filter(|word| word.contains('{')) {
-        let Some(written) = braces(word) else { return Some(LONG_BRACES) };
-        if let Some(what) = written.iter().find_map(|word| named(word)) {
-            return Some(what);
+        // The word was cut from the line with no regard to quotes: read both ways.
+        for quotes in [true, false] {
+            let Some(written) = guard::braces(word, quotes) else { return Some(LONG_BRACES) };
+            if let Some(what) = written.iter().find_map(|word| named(word)) {
+                return Some(what);
+            }
+        }
+    }
+    // zsh reads a `(…)` in a word as a part of a pattern (`.s(s)h`), and one with a `D` at its end as a wish for
+    // hidden names too (`*/id_rsa(D)`).
+    // Quotes in it leave the name as it is (`/("Users")/me`), and an escaped parenthesis is none of a pattern.
+    let unquoted = |word: &String| word.replace("$'", "").replace("\\(", " ").replace("\\)", " ").chars().filter(|c| !matches!(c, '\'' | '"' | '\\')).collect::<String>();
+    // bash writes such a pattern `@(s)`, with one of these signs before it.
+    let unsigned = |word: String| ["@(", "+(", "?(", "!("].iter().fold(word, |word, sign| word.replace(sign, "("));
+    // Behind a redirection it is what that points at (`<~/.s(s)h/id_rsa`).
+    fn target(word: &str) -> &str {
+        word.rsplit(['<', '>', '&', '|', ';']).next().unwrap_or_default()
+    }
+    for word in raw.iter().filter(|word| word.contains('(')).flat_map(|word| [word.clone(), unsigned(unquoted(word))]) {
+        // Written out as the alternatives they are: `/(Users|x)/me` is `/Users/me`, `/x/me`.
+        match guard::braces(&word.replace('(', "{").replace(')', ",}").replace('|', ","), false) {
+            Some(written) => if let Some(what) = written.iter().find_map(|word| named(word)) {
+                return Some(what);
+            },
+            // More than can be read: refused when what stands before the first could lead there, also behind a `=`. Most
+            // others are a search's expression.
+            None => {
+                let first = word.split_once("=(").filter(|(name, _)| guard::is_assignment(&format!("{name}="))).map_or(word.as_str(), |(_, first)| first);
+                let before = first.split('(').next().unwrap_or_default();
+                let starts = [before, target(before), before.rsplit('=').next().unwrap_or_default()];
+                let leads = |start: &str| places.iter().any(|place| spent(LOOKED_UP + start.len() / 32) || guarded.pattern(&format!("{start}*"), place.as_deref(), true).is_some());
+                if starts.into_iter().any(|start| start.starts_with('$') || leads(start)) {
+                    return Some(LONG_BRACES);
+                }
+            }
+        }
+        let group = word.find('(').map(|at| target(&word[..at])).filter(|before| !matches!(*before, "" | "/") && !before.ends_with(['$', '=', '<', '>']));
+        let hidden = word.rsplit_once('(').filter(|(_, flags)| flags.contains('D')).map(|(before, _)| target(before));
+        for pattern in group.map(|before| format!("{before}*")).into_iter().chain(hidden.map(str::to_owned)) {
+            if let Some(what) = places.iter().find_map(|place| if spent(LOOKED_UP + pattern.len() / 32) { Some(TOO_MUCH) } else { guarded.pattern(&pattern, place.as_deref(), true) }) {
+                return Some(what);
+            }
         }
     }
     // A program that goes down through folders by itself reads what is below
@@ -1063,10 +1102,6 @@ fn own_settings(
         // Programs that name, make or step into a folder and read nothing below it.
         const STAYS: &[&str] = &["cd", "pushd", "popd", "ls", "echo", "printf", "pwd", "mkdir", "touch", "test", "[", "stat", "basename", "dirname", "realpath", "readlink", "df", "[[", "expr", "sort", "ssh"];
         if STAYS.contains(&name.as_str()) {
-            return None;
-        }
-        // What runs in a container names folders there (`docker run -w /`, `kubectl exec pod -- ls /`).
-        if matches!(name.as_str(), "docker" | "podman" | "kubectl") && plain.iter().take(2).any(|word| matches!(*word, "run" | "exec")) {
             return None;
         }
         // Which word is the pattern and which a folder depends on options
@@ -1084,10 +1119,54 @@ fn own_settings(
             if let Some(known) = starts_above.borrow().get(start) {
                 return if spent(1) { Some(TOO_MUCH) } else { *known };
             }
-            let found = places.iter().find_map(|place| if spent(LOOKED_UP) { Some(TOO_MUCH) } else { guarded.above(start, place.as_deref()).map(|_| TOO_BROAD) });
+            let found = places.iter().find_map(|place| if spent(LOOKED_UP + start.len() / 32) { Some(TOO_MUCH) } else { guarded.above(start, place.as_deref()).map(|_| TOO_BROAD) });
             starts_above.borrow_mut().insert(start.to_string(), found);
             found
         };
+        // What runs in a container names folders there (`docker run -w /`, `kubectl exec pod -- ls /`), but for those it
+        // is given of this computer, wherever its options stand (`-v ~:/work`, `--mount type=bind,src=/,dst=/host`).
+        if matches!(name.as_str(), "docker" | "podman" | "kubectl") {
+            // Options that take no value.
+            const FLAGS: &[&str] = &["-D", "--debug", "--tls", "--tlsverify", "-r", "--remote", "--compatibility", "--dry-run", "--all-resources", "--verbose", "--insecure-skip-tls-verify", "--match-server-version", "--warnings-as-errors", "--disable-compression"];
+            // The subcommand is no value of an option before it (`kubectl -n exec create …`): what may be one is passed over.
+            let verb = args.iter().enumerate().position(|(at, arg)| {
+                !arg.starts_with('-') && !matches!(*arg, "container" | "compose")
+                    && !at.checked_sub(1).is_some_and(|before| args[before].starts_with('-') && !args[before].contains('=') && !FLAGS.contains(&args[before]))
+            }).unwrap_or(args.len());
+            let runs = args.get(verb).is_some_and(|word| matches!(*word, "run" | "exec") || (*word == "create" && name != "kubectl"));
+            // Before it stand options of the program itself (`docker compose --project-directory ~ run`).
+            let before = args[..verb].iter().flat_map(|arg| [Some(*arg), arg.split_once('=').map(|(_, value)| value)]).flatten();
+            let given = before.into_iter().find_map(&above).or_else(|| args.iter().flat_map(|arg| arg.split(',')).find_map(|part| {
+                let source = ["src=", "source=", "device="].iter().find_map(|key| part.split_once(key)).map(|(_, source)| source);
+                // Joined to its option, a folder begins with the first character that can begin one (`-itv/:/h`, `-v=~:/h`).
+                let volume = || part.split_once(':').and_then(|(folder, _)| if folder.starts_with('-') { folder.find(['/', '~', '.', '$']).map(|at| &folder[at..]) } else { Some(folder) });
+                source.or_else(volume).filter(|folder| folder.starts_with(['/', '~', '.', '$'])).and_then(&above)
+            }));
+            // The folder that is all of the container's (`podman create --rootfs ~ sh`).
+            if given.is_none() && args.iter().any(|arg| arg.starts_with("--rootfs")) {
+                return starts.iter().find_map(|start| above(start));
+            }
+            if given.is_some() || runs {
+                return given;
+            }
+            // The files of this computer its options take, joined to them, also behind other short ones (`-Rf/`). As a
+            // word of its own a folder is read below, but for those in a list or behind a name (`--from-file name=/`).
+            let files = args.iter().enumerate().filter(|_| name == "kubectl").flat_map(|(at, arg)| {
+                let long = ["--from-file=", "--from-env-file=", "--filename=", "--kustomize=", "--www="].iter().find_map(|option| arg.strip_prefix(option));
+                let short = arg.strip_prefix('-').unwrap_or_default().char_indices().take_while(|(_, c)| c.is_ascii_alphabetic()).filter(|(_, c)| matches!(c, 'f' | 'k' | 'w'));
+                let takes = |option: &str| matches!(option, "--from-file" | "--from-env-file" | "--filename" | "--kustomize" | "--www") || (option.starts_with('-') && !option.starts_with("--") && option.ends_with(['f', 'k', 'w']));
+                let separate = at.checked_sub(1).filter(|before| takes(args[*before])).map(|_| *arg);
+                long.or(separate).into_iter().chain(short.map(|(at, _)| arg[at + 2..].trim_start_matches('=')))
+            });
+            // Each may stand in quotes of its own.
+            let names = |file: &str| {
+                let file = file.replace('"', "");
+                above(&file).or_else(|| above(file.split_once('=')?.1))
+            };
+            if let Some(what) = files.flat_map(|files| files.split([',', '\n', '\r'])).filter(|file| !file.is_empty()).find_map(names) {
+                return Some(what);
+            }
+        }
         starts.iter().find_map(|start| above(start)).or_else(|| here.then(|| above(".")).flatten())
     };
     // Their words were read above, all of them. In a calculation `/` divides.
@@ -1128,7 +1207,8 @@ struct Folders<'a> {
     words: Vec<String>,
     /// The same of the words that may be command lines for another program.
     texts: Vec<String>,
-    /// The lines that hold braces, with these written out ([`written_out`]).
+    /// The lines that hold braces, with these written out ([`guard::written_out`]), and the scripts
+    /// handed to a shell by a program that the scan does not know (`find -exec sh -c '…'`).
     lines: Vec<String>,
     /// It changes folder, or tells a program to.
     changes: bool,
@@ -1181,7 +1261,11 @@ impl<'a> Folders<'a> {
         self.depth += 1;
         let start = from.clone();
         let mut here = from;
+        let mut ended: Spots = Vec::new();
         for simple in &commands {
+            if simple.again {
+                ended = std::mem::replace(&mut here, start.clone());
+            }
             here = self.step(simple, here, runs)?;
             if here.len() > Self::MOST_SPOTS {
                 return Err(UNKNOWN_FOLDER);
@@ -1190,8 +1274,11 @@ impl<'a> Folders<'a> {
                 return Err(TOO_MUCH);
             }
         }
+        for spot in ended {
+            if !here.contains(&spot) { here.push(spot); }
+        }
         // The parser ends a command at a brace, so a list in braces is read once more as the shell writes it out.
-        for line in if runs { written_out(command)? } else { Vec::new() } {
+        for line in if runs { guard::written_out(command).ok_or(LONG_BRACES)? } else { Vec::new() } {
             for spot in self.follow(&line, start.clone(), runs)? {
                 if !here.contains(&spot) { here.push(spot); }
             }
@@ -1235,10 +1322,12 @@ impl<'a> Folders<'a> {
             read.extend(with_defaults(&word.exact));
         }
         let program = words.iter().position(|word| !guard::is_assignment(&word.text)).unwrap_or(words.len());
-        let wrapped = words.get(program).is_some_and(|word| guard::WRAPPERS.contains(&guard::base(&word.text)) || matches!(word.text.as_str(), "repeat" | "nocorrect" | "-"));
+        let wrapped = words.get(program).is_some_and(|word| guard::WRAPPERS.contains(&guard::base(&word.text)));
+        // Its arguments are text, a shell's name among them too (`grep bash -c "don't"`).
+        let text = words.get(program).is_some_and(|word| guard::TAKE_TEXT.contains(&word.text.as_str()));
         // Whether a shell was named, and then told that a script follows (`sh -c`, `bash -lc`).
-        let mut shell = false;
-        let mut script = words.get(program).is_some_and(|word| word.text == "trap");
+        let mut shell: Option<&str> = None;
+        let mut script = words.get(program).is_some_and(|word| matches!(word.text.as_str(), "trap" | "watch"));
         // In backticks a text more often shows a command than runs it (`Run `cd $REPO` first`).
         let shown = !runs && simple.backticks;
         if !shown && words.iter().chain(&simple.redirected).any(|word| self.other_home(word, runs)) {
@@ -1251,8 +1340,8 @@ impl<'a> Folders<'a> {
             // `cd` counts wherever it stands. As the program it moves the shell. Behind anything else it
             // may (`repeat 1 cd ~`) or may not (`env cd ~`), so what follows is read from both folders.
             let named = at == program || (wrapped && at > program);
-            script |= shell && word.text.starts_with('-') && !word.text.starts_with("--") && word.text.contains('c');
-            shell |= guard::SHELLS.contains(&guard::base(&word.text));
+            script |= shell.is_some() && word.text.starts_with('-') && !word.text.starts_with("--") && word.text.contains('c');
+            shell = shell.or(Some(guard::base(&word.text)).filter(|name| !text && guard::SHELLS.contains(name)));
             let moved = |after: &mut Spots, to: Spots| {
                 if at == program { after.clear(); }
                 for spot in to {
@@ -1329,6 +1418,10 @@ impl<'a> Folders<'a> {
             // Where a script stands it is one whatever it holds (`bash -c '{cat,x}'`).
             if word.line || (script && at > program && !word.text.starts_with('-')) {
                 self.follow(&word.exact, inside.clone(), runs && script)?;
+                if runs && script {
+                    // Named with its shell: to `sh` a `((…))` may be no calculation.
+                    self.lines.push(shell.map_or_else(|| word.exact.clone(), |shell| format!("{shell} -c -- {}", quote(&word.exact))));
+                }
             }
         }
         Ok(after)
@@ -1413,63 +1506,6 @@ fn with_defaults(word: &str) -> Option<String> {
         word.replace_range(start..(start + 2 + end + 1).min(word.len()), &written);
     }
     any.then_some(word)
-}
-
-/// The lines of a command that have lists in braces, with these written out as
-/// the shell does (`{cat,a}/b` is `cat/b a/b`): its own line, and those that
-/// stand in backticks. An error when a list stands for more than can be read.
-fn written_out(command: &str) -> Result<Vec<String>, &'static str> {
-    let mut lines = Vec::new();
-    for (line, words) in guard::braced_words(command) {
-        let (mut out, mut at, mut any) = (String::new(), 0, false);
-        for word in words {
-            let mut stands_for = braces(&line[word.clone()]).ok_or(LONG_BRACES)?;
-            if stands_for.is_empty() { continue; }
-            stands_for.reverse();
-            out.push_str(&line[at..word.start]);
-            out.push_str(&stands_for.join(" "));
-            at = word.end;
-            any = true;
-        }
-        if any { lines.push(out + &line[at..]); }
-    }
-    Ok(lines)
-}
-
-/// The words a brace expansion stands for (`a/{b,c}/d`: `a/b/d`, `a/c/d`),
-/// lists only, and no more than a shell command would sensibly hold. A word
-/// with no list in braces stands for nothing here: it is read as it is
-/// (a sequence, `{a..c}`, as a pattern: [`Guarded::pattern`]). `None` when
-/// there are more than can be read, which is refused.
-fn braces(word: &str) -> Option<Vec<String>> {
-    const MOST: usize = 64;
-    let mut done = Vec::new();
-    let mut open = vec![word.to_string()];
-    let mut expanded = false;
-    while let Some(word) = open.pop() {
-        if done.len() + open.len() >= MOST { return None; }
-        // The first list in it: each brace with its own end and the commas between them, found in one pass.
-        let mut open_braces: Vec<(usize, Vec<usize>)> = Vec::new();
-        let mut list: Option<(usize, usize, Vec<usize>)> = None;
-        for (at, c) in word.char_indices() {
-            match c {
-                '{' => open_braces.push((at, Vec::new())),
-                ',' => if let Some((_, commas)) = open_braces.last_mut() { commas.push(at); },
-                '}' => if let Some((start, commas)) = open_braces.pop() {
-                    if !commas.is_empty() && list.as_ref().is_none_or(|(first, ..)| start < *first) { list = Some((start, at, commas)); }
-                },
-                _ => {}
-            }
-        }
-        let Some((start, end, commas)) = list else { done.push(word); continue };
-        expanded = true;
-        let mut from = start + 1;
-        for to in commas.into_iter().chain([end]) {
-            open.push(format!("{}{}{}", &word[..start], &word[from..to], &word[end + 1..]));
-            from = to + 1;
-        }
-    }
-    Some(if expanded { done } else { Vec::new() })
 }
 
 /// Non-code-executing commands that may receive a single literal single-quoted
