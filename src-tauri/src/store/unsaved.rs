@@ -7,7 +7,7 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
@@ -18,11 +18,19 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 /// A test says itself when it is tried again.
 const TRY_AGAIN_EVERY: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 5 });
 
+/// A chat at work gets many entries a second. With some kept, not each of them tries the disk again.
+const NOT_BEFORE: Duration = Duration::from_secs(1);
+/// What is kept goes out in pieces of about this size, each forgotten once it is written: a disk with a little room
+/// takes a part, and a long one is not written anew each time it does not fit.
+const PIECE_BYTES: usize = 1024 * 1024;
+
 #[derive(Default)]
 struct Kept {
     lines: VecDeque<String>,
     bytes: usize,
     waiting: Waiting,
+    /// When the disk last refused it.
+    refused: Option<Instant>,
 }
 
 /// That entries of a log wait to be saved, as a person is told it.
@@ -80,6 +88,26 @@ impl Kept {
             }
         }
     }
+
+    /// The oldest lines, about `max` bytes of them and at least one, and how many they are.
+    fn piece(&self, max: usize) -> (String, usize) {
+        let (mut piece, mut count) = (String::new(), 0);
+        for line in &self.lines {
+            if count > 0 {
+                if piece.len() + line.len() >= max {
+                    break;
+                }
+                piece.push('\n');
+            }
+            piece.push_str(line);
+            count += 1;
+        }
+        (piece, count)
+    }
+
+    fn written(&mut self, count: usize) {
+        self.bytes -= self.lines.drain(..count).map(|line| line.len()).sum::<usize>();
+    }
 }
 
 impl State {
@@ -95,18 +123,42 @@ impl State {
     }
 }
 
-/// Write what is kept for the log at `path`, all in one go. [`writes`] is held for it.
+/// Write what is kept for the log at `path`, oldest first. [`writes`] is held for it, so nothing is added meanwhile.
 fn write_kept(path: &Path) -> Result<()> {
     if none() {
         return Ok(());
     }
-    let lines = state().logs.get(path).map(|kept| Vec::from_iter(kept.lines.iter().map(String::as_str)).join("\n"));
-    if let Some(lines) = lines {
-        super::append_raw(path, &lines, false)?;
-        state().forget(path);
-        log::info!("saved what waited for {}", path.display());
+    loop {
+        let Some((piece, count)) = state().logs.get(path).map(|kept| kept.piece(PIECE_BYTES)) else { return Ok(()) };
+        let written = super::append_raw(path, &piece, false);
+        let mut state = state();
+        let Some(kept) = state.logs.get_mut(path) else { return Ok(()) };
+        if let Err(error) = written {
+            kept.refused = Some(Instant::now());
+            return Err(error);
+        }
+        kept.written(count);
+        if kept.lines.is_empty() {
+            state.forget(path);
+            log::info!("saved what waited for {}", path.display());
+            return Ok(());
+        }
     }
-    Ok(())
+}
+
+/// Keep `line` too when the disk refused this log a moment ago. Returns whether it did.
+fn keep_behind(path: &Path, line: &str) -> bool {
+    if none() {
+        return false;
+    }
+    let mut state = state();
+    match state.logs.get_mut(path) {
+        Some(kept) if kept.refused.is_some_and(|at| at.elapsed() < NOT_BEFORE) => {
+            kept.push(line.to_owned(), MAX_BYTES);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Add `line` to the log at `path`, behind what is kept for it. When that cannot be saved, neither is this.
@@ -119,6 +171,9 @@ pub(super) fn append(path: &Path, line: &str, durable: bool) -> Result<()> {
 /// [`append`], keeping `line` when that fails, before anybody else can add to the log.
 pub(super) fn append_or_keep(path: &Path, line: &str) {
     let _writes = writes(path);
+    if keep_behind(path, line) {
+        return;
+    }
     if let Err(error) = write_kept(path).and_then(|()| super::append_raw(path, line, false)) {
         log::error!("append {}: {error:#}. It is kept and tried again.", path.display());
         // The second is a quota, which a person meets as a full disk.
@@ -161,6 +216,7 @@ pub(crate) fn keep(path: &Path, line: &str, full: bool) {
     let mut state = state();
     let kept = state.logs.entry(path.to_path_buf()).or_default();
     kept.waiting.full = full;
+    kept.refused = Some(Instant::now());
     kept.push(line.to_owned(), MAX_BYTES);
     LOGS.store(state.logs.len(), Ordering::SeqCst);
     state.start();
@@ -403,6 +459,39 @@ mod tests {
             let mine: Vec<u64> = all.iter().copied().filter(|seq| seq / 1000 == writer).collect();
             assert_eq!(mine, (writer * 1000..writer * 1000 + 50).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn a_disk_that_refused_is_not_asked_again_for_each_entry() {
+        let (_dir, path) = log();
+        fail(&path);
+        append_or_keep(&path, &line(1));
+        work(&path);
+        state().logs.get_mut(&path).unwrap().refused = Some(Instant::now());
+        append_or_keep(&path, &line(2));
+        assert!(!path.exists(), "within the same moment it is only kept");
+        state().logs.get_mut(&path).unwrap().refused = Instant::now().checked_sub(NOT_BEFORE);
+        append_or_keep(&path, &line(3));
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{}\n{}\n{}\n", line(1), line(2), line(3)));
+        assert!(waiting(&path).is_none());
+    }
+
+    #[test]
+    fn what_is_kept_goes_out_in_pieces() {
+        let mut kept = Kept::default();
+        (1..=5).for_each(|seq| kept.push(line(seq), MAX_BYTES));
+        assert_eq!(kept.piece(20), (format!("{}\n{}", line(1), line(2)), 2));
+        kept.written(2);
+        assert_eq!((kept.piece(1), kept.bytes), ((line(3), 1), 27), "at least one, however long");
+        assert_eq!(kept.piece(MAX_BYTES).1, 3);
+
+        // More than one piece, whole and in order.
+        let (_dir, path) = log();
+        let long = |seq: u64| format!("{{\"seq\":{seq},\"text\":\"{}\"}}", "x".repeat(PIECE_BYTES / 3));
+        (1..=8).for_each(|seq| keep(&path, &long(seq), true));
+        save_log(&path).unwrap();
+        assert_eq!(seqs(&path), (1..=8).collect::<Vec<_>>());
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 8);
     }
 
     #[test]
