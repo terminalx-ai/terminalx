@@ -1,3 +1,4 @@
+import { useMinute } from "@/lib/statusTime";
 import { useMemo, useState } from "react";
 import { X } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -44,6 +45,7 @@ const WORTH_FILTERING = 5;
 
 /** One workstream: who waits for me, how far is it, what runs in it, and only then how it is led. */
 export function WorkstreamDetailView({ workstream, allSessions, onBack, onRefresh }: { workstream: WorkstreamRowViewModel; allSessions: UnifiedPortfolioSession[]; onBack: () => void; onRefresh: () => void }) {
+  useMinute();
   const [filter, setFilter] = useState<MilestoneFilter>("all");
   const [allThreads, setAllThreads] = useState(false);
   const [choosing, setChoosing] = useState(false);

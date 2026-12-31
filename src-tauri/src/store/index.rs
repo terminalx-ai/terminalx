@@ -25,7 +25,7 @@ mod commit;
 
 #[path = "index_unsaved.rs"]
 mod unsaved;
-pub use unsaved::{has_kept, keep_tab_change, on_trouble, save_kept};
+pub use unsaved::{has_kept, keep_tab_change, on_trouble, save_conversation, save_kept};
 
 const TRANSACTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 

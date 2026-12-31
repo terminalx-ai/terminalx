@@ -10,6 +10,7 @@ import { PieceDetail } from "@/components/orchestration/PieceDetail";
 import { MergeList, modeWarning, PieceBoard, PieceList, PieceMap } from "@/components/orchestration/PieceViews";
 import { codeClass, CommandCard, fieldClass, ModelName, Prose, Unbroken, type Act } from "@/components/orchestration/runParts";
 import { Check, Network, X } from "@/icons";
+import { useMinute } from "@/lib/statusTime";
 import { agent as agentApi, errorMessage, fs, orchestration } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
@@ -643,6 +644,7 @@ function RunEvents({ run, numbers, onSelect }: { run: Run; numbers: Record<strin
 }
 
 function RunEventRow({ event, number, onSelect }: { event: RunEvent; number?: number; onSelect: (id: string) => void }) {
+  useMinute();
   return (
     <li className="flex min-w-0 items-baseline gap-3 text-sm" data-testid="run-event" data-step={event.step}>
       <span className="w-10 shrink-0 text-xs text-faint tabular-nums" title={new Date(event.at).toLocaleString()}>{relativeTime(event.at)}</span>

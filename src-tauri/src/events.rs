@@ -823,6 +823,16 @@ pub enum Delta {
     ThinkingDelta { block: BlockRef, text: String },
     InputDelta { block: BlockRef, partial_json: String },
     BlockStop { block: BlockRef },
+    /// No piece of an answer: whether entries of this chat wait to be saved. On this road because it is never saved
+    /// itself and reaches whoever has the chat open; a window that does not know it passes over it. Said again every
+    /// few seconds while it lasts.
+    Unsaved {
+        waiting: bool,
+        /// The disk is full, as far as is known.
+        full: bool,
+        /// More waited than can be kept, and some of it is gone.
+        cut: bool,
+    },
 }
 
 impl Payload {

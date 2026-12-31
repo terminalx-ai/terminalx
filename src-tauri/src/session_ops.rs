@@ -2050,7 +2050,9 @@ fn insert_tab_entry(session_id: &str, tab: &NewTab, account: Option<&str>, mut t
 /// stops what the tab was running first.
 pub(crate) fn close_tab_entry(session_id: &str, tab_id: &str) -> Result<()> {
     let session = index::get(session_id).map_err(err)?;
-    let has_log = store::log_path(session_id, tab_id).ok().and_then(|path| std::fs::metadata(path).ok()).is_some_and(|meta| meta.len() > 0);
+    let has_log = store::log_path(session_id, tab_id).is_ok_and(|path| {
+        std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) || store::unsaved::waiting(&path).is_some()
+    });
     let keep = has_log || session.tab(tab_id).is_some_and(|tab| tab.provider_session_id.is_some());
     for (session_id, tab_id) in index::close_tab(session_id, tab_id, keep).map_err(err)? {
         if let Ok(path) = store::log_path(&session_id, &tab_id) {

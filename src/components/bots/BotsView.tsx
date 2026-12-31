@@ -6,6 +6,7 @@ import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { Blank, Notice, Page, Row, Rows, Section, StateWord, Toolbar } from "@/components/ui/page";
+import { useMinute } from "@/lib/statusTime";
 import { useAccount } from "@/lib/account";
 import { namedOrganizations } from "@/lib/organizationName";
 import { errorMessage } from "@/lib/api";
@@ -267,6 +268,7 @@ function BotRow({ bot, bots, automations, orgs, unreadable, spendToday, asking, 
   trouble: string | null;
   onError: (error: string | null) => void;
 }) {
+  useMinute();
   const [busy, setBusy] = useState(false);
   const held = usePauseHeld();
   const sessions = useSessionStore().sessions;

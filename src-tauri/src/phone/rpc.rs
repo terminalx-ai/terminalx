@@ -9522,6 +9522,7 @@ mod tests {
     fn phase1_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         // Current runtime advertises all four Phase 1 capabilities.
         let caps = capabilities(&current_runtime());
         for flag in ["sessionLifecycle", "composerExtras", "transcriptTools", "shellTerminals"] {
@@ -10039,6 +10040,7 @@ mod tests {
     fn phase2_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         // Current runtime advertises all five Phase 2 capabilities.
         let caps = capabilities(&current_runtime());
         for flag in [
@@ -10704,6 +10706,7 @@ mod tests {
     fn phase3_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         // Current runtime advertises swarmOrchestration and automations unconditionally,
         // and botsManage ONLY when Bots is switched on.
         let caps_off = capabilities_for(&current_runtime(), false);
@@ -11077,6 +11080,7 @@ mod tests {
     fn phase4_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         let caps = capabilities_for(&current_runtime(), false);
         for flag in [
             "artifacts",

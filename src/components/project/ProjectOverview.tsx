@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Blank, Notice, Page, PageHeader, Row, Rows, Section, StateWord, type Tone } from "@/components/ui/page";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { useMinute } from "@/lib/statusTime";
 import { api, errorMessage, type ProjectOverview as Overview } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -37,6 +38,7 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
  * settings are one press away in the header.
  */
 export function ProjectOverview({ path }: { path: string }) {
+  useMinute();
   const home = useHome();
   const store = useSessionStore();
   const project = store.projects.find((entry) => entry.path === path) ?? null;
@@ -187,6 +189,7 @@ const PR_STATE = ({ state, isDraft }: PullRequest): { label: string; tone: Tone 
   state === "MERGED" ? { label: "Merged", tone: "done" } : state === "CLOSED" ? { label: "Closed", tone: "neutral" } : isDraft ? { label: "Draft", tone: "neutral" } : { label: "Open", tone: "done" };
 
 function PrRow({ pr }: { pr: PullRequest }) {
+  useMinute();
   const { label, tone } = PR_STATE(pr);
   return <Row lead={<Avatar login={pr.author} name={pr.author} />} title={pr.title} note={`#${pr.number} by ${pr.author}`} state={<StateWord tone={tone}>{label}</StateWord>} meta={relativeTime(pr.at)} onOpen={() => void openExternalWebUrl(pr.url)} />;
 }

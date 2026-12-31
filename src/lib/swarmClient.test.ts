@@ -357,6 +357,73 @@ describe("useLiveSwarmBoard startup sync", () => {
     unmount();
     expect(unlisten).toHaveBeenCalledTimes(1);
   });
+
+  it("reads a long board newest first, and the older pieces when they are asked for", async () => {
+    mocks.listen.mockResolvedValue(() => {});
+    const message = (seq: number) => ({ seq, sender: "worker-1", text: `note ${seq}`, createdAt: "2026-12-04T05:10:00Z", mentions: [], isDone: false });
+    const pieces: Record<string, SwarmSnapshot> = {
+      newest: makeSnapshot({ messages: [message(5), message(6)], earlierMessages: 4 }),
+      5: makeSnapshot({ messages: [message(3), message(4)], earlierMessages: 2 }),
+      // An older runtime does not know the question and sends all it has.
+      3: makeSnapshot({ messages: [1, 2, 3, 4, 5, 6].map(message) }),
+    };
+    let fails = true;
+    mocks.invoke.mockImplementation(async (cmd: string, args?: { before?: number }) => {
+      if (cmd !== "swarm_get_snapshot") return null;
+      if (args?.before === 5 && fails) throw new Error("The device does not answer.");
+      return pieces[args?.before ?? "newest"];
+    });
+    const { result, unmount } = renderHook(() => useLiveSwarmBoard("swarm-abc"));
+    const seqs = () => result.current.snapshot?.messages.map((m) => m.seq);
+    await waitFor(() => expect(seqs()).toEqual([5, 6]));
+
+    act(() => result.current.loadEarlier());
+    await waitFor(() => expect(result.current.earlierError).toBe("The device does not answer."));
+    expect(seqs()).toEqual([5, 6]);
+
+    fails = false;
+    act(() => { result.current.loadEarlier(); result.current.loadEarlier(); });
+    await waitFor(() => expect(seqs()).toEqual([3, 4, 5, 6]));
+    expect(result.current.earlierError).toBeNull();
+    act(() => result.current.loadEarlier());
+    await waitFor(() => expect(seqs()).toEqual([1, 2, 3, 4, 5, 6]));
+    expect(result.current.snapshot?.earlierMessages).toBe(0);
+
+    const asked = () => mocks.invoke.mock.calls.filter(([cmd]) => cmd === "swarm_get_snapshot").length;
+    const before = asked();
+    act(() => result.current.loadEarlier());
+    expect(asked(), "there is nothing older").toBe(before);
+    unmount();
+  });
+});
+
+describe("another team on the same page", () => {
+  it("reads its earlier messages while those of the team before are still on their way, and shows no message of that one", async () => {
+    mocks.listen.mockResolvedValue(() => {});
+    const message = (seq: number, sender: string) => ({ seq, sender, text: `note ${seq}`, createdAt: "2026-12-04T05:10:00Z", mentions: [], isDone: false });
+    let answerFirst: (page: SwarmSnapshot) => void = () => {};
+    mocks.invoke.mockImplementation(async (cmd: string, args?: { swarmId?: string; before?: number }) => {
+      if (cmd !== "swarm_get_snapshot") return null;
+      const { swarmId = "", before } = args ?? {};
+      if (before === undefined) return makeSnapshot({ swarmId, messages: [message(5, swarmId)], earlierMessages: 1 });
+      if (swarmId === "swarm-one") return new Promise<SwarmSnapshot>((resolve) => { answerFirst = resolve; });
+      return makeSnapshot({ swarmId, messages: [message(4, swarmId)] });
+    });
+    const { result, rerender, unmount } = renderHook(({ id }) => useLiveSwarmBoard(id), { initialProps: { id: "swarm-one" } });
+    const senders = () => result.current.snapshot?.messages.map((m) => `${m.seq} ${m.sender}`);
+    await waitFor(() => expect(senders()).toEqual(["5 swarm-one"]));
+    act(() => result.current.loadEarlier());
+    await waitFor(() => expect(result.current.loadingEarlier).toBe(true));
+
+    rerender({ id: "swarm-two" });
+    await waitFor(() => expect(senders()).toEqual(["5 swarm-two"]));
+    expect(result.current.loadingEarlier).toBe(false);
+    act(() => result.current.loadEarlier());
+    await waitFor(() => expect(senders()).toEqual(["4 swarm-two", "5 swarm-two"]));
+    await act(async () => { answerFirst(makeSnapshot({ swarmId: "swarm-one", messages: [message(4, "swarm-one")] })); });
+    expect(senders()).toEqual(["4 swarm-two", "5 swarm-two"]);
+    unmount();
+  });
 });
 
 describe("swarmClient remote swarm/1 RPC routing", () => {

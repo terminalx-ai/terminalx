@@ -7,18 +7,16 @@ const MAX_SAFE_SEQUENCE: u64 = (1_u64 << 53) - 1;
 #[derive(Default)]
 pub(super) struct Admission {
     owners: HashMap<CompactionScope, Owner>,
-    degraded: bool,
 }
 
 impl Admission {
     /// Nothing is admitted: what a handover can leave behind (#765).
     pub(super) fn is_idle(&self) -> bool {
-        self.owners.is_empty() && !self.degraded
+        self.owners.is_empty()
     }
 
     /// Exit alone leaves buffered observations admissible. Once this exact
     /// launch's readers have joined, no callback can use its bindings again.
-    /// Keep any uncertainty latch: draining cannot repair a failed append.
     pub(super) fn stdio_drained(&mut self, launch: &Arc<()>, epoch: u64) {
         self.owners.retain(|_, owner| !matches!(&owner.identity,
             Identity::Stdio { launch: owned, epoch: owned_epoch } if Arc::ptr_eq(owned, launch) && *owned_epoch == epoch));
@@ -47,10 +45,6 @@ impl Token {
     pub(crate) fn generation(&self) -> u64 { self.owner.connection }
 }
 
-/// Uncertain is not rejection-before-write: append may have partially succeeded.
-/// Never retry provider input on either outcome. Reconcile history instead.
-pub(crate) enum Publication { Committed(AgentEvent), Uncertain(AgentEvent) }
-
 fn current(rt: &TabRuntime, scope: &CompactionScope, owner: &Owner) -> bool {
     if scope.session_id != rt.session_id || scope.tab_id != rt.tab_id || scope.provider != rt.harness { return false; }
     let matches = match (&rt.engine, &owner.identity) {
@@ -76,7 +70,7 @@ fn generation(observation: &CompactionObservation) -> Option<u64> {
     }
 }
 
-fn stamp(rt: &mut TabRuntime, evidence: CompactionEvidence, confirmed_start: bool, persisted: bool) -> AgentEvent {
+fn stamp(rt: &mut TabRuntime, evidence: CompactionEvidence, confirmed_start: bool) -> AgentEvent {
     rt.seq += 1;
     AgentEvent {
         // A retained operation may belong to the provider before this tab
@@ -84,7 +78,7 @@ fn stamp(rt: &mut TabRuntime, evidence: CompactionEvidence, confirmed_start: boo
         id: uuid::Uuid::now_v7().to_string(), session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), harness: evidence.scope.provider.clone(),
         seq: rt.seq, ts: index::now(), message_ts: None, prompt_request_id: None,
         subagent: evidence.scope.subagent_id.clone().map(|id| SubagentRef { id, label: None }),
-        payload: Payload::ContextCompactionLifecycle { evidence, confirmed_start, persisted },
+        payload: Payload::ContextCompactionLifecycle { evidence, confirmed_start, persisted: true },
     }
 }
 
@@ -101,18 +95,16 @@ impl SessionManager {
     pub(super) fn bind_compaction_locked(&self, rt: &mut TabRuntime, scope: CompactionScope, identity: Identity) -> Result<Token> {
         let mut owner = Owner { identity, connection: 0 };
         anyhow::ensure!(current(rt, &scope, &owner), "compaction owner is no longer current");
-        anyhow::ensure!(!rt.compaction.degraded, "compaction publication is uncertain");
         if let Some(old) = rt.compaction.owners.remove(&scope) {
             let evidence = CompactionEvidence { scope: scope.clone(), observation: CompactionObservation::ContinuityLost { generation: old.connection, reason: CompactionLoss::Restarted } };
-            anyhow::ensure!(matches!(self.commit_compaction(rt, evidence, false)?, Publication::Committed(_)), "compaction replacement append uncertain");
+            self.commit_compaction(rt, evidence, false)?;
         }
         // Reconcile an earlier backend's open connections before a new binding.
         let mut history = read_compaction_lifecycle_events(&rt.log_path)?;
         self.reconcile_compactions(rt, &mut history)?;
-        anyhow::ensure!(!rt.compaction.degraded, "compaction reconciliation uncertain");
         owner.connection = rt.seq.checked_add(1).context("compaction sequence exhausted")?;
         let evidence = CompactionEvidence { scope: scope.clone(), observation: CompactionObservation::ConnectionOpened { generation: owner.connection } };
-        anyhow::ensure!(matches!(self.commit_compaction(rt, evidence, false)?, Publication::Committed(_)), "compaction binding append uncertain");
+        self.commit_compaction(rt, evidence, false)?;
         rt.compaction.owners.insert(scope.clone(), owner.clone());
         Ok(Token { runtime: rt.me.clone(), scope, owner })
     }
@@ -120,20 +112,19 @@ impl SessionManager {
     /// Called only for evidence authenticated by a supported current producer.
     /// confirmed_start means verified after-gates work, never /compact/pre-hook.
     /// CompletionReconciled requires positive source history, not a busy status.
-    pub(crate) fn publish_compaction(&self, token: &Token, observation: CompactionObservation, confirmed_start: bool) -> Result<Publication> {
+    pub(crate) fn publish_compaction(&self, token: &Token, observation: CompactionObservation, confirmed_start: bool) -> Result<AgentEvent> {
         let runtime = self.runtime(&token.scope.session_id, &token.scope.tab_id)?;
         anyhow::ensure!(token.runtime.upgrade().is_some_and(|old| Arc::ptr_eq(&old, &runtime)), "stale compaction runtime");
         let mut rt = runtime.lock().unwrap();
         self.publish_compaction_locked(&mut rt, token, observation, confirmed_start)
     }
 
-    pub(super) fn publish_compaction_locked(&self, rt: &mut TabRuntime, token: &Token, observation: CompactionObservation, confirmed_start: bool) -> Result<Publication> {
+    pub(super) fn publish_compaction_locked(&self, rt: &mut TabRuntime, token: &Token, observation: CompactionObservation, confirmed_start: bool) -> Result<AgentEvent> {
         anyhow::ensure!(rt.me.ptr_eq(&token.runtime), "stale compaction runtime");
         let lost = matches!(observation, CompactionObservation::ContinuityLost { .. });
         // A departing owner may retire only its own still-bound connection,
         // even after the engine has already removed its physical launch.
         anyhow::ensure!(lost || current(rt, &token.scope, &token.owner), "stale compaction launch/scope");
-        anyhow::ensure!(!rt.compaction.degraded, "compaction publication is uncertain; do not retry provider input");
         anyhow::ensure!(rt.compaction.owners.get(&token.scope).is_some_and(|owner| owner.connection == token.owner.connection), "stale compaction connection");
         anyhow::ensure!(!matches!(observation, CompactionObservation::ConnectionOpened { .. }), "binding owns connection admission");
         anyhow::ensure!(generation(&observation).is_none_or(|g| g == token.owner.connection), "wrong compaction generation");
@@ -145,43 +136,22 @@ impl SessionManager {
         Ok(result)
     }
 
-    /// A narrow append-result path, leaving legacy publication semantics alone.
-    /// Same runtime lock orders append and fanout as the existing manager. Store
-    /// append is not fsync/atomic replacement: no power-loss durability claim.
-    fn commit_compaction(&self, rt: &mut TabRuntime, evidence: CompactionEvidence, confirmed_start: bool) -> Result<Publication> {
+    /// Same runtime lock orders append and fanout as the existing manager. What cannot be saved now is kept behind
+    /// what is, like every entry of a chat: the agent it tells of goes on, and must not be stopped for it.
+    fn commit_compaction(&self, rt: &mut TabRuntime, evidence: CompactionEvidence, confirmed_start: bool) -> Result<AgentEvent> {
         anyhow::ensure!(rt.seq <= MAX_SAFE_SEQUENCE - 2, "compaction sequence exceeds portable safe integer");
-        let fallback_generation = generation(&evidence.observation).or_else(|| rt.compaction.owners.get(&evidence.scope).map(|o| o.connection)).context("missing compaction connection")?;
-        let scope = evidence.scope.clone();
-        let event = stamp(rt, evidence, confirmed_start, true);
-        let appended = if rt.compaction.degraded { Err(anyhow!("compaction continuity already uncertain")) } else {
-            (|| -> Result<()> {
-                // A failed old append must not join a new record onto its tail.
-                ensure_complete_log_tail(&rt.log_path)?;
-                store::append_line(&rt.log_path, &serde_json::to_string(&event)?)
-            })()
-        };
-        let (event, committed) = match appended {
-            Ok(()) => (event, true),
-            Err(error) => {
-                log::error!("compaction append uncertain: {error:#}");
-                rt.compaction.degraded = true;
-                // Never fan out an optimistic success after an append error.
-                let loss = CompactionEvidence { scope, observation: CompactionObservation::ContinuityLost { generation: fallback_generation, reason: CompactionLoss::Disconnected } };
-                (stamp(rt, loss, false, false), false)
-            }
-        };
+        anyhow::ensure!(generation(&evidence.observation).is_some() || rt.compaction.owners.contains_key(&evidence.scope), "missing compaction connection");
+        let event = stamp(rt, evidence, confirmed_start);
+        store::append_or_keep(&rt.log_path, &serde_json::to_string(&event)?);
         self.observer.agent_event(&event);
         self.sink.emit("agent_event", &event);
-        if committed {
-            self.agent_progress(rt, &event.payload, event.subagent.is_none());
-        }
-        Ok(if committed { Publication::Committed(event) } else { Publication::Uncertain(event) })
+        self.agent_progress(rt, &event.payload, event.subagent.is_none());
+        Ok(event)
     }
 
     /// Existing load/reconnect path: read under the same gate as admission.
     /// No second snapshot or provider action. Loss is appended before returning
-    /// the history; on append failure the returned/fanned-out loss is explicitly
-    /// uncertain and the runtime refuses further positive publication.
+    /// the history.
     pub(super) fn reconcile_compactions(&self, rt: &mut TabRuntime, events: &mut Vec<AgentEvent>) -> Result<()> {
         if !events.iter().any(|e| matches!(e.payload, Payload::ContextCompactionLifecycle { .. })) { return Ok(()); }
         let mut open = HashMap::new();
@@ -198,86 +168,34 @@ impl SessionManager {
         let mut open: Vec<_> = open.into_keys().collect();
         open.sort_by_key(|(_, generation)| *generation);
         for (scope, generation) in open {
-            let continuous = !rt.compaction.degraded && rt.compaction.owners.get(&scope).is_some_and(|owner| owner.connection == generation && current(rt, &scope, owner));
+            let continuous = rt.compaction.owners.get(&scope).is_some_and(|owner| owner.connection == generation && current(rt, &scope, owner));
             if continuous { continue; }
             rt.compaction.owners.remove(&scope);
             let evidence = CompactionEvidence { scope, observation: CompactionObservation::ContinuityLost { generation, reason: CompactionLoss::Restarted } };
-            let event = match self.commit_compaction(rt, evidence, false)? { Publication::Committed(e) | Publication::Uncertain(e) => e };
-            events.push(event);
+            events.push(self.commit_compaction(rt, evidence, false)?);
         }
         Ok(())
     }
 }
 
-/// Verify in O(1) I/O that an existing event log ends with a newline so a new
-/// compaction record is never fused onto a truncated line.
-fn ensure_complete_log_tail(path: &std::path::Path) -> Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
-    };
-    let len = file.metadata()?.len();
-    if len == 0 {
-        return Ok(());
-    }
-    file.seek(SeekFrom::End(-1))?;
-    let mut last = [0u8; 1];
-    file.read_exact(&mut last)?;
-    anyhow::ensure!(last[0] == b'\n', "incomplete event log tail");
-    Ok(())
-}
-
 /// Stream the event log line-by-line and parse only `context_compaction_lifecycle`
 /// records so binding never materializes tens of megabytes of unrelated events.
 fn read_compaction_lifecycle_events(path: &std::path::Path) -> Result<Vec<AgentEvent>> {
-    use std::io::{BufRead, BufReader};
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
+    let lines = match store::log_lines(path, u64::MAX) {
+        Ok(lines) => lines,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
-    let mut line = String::new();
-    let mut out = Vec::new();
-    loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            break;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() || !trimmed.contains("\"context_compaction_lifecycle\"") {
-            continue;
-        }
-        if let Ok(event) = serde_json::from_str::<AgentEvent>(trimmed) {
-            if matches!(event.payload, Payload::ContextCompactionLifecycle { .. }) {
-                out.push(event);
-            }
-        }
-    }
-    Ok(out)
+    Ok(lines
+        .filter(|line| line.contains("\"context_compaction_lifecycle\""))
+        .filter_map(|line| serde_json::from_str::<AgentEvent>(&line).ok())
+        .filter(|event| matches!(event.payload, Payload::ContextCompactionLifecycle { .. }))
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ensure_complete_log_tail_checks_final_byte_without_rejecting_empty_or_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("events.jsonl");
-        ensure_complete_log_tail(&path).expect("missing file is complete");
-
-        std::fs::write(&path, b"").unwrap();
-        ensure_complete_log_tail(&path).expect("empty file is complete");
-
-        std::fs::write(&path, b"{\"seq\":1}\n").unwrap();
-        ensure_complete_log_tail(&path).expect("newline-terminated file is complete");
-
-        std::fs::write(&path, b"{\"seq\":1}\n{\"seq\":2").unwrap();
-        assert!(ensure_complete_log_tail(&path).is_err(), "truncated tail must error");
-    }
 
     #[test]
     fn read_compaction_lifecycle_events_skips_unrelated_lines() {

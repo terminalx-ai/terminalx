@@ -1720,7 +1720,7 @@ impl RelayHost {
         let peer_id = computer.as_ref().map_or_else(|| connection.relay_device_id.clone(), |(computer_id, _)| computer_id.clone());
         let (peer, notifications) = Peer::for_installation(peer_id, device.authority, device.user_id.clone(), device.installation_key.clone());
         log::info!("relay host: attachment {} connected ({:?})", device.attachment_id, device.authority);
-        let result = serve_rpc(&mut socket, &mut session, &self.rpc, &peer, notifications, &mut cancel, |request| {
+        let result = serve_rpc(&mut socket, &mut session, &self.rpc, &peer, notifications, &mut cancel, RELAY_MESSAGE_BYTES, |request| {
             (request["method"] == "pairing.provisionRelay").then(|| {
                 let request = request.clone();
                 let (host, live, connection) = (self.clone(), live.clone(), connection.clone());
@@ -2160,6 +2160,46 @@ where
     send_sealed_text(socket, session, &value.to_string()).await
 }
 
+/// The longest message that arrives over the relay, which closes both legs for a longer one: its own limit, less some
+/// room as in `phone::wire`.
+const RELAY_MESSAGE_BYTES: usize = MAX_FRAME_BYTES - 4 * 1024;
+/// The longest that a device reads when nothing is in between ([`websocket_config`]).
+pub(crate) const DIRECT_MESSAGE_BYTES: usize = 4 * MAX_FRAME_BYTES;
+
+/// Whether `text`, coded as it goes out, is longer than `most`, which this route takes. It would end the connection for
+/// it, with all that runs over it.
+fn over_the_frame(text: &str, most: usize) -> bool {
+    // With room for what sealing adds.
+    (text.len() + 256).div_ceil(3) * 4 > most
+}
+
+/// Send a notification. One that is too long is left out alone.
+async fn send_notification<S>(socket: &mut S, session: &mut E2eeSession, text: &str, most: usize) -> Result<()>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    if over_the_frame(text, most) {
+        log::warn!("a notification is too long for the other device, and not sent: {} bytes", text.len());
+        return Ok(());
+    }
+    send_sealed_text(socket, session, text).await
+}
+
+/// Send the answer to a request. One that is too long is left out alone, and the request is told so.
+async fn send_bounded<S>(socket: &mut S, session: &mut E2eeSession, value: &Value, most: usize) -> Result<()>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let text = value.to_string();
+    if !over_the_frame(&text, most) {
+        return send_sealed_text(socket, session, &text).await;
+    }
+    log::warn!("an answer is too long for the other device, and not sent: {} bytes", text.len());
+    let Some(id) = value["id"].as_str() else { return Ok(()) };
+    let refused = protocol::RpcError::new("frame_too_large", "The answer is too long to be sent to another device.");
+    send_sealed(socket, session, &protocol::failure(id, &refused)).await
+}
+
 async fn before_rpc_close<T>(
     cancel: &mut mpsc::UnboundedReceiver<()>,
     peer: &Peer,
@@ -2178,12 +2218,14 @@ async fn before_rpc_close<T>(
 /// Every route of a host serves through here: the relay's data legs and a
 /// machine's direct listener (`machine_host`). `extra` answers the few
 /// requests a route serves itself, as the relay does `pairing.provisionRelay`.
+/// `most` is the longest message the route takes, coded and sealed.
 ///
 /// Slow mutations (Git network calls, agent prompts) and independent read-only
 /// I/O answer from their own task (bounded per peer by `PEER_SLOW_RPC_LIMIT`),
 /// so the connection keeps reading, streaming and honouring a revocation
 /// meanwhile. Everything else is answered in order, which keeps terminal
 /// writes and subscription replies ordered.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_rpc<S>(
     socket: &mut S,
     session: &mut E2eeSession,
@@ -2191,6 +2233,7 @@ pub(crate) async fn serve_rpc<S>(
     peer: &Arc<Peer>,
     mut notifications: super::server::Notifications,
     cancel: &mut mpsc::UnboundedReceiver<()>,
+    most: usize,
     extra: impl Fn(&Value) -> Option<futures_util::future::BoxFuture<'static, Value>>,
 ) -> Result<()>
 where
@@ -2216,11 +2259,11 @@ where
                 }
                 notification = notifications.recv_serialized() => {
                     let Some(notification) = notification else { return Ok(()) };
-                    send_sealed_text(socket, session, &notification).await?;
+                    send_notification(socket, session, &notification, most).await?;
                 }
                 answer = answers.recv() => {
                     if let Some((answer, branch_read)) = answer {
-                        let Some(sent) = before_rpc_close(cancel, peer, send_sealed(socket, session, &answer)).await else {
+                        let Some(sent) = before_rpc_close(cancel, peer, send_bounded(socket, session, &answer, most)).await else {
                             // Drop the socket without flushing a partially queued reply.
                             return Ok(());
                         };
@@ -2240,7 +2283,7 @@ where
                             let request: Value = serde_json::from_slice(&plaintext)?;
                             if let Some(answer) = extra(&request) {
                                 let response = answer.await;
-                                send_sealed(socket, session, &response).await?;
+                                send_bounded(socket, session, &response, most).await?;
                                 continue;
                             }
                             let response = match request["method"].as_str() {
@@ -2299,7 +2342,7 @@ where
                                 }
                                 _ => rpc.handle(peer, &request).await,
                             };
-                            send_sealed(socket, session, &response).await?;
+                            send_bounded(socket, session, &response, most).await?;
                         }
                         Message::Binary(bytes) => {
                             // Binary streams are not part of workspace RPC v1; the
@@ -2469,6 +2512,38 @@ mod tests {
         let (close, mut cancel) = mpsc::unbounded_channel();
         close.send(()).unwrap();
         assert_eq!(before_rpc_close(&mut cancel, &peer, std::future::ready("diff")).await, None);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_too_long_fails_alone_and_the_connection_goes_on() {
+        use crate::relay_e2ee::{begin_e2ee_session, E2eeClientHandshake, HostKeypair};
+        use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+        let keys = HostKeypair::generate();
+        let handshake = E2eeClientHandshake::new(&keys.public_key_b64(), "direct", None).unwrap();
+        let (ready, mut ours) = begin_e2ee_session(&keys, handshake.hello().clone(), "direct", None).unwrap();
+        let mut theirs = handshake.accept_ready(&serde_json::to_string(&ready).unwrap()).unwrap();
+        let (here, there) = tokio::io::duplex(8 * MAX_FRAME_BYTES);
+        let mut here = WebSocketStream::from_raw_socket(here, Role::Server, Some(websocket_config())).await;
+        let mut there = WebSocketStream::from_raw_socket(there, Role::Client, Some(websocket_config())).await;
+
+        // The relay takes a quarter of what goes from device to device, and closes both legs for more.
+        for most in [RELAY_MESSAGE_BYTES, DIRECT_MESSAGE_BYTES] {
+        let room = most / 4 * 3;
+        let long = "a".repeat(room);
+        send_bounded(&mut here, &mut ours, &json!({ "id": "long", "ok": true, "result": long }), most).await.unwrap();
+        send_notification(&mut here, &mut ours, &json!({ "event": "long", "params": long }).to_string(), most).await.unwrap();
+        // The longest that still goes.
+        send_bounded(&mut here, &mut ours, &json!({ "id": "next", "ok": true, "result": "a".repeat(room - 1024) }), most).await.unwrap();
+        let mut answers = Vec::new();
+        for _ in 0..2 {
+            let Message::Text(text) = there.next().await.unwrap().expect("the connection stands") else { panic!("not a text") };
+            assert!(text.len() <= most, "{} of {most} bytes", text.len());
+            let plain = theirs.open(&general_purpose::STANDARD.decode(text.as_bytes()).unwrap(), PayloadKind::Text).unwrap();
+            answers.push(serde_json::from_slice::<Value>(&plain).unwrap());
+        }
+        assert_eq!((&answers[0]["id"], &answers[0]["ok"], &answers[0]["error"]["code"]), (&json!("long"), &json!(false), &json!("frame_too_large")));
+        assert_eq!((&answers[1]["id"], &answers[1]["ok"]), (&json!("next"), &json!(true)));
+        }
     }
 
     #[test]
@@ -3471,7 +3546,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            serve_rpc(&mut socket, &mut host_session, &rpc, &peer, notifications, &mut cancel_rx, |_| None).await
+            serve_rpc(&mut socket, &mut host_session, &rpc, &peer, notifications, &mut cancel_rx, DIRECT_MESSAGE_BYTES, |_| None).await
         });
 
         let (mut client_ws, _) = crate::data_privacy::connect(url.as_str(), None, true).await.unwrap();

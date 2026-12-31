@@ -100,6 +100,12 @@ fn millis(ts: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(ts).ok().map(|at| at.timestamp_millis())
 }
 
+/// A worker's transcript, read only once its turn has ended: before that it holds no report, and a long one takes a
+/// while, during which nothing is added to it. The watcher asks every minute.
+fn events_after_turn(open: Option<worker_report::OpenTurn>, load: impl FnOnce() -> anyhow::Result<Vec<crate::events::AgentEvent>>) -> anyhow::Result<Vec<crate::events::AgentEvent>> {
+    if open.is_some() { Ok(Vec::new()) } else { load() }
+}
+
 /// What a worker did in its open turn, from its transcript's events.
 #[cfg(test)]
 pub(crate) fn activity_of(events: &[crate::events::AgentEvent]) -> Activity {
@@ -569,12 +575,13 @@ impl Host for ManagerHost {
     fn worker(&self, worker: &SessionRef) -> WorkerNow {
         let Ok(session) = index::get(&worker.session_id) else { return WorkerNow::Gone };
         let Some(tab) = worker.tab_id.as_deref().filter(|tab| session.tab(tab).is_some()) else { return WorkerNow::Gone };
-        let events = match self.manager.load_events(&session.id, tab) {
+        let view = self.manager.wait_view(&session.id, tab);
+        let open = crate::control::open_turn(&view);
+        let events = match events_after_turn(open, || self.manager.load_events(&session.id, tab)) {
             Ok(events) => events,
             Err(error) => return WorkerNow::Stuck(format!("Its transcript could not be read: {error:#}")),
         };
-        let view = self.manager.wait_view(&session.id, tab);
-        let row = worker_report::of_tab(&events, crate::control::open_turn(&view), worker_report::expected(&session.id, tab));
+        let row = worker_report::of_tab(&events, open, worker_report::expected(&session.id, tab));
         let text = |key: &str| row[key].as_str().unwrap_or_default().to_string();
         let status = match row["status"].as_str() {
             Some("done") => Some(Status::Done),
@@ -1054,6 +1061,16 @@ mod tests {
         let owns = vec!["src/**".to_string()];
         let outside: Vec<&str> = paths.into_iter().filter(|path| !crate::orchestration::plan::owns(&owns, path)).collect();
         assert_eq!(outside, vec!["secret/key.rs"], "the file it came from is outside the piece");
+    }
+
+    #[test]
+    fn a_working_agents_transcript_is_not_read() {
+        use crate::worker_report::{of_tab, OpenTurn};
+        for (open, reason) in [(OpenTurn::Working, "working"), (OpenTurn::Waiting, "waiting")] {
+            let events = super::events_after_turn(Some(open), || panic!("read for nothing")).unwrap();
+            assert_eq!(of_tab(&events, Some(open), true)["reason"], reason);
+        }
+        assert!(super::events_after_turn(None, || Err(anyhow::anyhow!("read"))).is_err());
     }
 
     fn commit_file(cwd: &std::path::Path, file: &str, content: &str) -> String {

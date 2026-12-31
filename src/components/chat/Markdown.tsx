@@ -5,6 +5,7 @@ import { createCodePlugin, type CodeHighlighterPlugin } from "@streamdown/code";
 import "streamdown/styles.css";
 import { isCommonShikiLang, normalizeShikiLang } from "@/lib/shikiLanguages";
 import { shikiThemesFor, type CodeThemeId } from "@/lib/codeThemes";
+import { linesOf, LONG_LINES, StopsColouring, withOwnStore } from "@/lib/codeHighlight";
 import { cn } from "@/lib/cn";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { useTheme } from "@/lib/theme";
@@ -16,7 +17,7 @@ import { withoutPartialCodexFileCitation } from "@terminalx/portable/codexCitati
 import { completeStreamingMarkdown, remarkCodexFileCitations } from "@/lib/codexCitations";
 import { LinkedText } from "./LinkedText";
 import { MarkdownTable } from "./MarkdownTable";
-import { LinkedCode } from "./LinkedCode";
+import { BeingWritten, BLOCK_HEIGHT, LinkedCode } from "./LinkedCode";
 import { StepResultRow } from "./StepResultRow";
 import { parseStepResult } from "@/lib/stepResult";
 import { openImageViewer } from "@/lib/imageViewer";
@@ -43,7 +44,7 @@ function wrapCodePlugin(base: CodeHighlighterPlugin): CodeHighlighterPlugin {
   };
 }
 
-export const codePlugin: CodeHighlighterPlugin = wrapCodePlugin(createCodePlugin({ themes: ["github-light", "github-dark"] }));
+export const codePlugin: CodeHighlighterPlugin = wrapCodePlugin(withOwnStore(createCodePlugin({ themes: ["github-light", "github-dark"] })));
 const themedCodePlugins = new Map<CodeThemeId, CodeHighlighterPlugin>([["den", codePlugin]]);
 const themedStreamdownPlugins = new Map<CodeThemeId, { code: CodeHighlighterPlugin }>([["den", { code: codePlugin }]]);
 const STREAMDOWN_CONTROLS = { code: { copy: true, download: false }, table: true, mermaid: false } as const;
@@ -52,7 +53,7 @@ const STREAMDOWN_LINK_SAFETY = { enabled: false } as const;
 function codePluginFor(codeTheme: CodeThemeId): CodeHighlighterPlugin {
   const existing = themedCodePlugins.get(codeTheme);
   if (existing) return existing;
-  const created = wrapCodePlugin(createCodePlugin({ themes: shikiThemesFor(codeTheme) }));
+  const created = wrapCodePlugin(withOwnStore(createCodePlugin({ themes: shikiThemesFor(codeTheme) })));
   themedCodePlugins.set(codeTheme, created);
   return created;
 }
@@ -276,8 +277,13 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
       // A step's result pasted as JSON reads as the step, not as a block of JSON.
       const step = !webLinksOnly && (language === "json" || language === "text") ? parseStepResult(code) : null;
       if (step) return <StepResultRow result={step} linkContext={linkContext} />;
-      if (webLinksOnly || !textLinks(code).some((part) => part.href)) return cloneElement(child, { "data-block": "true" });
-      return <LinkedCode code={code} language={language} mode={mode} plugin={activeCodePlugin} context={linkContext} />;
+      const links = !webLinksOnly && textLinks(code).some((part) => part.href);
+      return <>
+        {links || linesOf(code.trimEnd()).length > LONG_LINES
+          ? <LinkedCode code={code} language={language} mode={mode} plugin={activeCodePlugin} context={linkContext} links={links} />
+          : cloneElement(child, { "data-block": "true" })}
+        <StopsColouring code={code.trimEnd()} />
+      </>;
     },
   }), [linkContext, mode, remoteImages, webLinksOnly, activeCodePlugin, projectImages]);
   const rehypePlugins = useMemo(() => (projectImages ? projectRehypePlugins(projectImages.page) : hardenedRehypePlugins), [projectImages]);
@@ -288,7 +294,7 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
       ? routedRemarkPlugins
       : citedRemarkPlugins;
   return (
-    <div className="prose-chat select-text" data-mode={mode}>
+    <div className="prose-chat select-text" data-mode={mode}><BeingWritten value={streaming}>
       <Streamdown
         mode={streaming ? "streaming" : "static"}
         isAnimating={streaming}
@@ -302,11 +308,11 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
         rehypePlugins={rehypePlugins}
         remarkPlugins={remarkPlugins}
         linkSafety={STREAMDOWN_LINK_SAFETY}
-        codeBlockMaxHeight="24rem"
+        codeBlockMaxHeight={BLOCK_HEIGHT}
       >
         {source}
       </Streamdown>
-    </div>
+    </BeingWritten></div>
   );
 });
 

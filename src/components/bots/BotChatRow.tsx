@@ -5,6 +5,7 @@ import { ArchiveRowButton } from "@/components/layout/SessionRowExtras";
 import { Button } from "@/components/ui/button";
 import { StatusPinwheel, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { AsyncContextMenu, AsyncDropdownMenu, ContextMenuTrigger, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
+import { useMinute } from "@/lib/statusTime";
 import { chatSource } from "@/lib/botChats";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { cn } from "@/lib/cn";
@@ -41,6 +42,7 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place, runFailed = 
   /** A duty's run that failed, by its own record. */
   runFailed?: boolean;
 }) {
+  useMinute();
   const waiting = chat.tabs.some((tab) => tab.status === "waiting");
   const working = chat.tabs.some((tab) => tab.status === "in_progress");
   const source = home ? null : chatSource(chat);

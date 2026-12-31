@@ -3277,6 +3277,28 @@ fn a_connection_being_let_go_keeps_the_route_mark() {
     assert!(!rt.switching_route());
 }
 
+/// On a full disk the list of chats can be read and not written. A chat whose thread is saved starts all the same.
+#[test]
+fn codex_goes_on_in_a_saved_thread_when_the_list_of_chats_cannot_be_written() {
+    let _home = store::temp_home();
+    let root = store::root().unwrap();
+    index::save(&[serde_json::from_value(json!({
+        "id": "s", "projectPath": root, "cwd": root, "title": "T", "created": "now", "modified": "now",
+        "tabs": [{ "id": "new", "harness": "codex", "transport": "experimentalCodexStdio", "created": "now" }]
+    })).unwrap()]).unwrap();
+    assert_eq!(tab_of_thread("s", "new", "thread").unwrap().provider_session_id.as_deref(), Some("thread"));
+    // A folder where each write begins with a new file.
+    let in_the_way = root.join("sessions").join(format!("index.tmp.{}", std::process::id()));
+    std::fs::create_dir(&in_the_way).unwrap();
+    // A real change: one that leaves the tab as it was, within the same millisecond, is not written at all.
+    let renamed = index::update_tab("s", "new", |tab| { tab.title = Some("Renamed".into()); Ok(()) });
+    assert!(renamed.is_err(), "it cannot be written now");
+    assert_eq!(tab_of_thread("s", "new", "thread").unwrap().provider_session_id.as_deref(), Some("thread"));
+    std::fs::remove_dir(&in_the_way).unwrap();
+    assert!(tab_of_thread("s", "new", "another").is_err(), "never another conversation");
+    assert!(tab_of_thread("s", "gone", "thread").is_err());
+}
+
 #[cfg(unix)]
 #[test]
 fn codex_stdio_turn_completion_and_failure_notify_automation_observer() {

@@ -564,7 +564,10 @@ describe("session swarm board event invalidation and in-flight refresh coalescin
       change("waiting");
       slow = false;
       for (const resolve of answer.splice(0)) resolve();
-      await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "swarm_get_snapshot").length).toBeGreaterThanOrEqual(3));
+      const reads = () => mocks.invoke.mock.calls.filter(([cmd]) => cmd === "swarm_get_snapshot");
+      await vi.waitFor(() => expect(reads().length).toBeGreaterThanOrEqual(3));
+      // Each start and end of a turn asks for this: never the whole board, which can be many megabytes.
+      expect(reads().every(([, args]) => (args as { withMessages?: boolean }).withMessages === false)).toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(getSessionSwarmInfo("sess-busy").swarmId).toBe("swarm-busy");
       expect(seen.has(null)).toBe(false);
