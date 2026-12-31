@@ -109,6 +109,26 @@ fn each_call_that_may_have_run_is_named_once_and_none_that_was_not_allowed() {
     assert_eq!(told(vec![done(12, "a"), done(13, "b"), next, call(15, "b", "commandExecution", json!({ "command": "make release", "cwd": "/w" }))]), [second], "the same name in the next turn");
 }
 
+/// Native Codex has every message queued, and says with the turn's start which one it answers.
+#[test]
+fn a_call_of_an_earlier_turn_is_not_named_again() {
+    let message = |seq| event(seq, json!({ "type": "user_message", "text": "Go on", "queued": true }));
+    let begun = |seq, prompt: Option<u64>| event(seq, json!({ "type": "turn_started", "promptSeq": prompt }));
+    let call = |seq, id: &str| event(seq, json!({ "type": "tool_call_started", "callId": id, "name": "commandExecution", "toolType": "shell", "input": { "command": format!("make {id}") } }));
+    let aborted = event(9, json!({ "type": "turn_completed", "status": "aborted" }));
+    let earlier = vec![message(5), begun(6, Some(5)), call(7, "old"), aborted];
+    let told = |later: Vec<AgentEvent>| unfinished(&[earlier.clone(), later].concat(), &Default::default());
+    assert_eq!(told(vec![]), ["make old"], "it is the last turn");
+    assert!(told(vec![message(10), begun(11, Some(10))]).is_empty());
+    assert_eq!(told(vec![message(10), begun(11, Some(10)), call(12, "new")]), ["make new"]);
+    let lost = event(13, json!({ "type": "turn_completed", "status": "error", "detail": "Connection error." }));
+    assert_eq!(told(vec![message(10), begun(11, Some(10)), call(12, "new"), lost]), ["make new"], "over a lost connection");
+    // A message sent into the turn ends nothing, and neither does its start told twice, or work that nobody asked for.
+    assert_eq!(told(vec![message(10), begun(11, Some(10)), call(12, "new"), message(13), call(14, "more")]), ["make new", "make more"]);
+    assert_eq!(told(vec![message(10), begun(11, Some(10)), call(12, "new"), begun(13, Some(10))]), ["make new"]);
+    assert_eq!(told(vec![begun(11, None), call(12, "own")]), ["make old", "make own"]);
+}
+
 /// A command that its sandbox stopped has run already when Codex asks to run it without one.
 #[test]
 fn a_call_whose_card_came_while_it_ran_may_have_run() {

@@ -122,10 +122,19 @@ pub fn unfinished(events: &[AgentEvent], asking: &HashSet<String>) -> Vec<String
     let waiting = || asking.iter().map(String::as_str).collect::<HashSet<&str>>();
     let mut over = waiting();
     let mut cards: HashMap<&str, &str> = HashMap::new();
+    let mut answers = None;
     for event in events {
-        match &event.payload {
+        // A turn begins with its message, or says which queued one it answers. Said again of the same, it goes on.
+        let message = match &event.payload {
+            Payload::UserMessage { queued: false, .. } => Some(event.seq),
+            Payload::TurnStarted { prompt_seq, .. } => *prompt_seq,
+            _ => None,
+        };
+        if message.is_some() && message != answers && event.subagent.is_none() {
             // An agent may count its calls anew in each turn.
-            Payload::UserMessage { queued: false, .. } if event.subagent.is_none() => (open, over) = (Vec::new(), waiting()),
+            (answers, open, over) = (message, Vec::new(), waiting());
+        }
+        match &event.payload {
             Payload::ToolCallStarted { call_id, name, title, input, .. } if !over.contains(call_id.as_str()) => {
                 let name = named(name, title.as_deref(), input);
                 match open.iter_mut().find(|(id, _)| id == call_id) {
