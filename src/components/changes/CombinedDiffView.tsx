@@ -472,16 +472,22 @@ export function CombinedDiffView({
   const shouldSyncViewed = !reviewedStore && Boolean(changedFiles?.length);
   useEffect(() => {
     if (!shouldSyncViewed) return;
+    // Collect all pending changes first so synchronization writes localStorage once instead of once per file.
+    const toMark: Array<{ path: string; contentHash: string }> = [];
+    const toUnmark: string[] = [];
     for (const file of model.files) {
       const cf = changedFileByPath.get(file.path);
       if (!cf?.blobHash) continue;
       const isViewed = viewed.status(cf).viewed;
       const currentStatus = reviewed.getStatus(file.path, file.contentHash);
       if (isViewed && !currentStatus.reviewed) {
-        reviewed.markReviewed(file.path, file.contentHash);
+        toMark.push({ path: file.path, contentHash: file.contentHash });
       } else if (!isViewed && currentStatus.reviewed) {
-        reviewed.unmarkReviewed(file.path);
+        toUnmark.push(file.path);
       }
+    }
+    if (toMark.length > 0 || toUnmark.length > 0) {
+      reviewed.applyBatch({ mark: toMark, unmark: toUnmark });
     }
   }, [shouldSyncViewed, model.files, changedFileByPath, viewed, reviewed]);
 
@@ -511,19 +517,15 @@ export function CombinedDiffView({
 
   const handleMarkAllReviewed = useCallback(() => {
     reviewed.markAll();
-    if (shouldSyncViewed) {
-      for (const cf of changedFiles ?? []) {
-        if (cf.blobHash) viewed.set(cf, true);
-      }
+    if (shouldSyncViewed && changedFiles?.length) {
+      viewed.setMany(changedFiles, true);
     }
   }, [reviewed, shouldSyncViewed, changedFiles, viewed]);
 
   const handleResetAllReviewed = useCallback(() => {
     reviewed.clear();
-    if (shouldSyncViewed) {
-      for (const cf of changedFiles ?? []) {
-        if (cf.blobHash) viewed.set(cf, false);
-      }
+    if (shouldSyncViewed && changedFiles?.length) {
+      viewed.setMany(changedFiles, false);
     }
   }, [reviewed, shouldSyncViewed, changedFiles, viewed]);
 
