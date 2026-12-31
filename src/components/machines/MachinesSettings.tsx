@@ -477,7 +477,8 @@ export function MachineCard({ machine, onOpen, onRemove }: { machine: PairedMach
           <MachineIcon machine={machine} className="size-4 text-muted-foreground" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className={cn("flex min-w-0 items-center gap-2 text-xs font-medium", dim && "text-muted-foreground")}>
+          {/* In a narrow row the state goes below the name instead of pushing it out. */}
+          <span className={cn("flex min-w-0 flex-wrap items-center gap-x-2 text-xs font-medium", dim && "text-muted-foreground")}>
             <span className="truncate text-sm">{machine.name}</span>
             <CardState state={shown} />
           </span>
@@ -553,14 +554,14 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
     setConfirming(false);
   };
   const label = keyLabel(computer.keyId);
-  const key = label && <span className="shrink-0 font-mono text-xs text-faint">{label}</span>;
+  const key = label && <span className="ms-auto shrink-0 font-mono text-xs text-faint">{label}</span>;
   const held = computer.disconnectedAt != null;
   return (
     <li className={cn(card, "flex-wrap")} data-testid="operating-computer">
       <span className={iconBox}>
         <PlatformIcon platform={computer.platform} className="size-4 text-muted-foreground" />
       </span>
-      <div className="min-w-0 grow basis-48">
+      <div className="min-w-0 grow basis-68">
         <div className="flex min-w-0 items-center gap-2 text-xs font-medium">
           <span className="truncate text-sm">{computer.label}</span>
           {computer.connected && !held && (
