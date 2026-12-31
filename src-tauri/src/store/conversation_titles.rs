@@ -1,8 +1,6 @@
 //! Stable conversation titles, derived locally from each tab's first request.
 
 use std::borrow::Cow;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -204,10 +202,8 @@ pub fn first_title_request(session: &SessionEntry) -> Option<String> {
 /// The first top-level request of the conversation that `pick` accepts.
 fn find_request<T>(path: &Path, conversation: Option<&str>, pick: impl Fn(&Value) -> Option<T>) -> Option<T> {
     let scan = if conversation.is_some() { u64::MAX } else { MAX_SCAN };
-    let reader = BufReader::new(File::open(path).ok()?.take(scan));
     let mut under: Option<String> = None;
-    for line in reader.lines() {
-        let line = line.ok()?;
+    for line in super::log_lines(path, scan).ok()? {
         // Most of a long log is neither a request nor a marker.
         if conversation.is_some() && !line.contains(r#""type":"user_message""#) && !line.contains(r#""type":"conversation""#) {
             continue;

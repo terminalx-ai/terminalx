@@ -1225,7 +1225,7 @@ impl SessionManager {
                         _ => bail!("Invalid Codex lifecycle observation"),
                     };
                     let confirmed = matches!(evidence, CompactionObservation::ItemStarted { .. });
-                    anyhow::ensure!(matches!(self.publish_compaction_locked(rt, &token, evidence, confirmed)?, compaction::Publication::Committed(_)), "Compaction publication uncertain");
+                    self.publish_compaction_locked(rt, &token, evidence, confirmed)?;
                 }
                 StdioAction::Emit(mut payload) => {
                     if let Payload::TurnStarted { prompt_seq, .. } = &mut payload {

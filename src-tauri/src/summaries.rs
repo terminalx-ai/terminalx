@@ -516,11 +516,8 @@ fn cached_agent_title(path: &Path) -> Option<String> {
 /// head of a log is read: a conversation that begins further in than that
 /// gets no name here, and its tab keeps its own title.
 fn first_request(path: &Path, conversation: Option<&str>) -> Option<String> {
-    use std::io::BufRead;
-    let reader = io::BufReader::new(fs::File::open(path).ok()?.take(MAX_SCAN));
     let mut under: Option<String> = None;
-    for line in reader.lines() {
-        let line = line.ok()?;
+    for line in crate::store::log_lines(path, MAX_SCAN).ok()? {
         if !line.contains(r#""type":"user_message""#) && !line.contains(r#""type":"conversation""#) {
             continue;
         }

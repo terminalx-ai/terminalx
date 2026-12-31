@@ -708,6 +708,22 @@ pub fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>>
     Ok(out)
 }
 
+/// The lines of a log as text, the first `max` bytes of it, and what waits to be saved behind it. A line that was cut
+/// short within a character is one that cannot be read, and not the end of the log.
+pub fn log_lines(path: &Path, max: u64) -> std::io::Result<impl Iterator<Item = String>> {
+    use std::io::{BufRead, Read};
+    let (opened, kept) = unsaved::with(path, || {
+        let file = fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok::<_, std::io::Error>((file, len))
+    });
+    let (file, len) = opened?;
+    // Kept entries that are written meanwhile are not read twice.
+    let end = if kept.is_empty() { max } else { max.min(len) };
+    let lines = std::io::BufReader::new(file.take(end)).split(b'\n').map_while(std::result::Result::ok);
+    Ok(lines.map(|line| String::from_utf8_lossy(&line).into_owned()).chain(kept))
+}
+
 /// The last `seq` in a log, read from the tail so a long log is not parsed whole
 /// just to continue the counter: further back only while no whole line with a number is found.
 pub fn last_seq(path: &Path) -> Result<u64> {
@@ -862,6 +878,12 @@ mod tests {
         append_line_durable(&p, "{\"seq\":4}").unwrap();
         assert_eq!(seqs(), [1, 3, 4], "what comes after it is whole");
         assert!(!fs::read(&p).unwrap().windows(2).any(|two| two == b"\n\n"), "no empty lines in between");
+        // As text, too: the cut one can't be read, and the others are there behind it.
+        let lines: Vec<String> = log_lines(&p, u64::MAX).unwrap().collect();
+        assert_eq!((lines.len(), lines[0].as_str(), lines[3].as_str()), (4, "{\"seq\":1}", "{\"seq\":4}"));
+        assert_eq!(log_lines(&p, 10).unwrap().count(), 1, "no further than asked");
+        unsaved::keep(&p, "{\"seq\":5}", true);
+        assert_eq!(log_lines(&p, u64::MAX).unwrap().last().unwrap(), "{\"seq\":5}");
     }
 
     #[test]

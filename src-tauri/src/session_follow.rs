@@ -246,10 +246,9 @@ pub(super) fn decoders(kind: CliKind) -> (tui::Decoder, tui::Marker) {
 /// the tab's log. `conversation` is the marker its events come under, absent
 /// for the conversation the tab began with.
 pub(crate) fn conversation_is_blank(log: &Path, conversation: Option<&str>) -> bool {
-    use std::io::BufRead;
-    let Ok(file) = std::fs::File::open(log) else { return true };
+    let Ok(lines) = crate::store::log_lines(log, u64::MAX) else { return true };
     let mut under: Option<String> = None;
-    for line in std::io::BufReader::new(file).lines().map_while(std::result::Result::ok) {
+    for line in lines {
         // Most of a log is neither: only these two kinds are parsed.
         let marker = line.contains(r#""type":"conversation""#);
         if !marker && !line.contains(r#""type":"user_message""#) {
