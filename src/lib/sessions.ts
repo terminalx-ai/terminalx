@@ -355,7 +355,7 @@ async function loadIndex() {
 /** Read the index again after a gap in the live connection: never send, start or stop anything. */
 async function resyncSessions() {
   if (!state.loaded) return loadIndex();
-  await Promise.all([refreshSessions(), refreshHarnesses().catch(() => {})]);
+  await Promise.all([refreshSessions(), refreshHarnesses(false).catch(() => {})]);
   await refreshProjects();
   await Promise.all(state.projects.map((project) => refreshWorkspaces(project.path)));
 }
@@ -1078,8 +1078,8 @@ export async function restoreWorkspace(sessionId: string, expected: WorkspaceRes
   selectSession(sessionId);
 }
 
-export async function refreshHarnesses() {
-  const harnesses = await api.listHarnesses();
+export async function refreshHarnesses(refresh = true) {
+  const harnesses = await api.listHarnesses(refresh);
   set({ harnesses });
 }
 
