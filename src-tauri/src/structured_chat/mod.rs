@@ -4207,8 +4207,10 @@ pub(crate) mod tests {
         assert!(caps.providers.len() >= 5);
         for p in &caps.providers {
             assert!(!p.uses_pty, "provider {} must not use PTY", p.provider);
-            assert!(p.token_streaming);
-            assert!(p.structured_cancel);
+            // What runs in the vendor's own cloud answers in whole messages, and Claude's does not list stopping a turn as its own.
+            let cloud = [ProviderKind::ClaudeCloud, ProviderKind::CodexCloud].iter().any(|kind| kind.as_str() == p.provider);
+            assert_eq!(p.token_streaming, !cloud, "provider {}", p.provider);
+            assert_eq!(p.structured_cancel, p.provider != ProviderKind::ClaudeCloud.as_str(), "provider {}", p.provider);
         }
         assert!(caps
             .providers
