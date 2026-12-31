@@ -44,25 +44,25 @@ export function ViewOptionsMenu({ copyKeys, onCopy, onDownload, onReveal, disabl
       </WithTooltip>
       <DropdownMenuContent align="end" className="w-[262px]" data-testid="view-options-menu">
         <DropdownMenuLabel className="px-2.5 pt-2 pb-1">View options</DropdownMenuLabel>
-        <DropdownMenuCheckboxItem checked={editorWrap} onCheckedChange={(on) => setPrefs({ editorWrap: on })} onSelect={(e) => e.preventDefault()} indicator="box" className="h-8 gap-2.5 px-2.5 text-xs">
+        <DropdownMenuCheckboxItem checked={editorWrap} onCheckedChange={(on) => setPrefs({ editorWrap: on })} onSelect={(e) => e.preventDefault()} indicator="box" className="h-8 gap-2.5 px-2.5 text-body">
           Wrap lines
         </DropdownMenuCheckboxItem>
-        <DropdownMenuCheckboxItem checked={editorShowWhitespace} onCheckedChange={(on) => setPrefs({ editorShowWhitespace: on })} onSelect={(e) => e.preventDefault()} indicator="box" className="h-8 gap-2.5 px-2.5 text-xs">
+        <DropdownMenuCheckboxItem checked={editorShowWhitespace} onCheckedChange={(on) => setPrefs({ editorShowWhitespace: on })} onSelect={(e) => e.preventDefault()} indicator="box" className="h-8 gap-2.5 px-2.5 text-body">
           Show whitespace
         </DropdownMenuCheckboxItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem disabled={disabled} onSelect={onCopy} className="h-8 gap-2.5 px-2.5 text-xs [&_svg]:size-3.5">
+        <DropdownMenuItem disabled={disabled} onSelect={onCopy} className="h-8 gap-2.5 px-2.5 text-body [&_svg]:size-3.5">
           <Copy />
           Copy file contents
           {copyKeys.length > 0 && <MenuShortcut keys={copyKeys} />}
         </DropdownMenuItem>
-        <DropdownMenuItem disabled={disabled} onSelect={onDownload} className="h-8 gap-2.5 px-2.5 text-xs [&_svg]:size-3.5">
+        <DropdownMenuItem disabled={disabled} onSelect={onDownload} className="h-8 gap-2.5 px-2.5 text-body [&_svg]:size-3.5">
           <Download />
           Download
         </DropdownMenuItem>
         {onReveal && <>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={onReveal} className="h-8 gap-2.5 px-2.5 text-xs [&_svg]:size-3.5">
+          <DropdownMenuItem onSelect={onReveal} className="h-8 gap-2.5 px-2.5 text-body [&_svg]:size-3.5">
             <FolderOpen />
             {revealInFileManager}
           </DropdownMenuItem>
@@ -98,7 +98,7 @@ export function EditorToolbar({ path, relativePath, change = null, markdown, vie
   return (
     <div className="@container/editor-toolbar h-9 shrink-0" data-testid="editor-toolbar">
       {/* Below the minimum icon width, scroll instead of crushing or overlapping controls. */}
-      <div className="flex h-full items-center gap-1.5 overflow-x-auto px-2.5 @max-[220px]/editor-toolbar:gap-0.5 @max-[220px]/editor-toolbar:px-1 text-xs scrollbar-thin">
+      <div className="flex h-full items-center gap-1.5 overflow-x-auto px-2.5 @max-[220px]/editor-toolbar:gap-0.5 @max-[220px]/editor-toolbar:px-1 text-body scrollbar-thin">
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <FileCrumb path={path} relativePath={relativePath} />
           <FileStatusBadge change={change} />

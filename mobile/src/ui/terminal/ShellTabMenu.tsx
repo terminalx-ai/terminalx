@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useState } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -147,18 +148,18 @@ const styles = StyleSheet.create({
   titleGroup: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
   title: { fontSize: 17, fontWeight: "600", flexShrink: 1 },
   statusBadge: { flexDirection: "row", alignItems: "center", gap: 6 },
-  statusText: { fontSize: 12, fontWeight: "600" },
-  meta: { fontSize: 13 },
+  statusText: { ...typography.support, fontWeight: "600" },
+  meta: { ...typography.support },
   section: { gap: 6 },
-  sectionLabel: { fontSize: 15, fontWeight: "600" },
+  sectionLabel: { ...typography.body, fontWeight: "600" },
   renameRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   inputBox: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: 42, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 11 },
-  input: { flex: 1, fontSize: 15, paddingVertical: 8 },
+  input: { flex: 1, ...typography.body, paddingVertical: 8 },
   confirmBox: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12, gap: 10 },
-  confirmText: { fontSize: 13, lineHeight: 19 },
+  confirmText: { ...typography.dense },
   confirmActions: { flexDirection: "row", gap: 8 },
   readOnlyBox: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12 },
-  readOnlyText: { fontSize: 13, lineHeight: 19 },
-  error: { fontSize: 13, lineHeight: 18 },
+  readOnlyText: { ...typography.dense },
+  error: { ...typography.dense },
   flex: { flex: 1 },
 });

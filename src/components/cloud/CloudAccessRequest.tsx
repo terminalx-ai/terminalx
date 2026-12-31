@@ -83,9 +83,9 @@ function RequestPane({ context, target, onBack, onRecheck }: {
   };
   const activeShares = shares?.scope === scope ? shares : null;
   return (
-    <div role="status" className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 overflow-y-auto p-6 text-center text-xs text-muted-foreground" data-testid="cloud-not-shared" data-kind="not-shared">
+    <div role="status" className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 overflow-y-auto p-6 text-center text-support text-muted-foreground" data-testid="cloud-not-shared" data-kind="not-shared">
       <Lock className="size-4 shrink-0" aria-hidden />
-      <p className="text-sm text-foreground">This VM has not been shared with you</p>
+      <p className="text-body text-foreground">This VM has not been shared with you</p>
       <p className="max-w-md break-words">Ask {creator || "its creator"} or an admin of {organization} to share it with you.</p>
       <div className="flex flex-wrap justify-center gap-2">
         <Button size="sm" onClick={() => void copy()} disabled={copyState === "copying"}>
@@ -107,8 +107,8 @@ function RequestPane({ context, target, onBack, onRecheck }: {
         <Dialog open onOpenChange={(open) => { if (!open) { shareRead.current++; setShares(null); } }}>
           <DialogContent className="max-w-md">
             <DialogHeader>
-              <DialogTitle className="text-base font-semibold">Who has access</DialogTitle>
-              <DialogDescription className="text-xs text-muted-foreground">People explicitly shared on this VM.</DialogDescription>
+              <DialogTitle className="text-heading font-semibold">Who has access</DialogTitle>
+              <DialogDescription className="text-support text-muted-foreground">People explicitly shared on this VM.</DialogDescription>
             </DialogHeader>
             {activeShares.state === "loading" && <p role="status">Checking access…</p>}
             {activeShares.state === "failed" && (
@@ -117,7 +117,7 @@ function RequestPane({ context, target, onBack, onRecheck }: {
               </InlineError>
             )}
             {activeShares.state === "ready" && (activeShares.rows.length ? (
-              <ul className="max-h-48 space-y-1 overflow-y-auto text-sm">
+              <ul className="max-h-48 space-y-1 overflow-y-auto text-body">
                 {activeShares.rows.map((row) => <li key={row.userId} className="break-words">{row.name?.trim() || "Organization member"} · {roles[row.role]}</li>)}
               </ul>
             ) : <p>No explicit shares.</p>)}

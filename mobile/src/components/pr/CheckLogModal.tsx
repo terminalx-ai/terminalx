@@ -5,6 +5,7 @@
  * banner + "Load earlier" / "Load more" pagination, "Failed only" toggle, and
  * one-tap Driver CTA "Ask agent to fix errors".
  */
+import { typography } from "@mobile/ui/typography";
 import { useMemo, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -349,8 +350,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerMeta: { flex: 1, minWidth: 0 },
-  title: { fontSize: 15, fontWeight: "600", fontFamily: MONO_FONT },
-  subtitle: { fontSize: 12, marginTop: 1 },
+  title: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
+  subtitle: { ...typography.support, marginTop: 1 },
   iconBtn: {
     width: 34,
     height: 34,
@@ -369,7 +370,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   statusBadge: {  },
-  statusBadgeText: { fontSize: 12, fontWeight: "600" },
+  statusBadgeText: { ...typography.support, fontWeight: "600" },
   toolbarRight: { flexDirection: "row", alignItems: "center", gap: 6 },
   filterPill: {
     paddingHorizontal: 10,
@@ -377,7 +378,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  filterText: { fontSize: 12, fontWeight: "600" },
+  filterText: { ...typography.support, fontWeight: "600" },
   chunkBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -388,14 +389,14 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   chunkMeta: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 },
-  chunkText: { fontSize: 12, flex: 1, fontVariant: ["tabular-nums"] },
+  chunkText: { ...typography.support, flex: 1, fontVariant: ["tabular-nums"] },
   loadEarlierBtn: {
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  loadEarlierText: { fontSize: 12, fontWeight: "600" },
+  loadEarlierText: { ...typography.support, fontWeight: "600" },
   logSurface: { flex: 1 },
   logScroll: { flex: 1 },
   logHorizontalContent: { minWidth: "100%" },
@@ -416,14 +417,14 @@ const styles = StyleSheet.create({
     color: "#e6edf3",
   },
   stateBox: { padding: 24, alignItems: "center" },
-  stateText: { fontSize: 13, textAlign: "center" },
+  stateText: { ...typography.body, textAlign: "center" },
   footer: {
     paddingHorizontal: 14,
     paddingVertical: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
-  sentNotice: { fontSize: 12, fontWeight: "600", textAlign: "center" },
+  sentNotice: { ...typography.support, fontWeight: "600", textAlign: "center" },
   fixCta: {
     minHeight: 44,
     borderRadius: 12,
@@ -433,6 +434,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  fixCtaText: { fontSize: 15, fontWeight: "600" },
-  viewerFooter: { fontSize: 12, textAlign: "center" },
+  fixCtaText: { ...typography.body, fontWeight: "600" },
+  viewerFooter: { ...typography.support, textAlign: "center" },
 });

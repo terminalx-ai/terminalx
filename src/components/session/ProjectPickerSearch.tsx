@@ -72,7 +72,7 @@ export function ProjectPickerSearch({
               onEnter();
             }
           }}
-          className="tx-field h-8 w-full rounded-[10px] bg-transparent pl-8 pr-7 text-sm text-foreground outline-none placeholder:text-faint"
+          className="tx-field h-8 w-full rounded-[10px] bg-transparent pl-8 pr-7 text-body text-foreground outline-none placeholder:text-faint"
         />
         {query && (
           <button

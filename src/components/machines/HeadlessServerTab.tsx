@@ -52,7 +52,7 @@ function CommandBox({ command, label }: { command: string; label: string }) {
     timer.current = window.setTimeout(() => setCopied(false), 1500);
   };
   return (
-    <div data-command className="flex h-9 min-w-0 items-center gap-2 rounded-[10px] bg-(--control) pl-3 pr-1.5 font-mono text-xs">
+    <div data-command className="flex h-9 min-w-0 items-center gap-2 rounded-[10px] bg-(--control) pl-3 pr-1.5 font-mono text-code">
       <span className="text-faint" aria-hidden>$</span>
       <code className="-mr-1 min-w-0 flex-1 truncate" title={command}>{command}</code>
       <Button variant="ghost" size="icon-xs" aria-label={copied ? `${label} copied` : `Copy ${label}`} onClick={() => void copy()} >
@@ -66,9 +66,9 @@ export function StepRow({ n, title, titleFor, children }: { n: number; title: st
   const Title = titleFor ? "label" : "div";
   return (
     <li className="flex gap-3">
-      <span className="mt-px grid size-5 shrink-0 place-items-center rounded-full bg-muted text-xs tabular-nums text-muted-foreground" aria-hidden>{n}</span>
+      <span className="mt-px grid size-5 shrink-0 place-items-center rounded-full bg-muted text-support tabular-nums text-muted-foreground" aria-hidden>{n}</span>
       <div className="grid min-w-0 flex-1 gap-1.5">
-        <Title htmlFor={titleFor} className="text-sm font-medium">{title}</Title>
+        <Title htmlFor={titleFor} className="text-body font-medium">{title}</Title>
         {children}
       </div>
     </li>
@@ -89,7 +89,7 @@ function OnTheServer({ pairing, thisMac }: { pairing: MachinePairing; thisMac: s
   const ttl = minutesSeconds(MACHINE_CODE_TTL_MS / 1000);
   return (
     <section aria-label="On the server" data-terminal className="min-w-0 overflow-hidden rounded-xl bg-terminal">
-      <div className="grid px-3 py-2.5 font-mono text-xs leading-[19px] text-foreground" data-testid="server-transcript">
+      <div className="grid px-3 py-2.5 font-mono text-code leading-[1.4] text-foreground" data-testid="server-transcript">
         <div className="whitespace-pre"><span className="text-info">{SERVER_PROMPT}</span> ~ $ {PAIR_COMMAND}</div>
         <div className="truncate text-muted-foreground">
           TerminalX {machine ? machine.version : <Placeholder>{"<version>"}</Placeholder>} · {machine ? osLabel(machine.os) : <Placeholder>{"<OS> <arch>"}</Placeholder>}
@@ -142,17 +142,17 @@ export function HeadlessServerTab({ pairing, onClose, onDone }: { pairing: Machi
         )}
         <FoldBody open={!checking} className="-mx-1 px-1">
           <div className={cn("flex flex-col gap-5 pb-1", step.kind === "failed" && "pt-5")}>
-            <p className="text-sm text-muted-foreground">A server runs TerminalX without a window. {ThisComputer} reaches it through the TerminalX relay, so it needs no open port.</p>
+            <p className="text-body text-muted-foreground">A server runs TerminalX without a window. {ThisComputer} reaches it through the TerminalX relay, so it needs no open port.</p>
             <ol className="grid gap-5">
               <StepRow n={1} title="Install TerminalX on the server">
                 <CommandBox command={INSTALL_COMMAND} label="install command" />
-                <p className="text-xs text-muted-foreground">Linux x64 and arm64, and macOS. Installs a user service that starts at boot.</p>
-                <p className="text-xs text-muted-foreground">Run as a non-root user so Claude Code can use Full access.</p>
+                <p className="text-support text-muted-foreground">Linux x64 and arm64, and macOS. Installs a user service that starts at boot.</p>
+                <p className="text-support text-muted-foreground">Run as a non-root user so Claude Code can use Full access.</p>
               </StepRow>
               <StepRow n={2} title="Sign in and create a pairing code there">
                 <CommandBox command={LOGIN_COMMAND} label="login command" />
                 <CommandBox command={PAIR_COMMAND} label="pair command" />
-                <p className="text-xs text-muted-foreground">Skip the login only if you choose Direct/LAN or Tailscale hosting when it asks; that opens TCP port 6768.</p>
+                <p className="text-support text-muted-foreground">Skip the login only if you choose Direct/LAN or Tailscale hosting when it asks; that opens TCP port 6768.</p>
               </StepRow>
               <StepRow n={3} title="Paste the code here" titleFor="headless-code">
                 <input
@@ -164,7 +164,7 @@ export function HeadlessServerTab({ pairing, onClose, onDone }: { pairing: Machi
                   placeholder="txm2.…"
                   aria-invalid={step.kind === "invalid" || (step.kind === "failed" && step.reason === "invalid-code") ? true : undefined}
                   onChange={(event) => void changeCode(event.target.value)}
-                  className={cn("tx-field h-9 w-full min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-xs outline-none placeholder:text-faint", codeLocked && "text-muted-foreground")}
+                  className={cn("tx-field h-9 w-full min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-code outline-none placeholder:text-faint", codeLocked && "text-muted-foreground")}
                 />
                 <CodeStatus pairing={pairing} name={name} />
               </StepRow>
@@ -197,7 +197,7 @@ export function HeadlessServerTab({ pairing, onClose, onDone }: { pairing: Machi
 function CodeStatus({ pairing, name }: { pairing: MachinePairing; name: string }) {
   const { step, inspected, remaining } = pairing;
   if (step.kind === "inspecting") {
-    return <div className="flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the code…</div>;
+    return <div className="flex items-center gap-2 text-support text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the code…</div>;
   }
   if (step.kind === "invalid") {
     return (
@@ -209,7 +209,7 @@ function CodeStatus({ pairing, name }: { pairing: MachinePairing; name: string }
   if (step.kind !== "ready" || !inspected) return null;
   return (
     <>
-      <p className="text-xs text-muted-foreground tabular-nums" aria-live={remaining <= 0 ? "polite" : undefined}>
+      <p className="text-support text-muted-foreground tabular-nums" aria-live={remaining <= 0 ? "polite" : undefined}>
         From <span className="text-foreground">{inspected.machine.name}</span>. {remaining > 0 ? `The code expires in ${minutesSeconds(remaining)} and works once.` : "The code has expired. Create a new one there."}
         {inspected.alreadyPaired && ` ${ThisComputer} is already paired with ${name}. Pairing again replaces its credential.`}
       </p>

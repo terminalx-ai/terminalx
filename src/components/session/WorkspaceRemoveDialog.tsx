@@ -152,8 +152,8 @@ export function WorkspaceRemoveDialog() {
       <Dialog open onOpenChange={(o) => !o && close()}>
         <DialogContent width="max-w-[30rem]">
           <DialogHeader>
-            <DialogTitle className="pe-8 text-base font-semibold">{attachedJob.deleteConversations ? "Deleting conversations and workspace" : "Removing workspace"}</DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
+            <DialogTitle className="pe-8 text-heading font-semibold">{attachedJob.deleteConversations ? "Deleting conversations and workspace" : "Removing workspace"}</DialogTitle>
+            <DialogDescription className="text-support text-muted-foreground">
               <span className="font-mono text-foreground">{request.name}</span> is being removed in the background. You can close this dialog and keep working.
             </DialogDescription>
           </DialogHeader>
@@ -241,10 +241,10 @@ export function WorkspaceRemoveDialog() {
       <Dialog open onOpenChange={(o) => !o && close()}>
         <DialogContent width="max-w-[30rem]">
           <DialogHeader>
-            <DialogTitle className="pe-8 text-base font-semibold">{archiveFailureTitle(failure)}</DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground wrap-anywhere">{archiveFailureDetail(failure)}</DialogDescription>
+            <DialogTitle className="pe-8 text-heading font-semibold">{archiveFailureTitle(failure)}</DialogTitle>
+            <DialogDescription className="text-support text-muted-foreground wrap-anywhere">{archiveFailureDetail(failure)}</DialogDescription>
           </DialogHeader>
-          {error && <div role="alert" className="mt-3 whitespace-pre-line text-xs text-destructive">{error}</div>}
+          {error && <div role="alert" className="mt-3 whitespace-pre-line text-body text-destructive">{error}</div>}
           {showLog && failure.pane && <div className="mt-3"><ArchiveTerminal pane={failure.pane} output={failure.log} /></div>}
           <DialogFooter className="mt-4">
             <span className="-ms-3.5 me-auto flex">
@@ -273,14 +273,14 @@ export function WorkspaceRemoveDialog() {
     <Dialog open onOpenChange={(o) => !o && close()}>
       <DialogContent width="max-w-[30rem]">
         <DialogHeader>
-          <DialogTitle className="pe-8 text-base font-semibold">{settle ? "Remove this workspace?" : "Delete this workspace and its conversations?"}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
+          <DialogTitle className="pe-8 text-heading font-semibold">{settle ? "Remove this workspace?" : "Delete this workspace and its conversations?"}</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">
             <span className="font-mono text-foreground">{request.name}</span>
             {disp?.branch && <> on <span className="font-mono text-foreground">{disp.branch}</span></>}. Its folder is deleted, not moved to the Trash.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="text-xs text-muted-foreground" aria-live="polite">
+        <div className="text-support text-muted-foreground" aria-live="polite">
           {!known && <StateWord tone="working" live>Looking for work that is only here…</StateWord>}
           {disp && <StateWord tone={safe ? "done" : "attention"} className="font-medium">{safe ? "Clean and merged: safe to remove." : "Removing it now needs a second confirmation."}</StateWord>}
           <div className="flex flex-col gap-1 ps-3 not-empty:mt-1">
@@ -309,8 +309,8 @@ export function WorkspaceRemoveDialog() {
           </div>
         </div>
 
-        <fieldset className="mt-5 text-xs" disabled={!!busy}>
-          <legend className="mb-2 text-sm font-medium">Its conversations</legend>
+        <fieldset className="mt-5 text-body" disabled={!!busy}>
+          <legend className="mb-2 text-body font-medium">Its conversations</legend>
           <Choice checked={settle} onChange={() => setDeleteConversations(false)} name="Remove workspace, keep conversations" title="Keep them"
             note={keepUnavailable ?? "You can read them any time. Opened again, an agent goes on in the project folder."} />
           <Choice checked={!settle} onChange={() => setDeleteConversations(true)} name="Permanently delete conversations too" title="Delete them too" note={settle ? "For good. Nothing is kept." : CONVERSATION_DELETION} />
@@ -318,19 +318,19 @@ export function WorkspaceRemoveDialog() {
         {disp && <SessionsRow count={sessions} titles={disp.sessionTitles ?? []} kept={settle} />}
         {settle && !keepUnavailable && sessions > 0 && (
           <Section fold title="More about keeping them" className="mt-1">
-            <p className="text-xs text-muted-foreground wrap-anywhere">
+            <p className="text-support text-muted-foreground wrap-anywhere">
               Conversations and their original workspace context stay readable. Agents stop, and resume in the project folder ({request.projectPath}) when opened again. Keep the workspace if you do not want agents to run there. Claude Code and Codex need their own saved files to resume; a missing one cannot be made again.
             </p>
           </Section>
         )}
 
         {disp?.exists && !disp.isMain && disp.branch && (
-          <label className="mt-4 flex items-center justify-between gap-4 border-t border-hairline pt-4 text-xs">
+          <label className="mt-4 flex items-center justify-between gap-4 border-t border-hairline pt-4 text-body">
             <span className="min-w-0">Also delete the branch <span className="font-mono break-all">{disp.branch}</span></span>
             <Switch checked={deleteBranch} onCheckedChange={(next) => { userToggledDeleteBranch.current = true; setDeleteBranch(next); }} />
           </label>
         )}
-        {request.archiveNotice && <p className="mt-3 text-xs text-warning">{request.archiveNotice}</p>}
+        {request.archiveNotice && <p className="mt-3 text-body text-warning">{request.archiveNotice}</p>}
 
         <DialogFooter>
           {settle && request.sessionId && <Button variant="ghost" className="-ms-3.5 me-auto" busy={busy === "relocate"} onClick={() => void relocate()} disabled={!!busy}>Move session to project</Button>}
@@ -363,7 +363,7 @@ function SessionsRow({ count, titles, kept }: { count: number; titles: string[];
       ? `${count} session${many ? "s are" : " is"} kept and move${many ? "" : "s"} to the project${titles.length ? ":" : "."}`
       : `${count} session${many ? "s" : ""} and ${many ? "their" : "its"} transcripts will be deleted${titles.length ? ":" : "."}`;
   return (
-    <div className="mt-1 ps-6 text-xs text-muted-foreground">
+    <div className="mt-1 ps-6 text-support text-muted-foreground">
       <p>{text}</p>
       {titles.length > 0 && (
         <ul aria-label="Sessions in this workspace" className="max-h-24 overflow-y-auto text-foreground scrollbar-thin">

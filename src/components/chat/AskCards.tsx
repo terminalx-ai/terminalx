@@ -68,7 +68,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
       // The mark says it needs you; the word is for a screen reader, since the question itself says what this is.
       <span className={cn("inline-flex shrink-0 [&_svg]:size-4", tone === "warning" ? "text-warning" : "text-info")}>
         {icon}
-        <span className={heading ? "sr-only" : "ml-1.5 text-xs font-medium"}>{label}</span>
+        <span className={heading ? "sr-only" : "ml-1.5 text-body font-medium"}>{label}</span>
       </span>
     );
     return (
@@ -86,9 +86,9 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
           <>
             <div className="flex min-w-0 flex-wrap items-center gap-2 px-4 pb-2 pt-3.5" data-testid="ask-header">
               {labelText}
-              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm font-semibold leading-snug text-foreground">{heading}</div>
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-body font-semibold leading-snug text-foreground">{heading}</div>
               {badge}
-              {meta && <span className="ml-auto min-w-0 shrink truncate pl-2 text-xs text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
+              {meta && <span className="ml-auto min-w-0 shrink truncate pl-2 text-support text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
             </div>
             <div className="empty:hidden">{children}</div>
           </>
@@ -109,13 +109,13 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
           <p
             role="status"
             data-testid="expired-decision-note"
-            className="flex items-center gap-1.5 border-t border-warning/30 px-4 py-2 text-xs text-foreground"
+            className="flex items-center gap-1.5 border-t border-warning/30 px-4 py-2 text-body text-foreground"
           >
             <CircleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
             <span>{warningNote}</span>
           </p>
         )}
-        {note && <p className="border-t border-border-subtle px-4 py-2 text-xs text-muted-foreground" data-testid="answer-blocked">{note}</p>}
+        {note && <p className="border-t border-border-subtle px-4 py-2 text-support text-muted-foreground" data-testid="answer-blocked">{note}</p>}
       </div>
     );
   },
@@ -123,7 +123,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
 
 /** The Return hint on a request's default action. */
 function EnterKey() {
-  return <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-2xs text-current opacity-60">⏎</Kbd>;
+  return <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-support text-current opacity-60">⏎</Kbd>;
 }
 
 /** The option a request's Escape / Backspace answers: its first deny. */
@@ -266,7 +266,7 @@ export function PermissionCard({
       badge={
         subagentLabel ? (
           <span
-            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-2xs text-muted-foreground"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-support text-muted-foreground"
             data-testid="permission-subagent-badge"
           >
             <Users className="size-3 text-thinking" />
@@ -305,29 +305,29 @@ export function PermissionCard({
             {/* Return answers nothing for someone who may not answer. */}
             {primary && !blocked && <EnterKey />}
             {isSecond && !blocked && takesKeys && (
-              <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-2xs text-current opacity-60">{secondHint}</Kbd>
+              <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-support text-current opacity-60">{secondHint}</Kbd>
             )}
             {isDeny && !blocked && takesKeys && (
-              <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-2xs text-current opacity-60">⌫</Kbd>
+              <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-support text-current opacity-60">⌫</Kbd>
             )}
           </Button>
         );
       })}
     >
-      {why && <p className="whitespace-pre-wrap break-words px-4 py-2.5 text-xs leading-relaxed text-foreground/80" data-testid="permission-reason">{why}</p>}
+      {why && <p className="whitespace-pre-wrap break-words px-4 py-2.5 text-body leading-relaxed text-foreground/80" data-testid="permission-reason">{why}</p>}
       {files && <ApprovalDiff files={files} cwd={workdir ?? ask.cwd ?? undefined} />}
       {(detail || workdir || agentNote || note) && (
         <div className="space-y-2 px-4 py-2.5">
           {detail && (
-            <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-[10px] bg-well px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
+            <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-[10px] bg-well px-3 py-2.5 font-mono text-code leading-relaxed text-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
           )}
-          {workdir && <p className="break-words text-xs text-muted-foreground">Working directory: <code>{workdir}</code></p>}
+          {workdir && <p className="break-words text-support text-muted-foreground">Working directory: <code>{workdir}</code></p>}
           {agentNote && (
-            <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground" data-testid="permission-agent-note">
+            <p className="whitespace-pre-wrap break-words text-support text-muted-foreground" data-testid="permission-agent-note">
               <span className="font-medium text-foreground/70">Agent:</span> <span>{agentNote}</span>
             </p>
           )}
-          {note && <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{note}</p>}
+          {note && <p className="whitespace-pre-wrap break-words text-support text-muted-foreground">{note}</p>}
         </div>
       )}
     </AskShell>
@@ -361,7 +361,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
       {o.kind === "deny" ? "Deny" : "Allow for this browser session"}
       {primary && !blocked && <EnterKey />}
       {o.kind === "deny" && !primary && !blocked && takesKeys && o.id === deny?.id && escKeys.length > 0 && (
-        <Kbd className="ml-1.5 h-4 min-w-4 px-1 text-2xs lowercase text-current">{joinKeycaps(escKeys)}</Kbd>
+        <Kbd className="ml-1.5 h-4 min-w-4 px-1 text-support lowercase text-current">{joinKeycaps(escKeys)}</Kbd>
       )}
     </Button>
   );
@@ -375,7 +375,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
       tone="warning"
       heading={<>
         <span data-testid="permission-title">Use the browser on the cloud desktop?</span>
-        <span className="ml-auto flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-2xs font-normal text-muted-foreground" data-testid="ask-meta">
+        <span className="ml-auto flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-support font-normal text-muted-foreground" data-testid="ask-meta">
           <Monitor className="size-3" aria-hidden /> Cloud browser
         </span>
       </>}
@@ -395,7 +395,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
         {nonDenyButtons}
       </>}
     >
-      <div className="space-y-2 px-4 py-2.5 text-xs" data-testid="cloud-browser-ask">
+      <div className="space-y-2 px-4 py-2.5 text-body" data-testid="cloud-browser-ask">
         <p className="tx-quiet flex min-w-0 flex-wrap items-center gap-x-1.5 rounded-md px-2.5 py-1.5 text-muted-foreground">
           <Globe className="size-3.5 shrink-0" aria-hidden />
           <span className="text-foreground">Chrome on the cloud desktop</span>
@@ -425,7 +425,7 @@ export function AnsweredAskRow({
   return (
     <div
       className={cn(
-        "tx-quiet my-1.5 flex min-w-0 items-center gap-2 rounded-control px-3 py-1.5 text-xs",
+        "tx-quiet my-1.5 flex min-w-0 items-center gap-2 rounded-control px-3 py-1.5 text-body",
         lapsed ? "text-faint" : item.allowed ? "text-muted-foreground" : "text-destructive/85",
       )}
       data-testid="answered-ask"
@@ -439,7 +439,7 @@ export function AnsweredAskRow({
       )}
       <span className="shrink-0 font-medium">{label}</span>
       {item.detail && (
-        <span className="min-w-0 truncate font-mono text-2xs text-faint" title={item.detail}>
+        <span className="min-w-0 truncate font-mono text-support text-faint" title={item.detail}>
           <LinkedText text={item.detail} context={linkContext} />
         </span>
       )}
@@ -665,7 +665,7 @@ export function QuestionCard({
               <>
                 <div
                   className={cn(
-                    "break-words text-sm font-medium leading-snug text-foreground",
+                    "break-words text-body font-medium leading-snug text-foreground",
                     collapsed && "truncate",
                   )}
                   data-testid="question-prompt"
@@ -676,7 +676,7 @@ export function QuestionCard({
                   <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                     {activeQuestion.multiSelect && (
                       <span
-                        className="inline-flex items-center rounded-md bg-veil-raised px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                        className="inline-flex items-center rounded-md bg-veil-raised px-2 py-0.5 text-support font-medium text-muted-foreground"
                         data-testid="question-multi-select"
                       >
                         Multi-select
@@ -684,7 +684,7 @@ export function QuestionCard({
                     )}
                     {hasMultiple && activeHeader && !activeQuestion.multiSelect && (
                       <span
-                        className="inline-flex items-center rounded-md bg-veil-raised px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                        className="inline-flex items-center rounded-md bg-veil-raised px-2 py-0.5 text-support font-medium text-muted-foreground"
                         data-testid="question-header-chip"
                       >
                         {activeHeader}
@@ -718,7 +718,7 @@ export function QuestionCard({
                   data-testid="question-stepper"
                   title={`${activeHeader ? `${activeHeader} · ` : ""}${answeredCount} of ${questions.length} answered`}
                   aria-label={`Question ${clampedTab + 1} of ${questions.length}${activeHeader ? `: ${activeHeader}` : ""}, ${answeredCount} answered`}
-                  className="inline-flex items-center gap-1 px-1 text-xs font-medium tabular-nums text-muted-foreground select-none"
+                  className="inline-flex items-center gap-1 px-1 text-body font-medium tabular-nums text-muted-foreground select-none"
                 >
                   <span>{clampedTab + 1}/{questions.length}</span>
                   {activeAnswered && (
@@ -804,7 +804,7 @@ export function QuestionCard({
                           toggle(clampedTab, oi, activeQuestion.multiSelect);
                         }}
                         className={cn(
-                          "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md text-2xs font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                          "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md text-support font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                           on
                             ? "bg-accent text-accent-foreground"
                             : "bg-veil-raised text-muted-foreground group-hover:bg-veil-strong group-hover:text-foreground",
@@ -813,11 +813,11 @@ export function QuestionCard({
                         <span aria-hidden>{oi + 1}</span>
                       </button>
                       <span className="min-w-0 flex-1 break-words">
-                        <span className="block text-sm leading-snug text-foreground">
+                        <span className="block text-body leading-snug text-foreground">
                           <LinkedText text={o.label} />
                         </span>
                         {o.description && (
-                          <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                          <span className="mt-0.5 block text-support leading-relaxed text-muted-foreground">
                             <LinkedText text={o.description} />
                           </span>
                         )}
@@ -857,7 +857,7 @@ export function QuestionCard({
                       aria-hidden
                       data-testid="question-other-number"
                       className={cn(
-                        "flex size-5 shrink-0 items-center justify-center rounded-md text-2xs font-medium tabular-nums transition-colors",
+                        "flex size-5 shrink-0 items-center justify-center rounded-md text-support font-medium tabular-nums transition-colors",
                         hasOtherValue
                           ? "bg-accent text-accent-foreground"
                           : "bg-veil-raised text-muted-foreground group-hover:bg-veil-strong group-hover:text-foreground",
@@ -877,7 +877,7 @@ export function QuestionCard({
                         setFree((f) => ({ ...f, [clampedTab]: e.target.value }));
                       }}
                       placeholder={secret ? "Other… (masked)" : "Other (write your answer)"}
-                      className="h-5 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-60"
+                      className="h-5 min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-60"
                     />
                     {secret && (
                       <button
@@ -902,7 +902,7 @@ export function QuestionCard({
             {showError && (
               <div
                 role="alert"
-                className="mx-2.5 mt-2 flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-xs text-destructive bg-destructive/8"
+                className="mx-2.5 mt-2 flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-body text-destructive bg-destructive/8"
                 data-testid="question-send-error"
               >
                 <CircleAlert className="size-3.5 shrink-0" />
@@ -954,7 +954,7 @@ export function QuestionCard({
               <p
                 role="status"
                 data-testid="expired-decision-note"
-                className="flex items-center gap-1.5 border-t border-warning/30 px-3 py-2 text-xs text-foreground"
+                className="flex items-center gap-1.5 border-t border-warning/30 px-3 py-2 text-body text-foreground"
               >
                 <CircleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
                 <span>{expiredNote}</span>
@@ -963,7 +963,7 @@ export function QuestionCard({
 
             {blocked && (
               <p
-                className="border-t border-border-subtle px-2.5 py-2 text-xs text-muted-foreground"
+                className="border-t border-border-subtle px-2.5 py-2 text-support text-muted-foreground"
                 data-testid="answer-blocked"
               >
                 {blockedReason}
@@ -1040,12 +1040,12 @@ export function TerminalPromptCard({
       <AskShell icon={<SquareTerminal className="size-3.5" />} label="In the terminal" tone="info" aside={aside} note={answering && blocked ? blockedReason : null} actions={actions} heading={<span>{heading}</span>}>
         <div className="space-y-3 px-4 py-3">
           {!readable && (
-            <p className="text-xs leading-relaxed text-muted-foreground">
+            <p className="text-support leading-relaxed text-muted-foreground">
               It stopped on a prompt of its own that TerminalX cannot show here. Open the terminal view to read it and answer there.
             </p>
           )}
           {prompt.text?.split("\n\n").map((paragraph, i) => (
-            <p key={i} className="text-xs leading-relaxed text-muted-foreground"><LinkedText text={paragraph} /></p>
+            <p key={i} className="text-support leading-relaxed text-muted-foreground"><LinkedText text={paragraph} /></p>
           ))}
           {readable && (
             <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={prompt.title ?? "Options"}>
@@ -1071,16 +1071,16 @@ export function TerminalPromptCard({
                       {on && <span className="size-1.5 rounded-full bg-accent-foreground" />}
                     </span>
                     <span className="min-w-0">
-                      <span className="block text-xs font-medium leading-5 text-foreground">{option.label}</span>
-                      {option.description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{option.description}</span>}
+                      <span className="block text-body font-medium leading-5 text-foreground">{option.label}</span>
+                      {option.description && <span className="mt-0.5 block text-support leading-relaxed text-muted-foreground">{option.description}</span>}
                     </span>
                   </button>
                 );
               })}
             </div>
           )}
-          {readable && !onAnswer && <p className="text-xs text-muted-foreground">Answer it in the terminal view.</p>}
-          {readable && prompt.hint && <p className="text-xs text-faint" data-testid="terminal-prompt-hint">In the terminal: {prompt.hint}</p>}
+          {readable && !onAnswer && <p className="text-support text-muted-foreground">Answer it in the terminal view.</p>}
+          {readable && prompt.hint && <p className="text-support text-faint" data-testid="terminal-prompt-hint">In the terminal: {prompt.hint}</p>}
         </div>
       </AskShell>
     </form>

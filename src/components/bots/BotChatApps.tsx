@@ -42,7 +42,7 @@ export function chatAppRow(bot: Pick<Bot, "name">, service: ChatAppService, view
   return { state: view.state === "connecting" ? "Connecting…" : "Connected", on: view.state !== "connecting", detail: places.length ? `${where} · ${how}` : `${view.account?.name ?? ""} · ${where}` };
 }
 
-const FIELD = "tx-field h-9 w-full min-w-0 rounded-[11px] bg-transparent px-3 font-mono text-sm text-foreground outline-none placeholder:text-faint";
+const FIELD = "tx-field h-9 w-full min-w-0 rounded-[11px] bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint";
 
 const STEPS: Record<ChatAppService, { title: string; steps: string[]; fields: { key: string; label: string; placeholder: string }[] }> = {
   telegram: {
@@ -118,12 +118,12 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
 
         {!shown?.connected ? (
           <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); if (ready && !busy) void connect(); }}>
-            <div className="text-sm font-medium text-foreground">{steps.title}</div>
-            <ol className="-mt-2 list-decimal space-y-1.5 ps-5 text-xs text-muted-foreground marker:text-faint">
+            <div className="text-body font-medium text-foreground">{steps.title}</div>
+            <ol className="-mt-2 list-decimal space-y-1.5 ps-5 text-support text-muted-foreground marker:text-faint">
               {steps.steps.map((step) => <li key={step}>{step}</li>)}
             </ol>
             {steps.fields.map((field) => (
-              <label key={field.key} className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+              <label key={field.key} className="flex flex-col gap-1.5 text-body font-medium text-foreground">
                 {field.label}
                 <input
                   type="password"
@@ -137,8 +137,8 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                 />
               </label>
             ))}
-            <p className="text-xs text-muted-foreground">Kept on {thisComputer} with the bots' other logins, readable by you alone; never in the bot's settings or its sessions.</p>
-            {error && <p role="alert" className="text-xs text-destructive" data-testid="bot-chat-app-error">{error}</p>}
+            <p className="text-support text-muted-foreground">Kept on {thisComputer} with the bots' other logins, readable by you alone; never in the bot's settings or its sessions.</p>
+            {error && <p role="alert" className="text-body text-destructive" data-testid="bot-chat-app-error">{error}</p>}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
               <Button type="submit" disabled={!ready || !!busy} data-testid="bot-chat-app-connect">
@@ -149,17 +149,17 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
           </form>
         ) : (
           <div className="flex flex-col gap-5">
-            {shown.state === "failing" && <p role="alert" className="text-xs text-destructive">{shown.why || `${name} did not answer.`}</p>}
+            {shown.state === "failing" && <p role="alert" className="text-body text-destructive">{shown.why || `${name} did not answer.`}</p>}
             <div>
-              <div className="mb-1 text-sm font-medium text-foreground">Linked chats</div>
+              <div className="mb-1 text-body font-medium text-foreground">Linked chats</div>
               {shown.links.length === 0 ? (
-                <p className="text-xs text-muted-foreground">None yet. Make a code, then send it from the chat you want to link.</p>
+                <p className="text-support text-muted-foreground">None yet. Make a code, then send it from the chat you want to link.</p>
               ) : (
                 <ul data-testid="bot-chat-app-links">
                   {shown.links.map((link) => (
-                    <li key={link.chat} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-xs first:border-t-0">
+                    <li key={link.chat} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-body first:border-t-0">
                       <span className="min-w-0 flex-1 truncate">{link.direct ? "Direct chat" : link.name}</span>
-                      <span className="max-w-[12rem] shrink-0 truncate text-xs text-faint" title={`by ${link.by} · ${relativeTime(link.linked)}`}>{`by ${link.by} · ${relativeTime(link.linked)}`}</span>
+                      <span className="max-w-[12rem] shrink-0 truncate text-support text-faint" title={`by ${link.by} · ${relativeTime(link.linked)}`}>{`by ${link.by} · ${relativeTime(link.linked)}`}</span>
                       <Button variant="ghost" size="xs" disabled={!!busy} onClick={() => void act(`unlink:${link.chat}`, () => unlinkChatApp(bot.id, service, link.chat))} aria-label={`Unlink ${link.direct ? "the direct chat" : link.name}`}>Unlink</Button>
                     </li>
                   ))}
@@ -168,7 +168,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
             </div>
             {shown.code && made ? (
               <div className="tx-notice rounded-xl px-4 py-3" data-testid="bot-chat-app-code">
-                <div className="text-xs text-muted-foreground">
+                <div className="text-support text-muted-foreground">
                   {service === "telegram" ? `Send this code to ${shown.account?.name ?? "the bot"} from the chat to link, or open the link on your phone.` : `Send this code to the app in a direct message, or mention it with the code in a channel it is in.`}
                 </div>
                 <div className="mt-1.5 flex items-center gap-2">
@@ -179,7 +179,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                     </Button>
                   </WithTooltip>
                   {made.link && <Button variant="secondary" size="xs" onClick={() => void openExternalWebUrl(made.link!)}>Open in Telegram</Button>}
-                  {made.expires && <span className="ml-auto text-xs text-faint">Good for 10 minutes</span>}
+                  {made.expires && <span className="ml-auto text-support text-faint">Good for 10 minutes</span>}
                 </div>
               </div>
             ) : (
@@ -187,12 +187,12 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                 <Button variant="secondary" size="sm" disabled={!!busy} onClick={() => void act("link", () => linkChatApp(bot.id, service))} data-testid="bot-chat-app-link">
                   {busy === "link" && <ProcessingMark size="icon" tone="current" decorative />}{shown.code ? "Make a new code" : "Link a chat"}
                 </Button>
-                {shown.code && <span className="text-xs text-faint">A code made earlier still waits; a new one replaces it.</span>}
+                {shown.code && <span className="text-support text-faint">A code made earlier still waits; a new one replaces it.</span>}
               </div>
             )}
             {service === "slack" && view && <SlackPresenceSwitches bot={bot} view={view} />}
             <Activity view={view} service={service} />
-            {error && <p role="alert" className="text-xs text-destructive" data-testid="bot-chat-app-error">{error}</p>}
+            {error && <p role="alert" className="text-body text-destructive" data-testid="bot-chat-app-error">{error}</p>}
             <div className="flex items-center justify-between gap-2">
               <Button
                 variant="ghost"
@@ -227,15 +227,15 @@ function Activity({ view, service }: { view: BotChatAppsView | null; service: st
   if (rows.length === 0) return null;
   return (
     <div>
-      <div className="mb-1 text-sm font-medium text-foreground">Lately</div>
+      <div className="mb-1 text-body font-medium text-foreground">Lately</div>
       <ul data-testid="bot-chat-app-activity">
         {rows.map((message, index) => (
-          <li key={`${message.at}:${index}`} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-xs first:border-t-0">
+          <li key={`${message.at}:${index}`} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-body first:border-t-0">
             <span className={cn("w-24 shrink-0", message.state === "delivered" ? "text-muted-foreground" : "text-faint")}>{MESSAGE_STATE[message.state] ?? message.state}</span>
             <span className="min-w-0 flex-1 truncate text-faint" title={message.why || undefined}>
               {`${message.by} · ${message.direct ? "Direct chat" : message.chat}${message.why ? ` · ${message.why}` : ""}`}
             </span>
-            <span className="shrink-0 text-xs text-faint">{relativeTime(message.at)}</span>
+            <span className="shrink-0 text-support text-faint tabular-nums">{relativeTime(message.at)}</span>
           </li>
         ))}
       </ul>
@@ -265,7 +265,7 @@ export function AlsoSendsTo({ botId }: { botId: string }) {
     <DropdownMenu>
       <WithTooltip label="Where its replies to this chat also go">
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="xs" className={cn("gap-1 text-xs", chosen.length ? "text-muted-foreground" : "text-faint")} disabled={busy} data-testid="bot-also-sends-to">
+          <Button variant="ghost" size="xs" className={cn("gap-1 text-body", chosen.length ? "text-muted-foreground" : "text-faint")} disabled={busy} data-testid="bot-also-sends-to">
             <span>Also sends to</span>
             <Icon />
             <span>{chosen.length ? chosen.map(chatAppName).join(", ") : "nowhere"}</span>
@@ -325,7 +325,7 @@ export function SlackPresenceSwitches({
       className={cn("flex min-w-0 flex-col gap-2", compact ? "ps-7 pe-2 pb-2" : "border-t border-hairline pt-3")}
       data-testid="bot-slack-presence-switches"
     >
-      <label className="flex min-w-0 items-center justify-between gap-3 text-xs text-muted-foreground">
+      <label className="flex min-w-0 items-center justify-between gap-3 text-body text-muted-foreground">
         <span className="min-w-0 flex-1 leading-snug text-foreground">{statusLabel}</span>
         <Switch
           size="sm"
@@ -336,7 +336,7 @@ export function SlackPresenceSwitches({
           data-testid="bot-slack-status-switch"
         />
       </label>
-      <label className="flex min-w-0 items-center justify-between gap-3 text-xs text-muted-foreground">
+      <label className="flex min-w-0 items-center justify-between gap-3 text-body text-muted-foreground">
         <span className="min-w-0 flex-1 leading-snug text-foreground">{reactLabel}</span>
         <Switch
           size="sm"
@@ -348,7 +348,7 @@ export function SlackPresenceSwitches({
         />
       </label>
       {error && (
-        <p role="alert" className="text-xs text-destructive" data-testid="bot-slack-options-error">
+        <p role="alert" className="text-body text-destructive" data-testid="bot-slack-options-error">
           {error}
         </p>
       )}

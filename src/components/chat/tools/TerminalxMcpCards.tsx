@@ -123,25 +123,25 @@ export function ProgressCard({ call, progressUpdateCount }: ToolCardProps) {
         ) : (
           <WorkingIndicator className="text-accent" label="In progress" />
         )}
-        <span className="min-w-0 truncate text-xs font-medium text-foreground" data-testid="progress-title">
+        <span className="min-w-0 truncate text-body font-medium text-foreground" data-testid="progress-title">
           {title}
         </span>
         {project && (
           <span
-            className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+            className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 font-mono text-support text-muted-foreground"
             data-testid="progress-project"
           >
             {project}
           </span>
         )}
-        <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground" data-testid="progress-step-counter">
+        <span className="ml-auto shrink-0 text-support tabular-nums text-muted-foreground" data-testid="progress-step-counter">
           Step {stepIndex} of {stepTotal}
         </span>
       </div>
 
       <div className="space-y-2 px-3.5 py-2.5">
         {step && (
-          <p className="text-xs leading-relaxed text-foreground/90" data-testid="progress-step-text">
+          <p className="text-body leading-relaxed text-foreground/90" data-testid="progress-step-text">
             {step}
           </p>
         )}
@@ -161,12 +161,12 @@ export function ProgressCard({ call, progressUpdateCount }: ToolCardProps) {
       </div>
 
       {(updates > 1 || updatedAt) && (
-        <div className="flex items-center justify-between gap-2 border-t border-hairline bg-veil-card px-3.5 py-1.5 text-2xs text-faint" data-testid="progress-footer">
+        <div className="flex items-center justify-between gap-2 border-t border-hairline bg-veil-card px-3.5 py-1.5 text-support text-faint" data-testid="progress-footer">
           <span>
             {updates > 1 ? `Updated ${updates} times` : "Progress update"}
             {updatedAt ? ` · ${updatedAt}` : ""}
           </span>
-          <span className="font-mono text-3xs text-faint">terminalx</span>
+          <span className="font-mono text-support text-faint">terminalx</span>
         </div>
       )}
     </div>
@@ -205,7 +205,7 @@ export function WorkspaceDiffCard({ call, defaultOpen = false }: ToolCardProps) 
         disabled={!expandable}
         onClick={() => expandable && setOpen((o) => !o)}
         aria-expanded={expandable ? open : undefined}
-        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
+        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-body transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
@@ -217,10 +217,10 @@ export function WorkspaceDiffCard({ call, defaultOpen = false }: ToolCardProps) 
         )}
         <span className={cn("shrink-0 font-medium", failed ? "text-destructive" : "text-foreground")}>Workspace diff</span>
         {path && <span className="min-w-0 truncate font-mono text-muted-foreground">{path}</span>}
-        {staged && <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">staged</span>}
-        {base && <span className="shrink-0 font-mono text-2xs text-faint">vs {base}</span>}
+        {staged && <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 text-support text-muted-foreground">staged</span>}
+        {base && <span className="shrink-0 font-mono text-support text-faint">vs {base}</span>}
         {!pending && !failed && (
-          <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums text-faint">
+          <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-support tabular-nums text-faint">
             <span>{fileCount} {fileCount === 1 ? "file" : "files"}</span>
             {added > 0 && <span className="text-add">+{added}</span>}
             {removed > 0 && <span className="text-destructive">−{removed}</span>}
@@ -229,7 +229,7 @@ export function WorkspaceDiffCard({ call, defaultOpen = false }: ToolCardProps) 
         {expandable && <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />}
       </button>
       {open && diffText && (
-        <pre className={cn("max-h-64 overflow-auto scrollbar-thin border-t border-hairline bg-well px-3 py-2 font-mono text-2xs leading-relaxed whitespace-pre-wrap select-text", failed && "text-destructive")}>
+        <pre className={cn("max-h-64 overflow-auto scrollbar-thin border-t border-hairline bg-well px-3 py-2 font-mono text-support leading-relaxed whitespace-pre-wrap select-text", failed && "text-destructive")}>
           {diffText.slice(0, 20_000)}
         </pre>
       )}
@@ -257,7 +257,7 @@ export function TerminalOutputCard({ call, defaultOpen = false }: ToolCardProps)
         disabled={!expandable}
         onClick={() => expandable && setOpen((o) => !o)}
         aria-expanded={expandable ? open : undefined}
-        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
+        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-body transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
@@ -268,16 +268,16 @@ export function TerminalOutputCard({ call, defaultOpen = false }: ToolCardProps)
           <Terminal className="size-3.5 shrink-0 text-add" />
         )}
         <span className={cn("shrink-0 font-medium", failed ? "text-destructive" : "text-foreground")}>Terminal output</span>
-        {paneId && <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">{paneId}</span>}
+        {paneId && <span className="min-w-0 truncate font-mono text-support text-muted-foreground">{paneId}</span>}
         {lines != null && !failed && (
-          <span className="ml-auto shrink-0 font-mono text-2xs tabular-nums text-faint">
+          <span className="ml-auto shrink-0 font-mono text-support tabular-nums text-faint">
             {lines} {lines === 1 ? "line" : "lines"}
           </span>
         )}
         {expandable && <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />}
       </button>
       {open && output && (
-        <pre className={cn("max-h-64 overflow-auto scrollbar-thin border-t border-hairline bg-well px-3 py-2 font-mono text-2xs leading-relaxed whitespace-pre-wrap select-text", failed && "text-destructive")}>
+        <pre className={cn("max-h-64 overflow-auto scrollbar-thin border-t border-hairline bg-well px-3 py-2 font-mono text-support leading-relaxed whitespace-pre-wrap select-text", failed && "text-destructive")}>
           {output.slice(0, 20_000)}
         </pre>
       )}
@@ -305,7 +305,7 @@ export function DiffCommentsCard({ call, defaultOpen = false }: ToolCardProps) {
         disabled={!expandable}
         onClick={() => expandable && setOpen((o) => !o)}
         aria-expanded={expandable ? open : undefined}
-        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
+        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-body transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
@@ -316,18 +316,18 @@ export function DiffCommentsCard({ call, defaultOpen = false }: ToolCardProps) {
           <MessageSquare className="size-3.5 shrink-0 text-thinking" />
         )}
         <span className={cn("shrink-0 font-medium", failed ? "text-destructive" : "text-foreground")}>Diff comments</span>
-        {path && <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">{path}</span>}
+        {path && <span className="min-w-0 truncate font-mono text-support text-muted-foreground">{path}</span>}
         {!pending && !failed && (
-          <span className="ml-auto shrink-0 text-2xs tabular-nums text-faint">
+          <span className="ml-auto shrink-0 text-support tabular-nums text-faint">
             {count === 0 ? "none" : `${count} ${count === 1 ? "comment" : "comments"}`}
           </span>
         )}
         {expandable && <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />}
       </button>
       {open && (
-        <div className="divide-y divide-hairline border-t border-hairline bg-well px-3 py-1.5 text-xs">
+        <div className="divide-y divide-hairline border-t border-hairline bg-well px-3 py-1.5 text-body">
           {failed ? (
-            <p className="py-1 font-mono text-2xs text-destructive">{call.result?.text}</p>
+            <p className="py-1 font-mono text-support text-destructive">{call.result?.text}</p>
           ) : (
             comments.map((entry, idx) => {
               const item = asRecord(entry);
@@ -336,11 +336,11 @@ export function DiffCommentsCard({ call, defaultOpen = false }: ToolCardProps) {
               const note = readString(item, "note", "body") ?? "";
               return (
                 <div key={idx} className="py-1.5">
-                  <div className="font-mono text-2xs text-muted-foreground">
+                  <div className="font-mono text-support text-muted-foreground">
                     {file}
                     {start != null ? `:${start}` : ""}
                   </div>
-                  {note && <p className="mt-0.5 text-xs text-foreground/90 whitespace-pre-wrap">{note}</p>}
+                  {note && <p className="mt-0.5 text-body text-foreground/90 whitespace-pre-wrap">{note}</p>}
                 </div>
               );
             })
@@ -362,7 +362,7 @@ export function OpenBrowserTabCard({ call, sessionId }: ToolCardProps) {
   const title = readString(input, "title") ?? (result ? readString(result, "title") : null);
 
   return (
-    <div className="tx-quiet my-1.5 flex items-center gap-2 rounded-control px-3 py-2 text-xs" data-testid="terminalx-open-browser-card">
+    <div className="tx-quiet my-1.5 flex items-center gap-2 rounded-control px-3 py-2 text-body" data-testid="terminalx-open-browser-card">
       <McpServerBadge name="terminalx" builtIn className="size-4" />
       {pending ? (
         <StatusPinwheel state="working" decorative />
@@ -376,7 +376,7 @@ export function OpenBrowserTabCard({ call, sessionId }: ToolCardProps) {
       </span>
       {title && <span className="shrink-0 text-muted-foreground">{title}</span>}
       {url && (
-        <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground" title={url}>
+        <span className="min-w-0 flex-1 truncate font-mono text-support text-muted-foreground" title={url}>
           {url}
         </span>
       )}
@@ -384,7 +384,7 @@ export function OpenBrowserTabCard({ call, sessionId }: ToolCardProps) {
         <button
           type="button"
           onClick={() => openBrowserTab(sessionId, url)}
-          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-support text-muted-foreground hover:bg-veil-raised hover:text-foreground"
         >
           <ExternalLink className="size-3" />
           Focus
@@ -410,7 +410,7 @@ export function AskUserQuestionCard({ call }: ToolCardProps) {
 
   return (
     <div className="tx-quiet my-1.5 overflow-hidden rounded-control" data-testid="terminalx-ask-question-card">
-      <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2 text-xs">
+      <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2 text-body">
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
           <StatusPinwheel state="needs-you" decorative />
@@ -422,29 +422,29 @@ export function AskUserQuestionCard({ call }: ToolCardProps) {
         <span className={cn("font-medium", failed ? "text-destructive" : "text-foreground")}>
           {header ?? "Question"}
         </span>
-        <span className="ml-auto text-2xs text-faint">
+        <span className="ml-auto text-support text-faint">
           {pending ? "Waiting for answer" : failed ? "Unanswered" : "Answered"}
         </span>
       </div>
-      <div className="space-y-1.5 px-3 py-2 text-xs">
+      <div className="space-y-1.5 px-3 py-2 text-body">
         <p className="text-foreground/90">{question}</p>
         {options.length > 0 && !answer && (
           <div className="flex flex-wrap gap-1">
             {options.map((label) => (
-              <span key={label} className="rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
+              <span key={label} className="rounded bg-veil-raised px-1.5 py-0.5 text-support text-muted-foreground">
                 {label}
               </span>
             ))}
           </div>
         )}
         {answer && (
-          <div className="flex items-center gap-1.5 text-xs text-add" data-testid="ask-question-answer">
+          <div className="flex items-center gap-1.5 text-body text-add" data-testid="ask-question-answer">
             <Check className="size-3 shrink-0" />
             <span>{answer}</span>
           </div>
         )}
         {failed && call.result?.text && (
-          <p className="font-mono text-2xs text-destructive">{call.result.text}</p>
+          <p className="font-mono text-support text-destructive">{call.result.text}</p>
         )}
       </div>
     </div>

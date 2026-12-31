@@ -87,8 +87,8 @@ export function SystemShortcutSection() {
       <div className={SHORTCUT_CARD}>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3.5" data-system-shortcut="floating.toggle">
         <div className="min-w-0 flex-1 basis-56">
-          <div className="text-sm font-medium text-foreground">Show or hide the floating chat window</div>
-          <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Works from any app, whether or not TerminalX has the focus.</div>
+          <div className="text-body font-medium text-foreground">Show or hide the floating chat window</div>
+          <div className="mt-0.5 text-support leading-relaxed text-muted-foreground">Works from any app, whether or not TerminalX has the focus.</div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {recording ? (
@@ -98,7 +98,7 @@ export function SystemShortcutSection() {
               onKeyDown={onKeyDown}
               onBlur={() => setRecording(false)}
               aria-label="Press the new shortcut"
-              className="rounded-md border border-ring bg-well px-2 py-1 text-xs text-muted-foreground outline-none"
+              className="rounded-md border border-ring bg-well px-2 py-1 text-support text-muted-foreground outline-none"
             >
               {saving ? "Saving…" : "Press the keys…"}
             </button>
@@ -107,7 +107,7 @@ export function SystemShortcutSection() {
               <ChordCap binding={shortcut} className={cn(status?.shortcutError && "text-warning")} />
             </button>
           ) : (
-            <span className="text-xs text-faint">Off</span>
+            <span className="text-support text-faint">Off</span>
           )}
           {!recording && (
             <>
@@ -129,12 +129,12 @@ export function SystemShortcutSection() {
       </div>
       </div>
       {(problem || status?.shortcutError) && (
-        <p role="alert" className="mt-2 rounded-md bg-warning/10 px-2.5 py-1.5 text-xs leading-relaxed text-warning" data-testid="system-shortcut-error">
+        <p role="alert" className="mt-2 rounded-md bg-warning/10 px-2.5 py-1.5 text-body leading-relaxed text-warning" data-testid="system-shortcut-error">
           {problem ?? status?.shortcutError}
         </p>
       )}
       {!problem && !status?.shortcutError && shadowed && shortcut && (
-        <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+        <p className="mt-2 text-support leading-relaxed text-muted-foreground">
           {bindingText(shortcut)} is also “{shadowed.label}” inside TerminalX. The system-wide shortcut is pressed first, so that one will not run.
         </p>
       )}
@@ -173,7 +173,7 @@ export function QuickChatSettings() {
           control={<Segmented aria-label="Delete idle quick chats after" value={String(days)} options={options.map((option) => ({ value: option.id, label: option.label }))} onChange={(value) => save({ retentionDays: Number(value) })} />}
         />
       </SettingsCardGroup>
-      {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
     </section>
   );
 }

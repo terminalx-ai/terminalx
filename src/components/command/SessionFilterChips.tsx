@@ -73,7 +73,7 @@ export function SessionFilterChips({
                 onReturnFocus();
               }}
               className={cn(
-                "inline-flex h-6 items-center gap-1.5 rounded-[8px] border px-2.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                "inline-flex h-6 items-center gap-1.5 rounded-[8px] border px-2.5 text-dense outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
                 chip.kind === "saved" && "rounded-r-none border-r-0",
                 active
                   ? "border-border bg-selected text-foreground"
@@ -85,7 +85,7 @@ export function SessionFilterChips({
               )}
               <span className="max-w-32 truncate">{chip.label}</span>
               {chip.kind === "needs" && chip.count > 0 && (
-                <span className="font-mono text-2xs tabular-nums text-accent">· {chip.count}</span>
+                <span className="font-mono text-support tabular-nums text-accent">· {chip.count}</span>
               )}
             </button>
             {chip.kind === "saved" && (
@@ -132,13 +132,13 @@ export function SessionFilterChips({
               }
             }}
             placeholder="Filter name…"
-            className="h-6 w-28 rounded-md border border-border bg-transparent px-2 text-xs text-foreground outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="h-6 w-28 rounded-md border border-border bg-transparent px-2 text-body text-foreground outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
           />
           <button
             type="submit"
             disabled={!label.trim()}
             aria-label="Confirm save filter"
-            className="tx-control inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs text-foreground outline-none disabled:opacity-40"
+            className="tx-control inline-flex h-6 items-center gap-1 rounded-md px-2 text-dense text-foreground outline-none disabled:opacity-40"
           >
             <Check className="size-3" aria-hidden />
             Save
@@ -147,7 +147,7 @@ export function SessionFilterChips({
             type="button"
             aria-label="Cancel save filter"
             onClick={cancelSave}
-            className="inline-flex h-6 items-center rounded-md px-1.5 text-xs text-faint hover:text-foreground"
+            className="inline-flex h-6 items-center rounded-md px-1.5 text-support text-faint hover:text-foreground"
           >
             <X className="size-3" aria-hidden />
           </button>
@@ -156,7 +156,7 @@ export function SessionFilterChips({
         <button
           type="button"
           onClick={startSave}
-          className="ml-auto inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs text-faint outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="ml-auto inline-flex h-6 items-center gap-1 rounded-md px-2 text-body text-faint outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <BookmarkPlus className="size-3" aria-hidden />
           Save filter

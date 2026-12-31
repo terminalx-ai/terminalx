@@ -3,6 +3,7 @@
  * `fs.cancel`), and `fs.stat` >512 KB Large-File Warning card
  * (PRO-627 / Superdesign 27.05).
  */
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { AlertTriangle, FileCode2, Search, X } from "lucide-react-native";
@@ -488,7 +489,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  toggleText: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "600" },
+  toggleText: { ...typography.code, fontFamily: MONO_FONT, fontWeight: "600" },
   clearButton: {
     width: 22,
     height: 22,
@@ -503,15 +504,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     gap: 8,
   },
-  metaSummary: { fontSize: 12, fontVariant: ["tabular-nums"] },
-  cancelLink: { fontSize: 12, fontWeight: "600" },
-  scopeLabel: { fontSize: 12, fontFamily: MONO_FONT, flexShrink: 1 },
+  metaSummary: { ...typography.support, fontVariant: ["tabular-nums"] },
+  cancelLink: { ...typography.support, fontWeight: "600" },
+  scopeLabel: { ...typography.code, fontFamily: MONO_FONT, flexShrink: 1 },
   warningWrapper: { paddingHorizontal: 14, paddingTop: 12 },
   warningCard: { padding: 14, borderRadius: 14, borderWidth: 1, gap: 10 },
   warningTop: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   warningCopy: { flex: 1, minWidth: 0, gap: 3 },
-  warningTitle: { fontSize: 13, fontWeight: "600" },
-  warningBody: { fontSize: 13, lineHeight: 18 },
+  warningTitle: { ...typography.body, fontWeight: "600" },
+  warningBody: { ...typography.body },
   warningActions: { flexDirection: "row", gap: 8 },
   warningCancelBtn: {
     flex: 1,
@@ -522,7 +523,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 10,
   },
-  warningCancelText: { fontSize: 13, fontWeight: "600" },
+  warningCancelText: { ...typography.body, fontWeight: "600" },
   warningConfirmBtn: {
     flex: 1,
     minHeight: 38,
@@ -531,7 +532,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 10,
   },
-  warningConfirmText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  warningConfirmText: { ...typography.body, fontWeight: "600", fontVariant: ["tabular-nums"] },
   resultsScroll: { flex: 1 },
   resultsContent: { padding: 14, gap: 12, paddingBottom: 32 },
   groupCard: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
@@ -545,9 +546,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   groupTitleWrap: { flexDirection: "row", alignItems: "center", gap: 7, flex: 1, minWidth: 0 },
-  groupPath: { fontSize: 13, fontWeight: "600", fontFamily: MONO_FONT, flexShrink: 1 },
+  groupPath: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT, flexShrink: 1 },
   countPill: {  },
-  countPillText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  countPillText: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   hitRow: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -562,9 +563,9 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     fontVariant: ["tabular-nums"],
   },
-  hitSnippet: { flex: 1, fontSize: 13, fontFamily: MONO_FONT },
+  hitSnippet: { flex: 1, ...typography.code, fontFamily: MONO_FONT },
   childrenWrap: { flex: 1 },
   stateBox: { padding: 24, alignItems: "center" },
-  stateText: { fontSize: 15, textAlign: "center" },
-  errorText: { fontSize: 13, textAlign: "center" },
+  stateText: { ...typography.body, textAlign: "center" },
+  errorText: { ...typography.body, textAlign: "center" },
 });

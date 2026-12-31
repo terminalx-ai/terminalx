@@ -61,20 +61,20 @@ export function PlansView() {
         </header>
         {plan && teams && org ? (
           <>
-          <p className="mb-4 text-sm text-muted-foreground">Pro is billed to you. Teams is billed to your organization.</p>
+          <p className="mb-4 text-body text-muted-foreground">Pro is billed to you. Teams is billed to your organization.</p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {TIERS.map((tier) => (
               <section key={tier.id} className={cn("flex flex-col rounded-lg border p-4", plan.plan === tier.id ? "border-hairline-strong bg-veil-raised" : "border-hairline")}>
                 <div className="flex items-center gap-2">
                   <h2 className="font-medium">{tier.name}</h2>
-                  {plan.plan === tier.id && <span className="rounded bg-veil-strong px-1.5 py-0.5 text-xs text-muted-foreground">Your plan</span>}
+                  {plan.plan === tier.id && <span className="rounded bg-veil-strong px-1.5 py-0.5 text-support text-muted-foreground">Your plan</span>}
                 </div>
-                {tier.id === "free" && <p className="mt-2 text-2xl font-semibold">$0</p>}
-                {tier.id === "pro" && pro && <p className="mt-2 text-2xl font-semibold">{formatPrice(pro)} <span className="text-xs font-normal text-muted-foreground">/ {pro.interval}</span></p>}
-                {tier.id === "teams" && <p className="mt-2 text-2xl font-semibold">{formatPrice(teams)} <span className="text-xs font-normal text-muted-foreground">per seat / {teams.interval}</span></p>}
-                <p className="mt-1 text-xs text-muted-foreground">{tier.id === "teams" ? `One bill for ${org.name}` : tier.description}</p>
-                {tier.id === "teams" && <p className="text-xs text-muted-foreground">Up to {teams.memberLimit} members</p>}
-                <ul className="mt-4 mb-4 space-y-2 text-xs">
+                {tier.id === "free" && <p className="mt-2 text-title font-semibold">$0</p>}
+                {tier.id === "pro" && pro && <p className="mt-2 text-title font-semibold">{formatPrice(pro)} <span className="text-support font-normal text-muted-foreground">/ {pro.interval}</span></p>}
+                {tier.id === "teams" && <p className="mt-2 text-title font-semibold">{formatPrice(teams)} <span className="text-support font-normal text-muted-foreground">per seat / {teams.interval}</span></p>}
+                <p className="mt-1 text-support text-muted-foreground">{tier.id === "teams" ? `One bill for ${org.name}` : tier.description}</p>
+                {tier.id === "teams" && <p className="text-support text-muted-foreground">Up to {teams.memberLimit} members</p>}
+                <ul className="mt-4 mb-4 space-y-2 text-body">
                   {tier.features.map((feature) => (
                     <li key={feature} className="flex gap-2"><Check className="mt-px size-3.5 shrink-0 text-add" aria-hidden />{feature}</li>
                   ))}
@@ -86,18 +86,18 @@ export function PlansView() {
                   {tier.id === "teams" && canManage && manage && (
                     <Button className="w-full" size="sm" variant="secondary" onClick={() => void openConsole(manage)}>Manage in console</Button>
                   )}
-                  {tier.id === "teams" && !canManage && <p className="text-center text-xs text-muted-foreground">Ask an owner to switch.</p>}
+                  {tier.id === "teams" && !canManage && <p className="text-center text-support text-muted-foreground">Ask an owner to switch.</p>}
                 </div>
               </section>
             ))}
           </div>
-          <div className="mt-4 flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          <div className="mt-4 flex flex-wrap justify-between gap-x-4 gap-y-1 text-support text-muted-foreground">
             <p>Checkout, invoices and seat changes open in the web console.</p>
             <p>Cloud compute is billed by your provider.</p>
           </div>
-          {consoleError && <p className="mt-2 text-xs text-destructive" role="alert">{consoleError}</p>}
+          {consoleError && <p className="mt-2 text-body text-destructive" role="alert">{consoleError}</p>}
           </>
-        ) : <p className="text-sm text-muted-foreground">Plans are unavailable for this organization.</p>}
+        ) : <p className="text-body text-muted-foreground">Plans are unavailable for this organization.</p>}
       </div>
     </section>
   );

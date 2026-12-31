@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Check } from "lucide-react-native";
 import type { NewSessionAgent } from "@mobile/data/host-api";
@@ -41,6 +42,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   group: { padding: 6, gap: 4 },
   choice: { minHeight: 48, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, flexDirection: "row", alignItems: "center", gap: 10 },
-  label: { fontSize: 15, fontWeight: "600" },
-  detail: { fontSize: 13, lineHeight: 18 },
+  label: { ...typography.body, fontWeight: "600" },
+  detail: { ...typography.support },
 });

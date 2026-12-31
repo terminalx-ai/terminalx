@@ -85,15 +85,15 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
                   {sessionWarning && (
                     <AlertTriangle aria-hidden data-testid="sidebar-account-warning" className="size-3.5 shrink-0 text-warning" />
                   )}
-                  {plan && <span aria-hidden className="tx-quiet max-w-16 shrink-0 truncate rounded px-1.5 py-0.5 text-xs text-muted-foreground">{plan.plan}</span>}
+                  {plan && <span aria-hidden className="tx-quiet max-w-16 shrink-0 truncate rounded px-1.5 py-0.5 text-support text-muted-foreground">{plan.plan}</span>}
                 </Button>
               )}
             </DropdownMenuTrigger>
           </WithTooltip>
           <DropdownMenuContent side="top" align="start" className="w-60">
-            <div className="truncate px-2 py-1.5 text-xs text-muted-foreground" title={identity.email}>{identity.email}</div>
+            <div className="truncate px-2 py-1.5 text-support text-muted-foreground" title={identity.email}>{identity.email}</div>
             {sessionWarning && (
-              <div className="mx-1 mb-1 rounded-md px-2 py-1.5 text-xs leading-snug text-warning bg-warning/8" role="alert">
+              <div className="mx-1 mb-1 rounded-md px-2 py-1.5 text-body leading-snug text-warning bg-warning/8" role="alert">
                 {account.status.lastError}
               </div>
             )}
@@ -140,7 +140,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
         >
           You will be signed out of {identity.email}. Cloud VMs and synced settings will pause until you sign back in.
         </ConfirmDialog>
-        {compact ? null : privacy.enabled ? <span className="absolute right-2 bottom-1.5 left-10 truncate text-xs text-faint">{PRIVACY_MESSAGE}</span> : relayDropped && <RelayStatus />}
+        {compact ? null : privacy.enabled ? <span className="absolute right-2 bottom-1.5 left-10 truncate text-support text-faint">{PRIVACY_MESSAGE}</span> : relayDropped && <RelayStatus />}
       </div>
     );
   }
@@ -182,7 +182,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
       >
         {retrying ? <ProcessingMark size="icon" tone="current" decorative className="shrink-0" /> : <AlertTriangle className="size-4 shrink-0" />}
         <span className="min-w-0 flex-1 truncate text-left">Session locked</span>
-        <span className="shrink-0 text-xs font-medium">{retrying ? "Retrying…" : "Retry"}</span>
+        <span className="shrink-0 text-body font-medium">{retrying ? "Retrying…" : "Retry"}</span>
       </Button>
     );
   }
@@ -273,7 +273,7 @@ function SigningInEntry({ compact, disabled }: { compact: boolean; disabled: boo
         </DropdownMenuTrigger>
       </WithTooltip>
       <DropdownMenuContent side="top" align="start" className="w-60">
-        <div className="px-2 py-1.5 text-xs text-muted-foreground">{WAITING_LABEL}</div>
+        <div className="px-2 py-1.5 text-support text-muted-foreground">{WAITING_LABEL}</div>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void accountStore.signIn()}><ExternalLink /> Reopen the sign-in page</DropdownMenuItem>
         {import.meta.env.DEV && <DropdownMenuItem onSelect={accountStore.openPasteLink}><Clipboard /> Paste the sign-in link</DropdownMenuItem>}

@@ -1352,7 +1352,7 @@ export function AddBotAppsModal({
               />
 
               <div className="flex flex-col gap-2">
-                <label className="text-xs font-medium text-foreground">
+                <label className="text-body font-medium text-foreground">
                   {view.item.variable.label}
                 </label>
 
@@ -1373,8 +1373,8 @@ export function AddBotAppsModal({
                           )}
                         >
                           <span className="min-w-0">
-                            <span className="block text-xs font-semibold text-foreground">{choice.name}</span>
-                            <span className="block truncate text-xs text-muted-foreground">{choice.place}</span>
+                            <span className="block text-body font-semibold text-foreground">{choice.name}</span>
+                            <span className="block truncate text-support text-muted-foreground">{choice.place}</span>
                           </span>
                           {picked && <Check className="size-3.5 shrink-0 text-foreground" />}
                         </button>
@@ -1389,9 +1389,9 @@ export function AddBotAppsModal({
                       value={variableValue}
                       onChange={(event) => setVariableValue(event.target.value)}
                       placeholder={view.item.variable.placeholder}
-                      className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
+                      className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                     />
-                    <p className="text-xs text-muted-foreground">{view.item.variable.hint}</p>
+                    <p className="text-support text-muted-foreground">{view.item.variable.hint}</p>
                   </>
                 )}
               </div>
@@ -1478,7 +1478,7 @@ export function AddBotAppsModal({
                       attemptRef.current += 1;
                       setView({ kind: "manageApp", item: view.item });
                     }}
-                    className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                    className="text-support text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
                   >
                     Use a Bearer token instead
                   </button>
@@ -1574,7 +1574,7 @@ export function AddBotAppsModal({
                       onClose();
                       openSettingRow("general.settingsFile");
                     }}
-                    className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                    className="text-support text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
                   >
                     Configure Google OAuth client in Settings → Bots
                   </button>
@@ -1582,7 +1582,7 @@ export function AddBotAppsModal({
                   <button
                     type="button"
                     onClick={() => setView({ kind: "manageApp", item: view.item })}
-                    className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                    className="text-support text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
                   >
                     Configure with Bearer token instead
                   </button>
@@ -1611,13 +1611,13 @@ export function AddBotAppsModal({
 
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between">
-                  <label htmlFor="composio-step-key" className="text-xs font-medium text-foreground">
+                  <label htmlFor="composio-step-key" className="text-body font-medium text-foreground">
                     Composio API key
                   </label>
                   <button
                     type="button"
                     onClick={() => void openExternalWebUrl("https://app.composio.dev/settings")}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                    className="inline-flex items-center gap-1 text-body font-medium text-muted-foreground hover:text-foreground"
                   >
                     Get a key <ExternalLink className="size-3" />
                   </button>
@@ -1631,9 +1631,9 @@ export function AddBotAppsModal({
                   value={composioKeyInput}
                   onChange={(event) => setComposioKeyInput(event.target.value)}
                   placeholder="Paste your key"
-                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
+                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                 />
-                <p className="text-xs text-muted-foreground">
+                <p className="text-support text-muted-foreground">
                   Stored on this computer; bots never see it. Composio holds your app sign-ins.
                 </p>
               </div>
@@ -1669,7 +1669,7 @@ export function AddBotAppsModal({
               />
 
               {actionError && (
-                <p role="alert" className="text-xs text-destructive">
+                <p role="alert" className="text-body text-destructive">
                   {actionError}
                 </p>
               )}
@@ -1682,7 +1682,7 @@ export function AddBotAppsModal({
                   onChange={(event) => setCustomName(event.target.value)}
                   placeholder="App name (e.g. Internal Docs)"
                   aria-label="Custom MCP app name"
-                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
+                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                 />
                 <input
                   type="url"
@@ -1691,17 +1691,17 @@ export function AddBotAppsModal({
                   onChange={(event) => setCustomUrl(event.target.value)}
                   placeholder="https://mcp.example.com/mcp"
                   aria-label="Custom MCP server URL"
-                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
+                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                 />
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <span className="text-xs font-medium text-muted-foreground">Authentication:</span>
+                  <span className="text-body font-medium text-muted-foreground">Authentication:</span>
                   {(["oauth", "none", "bearer"] as const).map((mode) => (
                     <button
                       key={mode}
                       type="button"
                       onClick={() => setCustomAuth(mode)}
                       className={cn(
-                        "rounded-[8px] px-2.5 py-1 text-xs font-medium",
+                        "rounded-[8px] px-2.5 py-1 text-body font-medium",
                         customAuth === mode ? "bg-(--control-hover) text-foreground" : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
                       )}
                     >
@@ -1716,7 +1716,7 @@ export function AddBotAppsModal({
                     onChange={(event) => setCustomToken(event.target.value)}
                     placeholder={`Bearer token (kept in ${secretStoreShort})`}
                     aria-label="Custom MCP Bearer token"
-                    className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
+                    className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                   />
                 )}
               </div>
@@ -1895,12 +1895,12 @@ export function AddBotAppsModal({
                 />
 
                 {actionError && (
-                  <p role="alert" className="text-xs text-destructive">
+                  <p role="alert" className="text-body text-destructive">
                     {actionError}
                   </p>
                 )}
                 {actionNotice && !actionError && (
-                  <p role="status" className="text-xs text-success">
+                  <p role="status" className="text-body text-success">
                     {actionNotice}
                   </p>
                 )}
@@ -1908,9 +1908,9 @@ export function AddBotAppsModal({
                 {item.mcpUrl && (
                   <div className="tx-quiet rounded-xl p-3.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-muted-foreground">MCP server</span>
+                      <span className="text-body font-medium text-muted-foreground">MCP server</span>
                       {row && (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                        <span className="inline-flex items-center gap-1.5 text-body font-medium text-foreground">
                           {status === "checking" ? (
                             <>
                               <ProcessingMark size={12} tone="current" decorative /> Checking…
@@ -1933,7 +1933,7 @@ export function AddBotAppsModal({
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 truncate font-mono text-xs text-foreground/85">
+                    <p className="mt-1 truncate font-mono text-code text-foreground/85">
                       {row?.target ?? resolveAppUrl(item)}
                     </p>
 
@@ -1971,7 +1971,7 @@ export function AddBotAppsModal({
                     {/* Optional Bearer token override */}
                     {item.mcpAuth !== "none" && (
                       <div className="mt-3 flex flex-col gap-1.5 border-t border-hairline pt-3">
-                        <label className="text-xs font-medium text-muted-foreground">
+                        <label className="text-body font-medium text-muted-foreground">
                           Or connect with API key / Bearer token
                         </label>
                         <div className="flex items-center gap-2">
@@ -1980,7 +1980,7 @@ export function AddBotAppsModal({
                             value={tokenInput}
                             onChange={(event) => setTokenInput(event.target.value)}
                             placeholder="Paste API key or Bearer token"
-                            className="tx-field h-9 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
+                            className="tx-field h-9 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                           />
                           <button
                             type="button"
@@ -1998,8 +1998,8 @@ export function AddBotAppsModal({
 
                 {item.id === "google" && (
                   <div className="tx-quiet rounded-xl p-3.5">
-                    <p className="text-xs font-medium text-foreground">Google account</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
+                    <p className="text-body font-medium text-foreground">Google account</p>
+                    <p className="mt-0.5 text-support text-muted-foreground">
                       {googleAccounts.length > 0
                         ? `Connected: ${googleAccounts.map((a) => a.email).join(", ")}`
                         : "Connect Gmail, Calendar and Drive locally via Google OAuth."}
@@ -2020,8 +2020,8 @@ export function AddBotAppsModal({
                 {item.settingsRow && (
                   <div className="tx-quiet flex items-center justify-between gap-3 rounded-xl p-3.5">
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-foreground">{item.name} integration</p>
-                      <p className="mt-0.5 text-xs text-muted-foreground">
+                      <p className="text-body font-medium text-foreground">{item.name} integration</p>
+                      <p className="mt-0.5 text-support text-muted-foreground">
                         Manage your {item.name} account and permissions in TerminalX Settings.
                       </p>
                     </div>
@@ -2040,8 +2040,8 @@ export function AddBotAppsModal({
 
                 {!item.mcpUrl && !item.settingsRow && item.id !== "google" && item.section !== "composio" && (
                   <div className="tx-quiet rounded-xl p-3.5">
-                    <p className="text-xs font-medium text-foreground">{item.name} channel</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
+                    <p className="text-body font-medium text-foreground">{item.name} channel</p>
+                    <p className="mt-0.5 text-support text-muted-foreground">
                       Connect {item.name} from the bot&apos;s Apps tab or Settings → Bots.
                     </p>
                   </div>
@@ -2168,7 +2168,7 @@ export function AddBotAppsModal({
                     <ArrowLeft className="size-4" />
                   </button>
                 )}
-                <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
+                <h2 className="truncate text-heading text-foreground">
                   {view.kind === "added" ? `Added to ${botName}` : `Add apps to ${botName}`}
                 </h2>
               </div>
@@ -2208,8 +2208,8 @@ export function AddBotAppsModal({
               <div className="flex-1 overflow-y-auto px-5 pb-6 scrollbar-thin" data-testid="bot-apps-added-view">
                 {totalAddedCount === 0 ? (
                   <div className="py-12 text-center">
-                    <p className="text-sm font-medium text-foreground">No apps added yet</p>
-                    <p className="mt-1 text-xs text-muted-foreground">
+                    <p className="text-body font-medium text-foreground">No apps added yet</p>
+                    <p className="mt-1 text-support text-muted-foreground">
                       Pick an app from the catalog to connect it to {botName}.
                     </p>
                   </div>
@@ -2220,8 +2220,8 @@ export function AddBotAppsModal({
                         <div className="flex min-w-0 items-center gap-3">
                           <AppGlyphTile item={item} size="md" added />
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-medium text-foreground">{item.name}</p>
-                            <p className="truncate text-xs text-muted-foreground">{item.description}</p>
+                            <p className="truncate text-body font-medium text-foreground">{item.name}</p>
+                            <p className="truncate text-support text-muted-foreground">{item.description}</p>
                           </div>
                         </div>
                         <button
@@ -2238,8 +2238,8 @@ export function AddBotAppsModal({
                         <div className="flex min-w-0 items-center gap-3">
                           <BotAppLogo id="custom" name={server.name} size="md" added />
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-medium text-foreground">{server.name}</p>
-                            <p className="truncate text-xs text-muted-foreground">{server.url}</p>
+                            <p className="truncate text-body font-medium text-foreground">{server.name}</p>
+                            <p className="truncate text-support text-muted-foreground">{server.url}</p>
                           </div>
                         </div>
                         <button
@@ -2266,7 +2266,7 @@ export function AddBotAppsModal({
                       onChange={(event) => setQuery(event.target.value)}
                       placeholder="Search apps"
                       aria-label="Search apps"
-                      className="tx-field h-8 w-full rounded-[10px] bg-transparent pr-3 pl-9.5 text-sm text-foreground outline-none placeholder:text-faint"
+                      className="tx-field h-8 w-full rounded-[10px] bg-transparent pr-3 pl-9.5 text-body text-foreground outline-none placeholder:text-faint"
                       data-testid="add-bot-apps-search"
                     />
                   </div>
@@ -2297,7 +2297,7 @@ export function AddBotAppsModal({
                         type="button"
                         onClick={() => setCategory(chip.id)}
                         className={cn(
-                          "inline-flex h-7 items-center gap-1 rounded-[9px] px-2.5 text-xs font-medium",
+                          "inline-flex h-7 items-center gap-1 rounded-[9px] px-2.5 text-body font-medium",
                           active
                             ? "bg-(--control-hover) text-foreground"
                             : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
@@ -2315,7 +2315,7 @@ export function AddBotAppsModal({
                 <div className="flex-1 overflow-y-auto px-5 pb-6 scrollbar-thin">
                   {showDirect && (
                     <section className="mb-6">
-                      <p className="mb-3 text-xs font-medium text-muted-foreground">
+                      <p className="mb-3 text-body font-medium text-muted-foreground">
                         Apps <span className="ml-1 tabular-nums text-faint">{directItems.length}</span>
                       </p>
                       <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
@@ -2347,8 +2347,8 @@ export function AddBotAppsModal({
                     <section className="mb-6">
                       <div className="mb-3 flex items-baseline justify-between gap-2">
                         <div>
-                          <p className="text-xs font-semibold text-foreground">With Composio</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
+                          <p className="text-body font-semibold text-foreground">With Composio</p>
+                          <p className="mt-0.5 text-support text-muted-foreground">
                             Signs in through your Composio account.
                           </p>
                         </div>
@@ -2356,7 +2356,7 @@ export function AddBotAppsModal({
                           <button
                             type="button"
                             onClick={() => setShowAllComposio(true)}
-                            className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                            className="text-body font-medium text-muted-foreground transition-colors hover:text-foreground"
                           >
                             Show more
                           </button>
@@ -2389,7 +2389,7 @@ export function AddBotAppsModal({
 
                   {showCustom && (
                     <section>
-                      <p className="mb-3 text-xs font-semibold text-foreground">Custom</p>
+                      <p className="mb-3 text-body font-semibold text-foreground">Custom</p>
                       <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
                         {/* Offered in the list only when that is what was asked for: Add by URL is beside the search already. */}
                         {category === "custom" && <div className="flex items-center justify-between gap-3 py-1">
@@ -2398,8 +2398,8 @@ export function AddBotAppsModal({
                               <Link2 className="size-4" />
                             </span>
                             <div className="min-w-0">
-                              <p className="truncate text-sm font-medium text-foreground">Add by URL</p>
-                              <p className="truncate text-xs text-muted-foreground">Any MCP server</p>
+                              <p className="truncate text-body font-medium text-foreground">Add by URL</p>
+                              <p className="truncate text-support text-muted-foreground">Any MCP server</p>
                             </div>
                           </div>
                           <button
@@ -2419,8 +2419,8 @@ export function AddBotAppsModal({
                             <div className="flex min-w-0 items-center gap-3">
                               <BotAppLogo id="custom" name={server.name} size="md" added />
                               <div className="min-w-0">
-                                <p className="truncate text-sm font-medium text-foreground">{server.name}</p>
-                                <p className="truncate text-xs text-muted-foreground">{server.url}</p>
+                                <p className="truncate text-body font-medium text-foreground">{server.name}</p>
+                                <p className="truncate text-support text-muted-foreground">{server.url}</p>
                               </div>
                             </div>
                             <button
@@ -2437,7 +2437,7 @@ export function AddBotAppsModal({
                   )}
 
                   {!showDirect && !showComposio && !showCustom && (
-                    <p className="py-12 text-center text-xs text-muted-foreground">
+                    <p className="py-12 text-center text-support text-muted-foreground">
                       No matching apps for &ldquo;{query.trim()}&rdquo;.
                     </p>
                   )}
@@ -2458,7 +2458,7 @@ function StepHeader({ onBack, onClose }: { onBack?: () => void; onClose: () => v
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-veil hover:text-foreground"
+          className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-body font-medium text-muted-foreground transition-colors hover:bg-veil hover:text-foreground"
         >
           <ArrowLeft className="size-3.5" />
           <span>Back</span>
@@ -2491,10 +2491,10 @@ function StepHeading({
     <div className="mt-1 flex items-center gap-3">
       {logo}
       <div className="min-w-0">
-        <p className="truncate text-sm font-semibold text-foreground" title={title}>
+        <p className="truncate text-body font-semibold text-foreground" title={title}>
           {title}
         </p>
-        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{line}</p>
+        <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">{line}</p>
       </div>
     </div>
   );
@@ -2516,11 +2516,11 @@ function StepOutcome({
   return (
     <div className="flex flex-col items-center px-6 pt-3 pb-6 text-center">
       {logo}
-      <p className="mt-3.5 max-w-full truncate text-sm font-semibold text-foreground" title={title}>
+      <p className="mt-3.5 max-w-full truncate text-body font-semibold text-foreground" title={title}>
         {title}
       </p>
       {line && (
-        <div className="mt-1.5 max-w-[340px] text-xs leading-relaxed break-words text-muted-foreground">
+        <div className="mt-1.5 max-w-[340px] text-support leading-relaxed break-words text-muted-foreground">
           {line}
         </div>
       )}
@@ -2546,8 +2546,8 @@ function AppRow({
       <div className="flex min-w-0 items-center gap-3">
         <AppGlyphTile item={item} size="md" added={added} />
         <div className="min-w-0">
-          <p className="truncate text-sm font-medium text-foreground">{item.name}</p>
-          <p className="truncate text-xs text-muted-foreground">{item.description}</p>
+          <p className="truncate text-body font-medium text-foreground">{item.name}</p>
+          <p className="truncate text-support text-muted-foreground">{item.description}</p>
         </div>
       </div>
       <button

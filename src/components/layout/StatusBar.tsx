@@ -111,7 +111,7 @@ export function StatusBar({
           ref={ref}
           data-status-bar
           data-tier={tier}
-          className="flex h-(--chrome-bar-h) shrink-0 items-center justify-between gap-2 overflow-hidden bg-transparent px-1.5 text-xs leading-none text-faint transition-colors hover:text-muted-foreground"
+          className="flex h-(--chrome-bar-h) shrink-0 items-center justify-between gap-2 overflow-hidden bg-transparent px-1.5 text-support leading-none text-faint transition-colors hover:text-muted-foreground"
         >
           <div className="flex min-w-0 flex-1 items-center overflow-hidden">
             {hasActiveUsage ? <UsageCluster tier={tier} onOpenAgentSettings={onOpenAgentSettings} onOpenUsageDetails={onOpenUsageDetails} /> : null}
@@ -243,7 +243,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
         <PopoverPrimitive.Trigger asChild>
           <button
             type="button"
-            className="inline-flex h-[19px] items-center gap-1 rounded-sm px-1.5 leading-[18px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            className="inline-flex h-[19px] items-center gap-1 rounded-sm px-1.5 leading-[1.4] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             aria-label={`${resources.agentCount} live agents using ${formatBytes(resources.rssBytes)}`}
             title={narrow ? `${resources.agentCount} ${resources.agentCount === 1 ? "agent" : "agents"} using ${formatBytes(resources.rssBytes)}` : undefined}
           >
@@ -265,8 +265,8 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
           >
             <div className="mb-2.5 flex items-center gap-2">
               <div>
-                <div className="text-xs font-medium text-foreground">App resources</div>
-                <div className="mt-0.5 text-2xs text-faint">Processes owned by the background runtime</div>
+                <div className="text-dense font-medium text-foreground">App resources</div>
+                <div className="mt-0.5 text-support text-faint">Processes owned by the background runtime</div>
               </div>
               <button
                 type="button"
@@ -280,31 +280,31 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
 
             <div className="mb-2.5 grid grid-cols-3 divide-x divide-hairline overflow-hidden rounded-control bg-surface-subtle ring-1 ring-inset ring-border-subtle">
               <div className="px-2.5 py-2">
-                <div className="text-3xs text-faint">Agents</div>
-                <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{resources.agentCount}</div>
+                <div className="text-support text-faint">Agents</div>
+                <div className="mt-0.5 text-dense font-medium tabular-nums text-foreground">{resources.agentCount}</div>
               </div>
               <WithTooltip label="CPU can exceed 100% when work spans more than one core.">
                 <div className="px-2.5 py-2">
-                  <div className="text-3xs text-faint">CPU</div>
-                  <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{formatCpu(resourceSample?.totalCpuPercent ?? null)}</div>
+                  <div className="text-support text-faint">CPU</div>
+                  <div className="mt-0.5 text-dense font-medium tabular-nums text-foreground">{formatCpu(resourceSample?.totalCpuPercent ?? null)}</div>
                 </div>
               </WithTooltip>
               <div className="px-2.5 py-2">
-                <div className="text-3xs text-faint">Σ RSS</div>
-                <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{formatBytes(resourceSample?.totalRssBytes ?? null)}</div>
+                <div className="text-support text-faint">Σ RSS</div>
+                <div className="mt-0.5 text-dense font-medium tabular-nums text-foreground">{formatBytes(resourceSample?.totalRssBytes ?? null)}</div>
               </div>
             </div>
 
-            <div className="grid grid-cols-[1fr_48px_62px_24px] gap-2 border-b border-hairline px-2 pb-1 text-3xs text-faint">
+            <div className="grid grid-cols-[1fr_48px_62px_24px] gap-2 border-b border-hairline px-2 pb-1 text-support text-faint">
               <span>Process</span><span className="text-right">CPU</span><span className="text-right">RSS</span><span />
             </div>
             <div className="min-h-0 max-h-[420px] flex-1 overflow-y-auto py-1 scrollbar-thin">
               {groups.map((project) => (
                 <div key={project.key} className="mb-1.5">
-                  <div className="truncate px-2 py-1 text-2xs font-medium text-foreground">{project.name}</div>
+                  <div className="truncate px-2 py-1 text-support font-medium text-foreground">{project.name}</div>
                   {project.sessions.map((session) => (
                     <div key={session.key}>
-                      <div className="truncate border-l border-hairline py-0.5 pl-4 pr-2 text-2xs text-muted-foreground">{session.name}</div>
+                      <div className="truncate border-l border-hairline py-0.5 pl-4 pr-2 text-support text-muted-foreground">{session.name}</div>
                       {session.processes.map((process) => (
                         <div
                           key={process.paneId}
@@ -318,14 +318,14 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
                             }
                           }}
                           className={cn(
-                            "group/process grid grid-cols-[1fr_48px_62px_24px] items-center gap-2 rounded-md py-1 pl-7 pr-1 text-2xs",
+                            "group/process grid grid-cols-[1fr_48px_62px_24px] items-center gap-2 rounded-md py-1 pl-7 pr-1 text-support",
                             process.sessionId && "hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                           )}
                         >
                           <span className="flex min-w-0 items-center gap-1.5">
                             {process.kind === "agent" ? <AgentMark id={process.harness ?? ""} className="size-3 text-faint" /> : <SquareTerminal className="size-3 text-faint" />}
                             <span className="truncate">{process.tabTitle}</span>
-                            {process.childCount != null && process.childCount > 0 ? <span className="text-3xs text-faint">+{process.childCount}</span> : null}
+                            {process.childCount != null && process.childCount > 0 ? <span className="text-support text-faint">+{process.childCount}</span> : null}
                           </span>
                           <span className="text-right tabular-nums text-faint">{formatCpu(process.cpuPercent)}</span>
                           <span className="text-right tabular-nums text-faint">{formatBytes(process.rssBytes)}</span>
@@ -352,7 +352,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
               ))}
 
               <div className="mt-2 border-t border-hairline pt-1">
-                <div className="flex items-center gap-1.5 px-2 py-1 text-2xs font-medium text-foreground"><Cpu className="size-3 text-faint" /> App</div>
+                <div className="flex items-center gap-1.5 px-2 py-1 text-support font-medium text-foreground"><Cpu className="size-3 text-faint" /> App</div>
                 <ResourceLeaf label={`Main · pid ${resourceSample?.app.mainPid ?? "—"}`} cpu={resourceSample?.app.mainCpuPercent ?? null} rss={resourceSample?.app.mainRssBytes ?? null} />
                 <ResourceLeaf
                   label={`Webview${resourceSample?.app.webviewProcessCount ? ` · ${resourceSample.app.webviewProcessCount} processes` : ""}`}
@@ -360,17 +360,17 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
                   rss={resourceSample?.app.webviewRssBytes ?? null}
                 />
               </div>
-              {resourceSample == null ? <div className="px-3 py-6 text-center text-2xs text-faint">Process details have not been sampled yet.</div> : !resourceSample.processes.length ? <div className="px-3 py-6 text-center text-2xs text-faint">No live tab or terminal processes.</div> : null}
+              {resourceSample == null ? <div className="px-3 py-6 text-center text-support text-faint">Process details have not been sampled yet.</div> : !resourceSample.processes.length ? <div className="px-3 py-6 text-center text-support text-faint">No live tab or terminal processes.</div> : null}
             </div>
 
-            <div className="mt-1 flex items-center justify-between border-t border-hairline px-2 pt-2 text-2xs text-faint">
+            <div className="mt-1 flex items-center justify-between border-t border-hairline px-2 pt-2 text-support text-faint">
               <span>
                 Host {formatBytes(resourceSample?.host.totalBytes ?? null)}
                 {resourceSample?.host.availableBytes != null ? ` · ${formatBytes(resourceSample.host.availableBytes)} available` : ""}
               </span>
               <span>{resourceSample?.host.cores ?? "—"} cores</span>
             </div>
-            {error ? <div className="mt-2 flex items-start gap-1.5 rounded-control px-2.5 py-1.5 text-2xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border"><TriangleAlert className="mt-px size-3 shrink-0" /> {error}</div> : null}
+            {error ? <div className="mt-2 flex items-start gap-1.5 rounded-control px-2.5 py-1.5 text-support text-pill-error-fg ring-1 ring-inset ring-pill-error-border"><TriangleAlert className="mt-px size-3 shrink-0" /> {error}</div> : null}
           </PopoverPrimitive.Content>
         </PopoverPrimitive.Portal>
       </PopoverPrimitive.Root>
@@ -401,7 +401,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
 
 function ResourceLeaf({ label, cpu, rss }: { label: string; cpu: number | null; rss: number | null }) {
   return (
-    <div className="grid grid-cols-[1fr_48px_62px_24px] items-center gap-2 py-1 pl-7 pr-1 text-2xs">
+    <div className="grid grid-cols-[1fr_48px_62px_24px] items-center gap-2 py-1 pl-7 pr-1 text-support">
       <span className="truncate text-muted-foreground">{label}</span>
       <span className="text-right tabular-nums text-faint">{formatCpu(cpu)}</span>
       <span className="text-right tabular-nums text-faint">{formatBytes(rss)}</span>
@@ -799,7 +799,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
       <PopoverPrimitive.Trigger asChild>
         <button
           type="button"
-          className="h-[19px] min-w-0 max-w-full overflow-hidden rounded-sm px-1.5 leading-[18px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+          className="h-[19px] min-w-0 max-w-full overflow-hidden rounded-sm px-1.5 leading-[1.4] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           aria-label={usageLabel}
         >
           {groups.length ? (
@@ -872,14 +872,14 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
           >
           <div className="flex items-center gap-2 px-1 pb-3">
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium leading-none text-foreground">Usage</div>
-              <div className="mt-1.5 text-2xs leading-none text-faint">Rolling limits, closest first</div>
+              <div className="text-dense font-medium leading-none text-foreground">Usage</div>
+              <div className="mt-1.5 text-support leading-none text-faint">Rolling limits, closest first</div>
             </div>
             <Segmented
               aria-label="Show usage as"
               value={settings.percent}
               onChange={(percent) => void setStatusSettings({ percent })}
-              className="h-6 text-2xs"
+              className="h-6 text-support"
               options={[
                 { value: "used", label: "Used" },
                 { value: "remaining", label: "Left" },
@@ -910,7 +910,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
                   {notice.tone === "warning"
                     ? <TriangleAlert className="mt-px size-3.5 shrink-0 text-pill-waiting-fg" aria-hidden />
                     : <History className="mt-px size-3.5 shrink-0 text-faint" aria-hidden />}
-                  <div className="min-w-0 text-xs leading-snug">
+                  <div className="min-w-0 text-dense leading-snug">
                     <div className="text-foreground">{notice.title}</div>
                     {notice.detail ? <div className="mt-0.5 truncate text-muted-foreground">{notice.detail}</div> : null}
                   </div>
@@ -944,17 +944,17 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
                     >
                       <div className="flex w-full items-center gap-2">
                         <AgentMark id={agent} className="size-3.5 shrink-0" decorative brand />
-                        <span className="text-xs font-medium text-foreground">{agentName(agent)}</span>
+                        <span className="text-dense font-medium text-foreground">{agentName(agent)}</span>
                         {lastKnown ? (
-                          <span className="text-xs text-faint" title="These numbers are from the last successful refresh">
+                          <span className="text-support text-faint" title="These numbers are from the last successful refresh">
                             Last known
                           </span>
                         ) : null}
-                        <span className="ml-auto truncate text-2xs tabular-nums text-faint">
+                        <span className="ml-auto truncate text-support tabular-nums text-faint">
                           {resetLabel}
                         </span>
                         {compactMode ? (
-                          <span className={cn("shrink-0 text-xs font-medium tabular-nums", usageTextClass(tightest, now))}>
+                          <span className={cn("shrink-0 text-dense font-medium tabular-nums", usageTextClass(tightest, now))}>
                             {Math.round(shownPercent(tightest, settings.percent))}%
                           </span>
                         ) : null}
@@ -968,17 +968,17 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
                             const label = windowLabel(window);
                             return (
                               <Fragment key={window.key}>
-                                <span title={label} className="max-w-[9rem] truncate text-2xs text-muted-foreground">{label}</span>
+                                <span title={label} className="max-w-[9rem] truncate text-support text-muted-foreground">{label}</span>
                                 <span className="h-1 overflow-hidden rounded-full bg-hairline-strong">
                                   <span
                                     className={cn("block h-full rounded-full", isTightest ? usageMeterClass(window, now) : "bg-muted-foreground/40")}
                                     style={{ width: `${shownPercent(window, settings.percent)}%` }}
                                   />
                                 </span>
-                                <span className={cn("text-right text-2xs font-medium tabular-nums", isTightest ? usageTextClass(window, now) : "text-muted-foreground")}>
+                                <span className={cn("text-right text-support font-medium tabular-nums", isTightest ? usageTextClass(window, now) : "text-muted-foreground")}>
                                   {percent}%
                                 </span>
-                                <span data-usage-row-reset={window.key} title={rowResetText(window, now) || undefined} className="truncate text-right text-2xs tabular-nums text-faint">
+                                <span data-usage-row-reset={window.key} title={rowResetText(window, now) || undefined} className="truncate text-right text-support tabular-nums text-faint">
                                   {rowResetText(window, now)}
                                 </span>
                               </Fragment>
@@ -992,7 +992,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
               })}
             </ul>
           ) : usageError ? null : (
-            <div className="rounded-lg bg-well/50 px-3 py-6 text-center text-xs text-faint ring-1 ring-inset ring-hairline">
+            <div className="rounded-lg bg-well/50 px-3 py-6 text-center text-support text-faint ring-1 ring-inset ring-hairline">
               Usage appears after a Claude turn, or a Codex or Antigravity refresh.
             </div>
           )}
@@ -1001,17 +1001,17 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
               type="button"
               disabled={!onOpenUsageDetails}
               onClick={() => closeAnd(onOpenUsageDetails)}
-              className="-ml-1 flex items-center gap-1.5 rounded-md px-1 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-60"
+              className="-ml-1 flex items-center gap-1.5 rounded-md px-1 py-1 text-support text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-60"
             >
               <History className="size-3.5" />
               <span>Open usage</span>
             </button>
-            <span className="ml-auto text-2xs text-faint">Status bar</span>
+            <span className="ml-auto text-support text-faint">Status bar</span>
             <Segmented
               aria-label="Usage layout"
               value={settings.usageMode}
               onChange={(usageMode) => void setStatusSettings({ usageMode })}
-              className="h-6 text-2xs"
+              className="h-6 text-support"
               options={[
                 { value: "detailed", label: "Detailed" },
                 { value: "compact", label: "Compact" },
@@ -1048,7 +1048,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
             This uses one rate-limit reset and immediately resets every eligible Codex usage window.
           </DialogDescription>
         </DialogHeader>
-        {resetError ? <div role="alert" className="rounded-control px-3 py-2 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{resetError}</div> : null}
+        {resetError ? <div role="alert" className="rounded-control px-3 py-2 text-dense text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{resetError}</div> : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => setResetConfirmOpen(false)} disabled={resetting}>Cancel</Button>
           <Button onClick={() => void confirmReset()} disabled={resetting}>
@@ -1116,7 +1116,7 @@ function AgentUsageDetail({
     >
       <div className="flex items-center gap-2">
         <AgentMark id={agent} className="size-4 text-muted-foreground" decorative brand />
-        <span className="text-xs font-medium">{agentName(agent)}</span>
+        <span className="text-dense font-medium">{agentName(agent)}</span>
       </div>
       <div className="my-3 border-t border-hairline" />
       <div className="flex flex-col gap-3">
@@ -1125,20 +1125,20 @@ function AgentUsageDetail({
           const reset = effectiveReset(window, now);
           return (
             <div key={window.key}>
-              <div className="mb-1.5 text-xs font-medium">{detailWindowLabel(window)}</div>
+              <div className="mb-1.5 text-dense font-medium">{detailWindowLabel(window)}</div>
               <div className="h-1.5 overflow-hidden rounded-[8px] bg-hairline-strong">
                 <div className={cn("h-full rounded-[8px]", usageMeterClass(window, now))} style={{ width: `${shownPercent(window, percent)}%` }} />
               </div>
-              <div className="mt-1 flex items-center justify-between gap-3 text-2xs tabular-nums text-muted-foreground">
+              <div className="mt-1 flex items-center justify-between gap-3 text-support tabular-nums text-muted-foreground">
                 <span>{shown}% {percent}{usageStale(window, now) ? " (last known)" : ""}</span>
                 {reset != null ? <span>{usageResetLabel(reset, now)}</span> : null}
               </div>
-              <div className="mt-0.5 text-2xs text-faint">{formatUpdatedAgo(window.updatedAt, now)}</div>
+              <div className="mt-0.5 text-support text-faint">{formatUpdatedAgo(window.updatedAt, now)}</div>
             </div>
           );
         })}
       </div>
-      <div data-usage-freshness className="mt-3 border-t border-hairline pt-2.5 text-2xs text-muted-foreground">
+      <div data-usage-freshness className="mt-3 border-t border-hairline pt-2.5 text-support text-muted-foreground">
         <div>{refreshedAt > 0 ? `Last refreshed ${formatAgo(refreshedAt, now)}` : "Not refreshed yet"}</div>
         {checkedOnly ? <div data-usage-checked className="mt-1">Checked {formatAgo(answeredAt, now)} · no newer usage</div> : null}
         {stuck.map((refused) => (
@@ -1167,31 +1167,31 @@ function AgentUsageDetail({
         ) : null}
       </div>
       {credits ? (
-        <div className="mt-3 border-t border-hairline pt-2.5 text-2xs text-muted-foreground">
+        <div className="mt-3 border-t border-hairline pt-2.5 text-support text-muted-foreground">
           <span className="font-medium text-foreground">Credits</span>
           <span className="ml-2">{credits.unlimited ? "Unlimited" : credits.balance ? formatCreditBalance(credits.balance) : credits.hasCredits ? "Available" : "None available"}</span>
         </div>
       ) : null}
       {resetCredits && resetCredits.availableCount > 0 ? (
         <div className="mt-3 border-t border-hairline pt-2.5">
-          <div className="text-2xs font-medium">
+          <div className="text-support font-medium">
             {resetCredits.availableCount === 1 ? "1 rate-limit reset available" : `${resetCredits.availableCount} rate-limit resets available`}
           </div>
           {resetCredits.nextExpiresAt ? (
-            <div className="mt-0.5 text-2xs text-faint">Expires in {formatResetCountdown(resetCredits.nextExpiresAt, now, "—")}</div>
+            <div className="mt-0.5 text-support text-faint">Expires in {formatResetCountdown(resetCredits.nextExpiresAt, now, "—")}</div>
           ) : null}
-          <button type="button" onClick={onReset} className="mt-2 rounded-sm text-2xs font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
+          <button type="button" onClick={onReset} className="mt-2 rounded-sm text-support font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
             Reset now
           </button>
-          {resetError ? <div role="alert" className="mt-1.5 text-2xs text-destructive">{resetError}</div> : null}
+          {resetError ? <div role="alert" className="mt-1.5 text-support text-destructive">{resetError}</div> : null}
         </div>
       ) : null}
       <div className="mt-3 border-t border-hairline pt-2.5">
-        <div className="text-2xs font-medium text-faint">{agentName(agent)} Account</div>
+        <div className="text-support font-medium text-faint">{agentName(agent)} Account</div>
         <button
           type="button"
           onClick={onOpenAgentSettings}
-          className="mt-1 flex w-full items-center rounded-md px-0.5 py-1 text-left text-2xs outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+          className="mt-1 flex w-full items-center rounded-md px-0.5 py-1 text-left text-support outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
         >
           <span>System default</span>
           <ChevronRight className="ml-auto size-3.5 text-faint" />

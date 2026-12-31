@@ -22,7 +22,7 @@ const TEXT: Record<PipelineTone, string> = {
 export function PipelineChip({ headline, suffix, title, className }: { headline: PipelineHeadline; suffix?: ReactNode; title?: string | null; className?: string }) {
   const { label, tone } = headline;
   return (
-    <span data-testid="pipeline-chip" data-tone={tone} title={title ?? undefined} className={cn("flex min-w-0 items-center gap-1.5 text-xs font-medium", TEXT[tone], className)}>
+    <span data-testid="pipeline-chip" data-tone={tone} title={title ?? undefined} className={cn("flex min-w-0 items-center gap-1.5 text-body font-medium", TEXT[tone], className)}>
       {tone === "info" ? <WorkingIndicator decorative className="text-info" />
         : tone === "merged" ? <GitMerge aria-hidden className="size-3.5 shrink-0 text-merged" />
         : <span aria-hidden className={cn("mx-1 size-1.5 shrink-0 rounded-full", DOT[tone])} />}
@@ -99,14 +99,14 @@ export function PipelineLines({ pipeline, asking }: { pipeline: PipelineSummary;
               event.stopPropagation();
               void openExternalWebUrl(pr.url);
             }}
-            className="relative z-10 ml-auto flex shrink-0 items-center gap-1 rounded-sm text-xs tabular-nums text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="relative z-10 ml-auto flex shrink-0 items-center gap-1 rounded-sm text-support tabular-nums text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <PrIcon aria-hidden className={cn("size-3", PR_COLOR[pr.state])} />#{pr.number}
           </button>
         )}
       </div>
       <StageBar stages={stages} />
-      {text && <p data-testid="pipeline-note" className="line-clamp-2 text-xs leading-snug text-muted-foreground" title={text}>{text}</p>}
+      {text && <p data-testid="pipeline-note" className="line-clamp-2 text-support leading-snug text-muted-foreground" title={text}>{text}</p>}
     </>
   );
 }
@@ -134,7 +134,7 @@ export function IssuePill({ issue }: { issue: { identifier: string; title: strin
         void openExternalWebUrl(issue.url);
       }}
       title={issue.title}
-      className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm text-support text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       <CircleDot className="size-2.5" />
       <span className="font-mono">{issue.identifier}</span>

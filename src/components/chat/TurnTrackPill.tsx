@@ -133,7 +133,7 @@ export function TurnTrackPill({
       data-testid="turn-track-pill"
       data-track={effectiveValue}
       className={cn(
-        "inline-flex items-center rounded-full border-[0.5px] border-border-subtle bg-surface-subtle p-0.5 text-xs",
+        "inline-flex items-center rounded-full border-[0.5px] border-border-subtle bg-surface-subtle p-0.5 text-dense",
         disabled && "pointer-events-none opacity-55",
         className,
       )}
@@ -175,7 +175,7 @@ export function TurnTrackPill({
             {option.id === "queue" && queuedCount > 0 && (
               <span
                 data-testid="turn-track-queue-count"
-                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-[6px] bg-veil-strong px-1 font-mono text-xs leading-tight text-foreground tabular-nums"
+                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-[6px] bg-veil-strong px-1 font-mono text-code leading-tight text-foreground tabular-nums"
               >
                 {queuedCount}
               </span>
@@ -226,7 +226,7 @@ export function TurnTrackChip({
           <Icon aria-hidden className="size-3.5 shrink-0" />
           <span>{current.label}</span>
           {effectiveValue === "queue" && queuedCount > 0 && (
-            <span className="inline-flex min-w-4 items-center justify-center rounded-[9px] bg-veil-strong px-1 font-mono text-2xs leading-tight text-foreground tabular-nums">{queuedCount}</span>
+            <span className="inline-flex min-w-4 items-center justify-center rounded-[9px] bg-veil-strong px-1 font-mono text-support leading-tight text-foreground tabular-nums">{queuedCount}</span>
           )}
           <ChevronDown aria-hidden className="size-3 text-faint" />
         </Button>
@@ -239,7 +239,7 @@ export function TurnTrackChip({
             return (
               <DropdownMenuRadioItem key={option.id} value={option.id} disabled={blocked} className="flex-col items-start gap-0" data-testid={`turn-track-chip-${option.id}`}>
                 <span>{option.label}</span>
-                <span className="text-2xs text-muted-foreground">{blocked ? steerDisabledReason : option.description}</span>
+                <span className="text-support text-muted-foreground">{blocked ? steerDisabledReason : option.description}</span>
               </DropdownMenuRadioItem>
             );
           })}

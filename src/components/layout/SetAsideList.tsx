@@ -19,11 +19,11 @@ export function SetAsideList({ sessions, children }: { sessions: readonly Sessio
         aria-expanded={open}
         aria-label={`Set aside, ${sessions.length}`}
         onClick={toggle}
-        className="flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-sm text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+        className="flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-body text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       >
         <Moon aria-hidden className="size-4 shrink-0 text-faint" />
         <span className="min-w-0 flex-1 truncate text-left">Set aside</span>
-        <span data-testid="set-aside-count" className="shrink-0 text-xs tabular-nums text-faint">{sessions.length}</span>
+        <span data-testid="set-aside-count" className="shrink-0 text-support tabular-nums text-faint">{sessions.length}</span>
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />
       </button>
       <FoldBody open={open} testId="set-aside-rows" lazy>

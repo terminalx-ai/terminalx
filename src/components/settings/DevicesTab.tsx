@@ -18,7 +18,7 @@ function DevicesTabContent() {
 
   if (!pairing.ready) {
     return (
-      <div className="tx-late flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="tx-late flex items-center gap-2 text-body text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-4" /> Loading devices…
       </div>
     );
@@ -29,7 +29,7 @@ function DevicesTabContent() {
   return (
     <div className="flex flex-col gap-6">
       <section aria-label="Remote Control">
-        <h3 className="mb-2 text-xs font-medium text-foreground">Remote Control</h3>
+        <h3 className="mb-2 text-body font-medium text-foreground">Remote Control</h3>
         <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl">
           <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
             <RegisteredSetting
@@ -48,7 +48,7 @@ function DevicesTabContent() {
               <div
                 role="alert"
                 data-testid="remote-control-error"
-                className="mb-3 flex items-start justify-between gap-3 rounded-lg bg-destructive/5 px-3 py-2.5 text-xs"
+                className="mb-3 flex items-start justify-between gap-3 rounded-lg bg-destructive/5 px-3 py-2.5 text-body"
               >
                 <div className="flex min-w-0 items-start gap-2">
                   <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
@@ -103,11 +103,11 @@ function DevicesTabContent() {
       </section>
 
       <RegisteredSetting setting="devices.pairing"><section aria-label="Pair a phone">
-        <h3 className="mb-2 text-xs font-medium text-foreground">Pair a phone</h3>
+        <h3 className="mb-2 text-body font-medium text-foreground">Pair a phone</h3>
         <div className="tx-quiet flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl px-4 py-3.5">
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-foreground">Connect a mobile device</div>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+            <div className="text-body font-medium text-foreground">Connect a mobile device</div>
+            <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
               {remoteControl
                 ? `Scan a one-time code with TerminalX on your phone, then approve it here after comparing the fingerprint. The code is made on ${thisComputer} and never uploaded.`
                 : "Turn on remote control first."}
@@ -120,14 +120,14 @@ function DevicesTabContent() {
       </section></RegisteredSetting>
 
       <RegisteredSetting setting="devices.paired"><section aria-label="Paired devices">
-        <h3 className="mb-2 text-xs font-medium text-foreground">Paired devices</h3>
-        <p className="mb-2.5 text-xs leading-relaxed text-muted-foreground">
+        <h3 className="mb-2 text-body font-medium text-foreground">Paired devices</h3>
+        <p className="mb-2.5 text-support leading-relaxed text-muted-foreground">
           Each device has its own revocable credential. Revoking one ends its live connection at once; Disconnect ends it and keeps the pairing.
         </p>
         <PairedDeviceList />
       </section></RegisteredSetting>
 
-      {pairing.status.lastError && <p role="alert" className="text-xs text-destructive">{pairing.status.lastError}</p>}
+      {pairing.status.lastError && <p role="alert" className="text-body text-destructive">{pairing.status.lastError}</p>}
     </div>
   );
 }

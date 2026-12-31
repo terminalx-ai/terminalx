@@ -134,7 +134,7 @@ export function ProjectIconPicker({
             aria-selected={tab === entry.id}
             onClick={() => setTab(entry.id)}
             className={cn(
-              "h-7 rounded px-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+              "h-7 rounded px-1.5 text-body font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
               tab === entry.id ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -152,7 +152,7 @@ export function ProjectIconPicker({
             onChange={(id) => void run(() => updateProject(project.path, { icon: { kind: "icon", id } }))}
           />
           <div>
-            <div className="mb-1.5 text-xs font-medium">Colour</div>
+            <div className="mb-1.5 text-body font-medium">Colour</div>
             <div className="flex items-center gap-1.5" role="radiogroup" aria-label="Colour">
               {PROJECT_COLORS.map((c) => (
                 <button
@@ -173,7 +173,7 @@ export function ProjectIconPicker({
             </div>
           </div>
           <div>
-            <div className="mb-1.5 text-xs font-medium">Mascot</div>
+            <div className="mb-1.5 text-body font-medium">Mascot</div>
             <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Mascot">
               <button
                 type="button"
@@ -222,7 +222,7 @@ export function ProjectIconPicker({
               placeholder="Search emoji…"
               value={emojiQuery}
               onChange={(event) => setEmojiQuery(event.target.value)}
-              className="h-8 min-w-0 flex-1 bg-transparent text-xs outline-none"
+              className="h-8 min-w-0 flex-1 bg-transparent text-body outline-none"
             />
           </label>
           <div role="group" aria-label="Emoji choices" className="grid max-h-36 grid-cols-7 gap-1 overflow-y-auto scrollbar-thin">
@@ -240,7 +240,7 @@ export function ProjectIconPicker({
                 <span className="text-base leading-none">{entry.emoji}</span>
               </Button>
             ))}
-            {!filteredEmoji.length && <p role="status" className="col-span-7 py-2 text-xs text-muted-foreground">No matching emoji.</p>}
+            {!filteredEmoji.length && <p role="status" className="col-span-7 py-2 text-support text-muted-foreground">No matching emoji.</p>}
           </div>
           <form
             className="flex items-center gap-1.5"
@@ -257,7 +257,7 @@ export function ProjectIconPicker({
               value={customEmoji}
               maxLength={16}
               onChange={(event) => setCustomEmoji(event.target.value)}
-              className="h-8 min-w-0 flex-1 rounded-md border border-border bg-well px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="h-8 min-w-0 flex-1 rounded-md border border-border bg-well px-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
             />
             <Button type="submit" size="sm" variant="outline" disabled={busy || !customEmoji.trim()}>Use</Button>
           </form>
@@ -267,15 +267,15 @@ export function ProjectIconPicker({
       {tab === "detected" && (
         <div role="tabpanel" aria-label="Detected" className="space-y-2">
           {favicons === null && (
-            <p role="status" className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+            <p role="status" className="flex items-center gap-2 py-2 text-support text-muted-foreground">
               <ProcessingMark tone="current" decorative className="size-3.5" />
               Checking repository for favicons…
             </p>
           )}
-          {detectError && <p role="alert" className="text-xs text-destructive">{detectError}</p>}
+          {detectError && <p role="alert" className="text-body text-destructive">{detectError}</p>}
           {favicons && favicons.length > 0 && (
             <div className="space-y-1">
-              <div className="text-xs font-medium text-muted-foreground">Repository favicons</div>
+              <div className="text-body font-medium text-muted-foreground">Repository favicons</div>
               {favicons.map((favicon) => (
                 <button
                   key={favicon.relativePath}
@@ -288,8 +288,8 @@ export function ProjectIconPicker({
                     <img src={favicon.dataUrl} alt="" className="size-4 object-contain" />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono text-xs">{favicon.relativePath}</span>
-                    <span className="block text-xs text-faint">Favicon in repository</span>
+                    <span className="block truncate font-mono text-code">{favicon.relativePath}</span>
+                    <span className="block text-support text-faint">Favicon in repository</span>
                   </span>
                 </button>
               ))}
@@ -297,7 +297,7 @@ export function ProjectIconPicker({
           )}
           {githubOwner && (
             <div className="space-y-1">
-              <div className="text-xs font-medium text-muted-foreground">GitHub</div>
+              <div className="text-body font-medium text-muted-foreground">GitHub</div>
               <button
                 type="button"
                 disabled={busy}
@@ -318,14 +318,14 @@ export function ProjectIconPicker({
                   />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs font-medium">{githubOwner}</span>
-                  <span className="block truncate text-xs text-faint">GitHub owner avatar ({identity?.repo})</span>
+                  <span className="block truncate text-body font-medium">{githubOwner}</span>
+                  <span className="block truncate text-support text-faint">GitHub owner avatar ({identity?.repo})</span>
                 </span>
               </button>
             </div>
           )}
           {favicons && favicons.length === 0 && !githubOwner && !detectError && (
-            <p role="status" className="py-2 text-xs text-muted-foreground">
+            <p role="status" className="py-2 text-support text-muted-foreground">
               No favicon or GitHub repository detected for this project.
             </p>
           )}
@@ -344,8 +344,8 @@ export function ProjectIconPicker({
               {project.logo ? <ProjectGlyph project={project} size={20} /> : <ImagePlus className="size-4 text-muted-foreground" />}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-xs font-medium">{project.logo ? "Replace image…" : "Choose image…"}</span>
-              <span className="block text-xs text-faint">PNG, JPEG, WebP, GIF, ICO, or SVG up to 5 MB</span>
+              <span className="block text-body font-medium">{project.logo ? "Replace image…" : "Choose image…"}</span>
+              <span className="block text-support text-faint">PNG, JPEG, WebP, GIF, ICO, or SVG up to 5 MB</span>
             </span>
           </button>
           {project.logo && (
@@ -377,7 +377,7 @@ export function ProjectIconPicker({
         </div>
       )}
 
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
     </div>
   );
 }
@@ -395,8 +395,8 @@ export function ProjectIconRow({ project }: { project: Project }) {
             <ProjectGlyph project={project} size={20} />
           </span>
           <div className="min-w-0">
-            <h4 className="text-sm font-medium text-foreground">Icon</h4>
-            <p className="mt-0.5 text-xs leading-[18px] text-muted-foreground">Shown next to the project in the sidebar.</p>
+            <h4 className="text-body font-medium text-foreground">Icon</h4>
+            <p className="mt-0.5 text-support leading-[1.4] text-muted-foreground">Shown next to the project in the sidebar.</p>
           </div>
         </div>
         <div className="shrink-0">

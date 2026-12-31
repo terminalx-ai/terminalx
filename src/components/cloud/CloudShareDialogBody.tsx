@@ -432,7 +432,7 @@ function LegacyCloudShareDialog({
   // A private workspace cannot be shared by someone who may not make it visible.
   const addBlocked = isPrivate && !mayChangeVisibility;
 
-  const selectClass = "h-8 rounded-[10px] px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring/50";
+  const selectClass = "h-8 rounded-[10px] px-2.5 text-body focus-visible:ring-2 focus-visible:ring-ring/50";
   const candidateOptions = useMemo(
     () => [
       { value: "", label: "Add person…" },
@@ -457,26 +457,26 @@ function LegacyCloudShareDialog({
       <DialogContent layout="pinned" width="max-w-[36rem]" data-testid="cloud-share-dialog">
         <DialogHeader>
           <div className="flex items-start justify-between gap-2 pr-6">
-            <DialogTitle className="min-w-0 break-words text-base font-semibold tracking-tight">{manages ? `Share ${name}` : "Who has access"}</DialogTitle>
+            <DialogTitle className="min-w-0 break-words text-heading">{manages ? `Share ${name}` : "Who has access"}</DialogTitle>
             {webUrl && <CopyShareLinkButton url={webUrl} />}
           </div>
-          <DialogDescription className="text-sm text-muted-foreground">
+          <DialogDescription className="text-body text-muted-foreground">
             {manages
               ? "People with access see agent tabs, terminals, files and Git. Drivers can also send to agents."
               : `People with access to ${name} see its agent tabs, terminals, files and Git. Drivers can also send to agents.`}
             {offerAdmin && " Admins also manage who has access."}
           </DialogDescription>
         </DialogHeader>
-        <DialogScrollArea aria-label="VM access" className="flex min-w-0 flex-col gap-3 text-xs">
+        <DialogScrollArea aria-label="VM access" className="flex min-w-0 flex-col gap-3 text-body">
         {!listed && !loadError && <div role="status" aria-label="Loading access"><SkeletonRows rows={3} avatar /></div>}
         {loadError && (
-          <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
+          <div role="alert" className="flex items-center gap-2 text-body text-destructive">
             <p className="flex-1">Could not load who this VM is shared with ({loadError}).</p>
             <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void reload()}>Try again</Button>
           </div>
         )}
         {listed && (
-          <div className="flex flex-col gap-4 text-xs">
+          <div className="flex flex-col gap-4 text-body">
             <p className="text-muted-foreground" data-testid="cloud-share-you" title={yourAccessText(listed.you, orgRole, creator)}>
               {yourAccessShort(listed.you, orgRole, creator)}
             </p>
@@ -597,7 +597,7 @@ function LegacyCloudShareDialog({
                   <li key={share.userId} className="flex min-w-0 flex-wrap items-center gap-2 py-2" data-testid="cloud-share-row">
                     {profiles && <MemberProfile className="size-7" member={members.find((member) => member.userId === share.userId) ?? { userId: share.userId, email: share.email, displayName: share.name ?? undefined, role: "" }} />}
                     <div className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-sm">{share.name || share.email}</span>
+                      <span className="truncate text-body">{share.name || share.email}</span>
                       {share.name && <span className="truncate text-muted-foreground">{share.email}</span>}
                     </div>
                     {manage ? (

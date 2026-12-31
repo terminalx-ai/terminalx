@@ -165,7 +165,7 @@ export function VoiceModeBar({
       data-testid="voice-mode-bar"
       data-voice-phase={state.phase}
       className={cn(
-        "flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-panel border border-border-control bg-composer px-3 py-2 text-xs text-foreground shadow-elevated animate-fade-in",
+        "flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-panel border border-border-control bg-composer px-3 py-2 text-body text-foreground shadow-elevated animate-fade-in",
         className,
       )}
     >
@@ -216,7 +216,7 @@ export function VoiceModeBar({
             aria-label="Set up speech on this computer"
             title="Understand your speech on this computer instead of with the system’s speech"
             data-testid="voice-setup-models"
-            className="h-6 shrink-0 gap-1 rounded-control px-2 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+            className="h-6 shrink-0 gap-1 rounded-control px-2 text-body text-muted-foreground hover:bg-surface-hover hover:text-foreground"
           >
             <Download className="size-3" aria-hidden="true" />
             <span>{setupBusy ? "Checking…" : "Set up on this computer"}</span>
@@ -261,7 +261,7 @@ export function VoiceModeBar({
           <p
             data-testid="voice-live-subtitle"
             className={cn(
-              "min-w-0 flex-1 truncate text-xs",
+              "min-w-0 flex-1 truncate text-body",
               state.error ? "text-destructive" : "text-muted-foreground",
             )}
           >

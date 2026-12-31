@@ -313,9 +313,9 @@ export function BugCatcherPanel({
     <aside aria-label="Findings" data-testid="bug-catcher-panel" className={cn("flex h-full min-h-0 flex-col border-s border-hairline bg-background text-foreground", className)}>
       <header className="flex shrink-0 flex-col gap-2 px-4 py-3">
         <div className="flex min-h-6 items-center gap-2">
-          <h2 className="text-sm font-medium">Findings</h2>
+          <h2 className="text-body font-medium">Findings</h2>
           {counts.total > 0 && !loading && !error && (
-            <span data-testid="bug-catcher-remaining-badge" className="min-w-0 flex-1 text-xs text-muted-foreground tabular-nums">
+            <span data-testid="bug-catcher-remaining-badge" className="min-w-0 flex-1 text-support text-muted-foreground tabular-nums">
               {remainingCount === 0 ? <StateWord tone="done">All in your message</StateWord> : `${remainingCount} to look at`}
             </span>
           )}
@@ -335,7 +335,7 @@ export function BugCatcherPanel({
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
         {!loading && !error && <AnalysisGapsNotice gaps={gaps} className="mx-3 mt-3" />}
         {loading ? (
-          <div role="status" data-testid="bug-catcher-loading" className="px-3 py-3"><span className="px-1 text-xs text-muted-foreground">Looking for problems in these changes…</span><SkeletonRows /></div>
+          <div role="status" data-testid="bug-catcher-loading" className="px-3 py-3"><span className="px-1 text-support text-muted-foreground">Looking for problems in these changes…</span><SkeletonRows /></div>
         ) : error ? (
           <div data-testid="bug-catcher-error" className="p-3">
             <Notice tone="failed" title="The analysis did not finish" action={onRetry && <Button size="xs" variant="secondary" onClick={onRetry}>Try again</Button>}>{error}</Notice>
@@ -396,7 +396,7 @@ export function BugCatcherPanel({
         <footer className="flex shrink-0 items-center gap-2 px-4 py-2.5">
           {canAutofix
             ? <Button size="sm" variant="secondary" className="w-full" data-testid="bug-catcher-autofix-all" busy={dispatchingIds.size > 0} onClick={() => void handleDispatch(pending)}>Ask agent to fix all {remainingCount}</Button>
-            : <p className="text-xs text-muted-foreground">Open an agent tab in this session to have these fixed.</p>}
+            : <p className="text-support text-muted-foreground">Open an agent tab in this session to have these fixed.</p>}
         </footer>
       )}
     </aside>

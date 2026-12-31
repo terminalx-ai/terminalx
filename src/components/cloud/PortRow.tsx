@@ -53,7 +53,7 @@ function TextAction({ children, onClick, disabled, busy }: { children: string; o
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="tx-control flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+      className="tx-control flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-support text-muted-foreground hover:text-foreground disabled:opacity-50"
     >
       {busy && <ProcessingMark tone="current" decorative className="size-3" />}
       {children}
@@ -105,13 +105,13 @@ export function PortRow({
   const dot = failure ? "bg-destructive" : state.kind === "open" ? "bg-add" : state.kind === "listening" ? "bg-faint" : "bg-warning";
   return (
     <div className="px-3 py-1.5" data-testid="cloud-port" data-port={port} data-state={state.kind}>
-      <div className="flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+      <div className="flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-1 text-body">
         <span className={cn("size-1.5 shrink-0 rounded-full", dot)} aria-hidden />
         <span className="w-11 shrink-0 font-mono text-foreground">{port}</span>
         <span className="max-w-[118px] shrink-0 truncate text-muted-foreground empty:hidden" title={label ?? undefined} data-testid="cloud-port-process">
           {label ?? ""}
         </span>
-        <span className="min-w-[120px] flex-1 truncate text-xs">
+        <span className="min-w-[120px] flex-1 truncate text-body">
           {state.kind === "open" && (
             <>
               <span className="font-mono text-add" data-testid="cloud-port-address">
@@ -169,7 +169,7 @@ export function PortRow({
       </div>
       {(previewLink || (canManagePreviews && onCreatePreviewLink)) && (
         <div
-          className="ml-4 mt-1 flex flex-wrap items-center gap-2 border-l border-hairline pl-2 text-xs"
+          className="ml-4 mt-1 flex flex-wrap items-center gap-2 border-l border-hairline pl-2 text-body"
           data-testid="cloud-port-preview-link"
         >
           <Globe className="size-3 shrink-0 text-muted-foreground" aria-hidden />
@@ -203,7 +203,7 @@ export function PortRow({
           )}
         </div>
       )}
-      {failure && <p className="ml-4 border-l border-destructive/30 pl-2 text-xs text-destructive" role="alert">{failure}</p>}
+      {failure && <p className="ml-4 border-l border-destructive/30 pl-2 text-body text-destructive" role="alert">{failure}</p>}
     </div>
   );
 }
@@ -211,7 +211,7 @@ export function PortRow({
 /** A section's small capitals: FORWARDED, NOT FORWARDED, PORTS DETECTED. */
 export function PortSection({ children, trailing }: { children: string; trailing?: ReactNode }) {
   return (
-    <div className="flex items-center px-3.5 pt-3 pb-0.5 text-xs text-faint">
+    <div className="flex items-center px-3.5 pt-3 pb-0.5 text-support text-faint">
       {children}
       {trailing && <span className="ml-auto flex items-center gap-1 normal-case tracking-normal text-muted-foreground">{trailing}</span>}
     </div>

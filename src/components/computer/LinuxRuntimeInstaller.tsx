@@ -79,11 +79,11 @@ export function LinuxRuntimeInstaller({ target, enabled, onEnrolled }: { target:
     </div> : null}
     {view ? <>
       {!view.available ? <p role="status" className="text-muted-foreground">{view.reason} It can’t be installed until a verified build for this container is available.</p> : null}
-      {view.operations.length > 1 ? <label className="block space-y-1 text-muted-foreground"><span>Installation</span><select className="tx-field h-8 w-full rounded-[10px] bg-background px-2.5 text-sm text-foreground outline-none" value={record?.requestKey ?? ""} disabled={busy} onChange={(event) => { setRecord(view.operations.find((item) => item.requestKey === event.target.value) ?? null); setConfirmed(false); }}>{view.operations.map((item) => <option key={item.requestKey} value={item.requestKey}>{item.intent.binding.environmentId} / {item.intent.binding.generation} · {item.status}</option>)}</select></label> : null}
+      {view.operations.length > 1 ? <label className="block space-y-1 text-muted-foreground"><span>Installation</span><select className="tx-field h-8 w-full rounded-[10px] bg-background px-2.5 text-body text-foreground outline-none" value={record?.requestKey ?? ""} disabled={busy} onChange={(event) => { setRecord(view.operations.find((item) => item.requestKey === event.target.value) ?? null); setConfirmed(false); }}>{view.operations.map((item) => <option key={item.requestKey} value={item.requestKey}>{item.intent.binding.environmentId} / {item.intent.binding.generation} · {item.status}</option>)}</select></label> : null}
       {record ? <>
-        <Facts className="text-xs" facts={[{ label: "Account", value: account ? `${account.name} · UID ${account.uid} · GID ${account.gid} · ${account.home}` : "None. An older preparation without an account can’t be installed." }]} />
+        <Facts className="text-body" facts={[{ label: "Account", value: account ? `${account.name} · UID ${account.uid} · GID ${account.gid} · ${account.home}` : "None. An older preparation without an account can’t be installed." }]} />
         <Fold label="Details">
-          <Facts className="pt-1 text-xs [&_dd]:break-all [&_dd]:font-mono" facts={[
+          <Facts className="pt-1 text-code [&_dd]:break-all [&_dd]:font-mono" facts={[
             { label: "Environment", value: record.intent.binding.environmentId }, { label: "Generation", value: record.intent.binding.generation },
             { label: "Request", value: record.requestKey }, { label: "Build", value: record.intent.runtimeSha256 },
             activation && { label: "Start", value: `${activation.id} · ${activation.status}` },
@@ -91,7 +91,7 @@ export function LinuxRuntimeInstaller({ target, enabled, onEnrolled }: { target:
         </Fold>
         {activation?.detail ? <p className="text-muted-foreground">{activation.detail}</p> : null}
       </> : view.profiles.length > 0 ? (
-        <label className="block space-y-1 text-muted-foreground"><span>Build</span><select className="tx-field h-8 w-full rounded-[10px] bg-background px-2.5 text-sm text-foreground outline-none" value={profile} disabled={busy || !supported} onChange={(event) => { setProfile(event.target.value); key.current = null; setConfirmed(false); }}>{view.profiles.map((item) => <option key={item.id} value={item.id}>{item.id} · {item.architecture}</option>)}</select></label>
+        <label className="block space-y-1 text-muted-foreground"><span>Build</span><select className="tx-field h-8 w-full rounded-[10px] bg-background px-2.5 text-body text-foreground outline-none" value={profile} disabled={busy || !supported} onChange={(event) => { setProfile(event.target.value); key.current = null; setConfirmed(false); }}>{view.profiles.map((item) => <option key={item.id} value={item.id}>{item.id} · {item.architecture}</option>)}</select></label>
       ) : null}
       {!record || action ? consent(action === "reconcile" ? "Only look at the original installation, and let go of it if it finished. Install nothing again."
         : action === "deliver" ? "Install this build in this one account. Starting it and signing in stay separate."

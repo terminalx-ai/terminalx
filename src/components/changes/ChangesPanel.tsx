@@ -651,7 +651,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
           className="flex shrink-0 flex-wrap items-center gap-1.5 bg-background px-2 py-1.5"
         >
           <div className="flex min-w-36 flex-1 items-center gap-1.5">
-            <div className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-xs">
+            <div className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-dense">
               <span className="shrink-0 text-muted-foreground">One turn</span>
               <span className="min-w-0 truncate text-foreground" title={turnReview.promptLabel}>
                 {turnReview.promptLabel}
@@ -676,7 +676,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
                   placeholder="Filter files…"
                   aria-label="Filter changed files"
                   autoFocus
-                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+                  className="min-w-0 flex-1 bg-transparent text-dense text-foreground placeholder:text-muted-foreground focus:outline-none"
                 />
                 {turnSearchQuery && (
                   <button
@@ -734,7 +734,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
         </div>
       )}
       {!turnReview && behindTotal > 0 && source.canWrite && branchStep?.state !== "behind" && (
-        <div data-testid="pull-latest-banner" className="flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs">
+        <div data-testid="pull-latest-banner" className="flex shrink-0 items-center gap-2 px-3 py-1.5 text-dense">
           <ArrowDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate text-foreground">
             Pull latest from <span className="font-mono font-medium">{pullTargetLabel}</span>{" "}
@@ -746,17 +746,17 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
         </div>
       )}
       {pullNotice && (
-        <div role="status" className="flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs text-muted-foreground">
+        <div role="status" className="flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-support text-muted-foreground">
           <CheckCircle2 aria-hidden className="size-3 shrink-0 text-add" />
           <span className="min-w-0 truncate">{pullNotice}</span>
         </div>
       )}
-      {choice.scope === "all" && branchError && targetOpen && <p className="px-3 pt-1 text-xs text-muted-foreground">Branch suggestions unavailable: {branchError}</p>}
+      {choice.scope === "all" && branchError && targetOpen && <p className="px-3 pt-1 text-support text-muted-foreground">Branch suggestions unavailable: {branchError}</p>}
       {merge && <div className={cn("overflow-y-auto pb-2 scrollbar-thin", mergeOnly ? "min-h-0 flex-1" : "max-h-[55%] shrink-0 border-b border-hairline")}>
         <MergeInProgress source={source} merge={merge} files={result?.mergeWork?.files ?? []} sessionId={sessionId}
           onChanged={() => setTick((t) => t + 1)} onOpenConflict={onOpenConflict} onOpenFile={onOpenMergeFile} openPath={openPath} />
       </div>}
-      {result?.mergeError && <div role="alert" className="mx-3 mt-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">Whether a merge is in progress could not be read: {result.mergeError}</div>}
+      {result?.mergeError && <div role="alert" className="mx-3 mt-2 rounded-md bg-destructive/10 px-2 py-1 text-dense text-destructive">Whether a merge is in progress could not be read: {result.mergeError}</div>}
       {!mergeOnly && <div className="min-h-0 flex-1">
         {repo ? (
           <RepoPanel openFileAction={openFileAction} onOpenDiff={onOpenDiff} source={source} active={active} revision={tick} view={repo} onViewChange={(view) => choose({ ...choice, scope: view })} onReviewCommit={(commit) => choose({ ...choice, scope: "commit", commit })} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} embedded stepAbove={!!branchStep?.action} />
@@ -804,7 +804,7 @@ function ReviewThreadsFooter({ view }: { view: ThreadView }) {
   const counts = threadCounts(view.snapshot?.threads ?? []);
   if (!counts.open && !counts.resolved) return null;
   return <button type="button" data-testid="changes-review-threads" onClick={() => showPanelTab("branch")}
-    className="flex min-w-0 shrink-0 items-center gap-2 px-3 py-2 text-start text-xs text-muted-foreground outline-none hover:bg-veil hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
+    className="flex min-w-0 shrink-0 items-center gap-2 px-3 py-2 text-start text-dense text-muted-foreground outline-none hover:bg-veil hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
     <MessageSquare aria-hidden className="size-3.5 shrink-0" />
     <span className="min-w-0 truncate text-foreground">{counts.open ? `${counts.open} open ${counts.open === 1 ? "thread" : "threads"} on #${view.pr.number}` : `All threads on #${view.pr.number} resolved`}</span>
     {counts.open > 0 && counts.resolved > 0 && <span className="shrink-0 tabular-nums">{counts.resolved} resolved</span>}
@@ -942,7 +942,7 @@ function ChangesBody({
   }, [source.key, files, range, onOpenDiff, onOpenThreadDiff]);
   const discardAction = allowDiscard && source.discard && source.canWrite ? (file: ChangedFile) => <DiscardButton path={file.path} onClick={() => setDiscarding(file)} /> : undefined;
 
-  if (!range) return unavailable ?? <div role="status" className="animate-panel-content px-3 py-4 text-xs text-muted-foreground">Loading changes…</div>;
+  if (!range) return unavailable ?? <div role="status" className="animate-panel-content px-3 py-4 text-support text-muted-foreground">Loading changes…</div>;
   // A range means a read already finished for this choice (choose() clears it): a background refresh keeps
   // the last result, the empty state included, on screen instead of flashing "Loading changes…" (#1662).
   if (!files.length && !error) return empty;
@@ -950,7 +950,7 @@ function ChangesBody({
   return (
     <div ref={bodyRef} tabIndex={-1} onKeyDown={onDiffKeyDown} className="animate-panel-content flex h-full min-h-0 flex-col outline-none">
       <DiscardDialog source={source} file={discarding} base={range.base} onClose={() => setDiscarding(null)} onDiscarded={() => { setSelected(null); onChanged(); }} />
-      {error && <div role="alert" className="mx-3 mb-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={onChanged}>Retry</Button></div>}
+      {error && <div role="alert" className="mx-3 mb-2 rounded-md bg-destructive/10 px-2 py-1 text-dense text-destructive">{error} <Button size="xs" variant="outline" onClick={onChanged}>Retry</Button></div>}
       <div className={cn("shrink-0 overflow-y-auto scrollbar-thin", current ? "max-h-[40%] border-b border-hairline" : "flex-1")}>
         <ReviewFileList workspace={source.key} base={range.base} files={files} selected={selected} onSelect={select} empty="No changes in this scope." trailing={discardAction} loading={loading} />
       </div>

@@ -125,7 +125,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
       <DialogContent width="max-w-[36rem]" className="flex max-h-[85vh] flex-col" data-testid="cloud-mirror-dialog">
         <DialogHeader className="pr-6">
           <DialogTitle className="truncate">Local mirror · {request.workspaceName}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
+          <DialogDescription className="text-support text-muted-foreground">
             Sync this cloud VM&apos;s files to a folder on this computer so you can work with local tools. When you have write access, local saves sync back to the cloud VM;
             gitignored paths and secrets stay out. Viewers receive a one-way copy only. This is not a backup. The files come from the VM as they are: treat them like a
             download{isMac ? ", and macOS asks before opening one" : ""}. An editor or build tool opened on the folder may still build or index it, which runs the VM&apos;s code on
@@ -134,7 +134,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           </DialogDescription>
         </DialogHeader>
 
-        <div className="-mr-2 min-h-0 flex-1 space-y-3 overflow-y-auto pr-2 text-xs">
+        <div className="-mr-2 min-h-0 flex-1 space-y-3 overflow-y-auto pr-2 text-body">
           <div className="flex flex-wrap items-center gap-2">
             <span
               className={cn(
@@ -148,7 +148,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
             </span>
             {viewOnly && (
               <span
-                className="tx-quiet rounded-[6px] px-2 py-0.5 text-xs text-muted-foreground"
+                className="tx-quiet rounded-[6px] px-2 py-0.5 text-support text-muted-foreground"
                 data-testid="cloud-mirror-view-only"
               >
                 One-way (view only)
@@ -162,7 +162,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
                 <p className="font-medium text-foreground">
                   {state.conflicts.length === 1 ? "1 file changed in both places" : `${state.conflicts.length} files changed in both places`}
                 </p>
-                <p className="text-xs text-muted-foreground">Sync to {thisComputer} paused for these files · everything else is in sync</p>
+                <p className="text-support text-muted-foreground">Sync to {thisComputer} paused for these files · everything else is in sync</p>
               </div>
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setResolvingConflicts(true)}>
                 Resolve conflicts
@@ -171,7 +171,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           )}
 
           {state.phase === "synced" && (
-            <p className="text-xs text-muted-foreground" data-testid="cloud-mirror-synced-note">
+            <p className="text-support text-muted-foreground" data-testid="cloud-mirror-synced-note">
               {state.mode === "two-way" ? `File changes synced to ${thisComputer} and back to the cloud VM.` : `File changes synced to ${thisComputer}.`}
             </p>
           )}
@@ -179,7 +179,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           {state.phase === "failed" && (
             <div className="tx-quiet flex flex-wrap items-center gap-2 rounded-lg px-3 py-2" data-testid="cloud-mirror-failed">
               {state.error && (
-                <p className="min-w-0 flex-1 text-xs text-destructive" role="alert">
+                <p className="min-w-0 flex-1 text-body text-destructive" role="alert">
                   {state.error}
                 </p>
               )}
@@ -189,14 +189,14 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
             </div>
           )}
           {state.phase === "paused" && (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-support text-muted-foreground">
               The mirror updates while the VM is open and connected. It never wakes a stopped VM.
               {state.pendingUploads > 0 ? " Local edits made offline will upload automatically when the VM reconnects." : ""}
             </p>
           )}
 
           {on && (
-            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-body">
               <dt className="text-muted-foreground">Last synced</dt>
               <dd data-testid="cloud-mirror-revision">
                 {revision ? (
@@ -216,12 +216,12 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
               {state.root && (
                 <>
                   <dt className="text-muted-foreground">Folder</dt>
-                  <dd className="break-all font-mono text-xs">{state.root}</dd>
+                  <dd className="break-all font-mono text-code">{state.root}</dd>
                 </>
               )}
             </dl>
           )}
-          {on && left && <p className="text-xs text-muted-foreground">{left}</p>}
+          {on && left && <p className="text-support text-muted-foreground">{left}</p>}
 
           {state.phase === "diverged" && (
             <div className="tx-quiet space-y-2 rounded-lg p-3" data-testid="cloud-mirror-diverged">
@@ -229,7 +229,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
                 Files in the mirror were changed on this computer. The mirror is not being updated, and nothing here was overwritten or sent to the VM. To sync again, choose what
                 happens to these {state.divergedTotal === 1 ? "" : `${state.divergedTotal} `}local {state.divergedTotal === 1 ? "change" : "changes"}:
               </p>
-              <ul className="max-h-40 space-y-0.5 overflow-y-auto font-mono text-xs">
+              <ul className="max-h-40 space-y-0.5 overflow-y-auto font-mono text-code">
                 {state.diverged.map((item) => (
                   <li key={item.path} className="flex gap-2">
                     <span className="min-w-0 flex-1 truncate">{item.path}</span>
@@ -248,7 +248,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
                   Keep a copy, then use the VM&apos;s files
                 </Button>
                 {confirmDiscard ? (
-                  <div className="flex w-full flex-wrap items-center gap-2 rounded-md bg-well/40 px-2.5 py-2 text-xs" data-testid="cloud-mirror-discard-confirm">
+                  <div className="flex w-full flex-wrap items-center gap-2 rounded-md bg-well/40 px-2.5 py-2 text-body" data-testid="cloud-mirror-discard-confirm">
                     <span className="min-w-0 flex-1">Discard your local edits and overwrite them with the VM&apos;s files? This cannot be undone.</span>
                     <Button
                       size="sm"
@@ -276,8 +276,8 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
             </div>
           )}
           {exportedTo && (
-            <p className="text-xs text-muted-foreground" data-testid="cloud-mirror-exported">
-              Your versions were copied to <span className="break-all font-mono text-xs">{exportedTo}</span>
+            <p className="text-support text-muted-foreground" data-testid="cloud-mirror-exported">
+              Your versions were copied to <span className="break-all font-mono text-code">{exportedTo}</span>
             </p>
           )}
 
@@ -306,7 +306,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           )}
 
           {error && (
-            <p className="text-xs text-destructive" role="alert">
+            <p className="text-body text-destructive" role="alert">
               {error}
             </p>
           )}
@@ -386,7 +386,7 @@ export function CloudMirrorChip({ orgId, workspaceId, onOpen }: { orgId: string;
       type="button"
       onClick={onOpen}
       className={cn(
-        "ml-1 flex shrink-0 items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-xs hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+        "ml-1 flex shrink-0 items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-body hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         attention ? "text-warning" : "text-muted-foreground hover:text-foreground",
       )}
       data-testid="cloud-mirror-chip"

@@ -248,7 +248,7 @@ function ResizeHandle({
         <span
           aria-hidden
           data-testid={`split-ratio-pill-${split.id}`}
-          className="pointer-events-none absolute left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-md border border-hairline-strong bg-popover/95 px-1.5 py-0.5 font-mono text-3xs font-medium tabular-nums text-popover-foreground shadow-card"
+          className="pointer-events-none absolute left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-md border border-hairline-strong bg-popover/95 px-1.5 py-0.5 font-mono text-support font-medium tabular-nums text-popover-foreground shadow-card"
         >
           {percent}% / {complementPercent}%
         </span>
@@ -561,14 +561,14 @@ export function SplitPaneTree({
         <div
           role="status"
           data-testid="split-pane-zoom-banner"
-          className="flex shrink-0 items-center justify-between gap-2 px-3 py-1 text-2xs text-muted-foreground"
+          className="flex shrink-0 items-center justify-between gap-2 px-3 py-1 text-support text-muted-foreground"
         >
           <div className="flex min-w-0 items-center gap-1.5">
             <Maximize2 className="size-3 shrink-0 text-accent" aria-hidden />
             <span className="truncate font-medium text-foreground">
               {zoomedLeaf.title ?? zoomedLeaf.kind}
             </span>
-            <span className="tx-quiet shrink-0 rounded-[6px] px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
+            <span className="tx-quiet shrink-0 rounded-[6px] px-1.5 py-0.5 font-mono text-support tabular-nums text-muted-foreground">
               {hiddenCount} {hiddenCount === 1 ? "pane hidden" : "panes hidden"}
             </span>
           </div>
@@ -577,7 +577,7 @@ export function SplitPaneTree({
             data-testid="split-pane-zoom-restore"
             aria-label="Restore split layout"
             onClick={() => onChange(toggleZoomPane(state, zoomedLeaf.id))}
-            className="tx-control inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="tx-control inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-support font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             <Minimize2 className="size-3" aria-hidden />
             Restore split

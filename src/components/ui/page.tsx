@@ -92,10 +92,10 @@ export function PageHeader({ title, lead, back, icon, accessory, actions, focus 
           {icon}
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <h1 ref={heading} id={titleId} tabIndex={-1} className="min-w-0 break-words text-2xl font-semibold tracking-tight text-foreground outline-none">{title}</h1>
+              <h1 ref={heading} id={titleId} tabIndex={-1} className="min-w-0 break-words text-title text-foreground outline-none">{title}</h1>
               {accessory}
             </div>
-            {lead && <p className="mt-1 max-w-[60ch] text-sm text-muted-foreground">{lead}</p>}
+            {lead && <p className="mt-1 max-w-[60ch] text-body text-muted-foreground">{lead}</p>}
           </div>
         </div>
         {actions && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>}
@@ -108,7 +108,7 @@ export function PageHeader({ title, lead, back, icon, accessory, actions, focus 
 /** A state said in a word, with its dot. The dot breathes only while something is really running. */
 export function StateWord({ tone, children, className, live = false }: { tone: Tone; children: ReactNode; className?: string; live?: boolean }) {
   return (
-    <span className={cn("inline-flex min-w-0 items-center gap-1.5 text-xs", TONE_TEXT[tone], className)}>
+    <span className={cn("inline-flex min-w-0 items-center gap-1.5 text-body", TONE_TEXT[tone], className)}>
       <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[tone], live && "tx-breathe")} />
       <span className="truncate">{children}</span>
     </span>
@@ -139,7 +139,7 @@ export function NeedsYou({ items, title = "Needs you", limit = 3, className }: {
   const shown = all || items.length <= limit + 1 ? items : items.slice(0, limit);
   return (
     <section aria-label={title} data-testid="page-needs-you" className={className}>
-      <h2 className="mb-2 flex min-h-7 items-center gap-2 text-sm font-medium text-warning">
+      <h2 className="mb-2 flex min-h-7 items-center gap-2 text-heading text-warning">
         <span aria-hidden className="size-1.5 rounded-full bg-warning" />{title}
         {items.length > 1 && <span className="tabular-nums">{items.length}</span>}
       </h2>
@@ -179,11 +179,11 @@ export function Section({ title, note, count, actions, fold, defaultOpen = false
     return (
       <section {...props} aria-labelledby={id} data-state={open ? "open" : "closed"} className={cn("min-w-0", className)}>
         <h2 id={id}>
-          <button type="button" aria-expanded={open} onClick={() => { setOpen(!open); onOpenChange?.(!open); }} className="flex max-w-full items-center gap-2 whitespace-nowrap rounded-lg py-1 pe-2 text-start text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
+          <button type="button" aria-expanded={open} onClick={() => { setOpen(!open); onOpenChange?.(!open); }} className="flex max-w-full items-center gap-2 whitespace-nowrap rounded-lg py-1 pe-2 text-start text-body font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
             <ChevronRight aria-hidden className={cn("size-4 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
             <span className="shrink-0">{title}</span>
             {count !== undefined && <span className="font-normal text-faint tabular-nums">{count}</span>}
-            {note && <span className="min-w-0 truncate text-xs font-normal text-muted-foreground">{note}</span>}
+            {note && <span className="min-w-0 truncate text-support font-normal text-muted-foreground">{note}</span>}
           </button>
         </h2>
         <FoldBody open={open} className="ps-6 pt-2">{children}</FoldBody>
@@ -194,10 +194,10 @@ export function Section({ title, note, count, actions, fold, defaultOpen = false
     <section {...props} aria-labelledby={id} className={cn("min-w-0", className)}>
       <div className="mb-2 flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <div className="min-w-0">
-          <h2 id={id} className="flex items-baseline gap-2 text-sm font-medium text-foreground">
-            {title}{count !== undefined && <span className="text-xs font-normal text-faint tabular-nums">{count}</span>}
+          <h2 id={id} className="flex items-baseline gap-2 text-heading text-foreground">
+            {title}{count !== undefined && <span className="text-support font-normal text-faint tabular-nums">{count}</span>}
           </h2>
-          {note && <p className="mt-0.5 text-xs text-muted-foreground">{note}</p>}
+          {note && <p className="mt-0.5 text-support text-muted-foreground">{note}</p>}
         </div>
         {actions && <div className="flex items-center gap-1">{actions}</div>}
       </div>
@@ -242,12 +242,12 @@ export function Row({ lead, title, note, meta, state, actions, keepActions = fal
         {lead && <span className="flex shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">{lead}</span>}
         <div className="min-w-0 flex-1 basis-40">
           {onOpen ? (
-            <button type="button" aria-label={openLabel} aria-current={selected || undefined} aria-expanded={expanded} onClick={onOpen} className="tx-row-target block max-w-full truncate text-start text-sm font-medium text-foreground outline-none">{title}</button>
-          ) : <div className="truncate text-sm font-medium text-foreground">{title}</div>}
-          {note && <div className="truncate text-xs text-muted-foreground">{note}</div>}
+            <button type="button" aria-label={openLabel} aria-current={selected || undefined} aria-expanded={expanded} onClick={onOpen} className="tx-row-target block max-w-full truncate text-start text-body font-medium text-foreground outline-none">{title}</button>
+          ) : <div className="truncate text-body font-medium text-foreground">{title}</div>}
+          {note && <div className="truncate text-support text-muted-foreground">{note}</div>}
         </div>
         {state && <div className="shrink-0">{state}</div>}
-        {meta && <div className="min-w-14 shrink-0 text-end text-xs text-faint tabular-nums">{meta}</div>}
+        {meta && <div className="min-w-14 shrink-0 text-end text-support text-faint tabular-nums">{meta}</div>}
         {actions && <div className={cn("relative z-10 flex shrink-0 items-center gap-1", !keepActions && "tx-row-actions")}>{actions}</div>}
       </div>
       {children && <div className="relative z-10 mt-2 empty:mt-0">{children}</div>}
@@ -284,7 +284,7 @@ export function Toolbar({ search, onSearch, placeholder = "Search", searchRef, s
               value={search}
               onChange={(event) => onSearch(event.target.value)}
               onKeyDown={(event) => { if (event.key === "Escape" && search) { event.stopPropagation(); onSearch(""); } }}
-              className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint"
+              className="min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-faint"
             />
             {search && <button type="button" aria-label="Clear search" onClick={() => onSearch("")} className="text-faint hover:text-foreground"><X className="size-3.5" /></button>}
           </label>
@@ -294,7 +294,7 @@ export function Toolbar({ search, onSearch, placeholder = "Search", searchRef, s
       {!!filters?.length && (
         <div className="tx-unfold flex flex-wrap items-center gap-1.5">
           {filters.map((filter) => (
-            <button key={filter.id} type="button" onClick={filter.onRemove} aria-label={`Remove filter: ${filter.label}`} className="tx-control tx-pressable inline-flex h-6.5 items-center gap-1 rounded-[8px] ps-2.5 pe-1.5 text-xs text-foreground">
+            <button key={filter.id} type="button" onClick={filter.onRemove} aria-label={`Remove filter: ${filter.label}`} className="tx-control tx-pressable inline-flex h-6.5 items-center gap-1 rounded-[8px] ps-2.5 pe-1.5 text-body text-foreground">
               {filter.label}<X aria-hidden className="size-3 text-faint" />
             </button>
           ))}
@@ -320,7 +320,7 @@ export function Blank({ icon: Glyph, title, children, action, secondary, classNa
     <div {...props} role="status" className={cn("flex flex-col items-center px-6 py-14 text-center", className)}>
       {Glyph && <Glyph aria-hidden className="mb-4 size-6 text-faint" />}
       <p className="text-base font-medium text-foreground">{title}</p>
-      {children && <div className="mt-1 max-w-[46ch] text-sm text-muted-foreground">{children}</div>}
+      {children && <div className="mt-1 max-w-[46ch] text-body text-muted-foreground">{children}</div>}
       {(action || secondary) && <div className="mt-5 flex flex-wrap justify-center gap-2">{action}{secondary}</div>}
     </div>
   );
@@ -338,8 +338,8 @@ export function Notice({ tone = "neutral", title, children, action, onDismiss, c
   return (
     <div role={tone === "failed" ? "alert" : "status"} data-tone={tone} className={cn("tx-notice flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-4 py-3", className)}>
       {tone !== "neutral" && <CircleAlert aria-hidden className={cn("size-4 shrink-0", tone === "failed" ? "text-destructive" : "text-warning")} />}
-      <div className="min-w-0 flex-1 basis-48 text-xs text-muted-foreground">
-        {title && <p className="text-sm font-medium text-foreground">{title}</p>}
+      <div className="min-w-0 flex-1 basis-48 text-support text-muted-foreground">
+        {title && <p className="text-body font-medium text-foreground">{title}</p>}
         {children}
       </div>
       {action}
@@ -352,7 +352,7 @@ export interface Fact { label: string; value: ReactNode }
 /** Labels and values in two columns. For the few facts someone came to check; the rest belongs in a fold. */
 export function Facts({ facts, className }: { facts: (Fact | false | null | undefined)[]; className?: string }) {
   return (
-    <dl className={cn("grid grid-cols-[minmax(6rem,auto)_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm", className)}>
+    <dl className={cn("grid grid-cols-[minmax(6rem,auto)_minmax(0,1fr)] gap-x-6 gap-y-2 text-body", className)}>
       {facts.map((fact) => fact && (
         <div key={fact.label} className="contents">
           <dt className="text-muted-foreground">{fact.label}</dt>
@@ -372,19 +372,19 @@ export function Steps({ steps, onPick, className }: { steps: Step[]; onPick?: (i
       {steps.map((step, index) => {
         const open = step.state === "now" || step.state === "failed";
         const heading = <>
-          <span className={cn("text-sm", open ? "font-medium text-foreground" : "text-muted-foreground")}>{step.title}</span>
-          {step.optional && <span className="text-xs text-faint">Optional</span>}
+          <span className={cn("text-body", open ? "font-medium text-foreground" : "text-muted-foreground")}>{step.title}</span>
+          {step.optional && <span className="text-support text-faint">Optional</span>}
         </>;
         return (
           <li key={step.id} aria-current={open ? "step" : undefined} className="tx-step relative flex min-w-0 gap-3 pb-5 last:pb-0" data-state={step.state}>
-            <span aria-hidden className="tx-step-mark flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-medium tabular-nums">
+            <span aria-hidden className="tx-step-mark flex size-5 shrink-0 items-center justify-center rounded-full text-body font-medium tabular-nums">
               {step.state === "done" ? <Check className="tx-tick size-3" /> : step.state === "failed" ? "!" : index + 1}
             </span>
             <div className="min-w-0 flex-1">
               {onPick && !open
                 ? <button type="button" onClick={() => onPick(step.id)} className="flex max-w-full items-baseline gap-2 rounded text-start outline-none hover:[&>span]:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">{heading}</button>
                 : <div className="flex items-baseline gap-2">{heading}</div>}
-              {step.note && <p className="mt-0.5 text-xs text-muted-foreground">{step.note}</p>}
+              {step.note && <p className="mt-0.5 text-support text-muted-foreground">{step.note}</p>}
               {step.content && <FoldBody open={open} className="-mx-1 px-1 pt-3 pb-1">{step.content}</FoldBody>}
             </div>
           </li>

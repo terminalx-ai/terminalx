@@ -138,7 +138,7 @@ export function ComposerPermissionMenu({
         sideOffset={8}
         className="w-[292px] max-w-[calc(100vw-1rem)] p-1.5"
       >
-        <div className="px-2.5 pb-1 pt-1.5 text-xs font-medium text-muted-foreground">
+        <div className="px-2.5 pb-1 pt-1.5 text-body font-medium text-muted-foreground">
           {heading}
         </div>
         <DropdownMenuRadioGroup value={currentValue} onValueChange={onChoose}>
@@ -150,8 +150,8 @@ export function ComposerPermissionMenu({
             >
               <Lock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="text-xs font-medium text-foreground">{label}</span>
-                <span className="text-2xs leading-snug text-faint">Set in the terminal.</span>
+                <span className="text-body font-medium text-foreground">{label}</span>
+                <span className="text-support leading-snug text-faint">Set in the terminal.</span>
               </span>
             </DropdownMenuRadioItem>
           )}
@@ -177,25 +177,25 @@ export function ComposerPermissionMenu({
                   aria-hidden
                 />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-foreground">
+                  <span className="flex flex-wrap items-center gap-1.5 text-body font-medium text-foreground">
                     <span>{m.label}</span>
                     {fromSettings && (
-                      <span className="rounded-[6px] bg-veil-raised px-1.5 py-0.5 text-2xs font-normal text-muted-foreground">
+                      <span className="rounded-[6px] bg-veil-raised px-1.5 py-0.5 text-support font-normal text-muted-foreground">
                         From settings
                       </span>
                     )}
                     {m.id === requested && (
-                      <span className="text-2xs font-normal text-faint">switching…</span>
+                      <span className="text-support font-normal text-faint">switching…</span>
                     )}
                     {m.id === "plan" && planShortcut && planShortcut.length > 0 && (
                       <MenuShortcut keys={planShortcut} />
                     )}
                   </span>
-                  {m.hint && <span className="text-2xs leading-snug text-muted-foreground">{m.hint}</span>}
+                  {m.hint && <span className="text-support leading-snug text-muted-foreground">{m.hint}</span>}
                   {m.id === BYPASS_MODE && bypassHint && (
                     <span
                       data-testid="permission-option-bypass-root-hint"
-                      className="text-2xs leading-snug text-warning"
+                      className="text-support leading-snug text-warning"
                     >
                       {bypassHint}
                     </span>

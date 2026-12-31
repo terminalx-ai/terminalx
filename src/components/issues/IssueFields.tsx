@@ -190,7 +190,7 @@ export function IssueTitle({ edits, title }: { edits: IssueEdits; title: string 
 
   if (draft == null) {
     return (
-      <h2 className="min-w-0 flex-1 break-words text-sm font-semibold leading-snug">
+      <h2 className="min-w-0 flex-1 break-words text-body font-semibold leading-snug">
         {issue ? (
           <button
             ref={trigger}
@@ -232,7 +232,7 @@ export function IssueTitle({ edits, title }: { edits: IssueEdits; title: string 
             void save();
           }
         }}
-        className="min-w-0 flex-1 rounded-md bg-well px-2 py-1 text-sm font-semibold leading-snug outline-none focus-visible:ring-2 focus-visible:ring-ring/30 read-only:opacity-60"
+        className="min-w-0 flex-1 rounded-md bg-well px-2 py-1 text-body font-semibold leading-snug outline-none focus-visible:ring-2 focus-visible:ring-ring/30 read-only:opacity-60"
       />
       {saving && <ProcessingMark decorative className="size-3.5 shrink-0 text-faint" />}
       <Button type="button" variant="accent" size="xs" disabled={saving || !draft.trim()} onClick={() => void save()}>
@@ -353,7 +353,7 @@ export function LabelChooser({
         onMouseEnter={() => setActive(index)}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => toggle(label)}
-        className={cn("flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs", index === active && "bg-veil-strong")}
+        className={cn("flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-body", index === active && "bg-veil-strong")}
       >
         <LabelDot color={label.color} />
         <span className="min-w-0 flex-1 truncate">{label.name}</span>
@@ -387,17 +387,17 @@ export function LabelChooser({
               }
             }
           }}
-          className="min-w-0 flex-1 bg-transparent py-1 text-xs outline-none placeholder:text-faint"
+          className="min-w-0 flex-1 bg-transparent py-1 text-body outline-none placeholder:text-faint"
         />
       </div>
       <div ref={listRef} role="listbox" aria-label="Labels" aria-multiselectable className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-thin p-1">
         {!labels && !error && (
-          <div className="tx-late flex items-center gap-1.5 px-2 py-2 text-xs text-faint">
+          <div className="tx-late flex items-center gap-1.5 px-2 py-2 text-support text-faint">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading labels…
           </div>
         )}
-        {error && <div className="px-2 py-2 text-xs text-destructive">{error}</div>}
-        {labels && flat.length === 0 && !canCreateCustom && <div className="px-2 py-2 text-xs text-muted-foreground">{all.length ? "No labels match." : "There are no labels here yet."}</div>}
+        {error && <div className="px-2 py-2 text-body text-destructive">{error}</div>}
+        {labels && flat.length === 0 && !canCreateCustom && <div className="px-2 py-2 text-support text-muted-foreground">{all.length ? "No labels match." : "There are no labels here yet."}</div>}
         {canCreateCustom && (
           <div
             role="option"
@@ -407,7 +407,7 @@ export function LabelChooser({
               onChange([...chosen, customTag]);
               setQuery("");
             }}
-            className="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-veil-strong"
+            className="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-body hover:bg-veil-strong"
           >
             <Plus className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate">Add label “{customTag}”</span>
@@ -416,7 +416,7 @@ export function LabelChooser({
         {rows.loose.map(option)}
         {rows.grouped.map(({ group, labels: inGroup }) => (
           <div key={group} role="group" aria-label={group}>
-            <div className="flex items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-2xs font-medium text-faint">
+            <div className="flex items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-support font-medium text-faint">
               <LabelDot color={groups.get(group)?.color} />
               {group}
             </div>
@@ -478,7 +478,7 @@ export function IssueLabels({
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="issue-labels">
       {labels.map((label) => (
-        <span key={labelId(label)} className="flex max-w-full items-center gap-1 rounded-[8px] bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground">
+        <span key={labelId(label)} className="flex max-w-full items-center gap-1 rounded-[8px] bg-veil-raised px-2 py-0.5 text-support text-muted-foreground">
           <LabelDot color={label.color} />
           <span className="truncate">{label.name}</span>
         </span>
@@ -687,7 +687,7 @@ export function IssueDescription({ edits, children }: { edits: IssueEdits; child
     >
       <IssueMarkdownEditor autoFocus value={editing.draft} readOnly={saving} onChange={(draft) => setEditing({ ...editing, draft })} />
       {theirs && (
-        <div role="alert" className="flex flex-col gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs">
+        <div role="alert" className="flex flex-col gap-2 rounded-md bg-warning/10 px-3 py-2 text-body">
           <div className="flex items-start gap-1.5 text-warning">
             <TriangleAlert className="mt-px size-3.5 shrink-0" />
             <span>{CHANGED}. Nothing was saved. Your text is still here.</span>
@@ -711,15 +711,15 @@ export function IssueDescription({ edits, children }: { edits: IssueEdits; child
             </Button>
           </div>
           {showTheirs && (
-            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-well px-2 py-1.5 font-mono text-2xs text-foreground" data-testid="their-description">
+            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-well px-2 py-1.5 font-mono text-support text-foreground" data-testid="their-description">
               {theirs.description || "(empty)"}
             </pre>
           )}
         </div>
       )}
-      {error && <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
+      {error && <div className="rounded-md bg-destructive/10 px-3 py-2 text-body text-destructive">{error}</div>}
       <div className="flex flex-wrap items-center justify-end gap-1.5">
-        <span className="mr-auto text-2xs text-faint">Esc to cancel</span>
+        <span className="mr-auto text-support text-faint">Esc to cancel</span>
         {/* Never disabled: a disabled button drops the focus, and Escape with it. */}
         <Button variant="ghost" size="sm" aria-disabled={saving} onClick={() => !saving && cancel()}>
           Cancel

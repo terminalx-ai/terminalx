@@ -332,9 +332,9 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
               placeholder="Search in project"
               spellCheck={false}
               autoComplete="off"
-              className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
+              className="h-full min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint"
             />
-            <Kbd className="shrink-0 text-xs text-muted-foreground">{keycaps("escape")[0]}</Kbd>
+            <Kbd className="shrink-0 text-support text-muted-foreground">{keycaps("escape")[0]}</Kbd>
           </div>
           {replaceOpen && (
             <div className="flex h-11 items-center gap-2.5 border-t border-hairline px-4">
@@ -350,7 +350,7 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
                 aria-label="Replace with"
                 spellCheck={false}
                 autoComplete="off"
-                className="h-8 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
+                className="h-8 min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint"
               />
               <Button variant="accent" size="xs" busy={replacing} disabled={!canReplace || !plan.occurrences} onClick={replaceSelected}>
                 <ReplaceAll />
@@ -383,7 +383,7 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
               <Regex className="size-3.5" />
             </SearchToggle>
             {result && (
-              <div className="ml-auto min-w-0 truncate pl-2 text-xs text-muted-foreground">
+              <div className="ml-auto min-w-0 truncate pl-2 text-support text-muted-foreground">
                 {occurrences}
                 {result.capped ? "+" : ""} {occurrences === 1 && !result.capped ? "match" : "matches"}
                 {occurrences || result.capped ? ` in ${result.files} file${result.files === 1 ? "" : "s"}` : ""}
@@ -395,10 +395,10 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
         </div>
         <div ref={listRef} id={listId} role="listbox" aria-label="Search matches" className="max-h-[min(26rem,calc(100dvh-14rem))] overflow-auto p-1.5 scrollbar-thin">
           {error && <InlineError className="m-1.5">{error}</InlineError>}
-          {report && <div role="status" className="flex items-center gap-1.5 px-2 py-2 text-xs text-foreground"><Check aria-hidden className="size-3.5 text-add" />{report}</div>}
+          {report && <div role="status" className="flex items-center gap-1.5 px-2 py-2 text-body text-foreground"><Check aria-hidden className="size-3.5 text-add" />{report}</div>}
           {groups.map(([path, hits]) => (
             <div key={path} className="mb-1">
-              <div className="group/file sticky top-0 z-10 flex items-center gap-2 bg-popover px-2 py-1 text-xs font-medium text-foreground">
+              <div className="group/file sticky top-0 z-10 flex items-center gap-2 bg-popover px-2 py-1 text-body font-medium text-foreground">
                 {replaceOpen && <SearchCheck label={`Include ${path}`} checked={fileChecked(hits)} onChange={(on) => toggleFile(hits, on)} />}
                 <span className="min-w-0 flex-1 truncate">{path}</span>
                 {replaceOpen && (
@@ -428,7 +428,7 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
                     aria-selected={isSelected}
                     onMouseEnter={() => idx >= 0 && setSel(idx)}
                     className={cn(
-                      "group/hit flex w-full items-center gap-2 rounded-lg px-2 text-left font-mono text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground",
+                      "group/hit flex w-full items-center gap-2 rounded-lg px-2 text-left font-mono text-code text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground",
                       isSelected && "bg-selected text-foreground shadow-hairline",
                       replaceOpen && !on && "opacity-50",
                     )}
@@ -462,14 +462,14 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
           {noHits && (
             <div className="px-3 py-8 text-center">
               <NoHitsIcon aria-hidden className="mx-auto size-5 text-faint" />
-              <div className="mt-3 text-sm font-medium text-foreground">No matches for “{q}”</div>
+              <div className="mt-3 text-body font-medium text-foreground">No matches for “{q}”</div>
               {(onNames.length > 0 || near) && (
                 <>
-                  <div className="mx-auto mt-1 max-w-[26rem] text-xs text-muted-foreground" aria-live="polite">
+                  <div className="mx-auto mt-1 max-w-[26rem] text-support text-muted-foreground" aria-live="polite">
                     {onNames.length > 0 && `${joinNames(onNames)} ${onNames.length === 1 ? "is" : "are"} on. `}
                     {near && (
                       <>
-                        The code uses <span className="font-mono text-xs text-foreground">{near.text}</span>
+                        The code uses <span className="font-mono text-code text-foreground">{near.text}</span>
                         {near.byToggles ? `; try turning ${onNames.length === 1 ? "it" : "them"} off.` : "."}
                       </>
                     )}
@@ -493,12 +493,12 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
             </div>
           )}
           {!q.trim() && (
-            <div className="px-3 py-8 text-center text-sm text-muted-foreground">
+            <div className="px-3 py-8 text-center text-body text-muted-foreground">
               {replaceOpen ? "Type what to find, then what to put in its place. You see every change before it is made." : "Find a word or a line in every file of this workspace."}
             </div>
           )}
         </div>
-        <div className="flex h-9 items-center gap-4 border-t border-hairline px-4 text-xs text-faint">
+        <div className="flex h-9 items-center gap-4 border-t border-hairline px-4 text-support text-faint">
           <span className="truncate">Leaves out the files Git ignores</span>
           {onNames.length > 0 && <span className="ml-auto shrink-0">{joinNames(onNames)} {onNames.length === 1 ? "stays" : "stay"} on for the next search</span>}
         </div>

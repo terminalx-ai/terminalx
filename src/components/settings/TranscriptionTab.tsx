@@ -27,7 +27,7 @@ function mb(bytes: number): string {
 function Score({ label, value }: { label: string; value: number }) {
   const clamped = Math.max(0, Math.min(100, value));
   return (
-    <span className="flex items-center gap-2 text-xs text-muted-foreground">
+    <span className="flex items-center gap-2 text-support text-muted-foreground">
       {label}
       <span
         role="meter"
@@ -157,7 +157,7 @@ export function TranscriptionTab() {
 
   return (
     <div className="flex flex-col gap-6">
-      {available === false && <p role="note" data-testid="dictation-unavailable" className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">{isMac ? `Dictation is not available on ${thisComputer}.` : "Dictation is available on macOS only. These settings take effect there."}</p>}
+      {available === false && <p role="note" data-testid="dictation-unavailable" className="rounded-md bg-muted px-3 py-2 text-support text-muted-foreground">{isMac ? `Dictation is not available on ${thisComputer}.` : "Dictation is available on macOS only. These settings take effect there."}</p>}
       {/* Off where dictation cannot run: the settings stay readable, and nothing here downloads or records. */}
       <fieldset disabled={available === false} className="contents">
       <SettingsCardGroup title="Listening">
@@ -174,9 +174,9 @@ export function TranscriptionTab() {
         />
       </SettingsCardGroup>
       <div>
-      <h3 className="text-xs font-medium text-foreground">What turns speech into text</h3>
-      <p className="mb-2 mt-0.5 text-xs text-muted-foreground">It runs on {thisComputer}. What you say never leaves it.</p>
-      {error && <p role="alert" className="mb-2 text-xs text-destructive">{error}</p>}
+      <h3 className="text-body font-medium text-foreground">What turns speech into text</h3>
+      <p className="mb-2 mt-0.5 text-support text-muted-foreground">It runs on {thisComputer}. What you say never leaves it.</p>
+      {error && <p role="alert" className="mb-2 text-body text-destructive">{error}</p>}
       <RegisteredSetting setting="transcription.model"><div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl" role="radiogroup" aria-label="Transcription model">
         <ModelCard
           selected={selected === APPLE}
@@ -232,7 +232,7 @@ export function TranscriptionTab() {
                     >
                       <span className="absolute inset-y-0 left-0 rounded-full bg-accent" style={{ width: `${percent}%` }} />
                     </span>
-                    <span className="w-10 text-right text-xs tabular-nums text-faint">{p && p.total ? `${percent}%` : ""}</span>
+                    <span className="w-10 text-right text-support tabular-nums text-faint">{p && p.total ? `${percent}%` : ""}</span>
                     <WithTooltip label="Cancel download">
                       <Button variant="ghost" size="icon-xs" aria-label={`Cancel download of ${m.name}`} disabled={Boolean(busyAction)} onClick={() => void transcription.cancelDownload(m.id)}>
                         <X />
@@ -241,7 +241,7 @@ export function TranscriptionTab() {
                   </div>
                 ) : m.installed ? (
                   <div className="flex items-center gap-1">
-                    <span className="flex items-center gap-1 text-xs text-add">
+                    <span className="flex items-center gap-1 text-body text-add">
                       <Check className="size-3" /> Downloaded
                     </span>
                     <WithTooltip label="Delete model">
@@ -323,13 +323,13 @@ function ModelCard({
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="text-sm font-medium">{name}</span>
-            {badge && <span className="rounded-[6px] bg-veil-strong px-2 py-0.5 text-xs text-muted-foreground">{badge}</span>}
-            {selected && <span className="text-xs text-faint">in use</span>}
+            <span className="text-body font-medium">{name}</span>
+            {badge && <span className="rounded-[6px] bg-veil-strong px-2 py-0.5 text-support text-muted-foreground">{badge}</span>}
+            {selected && <span className="text-support text-faint">in use</span>}
           </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
-          <div className="mt-1 text-xs text-muted-foreground">{meta}</div>
-          <div className="mt-1 text-xs text-muted-foreground">{live ? "Words appear as you speak." : "Words appear when you stop."}</div>
+          <p className="mt-0.5 text-support text-muted-foreground">{description}</p>
+          <div className="mt-1 text-support text-muted-foreground">{meta}</div>
+          <div className="mt-1 text-support text-muted-foreground">{live ? "Words appear as you speak." : "Words appear when you stop."}</div>
           {(scores || action) && (
             <div className="mt-2 flex items-center gap-4">
               {scores}

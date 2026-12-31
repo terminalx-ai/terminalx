@@ -45,7 +45,7 @@ export function StarNagCard({ view, onAction, onDismiss, variant = "card" }: {
         data-variant="notice"
         aria-labelledby="star-reminder-title"
         aria-busy={view.busy}
-        className="flex min-h-9 w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-hairline bg-surface-subtle px-3 py-1 text-xs text-foreground"
+        className="flex min-h-9 w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-hairline bg-surface-subtle px-3 py-1 text-body text-foreground"
       >
         <h2 id="star-reminder-title" className="sr-only">Enjoying TerminalX?</h2>
         <Star aria-hidden className="size-3.5 shrink-0 text-warning" />
@@ -68,13 +68,13 @@ export function StarNagCard({ view, onAction, onDismiss, variant = "card" }: {
     >
       <div className="flex items-center gap-2">
         <Star aria-hidden className="size-4 shrink-0 text-warning" />
-        <h2 id="star-reminder-title" className="min-w-0 flex-1 text-sm font-medium">Enjoying TerminalX?</h2>
+        <h2 id="star-reminder-title" className="min-w-0 flex-1 text-body font-medium">Enjoying TerminalX?</h2>
         <Button variant="ghost" size="icon-xs" aria-label="Dismiss" disabled={view.busy} onClick={onDismiss}><X /></Button>
       </div>
-      <p id="star-reminder-description" className="mt-2 text-xs leading-relaxed text-muted-foreground">
+      <p id="star-reminder-description" className="mt-2 text-support leading-relaxed text-muted-foreground">
         TerminalX is open source. If it helped today, a GitHub star helps other developers find it.
       </p>
-      {view.error ? <p role="status" className="mt-2 text-xs text-warning">{view.error}</p> : null}
+      {view.error ? <p role="status" className="mt-2 text-body text-warning">{view.error}</p> : null}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button size="sm" variant="secondary" onClick={onAction} disabled={view.busy}>{actionIcon}{actionLabel}</Button>
         <Button size="sm" variant="ghost" onClick={onDismiss} disabled={view.busy}>Later</Button>

@@ -204,19 +204,19 @@ function PairedMachineAuthRow({
       <div className="flex flex-wrap items-start gap-3">
         <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-foreground">
+          <p className="text-body font-medium text-foreground">
             {alert.machineName} needs {agentName} sign-in
           </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+          <p className="mt-0.5 text-support text-muted-foreground">
             {alert.reason} You can sign in here, in this computer’s browser.
           </p>
           {progress?.phase === "browser" && progress.userCode && (
-            <p className="mt-2 text-xs text-foreground" role="status">
-              Enter code <code className="select-all font-mono text-sm tracking-[0.1em]">{progress.userCode}</code> in your browser.
+            <p className="mt-2 text-body text-foreground" role="status">
+              Enter code <code className="select-all font-mono text-code tracking-[0.1em]">{progress.userCode}</code> in your browser.
             </p>
           )}
           {progress && (progress.phase === "starting" || progress.phase === "browser" || progress.phase === "relaying") && (
-            <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground" role="status">
+            <div className="mt-2 flex items-center gap-2 text-support text-muted-foreground" role="status">
               <ProcessingMark size="icon" tone="info" decorative />
               <span>
                 {progress.phase === "starting"
@@ -228,19 +228,19 @@ function PairedMachineAuthRow({
             </div>
           )}
           {doneNotice && (
-            <p role="status" className="mt-1.5 flex items-center gap-1.5 text-xs text-add">
+            <p role="status" className="mt-1.5 flex items-center gap-1.5 text-body text-add">
               <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
               <span>{doneNotice}</span>
             </p>
           )}
           {error && (
-            <p role="alert" className="mt-1.5 text-xs text-destructive">
+            <p role="alert" className="mt-1.5 text-body text-destructive">
               {error}
             </p>
           )}
           {pendingCodeAttemptId && !submittingCode && (
             <div className="mt-3" data-testid="paired-machine-code-exchange">
-              <p className="text-xs text-muted-foreground">
+              <p className="text-support text-muted-foreground">
                 Paste the authorization code or callback URL from your browser to complete sign-in on {alert.machineName}:
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -270,7 +270,7 @@ function PairedMachineAuthRow({
           )}
           {showLendConfirm && !busy && (
             <div className="mt-3 border-s-2 border-hairline-strong ps-3">
-              <p className="text-xs text-muted-foreground">
+              <p className="text-support text-muted-foreground">
                 {alert.cli === "codex"
                   ? `Sends ${alert.machineName} a sign-in of yours that ends by itself: the short-lived Codex access token, ID token, and account ID, kept in memory there and never on its disk. Refresh tokens and permanent API keys are never sent.`
                   : `Sends ${alert.machineName} a sign-in of yours that ends by itself: the short-lived Claude access token, kept in memory there and never on its disk. Refresh tokens and permanent API keys are never sent.`}

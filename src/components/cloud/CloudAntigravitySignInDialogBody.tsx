@@ -217,33 +217,33 @@ export function CloudAntigravitySignInDialog({
             Antigravity sign-in
           </DialogTitle>
           <DialogDescription>
-            Sign in with your Google subscription directly inside <span className="font-medium text-foreground">{target.name}</span> using its own Antigravity CLI (<code className="text-xs">agy acp --login</code>).
+            Sign in with your Google subscription directly inside <span className="font-medium text-foreground">{target.name}</span> using its own Antigravity CLI (<code className="text-code">agy acp --login</code>).
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 pt-1">
           {connecting ? (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <div className="flex items-center gap-2 text-body text-muted-foreground">
               <ProcessingMark state="working" decorative className="size-4" />
               Connecting to {target.name}…
             </div>
           ) : unsupported ? (
-            <p className="rounded-md bg-surface-muted px-3 py-2 text-xs text-muted-foreground">
+            <p className="rounded-md bg-surface-muted px-3 py-2 text-support text-muted-foreground">
               This VM runtime predates per-VM Antigravity sign-in. Restart or recreate the VM to update its runtime.
             </p>
           ) : !cliAvailable ? (
-            <p className="rounded-md bg-surface-muted px-3 py-2 text-xs text-muted-foreground">
+            <p className="rounded-md bg-surface-muted px-3 py-2 text-support text-muted-foreground">
               Antigravity CLI (<code>agy</code>) is not installed in this VM.
             </p>
           ) : phase === "starting" || phase === "verifying" ? (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <div className="flex items-center gap-2 text-body text-muted-foreground">
               <ProcessingMark state="working" decorative className="size-4" />
               {phase === "starting" ? "Starting agy acp --login on this VM…" : "Verifying sign-in code on this VM…"}
             </div>
           ) : phase === "waiting" ? (
             <div className="space-y-3">
-              <p className="text-xs text-muted-foreground">
-                Finish signing in on Google’s page, then paste the temporary verification code (or full <code className="text-xs">antigravity.google/oauth-callback</code> URL) below.
+              <p className="text-support text-muted-foreground">
+                Finish signing in on Google’s page, then paste the temporary verification code (or full <code className="text-code">antigravity.google/oauth-callback</code> URL) below.
               </p>
               <input
                 type="password"
@@ -255,7 +255,7 @@ export function CloudAntigravitySignInDialog({
                 placeholder="Paste code or callback URL"
                 aria-label="Antigravity verification code"
                 autoComplete="off"
-                className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-code text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 disabled={busy}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") void completeSignIn();
@@ -263,23 +263,23 @@ export function CloudAntigravitySignInDialog({
               />
             </div>
           ) : signedIn ? (
-            <div className="flex items-start gap-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-sm">
+            <div className="flex items-start gap-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-body">
               <Check className="mt-0.5 size-4 shrink-0 text-emerald-500" />
               <div>
                 <p className="font-medium text-foreground">Signed in on {target.name}</p>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-support text-muted-foreground">
                   Antigravity sessions in this VM use your Google subscription directly.
                 </p>
               </div>
             </div>
           ) : (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-support text-muted-foreground">
               Credentials stay inside this VM and are never sent to TerminalX servers.
             </p>
           )}
 
           {error ? (
-            <p role="alert" className="rounded-md px-3 py-2 text-xs text-destructive bg-destructive/8">
+            <p role="alert" className="rounded-md px-3 py-2 text-body text-destructive bg-destructive/8">
               {error}
             </p>
           ) : null}

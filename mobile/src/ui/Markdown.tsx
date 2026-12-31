@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { Token, Tokens } from "marked";
@@ -276,7 +277,7 @@ const styles = StyleSheet.create({
   h1: { fontSize: 20, lineHeight: 30, letterSpacing: -0.35 },
   h2: { fontSize: 17, lineHeight: 24, letterSpacing: -0.2 },
   h3: { fontSize: 17, lineHeight: 24, letterSpacing: -0.1 },
-  h4: { fontSize: 15, lineHeight: 22 },
+  h4: { ...typography.prose },
   strong: { fontWeight: "600" },
   emphasis: { fontStyle: "italic" },
   deleted: { textDecorationLine: "line-through" },
@@ -301,10 +302,10 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   codeContent: { paddingHorizontal: 12, paddingVertical: 11 },
-  language: { fontSize: 12, fontWeight: "600", textTransform: "lowercase", letterSpacing: 0.2 },
+  language: { ...typography.support, fontWeight: "600", textTransform: "lowercase", letterSpacing: 0.2 },
   copyButton: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 4, paddingVertical: 1 },
   copyButtonPressed: { opacity: 0.65 },
-  copyLabel: { fontSize: 12, fontWeight: "600" },
+  copyLabel: { ...typography.support, fontWeight: "600" },
   list: { gap: 6 },
   listItem: { flexDirection: "row", gap: 8 },
   marker: { minWidth: 24, textAlign: "right", fontVariant: ["tabular-nums"] },
@@ -319,7 +320,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     gap: 6,
   },
-  calloutLabel: { fontSize: 12, fontWeight: "600" },
+  calloutLabel: { ...typography.support, fontWeight: "600" },
   rule: { height: StyleSheet.hairlineWidth, marginVertical: 4 },
   fileChip: {
     alignSelf: "flex-start",

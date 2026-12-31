@@ -180,7 +180,7 @@ export function PublishDialog({ orgId, onClose, onPublished }: { orgId: string; 
       <DialogContent width="max-w-[24rem]" data-testid="team-artifact-publish">
         <DialogHeader><DialogTitle>Publish to {org.name}</DialogTitle>
         <DialogDescription>Everyone at {org.name} can open it from the overview.</DialogDescription></DialogHeader>
-        <div className="flex flex-col gap-4 text-xs">
+        <div className="flex flex-col gap-4 text-body">
           <div className="flex items-center gap-2">
             <Button variant="secondary" size="sm" onClick={pick} disabled={busy}>Choose file…</Button>
             <span className="min-w-0 truncate text-muted-foreground" data-testid="team-artifact-publish-file">{file?.name ?? "Markdown, HTML or text, up to 1 MB"}</span>
@@ -200,7 +200,7 @@ export function PublishDialog({ orgId, onClose, onPublished }: { orgId: string; 
           {template && (
             <label className="flex flex-col gap-1.5">
               <span className="font-medium text-foreground">Inserted as</span>
-              <span className="tx-field flex h-9 items-center rounded-[11px] px-3 font-mono text-sm font-normal">
+              <span className="tx-field flex h-9 items-center rounded-[11px] px-3 font-mono text-code font-normal">
                 <span className="text-faint">@</span>
                 <input value={slug} placeholder={slugify(title)} onChange={(event) => { setSlug(event.target.value.toLowerCase()); setAsVersion(false); }} maxLength={64} spellCheck={false}
                   aria-label="Template slug" className="min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-faint" />

@@ -36,20 +36,20 @@ export const possessive = (name: string) => {
 
 function SlotCell({ slot, theirs }: { slot: FavouriteSlot | null; theirs?: boolean }) {
   if (!slot) {
-    return <div className="flex h-9 items-center justify-center rounded-[10px] text-xs text-faint shadow-[inset_0_0_0_1px_var(--hairline)]">Empty</div>;
+    return <div className="flex h-9 items-center justify-center rounded-[10px] text-support text-faint shadow-[inset_0_0_0_1px_var(--hairline)]">Empty</div>;
   }
   const { model, effort } = slotLabel(slot);
   const Icon = slot.agent === "claude" ? Sparkles : Bot;
   const agent = AGENT_NAMES[slot.agent] ?? slot.agent;
   return (
-    <div className={cn("flex h-9 min-w-0 items-center gap-2 rounded-[10px] px-2.5 text-xs", theirs ? "bg-(--control)" : "text-muted-foreground shadow-[inset_0_0_0_1px_var(--hairline)]")}
+    <div className={cn("flex h-9 min-w-0 items-center gap-2 rounded-[10px] px-2.5 text-body", theirs ? "bg-(--control)" : "text-muted-foreground shadow-[inset_0_0_0_1px_var(--hairline)]")}
       title={[agent, model, effort, slot.fast ? "Fast" : null, slot.mode ? modeLabel(slot.mode) : null].filter(Boolean).join(" · ")}>
       <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <span className="shrink-0 text-muted-foreground">{agent}</span>
       <span className="truncate font-medium">{model}</span>
       {effort && <span className="shrink-0 text-muted-foreground">{effort}</span>}
       {slot.fast && <span className="shrink-0 text-muted-foreground">Fast</span>}
-      {slot.mode && <span className="ml-auto shrink-0 truncate text-xs text-faint">{modeLabel(slot.mode)}</span>}
+      {slot.mode && <span className="ml-auto shrink-0 truncate text-support text-faint">{modeLabel(slot.mode)}</span>}
     </div>
   );
 }
@@ -83,33 +83,33 @@ export function EquipSlotsDialog({ offer, onClose }: { offer: EquipOffer; onClos
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="max-w-[580px]">
         {offer.link && (
-          <p className="mb-3 flex min-w-0 items-center gap-2 pr-7 text-xs text-muted-foreground">
+          <p className="mb-3 flex min-w-0 items-center gap-2 pr-7 text-support text-muted-foreground">
             <Link2 className="size-3.5 shrink-0" />
             <span className="shrink-0">Opened from a link</span>
             <code className="truncate text-faint">{offer.link}</code>
           </p>
         )}
-        <DialogTitle className="pr-7 text-base font-semibold tracking-tight">{fromLink ? "A link wants to set your model slots" : `Use ${name} favourite model slots?`}</DialogTitle>
-        <DialogDescription className="mt-1 text-sm text-muted-foreground">
+        <DialogTitle className="pr-7 text-heading">{fromLink ? "A link wants to set your model slots" : `Use ${name} favourite model slots?`}</DialogTitle>
+        <DialogDescription className="mt-1 text-body text-muted-foreground">
           {fromLink
             ? `It says it is from “${offer.name}”, which TerminalX can’t check. Slot 1 becomes your default model.`
             : `${offer.name} shares these with ${offer.organization}. Slot 1 becomes your default model.`}
         </DialogDescription>
         <div className="mt-4 grid grid-cols-[1rem_1fr_1rem_1fr] items-center gap-x-2 gap-y-2" role="table" aria-label="Your slots and theirs">
           <span />
-          <span className="text-xs text-muted-foreground">Yours now</span>
+          <span className="text-support text-muted-foreground">Yours now</span>
           <span />
-          <span className="truncate text-xs text-muted-foreground">{fromLink ? "From the link" : `${name} slots`}</span>
+          <span className="truncate text-support text-muted-foreground">{fromLink ? "From the link" : `${name} slots`}</span>
           {Array.from({ length: SLOT_COUNT }, (_, index) => (
             <div key={index} role="row" className="contents">
-              <span className="text-xs text-faint">{index + 1}</span>
+              <span className="text-support text-faint">{index + 1}</span>
               <SlotCell slot={mine[index] ?? null} />
               <ArrowRight className="size-3.5 text-faint" />
               <SlotCell slot={theirs[index] ?? null} theirs />
             </div>
           ))}
         </div>
-        <p className="mt-4 text-xs text-muted-foreground">This replaces your {SLOT_COUNT} slots. You can undo from the toast that follows.</p>
+        <p className="mt-4 text-support text-muted-foreground">This replaces your {SLOT_COUNT} slots. You can undo from the toast that follows.</p>
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button variant="accent" onClick={() => { equipWithUndo(offer); onClose(); }}>Equip</Button>

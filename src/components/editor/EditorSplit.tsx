@@ -131,7 +131,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
     {editors.length > 0 && collapsed && !reviewShown && (
       <div className="flex h-full w-9 shrink-0 flex-col items-center border-l border-hairline bg-background pt-2">
         <PanelToggleButton side="right" open={false} label="editor pane" onToggle={() => setPaneCollapsed(sessionId, false)} />
-        <span className="mt-2 rounded-[12px] bg-veil-raised px-1.5 text-xs tabular-nums text-faint">{editors.length}</span>
+        <span className="mt-2 rounded-[12px] bg-veil-raised px-1.5 text-support tabular-nums text-faint">{editors.length}</span>
       </div>
     )}
     {/* A session whose files are all tabs of its own has no pane here, and no strip of open files. */}
@@ -188,7 +188,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
                 data-attachment={"attachment" in e && e.attachment ? "" : undefined}
                 onAuxClick={(k) => k.button === 1 && void closeEditor(e.id)}
                 className={cn(
-                  "group/tab flex h-7 shrink-0 items-center gap-0.5 rounded-[12px] pl-2.5 pr-1 text-xs font-medium transition-colors",
+                  "group/tab flex h-7 shrink-0 items-center gap-0.5 rounded-[12px] pl-2.5 pr-1 text-body font-medium transition-colors",
                   isActive ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                 )}
               >

@@ -71,7 +71,7 @@ function NeedsDetail({ entry, onOpen }: { entry: OverviewEntry; onOpen: () => vo
   // A question's answers go under it, where there is room for their words; a yes or no stays at the end of the row.
   if (ask?.ask.kind === "questions" && askChoices(ask.ask)) return <div className="ms-7"><AskAnswers open={ask} onOpen={onOpen} /></div>;
   const subject = ask && askSubject(ask.ask);
-  return subject ? <code className={cn("ms-7 whitespace-pre-wrap font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]", askClamp(ask.ask, "line-clamp-4"))} title={subject}>{subject}</code> : null;
+  return subject ? <code className={cn("ms-7 whitespace-pre-wrap font-mono text-code text-muted-foreground [overflow-wrap:anywhere]", askClamp(ask.ask, "line-clamp-4"))} title={subject}>{subject}</code> : null;
 }
 
 function NeedsActions({ entry, context }: { entry: OverviewEntry; context: EntryContext }) {
@@ -169,8 +169,8 @@ export function BoardColumn({ id, label, count, children }: { id: DashboardState
     <section aria-label={label} data-empty={count === 0 || undefined} className={cn("flex min-w-0 flex-col @min-[860px]/page:min-h-0", count > 0 ? "@min-[860px]/page:min-w-52 @min-[860px]/page:flex-1" : "@max-[860px]/page:hidden @min-[860px]/page:shrink-0")}>
       <header className="flex h-7 shrink-0 items-center gap-1.5 px-1">
         <span aria-hidden className={cn("size-1.5 rounded-full", DOT[id])} />
-        <span className={cn("whitespace-nowrap text-xs font-medium", count ? "text-foreground" : "text-faint")}>{label}</span>
-        {count > 0 && <span className="text-xs tabular-nums text-faint">{count}</span>}
+        <span className={cn("whitespace-nowrap text-body font-medium", count ? "text-foreground" : "text-faint")}>{label}</span>
+        {count > 0 && <span className="text-support tabular-nums text-faint">{count}</span>}
       </header>
       {count > 0 && <div className="-mx-1 flex flex-col gap-2 px-1 pb-1 scrollbar-thin @min-[860px]/page:min-h-0 @min-[860px]/page:flex-1 @min-[860px]/page:overflow-y-auto">{children}</div>}
     </section>

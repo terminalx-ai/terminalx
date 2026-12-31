@@ -214,7 +214,7 @@ function ChipListEditor({
         <span
           key={`locked:${locked}`}
           className={cn(
-            "tx-quiet inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-xs",
+            "tx-quiet inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-code",
             chipToneClass,
           )}
         >
@@ -225,7 +225,7 @@ function ChipListEditor({
         <span
           key={item}
           className={cn(
-            "tx-quiet inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-xs",
+            "tx-quiet inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-code",
             chipToneClass,
           )}
         >
@@ -263,7 +263,7 @@ function ChipListEditor({
                 setAdding(false);
               }
             }}
-            className="h-7 w-44 rounded-lg border border-hairline-strong bg-well px-2 font-mono text-xs text-foreground placeholder:text-placeholder outline-none focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/20"
+            className="h-7 w-44 rounded-lg border border-hairline-strong bg-well px-2 font-mono text-code text-foreground placeholder:text-placeholder outline-none focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/20"
           />
           <Button size="xs" variant="outline" disabled={disabled || !draft.trim()} onClick={commit}>
             Add
@@ -285,7 +285,7 @@ function ChipListEditor({
           type="button"
           disabled={disabled}
           onClick={() => setAdding(true)}
-          className="tx-control inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"
+          className="tx-control inline-flex items-center gap-1 rounded-lg px-2 py-1 text-support text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"
         >
           <Plus aria-hidden className="size-3" />
           <span>{addLabel}</span>
@@ -599,7 +599,7 @@ export function SecuritySandboxSettings() {
         <div
           role="alert"
           data-testid="sandbox-error-banner"
-          className="rounded-lg bg-pill-error-bg px-3.5 py-2.5 text-xs text-pill-error-fg"
+          className="rounded-lg bg-pill-error-bg px-3.5 py-2.5 text-body text-pill-error-fg"
         >
           {error}
         </div>
@@ -608,7 +608,7 @@ export function SecuritySandboxSettings() {
       {notice && (
         <div
           role="status"
-          className="tx-quiet rounded-lg px-3.5 py-2 text-xs text-muted-foreground"
+          className="tx-quiet rounded-lg px-3.5 py-2 text-support text-muted-foreground"
         >
           {notice}
         </div>
@@ -621,7 +621,7 @@ export function SecuritySandboxSettings() {
           className="flex flex-wrap items-center gap-x-4 gap-y-2"
         >
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-initial">
-            <span className="shrink-0 text-xs text-muted-foreground">Limits for</span>
+            <span className="shrink-0 text-support text-muted-foreground">Limits for</span>
             <OnyxSelect
               aria-label="Security profile scope"
               value={selectedScope}
@@ -633,7 +633,7 @@ export function SecuritySandboxSettings() {
           </div>
           {(scopedProjectPath || customSelectableProfiles.length > 0) && (
             <div className="flex min-w-0 items-center gap-2">
-              <span className="text-xs text-muted-foreground">Uses</span>
+              <span className="text-support text-muted-foreground">Uses</span>
               <OnyxSelect
                 aria-label="Assigned security profile"
                 value={
@@ -655,10 +655,10 @@ export function SecuritySandboxSettings() {
       <RegisteredSetting setting="securitySandbox.profile">
         <section aria-label="What agents can reach" className="flex flex-col gap-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-medium text-foreground">
+            <h3 className="text-body font-medium text-foreground">
               What agents can reach
             </h3>
-            <span className="text-xs text-faint">
+            <span className="text-support text-faint">
               From an agent’s next turn
             </span>
           </div>
@@ -706,7 +706,7 @@ export function SecuritySandboxSettings() {
                         />
                         <span
                           className={cn(
-                            "text-xs leading-snug text-foreground",
+                            "text-body leading-snug text-foreground",
                             selected ? "font-semibold" : "font-medium",
                           )}
                         >
@@ -727,7 +727,7 @@ export function SecuritySandboxSettings() {
                     </div>
                     <p
                       className={cn(
-                        "mt-2 text-xs leading-relaxed",
+                        "mt-2 text-body leading-relaxed",
                         selected ? "text-secondary-foreground" : "text-muted-foreground",
                       )}
                     >
@@ -736,13 +736,13 @@ export function SecuritySandboxSettings() {
                   </div>
                   <div className="mt-3 flex min-h-5 items-center">
                     {customized ? (
-                      <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 font-sans text-xs font-medium text-accent">
+                      <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 font-sans text-body font-medium text-accent">
                         Custom
                       </span>
                     ) : card.id === PRESET_UNRESTRICTED &&
                       settings.defaultProfile === PRESET_UNRESTRICTED &&
                       selected ? (
-                      <span className="shrink-0 rounded bg-veil-strong px-1.5 py-0.5 font-sans text-xs font-medium text-muted-foreground">
+                      <span className="shrink-0 rounded bg-veil-strong px-1.5 py-0.5 font-sans text-body font-medium text-muted-foreground">
                         Default
                       </span>
                     ) : null}
@@ -771,7 +771,7 @@ export function SecuritySandboxSettings() {
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
               <div className="min-w-0 flex-1 basis-56">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="text-sm font-medium text-foreground">
+                  <span className="text-body font-medium text-foreground">
                     {statusLoading && !status
                       ? "Checking what this computer can enforce…"
                       : status
@@ -780,7 +780,7 @@ export function SecuritySandboxSettings() {
                   </span>
                   {status && !status.available && <StateWord tone="attention">Unavailable</StateWord>}
                 </div>
-                <p className="mt-0.5 max-w-[62ch] text-xs leading-relaxed text-muted-foreground">
+                <p className="mt-0.5 max-w-[62ch] text-support leading-relaxed text-muted-foreground">
                   {status
                     ? runtimeDescription(status)
                     : "TerminalX uses the limits built into your system."}
@@ -791,7 +791,7 @@ export function SecuritySandboxSettings() {
           {preview && (
             <div
               data-testid="sandbox-runtime-preview"
-              className="tx-quiet mt-3 rounded-lg px-3 py-2 text-xs"
+              className="tx-quiet mt-3 rounded-lg px-3 py-2 text-body"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-foreground">
@@ -834,7 +834,7 @@ export function SecuritySandboxSettings() {
             <div
               key={errMsg}
               role="alert"
-              className="rounded-lg bg-pill-error-bg px-3.5 py-2 text-xs text-pill-error-fg"
+              className="rounded-lg bg-pill-error-bg px-3.5 py-2 text-body text-pill-error-fg"
             >
               {errMsg}
             </div>
@@ -843,7 +843,7 @@ export function SecuritySandboxSettings() {
             <div
               key={warnMsg}
               role="status"
-              className="rounded-lg bg-pill-waiting-bg px-3.5 py-2 text-xs text-pill-waiting-fg"
+              className="rounded-lg bg-pill-waiting-bg px-3.5 py-2 text-body text-pill-waiting-fg"
             >
               {warnMsg}
             </div>
@@ -859,7 +859,7 @@ export function SecuritySandboxSettings() {
           className="tx-quiet overflow-hidden rounded-card"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-veil-card px-4 py-2.5">
-            <span className="text-xs text-muted-foreground">Changing one makes the choice above your own.</span>
+            <span className="text-support text-muted-foreground">Changing one makes the choice above your own.</span>
             <button
               type="button"
               disabled={
@@ -869,7 +869,7 @@ export function SecuritySandboxSettings() {
                   : !isCustomOverride && settings.enforcementOverride === null)
               }
               onClick={() => void handleResetToPresetDefaults()}
-              className="text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-40"
+              className="text-support text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-40"
             >
               Reset
             </button>
@@ -879,8 +879,8 @@ export function SecuritySandboxSettings() {
             {/* Row 1: Writable Paths */}
             <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-start sm:justify-between">
               <div className="shrink-0 sm:w-48">
-                <div className="text-xs font-medium text-foreground">Folders agents may change</div>
-                <div className="mt-0.5 text-xs text-faint">
+                <div className="text-body font-medium text-foreground">Folders agents may change</div>
+                <div className="mt-0.5 text-support text-faint">
                   They can add, edit and delete here
                 </div>
               </div>
@@ -913,10 +913,10 @@ export function SecuritySandboxSettings() {
             {/* Row 2: Denied Sensitive Paths */}
             <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-start sm:justify-between">
               <div className="shrink-0 sm:w-48">
-                <div className="text-xs font-medium text-foreground">
+                <div className="text-body font-medium text-foreground">
                   Folders agents may never open
                 </div>
-                <div className="mt-0.5 text-xs text-faint">
+                <div className="mt-0.5 text-support text-faint">
                   Neither read nor changed
                 </div>
               </div>
@@ -945,10 +945,10 @@ export function SecuritySandboxSettings() {
             {/* Row 3: Network Egress Policy */}
             <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-start sm:justify-between">
               <div className="shrink-0 sm:w-48">
-                <div className="text-xs font-medium text-foreground">
+                <div className="text-body font-medium text-foreground">
                   Internet
                 </div>
-                <div className="mt-0.5 text-xs text-faint">
+                <div className="mt-0.5 text-support text-faint">
                   Which sites agents may reach
                 </div>
               </div>
@@ -969,7 +969,7 @@ export function SecuritySandboxSettings() {
                 </div>
 
                 {activeProfile.networkMode === "deny" ? (
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-support text-muted-foreground">
                     Chats have no internet at all, where this computer can keep the limits.
                   </p>
                 ) : (
@@ -978,7 +978,7 @@ export function SecuritySandboxSettings() {
                       <p
                         role="alert"
                         data-testid="sandbox-allowlist-diagnostic"
-                        className="rounded-lg bg-pill-error-bg px-2.5 py-1.5 text-xs text-pill-error-fg"
+                        className="rounded-lg bg-pill-error-bg px-2.5 py-1.5 text-body text-pill-error-fg"
                       >
                         {ALLOWLIST_ENFORCE_UNSUPPORTED_NOTE}
                       </p>
@@ -987,13 +987,13 @@ export function SecuritySandboxSettings() {
                       <p
                         role="status"
                         data-testid="sandbox-allowlist-diagnostic"
-                        className="rounded-lg bg-pill-waiting-bg px-2.5 py-1.5 text-xs text-pill-waiting-fg"
+                        className="rounded-lg bg-pill-waiting-bg px-2.5 py-1.5 text-body text-pill-waiting-fg"
                       >
                         {ALLOWLIST_WARN_ADVISORY_NOTE}
                       </p>
                     )}
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="w-10 shrink-0 text-xs font-semibold text-faint">
+                      <span className="w-10 shrink-0 text-body font-semibold text-faint">
                         Allow
                       </span>
                       <ChipListEditor
@@ -1018,7 +1018,7 @@ export function SecuritySandboxSettings() {
                       />
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="w-10 shrink-0 text-xs font-semibold text-faint">
+                      <span className="w-10 shrink-0 text-body font-semibold text-faint">
                         Deny
                       </span>
                       <ChipListEditor
@@ -1052,11 +1052,11 @@ export function SecuritySandboxSettings() {
               <div className="grid grid-cols-1 gap-4 @[34rem]/sandbox:grid-cols-2">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <div className="flex items-center gap-1.5 text-body font-medium text-foreground">
                       <GitBranch aria-hidden className="size-3.5 text-muted-foreground" />
                       <span>Check for git push</span>
                     </div>
-                    <p className="mt-0.5 text-xs text-faint">
+                    <p className="mt-0.5 text-support text-faint">
                       {GUARD_NOTES.gitPush[effectiveEnforcement]}
                     </p>
                   </div>
@@ -1075,11 +1075,11 @@ export function SecuritySandboxSettings() {
 
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <div className="flex items-center gap-1.5 text-body font-medium text-foreground">
                       <Server aria-hidden className="size-3.5 text-muted-foreground" />
                       <span>Check MCP servers agents add</span>
                     </div>
-                    <p className="mt-0.5 text-xs text-faint">
+                    <p className="mt-0.5 text-support text-faint">
                       {GUARD_NOTES.mcpServers[effectiveEnforcement]}
                     </p>
                   </div>
@@ -1099,7 +1099,7 @@ export function SecuritySandboxSettings() {
 
               {mcpAllowlistEnabled && (
                 <div className="flex flex-col gap-2 border-t border-hairline pt-2.5 sm:flex-row sm:items-center">
-                  <span className="shrink-0 text-xs font-semibold text-faint">
+                  <span className="shrink-0 text-body font-semibold text-faint">
                     Agents may add
                   </span>
                   <ChipListEditor

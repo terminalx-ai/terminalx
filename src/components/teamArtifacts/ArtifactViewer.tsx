@@ -70,11 +70,11 @@ function ArtifactBody({ content }: { content: TeamArtifactContent }) {
   if (content.contentType === "text/markdown") {
     return (
       <div className="h-full overflow-y-auto scrollbar-thin px-12 py-10">
-        <Markdown text={content.content} className="mx-auto max-w-[680px] text-sm" remoteImages={false} webLinksOnly rawHtml={false} />
+        <Markdown text={content.content} className="mx-auto max-w-[680px] text-body" remoteImages={false} webLinksOnly rawHtml={false} />
       </div>
     );
   }
-  return <pre className="h-full overflow-auto whitespace-pre-wrap px-12 py-10 font-mono text-xs text-foreground">{content.content}</pre>;
+  return <pre className="h-full overflow-auto whitespace-pre-wrap px-12 py-10 font-mono text-code text-foreground">{content.content}</pre>;
 }
 
 /**
@@ -96,7 +96,7 @@ export function ArtifactViewer({ open, history, onHistory }: { open: OpenArtifac
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="team-artifact-viewer">
-      <header className="flex min-h-[52px] shrink-0 items-center gap-2 px-4 text-xs">
+      <header className="flex min-h-[52px] shrink-0 items-center gap-2 px-4 text-body">
         <button type="button" onClick={back} className="shrink-0 rounded px-1 py-0.5 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">Team artifacts</button>
         <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
         {artifact && <ArtifactIcon artifact={artifact} className="text-destructive/80" />}
@@ -104,7 +104,7 @@ export function ArtifactViewer({ open, history, onHistory }: { open: OpenArtifac
         {artifact && versions.length > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button type="button" aria-label="Version" className="tx-control flex h-6 shrink-0 items-center gap-1 rounded-[8px] px-2 text-xs text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40">
+              <button type="button" aria-label="Version" className="tx-control flex h-6 shrink-0 items-center gap-1 rounded-[8px] px-2 text-body text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40">
                 v{shownVersion}<ChevronDown className="size-3 text-faint" />
               </button>
             </DropdownMenuTrigger>
@@ -119,7 +119,7 @@ export function ArtifactViewer({ open, history, onHistory }: { open: OpenArtifac
           </DropdownMenu>
         )}
         {shown && (
-          <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="team-artifact-byline">
+          <span className="flex min-w-0 items-center gap-1.5 text-support text-muted-foreground" data-testid="team-artifact-byline">
             <Face name={nameOf(shown.author)} />
             <span className="min-w-0 truncate">{[nameOf(shown.author), shown.source && `from ${shown.source}`, publishedAgo(shown.createdAt)].filter(Boolean).join(" · ")}</span>
           </span>
@@ -147,7 +147,7 @@ export function ArtifactViewer({ open, history, onHistory }: { open: OpenArtifac
         </span>
       </header>
       {old && artifact && shown && (
-        <div className="flex shrink-0 items-center gap-2 bg-veil-raised px-4 py-2 text-xs" role="status" data-testid="team-artifact-old-version">
+        <div className="flex shrink-0 items-center gap-2 bg-veil-raised px-4 py-2 text-body" role="status" data-testid="team-artifact-old-version">
           <History aria-hidden className="size-3.5 text-faint" />
           <span className="text-foreground">You're viewing v{shown.version} from {publishedAgo(shown.createdAt)}.</span>
           <span className="text-muted-foreground">v{artifact.version} is the current version.</span>
@@ -156,7 +156,7 @@ export function ArtifactViewer({ open, history, onHistory }: { open: OpenArtifac
       )}
       <div className="min-h-0 flex-1">
         {content.value ? <ArtifactBody content={content.value} /> : (
-          <p className="px-12 py-10 text-xs text-faint">{detail.error ?? content.error ?? "Loading…"}</p>
+          <p className="px-12 py-10 text-support text-faint">{detail.error ?? content.error ?? "Loading…"}</p>
         )}
       </div>
       {deleting && artifact && (
@@ -187,16 +187,16 @@ export function ArtifactHistory({ open, onClose }: { open: OpenArtifact; onClose
       })
       .catch((error: unknown) => setPruneError(errorWords(error)));
   };
-  const row = "flex items-center justify-between gap-3 py-1.5 text-xs";
+  const row = "flex items-center justify-between gap-3 py-1.5 text-body";
   return (
     <aside className="flex h-full w-[368px] shrink-0 flex-col border-l border-hairline" aria-label="History" data-testid="team-artifact-history">
       <header className="flex min-h-[52px] shrink-0 items-center gap-2 px-4">
-        <span className="text-xs font-medium text-foreground">History</span>
-        <span className="min-w-0 truncate text-xs text-muted-foreground">{artifact?.title}</span>
+        <span className="text-body font-medium text-foreground">History</span>
+        <span className="min-w-0 truncate text-support text-muted-foreground">{artifact?.title}</span>
         <Button variant="ghost" size="icon-xs" className="ml-auto" aria-label="Close history" onClick={onClose}><X /></Button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin px-3 py-4">
-        <div className="flex items-center px-1 pb-2 text-xs font-medium text-faint">
+        <div className="flex items-center px-1 pb-2 text-body font-medium text-faint">
           <span>Versions</span><span className="ml-auto tabular-nums">{versions.length}</span>
         </div>
         <div className="tx-quiet overflow-hidden rounded-xl">
@@ -206,13 +206,13 @@ export function ArtifactHistory({ open, onClose }: { open: OpenArtifact; onClose
                 aria-current={version.version === shownVersion || undefined}
                 onClick={() => openTeamArtifact({ ...open, version: version.version === artifact?.version ? null : version.version })}
                 className={cn("flex w-full items-start gap-3 px-3 py-2.5 pr-14 text-left outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40", version.version === shownVersion && "bg-selected")}>
-                <span className="w-6 shrink-0 pt-px text-xs text-faint tabular-nums">v{version.version}</span>
+                <span className="w-6 shrink-0 pt-px text-support text-faint tabular-nums">v{version.version}</span>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-2">
-                    <span className="min-w-0 truncate text-xs text-foreground">{version.note ?? `Version ${version.version}`}</span>
-                    {version.version === artifact?.version && <span className="shrink-0 rounded-[6px] bg-add/15 px-1.5 py-px text-xs text-add">Current</span>}
+                    <span className="min-w-0 truncate text-body text-foreground">{version.note ?? `Version ${version.version}`}</span>
+                    {version.version === artifact?.version && <span className="shrink-0 rounded-[6px] bg-add/15 px-1.5 py-px text-body text-add">Current</span>}
                   </span>
-                  <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-faint">
+                  <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-support text-faint">
                     <Face name={nameOf(version.author)} size={14} />
                     <span className="truncate">{[nameOf(version.author), version.source && `from ${version.source}`, publishedAgo(version.createdAt)].filter(Boolean).join(" · ")}</span>
                   </span>
@@ -230,10 +230,10 @@ export function ArtifactHistory({ open, onClose }: { open: OpenArtifact; onClose
             </div>
           ))}
         </div>
-        {pruneError && <p role="alert" className="px-1 pt-2 text-xs text-destructive">{pruneError}</p>}
+        {pruneError && <p role="alert" className="px-1 pt-2 text-body text-destructive">{pruneError}</p>}
         {artifact && (
           <>
-            <h2 className="mt-6 px-1 pb-1 text-xs font-medium text-faint">Artifact</h2>
+            <h2 className="mt-6 px-1 pb-1 text-body font-medium text-faint">Artifact</h2>
             <dl className="px-1">
               <div className={row}><dt className="text-muted-foreground">Author</dt><dd className="flex min-w-0 items-center gap-1.5 text-foreground"><Face name={nameOf(artifact.author)} size={14} /><span className="truncate">{nameOf(artifact.author)}</span></dd></div>
               {first?.source && <div className={row}><dt className="text-muted-foreground">Published from</dt><dd className="min-w-0 truncate text-foreground">{first.source}</dd></div>}
@@ -243,10 +243,10 @@ export function ArtifactHistory({ open, onClose }: { open: OpenArtifact; onClose
             </dl>
             {artifact.canDelete && (
               <div className="tx-quiet mt-5 rounded-xl px-3 py-3">
-                <button type="button" className="flex items-center gap-2 rounded text-xs text-destructive outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => setDeleting(true)}>
+                <button type="button" className="flex items-center gap-2 rounded text-body text-destructive outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => setDeleting(true)}>
                   <Trash2 className="size-3.5" />Delete artifact…
                 </button>
-                <p className="mt-1.5 text-xs leading-[18px] text-faint">
+                <p className="mt-1.5 text-support leading-[1.4] text-faint">
                   Removes {versions.length === 1 ? "it" : `all ${versions.length} versions`} for everyone at {org.name}. The author and admins can delete; you're {org.admin ? "an admin" : "the author"}.
                 </p>
               </div>

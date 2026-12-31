@@ -84,10 +84,10 @@ export function ComputerUseRows() {
   if (status && status.platform !== "macos") return (
     <div className="flex flex-col" data-testid="computer-use-settings">
       <RegisteredSetting setting="general.computerUse" stacked control={null} />
-      <ul className="ml-8 list-disc space-y-1 px-4 pb-3.5 text-xs leading-relaxed text-muted-foreground">
+      <ul className="ml-8 list-disc space-y-1 px-4 pb-3.5 text-support leading-relaxed text-muted-foreground">
         {preconditions.map((item) => <li key={item}>{item}</li>)}
       </ul>
-      {error && <div className="px-4 pb-3 text-xs text-destructive">{error}</div>}
+      {error && <div className="px-4 pb-3 text-body text-destructive">{error}</div>}
     </div>
   );
   const unavailable = status?.helperUnavailableReason ?? null;
@@ -124,8 +124,8 @@ export function ComputerUseRows() {
             return (
               <div key={permission.id} className="flex items-center justify-between gap-4 py-1 ps-4">
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-foreground">{permission.label}</div>
-                  <div className="text-xs leading-relaxed text-muted-foreground">{permission.description}</div>
+                  <div className="text-body font-medium text-foreground">{permission.label}</div>
+                  <div className="text-support leading-relaxed text-muted-foreground">{permission.description}</div>
                 </div>
                 <Button
                   size="sm"
@@ -144,7 +144,7 @@ export function ComputerUseRows() {
         </div>
       )}
       {(explainNewHelper || removalFailed) && (
-        <div className="tx-quiet mx-4 mb-3.5 rounded-lg px-3 py-2 text-xs leading-relaxed text-muted-foreground" role="note" data-testid="computer-use-upgrade-note">
+        <div className="tx-quiet mx-4 mb-3.5 rounded-lg px-3 py-2 text-support leading-relaxed text-muted-foreground" role="note" data-testid="computer-use-upgrade-note">
           {explainNewHelper && (
             <p>
               <span className="font-medium text-foreground">If you allowed computer use in an earlier TerminalX:</span> its helper was replaced for security by "TerminalX Computer Use Helper", which only answers TerminalX itself. macOS treats it as a new app, so allow both for it here once more.
@@ -159,9 +159,9 @@ export function ComputerUseRows() {
         </div>
       )}
       {polling && !allGranted && (
-        <div className="px-4 pb-3 text-xs text-muted-foreground">Waiting for the macOS prompt… allow "TerminalX Computer Use Helper" in System Settings.</div>
+        <div className="px-4 pb-3 text-support text-muted-foreground">Waiting for the macOS prompt… allow "TerminalX Computer Use Helper" in System Settings.</div>
       )}
-      {error && <div className="px-4 pb-3 text-xs text-destructive">{error}</div>}
+      {error && <div className="px-4 pb-3 text-body text-destructive">{error}</div>}
     </div>
   );
 }

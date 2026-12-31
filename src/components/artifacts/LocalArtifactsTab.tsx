@@ -92,7 +92,7 @@ function ArtifactThumbnail({
         ) : (
           <>
             <Play className="size-6" />
-            <span className="text-xs">Video</span>
+            <span className="text-body">Video</span>
           </>
         )}
       </div>
@@ -103,7 +103,7 @@ function ArtifactThumbnail({
     return (
       <div className="flex h-28 w-full flex-col items-center justify-center gap-1 border-b border-hairline bg-well text-muted-foreground">
         <FileText className="size-6 text-destructive/80" />
-        <span className="font-mono text-xs">PDF</span>
+        <span className="font-mono text-code">PDF</span>
       </div>
     );
   }
@@ -122,7 +122,7 @@ function ArtifactThumbnail({
   if ((artifact.kind === "markdown" || artifact.kind === "text") && content?.text) {
     return (
       <div className="h-28 w-full overflow-hidden border-b border-hairline bg-well p-2.5 text-left">
-        <pre className="line-clamp-6 whitespace-pre-wrap font-mono text-xs leading-relaxed text-muted-foreground">
+        <pre className="line-clamp-6 whitespace-pre-wrap font-mono text-code leading-relaxed text-muted-foreground">
           {content.text.slice(0, 400)}
         </pre>
       </div>
@@ -255,7 +255,7 @@ export function LocalArtifactsTab({
         data-testid="artifacts-drop-zone"
         data-dragging={dragging ? "true" : "false"}
         className={cn(
-          "flex w-full shrink-0 items-center justify-center gap-2 rounded-xl border border-dashed px-3 py-2.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+          "flex w-full shrink-0 items-center justify-center gap-2 rounded-xl border border-dashed px-3 py-2.5 text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
           dragging
             ? "border-accent bg-accent/10 text-foreground"
             : "border-hairline-strong bg-card/70 text-muted-foreground hover:border-foreground/30 hover:bg-veil-raised hover:text-foreground",
@@ -275,7 +275,7 @@ export function LocalArtifactsTab({
             placeholder="Filter session artifacts…"
             aria-label="Filter session artifacts"
             data-testid="artifacts-search-input"
-            className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-faint outline-none"
+            className="min-w-0 flex-1 bg-transparent text-body text-foreground placeholder:text-faint outline-none"
           />
           {query && (
             <button
@@ -291,7 +291,7 @@ export function LocalArtifactsTab({
       )}
 
       {(dropError || error) && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-body text-destructive">
           {dropError ?? error}
         </p>
       )}
@@ -322,11 +322,11 @@ export function LocalArtifactsTab({
         >
           <FileCode2 aria-hidden className="size-6 text-faint" />
           <p className="mt-4 text-base font-medium text-foreground">Nothing published yet</p>
-          <p className="mt-1 max-w-[46ch] text-sm text-muted-foreground">
+          <p className="mt-1 max-w-[46ch] text-body text-muted-foreground">
             Pages, images and PDFs an agent publishes for this session appear here, ready to open. Ask it for one, or have it run:
           </p>
           <pre
-            className="tx-quiet mt-3 max-w-full overflow-x-auto rounded-lg px-3 py-2 text-left font-mono text-xs leading-relaxed text-muted-foreground"
+            className="tx-quiet mt-3 max-w-full overflow-x-auto rounded-lg px-3 py-2 text-left font-mono text-code leading-relaxed text-muted-foreground"
             data-testid="artifacts-publish-hint"
           >
             {PUBLISH_HINT}
@@ -337,7 +337,7 @@ export function LocalArtifactsTab({
           className="flex flex-1 flex-col items-center justify-center gap-2 px-3 py-8 text-center"
           data-testid="artifacts-no-match"
         >
-          <p className="text-xs text-muted-foreground">No artifacts match &ldquo;{query.trim()}&rdquo;.</p>
+          <p className="text-support text-muted-foreground">No artifacts match &ldquo;{query.trim()}&rdquo;.</p>
           <Button type="button" variant="secondary" size="xs" onClick={() => setQuery("")}>
             <X /> Clear filter
           </Button>
@@ -358,17 +358,17 @@ export function LocalArtifactsTab({
               <ArtifactThumbnail sessionId={sessionId} artifact={artifact} />
               <div className="flex flex-col gap-1 p-2.5">
                 <div className="flex items-center gap-1.5">
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                  <span className="min-w-0 flex-1 truncate text-body font-medium text-foreground">
                     {artifact.title}
                   </span>
                   <span
-                    className="shrink-0 text-xs text-muted-foreground tabular-nums"
+                    className="shrink-0 text-support text-muted-foreground tabular-nums"
                     data-testid={`artifact-version-${artifact.slug}`}
                   >
                     v{artifact.latestVersion}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 text-xs text-faint">
+                <div className="flex items-center gap-1.5 text-support text-faint">
                   <span className="shrink-0">{formatArtifactTime(artifact.updatedAt)}</span>
                   {artifact.sourceTabTitle && (
                     <>

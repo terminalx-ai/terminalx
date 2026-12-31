@@ -134,13 +134,13 @@ export function TurnChanges({
             onClick={() => setExpanded(!expanded)}
             aria-expanded={expanded}
             data-testid="turn-changes-toggle"
-            className="-ml-1.5 flex min-w-0 basis-[11rem] flex-1 items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-xs outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+            className="-ml-1.5 flex min-w-0 basis-[11rem] flex-1 items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-body outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
             <span className="min-w-0 truncate font-medium text-foreground/90 tabular-nums">
               {changes.length} {changes.length === 1 ? "file" : "files"} changed
             </span>
             {(totalAdded > 0 || totalRemoved > 0) && (
-              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums">
+              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-code tabular-nums">
                 {totalAdded > 0 && <span className="text-add">+{totalAdded}</span>}
                 {totalRemoved > 0 && <span className="text-destructive">−{totalRemoved}</span>}
               </span>
@@ -155,7 +155,7 @@ export function TurnChanges({
           </button>
 
           {saved?.reviewed && (
-            <span role="status" className="shrink-0 text-xs text-muted-foreground">
+            <span role="status" className="shrink-0 text-support text-muted-foreground">
               {saved.undone ? "Undone" : saved.restored ? "Restored" : "Kept"}
             </span>
           )}
@@ -190,7 +190,7 @@ export function TurnChanges({
                       else if (linkContext) void openChatLink({ kind: "local", href: change.path, path: change.path }, linkContext).catch((e) => setError(errorMessage(e)));
                     } catch (e) { setError(errorMessage(e)); }
                   } : undefined}
-                  className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 enabled:hover:bg-surface-hover disabled:cursor-default"
+                  className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 enabled:hover:bg-surface-hover disabled:cursor-default"
                 >
                   <FileTypeIcon name={base} isDir={false} size={14} />
                   <span
@@ -203,11 +203,11 @@ export function TurnChanges({
                     {base}
                   </span>
                   {dir && (
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint">
+                    <span className="min-w-0 flex-1 truncate font-mono text-code text-faint">
                       {dir}
                     </span>
                   )}
-                  <span className="ml-auto shrink-0 font-mono text-xs tabular-nums">
+                  <span className="ml-auto shrink-0 font-mono text-code tabular-nums">
                     {change.added > 0 && <span className="text-add">+{change.added}</span>}
                     {change.added > 0 && change.removed > 0 && " "}
                     {change.removed > 0 && <span className="text-destructive">−{change.removed}</span>}
@@ -233,22 +233,22 @@ export function TurnChanges({
       )}
 
       {canReviewActions && saved?.expiresIn ? (
-        <p role="status" className="px-3 pb-2 text-xs text-muted-foreground">
+        <p role="status" className="px-3 pb-2 text-support text-muted-foreground">
           {expiryNote(saved.expiresIn)}
         </p>
       ) : null}
       {saved?.unavailableReason && (
-        <p role="status" className="px-3 pb-2 text-xs text-muted-foreground">
+        <p role="status" className="px-3 pb-2 text-support text-muted-foreground">
           {saved.unavailableReason}
         </p>
       )}
       {error && (
-        <p role="alert" className="px-3 pb-2 text-xs wrap-anywhere text-destructive">
+        <p role="alert" className="px-3 pb-2 text-body wrap-anywhere text-destructive">
           {error}
         </p>
       )}
       {loadError && (
-        <p role="alert" className="flex flex-wrap items-center gap-2 px-3 pb-2 text-xs text-destructive">
+        <p role="alert" className="flex flex-wrap items-center gap-2 px-3 pb-2 text-body text-destructive">
           <span className="min-w-0 wrap-anywhere">Couldn’t read this turn’s changes. {loadError}</span>
           <Button size="xs" variant="secondary" onClick={() => setReload((n) => n + 1)}>Retry</Button>
         </p>
@@ -257,11 +257,11 @@ export function TurnChanges({
       <Dialog open={!!overlap} onOpenChange={(open) => { if (!open && !busy) setOverlap(null); }}>
         <DialogContent showClose={!busy}>
           <DialogTitle>{overlap?.action === "restore" ? "Restore what Undo removed?" : `Undo turn ${saved?.number}?`}</DialogTitle>
-          <DialogDescription className="mt-2 text-sm text-muted-foreground">{overlap?.action === "restore"
+          <DialogDescription className="mt-2 text-body text-muted-foreground">{overlap?.action === "restore"
             ? "These files changed after Undo. Restoring the backup will replace those newer changes."
             : "Other tabs or sessions worked on these files during this turn, or later turns or your own edits changed them. Undo will replace those changes with the versions from before this turn."}</DialogDescription>
-          <ul className="mt-3 max-h-48 overflow-auto font-mono text-sm [overflow-wrap:anywhere]">{overlap?.overlap.map((path) => <li key={path} className="break-all">{path}</li>)}</ul>
-          {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+          <ul className="mt-3 max-h-48 overflow-auto font-mono text-code [overflow-wrap:anywhere]">{overlap?.overlap.map((path) => <li key={path} className="break-all">{path}</li>)}</ul>
+          {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
           <DialogFooter>
             <Button variant="secondary" disabled={busy} onClick={() => setOverlap(null)}>Cancel</Button>
             <Button variant="destructive" disabled={busy} onClick={() => overlap && void review(overlap.action, overlap.token)}>{overlap?.action === "restore" ? "Restore anyway" : "Undo anyway"}</Button>
@@ -271,7 +271,7 @@ export function TurnChanges({
       <Dialog open={confirmingKeep} onOpenChange={(open) => { if (!open && !busy) setConfirmingKeep(false); }}>
         <DialogContent showClose={!busy}>
           <DialogTitle>{`Keep turn ${saved?.number}'s changes?`}</DialogTitle>
-          <DialogDescription className="mt-2 text-sm text-muted-foreground">Undo for this turn will no longer be offered.</DialogDescription>
+          <DialogDescription className="mt-2 text-body text-muted-foreground">Undo for this turn will no longer be offered.</DialogDescription>
           <DialogFooter>
             <Button variant="secondary" disabled={busy} onClick={() => setConfirmingKeep(false)}>Cancel</Button>
             <Button disabled={busy} onClick={() => { setConfirmingKeep(false); void review("keep"); }}>Keep</Button>

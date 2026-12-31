@@ -47,7 +47,7 @@ export function ModelSearchInput({
 }) {
   return (
     <div className="sticky -top-1.5 z-10 bg-popover px-0.5 pb-1.5 pt-0.5" data-testid="model-picker-search-wrap">
-      <label className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-2.5 text-xs">
+      <label className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-2.5 text-body">
         <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
         <input
           ref={inputRef}
@@ -64,10 +64,10 @@ export function ModelSearchInput({
               event.stopPropagation();
             }
           }}
-          className="w-full min-w-0 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
+          className="w-full min-w-0 bg-transparent text-body text-foreground outline-none placeholder:text-faint"
         />
         {shortcutHint && !value && (
-          <span className="shrink-0 font-mono text-2xs text-faint" aria-hidden>
+          <span className="shrink-0 font-mono text-support text-faint" aria-hidden>
             {shortcutHint}
           </span>
         )}

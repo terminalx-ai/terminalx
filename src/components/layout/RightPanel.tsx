@@ -2048,7 +2048,7 @@ export const RightPanel = memo(function RightPanel({
                       }
                     }}
                     className={cn(
-                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
+                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-body font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                       active
                         ? "bg-veil-strong text-foreground"
                         : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -2088,7 +2088,7 @@ export const RightPanel = memo(function RightPanel({
                         )}
                         {id === "changes" && changesCount != null && changesCount > 0 && (
                           <span
-                            className="font-mono text-xs tabular-nums text-faint"
+                            className="font-mono text-code tabular-nums text-faint"
                             data-testid="panel-changes-count"
                           >
                             {changesCount}
@@ -2147,7 +2147,7 @@ export const RightPanel = memo(function RightPanel({
                       if (event.button === 1) void closePanelFileTab(entry.id);
                     }}
                     className={cn(
-                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
+                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-body font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                       active
                         ? "bg-veil-strong text-foreground"
                         : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -2220,7 +2220,7 @@ export const RightPanel = memo(function RightPanel({
                       if (event.button === 1) closePanelTerminalTab(pane.id);
                     }}
                     className={cn(
-                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
+                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-body font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                       active
                         ? "bg-veil-strong text-foreground"
                         : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -2285,7 +2285,7 @@ export const RightPanel = memo(function RightPanel({
               <span
                 key={`hub-${hubId}`}
                 className={cn(
-                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-body font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                   active
                     ? "bg-veil-strong text-foreground"
                     : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -2336,7 +2336,7 @@ export const RightPanel = memo(function RightPanel({
               <span
                 key={key}
                 className={cn(
-                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-body font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                   active
                     ? "bg-veil-strong text-foreground"
                     : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -2394,7 +2394,7 @@ export const RightPanel = memo(function RightPanel({
               <span
                 key={key}
                 className={cn(
-                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-body font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                   active
                     ? "bg-veil-strong text-foreground"
                     : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -2502,7 +2502,7 @@ export const RightPanel = memo(function RightPanel({
             middle header's Show panel button (size-7, gap-0.5, pr-2). */}
         <div className={cn("ml-auto flex shrink-0 items-center gap-0.5", WINDOW_BUTTONS_CLOSE_UP)}>
           {targetLabel && targetFits && (
-            <span data-panel-target="" className="max-w-24 truncate px-1 font-mono text-xs text-faint" title={targetLabel}>
+            <span data-panel-target="" className="max-w-24 truncate px-1 font-mono text-code text-faint" title={targetLabel}>
               {targetLabel}
             </span>
           )}
@@ -2563,7 +2563,7 @@ export const RightPanel = memo(function RightPanel({
                 repositories.onSelect(next || null);
               }}
               options={repositories.list.map((repo) => ({ value: repo, label: repo }))}
-              className="h-6 min-w-0 flex-1 rounded-md px-2 font-mono text-xs"
+              className="h-6 min-w-0 flex-1 rounded-md px-2 font-mono text-code"
             />
           </div>
         )}
@@ -2571,7 +2571,7 @@ export const RightPanel = memo(function RightPanel({
           <div
             role="alert"
             data-testid="panel-repositories-error"
-            className="flex shrink-0 items-center justify-between gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground"
+            className="flex shrink-0 items-center justify-between gap-2 bg-warning/10 px-3 py-1.5 text-body text-foreground"
           >
             <span className="flex min-w-0 items-center gap-1.5">
               <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
@@ -2585,12 +2585,12 @@ export const RightPanel = memo(function RightPanel({
           </div>
         )}
         {!isGit && gitNote && activeAuxTab === "hub" && (
-          <p className="shrink-0 px-3 py-1.5 text-xs text-muted-foreground" role="note" data-testid="panel-no-repository">
+          <p className="shrink-0 px-3 py-1.5 text-support text-muted-foreground" role="note" data-testid="panel-no-repository">
             {gitNote}
           </p>
         )}
         {readOnlyReason && (
-          <p className="shrink-0 px-3 py-1.5 text-xs text-muted-foreground" data-testid="panel-read-only">
+          <p className="shrink-0 px-3 py-1.5 text-support text-muted-foreground" data-testid="panel-read-only">
             {readOnlyReason}
           </p>
         )}
@@ -2709,7 +2709,7 @@ export const RightPanel = memo(function RightPanel({
               >
                 <Suspense
                   fallback={
-                    <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                    <div className="flex h-full items-center justify-center text-support text-muted-foreground">
                       {isReviewEditor(entry) ? "Loading…" : "Loading file…"}
                     </div>
                   }
@@ -2735,7 +2735,7 @@ export const RightPanel = memo(function RightPanel({
               >
                 <Suspense
                   fallback={
-                    <div className="tx-late flex h-full items-center justify-center text-xs text-muted-foreground">
+                    <div className="tx-late flex h-full items-center justify-center text-support text-muted-foreground">
                       Loading terminal…
                     </div>
                   }
@@ -2743,7 +2743,7 @@ export const RightPanel = memo(function RightPanel({
                   <LazyTerminalView id={pane.id} visible={active} focused={active} moveToDock={terminals && !pane.docked} shell />
                 </Suspense>
                 {pane.exited && !pane.docked && (
-                  <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-xs text-muted-foreground hairline">
+                  <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-support text-muted-foreground hairline">
                     Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
                   </div>
                 )}
@@ -2876,12 +2876,12 @@ export const RightPanel = memo(function RightPanel({
                 data-testid="artifacts-scope-header"
                 className="flex h-9 shrink-0 items-center justify-between gap-2 px-2.5"
               >
-                <span className="text-xs font-medium text-muted-foreground">Artifacts</span>
+                <span className="text-body font-medium text-muted-foreground">Artifacts</span>
                 <Segmented<"session" | "team">
                   aria-label="Artifacts scope"
                   value={artifactsScope}
                   onChange={setArtifactsScope}
-                  className="h-6 text-xs"
+                  className="h-6 text-dense"
                   options={[
                     { value: "session", label: "Session" },
                     { value: "team", label: "Team" },

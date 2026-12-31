@@ -69,12 +69,12 @@ export function InlinePrCommentComposer({ anchorKey, prNumber, filePath, line, s
               onSubmit();
             }
           }}
-          className="block w-full resize-y bg-transparent px-3 py-2 text-xs leading-relaxed text-foreground outline-none placeholder:text-faint"
+          className="block w-full resize-y bg-transparent px-3 py-2 text-dense leading-relaxed text-foreground outline-none placeholder:text-faint"
         />
       </div>
-      {shownError && <p role="alert" data-testid={`${testIdPrefix}-error-${anchorKey}`} className="mt-1.5 text-xs break-words text-destructive">{shownError}</p>}
+      {shownError && <p role="alert" data-testid={`${testIdPrefix}-error-${anchorKey}`} className="mt-1.5 text-dense break-words text-destructive">{shownError}</p>}
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 basis-40 text-xs text-muted-foreground">
+        <p className="min-w-0 flex-1 basis-40 text-support text-muted-foreground">
           On line {line}{side === "LEFT" ? " (before)" : ""}. Secrets are taken out before it is posted.
           <span data-testid={`${testIdPrefix}-bytes-${anchorKey}`} className={cn("ms-1.5 tabular-nums", tooLong && "text-destructive")} hidden={byteLength < SIZE_SAID_FROM}>{size}</span>
         </p>
@@ -97,7 +97,7 @@ export function PostedPrCommentBadge({ result, prNumber, testId }: { result: Inl
       {safeUrl && (
         <a href={safeUrl} target="_blank" rel="noopener noreferrer" data-testid={`${testId}-link`}
           onClick={(event) => { event.preventDefault(); void openExternalWebUrl(safeUrl).catch(() => {}); }}
-          className="inline-flex shrink-0 items-center gap-1 rounded text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">
+          className="inline-flex shrink-0 items-center gap-1 rounded text-dense text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">
           View on GitHub<ExternalLink aria-hidden className="size-3" />
         </a>
       )}

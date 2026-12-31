@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useState } from "react";
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -275,7 +276,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 17, fontWeight: "600", lineHeight: 22 },
   stoppedPill: {  },
   stoppedPillText: { fontSize: 12, fontWeight: "600", lineHeight: 16 },
-  description: { fontSize: 15, lineHeight: 20 },
+  description: { ...typography.support },
   card: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -289,7 +290,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 10,
   },
-  factLabel: { fontSize: 13, lineHeight: 18 },
+  factLabel: { ...typography.body },
   factValueRow: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 },
   factValueStrong: { fontSize: 13, fontWeight: "600", lineHeight: 18, textAlign: "right", flexShrink: 1 },
   factValue: { fontSize: 13, fontWeight: "500", lineHeight: 18, textAlign: "right", flexShrink: 1, fontVariant: ["tabular-nums"] },
@@ -313,7 +314,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  primaryButtonText: { fontSize: 15, fontWeight: "600", textAlign: "center", flexShrink: 1 },
+  primaryButtonText: { ...typography.body, fontWeight: "600", textAlign: "center", flexShrink: 1 },
   secondaryButton: {
     minHeight: 44,
     borderRadius: 14,
@@ -323,5 +324,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  secondaryButtonText: { fontSize: 15, fontWeight: "600", textAlign: "center" },
+  secondaryButtonText: { ...typography.support, fontWeight: "600", textAlign: "center" },
 });

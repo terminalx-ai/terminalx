@@ -60,8 +60,8 @@ export function AddMachineProjectDialog({
     <Dialog open onOpenChange={(next) => !next && close()}>
       <DialogContent width="max-w-[560px]" data-testid="add-machine-project">
         <DialogHeader>
-          <DialogTitle className="truncate pe-8 text-base font-semibold">Add a project on {machine.name}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">New sessions make their worktrees next to it, on {where}. Only folder names are read, and only while you browse.</DialogDescription>
+          <DialogTitle className="truncate pe-8 text-heading font-semibold">Add a project on {machine.name}</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">New sessions make their worktrees next to it, on {where}. Only folder names are read, and only while you browse.</DialogDescription>
         </DialogHeader>
         <div>
           <div role="tablist" aria-label="How to add the project" className="inline-flex max-w-full gap-0.5 rounded-[10px] bg-(--control) p-0.5" onKeyDown={onTabKey}>
@@ -80,7 +80,7 @@ export function AddMachineProjectDialog({
                 disabled={cloning && tab !== t.value}
                 onClick={() => setTab(t.value)}
                 className={cn(
-                  "flex h-6.5 min-w-0 items-center rounded-[8px] px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45 disabled:opacity-50",
+                  "flex h-6.5 min-w-0 items-center rounded-[8px] px-3 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45 disabled:opacity-50",
                   tab === t.value ? "bg-(--surface-thumb) text-foreground shadow-button" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -147,7 +147,7 @@ function FolderTab({
           disabled={busy}
         />
         {error && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-body text-destructive">
             {error}
           </p>
         )}
@@ -156,13 +156,13 @@ function FolderTab({
         <div className="min-w-0 flex-1" data-testid="add-machine-project-choice" aria-live="polite">
           {chosen ? (
             <>
-              <div className="truncate font-mono text-xs" title={chosen.path}>
+              <div className="truncate font-mono text-code" title={chosen.path}>
                 {chosen.path}
               </div>
-              <div className="truncate text-xs text-faint">{folderSummary(chosen)}</div>
+              <div className="truncate text-support text-faint">{folderSummary(chosen)}</div>
             </>
           ) : (
-            <div className="text-xs text-muted-foreground">Choose a folder to add.</div>
+            <div className="text-support text-muted-foreground">Choose a folder to add.</div>
           )}
         </div>
         <Button variant="ghost" disabled={busy} onClick={onClose}>
@@ -300,7 +300,7 @@ function CloneTab({
     <>
       <div className="grid gap-4 pt-4">
         <div className="grid gap-1.5">
-          <label htmlFor="machine-clone-repository" className="text-xs font-medium">
+          <label htmlFor="machine-clone-repository" className="text-body font-medium">
             Repository
           </label>
           <input
@@ -318,19 +318,19 @@ function CloneTab({
             onKeyDown={(event) => {
               if (event.key === "Enter" && destination && !running) void start();
             }}
-            className="tx-field h-8 w-full min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-xs outline-none placeholder:font-sans placeholder:text-faint disabled:opacity-60"
+            className="tx-field h-8 w-full min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-code outline-none placeholder:font-sans placeholder:text-faint disabled:opacity-60"
           />
-          <p className="text-xs text-faint">Cloned with {machine.name}’s own Git sign-in.</p>
+          <p className="text-support text-faint">Cloned with {machine.name}’s own Git sign-in.</p>
         </div>
         <div className="grid gap-1.5">
-          <div className="text-xs font-medium" id="machine-clone-destination">
+          <div className="text-body font-medium" id="machine-clone-destination">
             Destination folder
           </div>
           <MachineFolderBrowser folders={folders} selected={parentFolder?.path ?? null} onSelect={setParentFolder} mode="destination" machineName={machine.name} disabled={running} />
         </div>
         {clone?.state === "cloning" && (
           <div className="grid gap-1.5" data-testid="machine-clone-progress">
-            <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+            <div className="flex items-center gap-2 text-support text-muted-foreground" role="status">
               <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
               <span className="min-w-0 truncate">{cloneProgressText(clone)}</span>
             </div>
@@ -347,7 +347,7 @@ function CloneTab({
           </div>
         )}
         {error && (
-          <p role="alert" className="break-words text-xs text-destructive" data-testid="machine-clone-error">
+          <p role="alert" className="break-words text-body text-destructive" data-testid="machine-clone-error">
             {error}
           </p>
         )}
@@ -356,13 +356,13 @@ function CloneTab({
         <div className="min-w-0 flex-1" data-testid="add-machine-project-choice" aria-live="polite">
           {destination ? (
             <>
-              <div className="truncate font-mono text-xs" title={destination}>
+              <div className="truncate font-mono text-code" title={destination}>
                 {destination}
               </div>
-              <div className="truncate text-xs text-faint">A new folder, added as a project once the clone is whole</div>
+              <div className="truncate text-support text-faint">A new folder, added as a project once the clone is whole</div>
             </>
           ) : (
-            <div className="text-xs text-muted-foreground">Type a repository to clone.</div>
+            <div className="text-support text-muted-foreground">Type a repository to clone.</div>
           )}
         </div>
         <Button variant="ghost" disabled={starting} onClick={() => (clone?.state === "cloning" ? void cancel() : onClose())}>

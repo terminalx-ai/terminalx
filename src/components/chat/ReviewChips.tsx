@@ -29,7 +29,7 @@ export function ReviewChips({ reviews, onShow, onRemove }: {
   const shown = all ? reviews : reviews.slice(0, SHOWN);
   const more = reviews.length - shown.length;
   return (
-    <div data-testid="review-comments-ready" role="group" aria-label="Review comments in this message" className="mb-2 flex max-h-28 min-w-0 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto text-xs text-muted-foreground scrollbar-thin">
+    <div data-testid="review-comments-ready" role="group" aria-label="Review comments in this message" className="mb-2 flex max-h-28 min-w-0 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto text-support text-muted-foreground scrollbar-thin">
       <span className="flex shrink-0 items-center gap-2 pe-1">
         <MessageSquare aria-hidden className="size-3.5 shrink-0 text-mention" />
         {reviews.length} review {reviews.length === 1 ? "comment" : "comments"} ready to send

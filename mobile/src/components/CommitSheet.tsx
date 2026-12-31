@@ -5,6 +5,7 @@
  * `validateCommitInput`, surfaces host pre-commit/refusal errors clearly, and
  * persists the user's Git author identity locally.
  */
+import { typography } from "@mobile/ui/typography";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -496,7 +497,7 @@ const styles = StyleSheet.create({
   headerMeta: { flex: 1, minWidth: 0 },
   title: { fontSize: 17, fontWeight: "600" },
   branchRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 3 },
-  branchText: { fontSize: 13, fontFamily: MONO_FONT, flexShrink: 1 },
+  branchText: { ...typography.code, fontFamily: MONO_FONT, flexShrink: 1 },
   closeButton: {
     width: 32,
     height: 32,
@@ -513,7 +514,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   stagedHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  stagedCount: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  stagedCount: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   statsRow: { flexDirection: "row", gap: 6 },
   statPill: {
     fontSize: 12,
@@ -527,12 +528,12 @@ const styles = StyleSheet.create({
   },
   chipsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   fileChip: { maxWidth: "100%" },
-  fileChipText: { fontSize: 12, fontFamily: MONO_FONT },
-  emptyStagedText: { fontSize: 13 },
+  fileChipText: { ...typography.code, fontFamily: MONO_FONT },
+  emptyStagedText: { ...typography.body },
   fieldGroup: { gap: 6 },
   fieldHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  fieldLabel: { fontSize: 12, fontWeight: "600" },
-  charCount: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  fieldLabel: { ...typography.support, fontWeight: "600" },
+  charCount: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   summaryInput: {
     paddingHorizontal: 14,
     paddingVertical: 11,
@@ -560,13 +561,13 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   errorTextWrap: { flex: 1, minWidth: 0, gap: 2 },
-  errorTitle: { fontSize: 13, fontWeight: "600" },
-  errorBody: { fontSize: 12, lineHeight: 17 },
+  errorTitle: { ...typography.body, fontWeight: "600" },
+  errorBody: { ...typography.support },
   authorSection: { gap: 8 },
   authorRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingHorizontal: 2 },
   authorMeta: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 },
-  authorSummary: { fontSize: 12, flexShrink: 1 },
-  authorAction: { fontSize: 12, fontWeight: "600" },
+  authorSummary: { ...typography.support, flexShrink: 1 },
+  authorAction: { ...typography.support, fontWeight: "600" },
   authorInputs: { gap: 8 },
   authorInput: {
     paddingHorizontal: 12,
@@ -585,7 +586,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 12,
   },
-  cancelText: { fontSize: 15, fontWeight: "600" },
+  cancelText: { ...typography.body, fontWeight: "600" },
   commitButton: {
     flex: 1.5,
     minHeight: 44,
@@ -596,5 +597,5 @@ const styles = StyleSheet.create({
     gap: 7,
     paddingHorizontal: 14,
   },
-  commitText: { fontSize: 15, fontWeight: "600" },
+  commitText: { ...typography.body, fontWeight: "600" },
 });

@@ -86,7 +86,7 @@ function OutgoingItem({ post, author, onRetry, onDiscard }: { post: OutgoingComm
     >
       <UserAvatar user={author} className={cn("mt-0.5", !failed && "opacity-60")} />
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1.5 text-support text-muted-foreground">
           <span className="truncate font-medium text-foreground">{author?.name || author?.login || "You"}</span>
           {failed ? (
             <span className="shrink-0 text-destructive">{posted ? "posted · issue not closed" : "not posted"}</span>
@@ -96,11 +96,11 @@ function OutgoingItem({ post, author, onRetry, onDiscard }: { post: OutgoingComm
             </span>
           )}
         </div>
-        <div className={cn("mt-0.5 text-xs", !failed && !post.posted && "opacity-60")}>
+        <div className={cn("mt-0.5 text-body", !failed && !post.posted && "opacity-60")}>
           <Markdown text={post.body} webLinksOnly remoteImages={false} />
         </div>
         {failed && (
-          <div role="alert" className="mt-1.5 flex flex-wrap items-center gap-2 rounded-md bg-destructive/10 px-2 py-1.5 text-2xs text-destructive">
+          <div role="alert" className="mt-1.5 flex flex-wrap items-center gap-2 rounded-md bg-destructive/10 px-2 py-1.5 text-support text-destructive">
             <span className="min-w-0 flex-1 basis-40">{post.error || "The comment couldn’t be posted."}</span>
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
               <Button variant="ghost" size="xs" onClick={onDiscard}>
@@ -324,7 +324,7 @@ export function IssueCommentComposer({
                   pick(person);
                 }}
                 onMouseEnter={() => setActive(index)}
-                className={cn("flex min-w-0 cursor-default items-center gap-2 px-2 py-1 text-xs", index === active && "bg-veil-strong")}
+                className={cn("flex min-w-0 cursor-default items-center gap-2 px-2 py-1 text-body", index === active && "bg-veil-strong")}
               >
                 <Avatar person={person} className="size-4" />
                 <span className="truncate font-medium">{person.login ?? person.name}</span>

@@ -78,7 +78,7 @@ const STATUS: Record<AgentConfigItem["status"], { label: string; className: stri
 };
 
 function Mark({ className, children }: { className: string; children: ReactNode }) {
-  return <span className={cn("inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-xs font-medium", className)}>{children}</span>;
+  return <span className={cn("inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-body font-medium", className)}>{children}</span>;
 }
 
 function countText(counts: AgentConfigCounts) {
@@ -234,13 +234,13 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
         </button>
         <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1" title={both}>
-          <div className="truncate font-mono text-xs">{item.kind === "command" ? `/${item.name}` : item.name}</div>
+          <div className="truncate font-mono text-code">{item.kind === "command" ? `/${item.name}` : item.name}</div>
           {blocked
-            ? <div className="truncate text-xs text-warning" title={blocked}>{blocked}</div>
-            : <div className="truncate text-xs text-faint">{summary}</div>}
+            ? <div className="truncate text-body text-warning" title={blocked}>{blocked}</div>
+            : <div className="truncate text-support text-faint">{summary}</div>}
         </div>
         <Mark className={STATUS[item.status].className}>{STATUS[item.status].label}</Mark>
-        <span className="w-[118px] shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground">
+        <span className="w-[118px] shrink-0 whitespace-nowrap text-right text-support text-muted-foreground">
           {shownDirection && (flippable
             ? <button type="button" className="rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60" disabled={applying}
                 title={`Click for ${shownDirection === "toCodex" ? "Codex’s" : "Claude’s"} version instead`} onClick={() => flip(item)}>{actionLabel(item, shownDirection)}</button>
@@ -255,8 +255,8 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
     <Dialog open onOpenChange={(open) => { if (!open && !applying) onClose(); }}>
       <DialogContent width="max-w-[640px]" layout="pinned" className="mt-[70px] mb-auto max-h-[calc(100dvh-5.5rem)] p-0" aria-describedby="agent-configs-subtitle" onKeyDown={onKeyDown}>
         <div className="shrink-0 px-5 pb-3 pt-4 pr-12">
-          <DialogTitle className="text-sm font-semibold">Copy between Claude Code and Codex</DialogTitle>
-          <DialogDescription id="agent-configs-subtitle" className="mt-0.5 text-xs text-muted-foreground">
+          <DialogTitle className="text-body font-semibold">Copy between Claude Code and Codex</DialogTitle>
+          <DialogDescription id="agent-configs-subtitle" className="mt-0.5 text-support text-muted-foreground">
             TerminalX reads {claudeFile} and {codexFile}. Nothing is deleted, and each file is backed up before it changes.
           </DialogDescription>
         </div>
@@ -277,17 +277,17 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
         </div>
         <DialogScrollArea role="tabpanel" aria-label={TABS.find((t) => t.kind === tab)?.label} className="min-h-24 px-3 pt-2">
           {loadError ? (
-            <p role="alert" className="break-words px-3 py-2.5 text-xs text-destructive">Could not read the agents’ settings: {loadError}</p>
+            <p role="alert" className="break-words px-3 py-2.5 text-body text-destructive">Could not read the agents’ settings: {loadError}</p>
           ) : !comparison ? (
-            <p role="status" className="px-3 py-2.5 text-xs text-muted-foreground">Reading {claudeFile} and {codexFile}…</p>
+            <p role="status" className="px-3 py-2.5 text-support text-muted-foreground">Reading {claudeFile} and {codexFile}…</p>
           ) : (
             <>
               {comparison.problems.map((problem) => (
-                <p key={problem} role="alert" className="break-words px-3 py-1.5 text-xs text-warning">Could not read {problem}</p>
+                <p key={problem} role="alert" className="break-words px-3 py-1.5 text-body text-warning">Could not read {problem}</p>
               ))}
               <ul>
                 {shown.length ? shown.map(row) : (
-                  <li className="px-3 py-2.5 text-xs text-muted-foreground">
+                  <li className="px-3 py-2.5 text-support text-muted-foreground">
                     {tab === "mcp" ? "Neither agent has an MCP server in its own settings." : tab === "command" ? "Neither agent has a slash command of your own." : "Neither agent has a skill of your own."}
                   </li>
                 )}
@@ -297,14 +297,14 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
         </DialogScrollArea>
         <div className="shrink-0 px-5 pb-4 pt-3">
           <div className="tx-quiet overflow-hidden rounded-lg" data-agent-config-preview>
-            <div className="flex h-8 items-center gap-2 border-b border-hairline px-3 text-xs text-muted-foreground">
+            <div className="flex h-8 items-center gap-2 border-b border-hairline px-3 text-support text-muted-foreground">
               Preview · what will be written
               <span className="ml-auto flex items-center gap-2">
                 {preview && countText(preview.added) && <Mark className="bg-add/12 text-add">+{countText(preview.added)}</Mark>}
                 {preview && countText(preview.replaced) && <Mark className="bg-warning/12 text-warning">{countText(preview.replaced)} replaced</Mark>}
               </span>
             </div>
-            <div className="max-h-52 overflow-auto py-2 font-mono text-xs leading-[19px] scrollbar-thin">
+            <div className="max-h-52 overflow-auto py-2 font-mono text-code leading-[1.4] scrollbar-thin">
               {previewError ? (
                 <p role="alert" className="break-words px-3 font-sans text-destructive">Can’t write this: {previewError}</p>
               ) : !count ? (
@@ -319,7 +319,7 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
               ))}
             </div>
             {preview && preview.notes.length > 0 && !previewError && (
-              <ul className="border-t border-hairline px-3 py-2 text-xs text-muted-foreground" aria-label="What does not carry over">
+              <ul className="border-t border-hairline px-3 py-2 text-support text-muted-foreground" aria-label="What does not carry over">
                 {preview.notes.map((note, index) => (
                   <li key={index}><span className="font-mono">{note.kind === "command" ? `/${note.name}` : note.name}</span>: {note.text}</li>
                 ))}
@@ -327,16 +327,16 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
             )}
           </div>
           {/* The backend says what was written, if anything, before it stopped. */}
-          {applyError && <p role="alert" className="mt-2 break-words text-xs text-destructive">{applyError}</p>}
+          {applyError && <p role="alert" className="mt-2 break-words text-body text-destructive">{applyError}</p>}
           {written && !applyError && (
-            <p role="status" className="mt-2 break-words text-xs text-muted-foreground">
+            <p role="status" className="mt-2 break-words text-support text-muted-foreground">
               Wrote {written.length} {written.length === 1 ? "file" : "files"}.
               {written.some((w) => w.backup) && <> Backups: <span className="font-mono">{written.flatMap((w) => (w.backup ? [w.backup] : [])).join(", ")}</span></>}
             </p>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2 px-5 py-3">
-          <div className="flex items-start gap-2 text-xs text-faint">
+          <div className="flex items-start gap-2 text-support text-faint">
             <Info aria-hidden className="mt-[3px] size-3.5 shrink-0" />
             <div>Agents pick up the change in new tabs.</div>
           </div>
@@ -344,7 +344,7 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
             <Button variant="outline" disabled={applying} onClick={onClose}>Cancel</Button>
             <Button disabled={!ready || applying} onClick={() => void apply()} aria-keyshortcuts="Meta+Enter Control+Enter">
               {applying ? "Applying…" : `Apply ${count} ${count === 1 ? "change" : "changes"}`}
-              <Kbd className="ml-0.5 bg-transparent text-xs text-current opacity-70">{bindingText("mod+enter")}</Kbd>
+              <Kbd className="ml-0.5 bg-transparent text-body text-current opacity-70">{bindingText("mod+enter")}</Kbd>
             </Button>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Platform,
@@ -636,7 +637,7 @@ function AutomationsListScreen() {
 const styles = StyleSheet.create({
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   chip: { minHeight: 32, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 10, paddingLeft: 12, paddingRight: 9 },
-  chipText: { fontSize: 15, fontWeight: "500" },
+  chipText: { ...typography.body, fontWeight: "500" },
   page: {
     flex: 1,
   },

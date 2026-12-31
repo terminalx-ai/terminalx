@@ -84,7 +84,7 @@ export function AppearanceTypographyRows() {
                       }
                     }}
                     placeholder="For example JetBrains Mono"
-                    className="tx-field h-8 min-w-44 flex-1 rounded-[10px] px-3 text-xs text-foreground outline-none placeholder:text-faint"
+                    className="tx-field h-8 min-w-44 flex-1 rounded-[10px] px-3 text-body text-foreground outline-none placeholder:text-faint"
                   />
                   <Button size="sm" variant="outline" onClick={applyCodeCustom}>
                     Apply
@@ -94,7 +94,7 @@ export function AppearanceTypographyRows() {
             </div>
 
             {resolvedCode.missingFont && (
-              <p role="alert" data-testid="code-font-error" className="text-xs text-destructive">
+              <p role="alert" data-testid="code-font-error" className="text-body text-destructive">
                 {missingFontMessage(resolvedCode.missingFont)}
               </p>
             )}
@@ -102,7 +102,7 @@ export function AppearanceTypographyRows() {
             <pre
               data-code-preview=""
               data-testid="code-font-preview"
-              className="tx-quiet overflow-x-auto rounded-lg px-3 py-2 text-xs leading-relaxed text-foreground select-text"
+              className="tx-quiet overflow-x-auto rounded-lg px-3 py-2 text-body leading-relaxed text-foreground select-text"
               style={{
                 fontFamily: resolvedCode.fontFamily,
                 fontFeatureSettings: prefs.codeLigatures ? '"liga" 1, "calt" 1' : '"liga" 0, "calt" 0',
@@ -147,14 +147,14 @@ export function AppearanceTypographyRows() {
                   if (sanitizeFontName(terminalDraft) !== prefs.terminalFont) applyTerminalFont();
                 }}
                 placeholder="Leave empty for Geist Mono"
-                className="tx-field h-8 min-w-0 flex-1 rounded-[10px] px-3 text-xs text-foreground outline-none placeholder:text-faint"
+                className="tx-field h-8 min-w-0 flex-1 rounded-[10px] px-3 text-body text-foreground outline-none placeholder:text-faint"
               />
               <Button size="sm" variant="outline" onClick={applyTerminalFont}>
                 Apply
               </Button>
             </div>
             {resolvedTerminal.missingFont && (
-              <p role="alert" data-testid="terminal-font-error" className="text-xs text-destructive">
+              <p role="alert" data-testid="terminal-font-error" className="text-body text-destructive">
                 {missingFontMessage(resolvedTerminal.missingFont)}
               </p>
             )}
@@ -178,7 +178,7 @@ export function AppearanceTypographyRows() {
                 onChange={(event) => setPrefs({ terminalFontSize: Number(event.target.value) })}
                 className="h-1.5 w-44 accent-accent"
               />
-              <span data-testid="terminal-font-size-value" className="w-10 text-xs tabular-nums text-muted-foreground">
+              <span data-testid="terminal-font-size-value" className="w-10 text-support tabular-nums text-muted-foreground">
                 {prefs.terminalFontSize} px
               </span>
             </div>

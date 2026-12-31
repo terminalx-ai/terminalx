@@ -15,7 +15,7 @@ function PluginDocCodeBlock({ lang, code }: { lang: string; code: string }) {
   };
   return (
     <div className="tx-notice relative my-2 rounded-xl">
-      <pre className="overflow-x-auto px-3.5 py-3 pe-11 font-mono text-xs leading-relaxed text-foreground scrollbar-thin"><code>{code}</code></pre>
+      <pre className="overflow-x-auto px-3.5 py-3 pe-11 font-mono text-code leading-relaxed text-foreground scrollbar-thin"><code>{code}</code></pre>
       <Button variant="ghost" size="icon-xs" className="absolute end-2 top-2" aria-label={copied ? "Copied" : `Copy ${lang || "code"}`} onClick={copy}><CopySwap copied={copied} /></Button>
     </div>
   );

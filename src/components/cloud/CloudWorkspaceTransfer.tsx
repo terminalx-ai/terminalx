@@ -285,8 +285,8 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         <DialogHeader className="mb-0 flex-row items-start gap-3 border-b border-hairline px-5 py-4">
           <Download className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
           <div className="flex min-w-0 flex-col gap-0.5">
-            <DialogTitle className="text-sm font-semibold">Move {workspaceName} to {thisComputer}</DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
+            <DialogTitle className="text-body font-semibold">Move {workspaceName} to {thisComputer}</DialogTitle>
+            <DialogDescription className="text-support text-muted-foreground">
               {[cloud.session.title, cloud.location.provider].filter(Boolean).join(" · ")}
             </DialogDescription>
           </div>
@@ -296,12 +296,12 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         <ol className="flex flex-col gap-4 border-b border-hairline px-5 py-4" aria-label="What moves">
           {steps.map((step, index) => (
             <li key={step.title} className="flex items-start gap-3">
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-[8px] bg-muted text-xs font-medium">
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-[8px] bg-muted text-body font-medium">
                 {imported ? <Check className="size-3.5" aria-label="Done" /> : index + 1}
               </span>
               <div className="flex min-w-0 flex-col">
-                <span className="text-sm">{step.title}</span>
-                <span className="truncate text-xs text-muted-foreground">{step.detail}</span>
+                <span className="text-body">{step.title}</span>
+                <span className="truncate text-support text-muted-foreground">{step.detail}</span>
               </div>
               {index === 2 && !imported && (
                 <Button size="sm" variant="ghost" className="ml-auto h-6 shrink-0" disabled={importing} onClick={() => void chooseProject()}>
@@ -313,7 +313,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         </ol>
         {!imported && (
           <fieldset className="flex flex-col gap-2 px-5 py-4" disabled={importing} aria-labelledby={`${key}-then`}>
-            <p id={`${key}-then`} className="mb-1 text-xs font-medium text-muted-foreground">Then, in the cloud</p>
+            <p id={`${key}-then`} className="mb-1 text-body font-medium text-muted-foreground">Then, in the cloud</p>
             {([
               ...(mayArchive ? [["archive", `Archive ${workspaceName}`, archiveDetail] as const] : []),
               ["keep", "Keep it running", "Both copies exist; changes don't sync between them."] as const,
@@ -331,15 +331,15 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
                   <span aria-hidden className="pointer-events-none absolute size-2 rounded-full bg-accent opacity-0 transition-opacity peer-checked:opacity-100" />
                 </span>
                 <span className="flex flex-col">
-                  <span className="text-sm">{title}</span>
-                  <span className="text-xs text-muted-foreground">{detail}</span>
+                  <span className="text-body">{title}</span>
+                  <span className="text-support text-muted-foreground">{detail}</span>
                 </span>
               </label>
             ))}
           </fieldset>
         )}
         {state.confirming && !imported && (
-          <div ref={confirmation} role="alert" className="mx-5 mb-4 rounded-lg px-3 py-2.5 text-sm bg-destructive/8">
+          <div ref={confirmation} role="alert" className="mx-5 mb-4 rounded-lg px-3 py-2.5 text-body bg-destructive/8">
             {leftBehind === null
               ? `This runtime cannot say what the move leaves behind: uncommitted files, other agent tabs and notes stay in the cloud. Archiving ${workspaceName} deletes them after 30 days.`
               : `The move does not carry ${leftBehind.join(", ")}. Archiving ${workspaceName} deletes them after 30 days.`}
@@ -347,7 +347,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         )}
         {!imported && editors && (
           <div className="flex flex-col gap-2 px-5 pb-4">
-            <p className="text-xs font-medium text-muted-foreground">Or keep it in the cloud and open it in an editor</p>
+            <p className="text-body font-medium text-muted-foreground">Or keep it in the cloud and open it in an editor</p>
             <div className="grid grid-cols-3 gap-2">
               {SSH_EDITORS.map(({ id, label }) => (
                 <Button key={id} variant="outline" className="h-auto justify-between py-2" disabled={importing || editorOpening}
@@ -358,13 +358,13 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
                 </Button>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground">{forwardingNote}</p>
+            <p className="text-support text-muted-foreground">{forwardingNote}</p>
             <EditorOpenStatus state={editorState} onCancel={() => cancelEditorOpen(workspaceId)} />
           </div>
         )}
         {importing && progress && progress.totalBytes > 0 && (
           <div className="flex flex-col gap-1.5 px-5 pt-3" role="status" data-testid="cloud-transfer-progress">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <div className="flex items-center justify-between text-support text-muted-foreground">
               <span>Transferring {progress.part === "bundle" ? "Git bundle" : "conversation"}…</span>
               <span className="font-mono tabular-nums">
                 {formatBytes(progress.bytes)} / {formatBytes(progress.totalBytes)}
@@ -378,11 +378,11 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
             </div>
           </div>
         )}
-        {notice && <p role="status" className="px-5 pt-3 text-sm">{notice}</p>}
-        {imported && !localAvailable && <p role="status" className="px-5 pt-3 text-sm">The moved local session is no longer available.</p>}
+        {notice && <p role="status" className="px-5 pt-3 text-body">{notice}</p>}
+        {imported && !localAvailable && <p role="status" className="px-5 pt-3 text-body">The moved local session is no longer available.</p>}
         </DialogScrollArea>
         <DialogFooter className="mt-0 items-center border-t border-hairline px-5 py-3">
-          <span className="mr-auto text-xs text-muted-foreground">
+          <span className="mr-auto text-support text-muted-foreground">
             {uncommitted === null ? "Uncommitted files stay in the cloud"
               : uncommitted === 0 ? "Uncommitted files: none"
               : `Uncommitted files: ${uncommitted} (they stay in the cloud)`}

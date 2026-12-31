@@ -31,7 +31,7 @@ const TONES = {
   neutral: "bg-veil-strong text-muted-foreground",
 } as const;
 const BADGE_ICONS = { managed: Lock, project: FolderGit2, overridesProject: UserRound, yours: UserRound } as const;
-const badgeClass = "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-xs font-normal [&_svg]:size-3 [&_svg]:shrink-0";
+const badgeClass = "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-dense font-normal [&_svg]:size-3 [&_svg]:shrink-0";
 
 /** A source badge; with `onClick` it is the button that opens "Where this value comes from". */
 export function SourceBadge({ kind, label, ...button }: { kind: SourceBadgeKind; label?: string } & ComponentProps<"button">) {
@@ -123,7 +123,7 @@ export function OpenSettingsFileButton({ projectPath }: { projectPath?: string |
   const reveal = () => void prepare().then(() => revealSettingsPath(current.path, current.displayPath), (error: unknown) => showError(`Couldn’t create ${current.displayPath}`, error));
   const copy = () => void copyText(current.path).catch((error: unknown) => showError("Couldn’t copy the path", error));
   const openIn = (index: number) => { const app = OPEN_IN[index]; if (!app) return; if (app.editor) open(current, app.editor); else reveal(); };
-  const part = "inline-flex h-7 shrink-0 items-center whitespace-nowrap text-xs outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
+  const part = "inline-flex h-7 shrink-0 items-center whitespace-nowrap text-body outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const targets = [user, ...ordered];
   return <div data-open-settings-file="" className={cn("flex min-w-0 items-stretch overflow-hidden rounded-control", broken ? "text-destructive" : "text-foreground", menu && "bg-surface-hover")}>
     <button type="button" onClick={() => open(current)} className={cn(part, "min-w-0 gap-1.5 px-2.5 [&_svg]:size-3.5 [&_svg]:shrink-0")}>
@@ -149,7 +149,7 @@ export function OpenSettingsFileButton({ projectPath }: { projectPath?: string |
           const Icon = target.icon;
           return <DropdownMenuItem key={target.key} disabled={!target.exists} data-current={target === current ? "" : undefined} onSelect={() => open(target)} className="items-start data-current:bg-selected">
             <Icon className="mt-0.5" />
-            <span className="flex min-w-0 flex-col"><span>{target.title}</span><span className="truncate text-xs text-faint">{target.detail}</span></span>
+            <span className="flex min-w-0 flex-col"><span>{target.title}</span><span className="truncate text-support text-faint">{target.detail}</span></span>
           </DropdownMenuItem>;
         })}
         <DropdownMenuSeparator />
@@ -159,11 +159,11 @@ export function OpenSettingsFileButton({ projectPath }: { projectPath?: string |
           return <DropdownMenuItem key={app.label} onSelect={() => openIn(index)}>
             <span aria-hidden className="grid size-[18px] shrink-0 place-items-center rounded-[4px] bg-veil-strong"><Icon className={cn("size-[11px]!", app.tone)} /></span>
             {app.label}
-            <span aria-hidden className="ml-auto pl-4 text-xs text-faint">{index + 1}</span>
+            <span aria-hidden className="ml-auto pl-4 text-support text-faint">{index + 1}</span>
           </DropdownMenuItem>;
         })}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={copy}><Copy />Copy path<kbd aria-hidden className="ml-auto rounded border border-hairline px-1 font-sans text-xs text-faint">{bindingText("mod+shift+c")}</kbd></DropdownMenuItem>
+        <DropdownMenuItem onSelect={copy}><Copy />Copy path<kbd aria-hidden className="ml-auto rounded border border-hairline px-1 font-sans text-support text-faint">{bindingText("mod+shift+c")}</kbd></DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   </div>;
@@ -251,9 +251,9 @@ export const LAYERED_BADGES: readonly SourceBadgeKind[] = ["managed", "project",
 export function BadgeLegend({ kinds }: { kinds: readonly SourceBadgeKind[] }) {
   if (!kinds.length) return null;
   return <section aria-label="Badges" className="tx-card-calm mt-8 p-4">
-    <h3 className="mb-2.5 text-xs font-medium text-faint">Badges</h3>
+    <h3 className="mb-2.5 text-body font-medium text-faint">Badges</h3>
     <ul className="flex flex-col gap-2">
-      {kinds.map((kind) => <li key={kind} className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><SourceBadge kind={kind} />{LEGEND[kind]}</li>)}
+      {kinds.map((kind) => <li key={kind} className="flex flex-wrap items-center gap-2 text-support text-muted-foreground"><SourceBadge kind={kind} />{LEGEND[kind]}</li>)}
     </ul>
   </section>;
 }

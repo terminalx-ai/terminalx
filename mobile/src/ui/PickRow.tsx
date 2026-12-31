@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ChevronRight } from "lucide-react-native";
 import { Card } from "./primitives";
@@ -72,7 +73,7 @@ export function AgentSettingsRows({ agent, model, effort, mode, onAgent, onModel
 const styles = StyleSheet.create({
   row: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 9 },
   label: { fontSize: 16, lineHeight: 21 },
-  value: { flex: 1, fontSize: 15, lineHeight: 20, textAlign: "right" },
+  value: { flex: 1, ...typography.body, textAlign: "right" },
   stack: { flex: 1, minWidth: 0, gap: 2 },
-  stackValue: { fontSize: 15, lineHeight: 20 },
+  stackValue: { ...typography.body },
 });

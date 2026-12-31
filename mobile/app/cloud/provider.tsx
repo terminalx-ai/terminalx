@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useMemo, useRef, useState } from "react";
 import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -473,17 +474,17 @@ export function DisconnectProviderSheet({
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  help: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  help: { ...typography.body, marginHorizontal: 4 },
   retry: { paddingHorizontal: 8 },
   about: { flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
   aboutBody: { flex: 1, minWidth: 0 },
   aboutTitleRow: { flexDirection: "row", justifyContent: "flex-end" },
   fieldCountBadge: { marginBottom: 4 },
-  fieldCountText: { fontSize: 12, fontWeight: "600" },
-  description: { fontSize: 15, lineHeight: 21 },
-  billing: { fontSize: 13, lineHeight: 18, marginTop: 4 },
+  fieldCountText: { ...typography.support, fontWeight: "600" },
+  description: { ...typography.support },
+  billing: { ...typography.body, marginTop: 4 },
   fact: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 10 },
-  factText: { flex: 1, fontSize: 15, lineHeight: 20 },
+  factText: { flex: 1, ...typography.body },
   sheet: { flex: 1, paddingHorizontal: 16, gap: 14 },
   sheetHeader: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
   sheetTitle: { fontSize: 20, fontWeight: "600" },
@@ -491,7 +492,7 @@ const styles = StyleSheet.create({
   optionRow: { flexDirection: "row", alignItems: "flex-start", gap: 12, padding: 14 },
   optionCopy: { flex: 1, minWidth: 0 },
   optionTitleRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
-  optionTitle: { fontSize: 15, fontWeight: "600" },
+  optionTitle: { ...typography.body, fontWeight: "600" },
   recommendedBadge: {  },
-  recommendedText: { fontSize: 12, fontWeight: "600" },
+  recommendedText: { ...typography.support, fontWeight: "600" },
 });

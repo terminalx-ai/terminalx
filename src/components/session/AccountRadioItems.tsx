@@ -10,7 +10,7 @@ export function AccountRadioItems({ accounts, value, onValueChange }: { accounts
         return (
           <DropdownMenuRadioItem key={option.id} value={option.id} disabled={option.missing} className="whitespace-normal">
             <span className="min-w-0 truncate">{option.label}</span>
-            {note ? <span className="ml-auto pl-3 text-xs text-faint">{note}</span> : null}
+            {note ? <span className="ml-auto pl-3 text-support text-faint">{note}</span> : null}
           </DropdownMenuRadioItem>
         );
       })}

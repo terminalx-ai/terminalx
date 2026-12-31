@@ -40,7 +40,7 @@ const TONE: Record<FactTone, string> = { good: "text-success", bad: "text-destru
 /** The facts, each a few words, on as many lines as they need: none is cut, since each may be the one that decides. */
 function Facts({ facts }: { facts: readonly Fact[] }) {
   return (
-    <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground" data-testid="desk-facts">
+    <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-support text-muted-foreground" data-testid="desk-facts">
       {facts.map((fact) => <li key={fact.id} title={fact.detail} data-fact={fact.id} className={cn("[overflow-wrap:anywhere]", TONE[fact.tone])}>{fact.text}</li>)}
     </ul>
   );
@@ -190,8 +190,8 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
         <div className={cn("min-h-0 min-w-0", closing && "overflow-hidden")}>
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-3.5">
             <span aria-hidden className="flex h-4 w-4 shrink-0 items-center justify-center">{harness && <AgentMark id={harness} decorative className="size-4" />}</span>
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground">{name}</span>
-            <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">{done?.ok && <span className="shrink-0 text-success"><DrawnTick /></span>}{done?.ok ? done.text : "No longer waiting"}</p>
+            <span className="min-w-0 flex-1 truncate text-body font-medium text-muted-foreground">{name}</span>
+            <p role="status" className="flex items-center gap-1.5 text-support text-muted-foreground [overflow-wrap:anywhere]">{done?.ok && <span className="shrink-0 text-success"><DrawnTick /></span>}{done?.ok ? done.text : "No longer waiting"}</p>
             <Button size="sm" variant="ghost" aria-label={`Open ${name}`} onClick={review}>Open</Button>
           </div>
         </div>
@@ -209,8 +209,8 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
         <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
           <div className="flex min-w-0 flex-1 basis-60 flex-col gap-1">
             <button type="button" data-desk-open onClick={review}
-              className="w-fit max-w-full truncate rounded-md text-start text-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">{name}</button>
-            <p className="min-w-0 truncate text-xs text-muted-foreground">
+              className="w-fit max-w-full truncate rounded-md text-start text-body font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">{name}</button>
+            <p className="min-w-0 truncate text-support text-muted-foreground">
               {number !== null ? `PR #${number}` : waitText(thing.at || null, context.now) === "Just now" ? "Just now" : `${waitText(thing.at || null, context.now) ?? "Some time"} ago`}
               {session && <Whereabouts session={session} context={context} />}
               {!session && view && <span> · {context.placeName(view.ticket.place)}</span>}
@@ -231,9 +231,9 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
           </div>
         </div>
         <Facts facts={facts} />
-        {summary && <p className="line-clamp-2 text-xs text-muted-foreground [overflow-wrap:anywhere]" title={summary} data-testid="desk-claim">{harness ? agentName(harness) : "The agent"} says: {summary}</p>}
-        {error && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]" title={error}>GitHub could not be read just now, so this may be old. Merging waits until it answers.</p>}
-        {done && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">Not merged: {done.text}</p>}
+        {summary && <p className="line-clamp-2 text-support text-muted-foreground [overflow-wrap:anywhere]" title={summary} data-testid="desk-claim">{harness ? agentName(harness) : "The agent"} says: {summary}</p>}
+        {error && <p className="text-support text-muted-foreground [overflow-wrap:anywhere]" title={error}>GitHub could not be read just now, so this may be old. Merging waits until it answers.</p>}
+        {done && <p role="alert" className="text-body text-destructive [overflow-wrap:anywhere]">Not merged: {done.text}</p>}
         {proving && pr && target && local && (
           <Suspense fallback={null}>
             <VerifyPrCard repoSlug={target.repoSlug} githubHost={target.githubHost} prNumber={pr.number} branch={pr.head} headSha={pr.headSha ?? ""} workspaceDir={local.cwd}

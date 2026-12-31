@@ -311,7 +311,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
         providersError ? (
           <Notice tone="failed" title="The providers could not be read" action={<Button size="sm" variant="secondary" onClick={() => void loadProviders()}>Try again</Button>}>{providersError}</Notice>
         ) : (
-          <div className="tx-late flex items-center gap-2 text-xs text-muted-foreground" role="status">
+          <div className="tx-late flex items-center gap-2 text-support text-muted-foreground" role="status">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading compute providers…
           </div>
         )
@@ -343,15 +343,15 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 <span className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-center gap-x-2">
                     <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="text-sm font-medium">{cloudProviderLabel(item)}</span>
+                    <span className="text-body font-medium">{cloudProviderLabel(item)}</span>
                     {cloudProviderIsPlatform(item) && (
-                      <span className="text-xs text-muted-foreground" data-testid={`cloud-setup-managed-badge-${item.id}`}>Managed · No cloud account needed</span>
+                      <span className="text-support text-muted-foreground" data-testid={`cloud-setup-managed-badge-${item.id}`}>Managed · No cloud account needed</span>
                     )}
                     {state && <StateWord tone="attention">{state.label}</StateWord>}
                   </span>
-                  {itemCopy && <span className="mt-0.5 block text-xs text-muted-foreground">{itemCopy.description}</span>}
+                  {itemCopy && <span className="mt-0.5 block text-support text-muted-foreground">{itemCopy.description}</span>}
                 </span>
-                {itemCopy && <span className="mt-0.5 shrink-0 text-xs text-faint max-sm:hidden">{itemCopy.billing}</span>}
+                {itemCopy && <span className="mt-0.5 shrink-0 text-support text-faint max-sm:hidden">{itemCopy.billing}</span>}
               </label>
             );
           })}
@@ -362,15 +362,15 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
         <>
           <div className="mt-8">
               <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-sm font-medium">{platform ? "Connection" : copy?.credentialFields.map((field) => field.label).join(" · ") || `${cloudProviderLabel(provider)} API token`}</span>
+                <span className="text-body font-medium">{platform ? "Connection" : copy?.credentialFields.map((field) => field.label).join(" · ") || `${cloudProviderLabel(provider)} API token`}</span>
                 {/* Replacing the key is a link on the field's own line, not a row of its own (12.03). A platform provider has no key to replace. */}
                 {!platform && manage && connection && !entering && !disconnecting && (
-                  <button type="button" className="text-xs text-muted-foreground hover:text-foreground hover:underline disabled:opacity-60" disabled={Boolean(busy)} onClick={() => setReplacing(true)}>
+                  <button type="button" className="text-body text-muted-foreground hover:text-foreground hover:underline disabled:opacity-60" disabled={Boolean(busy)} onClick={() => setReplacing(true)}>
                     Replace key
                   </button>
                 )}
               </div>
-              <div className="flex min-h-7 min-w-0 items-center gap-2 text-sm" data-testid="cloud-setup-provider-connection">
+              <div className="flex min-h-7 min-w-0 items-center gap-2 text-body" data-testid="cloud-setup-provider-connection">
                 {platform ? (
                   // The connected row without a key: there is none to show, replace or remove.
                   <>
@@ -387,7 +387,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                   </span>
                 ) : connection && connection.state !== "not-connected" ? (
                   <>
-                    <span className="truncate font-mono text-xs text-muted-foreground">
+                    <span className="truncate font-mono text-code text-muted-foreground">
                       {"•".repeat(12)}
                       {connection.credentialFingerprint?.slice(-4) ?? ""}
                     </span>
@@ -405,19 +405,19 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 copy?.credentialFields
                   .filter((field) => field.helpUrl?.startsWith("https://"))
                   .map((field) => (
-                    <button key={field.name} type="button" className="mt-1 inline-block text-xs text-link hover:underline" onClick={() => void openExternalWebUrl(field.helpUrl!).catch(() => undefined)}>
+                    <button key={field.name} type="button" className="mt-1 inline-block text-body text-link hover:underline" onClick={() => void openExternalWebUrl(field.helpUrl!).catch(() => undefined)}>
                       Where to get the {field.label}
                     </button>
                   ))}
           </div>
 
           {disconnecting && (
-            <p className="mt-2 text-xs text-warning" role="status">
+            <p className="mt-2 text-body text-warning" role="status">
               A disconnect of {provider.displayName} is under way, so no new machine can start on it. Manage it in Settings.
             </p>
           )}
           {platform && !connected && (
-            <p className="mt-2 text-xs text-warning" role="status" data-testid="cloud-setup-provider-platform-attention">
+            <p className="mt-2 text-body text-warning" role="status" data-testid="cloud-setup-provider-platform-attention">
               {provider.displayName} isn't available to {organization.name} right now. TerminalX provides it, so there is no key to replace here. Check again later, or contact TerminalX support.
             </p>
           )}
@@ -430,19 +430,19 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
             </div>
           )}
           {connection && !manage && (
-            <p className="mt-2 text-xs text-muted-foreground">
+            <p className="mt-2 text-support text-muted-foreground">
               {connected ? "Organization owners and administrators manage provider keys." : `Ask an owner or administrator of ${organization.name} to connect ${provider.displayName}.`}
             </p>
           )}
           {entering && connection && (
             <div className="mt-3" data-testid="cloud-setup-provider-connect">
-              <p className="text-xs text-muted-foreground">
+              <p className="text-support text-muted-foreground">
                 A secure system dialog asks for the key, so it never passes through this window. It is saved only after {provider.displayName} accepts it
                 {connection.state !== "not-connected" ? ", and only for the same provider account" : ""}.
               </p>
               {!hasSecureDialog && (
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <p role="note" className="text-xs text-warning">{SECURE_DIALOG_OFF}</p>
+                  <p role="note" className="text-body text-warning">{SECURE_DIALOG_OFF}</p>
                   <Button
                     type="button"
                     size="xs"
@@ -458,7 +458,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 disabled={busy === "connect"}
                 onChange={setConsented}
                 label={`I understand ${provider.displayName} bills ${organization.name}'s provider account directly`}
-                className="mt-2.5 items-start gap-2 text-xs text-foreground [&>span:first-child]:mt-[3px]"
+                className="mt-2.5 items-start gap-2 text-body text-foreground [&>span:first-child]:mt-[3px]"
               >
                 <span>
                   I understand {provider.displayName} bills {organization.name}'s provider account directly, and that everyone in {organization.name} can start VMs with this connection.
@@ -485,14 +485,14 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
           )}
           <StepError>{error}</StepError>
           {notice && !error && (
-            <p role="status" className="mt-2 text-xs text-muted-foreground">
+            <p role="status" className="mt-2 text-support text-muted-foreground">
               {notice}
             </p>
           )}
 
-          {(connected || setupError) && <div className="mt-8 mb-1 text-sm font-medium">
+          {(connected || setupError) && <div className="mt-8 mb-1 text-body font-medium">
             Machine size
-            {offered && <span className="text-xs font-normal text-faint"> · {offered.pricing === "provider-rate" ? `prices from ${provider.displayName}` : "estimated prices"}</span>}
+            {offered && <span className="text-support font-normal text-faint"> · {offered.pricing === "provider-rate" ? `prices from ${provider.displayName}` : "estimated prices"}</span>}
           </div>}
           {offered ? (
             offered.machineClasses.length ? (
@@ -516,12 +516,12 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                         onChange={() => onRecord({ ...record, machine: { ...(machine ?? { provider: provider.id }), provider: provider.id, ...(locationId ? { locationId } : {}), machineClassId: item.id } })}
                       />
                       <RadioMark on={current} />
-                      <span className="min-w-0 flex-1 truncate text-sm">
+                      <span className="min-w-0 flex-1 truncate text-body">
                         <span className="font-medium">{item.label}</span>
-                        <span className="ms-2 text-xs text-muted-foreground">{item.vcpu} vCPU · {gigabytes(item.memoryMiB)} · {item.diskGiB} GB disk</span>
+                        <span className="ms-2 text-support text-muted-foreground">{item.vcpu} vCPU · {gigabytes(item.memoryMiB)} · {item.diskGiB} GB disk</span>
                       </span>
-                      {item.id === offered.defaults.machineClassId && <span className="shrink-0 text-xs text-muted-foreground">Recommended</span>}
-                      <span className="w-28 shrink-0 text-end text-xs text-muted-foreground tabular-nums">
+                      {item.id === offered.defaults.machineClassId && <span className="shrink-0 text-support text-muted-foreground">Recommended</span>}
+                      <span className="w-28 shrink-0 text-end text-support text-muted-foreground tabular-nums">
                         {item.activeHourlyMicros === null ? "price unavailable" : `${hourly(item.activeHourlyMicros, offered.currency)} / h`}
                       </span>
                     </label>
@@ -529,10 +529,10 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 })}
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">{provider.displayName} offers no machine sizes right now.</p>
+              <p className="text-body text-muted-foreground">{provider.displayName} offers no machine sizes right now.</p>
             )
           ) : (
-            <div className="mt-1 text-xs text-muted-foreground">
+            <div className="mt-1 text-support text-muted-foreground">
               {setupError ? (
                 <Notice tone="failed" title="Regions and sizes could not be read" action={<Button size="sm" variant="secondary" onClick={() => setReload((count) => count + 1)}>Try again</Button>}>{setupError}</Notice>
               ) : connected ? (
@@ -556,7 +556,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
               <OnyxSelect
                 id="cloud-setup-region"
                 aria-label="Region"
-                className="h-9 w-full max-w-72 px-3 text-sm"
+                className="h-9 w-full max-w-72 px-3 text-body"
                 disabled={!offered || provider.capabilities.locationSelection === "automatic" || busy === "save"}
                 value={locationId ?? ""}
                 placeholder={connected ? "Loading…" : platform ? "Unavailable" : "After connecting"}
@@ -623,9 +623,9 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
             </div>
           </div>
         </div>
-        <div className="flex h-9 items-center gap-2 text-xs" data-testid="cloud-setup-computer-chip">
+        <div className="flex h-9 items-center gap-2 text-body" data-testid="cloud-setup-computer-chip">
           <span className="text-faint">Shows as</span>
-          <span className="flex h-6 items-center gap-1.5 rounded-md px-2 text-xs" style={{ background: `color-mix(in oklab, ${shownCss} 15%, transparent)`, color: shownCss }}>
+          <span className="flex h-6 items-center gap-1.5 rounded-md px-2 text-dense" style={{ background: `color-mix(in oklab, ${shownCss} 15%, transparent)`, color: shownCss }}>
             <span aria-hidden className="size-2 rounded-full" style={{ background: shownCss }} />
             {name || initialName}
           </span>
@@ -633,7 +633,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
       </div>
       {/* The "Shows as" chip already says how everyone sees the name (12.03); a line shows only for a rule or a restriction. */}
       {(!canEdit || !nameValid) && (
-        <p id="cloud-setup-computer-name-help" className={cn("mt-1.5 text-xs", canEdit ? "text-destructive" : "text-faint")}>
+        <p id="cloud-setup-computer-name-help" className={cn("mt-1.5 text-body", canEdit ? "text-destructive" : "text-faint")}>
           {!canEdit ? `Owners and admins of ${organization.name} choose the computer's name and colour.` : NAME_RULE}
         </p>
       )}
@@ -641,7 +641,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
       </div>
 
       {((idleMinutes > 0 && provider?.capabilities.suspend) || billed) && (
-        <p className="mt-3 text-xs leading-[18px] text-faint">
+        <p className="mt-3 text-support leading-[1.4] text-faint">
           {idleMinutes > 0 && provider?.capabilities.suspend ? `Idle VMs sleep after ${idleMinutes} minutes. ` : ""}
           {billed ? "Stopped disks and snapshots keep charging until they're deleted, and provider bills can arrive late." : ""}
         </p>

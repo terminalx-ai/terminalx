@@ -87,7 +87,7 @@ export function SessionCardBody({ title, facts, notes = [] }: { title: string; f
   return (
     <div className="flex flex-col gap-2.5 p-3">
       <div>
-        <span className="block min-w-0 break-words text-sm font-medium">{title}</span>
+        <span className="block min-w-0 break-words text-body font-medium">{title}</span>
         {status && <span data-card-fact="status" className="mt-0.5 block text-muted-foreground">{status.value}</span>}
       </div>
       {rest.length > 0 && (
@@ -123,7 +123,7 @@ export function SessionHoverCard({ title, facts, notes, children }: { title: str
     // would stay over the row's own buttons, which lie on that way, and keep their tips from showing.
     <Tooltip delayDuration={450} disableHoverableContent onOpenChange={(open) => { if (open) setOffset(besideSidebar(trigger.current)); }}>
       <TooltipTrigger asChild ref={trigger as Ref<HTMLButtonElement>}>{children}</TooltipTrigger>
-      <TooltipContent side="right" align="start" sideOffset={offset.side} alignOffset={offset.align} className="block w-[280px] p-0 text-xs" data-testid="session-hover">
+      <TooltipContent side="right" align="start" sideOffset={offset.side} alignOffset={offset.align} className="block w-[280px] p-0 text-body" data-testid="session-hover">
         <OpenCardBody title={title} facts={facts} notes={notes} />
       </TooltipContent>
     </Tooltip>

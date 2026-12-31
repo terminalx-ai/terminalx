@@ -22,11 +22,11 @@ function Service({ name, state, statusId, children, actions, below, ...props }: 
     <div {...props} className="py-3 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 basis-64">
-          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm font-medium text-foreground">
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body font-medium text-foreground">
             {name}
             <span data-testid={statusId}><StateWord tone={state.tone} live={state.live}>{state.label}</StateWord></span>
           </p>
-          {children && <div className="mt-0.5 text-xs text-muted-foreground">{children}</div>}
+          {children && <div className="mt-0.5 text-support text-muted-foreground">{children}</div>}
         </div>
         {actions && <div className="flex flex-wrap items-center gap-1.5">{actions}</div>}
       </div>
@@ -35,7 +35,7 @@ function Service({ name, state, statusId, children, actions, below, ...props }: 
   );
 }
 
-const Failure = ({ children }: { children: ReactNode }) => <p role="alert" className="mt-2 break-words text-xs text-destructive">{children}</p>;
+const Failure = ({ children }: { children: ReactNode }) => <p role="alert" className="mt-2 break-words text-body text-destructive">{children}</p>;
 
 /** Sign-in through the browser, with every account that is connected. The tokens stay in this computer's key store. */
 export function PluginAuthCard({ auth, pluginTitle, added, accounts, signingIn, authError, onAdd, onSignIn, onSetAccountLabel, onSignOutAccount }: {
@@ -73,7 +73,7 @@ export function PluginAuthCard({ auth, pluginTitle, added, accounts, signingIn, 
         {signedIn && (
           <ul className="mt-2 flex flex-col divide-y divide-hairline">
             {accounts.map((entry) => (
-              <li key={entry.email} data-testid="plugin-account-row" className="flex min-h-10 flex-wrap items-center justify-between gap-2 py-1.5 text-sm">
+              <li key={entry.email} data-testid="plugin-account-row" className="flex min-h-10 flex-wrap items-center justify-between gap-2 py-1.5 text-body">
                 <span className="min-w-0 truncate text-foreground">{entry.email}{entry.label && <span className="text-muted-foreground"> · {entry.label}</span>}</span>
                 {editing === entry.email ? (
                   <form
@@ -91,7 +91,7 @@ export function PluginAuthCard({ auth, pluginTitle, added, accounts, signingIn, 
                       onChange={(event) => setLabel(event.target.value)}
                       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); event.preventDefault(); setEditing(null); } }}
                       placeholder="Work, personal"
-                      className="tx-field h-7 w-36 rounded-[9px] bg-transparent px-2.5 text-xs text-foreground outline-none placeholder:text-faint"
+                      className="tx-field h-7 w-36 rounded-[9px] bg-transparent px-2.5 text-body text-foreground outline-none placeholder:text-faint"
                     />
                     <Button type="submit" size="sm" variant="secondary">Save</Button>
                     <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
@@ -108,7 +108,7 @@ export function PluginAuthCard({ auth, pluginTitle, added, accounts, signingIn, 
         )}
         <Fold className="mt-2" label="What it may reach">
           <Facts
-            className="py-2 text-xs"
+            className="py-2 text-body"
             facts={[
               { label: "Used for", value: auth.usedFor },
               { label: "Sent only to", value: auth.domains.join(", ") },
@@ -165,7 +165,7 @@ export function PluginMcpCard({ item, mcpRow, mcpStatus, busy, error, onAdd, onS
         <Button variant="secondary" size="sm" busy={busy} onClick={onAdd}>Connect</Button>
       </>}
       below={<>
-        {silent && <p className="mt-1.5 text-xs text-warning">{silent}</p>}
+        {silent && <p className="mt-1.5 text-body text-warning">{silent}</p>}
         {error && <Failure>{error}</Failure>}
       </>}
     >
@@ -194,7 +194,7 @@ export function PluginApiKeyCard({ spec, saved, busy, onSave, onRemove }: {
       name={spec.label}
       state={saved ? { label: "Connected", tone: "done" } : { label: "No key", tone: "neutral" }}
       actions={saved ? <>
-        <span className="font-mono text-xs text-muted-foreground">{saved.maskedKey}</span>
+        <span className="font-mono text-code text-muted-foreground">{saved.maskedKey}</span>
         <Button variant="ghost" size="sm" disabled={busy} onClick={() => onRemove(spec.providerId)}>Remove key</Button>
       </> : (
         <form className="flex items-center gap-1.5" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
@@ -205,7 +205,7 @@ export function PluginApiKeyCard({ spec, saved, busy, onSave, onRemove }: {
             placeholder="Paste key"
             aria-label={`Paste ${spec.label} API key`}
             disabled={busy}
-            className="tx-field h-7 w-40 rounded-[9px] bg-transparent px-2.5 text-xs text-foreground outline-none placeholder:text-faint disabled:opacity-50"
+            className="tx-field h-7 w-40 rounded-[9px] bg-transparent px-2.5 text-body text-foreground outline-none placeholder:text-faint disabled:opacity-50"
           />
           <Button type="submit" variant="secondary" size="sm" busy={busy} disabled={!draft.trim()}>Save key</Button>
         </form>

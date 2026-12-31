@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -245,7 +246,7 @@ const styles = StyleSheet.create({
   },
   headerText: { flex: 1, gap: 2 },
   title: { fontSize: 16, fontWeight: "600" },
-  sub: { fontSize: 12 },
+  sub: { ...typography.support },
   closeBtn: {
     width: 34,
     height: 34,
@@ -254,7 +255,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   body: { padding: 14, gap: 10 },
-  error: { fontSize: 13 },
+  error: { ...typography.body },
   row: {
     flexDirection: "row",
     alignItems: "center",
@@ -263,15 +264,15 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   rowText: { flex: 1, gap: 2 },
-  rowTitle: { fontSize: 15, fontWeight: "600" },
-  rowSub: { fontSize: 12 },
+  rowTitle: { ...typography.body, fontWeight: "600" },
+  rowSub: { ...typography.support },
   moveList: { gap: 8, paddingVertical: 4 },
   moveOption: {
     padding: 10,
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  moveLabel: { fontSize: 15, fontWeight: "600" },
+  moveLabel: { ...typography.body, fontWeight: "600" },
   dangerPanel: {
     borderRadius: 14,
     borderWidth: 1,
@@ -279,8 +280,8 @@ const styles = StyleSheet.create({
     gap: 12,
     marginTop: 4,
   },
-  dangerTitle: { fontSize: 15, fontWeight: "600" },
-  dangerSub: { fontSize: 13, lineHeight: 18 },
+  dangerTitle: { ...typography.body, fontWeight: "600" },
+  dangerSub: { ...typography.body },
   dangerActions: { flexDirection: "row", gap: 8 },
   grow: { flex: 1 },
 });

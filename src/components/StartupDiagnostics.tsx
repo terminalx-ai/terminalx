@@ -98,51 +98,51 @@ export function StartupDiagnostics() {
           <DialogTitle>Local startup diagnostics</DialogTitle>
           <DialogDescription>Whether programs start as they should on {thisComputer}, and a report you can save. Nothing is sent from here.</DialogDescription>
         </DialogHeader>
-        <div className="space-y-6 text-sm">
+        <div className="space-y-6 text-body">
           {error && <p role="alert" className="text-destructive">{error}</p>}
           {!state ? <p role="status" className="flex items-center gap-2 text-muted-foreground"><ProcessingMark decorative />Reading what has started…</p> : incident ? (
             <section aria-label="Incident details" className="space-y-4">
               <div className="space-y-1.5">
-                <StateWord tone="attention" live={incident.escalatedAt === null} className="text-sm">{incident.escalatedAt !== null ? "Needs attention" : "May be stuck"}</StateWord>
+                <StateWord tone="attention" live={incident.escalatedAt === null} className="text-body">{incident.escalatedAt !== null ? "Needs attention" : "May be stuck"}</StateWord>
                 <p role="note" aria-label="Still held">{incident.dismissed ? "The banner is hidden, but nothing was released. " : ""}Still held until this incident recovers: new heavy local validation on {thisComputer}, and the checks of {incident.blockedPipelines.length} {incident.blockedPipelines.length === 1 ? "pipeline" : "pipelines"}.{waits > 0 ? ` Recovery also waits on ${waits} permission ${waits === 1 ? "prompt" : "prompts"} in the affected panes or in new launches; answer ${waits === 1 ? "it" : "them"} yourself.` : ""}</p>
-                {incident.dismissed && <p className="text-xs text-muted-foreground">The banner comes back if this incident escalates or reaches more panes, or for a new incident.</p>}
-                {state.censusIncomplete && <p role="status" className="text-xs text-warning">Some owned processes could not be observed. The incident stays held until all of them can be, and programs start normally again.</p>}
+                {incident.dismissed && <p className="text-support text-muted-foreground">The banner comes back if this incident escalates or reaches more panes, or for a new incident.</p>}
+                {state.censusIncomplete && <p role="status" className="text-body text-warning">Some owned processes could not be observed. The incident stays held until all of them can be, and programs start normally again.</p>}
               </div>
               <div className="space-y-2">
                 {incident.probe && <p role="status">{probeStatus(incident.probe)}</p>}
-                {incident.probe?.shell && !incident.probe.result && <p className="text-xs text-muted-foreground">The plain shell ended with {incident.probe.shell.exitCode ?? "an unknown code"}. The TerminalX check has no final result yet.</p>}
+                {incident.probe?.shell && !incident.probe.result && <p className="text-support text-muted-foreground">The plain shell ended with {incident.probe.shell.exitCode ?? "an unknown code"}. The TerminalX check has no final result yet.</p>}
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                   <Button variant="secondary" disabled={busy || Boolean(incident.probe && !canRetry(incident.probe))} onClick={() => void run(async () => { setState(await startupDiagnostics.probe()); })}>Run one health probe</Button>
-                  <p className="min-w-0 flex-1 basis-60 text-xs text-muted-foreground">Starts one plain shell command and one TerminalX check. It stops and restarts nothing.</p>
+                  <p className="min-w-0 flex-1 basis-60 text-support text-muted-foreground">Starts one plain shell command and one TerminalX check. It stops and restarts nothing.</p>
                 </div>
               </div>
               <Section fold title="What is stuck" count={affected.length}>
-                <ul className="max-h-52 space-y-3 overflow-y-auto text-xs scrollbar-thin">
+                <ul className="max-h-52 space-y-3 overflow-y-auto text-body scrollbar-thin">
                   {affected.map((launch) => <li key={launch.id} className="break-all">
                     <p className="text-foreground">{plain(launch.category)} · {plain(launch.phase)}{launch.exitCode !== null ? ` · exit ${launch.exitCode}` : ""}</p>
                     <p className="text-muted-foreground">Last progress <time dateTime={new Date(launch.lastProgressAt).toISOString()}>{clock(launch.lastProgressAt)}</time> · <span className="font-mono">PID {launch.pid ?? "not assigned"} · {launch.pane}</span></p>
                     {launch.recorderExit && <p className="text-muted-foreground">Recorder owner: {ownerStatus(launch.recorderExit)}. Its exit alone releases nothing.</p>}
                   </li>)}
                 </ul>
-                <p className="mt-3 text-xs text-muted-foreground">Noticed <time dateTime={new Date(incident.detectedAt).toISOString()}>{clock(incident.detectedAt)}</time>. A small, unchanged process image makes this likely; it does not say why.</p>
-                <p className="mt-1 break-all font-mono text-xs text-faint">Incident {incident.id}</p>
+                <p className="mt-3 text-support text-muted-foreground">Noticed <time dateTime={new Date(incident.detectedAt).toISOString()}>{clock(incident.detectedAt)}</time>. A small, unchanged process image makes this likely; it does not say why.</p>
+                <p className="mt-1 break-all font-mono text-code text-faint">Incident {incident.id}</p>
               </Section>
             </section>
-          ) : <StateWord tone="done" className="text-sm">Nothing is stuck.{state.incidents.length > 0 ? " Earlier incidents are in the report." : ""}</StateWord>}
+          ) : <StateWord tone="done" className="text-body">Nothing is stuck.{state.incidents.length > 0 ? " Earlier incidents are in the report." : ""}</StateWord>}
           <section aria-label="Export and report" className="space-y-3">
             {!preview ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
               <Button variant="secondary" disabled={busy || !state} onClick={() => void makePreview()}>Preview redacted report</Button>
-              <p className="min-w-0 flex-1 basis-60 text-xs text-muted-foreground">Times, versions, counts and exit codes. Never tokens, prompts, transcripts, commands or paths.</p>
+              <p className="min-w-0 flex-1 basis-60 text-support text-muted-foreground">Times, versions, counts and exit codes. Never tokens, prompts, transcripts, commands or paths.</p>
             </div> : <>
               <h3 className="font-medium">Report</h3>
-              <pre aria-label="Report preview" tabIndex={0} className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-well p-3 text-xs outline-none scrollbar-thin focus-visible:ring-2 focus-visible:ring-ring/45">{preview.content}</pre>
+              <pre aria-label="Report preview" tabIndex={0} className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-well p-3 text-code outline-none scrollbar-thin focus-visible:ring-2 focus-visible:ring-ring/45">{preview.content}</pre>
               <Checkbox checked={consent} onChange={setConsent} label="I reviewed this report and want to save these exact contents to a file I choose." className="items-start text-foreground"><span className="-mt-0.5">I reviewed this report and want to save these exact contents to a file I choose.</span></Checkbox>
               <div className="flex flex-wrap items-center gap-2">
                 <Button disabled={busy || !consent || saved} onClick={() => void savePreview()}>Choose destination and save</Button>
                 <Button variant="ghost" disabled={busy} onClick={() => void run(() => openExternalWebUrl(ISSUE))}>Open public issue #813 to report manually</Button>
               </div>
               {saved && <p role="status" className="text-success">Report saved locally. Nothing has been uploaded.</p>}
-              <p className="text-xs text-muted-foreground">If you report it, say what you did, how long it waited and which prompts were on screen. Send anything sensitive through a private channel you agreed on.</p>
+              <p className="text-support text-muted-foreground">If you report it, say what you did, how long it waited and which prompts were on screen. Send anything sensitive through a private channel you agreed on.</p>
             </>}
           </section>
           {state && <Section fold title="When to warn">
@@ -181,8 +181,8 @@ function Policy({ policy, busy, onSave }: { policy: StartupPolicy; busy: boolean
   const [suspect, setSuspect] = useState(policy.suspectAfterSeconds);
   const [escalate, setEscalate] = useState(policy.escalateAfterSeconds);
   const valid = [suspect, escalate].every((value) => Number.isInteger(value) && value >= 15 && value <= 3600);
-  const field = "tx-field h-8 w-20 rounded-[10px] bg-transparent px-2.5 text-xs tabular-nums outline-none";
-  return <fieldset className="space-y-3 text-xs">
+  const field = "tx-field h-8 w-20 rounded-[10px] bg-transparent px-2.5 text-body tabular-nums outline-none";
+  return <fieldset className="space-y-3 text-body">
     <legend className="sr-only">Startup thresholds</legend>
     <label className="flex items-center justify-between gap-3">Seconds without progress before it counts as stuck<input aria-label="Suspect after seconds" className={field} type="number" min={15} max={3600} value={suspect} onChange={(event) => setSuspect(event.target.valueAsNumber)} /></label>
     <label className="flex items-center justify-between gap-3">Seconds after that before it needs attention<input aria-label="Escalate after seconds" className={field} type="number" min={15} max={3600} value={escalate} onChange={(event) => setEscalate(event.target.valueAsNumber)} /></label>

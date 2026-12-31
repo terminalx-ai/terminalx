@@ -41,26 +41,26 @@ export function SharedSlotsSection({ userId, name }: { userId: string; name: str
   return (
     <section aria-label="Favourite model slots" className="mt-3 border-t border-hairline pt-3">
       <div className="flex items-baseline justify-between gap-2">
-        <p className="text-xs font-medium">Favourite model slots <span className="font-normal text-muted-foreground">shared with {org.name}</span></p>
+        <p className="text-body font-medium">Favourite model slots <span className="font-normal text-muted-foreground">shared with {org.name}</span></p>
       </div>
       <ul className="mt-2 flex flex-col gap-1.5">
         {filled.map(({ slot, index }) => {
           const { model, effort } = slotLabel(slot);
           const Icon = slot.agent === "claude" ? Sparkles : Bot;
           return (
-            <li key={index} className="flex min-w-0 items-center gap-2 text-xs">
+            <li key={index} className="flex min-w-0 items-center gap-2 text-body">
               <Icon className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="truncate font-medium">{model}</span>
               <span className="truncate text-muted-foreground">{[effort, slot.mode ? modeLabel(slot.mode) : null].filter(Boolean).join(" · ")}</span>
-              {index === 0 && <span className="shrink-0 rounded bg-accent/15 px-1 text-xs text-accent">Default</span>}
-              {inUse(slot) && <span className="ml-auto flex shrink-0 items-center gap-0.5 text-xs text-add"><Check className="size-3" />In your slots</span>}
+              {index === 0 && <span className="shrink-0 rounded bg-accent/15 px-1 text-body text-accent">Default</span>}
+              {inUse(slot) && <span className="ml-auto flex shrink-0 items-center gap-0.5 text-body text-add"><Check className="size-3" />In your slots</span>}
             </li>
           );
         })}
       </ul>
       <div className="mt-2.5 flex justify-end">
         {allInUse
-          ? <span className="flex items-center gap-1 text-xs text-add"><Check className="size-3" />You use these now</span>
+          ? <span className="flex items-center gap-1 text-body text-add"><Check className="size-3" />You use these now</span>
           : <Button size="xs" variant="outline" onClick={() => offerSlots({ name, slots: set.slots, organization: org.name })}>Equip</Button>}
       </div>
     </section>

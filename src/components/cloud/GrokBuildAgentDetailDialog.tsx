@@ -312,7 +312,7 @@ export function GrokBuildAgentDetailDialog({
       <DialogContent layout="pinned" width="max-w-2xl" className="@container/page max-h-[min(48rem,calc(100dvh-2rem))]" data-testid="grok-build-detail-dialog">
         <DialogHeader>
           <DialogTitle>{agent.name || grokBuildRepoShortName(agent.repository)}</DialogTitle>
-          <DialogDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <DialogDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body">
             <span data-testid="grok-build-detail-status"><GrokBuildStatusWord status={agent.status} /></span>
             <span>{grokBuildPlatformLabel(agent.platform)}</span>
             <span className="[overflow-wrap:anywhere]">{grokBuildRepoShortName(agent.repository)}</span>
@@ -347,7 +347,7 @@ export function GrokBuildAgentDetailDialog({
 
             <Section title={streaming ? "Happening now" : "Result"}>
               {streamLines.length > 0 ? (
-                <div className="flex max-h-56 flex-col gap-1 overflow-y-auto rounded-lg bg-well p-3 font-mono text-xs scrollbar-thin" data-testid="grok-build-stream-log">
+                <div className="flex max-h-56 flex-col gap-1 overflow-y-auto rounded-lg bg-well p-3 font-mono text-code scrollbar-thin" data-testid="grok-build-stream-log">
                   {streamLines.map((line) => (
                     <div key={line.id} className={cn("[overflow-wrap:anywhere]", line.kind === "thinking" ? "text-muted-foreground" : line.kind === "error" ? "text-destructive" : "text-foreground")}>
                       {line.text}
@@ -355,9 +355,9 @@ export function GrokBuildAgentDetailDialog({
                   ))}
                 </div>
               ) : latestRun?.result ? (
-                <p className="max-w-[64ch] whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere]" data-testid="grok-build-run-result">{latestRun.result}</p>
+                <p className="max-w-[64ch] whitespace-pre-wrap text-body text-foreground [overflow-wrap:anywhere]" data-testid="grok-build-run-result">{latestRun.result}</p>
               ) : (
-                <p className="text-sm text-muted-foreground">
+                <p className="text-body text-muted-foreground">
                   {active ? "Waiting for the first word from the VM…" : loading ? "Loading the last run…" : "The agent left no summary of this run."}
                 </p>
               )}
@@ -365,7 +365,7 @@ export function GrokBuildAgentDetailDialog({
 
             <Section title="Artifacts" count={artifacts.length || undefined}>
               {artifacts.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Recordings, screenshots and logs the agent saves appear here.</p>
+                <p className="text-body text-muted-foreground">Recordings, screenshots and logs the agent saves appear here.</p>
               ) : (
                 <Rows label="Artifacts" data-testid="grok-build-artifacts-list">
                   {artifacts.map((artifact) => (
@@ -387,7 +387,7 @@ export function GrokBuildAgentDetailDialog({
                   {runs.map((run) => (
                     <Row
                       key={run.id}
-                      title={<span className="font-mono text-xs font-normal" title={run.id}>{run.id}</span>}
+                      title={<span className="font-mono text-code font-normal" title={run.id}>{run.id}</span>}
                       state={<GrokBuildStatusWord status={run.status} />}
                     />
                   ))}
@@ -407,12 +407,12 @@ export function GrokBuildAgentDetailDialog({
                 disabled={active || busy !== null}
                 onChange={(e) => setFollowUp(e.target.value)}
                 placeholder="What should it do next?"
-                className="tx-field h-9 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-50"
+                className="tx-field h-9 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-50"
                 data-testid="grok-build-followup-input"
               />
               <Button type="submit" variant="accent" busy={busy === "followup"} disabled={active || !followUp.trim() || busy !== null} data-testid="grok-build-followup-submit">Send</Button>
             </div>
-            {active && <p className="text-xs text-muted-foreground">You can send a follow-up when this run has finished.</p>}
+            {active && <p className="text-support text-muted-foreground">You can send a follow-up when this run has finished.</p>}
           </form>
         )}
       </DialogContent>

@@ -215,9 +215,9 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
                 onKeyDown={(event) => {
                   if (event.key === "Enter") void commitRange(rangeFrom, rangeTo);
                 }}
-                className="h-7 w-20 rounded-md border border-hairline bg-well px-2 text-right font-mono text-xs outline-none focus-visible:border-ring"
+                className="h-7 w-20 rounded-md border border-hairline bg-well px-2 text-right font-mono text-code outline-none focus-visible:border-ring"
               />
-              <span className="text-xs text-faint">–</span>
+              <span className="text-support text-faint">–</span>
               <input
                 type="text"
                 inputMode="numeric"
@@ -233,11 +233,11 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
                 onKeyDown={(event) => {
                   if (event.key === "Enter") void commitRange(rangeFrom, rangeTo);
                 }}
-                className="h-7 w-20 rounded-md border border-hairline bg-well px-2 text-right font-mono text-xs outline-none focus-visible:border-ring"
+                className="h-7 w-20 rounded-md border border-hairline bg-well px-2 text-right font-mono text-code outline-none focus-visible:border-ring"
               />
             </div>
             {rangeError && (
-              <span role="alert" className="text-xs text-destructive">
+              <span role="alert" className="text-body text-destructive">
                 {rangeError}
               </span>
             )}
@@ -247,15 +247,15 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
 
       <RegisteredSetting setting="integrations.portForwardingFixedMappings">
         <div className="px-4 py-3.5" data-testid="fixed-mappings-section">
-          <div className="text-sm font-medium text-foreground">Fixed mappings</div>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+          <div className="text-body font-medium text-foreground">Fixed mappings</div>
+          <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
             Pin a workspace port to a specific local port on {thisComputer} every time it is forwarded.
           </p>
 
           {config.fixedMappings.length > 0 && (
             <div className="tx-quiet mt-2.5 overflow-hidden rounded-lg">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-hairline bg-well/60 text-xs text-faint">
+              <table className="w-full text-left text-body">
+                <thead className="border-b border-hairline bg-well/60 text-support text-faint">
                   <tr>
                     <th className="px-2.5 py-1.5 font-medium">Remote</th>
                     <th className="px-2.5 py-1.5 font-medium">Local</th>
@@ -306,15 +306,15 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
                   setNewRemote(event.target.value.trim());
                   if (mappingErrors.remote) setMappingErrors((prev) => ({ ...prev, remote: undefined }));
                 }}
-                className="h-8 w-32 rounded-md border border-hairline bg-well px-2 font-mono text-xs outline-none placeholder:font-sans placeholder:text-faint focus-visible:border-ring"
+                className="h-8 w-32 rounded-md border border-hairline bg-well px-2 font-mono text-code outline-none placeholder:font-sans placeholder:text-faint focus-visible:border-ring"
               />
               {mappingErrors.remote && (
-                <span role="alert" className="text-xs text-destructive">
+                <span role="alert" className="text-body text-destructive">
                   {mappingErrors.remote}
                 </span>
               )}
             </div>
-            <span className="mt-2 text-xs text-faint" aria-hidden>→</span>
+            <span className="mt-2 text-support text-faint" aria-hidden>→</span>
             <div className="flex flex-col gap-1">
               <input
                 type="text"
@@ -327,10 +327,10 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
                   setNewLocal(event.target.value.trim());
                   if (mappingErrors.local) setMappingErrors((prev) => ({ ...prev, local: undefined }));
                 }}
-                className="h-8 w-32 rounded-md border border-hairline bg-well px-2 font-mono text-xs outline-none placeholder:font-sans placeholder:text-faint focus-visible:border-ring"
+                className="h-8 w-32 rounded-md border border-hairline bg-well px-2 font-mono text-code outline-none placeholder:font-sans placeholder:text-faint focus-visible:border-ring"
               />
               {mappingErrors.local && (
-                <span role="alert" className="text-xs text-destructive">
+                <span role="alert" className="text-body text-destructive">
                   {mappingErrors.local}
                 </span>
               )}
@@ -343,7 +343,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
               maxLength={120}
               disabled={busy || checkingPort}
               onChange={(event) => setNewNote(event.target.value)}
-              className="h-8 min-w-36 flex-1 rounded-md border border-hairline bg-well px-2 text-xs outline-none placeholder:text-faint focus-visible:border-ring"
+              className="h-8 min-w-36 flex-1 rounded-md border border-hairline bg-well px-2 text-body outline-none placeholder:text-faint focus-visible:border-ring"
             />
             <Button size="sm" variant="outline" type="submit" disabled={busy || checkingPort || !newRemote || !newLocal}>
               {checkingPort ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <Plus className="size-3.5" />}
@@ -355,7 +355,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
       </SettingsCardGroup>
 
       {saveError && (
-        <p role="alert" className="mt-1 text-xs text-destructive">
+        <p role="alert" className="mt-1 text-body text-destructive">
           {saveError}
         </p>
       )}

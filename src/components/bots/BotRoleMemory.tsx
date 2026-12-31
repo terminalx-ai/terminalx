@@ -38,7 +38,7 @@ export function BotRoleMemory({ bot, bots, unreadable = 0 }: { bot: Bot; bots: B
     return (
       <div className="px-6 py-6" data-testid="bot-role-memory">
         {error ? <LoadError error={error} onRetry={() => void reload()} /> : (
-          <p role="status" className="flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading {bot.name}'s role and memory…</p>
+          <p role="status" className="flex items-center gap-2 text-support text-faint"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading {bot.name}'s role and memory…</p>
         )}
       </div>
     );
@@ -51,7 +51,7 @@ export function BotRoleMemory({ bot, bots, unreadable = 0 }: { bot: Bot; bots: B
         <div className="@5xl/editor-host:col-span-2">
           <Problem testId="bot-memory-secrets">
             {view.secrets.length === 1 ? "This file looks" : "These files look"} like {view.secrets.length === 1 ? "it holds" : "they hold"} a secret (a key, a token or a password):{" "}
-            <span className="break-all font-mono text-xs">{view.secrets.join(", ")}</span>. Memory never keeps secrets: take it out of the file, or forget the note, which also takes it out of the history.
+            <span className="break-all font-mono text-code">{view.secrets.join(", ")}</span>. Memory never keeps secrets: take it out of the file, or forget the note, which also takes it out of the history.
           </Problem>
         </div>
       )}
@@ -67,7 +67,7 @@ export function BotRoleMemory({ bot, bots, unreadable = 0 }: { bot: Bot; bots: B
 
 function LoadError({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
-    <div role="alert" className="tx-notice flex items-center gap-3 rounded-xl px-4 py-3 text-xs text-destructive">
+    <div role="alert" className="tx-notice flex items-center gap-3 rounded-xl px-4 py-3 text-body text-destructive">
       <span className="min-w-0 flex-1">Couldn't read the role and memory: {error}</span>
       <Button variant="outline" size="sm" onClick={onRetry}><RotateCw /> Retry</Button>
     </div>
@@ -166,18 +166,18 @@ function useLatest<T extends (...args: never[]) => unknown>(action: T): T {
 function SectionTitle({ id, title, note, children }: { id: string; title: string; note?: string; children?: ReactNode }) {
   return (
     <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-      <h2 id={id} className="text-sm font-semibold text-foreground">{title}</h2>
-      {note && <p className="text-xs text-faint">{note}</p>}
+      <h2 id={id} className="text-body font-semibold text-foreground">{title}</h2>
+      {note && <p className="text-support text-faint">{note}</p>}
       {children && <div className="ml-auto flex items-center gap-2">{children}</div>}
     </div>
   );
 }
 
 function Problem({ children, testId }: { children: ReactNode; testId?: string }) {
-  return <p data-tone="attention" className="tx-notice min-w-0 rounded-xl px-4 py-3 text-xs break-words text-foreground" data-testid={testId}>{children}</p>;
+  return <p data-tone="attention" className="tx-notice min-w-0 rounded-xl px-4 py-3 text-body break-words text-foreground" data-testid={testId}>{children}</p>;
 }
 
-const fieldClass = "tx-field h-8 w-full min-w-0 rounded-[10px] bg-transparent px-3 text-sm outline-none disabled:opacity-50";
+const fieldClass = "tx-field h-8 w-full min-w-0 rounded-[10px] bg-transparent px-3 text-body outline-none disabled:opacity-50";
 
 function kb(bytes: number) {
   return `${Math.ceil(bytes / 1024)} KB`;
@@ -207,12 +207,12 @@ function RoleSection({ bot, bots, unreadable, view }: { bot: Bot; bots: Bot[]; u
   return (
     <section aria-labelledby="bot-role-heading" className="min-w-0">
       <div className="mb-3">
-        <h2 id="bot-role-heading" className="text-sm font-semibold text-foreground">Role</h2>
-        <p className="mt-0.5 text-xs text-faint">
+        <h2 id="bot-role-heading" className="text-body font-semibold text-foreground">Role</h2>
+        <p className="mt-0.5 text-support text-faint">
           Who {bot.name} is and what it answers for. {bot.name} reads this at the start of every conversation and cannot change it without you seeing it.
         </p>
       </div>
-      <dl className="mb-4 grid grid-cols-[110px_minmax(0,1fr)] items-center gap-x-3 gap-y-2 text-xs">
+      <dl className="mb-4 grid grid-cols-[110px_minmax(0,1fr)] items-center gap-x-3 gap-y-2 text-body">
         <dt className="text-muted-foreground">Job title</dt>
         <dd className="min-w-0"><JobTitle bot={bot} /></dd>
         <dt className="text-muted-foreground">Reports to</dt>
@@ -228,7 +228,7 @@ function RoleSection({ bot, bots, unreadable, view }: { bot: Bot; bots: Bot[]; u
         </dd>
       </dl>
       <RoleEditor bot={bot} view={view} />
-      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint" data-testid="bot-role-footer">
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-support text-faint" data-testid="bot-role-footer">
         <span className="inline-flex items-center gap-1.5">
           <History className="size-3.5" />
           {latest && latest.kind !== "template" ? `Changed ${versionAge(latest.at)} by ${byLabel(latest.by, bots)}` : "Unchanged since it was hired"}
@@ -262,7 +262,7 @@ function JobTitle({ bot }: { bot: Bot }) {
   return (
     <>
       <input aria-label="Job title" className={fieldClass} value={draft} spellCheck={false} maxLength={80} onChange={(event) => setDraft(event.target.value)} onBlur={save} onKeyDown={(event) => event.key === "Enter" && (event.target as HTMLInputElement).blur()} data-testid="bot-job-title" />
-      {write.alert("mt-1 text-xs")}
+      {write.alert("mt-1 text-body")}
     </>
   );
 }
@@ -284,10 +284,10 @@ function ReportsTo({ bot, bots, unreadable }: { bot: Bot; bots: Bot[]; unreadabl
         value={bot.reportsTo}
         onValueChange={(reportsTo) => { void write.run(() => updateBot(bot.id, { reportsTo })); }}
         options={options}
-        className="h-8 rounded-md px-2.5 text-xs"
+        className="h-8 rounded-md px-2.5 text-body"
         data-testid="bot-reports-to"
       />
-      {write.alert("mt-1 text-xs")}
+      {write.alert("mt-1 text-body")}
     </>
   );
 }
@@ -330,9 +330,9 @@ function RoleEditor({ bot, view }: { bot: Bot; view: RoleMemory }) {
   const state = saving ? "Saving…" : dirty ? "Unsaved changes" : "Saved";
   return (
     <div className="min-w-0" data-testid="bot-role-editor">
-      <div className="mb-1.5 flex min-w-0 items-center gap-2 text-xs">
+      <div className="mb-1.5 flex min-w-0 items-center gap-2 text-body">
         <span className="shrink-0 font-medium text-foreground">Standing instructions</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint" title={role.path}>{role.path}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-code text-faint" title={role.path}>{role.path}</span>
         <Button variant="ghost" size="sm" onClick={() => fs.openPath(role.path).catch(write.fail)} data-testid="bot-role-open">
           <ExternalLink /> Open in editor
         </Button>
@@ -353,11 +353,11 @@ function RoleEditor({ bot, view }: { bot: Bot; view: RoleMemory }) {
         spellCheck={false}
         readOnly={!role.editable}
         onChange={(event) => setDraft(event.target.value)}
-        className="tx-field field-sizing-content mt-1 block max-h-[50dvh] min-h-40 w-full min-w-0 resize-none rounded-xl bg-transparent px-4 py-3 font-mono text-xs leading-relaxed outline-none"
+        className="tx-field field-sizing-content mt-1 block max-h-[50dvh] min-h-40 w-full min-w-0 resize-none rounded-xl bg-transparent px-4 py-3 font-mono text-code leading-relaxed outline-none"
         data-testid="bot-role-text"
       />
       <div className="mt-2 flex items-center gap-2">
-        <span role="status" className={cn("text-xs", dirty ? "text-warning" : "text-faint")} data-testid="bot-role-state">{state}</span>
+        <span role="status" className={cn("text-body", dirty ? "text-warning" : "text-faint")} data-testid="bot-role-state">{state}</span>
         <div className="ml-auto flex items-center gap-2">
           <Button variant="ghost" size="sm" disabled={!dirty || saving} onClick={() => setDraft(base.text)} data-testid="bot-role-discard">Discard</Button>
           <Button variant="accent" size="sm" disabled={!dirty || saving || !role.editable || conflict} onClick={save} data-testid="bot-role-save">
@@ -365,7 +365,7 @@ function RoleEditor({ bot, view }: { bot: Bot; view: RoleMemory }) {
           </Button>
         </div>
       </div>
-      {write.alert("mt-2 text-xs")}
+      {write.alert("mt-2 text-body")}
     </div>
   );
 }
@@ -401,24 +401,24 @@ function RoleHistory({ bot, bots, versions, current }: { bot: Bot; bots: Bot[]; 
   const firstCurrent = versions.findIndex((version) => version.hash === current);
   return (
     <div className="tx-quiet mt-3 rounded-lg" data-testid="bot-role-history">
-      {write.alert("px-3 pt-2 text-xs")}
+      {write.alert("px-3 pt-2 text-body")}
       <ul className="divide-y divide-hairline">
         {versions.map((version, index) => {
           const key = version.change ?? "template";
           const isCurrent = index === firstCurrent;
           const text = version.hash === null ? "(no file)" : version.hash in texts ? (texts[version.hash] ?? "(This version is no longer kept.)") : "Reading…";
           return (
-            <li key={key} className="px-3 py-2 text-xs" data-testid="bot-role-version">
+            <li key={key} className="px-3 py-2 text-body" data-testid="bot-role-version">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="min-w-0 flex-1 truncate">
                   <span className="text-foreground">{versionLabel(version)}</span>
                   <span className="text-faint"> · {changeTime(version.at)} · {version.kind === "template" ? "at hire" : byLabel(version.by, bots)}</span>
                 </span>
-                {isCurrent && <span className="text-xs text-faint">Current</span>}
+                {isCurrent && <span className="text-support text-faint">Current</span>}
                 <Button variant="ghost" size="xs" aria-expanded={open === key} onClick={() => toggle(key, version.hash)} data-testid="bot-role-version-show">{open === key ? "Hide" : "Show"}</Button>
                 {!isCurrent && version.hash !== null && <Button variant="outline" size="xs" onClick={() => void restore(version)} data-testid="bot-role-restore">Restore</Button>}
               </div>
-              {open === key && <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-md bg-well px-3 py-2 font-mono text-xs text-muted-foreground" data-testid="bot-role-version-text">{text}</pre>}
+              {open === key && <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-md bg-well px-3 py-2 font-mono text-code text-muted-foreground" data-testid="bot-role-version-text">{text}</pre>}
             </li>
           );
         })}
@@ -438,14 +438,14 @@ function TemplateDiff({ bot, current }: { bot: Bot; current: string }) {
       gone = true;
     };
   }, [bot.id, current]);
-  if (error) return <p role="alert" className="mt-3 text-xs text-destructive">Couldn't compare with the template: {error}</p>;
-  if (lines === undefined) return <p role="status" className="mt-3 text-xs text-faint">Comparing with the role it was built from…</p>;
-  if (!lines) return <p className="mt-3 text-xs text-faint">The role is too long to compare line by line.</p>;
+  if (error) return <p role="alert" className="mt-3 text-body text-destructive">Couldn't compare with the template: {error}</p>;
+  if (lines === undefined) return <p role="status" className="mt-3 text-support text-faint">Comparing with the role it was built from…</p>;
+  if (!lines) return <p className="mt-3 text-support text-faint">The role is too long to compare line by line.</p>;
   const changed = lines.filter((line) => line.kind !== "same").length;
   return (
     <div className="tx-quiet mt-3 rounded-lg" data-testid="bot-role-template-diff">
-      <p className="border-b border-hairline px-3 py-1.5 text-xs text-faint">{changed === 0 ? "Unchanged from the role it was built from." : `${changed} line${changed === 1 ? "" : "s"} differ from the role it was built from.`}</p>
-      <pre className="max-h-72 overflow-auto py-1.5 font-mono text-xs leading-relaxed">
+      <p className="border-b border-hairline px-3 py-1.5 text-support text-faint">{changed === 0 ? "Unchanged from the role it was built from." : `${changed} line${changed === 1 ? "" : "s"} differ from the role it was built from.`}</p>
+      <pre className="max-h-72 overflow-auto py-1.5 font-mono text-code leading-relaxed">
         {lines.map((line, index) => (
           <div key={index} className={cn("px-3 whitespace-pre-wrap", line.kind === "added" && "bg-success/10 text-success", line.kind === "removed" && "bg-destructive/10 text-destructive", line.kind === "same" && "text-faint")}>
             {line.kind === "added" ? "+ " : line.kind === "removed" ? "− " : "  "}{line.text}
@@ -484,16 +484,16 @@ function MemorySection({ bot, view, orgNames }: { bot: Bot; view: RoleMemory; or
   return (
     <section aria-labelledby="bot-memory-heading" className="min-w-0" data-testid="bot-memory">
       <SectionTitle id="bot-memory-heading" title="Memory" note={`What ${bot.name} has learned`}>
-        <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+        <label className="inline-flex items-center gap-2 text-body text-muted-foreground">
           Memory
           <Switch checked={!memory.off} disabled={switching} onCheckedChange={turn} aria-label={`${bot.name}'s memory`} data-testid="bot-memory-switch" />
         </label>
       </SectionTitle>
-      {write.alert("mb-2 text-xs")}
+      {write.alert("mb-2 text-body")}
       {memory.off ? (
         <Problem testId="bot-memory-off">Memory is off. Conversations with {bot.name} start with none of its notes, and {bot.name} cannot write any. You can still read and change them here.</Problem>
       ) : (
-        <div className="mb-3 text-xs">
+        <div className="mb-3 text-body">
           <p className="text-foreground" data-testid="bot-memory-read">
             <span className="font-semibold">{memory.read}</span> of {memory.budget} lines read at the start of each conversation in {workingName(memory.workingPlace)}
           </p>
@@ -505,7 +505,7 @@ function MemorySection({ bot, view, orgNames }: { bot: Bot; view: RoleMemory; or
         <Problem key={value.key} testId="bot-memory-over-limit">{placeLabel(value.key, bot.name, orgNames)}: MEMORY.md is {kb(value.bytes)}, and only its last {kb(memory.readLimit)}, the newest notes, is read.</Problem>
       ))}
 
-      <h3 className="mb-2 mt-4 text-xs font-medium text-faint">Where it is kept</h3>
+      <h3 className="mb-2 mt-4 text-body font-medium text-faint">Where it is kept</h3>
       <div className="grid gap-2" role="radiogroup" aria-label="Where it is kept" onKeyDown={(event: KeyboardEvent) => {
         // The arrow keys move between the places, as in any radio group.
         const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 0;
@@ -531,22 +531,22 @@ function MemorySection({ bot, view, orgNames }: { bot: Bot; view: RoleMemory; or
           >
             <PlaceIcon place={value.key} className="size-4 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs text-foreground">{placeLabel(value.key, bot.name, orgNames)}</span>
-              <span className="block truncate text-xs text-faint">{placeNote(value.key, value.read, bot.name)}</span>
+              <span className="block truncate text-body text-foreground">{placeLabel(value.key, bot.name, orgNames)}</span>
+              <span className="block truncate text-support text-faint">{placeNote(value.key, value.read, bot.name)}</span>
             </span>
-            <span className="shrink-0 text-xs text-muted-foreground">{value.lines.length} line{value.lines.length === 1 ? "" : "s"}</span>
+            <span className="shrink-0 text-support text-muted-foreground">{value.lines.length} line{value.lines.length === 1 ? "" : "s"}</span>
           </button>
         ))}
       </div>
 
       {place && <PlaceNotes bot={bot} place={place} />}
 
-      <h3 className="mb-2 mt-4 text-xs font-medium text-faint">Topics in {place ? (place.key === "bot" ? bot.name : workingName(place.key)) : ""}</h3>
-      {topics.length === 0 ? <p className="text-xs text-faint">No topic files yet. Longer notes go in memory/ beside MEMORY.md.</p> : (
+      <h3 className="mb-2 mt-4 text-body font-medium text-faint">Topics in {place ? (place.key === "bot" ? bot.name : workingName(place.key)) : ""}</h3>
+      {topics.length === 0 ? <p className="text-support text-faint">No topic files yet. Longer notes go in memory/ beside MEMORY.md.</p> : (
         <ul className="grid gap-1" data-testid="bot-memory-topics">
           {topics.map((topic) => (
             <li key={topic.path}>
-              <button type="button" onClick={() => fs.openPath(topic.path).catch(write.fail)} className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-selected/50" title={topic.path}>
+              <button type="button" onClick={() => fs.openPath(topic.path).catch(write.fail)} className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-body hover:bg-selected/50" title={topic.path}>
                 <FileText className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate font-mono text-foreground">{topic.name}</span>
                 <span className="shrink-0 text-faint">{topic.lines} line{topic.lines === 1 ? "" : "s"}{topic.modified ? ` · ${versionAge(topic.modified)}` : ""}</span>
@@ -581,7 +581,7 @@ function PlaceNotes({ bot, place }: { bot: Bot; place: BotMemoryPlace }) {
   };
   return (
     <div className="tx-quiet mt-3 rounded-lg" data-testid="bot-memory-notes">
-      <div className="flex min-w-0 items-center gap-2 border-b border-hairline px-3 py-1.5 text-xs">
+      <div className="flex min-w-0 items-center gap-2 border-b border-hairline px-3 py-1.5 text-body">
         <span className="min-w-0 flex-1 truncate font-mono text-faint" title={place.path}>{place.path}</span>
         {/* A place's file is made with its first note: there is nothing to open before that. */}
         {place.bytes > 0 && <Button variant="ghost" size="xs" onClick={() => fs.openPath(place.path).catch(write.fail)}><ExternalLink /> Open</Button>}
@@ -590,13 +590,13 @@ function PlaceNotes({ bot, place }: { bot: Bot; place: BotMemoryPlace }) {
       {/* Notes an earlier version kept in a folder two organisations shared (PRO-512): this place reads none of them. */}
       {place.notice && <div className="px-3 pt-2"><Problem testId="bot-memory-place-notice">{place.notice}</Problem></div>}
       <ul className="max-h-64 overflow-y-auto py-1 scrollbar-thin">
-        {notes.length === 0 && <li className="px-3 py-1.5 text-xs text-faint">Nothing kept here yet.</li>}
+        {notes.length === 0 && <li className="px-3 py-1.5 text-support text-faint">Nothing kept here yet.</li>}
         {notes.map(({ line, index, dated, note }) => (
           // A conversation reads the newest lines: the older ones past the budget are dimmed.
-          <li key={`${index}:${line}`} className={cn("group flex min-w-0 items-start gap-2 px-3 py-0.5 text-xs", place.read && index < place.lines.length - place.readLines && "opacity-60")} data-testid="bot-memory-line">
+          <li key={`${index}:${line}`} className={cn("group flex min-w-0 items-start gap-2 px-3 py-0.5 text-body", place.read && index < place.lines.length - place.readLines && "opacity-60")} data-testid="bot-memory-line">
             {dated ? (
               <>
-                <span className="shrink-0 font-mono text-xs text-faint">{dated[1]}</span>
+                <span className="shrink-0 font-mono text-code text-faint">{dated[1]}</span>
                 <span className="min-w-0 flex-1 break-words text-foreground">{dated[2]}</span>
               </>
             ) : (
@@ -619,7 +619,7 @@ function PlaceNotes({ bot, place }: { bot: Bot; place: BotMemoryPlace }) {
           {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Plus />} Add
         </Button>
       </form>
-      {write.alert("px-3 pb-2 text-xs")}
+      {write.alert("px-3 pb-2 text-body")}
     </div>
   );
 }
@@ -635,24 +635,24 @@ function ChangesSection({ bot, bots, view }: { bot: Bot; bots: Bot[]; view: Role
   };
   return (
     <section aria-labelledby="bot-changes-heading" className="min-w-0" data-testid="bot-changes">
-      <h2 id="bot-changes-heading" className="mb-2 text-xs font-medium text-faint">Changes kept outside {bot.name}’s reach</h2>
-      {write.alert("mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs")}
+      <h2 id="bot-changes-heading" className="mb-2 text-body font-medium text-faint">Changes kept outside {bot.name}’s reach</h2>
+      {write.alert("mb-2 rounded-md bg-destructive/10 px-3 py-2 text-body")}
       {view.unreadableChanges > 0 && <Problem>{view.unreadableChanges} recorded change{view.unreadableChanges === 1 ? "" : "s"} cannot be read by this version. They are kept.</Problem>}
       {view.changes.length === 0 ? (
-        <p className="tx-quiet rounded-lg px-4 py-3 text-xs text-faint">No changes yet. Every note {bot.name} learns or forgets, and every change to its role, is listed here with Undo.</p>
+        <p className="tx-quiet rounded-lg px-4 py-3 text-support text-faint">No changes yet. Every note {bot.name} learns or forgets, and every change to its role, is listed here with Undo.</p>
       ) : (
         <ul className="tx-quiet divide-y divide-hairline rounded-lg">
           {view.changes.map((change) => (
-            <li key={change.id} className="flex min-w-0 items-start gap-3 px-3 py-2 text-xs" data-testid="bot-change" data-kind={change.kind}>
-              <span className="w-12 shrink-0 pt-px font-mono text-xs text-faint">{changeTime(change.at)}</span>
+            <li key={change.id} className="flex min-w-0 items-start gap-3 px-3 py-2 text-body" data-testid="bot-change" data-kind={change.kind}>
+              <span className="w-12 shrink-0 pt-px font-mono text-code text-faint">{changeTime(change.at)}</span>
               <span className="min-w-0 flex-1">
                 <span className={cn("block break-words", change.undoneBy ? "text-faint line-through" : "text-foreground")}>{changeHeadline(change)}</span>
-                <span className="block truncate text-xs text-faint">{changeSource(change, bots)}</span>
+                <span className="block truncate text-support text-faint">{changeSource(change, bots)}</span>
               </span>
               {change.undoneBy ? (
-                <span className="shrink-0 text-xs text-faint">Undone</span>
+                <span className="shrink-0 text-support text-faint">Undone</span>
               ) : change.notUndoable ? (
-                change.undoes ? null : <WithTooltip label={change.notUndoable}><span className="shrink-0 text-xs text-faint">Can't undo</span></WithTooltip>
+                change.undoes ? null : <WithTooltip label={change.notUndoable}><span className="shrink-0 text-support text-faint">Can't undo</span></WithTooltip>
               ) : (
                 <Button variant="ghost" size="xs" disabled={busy !== null} onClick={() => undo(change)} data-testid="bot-change-undo">
                   {busy === change.id ? <ProcessingMark size="icon" tone="current" decorative /> : <Undo2 />} Undo
@@ -662,7 +662,7 @@ function ChangesSection({ bot, bots, view }: { bot: Bot; bots: Bot[]; view: Role
           ))}
         </ul>
       )}
-      {view.totalChanges > view.changes.length && <p className="mt-1 text-xs text-faint">Showing the newest {view.changes.length} of {view.totalChanges} changes.</p>}
+      {view.totalChanges > view.changes.length && <p className="mt-1 text-support text-faint">Showing the newest {view.changes.length} of {view.totalChanges} changes.</p>}
     </section>
   );
 }

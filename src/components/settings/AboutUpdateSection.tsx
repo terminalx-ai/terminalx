@@ -228,8 +228,8 @@ export function AboutUpdatesSection({
           <div className="flex flex-col gap-2.5 px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <RegisteredSetting setting="about.version"><div className="w-fit text-sm font-medium text-foreground">TerminalX <span className="font-normal tabular-nums text-muted-foreground">{version || "…"}</span></div></RegisteredSetting>
-                <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                <RegisteredSetting setting="about.version"><div className="w-fit text-body font-medium text-foreground">TerminalX <span className="font-normal tabular-nums text-muted-foreground">{version || "…"}</span></div></RegisteredSetting>
+                <div className="mt-0.5 text-support leading-relaxed text-muted-foreground">
                   {state.kind === "none" && !showFailedInstall
                     ? "You have the latest version."
                     : state.kind === "noFeed"
@@ -268,7 +268,7 @@ export function AboutUpdatesSection({
             {showFailedInstall && (
               <div
                 data-testid="about-failed-install"
-                className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline pt-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline pt-3 text-body"
               >
                 <div className="min-w-0">
                   <div className="font-medium text-foreground">
@@ -292,7 +292,7 @@ export function AboutUpdatesSection({
             {showFailedDownload && lastFailure && (
               <div
                 data-testid="about-failed-download"
-                className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline pt-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline pt-3 text-body"
               >
                 <div className="min-w-0">
                   <div className="font-medium text-destructive">Update download failed</div>
@@ -346,8 +346,8 @@ export function AboutHelpSection() {
     <RegisteredSetting setting="about.help">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3.5" data-testid="about-help-group">
         <div className="min-w-0 flex-1 basis-40">
-          <div className="text-sm font-medium text-foreground">Read or tell us</div>
-          <p className="mt-0.5 text-xs text-muted-foreground">The guide opens in your browser.</p>
+          <div className="text-body font-medium text-foreground">Read or tell us</div>
+          <p className="mt-0.5 text-support text-muted-foreground">The guide opens in your browser.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => void openExternalWebUrl(repoFile("README.md"))}>

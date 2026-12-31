@@ -221,7 +221,7 @@ export function BrowserPanel({
                   }
                 }}
                 className={cn(
-                  "group relative flex h-7 max-w-[12rem] shrink-0 items-center gap-1 rounded-full pl-2.5 pr-1 text-xs font-medium transition-colors",
+                  "group relative flex h-7 max-w-[12rem] shrink-0 items-center gap-1 rounded-full pl-2.5 pr-1 text-body font-medium transition-colors",
                   selected
                     ? "bg-selected text-foreground shadow-hairline"
                     : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -460,7 +460,7 @@ function StartPage({
       <Globe className="size-6 shrink-0 text-faint" aria-hidden />
       <div className="space-y-1">
         <p className="text-base font-medium text-foreground">Open a page beside the chat</p>
-        <p className="max-w-[46ch] text-sm text-muted-foreground">The agent uses this browser too: you can watch it work, and it can see and act in what you open.</p>
+        <p className="max-w-[46ch] text-body text-muted-foreground">The agent uses this browser too: you can watch it work, and it can see and act in what you open.</p>
       </div>
       <form onSubmit={submit} className="flex w-full max-w-sm items-center gap-1.5 rounded-[9px] bg-well py-1 pr-1.5 pl-3.5 shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
         <input
@@ -471,7 +471,7 @@ function StartPage({
           onKeyDown={(e) => e.key === "Escape" && onCancel?.()}
           spellCheck={false}
           placeholder="localhost:5173 or a URL"
-          className="h-7 min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint"
+          className="h-7 min-w-0 flex-1 bg-transparent font-mono text-code outline-none placeholder:text-faint"
         />
         <Button type="submit" size="xs" disabled={!url.trim() || busy}>
           {busy ? "Opening…" : "Open"}
@@ -481,7 +481,7 @@ function StartPage({
         className="w-full max-w-sm space-y-2"
         data-testid={hasLivePorts ? "browser-live-ports" : "browser-quick-ports"}
       >
-        <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <div className="flex items-center justify-center gap-1.5 text-body font-medium text-muted-foreground">
           <span>{hasLivePorts ? "Running on this computer" : "Usual local addresses"}</span>
           <button
             type="button"
@@ -506,17 +506,17 @@ function StartPage({
               data-testid={`browser-port-chip-${item.port}`}
               data-live={item.live ? "true" : "false"}
               onClick={() => void openAddress(item.url)}
-              className="tx-control inline-flex h-7 items-center gap-1.5 rounded-[9px] px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50"
+              className="tx-control inline-flex h-7 items-center gap-1.5 rounded-[9px] px-2.5 text-body text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {item.live && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-add" />}
-              <span className="font-mono text-xs tabular-nums">localhost:{item.port}</span>
-              <span className="text-xs text-faint">{item.label}</span>
+              <span className="font-mono text-code tabular-nums">localhost:{item.port}</span>
+              <span className="text-support text-faint">{item.label}</span>
             </button>
           ))}
         </div>
       </div>
       {error && (
-        <p role="alert" className="max-w-sm text-xs text-destructive">
+        <p role="alert" className="max-w-sm text-body text-destructive">
           {error}
         </p>
       )}

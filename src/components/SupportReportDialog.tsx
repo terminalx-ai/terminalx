@@ -16,7 +16,7 @@ import {
   type LocalSource, type PreparedReport, type Problem, type ReportHours, type ServerPreview,
 } from "@terminalx/portable/supportReports";
 
-const LABEL = "grid gap-1.5 text-xs font-medium text-foreground";
+const LABEL = "grid gap-1.5 text-body font-medium text-foreground";
 const words = (part: string) => { const text = part.replaceAll("-", " "); return text.charAt(0).toUpperCase() + text.slice(1); };
 const moment = (at: number) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
@@ -117,20 +117,20 @@ function ReportForm({ revision, close }: { revision?: string; close: (keepAttemp
     </DialogHeader>
     {receipt ? <>
       <div className="flex items-center gap-2">
-        <code className="min-w-0 select-all break-all font-mono text-sm text-foreground">{receipt}</code>
+        <code className="min-w-0 select-all break-all font-mono text-code text-foreground">{receipt}</code>
         <TooltipProvider><WithTooltip label={copied ? "Copied" : "Copy reference"}>
           <Button variant="ghost" size="icon-sm" aria-label="Copy reference" onClick={() => { void copyText(receipt).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); }, () => setError("Could not copy the reference. Select it and copy it.")); }}><CopySwap copied={copied} className="size-4" /></Button>
         </WithTooltip></TooltipProvider>
       </div>
-      <p className="mt-3 text-xs text-muted-foreground">To include another device, open Send a support report on that device, turn on Add to a report and enter this reference. The report is deleted after 30 days.</p>
-      {error && <p role="alert" className="mt-3 text-xs text-destructive">{error}</p>}
+      <p className="mt-3 text-support text-muted-foreground">To include another device, open Send a support report on that device, turn on Add to a report and enter this reference. The report is deleted after 30 days.</p>
+      {error && <p role="alert" className="mt-3 text-body text-destructive">{error}</p>}
       <DialogFooter>
         <Button variant="secondary" onClick={() => { void openExternalWebUrl(supportConsole).catch(() => setError("Open Support reports at console.terminalx.ai to manage this report.")); }}>Manage report</Button>
         <Button onClick={dismiss}>Done</Button>
       </DialogFooter>
     </> : <>
-      {!preview && <fieldset disabled={busy} className="grid gap-5 text-xs">
-        {attach ? <label className={LABEL}>Support reference<input autoFocus className="tx-field h-9 rounded-[11px] bg-transparent px-3 font-mono text-sm font-normal outline-none" value={reference} onChange={(event) => setReference(event.target.value)} maxLength={36} /></label> :
+      {!preview && <fieldset disabled={busy} className="grid gap-5 text-body">
+        {attach ? <label className={LABEL}>Support reference<input autoFocus className="tx-field h-9 rounded-[11px] bg-transparent px-3 font-mono text-code font-normal outline-none" value={reference} onChange={(event) => setReference(event.target.value)} maxLength={36} /></label> :
           <div className="grid gap-4 sm:grid-cols-2">
             <div className={`${LABEL} sm:col-span-2`}><span id="support-feature">Where is the problem?</span><OnyxSelect aria-labelledby="support-feature" disabled={busy} value={problem.feature} onValueChange={(feature) => setProblem({ ...problem, feature: feature as Problem["feature"] })} options={features.map((part) => ({ value: part, label: words(part) }))} /></div>
             <div className={LABEL}><span id="support-symptom">What happened?</span><OnyxSelect aria-labelledby="support-symptom" disabled={busy} value={problem.symptom} onValueChange={(symptom) => setProblem({ ...problem, symptom: symptom as Problem["symptom"] })} options={symptoms.map((part) => ({ value: part, label: words(part) }))} /></div>
@@ -145,7 +145,7 @@ function ReportForm({ revision, close }: { revision?: string; close: (keepAttemp
         <Checkbox checked={attach} disabled={busy} onChange={setAttach} label="Add to a report" className="gap-2">Add to a report I already sent</Checkbox>
       </fieldset>}
       {preview && <div className="space-y-4">
-        <Facts className="text-xs" facts={[
+        <Facts className="text-body" facts={[
           !attach && { label: "Problem", value: `${words(problem.feature)}, ${problem.symptom}` },
           { label: "Time", value: <><time dateTime={new Date(preview.from).toISOString()}>{moment(preview.from)}</time> to <time dateTime={new Date(preview.to).toISOString()}>{moment(preview.to)}</time></> },
           { label: "Desktop connections", value: <>{sourceLabels[preview.local.status]}{preview.local.truncated ? " (limited to newest events)" : ""}{coverage && <span className="block text-muted-foreground">{coverage}</span>}</> },
@@ -153,10 +153,10 @@ function ReportForm({ revision, close }: { revision?: string; close: (keepAttemp
           { label: "Not in it", value: "Earlier runs of this app, and organization and relay service events" },
         ]} />
         {attach && !canSubmitReport(preview, attach) && <Notice tone="attention">This attachment needs device events. Edit the draft and include this desktop’s runtime connections.</Notice>}
-        {!attach && <p className="text-xs text-muted-foreground">The problem was on your phone? Send this, then add the phone to it from the phone.</p>}
-        <details className="text-xs text-muted-foreground"><summary className="cursor-pointer rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">Review diagnostic fields</summary><pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-well p-3 font-mono text-xs scrollbar-thin">{JSON.stringify({ desktop: preview.local, ...(!attach && { server: preview.server }) }, null, 2)}</pre></details>
+        {!attach && <p className="text-support text-muted-foreground">The problem was on your phone? Send this, then add the phone to it from the phone.</p>}
+        <details className="text-support text-muted-foreground"><summary className="cursor-pointer rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">Review diagnostic fields</summary><pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-well p-3 font-mono text-code scrollbar-thin">{JSON.stringify({ desktop: preview.local, ...(!attach && { server: preview.server }) }, null, 2)}</pre></details>
       </div>}
-      {error && <p role="alert" className="mt-4 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="mt-4 text-body text-destructive">{error}</p>}
       <DialogFooter>
         <Button variant="ghost" disabled={busy} onClick={dismiss}>{attempted ? "Close" : "Cancel"}</Button>
         {preview ? <>

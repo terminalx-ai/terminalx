@@ -104,12 +104,12 @@ export function LinkDirectoryDialog({
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-w-lg gap-3 p-4" data-testid="link-directory-dialog">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-sm font-medium">
+          <DialogTitle className="flex items-center gap-2 text-body font-medium">
             <FolderPlus className="size-4 text-muted-foreground" />
             <span>Link a folder or session</span>
-            <span className="ml-auto font-mono text-2xs font-normal text-faint">/add-dir</span>
+            <span className="ml-auto font-mono text-support font-normal text-faint">/add-dir</span>
           </DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
+          <DialogDescription className="text-support text-muted-foreground">
             Give the agent another folder or session worktree to read and work in alongside this tab.
           </DialogDescription>
         </DialogHeader>
@@ -127,11 +127,11 @@ export function LinkDirectoryDialog({
           placeholder="Filter sessions and folders, or paste a path…"
           autoFocus
           {...NO_AUTOCORRECT_INPUT_PROPS}
-          className="w-full rounded-md border border-hairline bg-background px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring/40"
+          className="w-full rounded-md border border-hairline bg-background px-2.5 py-1.5 text-body outline-none focus:ring-1 focus:ring-ring/40"
         />
 
         {error && (
-          <div role="alert" className="flex items-center gap-2 rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+          <div role="alert" className="flex items-center gap-2 rounded-md bg-destructive/10 px-2.5 py-1.5 text-body text-destructive">
             <span className="min-w-0 flex-1">{error}</span>
             <button type="button" onClick={() => setError(null)} aria-label="Dismiss error">
               <X className="size-3.5" />
@@ -142,7 +142,7 @@ export function LinkDirectoryDialog({
         <div className="max-h-72 space-y-3 overflow-y-auto scrollbar-thin">
           {worktrees.length > 0 && (
             <div>
-              <div className="px-1 pb-1 text-2xs font-medium text-faint">
+              <div className="px-1 pb-1 text-support font-medium text-faint">
                 Other sessions’ worktrees
               </div>
               <div className="space-y-0.5">
@@ -152,12 +152,12 @@ export function LinkDirectoryDialog({
                     type="button"
                     disabled={busy}
                     onClick={() => void choose(s.cwd)}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-veil-strong disabled:opacity-50"
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body hover:bg-veil-strong disabled:opacity-50"
                   >
                     <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 truncate font-medium text-foreground">{s.title}</span>
-                    {s.branch && <span className="shrink-0 font-mono text-2xs text-muted-foreground">{s.branch}</span>}
-                    <span className="ml-auto max-w-[40%] truncate font-mono text-2xs text-faint" title={s.cwd}>
+                    {s.branch && <span className="shrink-0 font-mono text-support text-muted-foreground">{s.branch}</span>}
+                    <span className="ml-auto max-w-[40%] truncate font-mono text-support text-faint" title={s.cwd}>
                       {shortFolderPath(s.cwd)}
                     </span>
                   </button>
@@ -168,7 +168,7 @@ export function LinkDirectoryDialog({
 
           {recentFolders.length > 0 && (
             <div>
-              <div className="px-1 pb-1 text-2xs font-medium text-faint">
+              <div className="px-1 pb-1 text-support font-medium text-faint">
                 Recent folders
               </div>
               <div className="space-y-0.5">
@@ -178,11 +178,11 @@ export function LinkDirectoryDialog({
                     type="button"
                     disabled={busy}
                     onClick={() => void choose(project.path)}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-veil-strong disabled:opacity-50"
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body hover:bg-veil-strong disabled:opacity-50"
                   >
                     <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 truncate font-medium text-foreground">{project.name}</span>
-                    <span className="ml-auto max-w-[50%] truncate font-mono text-2xs text-faint" title={project.path}>
+                    <span className="ml-auto max-w-[50%] truncate font-mono text-support text-faint" title={project.path}>
                       {shortFolderPath(project.path)}
                     </span>
                   </button>
@@ -196,13 +196,13 @@ export function LinkDirectoryDialog({
               type="button"
               disabled={busy}
               onClick={() => void browse()}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-veil-strong disabled:opacity-50"
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body hover:bg-veil-strong disabled:opacity-50"
               data-testid="link-directory-browse"
             >
               <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="font-medium text-foreground">Browse…</span>
               <span className="text-muted-foreground">Pick any folder on this computer</span>
-              <span className="ml-auto font-mono text-2xs text-faint">{bindingText("mod+o")}</span>
+              <span className="ml-auto font-mono text-support text-faint">{bindingText("mod+o")}</span>
             </button>
           </div>
         </div>

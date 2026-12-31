@@ -30,7 +30,7 @@ function NeedsYouError({ error }: { error: string }) {
   const [restartFailure, setRestartFailure] = useState<{ for: string; message: string } | null>(null);
   if (restartFailure?.for === error) {
     return (
-      <p role="alert" className="tx-notice rounded-xl px-4 py-3 text-xs break-words text-destructive" data-tone="failed">
+      <p role="alert" className="tx-notice rounded-xl px-4 py-3 text-body break-words text-destructive" data-tone="failed">
         {restartFailure.message}
       </p>
     );
@@ -95,7 +95,7 @@ export function NeedsYouQueue({
       <UndeliveredNotes bots={bots} botId={null} />
       {!error && visibleEntries.length > 0 ? (
         <div className="tx-needs-you min-w-0 rounded-xl">
-          <h2 id="bots-needs-you" className="flex items-center gap-2 px-4 pt-3 pb-1 text-xs font-medium text-warning">
+          <h2 id="bots-needs-you" className="flex items-center gap-2 px-4 pt-3 pb-1 text-body font-medium text-warning">
             <span aria-hidden className="size-1.5 rounded-full bg-warning" />Needs you
             {entries.length > 1 && <span className="tabular-nums">{entries.length}</span>}
           </h2>
@@ -112,7 +112,7 @@ export function NeedsYouQueue({
       ) : <h2 id="bots-needs-you" className="sr-only">Needs you</h2>}
       {!error && suggestions.length > 0 && (
         <section aria-labelledby="bots-suggestions" className="tx-quiet min-w-0 rounded-xl" data-testid="bots-suggestions">
-          <h2 id="bots-suggestions" className="flex items-center gap-2 px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground">Suggestions <span className="tabular-nums">{suggestions.length}</span></h2>
+          <h2 id="bots-suggestions" className="flex items-center gap-2 px-4 pt-3 pb-1 text-body font-medium text-muted-foreground">Suggestions <span className="tabular-nums">{suggestions.length}</span></h2>
           <div className="px-1 pb-1">
             {(allSuggestions || suggestions.length <= LIMIT + 1 ? suggestions : suggestions.slice(0, LIMIT)).map((suggestion) => (
               <SuggestionNote key={`${suggestion.botId}#${suggestion.number}`} bot={bots.find((bot) => bot.id === suggestion.botId)!} suggestion={suggestion} />

@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, RefreshControl, SectionList, Settings, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -290,15 +291,15 @@ const styles = StyleSheet.create({
   signedOutBody: { flex: 1, justifyContent: "center", gap: 12, paddingVertical: 24 },
   signedOutText: { gap: 6 },
   signedOutTitle: { fontSize: 17, fontWeight: "600", textAlign: "center" },
-  signedOutDetail: { fontSize: 15, lineHeight: 20, textAlign: "center" },
+  signedOutDetail: { ...typography.support, textAlign: "center" },
   screen: { flex: 1 },
   content: { paddingHorizontal: 16, paddingTop: 6 },
   sectionHeader: { marginTop: 18, marginBottom: 8, paddingHorizontal: 4, gap: 3 },
-  sectionTitle: { fontSize: 15, fontWeight: "600" },
-  signInError: { fontSize: 15, lineHeight: 20, textAlign: "center" },
-  notice: { fontSize: 13, lineHeight: 18, paddingHorizontal: 4 },
+  sectionTitle: { ...typography.body, fontWeight: "600" },
+  signInError: { ...typography.body, textAlign: "center" },
+  notice: { ...typography.body, paddingHorizontal: 4 },
   firstHeader: { marginTop: 4 },
-  intro: { fontSize: 15, lineHeight: 21, marginHorizontal: 4, marginBottom: 14 },
+  intro: { ...typography.body, marginHorizontal: 4, marginBottom: 14 },
   warning: { marginTop: 8, marginBottom: 4 },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", gap: 12, alignItems: "flex-start" },
   body: { flex: 1, minWidth: 0 },
@@ -306,9 +307,9 @@ const styles = StyleSheet.create({
   placeholderCard: { marginTop: 0 },
   placeholderRow: { alignItems: "center" },
   foldedRow: { minHeight: 48, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 10 },
-  foldedText: { flex: 1, fontSize: 15 },
+  foldedText: { flex: 1, ...typography.body },
   emptyRow: { minHeight: 44, paddingHorizontal: 14, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 8, borderTopWidth: StyleSheet.hairlineWidth },
-  emptyName: { flex: 1, fontSize: 15, lineHeight: 20 },
+  emptyName: { flex: 1, ...typography.body },
   barHeading: { height: 10, width: "22%", borderRadius: 4, marginTop: 24, marginBottom: 12, marginHorizontal: 4 },
   // Placeholder rows as 22.06 draws them: a round mark, the title, and a fainter line under it.
   barMark: { width: 18, height: 18, borderRadius: 9 },

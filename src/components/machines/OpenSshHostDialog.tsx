@@ -685,8 +685,8 @@ function OpenSshHostModal({
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent width="max-w-[520px]" layout="pinned" data-testid="open-ssh-host-dialog">
         <DialogHeader>
-          <DialogTitle className="pe-8 text-base font-semibold">Open SSH host</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">Any computer you can reach over SSH. TerminalX sets itself up there, then you pick a project on it.</DialogDescription>
+          <DialogTitle className="pe-8 text-heading font-semibold">Open SSH host</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">Any computer you can reach over SSH. TerminalX sets itself up there, then you pick a project on it.</DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => void handleSubmit(event)} className="flex shrink-0 items-center gap-2">
           <input
@@ -708,7 +708,7 @@ function OpenSshHostModal({
             autoComplete="off"
             spellCheck={false}
             autoFocus
-            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
+            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
           />
           <Button type="submit" variant={added || connectState.phase === "hostKeyConfirm" ? "secondary" : "default"} busy={busy} disabled={!trimmedInput}>Connect</Button>
         </form>
@@ -757,14 +757,14 @@ function OpenSshHostModal({
           />
         )}
 
-        <h3 className="mt-5 shrink-0 text-xs font-medium text-muted-foreground">From your SSH config</h3>
+        <h3 className="mt-5 shrink-0 text-body font-medium text-muted-foreground">From your SSH config</h3>
         <DialogScrollArea aria-label="SSH config" data-testid="open-ssh-host-list-scroll" className="-ms-2 mt-1 max-h-[280px]">
-          {error && <p role="alert" className="px-2 py-2 text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="px-2 py-2 text-body text-destructive">{error}</p>}
           {loading && hosts.length === 0 && !error && (
-            <p role="status" className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" />Reading your SSH config…</p>
+            <p role="status" className="flex items-center gap-2 px-2 py-2 text-support text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" />Reading your SSH config…</p>
           )}
           {!loading && hosts.length === 0 && !error && (
-            <p className="px-2 py-2 text-xs text-muted-foreground" data-testid="open-ssh-host-empty">No hosts are saved in {configPath ? shortSshConfigPath(configPath) : "~/.ssh/config"}. Type one above.</p>
+            <p className="px-2 py-2 text-support text-muted-foreground" data-testid="open-ssh-host-empty">No hosts are saved in {configPath ? shortSshConfigPath(configPath) : "~/.ssh/config"}. Type one above.</p>
           )}
           {hosts.length > 0 && (
             <ul aria-label="SSH config hosts">
@@ -776,8 +776,8 @@ function OpenSshHostModal({
                   <li key={host.alias}>
                     <button type="button" disabled={busy} onClick={() => void handleSelectHost(host)} data-testid="ssh-config-host-row" data-host={host.alias}
                       className={cn("flex h-9 w-full min-w-0 items-center gap-3 rounded-lg px-2 text-start outline-none enabled:hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45 disabled:opacity-50", isActive && "bg-(--control)")}>
-                      <span className="min-w-0 flex-1 truncate text-sm text-foreground" data-testid="ssh-config-host-name">{host.alias}</span>
-                      {isConnectingThis ? <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" /> : address && <span className="min-w-0 truncate font-mono text-xs text-faint">{address}</span>}
+                      <span className="min-w-0 flex-1 truncate text-body text-foreground" data-testid="ssh-config-host-name">{host.alias}</span>
+                      {isConnectingThis ? <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" /> : address && <span className="min-w-0 truncate font-mono text-code text-faint">{address}</span>}
                     </button>
                   </li>
                 );
@@ -788,7 +788,7 @@ function OpenSshHostModal({
 
         {/* Most hosts need neither: a key and another config file are for the few that do. */}
         <Section fold title="Key and config file" note={identityFile ? `Uses ${keyName}` : undefined} className="mt-3 shrink-0" defaultOpen={!!configPath}>
-          <div className="grid gap-3 text-xs">
+          <div className="grid gap-3 text-body">
             <div>
               <label htmlFor="ssh-identity-file" className="font-medium text-foreground">Identity file</label>
               <div className="mt-1.5 flex items-center gap-2">
@@ -808,7 +808,7 @@ function OpenSshHostModal({
                     data-testid="ssh-identity-file-input"
                     autoComplete="off"
                     spellCheck={false}
-                    className="min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-faint"
+                    className="min-w-0 flex-1 bg-transparent font-mono text-code text-foreground outline-none placeholder:text-faint"
                   />
                   {identityFile && <Button size="icon-xs" variant="ghost" aria-label="Clear identity file" onClick={() => { setIdentityFile(""); setIdentityFileEdited(false); }}><X /></Button>}
                 </span>
@@ -823,7 +823,7 @@ function OpenSshHostModal({
             </div>
           </div>
         </Section>
-        {filePickerError && <p role="alert" className="mt-2 text-xs text-destructive">{filePickerError}</p>}
+        {filePickerError && <p role="alert" className="mt-2 text-body text-destructive">{filePickerError}</p>}
       </DialogContent>
     </Dialog>
   );
@@ -842,7 +842,7 @@ function CommandLine({ command, label, copiedLabel }: { command: string; label: 
   };
   return (
     <div className="mt-2 flex items-center gap-1 rounded-[10px] bg-(--control) py-1 ps-3 pe-1">
-      <code className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={command}>{command}</code>
+      <code className="min-w-0 flex-1 truncate font-mono text-code text-foreground" title={command}>{command}</code>
       <Button size="xs" variant="ghost" onClick={() => void copy()} aria-label={copied ? copiedLabel : label}>{copied ? <><Check className="tx-tick" />Copied</> : "Copy"}</Button>
     </div>
   );
@@ -851,7 +851,7 @@ function CommandLine({ command, label, copiedLabel }: { command: string; label: 
 function Fingerprints({ inspection }: { inspection: SshHostKeyInspection }) {
   if (!inspection.fingerprints.length) return null;
   return (
-    <ul className="mt-2 grid gap-1 text-xs">
+    <ul className="mt-2 grid gap-1 text-body">
       {inspection.fingerprints.map((fp) => (
         <li key={`${fp.keyType}:${fp.sha256}`} className="min-w-0">
           <span className="text-muted-foreground">{fp.keyType}</span>
@@ -883,8 +883,8 @@ export function SshHostKeyCard({
   const place = <span className="font-mono text-foreground">{inspection.host}:{inspection.port}</span>;
   if (mode === "changed") {
     return (
-      <div role="alert" data-testid="ssh-host-key-changed" data-tone="failed" className={cn("tx-notice tx-unfold mt-3 shrink-0 rounded-xl px-4 py-3 text-xs text-muted-foreground", className)}>
-        <p className="text-sm font-medium text-destructive">Remote host key has changed</p>
+      <div role="alert" data-testid="ssh-host-key-changed" data-tone="failed" className={cn("tx-notice tx-unfold mt-3 shrink-0 rounded-xl px-4 py-3 text-support text-muted-foreground", className)}>
+        <p className="text-body font-medium text-destructive">Remote host key has changed</p>
         <p className="mt-0.5">{place} no longer answers with the key saved in <span className="font-mono">~/.ssh/known_hosts</span>. It may have been reinstalled, or something is answering in its place. TerminalX did not connect.</p>
         <Fingerprints inspection={inspection} />
         <p className="mt-3">If you reinstalled it, remove the old key in a terminal, then connect again:</p>
@@ -894,8 +894,8 @@ export function SshHostKeyCard({
     );
   }
   return (
-    <div role="region" aria-label="Verify SSH host key" data-testid="ssh-host-key-confirm" className={cn("tx-notice tx-unfold mt-3 shrink-0 rounded-xl px-4 py-3 text-xs text-muted-foreground", className)}>
-      <p className="text-sm font-medium text-foreground">Is this your server?</p>
+    <div role="region" aria-label="Verify SSH host key" data-testid="ssh-host-key-confirm" className={cn("tx-notice tx-unfold mt-3 shrink-0 rounded-xl px-4 py-3 text-support text-muted-foreground", className)}>
+      <p className="text-body font-medium text-foreground">Is this your server?</p>
       <p className="mt-0.5">It is the first time this computer connects to {place}. Check that the server shows the same fingerprint.</p>
       <Fingerprints inspection={inspection} />
       <div className="mt-3 flex justify-end gap-2">
@@ -925,7 +925,7 @@ function InlineManualPairBox({
           ? pairing.step.message
           : pairing.routeError;
   return (
-    <div data-testid="ssh-inline-manual-pair" className="tx-unfold mt-3 shrink-0 text-xs text-muted-foreground">
+    <div data-testid="ssh-inline-manual-pair" className="tx-unfold mt-3 shrink-0 text-support text-muted-foreground">
       <p>On the server, run <code className="font-mono text-foreground">terminalx-serve pair</code>. Paste the code it prints here.</p>
       <div className="mt-2 flex items-center gap-2">
         <input
@@ -936,7 +936,7 @@ function InlineManualPairBox({
           aria-label="Pairing code"
           autoComplete="off"
           spellCheck={false}
-          className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 font-mono text-xs text-foreground outline-none placeholder:text-faint"
+          className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint"
         />
         <Button variant="ghost" onClick={() => { pairing.cancel(); onCancel(); }}>Cancel</Button>
         <Button busy={waiting} disabled={!pairing.inspected} onClick={() => pairing.ask()}>Pair</Button>
@@ -974,7 +974,7 @@ function ConnectStatusBanner({
   onManualPair?: () => void;
 }) {
   const [answeredFor, setAnsweredFor] = useState<string | null>(null);
-  const statusProps = { "data-testid": "open-ssh-connect-status", className: "tx-unfold mt-3 shrink-0 text-xs text-muted-foreground" } as const;
+  const statusProps = { "data-testid": "open-ssh-connect-status", className: "tx-unfold mt-3 shrink-0 text-support text-muted-foreground" } as const;
   if (state.phase === "inspecting" || state.phase === "connecting") {
     return (
       <div role="status" data-connect-status={state.phase} {...statusProps}>

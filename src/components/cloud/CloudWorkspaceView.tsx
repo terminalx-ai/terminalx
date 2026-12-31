@@ -77,7 +77,7 @@ export function ExecutionLocation({ provider, name, className }: { provider: str
   useCloudProviderDescriptors();
   return (
     <span
-      className={cn("tx-quiet inline-flex shrink-0 items-center gap-1 rounded-[6px] px-2 py-0.5 text-xs text-muted-foreground", className)}
+      className={cn("tx-quiet inline-flex shrink-0 items-center gap-1 rounded-[6px] px-2 py-0.5 text-support text-muted-foreground", className)}
       data-testid="cloud-execution-location"
       title={`Commands run in the cloud VM ${name} (${providerName(provider)}), not on this computer.`}
     >
@@ -442,12 +442,12 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
               <DropdownMenuItem onSelect={() => void newTerminal()}>
                 <Cloud className="size-3.5" />
                 <span>Cloud terminal</span>
-                <span className="ml-auto pl-3 text-xs text-faint">cloud compute</span>
+                <span className="ml-auto pl-3 text-support text-faint">cloud compute</span>
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => void newLocalTerminal()}>
                 <TerminalSquare className="size-3.5" />
                 <span>Local terminal</span>
-                <span className="ml-auto pl-3 text-xs text-faint">synced folder</span>
+                <span className="ml-auto pl-3 text-support text-faint">synced folder</span>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -529,17 +529,17 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
         )}
       </div>
       {!connected && (
-        <div className="border-b border-hairline bg-well/70 px-4 py-1.5 text-xs text-muted-foreground" data-testid="workspace-connection-status">
+        <div className="border-b border-hairline bg-well/70 px-4 py-1.5 text-support text-muted-foreground" data-testid="workspace-connection-status">
           {opened.machine ? opened.machine.status : describe(state)}
         </div>
       )}
       {preparingLocal && (
-        <div className="border-b border-hairline bg-well/70 px-4 py-1.5 text-xs text-muted-foreground" role="status" data-testid="local-terminal-preparing">
+        <div className="border-b border-hairline bg-well/70 px-4 py-1.5 text-support text-muted-foreground" role="status" data-testid="local-terminal-preparing">
           Preparing to sync files…
         </div>
       )}
       {error && (
-        <div role="alert" className="border-b border-destructive/20 px-4 py-1.5 text-xs text-destructive" data-testid="cloud-terminal-error">
+        <div role="alert" className="border-b border-destructive/20 px-4 py-1.5 text-body text-destructive" data-testid="cloud-terminal-error">
           {error.text}
           <ErrorDetails>{error.details}</ErrorDetails>
         </div>
@@ -566,7 +566,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
             base={base}
           />
         ) : (
-          <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground" data-testid="workspace-no-terminals">
+          <div className="flex flex-1 items-center justify-center text-support text-muted-foreground" data-testid="workspace-no-terminals">
             <TerminalSquare className="mr-2 size-4" />
             {opened.machine
               ? connected

@@ -129,7 +129,7 @@ export function AgentsPanel({ harnesses, checkRun, busy, onRecheck, row = null, 
   const wanted = row !== null && Object.hasOwn(ROW_IN_DETAILS, row) ? ROW_IN_DETAILS[row] ?? harnesses.find((harness) => harness.id === rowAgent)?.id ?? here[0]?.id ?? harnesses[0]?.id ?? null : null;
   useEffect(() => { if (wanted) setSelected(wanted); }, [wanted, openRequest]);
 
-  if (!harnesses.length) return <p className="text-xs text-faint">Looking for agents…</p>;
+  if (!harnesses.length) return <p className="text-support text-faint">Looking for agents…</p>;
   const line = (harness: HarnessInfo) => <AgentLine key={harness.id} harness={harness} open={harness.id === selected} checkRun={checkRun}
     readiness={readiness[harness.id]} login={logins[harness.id] ?? null} onLogin={loginHeard}
     onToggle={() => setSelected((open) => open === harness.id ? null : harness.id)} />;
@@ -137,7 +137,7 @@ export function AgentsPanel({ harnesses, checkRun, busy, onRecheck, row = null, 
   return <div>
     {harnesses.map((harness) => <Probe key={`${harness.id}:${checkRun}`} id={harness.id} onChange={heard} />)}
     <div className="mb-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-      <h3 className="text-xs font-medium text-foreground">{here.length ? `On ${thisComputer}` : "Install your first agent"}</h3>
+      <h3 className="text-body font-medium text-foreground">{here.length ? `On ${thisComputer}` : "Install your first agent"}</h3>
       <div className="flex flex-wrap items-center gap-1">
         <AcpRegistryButton onSelectBuiltIn={setSelected} />
         {customOn && <AddAcpAgentButton onAdded={setSelected} />}
@@ -186,8 +186,8 @@ function AgentLine({ harness, open, checkRun, readiness, login, onLogin, onToggl
       className="tx-row-opens -mx-2 flex w-[calc(100%+1rem)] min-w-0 items-center gap-3 rounded-lg px-2 py-2.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
       <AgentMark id={harness.id} className="size-5 shrink-0" decorative />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium text-foreground">{harness.name}</span>
-        {account && <span className="block truncate text-xs text-muted-foreground">{account}</span>}
+        <span className="block truncate text-body font-medium text-foreground">{harness.name}</span>
+        {account && <span className="block truncate text-support text-muted-foreground">{account}</span>}
       </span>
       {/* Open, the details say it with its reason; saying it twice on one screen helps nobody. */}
       {!open && <StateWord tone={tone} live={busy} className="shrink-0">{state}</StateWord>}
@@ -256,7 +256,7 @@ const CONFIG_TITLES: Record<string, string> = { claude: "Claude settings file", 
 function AgentFiles({ harness, onChanged }: { harness: HarnessInfo; onChanged: () => void }) {
   return (
     <section aria-label="Program and settings file" data-testid="agent-files">
-      <h4 className="mb-2 text-xs font-medium text-foreground">Program and settings file</h4>
+      <h4 className="mb-2 text-body font-medium text-foreground">Program and settings file</h4>
       <div className="tx-quiet overflow-hidden rounded-xl">
         <RegisteredSetting setting="agents.executable" instance={harness.id}>
           <div><AgentExecutableRow harness={harness.id} agentName={harness.name} onChanged={onChanged} inCard /></div>
@@ -393,16 +393,16 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
 
   const keyField = <KeyField harness={harness} status={status} busy={busy} onSave={saveKey} onRemove={() => void removeKey()} />;
   const shellNote = saved?.fromShell ? <ShellNote>
-    Found in your login shell{saved.fromShell.file ? <> (<span className="font-mono text-xs">{saved.fromShell.file}</span>)</> : null}. A copy is now in {secretStoreShort}, so it works without {saved.fromShell.file ? "that file" : "it"}.
+    Found in your login shell{saved.fromShell.file ? <> (<span className="font-mono text-code">{saved.fromShell.file}</span>)</> : null}. A copy is now in {secretStoreShort}, so it works without {saved.fromShell.file ? "that file" : "it"}.
   </ShellNote> : null;
-  const offerNote = offer && !saved ? <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-faint">
+  const offerNote = offer && !saved ? <div className="mt-2 flex flex-wrap items-center gap-2 text-support text-faint">
     <ShellBadge />
-    <span className="min-w-0">Found <span className="font-mono text-xs">{offer.variable}</span> in your login shell{offer.file ? <> (<span className="font-mono text-xs">{offer.file}</span>)</> : null}. Copy it to {secretStoreShort} so new tabs use it without that file?</span>
+    <span className="min-w-0">Found <span className="font-mono text-code">{offer.variable}</span> in your login shell{offer.file ? <> (<span className="font-mono text-code">{offer.file}</span>)</> : null}. Copy it to {secretStoreShort} so new tabs use it without that file?</span>
     <span className="flex gap-1.5">
-      <Button size="xs" variant="outline" className="shrink-0 whitespace-nowrap text-xs" disabled={!!busy} onClick={() => void importKey()}>
+      <Button size="xs" variant="outline" className="shrink-0 whitespace-nowrap text-body" disabled={!!busy} onClick={() => void importKey()}>
         {busy === "import" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Import to {secretStoreShort}
       </Button>
-      <Button size="xs" variant="ghost" className="shrink-0 whitespace-nowrap text-xs" disabled={!!busy} onClick={() => void dismissOffer()}>Don&apos;t import</Button>
+      <Button size="xs" variant="ghost" className="shrink-0 whitespace-nowrap text-body" disabled={!!busy} onClick={() => void dismissOffer()}>Don&apos;t import</Button>
     </span>
   </div> : null;
 
@@ -424,23 +424,23 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
         ? <CodexChoice harness={harness} status={status} readiness={own} chosen={chosen} usingKey={usingKey} onChoose={(mode) => void choose(mode)} busy={busy}
             keyArea={<>{keyField}{shellNote}</>} onBaseUrl={async (url) => { const next = await act("mode", () => agentLogins.setBaseUrl(harness.id, url)); if (next) { login.take(next); if (next.saved) void verify(); } return !!next; }} />
         : <>
-          <h4 className="mb-2 text-xs font-medium text-foreground" id={`${harness.id}-sign-in`}>Sign-in</h4>
+          <h4 className="mb-2 text-body font-medium text-foreground" id={`${harness.id}-sign-in`}>Sign-in</h4>
           <div role="radiogroup" aria-labelledby={`${harness.id}-sign-in`} className="grid grid-cols-2 gap-2.5">
             <ChoiceCard selected={chosen === "subscription"} icon={<SquareTerminal />} title={subscription.title} hint={subscription.hint} disabled={!!busy} onSelect={() => void choose("subscription")} />
             <ChoiceCard selected={chosen === "api_key"} icon={<KeyRound />} title="API key" hint={status?.variable ?? "ANTHROPIC_API_KEY"} disabled={!!busy} onSelect={() => void choose("api_key")} />
           </div>
           {chosen === "api_key" && <div className="tx-quiet mt-3 rounded-xl px-4 py-3.5">
-            <div className="mb-1.5 flex items-center text-xs font-medium text-foreground">
+            <div className="mb-1.5 flex items-center text-body font-medium text-foreground">
               {KEY_LABEL[harness.id]}
               <GetKey harness={harness.id} label="Get a key" />
             </div>
             {keyField}
-            {!saved?.fromShell && <p className="mt-1.5 text-xs text-faint">Kept in {secretStoreShort}. TerminalX passes it to {harness.name} when a tab starts, in place of {status?.variable ?? "ANTHROPIC_API_KEY"}.</p>}
+            {!saved?.fromShell && <p className="mt-1.5 text-support text-faint">Kept in {secretStoreShort}. TerminalX passes it to {harness.name} when a tab starts, in place of {status?.variable ?? "ANTHROPIC_API_KEY"}.</p>}
             {shellNote}
           </div>}
         </>}
       {offerNote}
-      {(error || login.error) && <p role="alert" className="mt-2 text-xs text-destructive">{error ?? login.error}</p>}
+      {(error || login.error) && <p role="alert" className="mt-2 text-body text-destructive">{error ?? login.error}</p>}
     </section>
 
     <div>
@@ -496,9 +496,9 @@ function KeyField({ harness, status, busy, onSave, onRemove }: {
   if (saved) {
     return <div className="flex gap-2">
       <div aria-label={`Saved ${KEY_LABEL[harness.id]}`} className="tx-quiet flex h-8 min-w-0 flex-1 items-center rounded-md px-2.5">
-        <span className="truncate font-mono text-xs">{saved.masked}</span>
+        <span className="truncate font-mono text-code">{saved.masked}</span>
       </div>
-      <span className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-muted px-3 text-xs text-add"><Check className="size-3.5" />Saved</span>
+      <span className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-muted px-3 text-body text-add"><Check className="size-3.5" />Saved</span>
       <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap text-muted-foreground" disabled={!!busy} onClick={() => setConfirmRemove(true)}>
         {busy === "remove" ? <ProcessingMark size="icon" tone="current" decorative /> : <Trash2 />} Remove
       </Button>
@@ -526,7 +526,7 @@ function KeyField({ harness, status, busy, onSave, onRemove }: {
     <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-hairline bg-card px-2.5 focus-within:ring-2 focus-within:ring-ring/40">
       <input aria-label={KEY_LABEL[harness.id]} type={shown ? "text" : "password"} value={draft} autoComplete="off" spellCheck={false}
         placeholder={KEY_PLACEHOLDER[harness.id]} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(); }}
-        className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint" />
+        className="min-w-0 flex-1 bg-transparent font-mono text-code outline-none placeholder:text-faint" />
       <button type="button" aria-label={shown ? "Hide the key" : "Show the key"} onClick={() => setShown(!shown)} className="text-faint hover:text-foreground">
         {shown ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
       </button>
@@ -544,8 +544,8 @@ function ChoiceCard({ selected, icon, title, hint, disabled, onSelect }: { selec
     {selected && <CircleCheck aria-hidden className="absolute right-2.5 top-2.5 size-[15px] text-accent" />}
     <div>
       <span className={cn("inline-flex [&_svg]:size-[18px]", selected ? "text-foreground" : "text-muted-foreground")}>{icon}</span>
-      <div className="mt-1 text-xs font-medium text-foreground">{title}</div>
-      <div className="text-xs text-faint">{hint}</div>
+      <div className="mt-1 text-body font-medium text-foreground">{title}</div>
+      <div className="text-support text-faint">{hint}</div>
     </div>
   </button>;
 }
@@ -571,17 +571,17 @@ function CodexChoice({ harness, status, readiness, chosen, usingKey, onChoose, b
   const account = readiness?.state === "ready" ? [readiness.account, plan].filter(Boolean).join(" · ") : readiness?.state === "signed_out" ? "Not signed in" : "";
   const verified = status?.mode === "api_key" && status.saved && status.verified?.ok;
   return <>
-    <h4 className="mb-2 text-xs font-medium text-foreground">Sign-in</h4>
+    <h4 className="mb-2 text-body font-medium text-foreground">Sign-in</h4>
     <div role="radiogroup" aria-label={`${harness.name} sign-in`} className="tx-quiet overflow-hidden rounded-xl">
       <button type="button" role="radio" aria-checked={chosen === "subscription"} disabled={!!busy} onClick={() => onChoose("subscription")}
-        className="flex h-11 w-full items-center gap-2.5 border-b border-hairline px-4 text-left text-xs transition-colors outline-none hover:bg-veil-raised/40 focus-visible:bg-veil-card">
-        <Radio on={chosen === "subscription"} /><span className="font-medium text-foreground">ChatGPT</span>{account && <span className="truncate text-xs text-muted-foreground">{account}</span>}
+        className="flex h-11 w-full items-center gap-2.5 border-b border-hairline px-4 text-left text-body transition-colors outline-none hover:bg-veil-raised/40 focus-visible:bg-veil-card">
+        <Radio on={chosen === "subscription"} /><span className="font-medium text-foreground">ChatGPT</span>{account && <span className="truncate text-support text-muted-foreground">{account}</span>}
       </button>
-      <div className={cn("flex h-11 items-center gap-2.5 px-4 text-xs transition-colors hover:bg-veil-raised/40", "border-b border-hairline")}>
+      <div className={cn("flex h-11 items-center gap-2.5 px-4 text-body transition-colors hover:bg-veil-raised/40", "border-b border-hairline")}>
         <button type="button" role="radio" aria-checked={chosen === "api_key"} disabled={!!busy} onClick={() => onChoose("api_key")}
           className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch text-left outline-none focus-visible:bg-veil-card">
           <Radio on={chosen === "api_key"} /><span className="font-medium text-foreground">API key</span>
-          <span className="font-mono text-xs text-faint">{status?.variable ?? "OPENAI_API_KEY"}</span>
+          <span className="font-mono text-code text-faint">{status?.variable ?? "OPENAI_API_KEY"}</span>
           {verified && <Check aria-label="Verified" className="size-3.5 text-add" />}
         </button>
         <GetKey harness={harness.id} label="Get key" />
@@ -590,28 +590,28 @@ function CodexChoice({ harness, status, readiness, chosen, usingKey, onChoose, b
         <div className="ml-[26px] grid gap-1.5">
           {keyArea}
           {/* An imported key has its shell note above, which says this already (PRO-377). */}
-          {!status?.saved?.fromShell && <p className="text-xs text-faint">Kept in {secretStoreShort}. TerminalX passes it to Codex when a tab starts, in place of {status?.variable ?? "OPENAI_API_KEY"}.</p>}
+          {!status?.saved?.fromShell && <p className="text-support text-faint">Kept in {secretStoreShort}. TerminalX passes it to Codex when a tab starts, in place of {status?.variable ?? "OPENAI_API_KEY"}.</p>}
         </div>
       </div>}
       <button type="button" aria-expanded={custom} onClick={() => setCustom(!custom)}
-        className="flex h-11 w-full items-center gap-2.5 px-4 text-left text-xs transition-colors outline-none hover:bg-veil-raised/40 focus-visible:bg-veil-card">
+        className="flex h-11 w-full items-center gap-2.5 px-4 text-left text-body transition-colors outline-none hover:bg-veil-raised/40 focus-visible:bg-veil-card">
         <ServerCog aria-hidden className="size-3.5 text-muted-foreground" />
         <span className="shrink-0 font-medium text-foreground">Custom provider</span>
-        <span className="min-w-0 truncate text-xs text-faint">{status?.baseUrl ? (usingKey ? status.baseUrl : `${status.baseUrl} · not in use with ChatGPT`) : "Any OpenAI-compatible endpoint, set with OPENAI_BASE_URL"}</span>
+        <span className="min-w-0 truncate text-support text-faint">{status?.baseUrl ? (usingKey ? status.baseUrl : `${status.baseUrl} · not in use with ChatGPT`) : "Any OpenAI-compatible endpoint, set with OPENAI_BASE_URL"}</span>
         <ChevronRight aria-hidden className={cn("ml-auto size-3.5 shrink-0 text-faint transition-transform", custom && "rotate-90")} />
       </button>
       {custom && <div className="border-t border-hairline px-4 pb-3.5 pt-2.5">
         <div className="ml-[26px] grid gap-1.5">
-          <label className="text-xs font-medium text-foreground" htmlFor="codex-base-url">Base URL</label>
+          <label className="text-body font-medium text-foreground" htmlFor="codex-base-url">Base URL</label>
           <div className="flex gap-2">
             <input id="codex-base-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://llm.example.com/v1" spellCheck={false}
-              className="h-8 min-w-0 flex-1 rounded-lg border border-hairline bg-well px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+              className="h-8 min-w-0 flex-1 rounded-lg border border-hairline bg-well px-2.5 font-mono text-code outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
             <Button size="sm" variant="outline" className="shrink-0 whitespace-nowrap" disabled={!!busy || chosen !== "api_key" || !url.trim() || url.trim() === status?.baseUrl} onClick={() => void onBaseUrl(url)}>Save</Button>
             {status?.baseUrl && <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap text-muted-foreground" disabled={!!busy} onClick={() => void onBaseUrl(null)}>Use OpenAI</Button>}
           </div>
           {chosen === "api_key"
-            ? <p className="text-xs text-faint">Codex sends the API key above to this address instead of OpenAI&apos;s, as it would with OPENAI_BASE_URL.</p>
-            : <p role="note" className="text-xs text-warning">A custom provider is used only with an API key: ChatGPT always signs in at OpenAI. Choose API key above to set one.</p>}
+            ? <p className="text-support text-faint">Codex sends the API key above to this address instead of OpenAI&apos;s, as it would with OPENAI_BASE_URL.</p>
+            : <p role="note" className="text-body text-warning">A custom provider is used only with an API key: ChatGPT always signs in at OpenAI. Choose API key above to set one.</p>}
         </div>
       </div>}
     </div>
@@ -627,29 +627,29 @@ function Radio({ on }: { on: boolean }) {
 function GetKey({ harness, label }: { harness: string; label: string }) {
   const url = KEY_PAGES[harness];
   if (!url) return null;
-  return <button type="button" onClick={() => void openExternalWebUrl(url)} className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-normal text-muted-foreground underline underline-offset-2 hover:text-foreground">
+  return <button type="button" onClick={() => void openExternalWebUrl(url)} className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap text-support font-normal text-muted-foreground underline underline-offset-2 hover:text-foreground">
     {label}{label === "Get a key" && <ExternalLink aria-hidden className="size-[11px]" />}
   </button>;
 }
 
 function ShellBadge() {
-  return <span className="inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded bg-info/12 px-1.5 text-xs font-medium text-info">
+  return <span className="inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded bg-info/12 px-1.5 text-body font-medium text-info">
     <Terminal aria-hidden className="size-[11px]" />From your shell
   </span>;
 }
 
 function ShellNote({ children }: { children: ReactNode }) {
-  return <div className="mt-1.5 flex items-center gap-2 text-xs text-faint"><ShellBadge /><span className="min-w-0">{children}</span></div>;
+  return <div className="mt-1.5 flex items-center gap-2 text-support text-faint"><ShellBadge /><span className="min-w-0">{children}</span></div>;
 }
 
 function StatusLine({ dot, children, onRefresh, refreshing }: { dot: "ok" | "bad" | "busy" | "off"; children: ReactNode; onRefresh: () => void; refreshing: boolean }) {
-  return <div className="flex items-center gap-2 px-4 py-3 text-xs">
+  return <div className="flex items-center gap-2 px-4 py-3 text-body">
     {dot === "busy"
       ? <ProcessingMark decorative className="-m-0.5 size-3" />
       : <span aria-hidden className={cn("size-2 shrink-0 rounded-full", dot === "ok" ? "bg-add" : dot === "bad" ? "bg-warning" : "bg-faint")} />}
     <span role="status" className="min-w-0 text-foreground">{children}</span>
     <span className="ml-auto shrink-0">
-      <Button size="xs" variant="ghost" className="text-xs" disabled={refreshing} onClick={onRefresh}>{refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh</Button>
+      <Button size="xs" variant="ghost" className="text-body" disabled={refreshing} onClick={onRefresh}>{refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh</Button>
     </span>
   </div>;
 }
@@ -658,7 +658,7 @@ function Details({ rows }: { rows: [string, ReactNode][] }) {
   const shown = rows.filter(([, value]) => value !== null && value !== undefined && value !== "");
   if (!shown.length) return null;
   return <dl className="divide-y divide-hairline">
-    {shown.map(([label, value]) => <div key={label} className="grid min-h-[38px] grid-cols-[150px_1fr] items-center px-4 py-2 text-xs">
+    {shown.map(([label, value]) => <div key={label} className="grid min-h-[38px] grid-cols-[150px_1fr] items-center px-4 py-2 text-body">
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="truncate text-foreground">{value}</dd>
     </div>)}
@@ -666,5 +666,5 @@ function Details({ rows }: { rows: [string, ReactNode][] }) {
 }
 
 function Mono({ children }: { children: ReactNode }) {
-  return <span className="font-mono text-xs">{children}</span>;
+  return <span className="font-mono text-code">{children}</span>;
 }

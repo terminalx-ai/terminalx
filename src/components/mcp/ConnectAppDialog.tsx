@@ -98,7 +98,7 @@ function ConnectAppDialog({ start }: { start: OutsideAppId | null }) {
         </>}
 
         {stage.at === "local" && <>
-          <p className="text-sm text-foreground">{outsideAppInfo(stage.view.app).afterwards}</p>
+          <p className="text-body text-foreground">{outsideAppInfo(stage.view.app).afterwards}</p>
           <TryThis />
           <DialogFooter><Button variant="accent" onClick={closeConnectDialog}>Done</Button></DialogFooter>
         </>}
@@ -131,13 +131,13 @@ function AppCards({ groups, chosen, onChoose, state }: { groups: { label: string
     <div role="radiogroup" aria-label="App" className="flex flex-col gap-4" onKeyDown={move}>
       {groups.filter((group) => group.apps.length > 0).map((group) => (
         <div key={group.label} role="group" aria-label={group.label}>
-          <p className="mb-2 text-xs text-muted-foreground">{group.label}</p>
+          <p className="mb-2 text-support text-muted-foreground">{group.label}</p>
           <div className="grid grid-cols-1 gap-1.5 min-[480px]:grid-cols-2">
             {group.apps.map((app) => {
               const on = app.id === chosen;
               return (
                 <button key={app.id} ref={(node) => { if (node) cards.current.set(app.id, node); else cards.current.delete(app.id); }} type="button" role="radio" aria-checked={on} tabIndex={on || (!chosen && app.id === order[0]) ? 0 : -1} onClick={() => onChoose(app.id)}
-                  className={cn("tx-control flex h-11 min-w-0 items-center gap-2.5 rounded-[11px] px-3 text-start text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45", on && "ring-2 ring-accent")}>
+                  className={cn("tx-control flex h-11 min-w-0 items-center gap-2.5 rounded-[11px] px-3 text-start text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45", on && "ring-2 ring-accent")}>
                   <AgentMark id={app.mark} decorative className="size-4" />
                   <span className="min-w-0 flex-1 truncate">{app.name}</span>
                   {state(app.id)}
@@ -160,7 +160,7 @@ function CopyLine({ text, what, mono = false }: { text: string; what: string; mo
   }, [copied]);
   return (
     <div className="tx-notice flex items-start gap-2 rounded-xl py-2 ps-3.5 pe-2">
-      <p className={cn("min-w-0 flex-1 py-1 text-xs break-words text-foreground", mono && "font-mono break-all")}>{text}</p>
+      <p className={cn("min-w-0 flex-1 py-1 text-body break-words text-foreground", mono && "font-mono break-all")}>{text}</p>
       <Button variant="ghost" size="icon-xs" aria-label={`Copy the ${what}`} onClick={() => void copyText(text).then(() => setCopied(true), console.error)}><CopySwap copied={copied} /></Button>
     </div>
   );
@@ -169,7 +169,7 @@ function CopyLine({ text, what, mono = false }: { text: string; what: string; mo
 function TryThis() {
   return (
     <div className="mt-4">
-      <p className="mb-1.5 text-xs text-muted-foreground">Then ask it something, for example</p>
+      <p className="mb-1.5 text-support text-muted-foreground">Then ask it something, for example</p>
       <CopyLine text={FIRST_REQUEST} what="request" />
     </div>
   );
@@ -222,9 +222,9 @@ function WebSteps({ app, since, status, onBack }: { app: WebAppId; since: number
   };
 
   if (connected) return <>
-    <p className="flex items-center gap-2 text-sm text-foreground"><Check aria-hidden className="size-4 text-add" />{connected.clientName} is connected.</p>
+    <p className="flex items-center gap-2 text-body text-foreground"><Check aria-hidden className="size-4 text-add" />{connected.clientName} is connected.</p>
     <TryThis />
-    {status?.tunnelRunning && <p className="mt-3 text-xs text-muted-foreground">The address lasts until you quit TerminalX. After that, connect the app again from here.</p>}
+    {status?.tunnelRunning && <p className="mt-3 text-support text-muted-foreground">The address lasts until you quit TerminalX. After that, connect the app again from here.</p>}
     <DialogFooter><Button variant="accent" onClick={closeConnectDialog}>Done</Button></DialogFooter>
   </>;
 
@@ -236,19 +236,19 @@ function WebSteps({ app, since, status, onBack }: { app: WebAppId; since: number
         note: address ? undefined : missing ? undefined : working ? "A new address takes a minute or two until it works everywhere." : undefined,
         content: missing ? (
           <div className="flex flex-col gap-2.5">
-            <p className="text-xs text-muted-foreground">{name} runs elsewhere, so it needs an https:// address to reach this computer. Cloudflare’s free tool makes one, without an account. It is not installed yet.</p>
+            <p className="text-support text-muted-foreground">{name} runs elsewhere, so it needs an https:// address to reach this computer. Cloudflare’s free tool makes one, without an account. It is not installed yet.</p>
             {install ? <CopyLine text={install} what="command" mono /> : <div><Button variant="outline" onClick={() => void openExternalWebUrl(CLOUDFLARED_INSTALL_URL).catch(console.error)}>How to install cloudflared</Button></div>}
             <div><Button variant="outline" onClick={() => void refreshExternalMcpStatus()}><RefreshCw aria-hidden />I have installed it</Button></div>
           </div>
         ) : error && !working ? (
-          <div className="flex flex-col items-start gap-2.5"><p role="alert" className="text-xs break-words text-destructive">{error}</p><Button variant="outline" onClick={() => void start()}>Try again</Button></div>
+          <div className="flex flex-col items-start gap-2.5"><p role="alert" className="text-body break-words text-destructive">{error}</p><Button variant="outline" onClick={() => void start()}>Try again</Button></div>
         ) : <StateWord tone="working" live>{status?.tunnelRunning ? "Waiting until it answers" : "Making it"}</StateWord>,
       },
       {
         id: "add", title: `Add it in ${name}`, state: !address ? "later" : opened ? "done" : "now",
         content: address ? (
           <div className="flex flex-col gap-2.5">
-            <p className="text-xs text-muted-foreground">{step.how}</p>
+            <p className="text-support text-muted-foreground">{step.how}</p>
             {app === "other" && <CopyLine text={address} what="address" mono />}
             <div><Button variant="accent" onClick={() => void go()}>{step.button}</Button></div>
           </div>
@@ -258,8 +258,8 @@ function WebSteps({ app, since, status, onBack }: { app: WebAppId; since: number
         id: "approve", title: "Let it in here", state: opened ? "now" : "later",
         content: (
           <div className="flex flex-col gap-2.5">
-            {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-            <p className="text-xs text-muted-foreground">{step.how} A page then shows a number, and TerminalX asks you for it.</p>
+            {error && <p role="alert" className="text-body text-destructive">{error}</p>}
+            <p className="text-support text-muted-foreground">{step.how} A page then shows a number, and TerminalX asks you for it.</p>
             {address && <CopyLine text={step.copies?.text ?? address} what={step.copies?.what ?? "address"} mono={step.copies?.what !== "message"} />}
             <StateWord tone="working" live>Waiting for the sign-in</StateWord>
           </div>

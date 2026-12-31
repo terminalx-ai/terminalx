@@ -84,12 +84,12 @@ export const LinkedCode = memo(function LinkedCode({ code, language, mode, plugi
       <div data-streamdown="code-block-actions" className="pointer-events-auto flex shrink-0 items-center gap-2 rounded-md border border-sidebar bg-sidebar/80 px-1.5 py-1 supports-[backdrop-filter]:bg-sidebar/70 supports-[backdrop-filter]:backdrop-blur"><CodeBlockCopyButton code={code} /></div>
     </div>
     <div ref={box} onScroll={({ currentTarget: el }) => { atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8; }}
-      data-streamdown="code-block-body" data-language={language} style={{ maxHeight: BLOCK_HEIGHT }} className="overflow-y-auto overflow-x-auto rounded-md border border-border bg-background p-4 text-sm"><pre><code>{drawn}</code></pre></div>
+      data-streamdown="code-block-body" data-language={language} style={{ maxHeight: BLOCK_HEIGHT }} className="overflow-y-auto overflow-x-auto rounded-md border border-border bg-background p-4 text-body"><pre><code>{drawn}</code></pre></div>
   </CodeBlockContainer>;
   return <CodeBlockContainer language={language}>
     {/* Laid out as Streamdown lays out its own blocks, so app.css dresses this one the same. */}
     <CodeBlockHeader language={language} />
     <div className="flex items-center justify-end"><div data-streamdown="code-block-actions" className="flex"><CodeBlockCopyButton code={code} /></div></div>
-    <pre className="max-h-96 overflow-auto px-4 py-3 font-mono text-xs leading-relaxed select-text"><code>{drawn}</code></pre>
+    <pre className="max-h-96 overflow-auto px-4 py-3 font-mono text-code leading-relaxed select-text"><code>{drawn}</code></pre>
   </CodeBlockContainer>;
 });

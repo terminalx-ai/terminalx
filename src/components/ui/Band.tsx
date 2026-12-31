@@ -27,7 +27,7 @@ export function Band({ icon: Icon, lead, tone = "neutral", title, children, erro
   [data: `data-${string}`]: string | undefined;
 }) {
   return (
-    <div {...props} role={role} aria-label={label} className={cn("flex min-h-10 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-4 py-1.5 text-xs", className)}>
+    <div {...props} role={role} aria-label={label} className={cn("flex min-h-10 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-4 py-1.5 text-body", className)}>
       <div className="flex min-w-0 flex-1 basis-56 items-start gap-2.5">
         {lead ?? (Icon && <Icon aria-hidden className={cn("mt-px size-4 shrink-0", TONE[tone])} />)}
         <div className="min-w-0 break-words">

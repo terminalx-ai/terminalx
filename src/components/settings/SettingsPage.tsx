@@ -280,24 +280,24 @@ const PROJECT_DEFAULTS: readonly { section: SettingsSection; label: string }[] =
   { section: "projects", label: "Templates" },
 ];
 
-const navSectionHeadingClass = "px-2.5 pb-1 text-xs font-medium text-faint";
+const navSectionHeadingClass = "px-2.5 pb-1 text-support font-medium text-faint";
 
 const navClass = (selected: boolean) => cn(
-  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-[9px] px-2.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-[9px] px-2.5 text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
   selected
     ? "bg-selected font-medium text-foreground"
     : "text-foreground/85 hover:bg-surface-hover hover:text-foreground",
 );
 
 const projectNavClass = (selected: boolean) => cn(
-  "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+  "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
   selected
     ? "bg-selected font-medium text-foreground"
     : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
 );
 
 const subTabClass = (active: boolean) => cn(
-  "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+  "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-body font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
   active
     ? "bg-selected text-foreground"
     : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -305,7 +305,7 @@ const subTabClass = (active: boolean) => cn(
 
 function InviteBadge({ count, className }: { count: number; className?: string }) {
   if (!count) return null;
-  return <span className={cn("tx-status-pill tx-pill-error shrink-0 text-xs tabular-nums", className)}>{count} invite{count === 1 ? "" : "s"}</span>;
+  return <span className={cn("tx-status-pill tx-pill-error shrink-0 text-support tabular-nums", className)}>{count} invite{count === 1 ? "" : "s"}</span>;
 }
 
 /** The listbox option id of a search result. */
@@ -728,7 +728,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     <div
       data-testid={compactHeader ? "settings-narrow-search" : "settings-nav-search"}
       className={cn(
-        "flex h-8 w-full min-w-0 items-center gap-2 tx-search rounded-[10px] px-3 text-left text-xs transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
+        "flex h-8 w-full min-w-0 items-center gap-2 tx-search rounded-[10px] px-3 text-left text-body transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
         searchOpen || searching
           ? "bg-selected text-foreground"
           : "text-muted-foreground",
@@ -760,7 +760,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
             open(results[selected]);
           }
         }}
-        className="h-7 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
+        className="h-7 min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint"
       />
       {query ? (
         <Button
@@ -789,7 +789,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           <X />
         </Button>
       ) : (
-        <kbd className="shrink-0 font-sans text-xs leading-4 text-faint">{bindingText("mod+f")}</kbd>
+        <kbd className="shrink-0 font-sans text-support leading-4 text-faint">{bindingText("mod+f")}</kbd>
       )}
     </div>
   );
@@ -841,7 +841,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               <div className="min-w-0 flex-1">{renderSearchField(true)}</div>
             ) : (
               <>
-                <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                <span className="min-w-0 flex-1 truncate text-body font-medium text-foreground">
                   {searching ? "Search results" : activePrimarySpec.label}
                 </span>
                 <Button
@@ -913,7 +913,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       aria-controls="settings-projects-list"
                       onClick={() => setProjectsOpen((open) => !open)}
                       className={cn(
-                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-body font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         hasActiveProject && !projectsOpen
                           ? "bg-selected/70 text-foreground hover:bg-selected"
                           : "text-faint hover:bg-surface-hover/70 hover:text-muted-foreground",
@@ -930,7 +930,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       {!projectsOpen && (
                         <span
                           aria-hidden
-                          className="ml-auto shrink-0 rounded-[10px] bg-well px-1.5 py-0.5 text-xs font-medium leading-none tabular-nums text-faint"
+                          className="ml-auto shrink-0 rounded-[10px] bg-well px-1.5 py-0.5 text-body font-medium leading-none tabular-nums text-faint"
                         >
                           {repositories.length}
                         </span>
@@ -998,7 +998,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       aria-controls="settings-organizations-list"
                       onClick={() => setOrganizationsOpen((open) => !open)}
                       className={cn(
-                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-body font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         hasActiveOrganization && !organizationsOpen
                           ? "bg-selected/70 text-foreground hover:bg-selected"
                           : "text-faint hover:bg-surface-hover/70 hover:text-muted-foreground",
@@ -1017,7 +1017,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           {pendingInvites > 0 && <InviteBadge count={pendingInvites} />}
                           <span
                             aria-hidden
-                            className="shrink-0 rounded-[10px] bg-well px-1.5 py-0.5 text-xs font-medium leading-none tabular-nums text-faint"
+                            className="shrink-0 rounded-[10px] bg-well px-1.5 py-0.5 text-body font-medium leading-none tabular-nums text-faint"
                           >
                             {memberships.length}
                           </span>
@@ -1101,13 +1101,13 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     aria-current={!searching && primaryTab === "account" ? "page" : undefined}
                     onClick={() => choosePrimaryTab(accountTabSpec)}
                     className={cn(
-                      "flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                      "flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                       !searching && primaryTab === "account"
                         ? "bg-selected font-medium text-foreground"
                         : "text-foreground/90 hover:bg-surface-hover hover:text-foreground",
                     )}
                   >
-                    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-[10px] bg-well text-xs font-medium text-muted-foreground">
+                    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-[10px] bg-well text-body font-medium text-muted-foreground">
                       {accountInitial ?? <UserRound className="size-3.5" />}
                     </span>
                     <span className="truncate">Account</span>
@@ -1176,11 +1176,11 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   <>
                     <div className="mx-auto w-full max-w-[44rem] px-5 pb-10 pt-5 min-[720px]:px-10 min-[720px]:pb-12 min-[720px]:pt-9">
                       <div className="mb-4 pr-8">
-                        <h2 id="settings-section-title" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                        <h2 id="settings-section-title" className="break-words text-title outline-none">
                           Search results
                         </h2>
                         {results.length > 0 && (
-                          <p className="mt-1 text-xs text-muted-foreground">
+                          <p className="mt-1 text-support text-muted-foreground">
                             {settingsSearchSummary(results)} · ↑↓ to move · ↵ opens the setting · esc clears
                           </p>
                         )}
@@ -1191,7 +1191,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           const Icon = SECTION_ICONS[pageGroup.section];
                           return (
                             <div key={pageGroup.section} role="rowgroup" aria-labelledby={`settings-results-${pageGroup.section}`} className="mb-4 last:mb-0">
-                              <div id={`settings-results-${pageGroup.section}`} className="mb-1.5 mt-3 px-1 text-xs font-medium text-faint">{pageGroup.title}</div>
+                              <div id={`settings-results-${pageGroup.section}`} className="mb-1.5 mt-3 px-1 text-body font-medium text-faint">{pageGroup.title}</div>
                               <div className="flex flex-col gap-1">
                                 {pageGroup.matches.map((match) => {
                                   const index = results.indexOf(match);
@@ -1218,8 +1218,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                                         >
                                           <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                                           <span className="flex min-w-0 flex-1 flex-col [&_mark]:rounded-[3px] [&_mark]:bg-accent/25 [&_mark]:px-px [&_mark]:[font-weight:inherit]">
-                                            <span className="truncate text-sm font-medium text-foreground"><HighlightedText text={match.row.title} ranges={match.titleRanges} /></span>
-                                            <span title={match.row.description} className="truncate text-xs text-muted-foreground"><HighlightedText text={match.row.description} ranges={match.descriptionRanges} /></span>
+                                            <span className="truncate text-body font-medium text-foreground"><HighlightedText text={match.row.title} ranges={match.titleRanges} /></span>
+                                            <span title={match.row.description} className="truncate text-support text-muted-foreground"><HighlightedText text={match.row.description} ranges={match.descriptionRanges} /></span>
                                           </span>
                                         </button>
                                       </div>
@@ -1235,8 +1235,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       </div>
                       {!results.length && (
                         <div role="status" className="tx-card-calm mt-3 rounded-xl px-4 py-8 text-center">
-                          <p className="text-sm font-medium text-foreground">No settings match “{query.trim()}”</p>
-                          <p className="mt-1 text-xs text-muted-foreground">
+                          <p className="text-body font-medium text-foreground">No settings match “{query.trim()}”</p>
+                          <p className="mt-1 text-support text-muted-foreground">
                             Try fewer letters, or{" "}
                             <button
                               type="button"
@@ -1277,34 +1277,34 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   )}>
                     {dedicated ? (
                       <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby={DEDICATED_COPY[dedicated].subtitle ? "settings-section-subtitle" : undefined} className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby={DEDICATED_COPY[dedicated].subtitle ? "settings-section-subtitle" : undefined} className="break-words text-title outline-none">
                           {DEDICATED_COPY[dedicated].title}
                         </h2>
                         {DEDICATED_COPY[dedicated].subtitle && (
-                          <p id="settings-section-subtitle" className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                          <p id="settings-section-subtitle" className="mt-1 text-support leading-relaxed text-muted-foreground">
                             {DEDICATED_COPY[dedicated].subtitle}
                           </p>
                         )}
                       </div>
                     ) : section === "repositories" && project ? (
                       <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby="settings-section-subtitle" className="break-words text-title outline-none">
                           {page === "general" ? project.name : pageLabel}
                         </h2>
                         <ProjectPageSubtitle project={project} page={page} id="settings-section-subtitle" />
                       </div>
                     ) : organization ? (
                       <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">{organizationPageLabel}</h2>
-                        <p id="settings-section-subtitle" className="mt-1 break-words text-xs leading-relaxed text-muted-foreground">{organizationName(organization)} · you are {ORGANIZATION_ROLE[organization.role] ?? organization.role}</p>
+                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby="settings-section-subtitle" className="break-words text-title outline-none">{organizationPageLabel}</h2>
+                        <p id="settings-section-subtitle" className="mt-1 break-words text-support leading-relaxed text-muted-foreground">{organizationName(organization)} · you are {ORGANIZATION_ROLE[organization.role] ?? organization.role}</p>
                       </div>
                     ) : (
                       <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby="settings-section-subtitle" className="break-words text-title outline-none">
                           {SETTINGS_SECTIONS[together ? "swarm" : section].title}
                         </h2>
                         {section === "agents" ? (
-                          <p id="settings-section-subtitle" className="mt-1 text-xs leading-relaxed text-muted-foreground">{AGENTS_SUBTITLE}</p>
+                          <p id="settings-section-subtitle" className="mt-1 text-support leading-relaxed text-muted-foreground">{AGENTS_SUBTITLE}</p>
                         ) : (
                           <SettingsDescription section={together ? "swarm" : section} id="settings-section-subtitle" className="mt-1" />
                         )}
@@ -1348,14 +1348,14 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     key={`${primaryTab}:${dedicated ?? ""}:${together ? "swarm" : section}:${project?.path ?? ""}:${section === "repositories" ? page : ""}:${organization?.id ?? ""}:${organization ? organizationPageShown : ""}`}
                   >
                   {leaveWarning && (
-                    <p role="alert" className="mb-3 rounded-xl bg-pill-error-bg px-3.5 py-2.5 text-xs text-pill-error-fg">
+                    <p role="alert" className="mb-3 rounded-xl bg-pill-error-bg px-3.5 py-2.5 text-body text-pill-error-fg">
                       Save your changes before leaving Settings. If a save is in progress, wait for it to finish.
                     </p>
                   )}
 
                   <SettingsHeaderSlotProvider value={headerSlot}>
                     <SettingControlSlots.Provider value={searching ? slots : null}>
-                      <Suspense fallback={<div className="tx-late py-6 text-xs text-faint">Loading…</div>}>
+                      <Suspense fallback={<div className="tx-late py-6 text-support text-faint">Loading…</div>}>
                         {dedicated === "bots" ? (
                           <BotsSettingsTab
                             selectedBotId={selectedBotId}
@@ -1399,7 +1399,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                             return !together ? <Fragment key={key}>{part}</Fragment> : (
                               <section key={key} data-search-page={key} aria-label={SETTINGS_SECTIONS[key].title} className="scroll-mt-4 not-first:mt-10">
                                 {key !== "swarm" && <>
-                                  <h3 className="text-base font-semibold text-foreground">{SETTINGS_SECTIONS[key].title}</h3>
+                                  <h3 className="text-heading font-semibold text-foreground">{SETTINGS_SECTIONS[key].title}</h3>
                                   <SettingsDescription section={key} className="mb-4 mt-0.5" />
                                 </>}
                                 {part}
@@ -1441,10 +1441,10 @@ function ProjectPageSubtitle({ project, page, id }: { project: Project; page: Pr
     Promise.resolve().then(() => issues.githubRepo(project.path)).then((name) => { if (live) setRepository({ path: project.path, name: name ?? null }); }, () => {});
     return () => { live = false; };
   }, [project.path, project.kind]);
-  if (page === "actions") return <p id={id} className="mt-1 text-xs leading-relaxed text-muted-foreground">{ACTIONS_SUBTITLE}</p>;
-  if (page === "settingsFiles") return <p id={id} className="mt-1 text-xs leading-relaxed text-muted-foreground">Where {project.name}’s values come from, highest first. Edits made in an editor show up here within a second.</p>;
+  if (page === "actions") return <p id={id} className="mt-1 text-support leading-relaxed text-muted-foreground">{ACTIONS_SUBTITLE}</p>;
+  if (page === "settingsFiles") return <p id={id} className="mt-1 text-support leading-relaxed text-muted-foreground">Where {project.name}’s values come from, highest first. Edits made in an editor show up here within a second.</p>;
   const name = repository?.path === project.path ? repository.name : null;
-  return <p id={id} className="mt-1 break-words text-xs leading-relaxed text-muted-foreground"><span className="font-mono text-xs">{shortPath(project.path)}</span>{name && <> · {name}</>}</p>;
+  return <p id={id} className="mt-1 break-words text-support leading-relaxed text-muted-foreground"><span className="font-mono text-code">{shortPath(project.path)}</span>{name && <> · {name}</>}</p>;
 }
 
 /**
@@ -1473,7 +1473,7 @@ function SearchPageAlerts({ root, pages }: { root: RefObject<HTMLElement | null>
   if (!alerts.length) return null;
   return (
     <div className="mt-3 flex flex-col gap-1">
-      {alerts.map((alert) => <p key={alert.key} role="alert" className="text-xs text-destructive">{alert.title}: {alert.text}</p>)}
+      {alerts.map((alert) => <p key={alert.key} role="alert" className="text-body text-destructive">{alert.title}: {alert.text}</p>)}
     </div>
   );
 }

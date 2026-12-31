@@ -62,7 +62,10 @@ Something with an order of work uses `Steps`, one step open at a time. Something
 - Colour is for state only: blue works, amber needs you, green is done, red failed. A state is a word with a dot (`StateWord`), not a filled badge.
 - A session's row in the sidebar has only the mark, so that its name keeps the room; the word is in its hover card and for a screen reader. How many need you is one line above the list.
 - Four weights of button: solid, filled, plain, link. An icon alone needs a name in a tooltip, and is only for actions everyone knows.
-- Type: 24 for a page's name, 14 for what you read, 12 for what explains it. Nothing under 12. Code font only for code, paths, branches and commands.
+- Set a page name in `text-title` (24/30) and a section or dialog name in `text-heading` (16/22). Both are semibold. Keep a short title together with balanced wrapping.
+- Read a row, menu, button or field in `text-body` (14/20), names at 500, other words at 400 on either ground. Explain it in `text-support` (12/16). Line up changing figures with `tabular-nums`.
+- An answer uses prose (15/24, pretty wrapping, about 72 characters per line). Code, paths, branches and commands use `text-code` (13/20). Geist Mono leads by default. Keep file trees, diffs and compact tables in `text-dense` (13/18).
+- Use the shared scale in `typeScale.css`. Leading follows the letters and the interface floor is 12 even on Small. Phone roles live in `ui/typography.ts`, exported by the theme, on the system face with Dynamic Type. Leave editable phone inputs at native sizes.
 
 ## Motion
 

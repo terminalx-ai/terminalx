@@ -222,9 +222,9 @@ function BuildPanel({
     <div className="mb-8" data-testid="cloud-setup-build-panel">
       {version.state === "failed" ? (
         <div role="alert" data-tone="failed" className="tx-notice rounded-xl px-4 py-3">
-          <p className="flex items-center gap-2 text-sm font-medium"><CircleAlert className="size-4 shrink-0 text-destructive" aria-hidden /> The last build failed</p>
-          <p className="mt-1 text-xs text-muted-foreground">{failureText(read, active)}</p>
-          {lastLine && <p className="mt-2 font-mono text-xs break-words text-foreground">{lastLine}</p>}
+          <p className="flex items-center gap-2 text-body font-medium"><CircleAlert className="size-4 shrink-0 text-destructive" aria-hidden /> The last build failed</p>
+          <p className="mt-1 text-support text-muted-foreground">{failureText(read, active)}</p>
+          {lastLine && <p className="mt-2 font-mono text-code break-words text-foreground">{lastLine}</p>}
           {canManage && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
               {onFix && <Button size="sm" variant="secondary" disabled={Boolean(busy)} onClick={() => onFix(version)}><Bot /> Fix with an agent</Button>}
@@ -235,8 +235,8 @@ function BuildPanel({
       ) : building ? (
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <StateWord tone="working" live className="text-sm">{version.state === "queued" ? "Waiting to build" : stageName(version.stage as (typeof STAGES)[number], version)}</StateWord>
-            <span className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+            <StateWord tone="working" live className="text-body">{version.state === "queued" ? "Waiting to build" : stageName(version.stage as (typeof STAGES)[number], version)}</StateWord>
+            <span className="flex items-center gap-2 text-support text-muted-foreground tabular-nums">
               {[took, version.state === "running" && buildTimeLeft(version, versions, now)].filter(Boolean).join(" · ")}
               {canManage && (
                 <Button size="xs" variant="ghost" busy={busy === `cancel:${version.id}`} disabled={Boolean(busy) && busy !== `cancel:${version.id}`} onClick={() => onCancel(version)}>Cancel build</Button>
@@ -249,7 +249,7 @@ function BuildPanel({
           </div>
         </div>
       ) : (
-        <StateWord tone={version.state === "succeeded" ? "done" : "neutral"} className="text-sm">
+        <StateWord tone={version.state === "succeeded" ? "done" : "neutral"} className="text-body">
           {version.state === "canceled" ? `The last build was canceled. ${active ? `New VMs start from version ${active.number}.` : ""}`
             : version.publication === "published" ? `New VMs start from version ${version.number}`
             : active ? `Version ${version.number} is built. New VMs start from version ${active.number}` : `Version ${version.number} is built, and not in use yet`}
@@ -261,7 +261,7 @@ function BuildPanel({
             {STAGES.map((stage, index) => {
               const mark = marks[index]!;
               return (
-                <li key={stage} className={cn("flex items-center gap-2.5 text-xs", mark === "pending" ? "text-faint" : "text-foreground")}>
+                <li key={stage} className={cn("flex items-center gap-2.5 text-body", mark === "pending" ? "text-faint" : "text-foreground")}>
                   <span className="grid size-4 shrink-0 place-items-center">
                     {mark === "done" ? <Check className="size-3.5 text-success" aria-label="done" />
                       : mark === "current" ? <ProcessingMark state="processing" tone="info" label="running" className="size-4" />
@@ -276,10 +276,10 @@ function BuildPanel({
           {canManage && (shown === null ? (
             detailError
               ? <Notice tone="failed" className="mt-3">{detailError}</Notice>
-              : <p className="tx-late mt-3 flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" /> Loading the log…</p>
+              : <p className="tx-late mt-3 flex items-center gap-2 text-support text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" /> Loading the log…</p>
           ) : lines.length ? (
             <div className="relative mt-3">
-              <pre ref={log} className="max-h-[260px] overflow-auto rounded-xl bg-well py-3 ps-4 pe-12 font-mono text-xs leading-[18px] whitespace-pre-wrap break-words scrollbar-thin">
+              <pre ref={log} className="max-h-[260px] overflow-auto rounded-xl bg-well py-3 ps-4 pe-12 font-mono text-code leading-[1.4] whitespace-pre-wrap break-words scrollbar-thin">
                 {lines.map((entry, index) => (
                   <div key={index}><span className="text-faint">[{clock(entry.occurredAt)}]</span> {entry.content}</div>
                 ))}
@@ -287,7 +287,7 @@ function BuildPanel({
               <CopyLog text={text} />
             </div>
           ) : (
-            <p className="mt-3 text-xs text-muted-foreground">{building ? "Nothing is in the log yet." : "This build left no log."}</p>
+            <p className="mt-3 text-support text-muted-foreground">{building ? "Nothing is in the log yet." : "This build left no log."}</p>
           ))}
         </StepFold></div>
       )}
@@ -383,7 +383,7 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
     <StepFold title="Shared variables" answer={!view ? undefined : entries.length ? `${entries.length} set for every VM` : "none"} data-testid="cloud-setup-shared-variables">
       <section aria-label="Shared environment variables">
       <div className="mb-2 flex min-w-0 flex-wrap items-center gap-1">
-        <span className="min-w-0 flex-1 text-xs text-muted-foreground">Given to each new VM as it is created. No build is needed.</span>
+        <span className="min-w-0 flex-1 text-support text-muted-foreground">Given to each new VM as it is created. No build is needed.</span>
         {editable && (
           <span className="flex shrink-0 gap-1">
             <input ref={file} type="file" accept=".env,text/plain" className="hidden" onChange={(event) => void importFile(event)} />
@@ -394,12 +394,12 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
       </div>
       {!view ? (
         loading ? (
-          <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="tx-late flex items-center gap-2 text-support text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading the shared variables…
           </p>
         ) : (
           <div className="flex items-center gap-2">
-            <p className="text-xs text-destructive">{error}</p>
+            <p className="text-body text-destructive">{error}</p>
             <Button size="xs" variant="ghost" onClick={() => void load()}>
               Retry
             </Button>
@@ -409,7 +409,7 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
         <>
           <textarea
             aria-label="Shared environment variables, one NAME=value per line"
-            className="tx-field min-h-24 w-full rounded-[10px] bg-transparent px-3 py-2 font-mono text-xs leading-5 outline-none"
+            className="tx-field min-h-24 w-full rounded-[10px] bg-transparent px-3 py-2 font-mono text-code leading-5 outline-none"
             rows={Math.max(3, draft.split("\n").length + 1)}
             spellCheck={false}
             value={draft}
@@ -424,26 +424,26 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
               Cancel
             </Button>
             {parsed && "error" in parsed ? (
-              <span className="text-xs text-destructive">{parsed.error}</span>
+              <span className="text-body text-destructive">{parsed.error}</span>
             ) : (
-              <span className="text-xs text-muted-foreground">One NAME=value per line. Tokens and passwords belong in Settings' secrets.</span>
+              <span className="text-support text-muted-foreground">One NAME=value per line. Tokens and passwords belong in Settings' secrets.</span>
             )}
           </div>
         </>
       ) : entries.length ? (
         <ul className="flex flex-col gap-1.5">
           {entries.map(([name, value]) => (
-            <li key={name} className="grid grid-cols-[minmax(0,180px)_minmax(0,1fr)] items-center gap-4 font-mono text-xs">
+            <li key={name} className="grid grid-cols-[minmax(0,180px)_minmax(0,1fr)] items-center gap-4 font-mono text-code">
               <span className="truncate">{name}</span>
               <span className="truncate text-muted-foreground">{value}</span>
             </li>
           ))}
         </ul>
       ) : (
-        <p className="text-xs text-muted-foreground">{view.canEdit ? "None yet." : "None set. Owners and admins set them."}</p>
+        <p className="text-support text-muted-foreground">{view.canEdit ? "None yet." : "None set. Owners and admins set them."}</p>
       )}
-      {view && error && <p className="mt-2 text-xs text-destructive">{error}</p>}
-      {notice && draft === null && <p className="mt-2 text-xs text-muted-foreground">{notice}</p>}
+      {view && error && <p className="mt-2 text-body text-destructive">{error}</p>}
+      {notice && draft === null && <p className="mt-2 text-support text-muted-foreground">{notice}</p>}
       </section>
     </StepFold>
   );
@@ -764,7 +764,7 @@ export function EnvironmentStep(props: StepProps) {
   let actions: ReactNode;
   if (provider === undefined || (provider && !status && loading)) {
     body = (
-      <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
+      <p className="tx-late flex items-center gap-2 text-support text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-4" /> Loading the environment…
       </p>
     );
@@ -799,7 +799,7 @@ export function EnvironmentStep(props: StepProps) {
         </FieldLabel>
         <textarea
           id="cloud-setup-install-script"
-          className="tx-field w-full rounded-[10px] bg-transparent px-3.5 py-3 font-mono text-xs leading-5 outline-none placeholder:text-faint disabled:opacity-60"
+          className="tx-field w-full rounded-[10px] bg-transparent px-3.5 py-3 font-mono text-code leading-5 outline-none placeholder:text-faint disabled:opacity-60"
           rows={Math.max(5, draft.installScript.split("\n").length + 1)}
           spellCheck={false}
           placeholder="# Tools every repository needs, for example: apt-get install -y postgresql-client"
@@ -811,28 +811,28 @@ export function EnvironmentStep(props: StepProps) {
           }}
         />
         {outdated ? (
-          <p className="mt-2 text-xs text-destructive">Someone changed the environment while you were editing. Discard your changes to load theirs.</p>
+          <p className="mt-2 text-body text-destructive">Someone changed the environment while you were editing. Discard your changes to load theirs.</p>
         ) : problem ? (
-          <p className="mt-2 text-xs text-destructive">{problem}</p>
+          <p className="mt-2 text-body text-destructive">{problem}</p>
         ) : !dirty && status.rebuildRequired && !building && status.pendingChanges.length > 0 ? (
-          <p className="mt-2 text-xs text-warning">Not built yet: {status.pendingChanges.map(changeLabel).join(", ")}.</p>
+          <p className="mt-2 text-body text-warning">Not built yet: {status.pendingChanges.map(changeLabel).join(", ")}.</p>
         ) : null}
 
         <div className="mt-6 flex flex-col gap-1">
         <StepFold title="Setup in each repository" answer={chosenError ? "could not be read" : !chosen ? undefined : draft.repositories.length === 0 ? "no repository chosen" : scripted === 0 ? "none needed so far" : `${scripted} of ${draft.repositories.length} with a command`} data-testid="cloud-setup-repositories">
         {chosenError ? (
           <div className="flex items-center gap-2">
-            <p className="text-xs text-destructive">{chosenError}</p>
+            <p className="text-body text-destructive">{chosenError}</p>
             <Button size="xs" variant="ghost" onClick={() => void loadChosen()}>
               Retry
             </Button>
           </div>
         ) : !chosen ? (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="flex items-center gap-2 text-support text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the chosen repositories…
           </p>
         ) : draft.repositories.length === 0 && dropped.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No repository is chosen in the GitHub step, so none is prepared here.</p>
+          <p className="text-support text-muted-foreground">No repository is chosen in the GitHub step, so none is prepared here.</p>
         ) : (
           <ul className="flex flex-col divide-y divide-hairline" aria-label="Repository setup">
             {draft.repositories.map((repository) => {
@@ -843,11 +843,11 @@ export function EnvironmentStep(props: StepProps) {
               return (
                 <li key={key} className="flex items-start gap-3 py-2">
                   <FolderGit2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="w-[150px] shrink-0 truncate pt-px font-mono text-xs" title={`${repository.owner}/${repository.name} on ${repository.defaultBranch || "an unknown branch"}`}>
+                  <span className="w-[150px] shrink-0 truncate pt-px font-mono text-code" title={`${repository.owner}/${repository.name} on ${repository.defaultBranch || "an unknown branch"}`}>
                     {repository.name}
                   </span>
                   {fixed ? (
-                    <span className="min-w-0 flex-1 pt-px text-xs text-muted-foreground">
+                    <span className="min-w-0 flex-1 pt-px text-support text-muted-foreground">
                       {repository.setup.length} setup steps, kept as they are. Edit them in Settings, Cloud environment.
                     </span>
                   ) : (
@@ -855,7 +855,7 @@ export function EnvironmentStep(props: StepProps) {
                       <textarea
                         id={inputId}
                         aria-label={`Setup command for ${repository.owner}/${repository.name}`}
-                        className="min-w-0 flex-1 resize-none bg-transparent pt-px font-mono text-xs leading-5 text-muted-foreground outline-none placeholder:text-faint focus:text-foreground disabled:opacity-60"
+                        className="min-w-0 flex-1 resize-none bg-transparent pt-px font-mono text-code leading-5 text-muted-foreground outline-none placeholder:text-faint focus:text-foreground disabled:opacity-60"
                         rows={Math.max(1, script.split("\n").length)}
                         spellCheck={false}
                         placeholder="No setup command"
@@ -882,8 +882,8 @@ export function EnvironmentStep(props: StepProps) {
             {dropped.map((repository) => (
               <li key={keyOf(repository)} className="flex items-center gap-3 py-2 text-faint">
                 <FolderGit2 className="size-4 shrink-0" aria-hidden />
-                <span className="w-[150px] shrink-0 truncate font-mono text-xs line-through">{repository.name}</span>
-                <span className="min-w-0 flex-1 text-xs">No longer chosen in the GitHub step. Removed from the environment when you save.</span>
+                <span className="w-[150px] shrink-0 truncate font-mono text-code line-through">{repository.name}</span>
+                <span className="min-w-0 flex-1 text-body">No longer chosen in the GitHub step. Removed from the environment when you save.</span>
               </li>
             ))}
           </ul>
@@ -898,10 +898,10 @@ export function EnvironmentStep(props: StepProps) {
             ) : (
               <>
                 {sources.length > 1 && (
-                  <OnyxSelect aria-label="Base image" className="h-9 w-full max-w-72 px-3 text-sm" value={sourceId} onValueChange={(next) => chooseSource(next)}
+                  <OnyxSelect aria-label="Base image" className="h-9 w-full max-w-72 px-3 text-body" value={sourceId} onValueChange={(next) => chooseSource(next)}
                     options={sources.map((source) => ({ value: source.id, label: source.label }))} />
                 )}
-                <p className="mt-1.5 text-xs text-muted-foreground">{sources.find((source) => source.id === sourceId)?.description ?? `The only one ${name} offers.`}</p>
+                <p className="mt-1.5 text-support text-muted-foreground">{sources.find((source) => source.id === sourceId)?.description ?? `The only one ${name} offers.`}</p>
               </>
             )}
           </StepFold>
@@ -918,7 +918,7 @@ export function EnvironmentStep(props: StepProps) {
           <Button variant="ghost" className="h-9" disabled={disabled} onClick={() => setConfirming(null)}>
             Cancel
           </Button>
-          <span className="basis-full text-xs text-muted-foreground">
+          <span className="basis-full text-support text-muted-foreground">
             {confirmedRetry ? `Build version ${confirmedRetry.number}'s template again. ` : ""}
             {spendNote}
           </span>
@@ -926,7 +926,7 @@ export function EnvironmentStep(props: StepProps) {
       ) : building && !dirty ? (
         <>
           <PrimaryButton onClick={() => onContinue()}>Continue while it builds</PrimaryButton>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-support text-muted-foreground">
             You can invite people now. They can start sessions once version {buildingVersion?.number ?? shownVersion?.number} is ready.
           </span>
         </>
@@ -943,12 +943,12 @@ export function EnvironmentStep(props: StepProps) {
           <Button variant="ghost" className="h-9" disabled={disabled} onClick={() => onContinue({ later: true })}>
             Continue without building
           </Button>
-          {building && <span className="text-xs text-muted-foreground">A build is running. Your changes can be saved and built once it ends.</span>}
+          {building && <span className="text-support text-muted-foreground">A build is running. Your changes can be saved and built once it ends.</span>}
         </>
       ) : (
         <>
           <PrimaryButton onClick={() => onContinue()}>Continue</PrimaryButton>
-          {!template && <span className="text-xs text-muted-foreground">Add an install script, or choose repositories in the GitHub step, to build a version.</span>}
+          {!template && <span className="text-support text-muted-foreground">Add an install script, or choose repositories in the GitHub step, to build a version.</span>}
         </>
       );
   }

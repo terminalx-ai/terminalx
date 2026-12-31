@@ -1383,11 +1383,11 @@ export function BrowserView({
               setEditing(false);
             }}
             spellCheck={false}
-            className="h-7 min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-faint"
+            className="h-7 min-w-0 flex-1 bg-transparent font-mono text-code text-foreground outline-none placeholder:text-faint"
             placeholder="localhost:5173 or a URL"
           />
           {isArtifact && (
-            <span className="hidden shrink-0 rounded-[12px] bg-selected px-2 py-0.5 text-xs font-medium text-foreground @[460px]:inline-flex">
+            <span className="hidden shrink-0 rounded-[12px] bg-selected px-2 py-0.5 text-body font-medium text-foreground @[460px]:inline-flex">
               Artifact
             </span>
           )}
@@ -1415,7 +1415,7 @@ export function BrowserView({
                   data-testid="browser-viewport-button"
                   onClick={() => setAnchorViewportToOverflow(false)}
                   className={cn(
-                    "h-7 shrink-0 gap-1 rounded-[12px] px-2 font-mono text-xs tabular-nums @max-[460px]/browser-toolbar:hidden",
+                    "h-7 shrink-0 gap-1 rounded-[12px] px-2 font-mono text-code tabular-nums @max-[460px]/browser-toolbar:hidden",
                     viewportActive && "bg-selected text-foreground shadow-hairline",
                   )}
                 >
@@ -1431,7 +1431,7 @@ export function BrowserView({
               </PopoverTrigger>
             </WithTooltip>}
             <PopoverContent align="end" label="Viewport & display" className="w-72" data-testid="browser-viewport-popover">
-              <div className="space-y-3 text-xs">
+              <div className="space-y-3 text-body">
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="font-medium text-foreground">Viewport</span>
@@ -1444,7 +1444,7 @@ export function BrowserView({
                         aria-pressed={rotated}
                         data-testid="browser-viewport-rotate"
                         onClick={() => setRotated((r) => !r)}
-                        className="h-6 gap-1 rounded-[12px] px-2 text-xs"
+                        className="h-6 gap-1 rounded-[12px] px-2 text-dense"
                       >
                         <RotateCw className="size-3" />
                         Rotate
@@ -1461,7 +1461,7 @@ export function BrowserView({
                         setRotated(false);
                       }}
                       className={cn(
-                        "flex h-7 items-center justify-center gap-1.5 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        "flex h-7 items-center justify-center gap-1.5 rounded-md border px-2 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         viewportMode === "fit"
                           ? "border-accent/60 bg-selected text-foreground"
                           : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -1481,14 +1481,14 @@ export function BrowserView({
                           setRotated(false);
                         }}
                         className={cn(
-                          "flex h-7 items-center justify-center gap-1.5 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                          "flex h-7 items-center justify-center gap-1.5 rounded-md border px-2 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           viewportMode === preset.id
                             ? "border-accent/60 bg-selected text-foreground"
                             : "border-hairline bg-well text-muted-foreground hover:text-foreground",
                         )}
                       >
                         <span>{preset.label}</span>
-                        <span className="font-mono text-xs text-faint tabular-nums">
+                        <span className="font-mono text-code text-faint tabular-nums">
                           {preset.width}×{preset.height}
                         </span>
                       </button>
@@ -1506,7 +1506,7 @@ export function BrowserView({
                         setViewportMode("custom");
                       }}
                       data-testid="browser-viewport-custom-w"
-                      className="h-7 w-full min-w-0 rounded-md border border-hairline bg-well px-2 font-mono text-xs text-foreground outline-none focus:border-ring"
+                      className="h-7 w-full min-w-0 rounded-md border border-hairline bg-well px-2 font-mono text-code text-foreground outline-none focus:border-ring"
                     />
                     <span className="text-faint">×</span>
                     <input
@@ -1520,7 +1520,7 @@ export function BrowserView({
                         setViewportMode("custom");
                       }}
                       data-testid="browser-viewport-custom-h"
-                      className="h-7 w-full min-w-0 rounded-md border border-hairline bg-well px-2 font-mono text-xs text-foreground outline-none focus:border-ring"
+                      className="h-7 w-full min-w-0 rounded-md border border-hairline bg-well px-2 font-mono text-code text-foreground outline-none focus:border-ring"
                     />
                   </div>
                 </div>
@@ -1544,7 +1544,7 @@ export function BrowserView({
                       data-testid="browser-zoom-fit"
                       onClick={() => setZoom("fit")}
                       className={cn(
-                        "h-6 rounded-[9px] border px-1 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        "h-6 rounded-[9px] border px-1 font-mono text-code outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         zoom === "fit"
                           ? "border-accent/60 bg-selected text-foreground"
                           : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -1560,7 +1560,7 @@ export function BrowserView({
                         data-testid={`browser-zoom-${Math.round(level * 100)}`}
                         onClick={() => setZoom(level)}
                         className={cn(
-                          "h-6 rounded-[8px] border px-1 font-mono text-xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                          "h-6 rounded-[8px] border px-1 font-mono text-code tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           zoom === level
                             ? "border-accent/60 bg-selected text-foreground"
                             : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -1583,7 +1583,7 @@ export function BrowserView({
                         data-testid={`browser-format-${fmt}`}
                         onClick={() => setPreviewSettings(page.id, { format: fmt })}
                         className={cn(
-                          "h-7 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                          "h-7 rounded-md border px-2 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           streamFormat === fmt
                             ? "border-accent/60 bg-selected text-foreground"
                             : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -1612,7 +1612,7 @@ export function BrowserView({
                         data-testid={`browser-emulate-theme-${opt.id}`}
                         onClick={() => setPreviewSettings(page.id, { colorScheme: opt.id })}
                         className={cn(
-                          "flex h-7 items-center justify-center gap-1 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                          "flex h-7 items-center justify-center gap-1 rounded-md border px-2 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           colorScheme === opt.id
                             ? "border-accent/60 bg-selected text-foreground"
                             : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -1644,7 +1644,7 @@ export function BrowserView({
                         data-testid={`browser-emulate-network-${opt.id}`}
                         onClick={() => setPreviewSettings(page.id, { networkPreset: opt.id })}
                         className={cn(
-                          "h-7 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                          "h-7 rounded-md border px-2 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           networkPreset === opt.id
                             ? "border-accent/60 bg-selected text-foreground"
                             : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -1673,7 +1673,7 @@ export function BrowserView({
                         data-testid={`browser-emulate-cpu-${opt.rate}`}
                         onClick={() => setPreviewSettings(page.id, { cpuRate: opt.rate })}
                         className={cn(
-                          "h-7 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                          "h-7 rounded-md border px-2 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           cpuRate === opt.rate
                             ? "border-accent/60 bg-selected text-foreground"
                             : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -1699,7 +1699,7 @@ export function BrowserView({
             onClick={toggleInspect}
             data-testid="browser-inspect-button"
             className={cn(
-              "h-7 shrink-0 gap-1.5 rounded-[9px] text-xs font-medium @max-[460px]/browser-toolbar:hidden",
+              "h-7 shrink-0 gap-1.5 rounded-[9px] text-body font-medium @max-[460px]/browser-toolbar:hidden",
               "px-2 @[640px]/browser-toolbar:px-2.5",
               inspecting ? "bg-selected text-foreground shadow-hairline" : "shadow-hairline",
             )}
@@ -1719,7 +1719,7 @@ export function BrowserView({
             onClick={toggleAnnotate}
             data-testid="browser-notes-button"
             className={cn(
-              "h-7 shrink-0 gap-1.5 rounded-[9px] text-xs font-medium @max-[460px]/browser-toolbar:hidden",
+              "h-7 shrink-0 gap-1.5 rounded-[9px] text-body font-medium @max-[460px]/browser-toolbar:hidden",
               "px-2 @[640px]/browser-toolbar:px-2.5",
               annotating && "bg-selected text-foreground shadow-hairline",
             )}
@@ -1742,7 +1742,7 @@ export function BrowserView({
               onClick={() => setConsoleOpen((v) => !v)}
               data-testid="browser-console-button"
               className={cn(
-                "h-7 shrink-0 gap-1 rounded-[9px] text-xs font-medium @max-[460px]/browser-toolbar:hidden",
+                "h-7 shrink-0 gap-1 rounded-[9px] text-body font-medium @max-[460px]/browser-toolbar:hidden",
                 "px-2 @[640px]/browser-toolbar:px-2.5",
                 consoleOpen && "bg-selected text-foreground shadow-hairline",
               )}
@@ -1753,7 +1753,7 @@ export function BrowserView({
                 <span
                   data-testid="browser-console-badge"
                   className={cn(
-                    "inline-flex min-w-4 items-center justify-center rounded-[9px] px-1 font-mono text-3xs font-semibold tabular-nums",
+                    "inline-flex min-w-4 items-center justify-center rounded-[9px] px-1 font-mono text-support font-semibold tabular-nums",
                     errorCount > 0
                       ? "bg-destructive/15 text-destructive"
                       : "bg-warning/15 text-warning",
@@ -1791,7 +1791,7 @@ export function BrowserView({
                 {(notes.length > 0 || consoleIssueCount > 0) && (
                   <span
                     data-testid={notes.length > 0 ? "browser-overflow-notes-badge" : "browser-overflow-console-badge"}
-                    className="absolute -top-0.5 -right-0.5 grid size-3.5 place-items-center rounded-[9px] bg-destructive font-mono text-3xs font-semibold text-destructive-foreground tabular-nums @[460px]/browser-toolbar:hidden"
+                    className="absolute -top-0.5 -right-0.5 grid size-3.5 place-items-center rounded-[9px] bg-destructive font-mono text-support font-semibold text-destructive-foreground tabular-nums @[460px]/browser-toolbar:hidden"
                   >
                     {notes.length > 0 ? notes.length : errorCount > 0 ? errorCount : warningCount}
                   </span>
@@ -2039,11 +2039,11 @@ export function BrowserView({
               placeholder="Find in page…"
               aria-label="Find in page"
               data-testid="browser-find-input"
-              className="h-6 w-36 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
+              className="h-6 w-36 bg-transparent text-body text-foreground outline-none placeholder:text-faint"
             />
             <span
               data-testid="browser-find-count"
-              className="shrink-0 px-1 font-mono text-xs text-muted-foreground tabular-nums"
+              className="shrink-0 px-1 font-mono text-code text-muted-foreground tabular-nums"
             >
               {findResult.current} / {findResult.total}
             </span>
@@ -2061,7 +2061,7 @@ export function BrowserView({
                   void runFind(findQuery, { forward: true, findNext: false, matchCase: next });
                 }
               }}
-              className="h-6 w-6 text-xs font-medium"
+              className="h-6 w-6 text-body font-medium"
             >
               Aa
             </Button>
@@ -2104,7 +2104,7 @@ export function BrowserView({
         )}
 
         {status && !annotating && !inspecting && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-card/75 text-sm text-muted-foreground backdrop-blur-xs" role="status">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-card/75 text-body text-muted-foreground backdrop-blur-xs" role="status">
             <Globe className="size-6 text-faint" aria-hidden />
             <span>{status}</span>
             {(cast?.state === "error" || cast?.state === "ended") && !paused && (
@@ -2176,7 +2176,7 @@ export function BrowserView({
         />
       )}
 
-      <div className="flex h-7 shrink-0 items-center gap-2 px-3 text-xs text-muted-foreground">
+      <div className="flex h-7 shrink-0 items-center gap-2 px-3 text-support text-muted-foreground">
         <span className="min-w-0 flex-1 truncate" title={page.title || page.url}>
           {page.title || page.url}
         </span>
@@ -2208,7 +2208,7 @@ export function BrowserView({
                   type="button"
                   data-testid="browser-profile-pill"
                   aria-label={`Switch browser profile (current: ${page.profileId})`}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-veil-raised px-2 py-0.5 text-xs text-muted-foreground outline-none transition-colors hover:bg-selected hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-veil-raised px-2 py-0.5 text-body text-muted-foreground outline-none transition-colors hover:bg-selected hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <KeyRound className="size-2.5" aria-hidden />
                   <span>{page.profileId}</span>
@@ -2216,7 +2216,7 @@ export function BrowserView({
               </PopoverTrigger>
             </WithTooltip>
             <PopoverContent align="end" label="Browser profile" className="w-60" data-testid="browser-profile-popover">
-              <div className="space-y-2 text-xs">
+              <div className="space-y-2 text-body">
                 <div className="font-medium text-foreground">Profiles</div>
                 <div className="max-h-40 space-y-0.5 overflow-y-auto scrollbar-thin">
                   {mergedProfiles.map((profile) => {
@@ -2228,7 +2228,7 @@ export function BrowserView({
                         data-testid={`browser-profile-option-${profile}`}
                         onClick={() => void handleSwitchProfile(profile)}
                         className={cn(
-                          "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs outline-none transition-colors hover:bg-surface-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                          "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-body outline-none transition-colors hover:bg-surface-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                           isCurrent ? "bg-selected font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
                         )}
                       >
@@ -2254,7 +2254,7 @@ export function BrowserView({
                     aria-invalid={newProfileError ? true : undefined}
                     aria-describedby={newProfileError ? newProfileErrorId : undefined}
                     data-testid="browser-new-profile-input"
-                    className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring"
+                    className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2 text-body text-foreground outline-none placeholder:text-faint focus:border-ring"
                   />
                   <Button
                     type="submit"
@@ -2268,7 +2268,7 @@ export function BrowserView({
                     Open
                   </Button>
                 </form>
-                {newProfileError && <p role="alert" id={newProfileErrorId} data-testid="browser-new-profile-error" className="text-xs text-destructive">{newProfileError}</p>}
+                {newProfileError && <p role="alert" id={newProfileErrorId} data-testid="browser-new-profile-error" className="text-body text-destructive">{newProfileError}</p>}
                 {onOpenImport && (
                   <div className="border-t border-hairline pt-1.5">
                     <Button
@@ -2280,7 +2280,7 @@ export function BrowserView({
                         setProfilePopoverOpen(false);
                         onOpenImport();
                       }}
-                      className="w-full justify-start gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+                      className="w-full justify-start gap-1.5 text-support text-muted-foreground hover:text-foreground"
                     >
                       <KeyRound className="size-3.5" aria-hidden />
                       <span>Import browser logins…</span>
@@ -2293,7 +2293,7 @@ export function BrowserView({
         ) : (
           <span
             data-testid="browser-profile-pill"
-            className="shrink-0 rounded-[6px] bg-veil-raised px-2 py-0.5 text-xs text-faint"
+            className="shrink-0 rounded-[6px] bg-veil-raised px-2 py-0.5 text-support text-faint"
           >
             {page.profileId}
           </span>

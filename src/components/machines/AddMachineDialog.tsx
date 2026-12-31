@@ -79,8 +79,8 @@ function AddMachine({ onClose, onPaired, onOpenSshHost }: { onClose: () => void;
     <Dialog open onOpenChange={(next) => !next && close()}>
       <DialogContent width="max-w-[560px]" className="p-0" data-testid="add-machine">
         <header className="px-6 pt-6">
-          <DialogTitle className="pr-7 text-base font-semibold tracking-tight">Add a machine</DialogTitle>
-          <DialogDescription className="mt-1 text-sm text-muted-foreground">Work on another computer that runs TerminalX.</DialogDescription>
+          <DialogTitle className="pr-7 text-heading">Add a machine</DialogTitle>
+          <DialogDescription className="mt-1 text-body text-muted-foreground">Work on another computer that runs TerminalX.</DialogDescription>
         </header>
         <div className="flex flex-wrap items-center justify-between gap-2 px-6 pt-4">
           <div role="tablist" aria-label="How to add the machine" className="-ms-2.5 flex max-w-full flex-wrap items-center gap-0.5" onKeyDown={onTabKey}>
@@ -98,7 +98,7 @@ function AddMachine({ onClose, onPaired, onOpenSshHost }: { onClose: () => void;
                 tabIndex={tab === t.value ? 0 : -1}
                 onClick={() => choose(t.value)}
                 className={cn(
-                  "flex h-7 items-center whitespace-nowrap rounded-[9px] px-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+                  "flex h-7 items-center whitespace-nowrap rounded-[9px] px-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
                   tab === t.value ? "bg-(--control) text-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -163,8 +163,8 @@ function PairingCodeTab({ pairing, onClose, onDone }: { pairing: MachinePairing;
         {inspected && <PairingCheck pairing={pairing} name={name} answer="choose Allow" pairedNote="It is in Your machines in Settings → Updates and devices → Machines and SSH, and in the sidebar." />}
         <FoldBody open={!codeDone} className="-mx-1 px-1">
           <div className={cn("flex flex-col gap-2 pb-1", inspected && "pt-5")}>
-            <label htmlFor="machine-code" className="text-sm font-medium">Pairing code</label>
-            <p className="text-xs text-muted-foreground">On the other computer, open Settings → Updates and devices → Machines and SSH and choose Create pairing code.</p>
+            <label htmlFor="machine-code" className="text-body font-medium">Pairing code</label>
+            <p className="text-support text-muted-foreground">On the other computer, open Settings → Updates and devices → Machines and SSH and choose Create pairing code.</p>
             <textarea
               ref={codeField}
               id="machine-code"
@@ -177,7 +177,7 @@ function PairingCodeTab({ pairing, onClose, onDone }: { pairing: MachinePairing;
               aria-invalid={step.kind === "invalid" || (step.kind === "failed" && step.reason === "invalid-code") ? true : undefined}
               onChange={(event) => void changeCode(event.target.value)}
               className={cn(
-                "tx-field w-full resize-none overflow-hidden break-all rounded-[10px] bg-transparent px-3 py-2 font-mono text-xs leading-[19px] outline-none placeholder:text-faint",
+                "tx-field w-full resize-none overflow-hidden break-all rounded-[10px] bg-transparent px-3 py-2 font-mono text-code leading-[1.4] outline-none placeholder:text-faint",
                 codeLocked && "text-muted-foreground",
               )}
             />
@@ -187,14 +187,14 @@ function PairingCodeTab({ pairing, onClose, onDone }: { pairing: MachinePairing;
               </Notice>
             )}
             {step.kind === "inspecting" && (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the code…</div>
+              <div className="flex items-center gap-2 text-support text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the code…</div>
             )}
           </div>
         </FoldBody>
       </div>
       <footer className="flex flex-wrap items-center gap-2 px-6 pb-5">
         <span
-          className="mr-auto text-xs text-muted-foreground tabular-nums"
+          className="mr-auto text-support text-muted-foreground tabular-nums"
           aria-live={step.kind === "paired" || (inspected && remaining <= 0) ? "polite" : undefined}
         >
           {step.kind === "paired"

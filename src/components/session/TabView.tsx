@@ -3023,7 +3023,7 @@ export function TabView({
         {
         readOnly ? (
           // A conversation that is not running is read, and resumed from here: there is nobody to send to.
-          <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] flex-wrap items-center gap-x-3 gap-y-2 px-6 pb-4 pt-2 text-xs text-muted-foreground @max-[520px]:px-3.5" role="status" data-testid="conversation-read-only">
+          <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] flex-wrap items-center gap-x-3 gap-y-2 px-6 pb-4 pt-2 text-support text-muted-foreground @max-[520px]:px-3.5" role="status" data-testid="conversation-read-only">
             <span className="min-w-0 flex-1">
               {viewing
                 ? `An earlier conversation in this tab, with ${agentName(viewing.harness)}. It is kept as it was.`
@@ -3216,13 +3216,13 @@ export function TabView({
           toolbar, shown on hover; only a problem below, such as an exit or an error, takes a row. */}
       <span className="sr-only" data-testid="terminal-view-title">{terminalTab ? "Terminal" : `Terminal view · ${TAB_STATUS_LABEL[tab.status]}`}</span>
       {terminalMode && notice && (
-        <div role="alert" className="flex shrink-0 items-start gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">
+        <div role="alert" className="flex shrink-0 items-start gap-2 bg-warning/10 px-3 py-1.5 text-body text-foreground">
           <span className="min-w-0 flex-1">{notice}</span>
           {stopFirst && <Button size="xs" variant="outline" className="shrink-0" onClick={() => void askToStop()}>Stop session</Button>}
         </div>
       )}
       {terminalCommand && !terminalTab && !pane?.exited && (
-        <div className="flex shrink-0 items-center gap-2 bg-veil/60 px-3 py-1.5 text-xs text-muted-foreground" data-testid="terminal-command-bar">
+        <div className="flex shrink-0 items-center gap-2 bg-veil/60 px-3 py-1.5 text-support text-muted-foreground" data-testid="terminal-command-bar">
           <span className="min-w-0 truncate">
             Running <span className="font-mono text-foreground">/{terminalCommand}</span> in terminal view
           </span>
@@ -3241,7 +3241,7 @@ export function TabView({
         </div>
       )}
       {pane?.exited && (
-        <div className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">
+        <div className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-body text-foreground">
           {terminalTab ? "The shell exited" : "The agent's terminal exited"}{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
           {terminalTab ? (
             <Button size="xs" variant="outline" className="ml-auto" onClick={() => void startTabAgent(session, tab)}>
@@ -3279,7 +3279,7 @@ export function TabView({
   const cloudTerminal = remoteTerminal && (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-chat">
       {/* Like the local view: a row only when there is something wrong to say. */}
-      <div className={remoteTerminal.client ? "sr-only" : "flex min-h-8 shrink-0 items-center px-3 py-1.5 text-xs text-muted-foreground"}>
+      <div className={remoteTerminal.client ? "sr-only" : "flex min-h-8 shrink-0 items-center px-3 py-1.5 text-support text-muted-foreground"}>
         <span className="shrink-0 text-foreground" data-testid="cloud-terminal-view-title">
           Terminal view · {remoteTerminal.client ? TAB_STATUS_LABEL[tab.status] : remoteTerminal.comingUp ? "Starting" : remoteTerminal.asleep ? "Stopped" : "Not connected"}
         </span>
@@ -3323,13 +3323,13 @@ export function TabView({
       />
     )}
     {views.waiting[tab.id] && (
-      <div role="status" className="flex shrink-0 items-center gap-2 px-4 py-1.5 text-xs" data-testid="terminal-view-pending">
+      <div role="status" className="flex shrink-0 items-center gap-2 px-4 py-1.5 text-body" data-testid="terminal-view-pending">
         <span className="min-w-0 flex-1">Terminal view will open when Codex finishes this turn. You can interrupt the turn to open it sooner.</span>
         <Button variant="ghost" size="xs" onClick={() => cancelTerminalView(tab.id)}>Stay in chat</Button>
       </div>
     )}
     {viewRefusal && (
-      <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-pill-waiting-border px-4 py-1.5 text-xs text-foreground" data-testid="terminal-view-refused">
+      <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-pill-waiting-border px-4 py-1.5 text-body text-foreground" data-testid="terminal-view-refused">
         <span className="min-w-0 flex-1">{viewRefusal}</span>
         <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => clearTabViewError(tab.id)}>
           <X />
@@ -3347,7 +3347,7 @@ export function TabView({
     {outbox && <CloudOutbox entries={outbox.entries(tab.id)} nameOf={nameOf} onSendAgain={resendCommand} onDismiss={!readOnly && outbox.dismiss ? dismissCommand : undefined} />}
     {earlier.length > 0 && (
       // The tab held other conversations before this one: another agent was run in its terminal, or the same one on something else.
-      <div className="flex shrink-0 items-center gap-2 px-4 py-1.5 text-xs text-muted-foreground" data-testid="tab-conversations">
+      <div className="flex shrink-0 items-center gap-2 px-4 py-1.5 text-support text-muted-foreground" data-testid="tab-conversations">
         <History className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">
           {viewing ? `Reading an earlier conversation with ${agentName(viewing.harness)}` : `${earlier.length} earlier conversation${earlier.length === 1 ? "" : "s"} in this tab`}
@@ -3361,7 +3361,7 @@ export function TabView({
             <DropdownMenuItem onSelect={() => setViewing(null)} data-testid="conversation-current">
               <AgentMark id={tab.harness} decorative brand />
               <span className="min-w-0 truncate">{tab.title?.trim() || agentLabel}</span>
-              <span className="ml-auto pl-3 text-2xs text-faint">{terminalTab ? "last" : "current"}</span>
+              <span className="ml-auto pl-3 text-support text-faint">{terminalTab ? "last" : "current"}</span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             {earlier.map((past) => (
@@ -3375,26 +3375,26 @@ export function TabView({
               >
                 <AgentMark id={past.harness} decorative brand />
                 <span className="min-w-0 truncate">{past.title?.trim() || agentName(past.harness)}</span>
-                {past.ended ? <span className="ml-auto pl-3 text-2xs text-faint">{endedAt(past.ended)}</span> : null}
+                {past.ended ? <span className="ml-auto pl-3 text-support text-faint">{endedAt(past.ended)}</span> : null}
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
     )}
-    {stopped && !terminalTab && <div role="status" className="flex flex-wrap items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2.5 text-xs">
+    {stopped && !terminalTab && <div role="status" className="flex flex-wrap items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2.5 text-body">
       <span className="min-w-0 flex-1 text-muted-foreground">Session closed. Untracked or remote commands may still be running; verify their outcome before continuing.</span>
       <Button size="sm" disabled={recovering} onClick={(e) => { actions.pressedWith(inputOf(e)); void retry(undefined, "chat"); }}>Resume safely</Button>
       <Button size="sm" variant="outline" disabled={recovering} title={'Send "continue" to the agent in this conversation'} onClick={(e) => { actions.pressedWith(inputOf(e)); void sendContinue("chat"); }}>Continue here</Button>
     </div>}
-    {permissionNotice && <p role="status" className="shrink-0 px-4 py-2 text-xs text-muted-foreground">{permissionNotice}</p>}
+    {permissionNotice && <p role="status" className="shrink-0 px-4 py-2 text-support text-muted-foreground">{permissionNotice}</p>}
     {terminalMode && recoveryBanner("top")}
     {terminalMode && !terminalTab && <UnsavedChatNotice sessionId={backend.logSessionId} tabId={tab.id} />}
-    {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
+    {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-support text-muted-foreground">
       <span>{resetNotice(tab)}</span>
       <Button size="xs" variant="ghost" onClick={() => setResetTarget({ endSeq: null })}>Undo reset</Button>
     </div>}
-    {forkNotice(tab) && <div role="status" data-testid="fork-notice" className="flex items-center justify-center border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
+    {forkNotice(tab) && <div role="status" data-testid="fork-notice" className="flex items-center justify-center border-b border-border-subtle bg-chrome px-4 py-2 text-support text-muted-foreground">
       <ForkedFromLine title={tab.forkedFromTitle!.trim()} detail={typeof tab.forkedFromTurn === "number" ? `· turn ${tab.forkedFromTurn}` : undefined} onOpen={openForkParent} />
     </div>}
     {snippetPrompt !== null && <SaveSnippetDialog prompt={snippetPrompt} onClose={() => setSnippetPrompt(null)} />}
@@ -3617,7 +3617,7 @@ function TabDraftComposer({ tabId, canSteer, onSteer, heldTray, composerProps }:
   return (
     <>
       {showSteer && draft.trim() && steerable && (
-        <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] items-center gap-2 px-6 text-xs text-muted-foreground">
+        <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] items-center gap-2 px-6 text-support text-muted-foreground">
           <span>Send queues it for when the agent pauses.</span>
           <Button size="xs" variant="outline" onClick={() => void onSteer()}>
             Steer now

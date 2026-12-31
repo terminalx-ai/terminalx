@@ -11,7 +11,7 @@ import { OpenSettingsFileButton, shownPath } from "./SettingSources";
 export function SettingsFileError() {
   const { file, error } = useSettingsFile();
   if (file?.problem || !error) return null;
-  return <p role="alert" className="mb-4 rounded-md p-3 text-xs text-destructive bg-destructive/8">Settings: {error}. Valid entries remain in use when the file is a JSON object. Otherwise, previous settings or defaults are used. Invalid entries use their previous value or a default.</p>;
+  return <p role="alert" className="mb-4 rounded-md p-3 text-body text-destructive bg-destructive/8">Settings: {error}. Valid entries remain in use when the file is a JSON object. Otherwise, previous settings or defaults are used. Invalid entries use their previous value or a default.</p>;
 }
 
 export function SettingsFileRow() {

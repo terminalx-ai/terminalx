@@ -223,10 +223,10 @@ const STARTER_ICONS: Record<StarterTask["id"], typeof FileCode2> = {
 function PlusRow({ icon: Icon, label, hint, on, className, ...props }: { icon: typeof FileCode2; label: string; hint?: string; on?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button type="button" aria-pressed={on} {...props}
-      className={cn("flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-xs outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50", className)}>
+      className={cn("flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-body outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50", className)}>
       <Icon className={cn("size-4 shrink-0", on ? "text-foreground" : "text-muted-foreground")} aria-hidden />
       <span className="min-w-0 flex-1">{label}</span>
-      {hint && <span className="font-mono text-xs text-faint">{hint}</span>}
+      {hint && <span className="font-mono text-code text-faint">{hint}</span>}
       {on && <Check className="size-3.5 shrink-0" aria-hidden />}
     </button>
   );
@@ -2135,32 +2135,32 @@ export function NewSessionView({
       onAddMachine={() => setAddingMachine(true)}
     />
   ) : null;
-  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
+  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-body text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const createLabel = projectless ? "Ask" : machine ? `Create on ${machine.name}` : placement.readyHere ? "Create in cloud" : "Create";
   const localGit = !projectless && !remote && isGit && !!project;
   const repoDefaultBase = project?.repositorySettings?.defaultBaseBranch?.trim() || status?.defaultBranch;
   const launchProgress = useCloudStart(undefined, launching?.projectKey === launchProjectKey ? launching : null);
   const hasProject = !!project || !!cloud || !!machine;
   const branchInfo = projectless || !hasProject ? null : cloud ? (whereShown ? null : (
-    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-xs text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud VM of the organization, not on this computer.">
+    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-support text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud VM of the organization, not on this computer.">
       <Cloud className="size-3.5 shrink-0" /> {cloud.orgName} cloud
     </span>
   )) : !isGit ? (
-    <span className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
+    <span className="flex items-center gap-1.5 px-2 text-support text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
       <FolderOpen className="size-3.5" /> No Git
     </span>
   ) : preset?.cwd ? (
-    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground">
+    <span className="flex min-w-0 items-center gap-1.5 px-2 text-support text-muted-foreground">
       <GitBranch className="size-3.5 shrink-0" />
       <span className="truncate font-mono">{workspace?.name ?? basename(preset.cwd)}</span>
     </span>
   ) : useWorktree ? (
-    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}, so it never touches your other work.`}>
+    <span className="flex min-w-0 items-center gap-1.5 px-2 text-support text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}, so it never touches your other work.`}>
       <GitBranch className="size-3.5 shrink-0" />
       <span className="truncate">New branch</span>
     </span>
   ) : (
-    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground">
+    <span className="flex min-w-0 items-center gap-1.5 px-2 text-support text-muted-foreground">
       <GitBranch className="size-3.5 shrink-0" />
       <span className="truncate font-mono">{status?.branch ?? "current branch"}</span>
     </span>
@@ -2269,7 +2269,7 @@ export function NewSessionView({
   const greeting = useMemo(() => greeted && (
     <header className={cn("flex flex-col items-center text-center", !desk && "mb-7")} data-testid="new-session-heading">
       <TerminalXEmblem className="mb-3 size-10 text-foreground" />
-      <h1 className="text-2xl font-semibold tracking-tight text-balance text-foreground">
+      <h1 className="text-title text-balance text-foreground">
         {homeGreeting}
       </h1>
     </header>
@@ -2329,14 +2329,14 @@ export function NewSessionView({
                   <MachineProjectMenu draft={machine} disabled={busy} />
                   {!isGit ? (
                     machine.project ? (
-                      <span className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
+                      <span className="flex items-center gap-1.5 px-2 text-support text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
                         <FolderOpen className="size-3.5" /> No Git
                       </span>
                     ) : null
                   ) : useWorktree ? (
                     <MachineBranchMenu draft={machine} base={machineBase} onBase={setMachineBase} disabled={busy} />
                   ) : (
-                    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" data-testid="machine-current-branch">
+                    <span className="flex min-w-0 items-center gap-1.5 px-2 text-support text-muted-foreground" data-testid="machine-current-branch">
                       <GitBranch className="size-3.5 shrink-0" />
                       <span className="truncate font-mono">{machine.project?.defaultBranch ?? "current branch"}</span>
                     </span>
@@ -2356,13 +2356,13 @@ export function NewSessionView({
                     <DropdownMenuItem onSelect={() => setQuickCwd(null)}>
                       <MessageCircle />
                       <span>{defaultFolder}</span>
-                      <span className="ml-auto pl-3 text-2xs text-faint">default</span>
+                      <span className="ml-auto pl-3 text-support text-faint">default</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => void pickQuickFolder()}>
                       <FolderOpen />
                       <span>Choose folder…</span>
                     </DropdownMenuItem>
-                    <div role="note" className="px-2 pb-1 pt-1 text-2xs leading-snug text-muted-foreground">
+                    <div role="note" className="px-2 pb-1 pt-1 text-support leading-snug text-muted-foreground">
                       A folder you choose is used as it is. It is not added as a project.
                     </div>
                   </DropdownMenuContent>
@@ -2427,7 +2427,7 @@ export function NewSessionView({
                         {/* A member's cloud projects are listed but not startable: the server keeps new cloud sessions for owners and admins. */}
                         {section.mayStart === false && (
                           // Helper text, not a section header: sentence case, as the reason reads everywhere else.
-                          <div role="note" className="max-w-64 px-2 pb-1 text-2xs leading-snug text-muted-foreground" data-testid="cloud-start-locked">
+                          <div role="note" className="max-w-64 px-2 pb-1 text-support leading-snug text-muted-foreground" data-testid="cloud-start-locked">
                             {NEW_SESSION_ADMIN_REASON}.
                           </div>
                         )}
@@ -2442,14 +2442,14 @@ export function NewSessionView({
                           >
                             <Cloud className={cn(choice.key === cloud?.project?.key && "text-foreground")} />
                             <span className="truncate">{choice.fullName}</span>
-                            {choice.blank && <span className="ml-auto pl-3 text-2xs text-faint">no repo</span>}
+                            {choice.blank && <span className="ml-auto pl-3 text-support text-faint">no repo</span>}
                           </DropdownMenuItem>
                         ))}
                         {section.projects.length === 0 && <DropdownMenuItem disabled>No cloud projects yet</DropdownMenuItem>}
                       </DropdownMenuGroup>
                     ))}
                     {trimmedProjectQuery && filteredLocalProjects.length === 0 && filteredCloudChoices.length === 0 && (
-                      <p className="px-2.5 py-2 text-xs text-muted-foreground" data-testid="project-picker-empty">No matching projects.</p>
+                      <p className="px-2.5 py-2 text-support text-muted-foreground" data-testid="project-picker-empty">No matching projects.</p>
                     )}
                     {(filteredLocalProjects.length > 0 || filteredCloudChoices.length > 0 || Boolean(trimmedProjectQuery)) && <DropdownMenuSeparator />}
                     <DropdownMenuItem onPointerLeave={keepProjectSearchFocus} onSelect={pickProject}>
@@ -2522,7 +2522,7 @@ export function NewSessionView({
                 <div className={cn("flex min-w-0 items-center gap-1.5", (picked || (orchestrateAgain && orchestrateShown)) && "ml-auto")}>
                   {orchestrateAgain && orchestrateShown && (
                     // An Orchestrate start that failed came back: Create orchestrates again until this is removed.
-                    <div className="flex h-7 shrink-0 items-center rounded-md bg-info/10 text-xs text-info" data-testid="picked-orchestrate" title={ORCHESTRATE_TITLE}>
+                    <div className="flex h-7 shrink-0 items-center rounded-md bg-info/10 text-body text-info" data-testid="picked-orchestrate" title={ORCHESTRATE_TITLE}>
                       <span className="flex h-full items-center gap-1.5 pl-2 pr-1">
                         <Zap className="size-[13px] shrink-0" aria-hidden />
                         Plan a run
@@ -2545,7 +2545,7 @@ export function NewSessionView({
                     disabled={busy}
                     picked={
                       picked ? (
-                        <div className="flex h-7 min-w-0 max-w-[17rem] items-center rounded-md bg-info/10 text-xs text-info" data-start-pick data-testid={picked.testId}>
+                        <div className="flex h-7 min-w-0 max-w-[17rem] items-center rounded-md bg-info/10 text-body text-info" data-start-pick data-testid={picked.testId}>
                           <button type="button" aria-label="Start from" title={picked.text} disabled={busy} onClick={() => openStartFrom("prs")} className="flex h-full min-w-0 items-center gap-1.5 rounded-l-md pl-2 pr-1 outline-none hover:bg-info/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
                             {picked.icon}
                             <span className="min-w-0 truncate">{picked.text}</span>
@@ -2562,17 +2562,17 @@ export function NewSessionView({
             </div>
 
             {outsideCode && !remote && (
-              <p role="note" data-testid="outside-code-start" className="px-4 pb-1.5 text-xs text-muted-foreground">
+              <p role="note" data-testid="outside-code-start" className="px-4 pb-1.5 text-support text-muted-foreground">
                 This is code from <span className="text-foreground">{outsideCode}</span>. Setup, Git hooks, the project's Claude and Codex settings and private files wait until you run the setup there, the agent asks before it acts, and Auto PR starts off.
               </p>
             )}
 
             {teamWanted && !swarmAllowed ? (
-              <p role="status" data-testid="new-team-unavailable" className="px-4 pt-1.5 text-xs text-muted-foreground">
+              <p role="status" data-testid="new-team-unavailable" className="px-4 pt-1.5 text-support text-muted-foreground">
                 There are no teams {machine ? `on ${machine.name}` : "in this VM"} yet. Pick a project on this computer to start one.
               </p>
             ) : teamUndescribed && (
-              <p role="note" data-testid="new-team-hint" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-1.5 text-xs text-muted-foreground">
+              <p role="note" data-testid="new-team-hint" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-1.5 text-support text-muted-foreground">
                 {projectless && !quickCwd
                   ? <>A team works in a project. Add one first.<Button type="button" size="xs" variant="secondary" disabled={busy} onClick={() => void pickProject()}>Add a project…</Button></>
                   : "A main agent splits the task and starts the others."}
@@ -2586,7 +2586,7 @@ export function NewSessionView({
                 {picker.menu}
                 <AttachmentChips attach={attach} />
                 {attach.notice && (
-                  <p className="mb-1.5 text-xs text-warning" role="status" data-testid="new-session-attach-notice">
+                  <p className="mb-1.5 text-body text-warning" role="status" data-testid="new-session-attach-notice">
                     {attach.notice}
                   </p>
                 )}
@@ -2594,7 +2594,7 @@ export function NewSessionView({
                 {commandChip.overlay}
                 {/* The box holds the command, so its own placeholder does not show: the question stands where the task begins. */}
                 {teamUndescribed && !/\S\s*\n/.test(text) && (
-                  <span aria-hidden data-testid="new-team-question" className="pointer-events-none absolute inset-x-0 top-0 block overflow-hidden text-sm leading-6 text-ellipsis whitespace-pre" style={commandChip.textStyle}>
+                  <span aria-hidden data-testid="new-team-question" className="pointer-events-none absolute inset-x-0 top-0 block overflow-hidden text-body leading-6 text-ellipsis whitespace-pre" style={commandChip.textStyle}>
                     <span className="invisible">{text.replace(/\s*$/, " ")}</span><span className="text-placeholder">What should the team do?</span>
                   </span>
                 )}
@@ -2653,11 +2653,11 @@ export function NewSessionView({
                         : "Ask anything, @ to mention, / for actions"
                   }
                   style={commandChip.textStyle}
-                  className="block w-full resize-none bg-transparent text-sm leading-6 outline-none placeholder:text-placeholder"
+                  className="block w-full resize-none bg-transparent text-body leading-6 outline-none placeholder:text-placeholder"
                 />
                 </div>
                 {setupCommand && (
-                  <p className="mt-2 flex min-w-0 items-center gap-2 pb-1 text-xs text-muted-foreground" data-testid="setup-script-line">
+                  <p className="mt-2 flex min-w-0 items-center gap-2 pb-1 text-support text-muted-foreground" data-testid="setup-script-line">
                     <FileCode2 className="size-[13px] shrink-0" aria-hidden />
                     <span className="min-w-0 truncate">
                       Setup script found · <code className="font-mono text-foreground">{setupCommand}</code> runs by itself in each new worktree, without asking
@@ -2693,7 +2693,7 @@ export function NewSessionView({
                       collisionPadding={12}
                       sticky="always"
                       data-testid="new-session-plus-popover"
-                      className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-[14px] bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
+                      className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-[14px] bg-popover p-1.5 text-body text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
                     >
                       {attachAllowed && <PlusRow icon={Paperclip} label={attachAnyFile ? "Attach files or images" : "Attach images"} data-testid="new-session-attach-action" onClick={() => { setPlusMenuOpen(false); void attach.chooseFiles(); }} />}
                       {(remote ? !!remoteFiles : projectless ? !!quickCwd : !!project) && (
@@ -2730,7 +2730,7 @@ export function NewSessionView({
                           <div className="mx-2.5 my-1.5 border-t border-hairline" />
                           <div className="flex flex-col gap-2 px-2.5 py-1" data-testid="worktree-section">
                             {!preset?.cwd && (cloud || (machine && !!machine.project) || (project && !pullRequest && !checkoutBranch)) && (
-                              <label className="flex items-center justify-between gap-3 text-xs">
+                              <label className="flex items-center justify-between gap-3 text-body">
                                 <span className="min-w-0">
                                   <span className="block text-foreground">Work on a copy</span>
                                   <span className="block text-muted-foreground">
@@ -2776,12 +2776,12 @@ export function NewSessionView({
                       data-testid="agent-menu"
                       aria-label={`${modelText}${effortText ? ` ${effortText}` : ""}${menuSelection.account ? ` on ${menuSelection.account.label}` : ""}`}
                       title={`${menuSelection.harness?.name ?? "Agent"}${menuSelection.account ? ` · ${menuSelection.account.label}` : ""} · ${modeText}`}
-                      className="flex h-8 min-w-0 items-center gap-1.5 rounded-[9px] px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-(--control) hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
+                      className="flex h-8 min-w-0 items-center gap-1.5 rounded-[9px] px-2 text-body text-muted-foreground outline-none transition-colors hover:bg-(--control) hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
                     >
                       {menuSelection.harness && <AgentMark id={menuSelection.harness.id} className="size-3.5 shrink-0" decorative brand />}
                       <span className="truncate font-medium text-foreground/90" data-testid="agent-model">{modelText}</span>
                       {effortText && <span className="shrink-0 text-muted-foreground" data-testid="agent-effort">{effortText}</span>}
-                      {menuSelection.account && <span className="min-w-0 max-w-[9rem] truncate text-xs text-muted-foreground" data-testid="agent-account">{menuSelection.account.label}</span>}
+                      {menuSelection.account && <span className="min-w-0 max-w-[9rem] truncate text-support text-muted-foreground" data-testid="agent-account">{menuSelection.account.label}</span>}
                       <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
@@ -2842,7 +2842,7 @@ export function NewSessionView({
                 )}
 
                 {!remote && harness && !available && (
-                  <span className="min-w-0 truncate text-xs text-warning" title={harness.installHint || undefined}>
+                  <span className="min-w-0 truncate text-body text-warning" title={harness.installHint || undefined}>
                     {harness.name} isn't installed
                   </span>
                 )}
@@ -2911,7 +2911,7 @@ export function NewSessionView({
 
             {/* Notices surface inside the outer card only when an error, missing agent, or cloud status occurs. */}
             <div className="space-y-2 px-3 pb-2 pt-2 empty:hidden" data-testid="new-session-notices">
-              {!remote && !projectless && preset && !project && <p role="alert" className="text-xs text-destructive">The requested project is no longer attached. Add it again or choose a project before sending.</p>}
+              {!remote && !projectless && preset && !project && <p role="alert" className="text-body text-destructive">The requested project is no longer attached. Add it again or choose a project before sending.</p>}
               {/* One notice, for one agent, only when it is known missing or signed out (#1064): never a card per agent, nothing while checking. */}
               {setupTarget && (
                 <AgentSetupNotice key={setupTarget.id} harness={setupTarget} value={readiness.values?.[setupTarget.id] ?? null} checking={readiness.checking || busy} blocking={!harness}
@@ -2925,13 +2925,13 @@ export function NewSessionView({
                 </div>
               )}
               {cloud && starting && !resuming && (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status" data-testid="cloud-start-status">
+                <div className="flex items-center gap-2 text-support text-muted-foreground" role="status" data-testid="cloud-start-status">
                   {busy && <ProcessingMark tone="current" decorative className="size-3.5" />} {starting}
                 </div>
               )}
               {/* The notice above already offers the install when it is for this agent. */}
               {!remote && harness && !available && setupTarget?.id !== harness.id && (
-                <p className="text-xs text-muted-foreground">
+                <p className="text-support text-muted-foreground">
                   {harness.installHint
                     ? <>Install {harness.name} by running <code className="font-mono">{harness.installHint}</code></>
                     : <>Install {harness.name} with its <button type="button" className="underline" onClick={() => void openExternalWebUrl(harness.installUrl).catch((e) => setError(errorMessage(e)))}>setup guide</button>.</>}
@@ -2939,7 +2939,7 @@ export function NewSessionView({
               )}
               {/* Reached with a role that changed meanwhile (demoted while drafting): Create is off, with the reason. */}
               {cloud && cloud.mayStart === false && (
-                <div className="rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" role="note" data-testid="cloud-start-locked">
+                <div className="rounded-md bg-warning/10 px-3 py-2 text-body text-warning" role="note" data-testid="cloud-start-locked">
                   {NEW_SESSION_ADMIN_REASON}
                 </div>
               )}
@@ -2947,7 +2947,7 @@ export function NewSessionView({
                 <div
                   id="new-session-swarm-problem"
                   role="alert"
-                  className="flex items-center gap-1.5 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                  className="flex items-center gap-1.5 rounded-md bg-destructive/10 px-3 py-2 text-body text-destructive"
                   data-testid="swarm-problem"
                 >
                   <CircleAlert aria-hidden className="size-3 shrink-0" />
@@ -2957,7 +2957,7 @@ export function NewSessionView({
                 </div>
               )}
               {displayError && (
-                <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-body text-destructive">
                   {displayError} <AgentLoginsLink message={displayError} organizationId={errorOrg} className="ml-1 align-baseline text-foreground" />
                 </div>
               )}
@@ -2984,7 +2984,7 @@ export function NewSessionView({
             />}
             {runningLimitReached(cloud.project.orgId, catalog) && <RunningLimitNotice orgId={cloud.project.orgId} />}
           </CloudPlacementReadiness>}
-          {placement.usageSummary && <p className="mt-2 px-1 text-xs text-muted-foreground" data-testid="cloud-placement-usage">{placement.usageSummary}</p>}
+          {placement.usageSummary && <p className="mt-2 px-1 text-support text-muted-foreground" data-testid="cloud-placement-usage">{placement.usageSummary}</p>}
           {cloudPlan?.kind === "create" && idleOptions && idleMinutes !== null && (
             <div className="mt-2 px-1" data-testid="cloud-idle-line">
               <IdleSuspendSelect choices={idleOptions.choices} value={idleMinutes} cap={idleOptions.cap} disabled={busy} onChange={setIdleChoice} testId="cloud-idle-suspend" />

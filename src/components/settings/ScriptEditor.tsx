@@ -80,14 +80,14 @@ export function ScriptEditor({ id, label, value, onChange, onBlur, readOnly, dis
 }) {
   const lines = value.split("\n");
   while (lines.length < minLines) lines.push("");
-  const text = "whitespace-pre-wrap break-all font-mono text-xs leading-5";
+  const text = "whitespace-pre-wrap break-all font-mono text-code leading-5";
   return (
     <div className="relative py-2.5">
       {/* Each row carries its number, so a wrapped line keeps it; the textarea covers only the code column. */}
       <div aria-hidden className="pointer-events-none">
         {lines.map((line, index) => (
           <div key={index} className="flex" data-script-line={index + 1}>
-            <span className="w-10 shrink-0 select-none pr-3 text-right font-mono text-xs leading-5 text-faint tabular-nums">{index + 1}</span>
+            <span className="w-10 shrink-0 select-none pr-3 text-right font-mono text-code leading-5 text-faint tabular-nums">{index + 1}</span>
             <span className={cn(text, "min-w-0 flex-1 pr-3")}>{line ? highlight(line) : "\u200b"}</span>
           </div>
         ))}

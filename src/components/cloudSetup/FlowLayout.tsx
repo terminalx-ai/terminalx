@@ -39,10 +39,10 @@ export function StepPage({ title, description, children }: { title: string; desc
   }, [title]);
   return (
     <section className="mx-auto w-full min-w-0 max-w-2xl" aria-labelledby="cloud-setup-step-title">
-      <h1 id="cloud-setup-step-title" ref={heading} tabIndex={-1} className="text-2xl leading-8 font-semibold tracking-tight outline-none">
+      <h1 id="cloud-setup-step-title" ref={heading} tabIndex={-1} className="text-title leading-8 font-semibold tracking-tight outline-none">
         {title}
       </h1>
-      <p className="mt-1.5 max-w-[60ch] text-sm text-muted-foreground">{description}</p>
+      <p className="mt-1.5 max-w-[60ch] text-body text-muted-foreground">{description}</p>
       <div className="mt-8">{children}</div>
     </section>
   );
@@ -53,7 +53,7 @@ export function PrimaryButton({ busy = false, children, className, ...props }: B
   return (
     <Button data-cloud-setup-primary="" busy={busy} className={cn("h-9 px-4", className)} {...props}>
       {children}
-      <kbd aria-hidden className="ml-0.5 font-sans text-xs opacity-60">
+      <kbd aria-hidden className="ml-0.5 font-sans text-support opacity-60">
         ↵
       </kbd>
     </Button>
@@ -65,14 +65,14 @@ export function StepActions({ children, note }: { children: ReactNode; note?: Re
   return (
     <div className="mt-10 flex flex-wrap items-center gap-x-3 gap-y-2">
       {children}
-      {note && <span className="text-xs text-muted-foreground">{note}</span>}
+      {note && <span className="text-support text-muted-foreground">{note}</span>}
     </div>
   );
 }
 
 export function FieldLabel({ children, htmlFor, hint }: { children: ReactNode; htmlFor?: string; hint?: ReactNode }) {
   return (
-    <label htmlFor={htmlFor} className="mb-1.5 block text-xs font-medium">
+    <label htmlFor={htmlFor} className="mb-1.5 block text-body font-medium">
       {children}
       {hint && <span className="font-normal text-muted-foreground"> · {hint}</span>}
     </label>
@@ -91,4 +91,4 @@ export function StepFold({ title, answer, defaultOpen, children, ...props }: { t
 }
 
 /** The look of every place to type in the setup. */
-export const FIELD_CLASS = "tx-field h-9 max-w-full rounded-[10px] bg-transparent px-3 text-sm outline-none placeholder:text-faint disabled:opacity-60";
+export const FIELD_CLASS = "tx-field h-9 max-w-full rounded-[10px] bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-60";

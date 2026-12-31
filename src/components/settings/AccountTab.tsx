@@ -40,20 +40,20 @@ function IdentityHeader({
 }) {
   return (
     <div className="flex items-center gap-3 pb-4" data-testid="account-identity">
-      <span aria-hidden className="flex size-12 shrink-0 items-center justify-center rounded-full bg-accent/15 text-base font-semibold text-accent">
+      <span aria-hidden className="flex size-12 shrink-0 items-center justify-center rounded-full bg-accent/15 text-heading font-semibold text-accent">
         {accountInitials(identity)}
       </span>
       <div className="min-w-0">
         <div className="flex min-w-0 items-center gap-2">
-          <span className={cn("truncate text-sm font-medium", saved && "rounded bg-add/10 px-1 ring-1 ring-inset ring-add/30")}>{identity.name ?? identity.email}</span>
+          <span className={cn("truncate text-body font-medium", saved && "rounded bg-add/10 px-1 ring-1 ring-inset ring-add/30")}>{identity.name ?? identity.email}</span>
           {identity.organization && (
-            <span className="max-w-48 shrink-0 truncate rounded-md bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent" title="Active organization">{identity.organization}</span>
+            <span className="max-w-48 shrink-0 truncate rounded-md bg-accent/15 px-1.5 py-0.5 text-body font-medium text-accent" title="Active organization">{identity.organization}</span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-support text-muted-foreground">
           <span className="truncate">{identity.email}</span>
           {githubLogin && (
-            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground" data-testid="account-github-identity">
+            <span className="inline-flex shrink-0 items-center gap-1 text-support text-muted-foreground" data-testid="account-github-identity">
               <span aria-hidden className="text-faint">·</span>
               <span>GitHub</span>
               <span className="font-mono text-foreground">{githubLogin}</span>
@@ -66,7 +66,7 @@ function IdentityHeader({
   );
 }
 
-const CARD_HEADING = "mb-2 text-xs font-medium text-foreground";
+const CARD_HEADING = "mb-2 text-body font-medium text-foreground";
 const CARD_CLASS = "tx-setting-rows -mx-4 divide-y divide-hairline";
 
 /**
@@ -78,13 +78,13 @@ function AccountListingRow({ listing, email }: { listing: AccountListing; email:
   const listed = listing.state === "listed";
   return (
     <div className="px-4 py-3.5" data-testid="account-listing" data-state={listing.state}>
-      <div className="text-sm font-medium text-foreground">{listed ? "On your account’s machine list" : "Not on your account’s machine list"}</div>
+      <div className="text-body font-medium text-foreground">{listed ? "On your account’s machine list" : "Not on your account’s machine list"}</div>
       {listed ? (
-        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+        <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
           Your other computers signed in as {email} find {thisComputer} under Add a machine → On your account.
         </p>
       ) : (
-        <p role="status" className={listing.state === "refused" ? "mt-0.5 text-xs leading-relaxed text-warning" : "mt-0.5 text-xs leading-relaxed text-muted-foreground"}>
+        <p role="status" className={listing.state === "refused" ? "mt-0.5 text-body leading-relaxed text-warning" : "mt-0.5 text-support leading-relaxed text-muted-foreground"}>
           Your other computers signed in as {email} cannot find {thisComputer} yet. {listing.reason}
         </p>
       )}
@@ -150,7 +150,7 @@ export function AccountTab() {
   if (!account.ready) {
     return (
       <div className="flex flex-col gap-6">
-        <div className="tx-late flex items-center gap-2 text-sm text-muted-foreground">
+        <div className="tx-late flex items-center gap-2 text-body text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-4" /> Loading account…
         </div>
         <section aria-label="Privacy">
@@ -181,7 +181,7 @@ export function AccountTab() {
           <div
             role="alert"
             data-testid="account-session-warning"
-            className="mb-4 flex items-start justify-between gap-3 rounded-lg bg-warning/10 px-3.5 py-3 text-xs"
+            className="mb-4 flex items-start justify-between gap-3 rounded-lg bg-warning/10 px-3.5 py-3 text-body"
           >
             <div className="flex min-w-0 items-start gap-2">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
@@ -213,8 +213,8 @@ export function AccountTab() {
               {identity.organization && activeId && (
                 <RegisteredSetting setting="account.organizationSettings"><div className="flex items-center justify-between gap-4 px-4 py-3.5" data-testid="account-organization-settings">
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-medium text-foreground">{identity.organization} settings</div>
-                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    <div className="truncate text-body font-medium text-foreground">{identity.organization} settings</div>
+                    <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
                       Members, billing, agent logins and cloud VMs.
                     </p>
                   </div>
@@ -234,11 +234,11 @@ export function AccountTab() {
               <DataPrivacySettings inCard />
               {pairing.status.host && (
                 <RegisteredSetting setting="account.sharing"><details className="px-4 py-3.5">
-                  <summary className="cursor-pointer text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">What {thisComputer} shares with your account</summary>
-                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  <summary className="cursor-pointer text-body font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">What {thisComputer} shares with your account</summary>
+                  <p className="mt-2 text-support leading-relaxed text-muted-foreground">
                     Only the seven things below, so that your phone can find {thisComputer}. Never your sessions, projects, files, chats or device passwords. If you show your team what you are working on, they get the issue, the session’s title and branch, its state and when it was last active.
                   </p>
-                  <dl className="mt-3 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
+                  <dl className="mt-3 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-body">
                     <dt className="text-faint">Host ID</dt><dd className="truncate font-mono">{pairing.status.host.hostId}</dd>
                     <dt className="text-faint">Public key</dt><dd className="truncate font-mono">{pairing.status.host.publicKey}</dd>
                     <dt className="text-faint">Pairing number</dt><dd>{pairing.status.host.bindingGeneration}</dd>
@@ -248,7 +248,7 @@ export function AccountTab() {
                     <dt className="text-faint">Environment</dt><dd>{pairing.status.host.environmentKind}</dd>
                     <dt className="text-faint">Can do</dt><dd className="truncate font-mono">{pairing.status.host.capabilities.join(", ")}</dd>
                   </dl>
-                  <p className="mt-3 text-xs leading-relaxed text-faint">
+                  <p className="mt-3 text-support leading-relaxed text-faint">
                     The relay is also told the app’s version, {pairing.status.host.appVersion}, and when it was last here{pairing.status.host.lastSeenAt ? ` at ${new Date(pairing.status.host.lastSeenAt).toLocaleString()}` : ""}.
                   </p>
                 </details></RegisteredSetting>
@@ -256,8 +256,8 @@ export function AccountTab() {
               <RegisteredSetting setting="account.signOut"><div className="px-4 py-3.5" data-testid="account-sign-out">
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0">
-                    <div className="text-sm font-medium text-foreground">Sign out</div>
-                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    <div className="text-body font-medium text-foreground">Sign out</div>
+                    <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
                       Signs out of TerminalX on {thisComputer}. Local sessions keep working; cloud VMs and pairing need an account.{profile.secretStore ? ` Your session is kept in ${profile.secretStore} until then.` : null}
                     </p>
                   </div>
@@ -300,7 +300,7 @@ export function AccountTab() {
           <div
             role="alert"
             data-testid="account-session-unreadable"
-            className="rounded-lg bg-warning/10 px-3.5 py-3 text-xs"
+            className="rounded-lg bg-warning/10 px-3.5 py-3 text-body"
           >
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
@@ -330,7 +330,7 @@ export function AccountTab() {
             <div
               role="alert"
               data-testid="account-access-revoked"
-              className="rounded-lg bg-warning/10 px-3.5 py-3 text-xs"
+              className="rounded-lg bg-warning/10 px-3.5 py-3 text-body"
             >
               <p className="font-medium text-foreground">{accessRevokedTitle}</p>
               <p className="mt-1 leading-relaxed text-muted-foreground">
@@ -339,18 +339,18 @@ export function AccountTab() {
             </div>
           )}
           <div>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            <p className="mt-1 text-support leading-relaxed text-muted-foreground">
               With an account you can reach your phone and other computers, and work in the cloud with your team. Everything on this computer works without one.
             </p>
           </div>
           {signingIn && (
-            <div className="flex items-center gap-2 rounded-lg bg-well px-3 py-2.5 text-xs text-muted-foreground">
+            <div className="flex items-center gap-2 rounded-lg bg-well px-3 py-2.5 text-support text-muted-foreground">
               <ProcessingMark tone="current" decorative className="size-3.5" /> Finish signing in in your browser, then return here.
             </div>
           )}
           {/* The dev app asks for the link in a dialog as sign-in starts; a built app shows the field as a fallback. */}
           {signingIn && !import.meta.env.DEV && <PasteSignInLink />}
-          {status.lastError && !accessRevokedTitle && <p className="text-xs text-destructive">{status.lastError}</p>}
+          {status.lastError && !accessRevokedTitle && <p className="text-body text-destructive">{status.lastError}</p>}
           <div>
             <Button size="sm" disabled={account.busy} onClick={() => void accountStore.signIn()}>
               {account.busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} {signingIn ? "Open sign-in again" : "Sign in"}

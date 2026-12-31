@@ -68,10 +68,10 @@ export function HostCommandCard({ request, state, onIntent }: HostCommandCardPro
   return (
     <section aria-labelledby={`${id}-title`} aria-describedby={`${id}-disclosure ${id}-escaping`} className="tx-quiet overflow-hidden rounded-xl">
       <div className="px-4 pb-3.5 pt-3">
-        <p className="text-2xs font-medium text-warning">On {yourComputer}</p>
-        <h3 id={`${id}-title`} className="mt-1 text-sm font-medium text-foreground">Run this command on {yourComputer}?</h3>
-        <p role="status" aria-live="polite" className="mt-1 text-xs text-muted-foreground">{status}</p>
-        <dl className="mt-3 space-y-2 text-xs">
+        <p className="text-support font-medium text-warning">On {yourComputer}</p>
+        <h3 id={`${id}-title`} className="mt-1 text-body font-medium text-foreground">Run this command on {yourComputer}?</h3>
+        <p role="status" aria-live="polite" className="mt-1 text-support text-muted-foreground">{status}</p>
+        <dl className="mt-3 space-y-2 text-body">
           <Detail label="Request" value={request.requestId} />
           <Detail label="Executable" value={request.executable} />
           <div>
@@ -85,9 +85,9 @@ export function HostCommandCard({ request, state, onIntent }: HostCommandCardPro
           <Detail label="Origin device (display only)" value={request.originDevice} />
           <div><dt className="font-medium text-muted-foreground">Timeout</dt><dd>{Number.isSafeInteger(request.timeoutMs) && request.timeoutMs > 0 ? `${request.timeoutMs} ms` : "Unavailable"}</dd></div>
         </dl>
-        <p id={`${id}-disclosure`} className="mt-3 text-xs text-muted-foreground">If executed, standard output and standard error go back to the requesting agent and may contain sensitive information. Cancellation may not undo side effects.</p>
-        <p id={`${id}-escaping`} className="mt-2 text-xs text-muted-foreground">Values are quoted; backslashes, control characters and text direction controls are escaped. Each argument is shown separately.</p>
-        {state === "pending" && !complete && <p className="mt-2 text-xs text-warning">Request details are incomplete. Run once is unavailable.</p>}
+        <p id={`${id}-disclosure`} className="mt-3 text-support text-muted-foreground">If executed, standard output and standard error go back to the requesting agent and may contain sensitive information. Cancellation may not undo side effects.</p>
+        <p id={`${id}-escaping`} className="mt-2 text-support text-muted-foreground">Values are quoted; backslashes, control characters and text direction controls are escaped. Each argument is shown separately.</p>
+        {state === "pending" && !complete && <p className="mt-2 text-body text-warning">Request details are incomplete. Run once is unavailable.</p>}
       </div>
       <div className="flex flex-wrap justify-end gap-1.5 border-t border-hairline bg-veil-card px-3 py-2">
         {state === "pending" && <>
@@ -107,7 +107,7 @@ function displayValue(value: string): string {
 }
 
 function Value({ value }: { value: string }) {
-  return <code dir="ltr" className="block whitespace-pre-wrap rounded-md bg-well px-2.5 py-1.5 font-mono text-xs text-foreground [overflow-wrap:anywhere] [unicode-bidi:isolate]">{typeof value === "string" ? displayValue(value) : "Unavailable"}</code>;
+  return <code dir="ltr" className="block whitespace-pre-wrap rounded-md bg-well px-2.5 py-1.5 font-mono text-code text-foreground [overflow-wrap:anywhere] [unicode-bidi:isolate]">{typeof value === "string" ? displayValue(value) : "Unavailable"}</code>;
 }
 
 function Detail({ label, value }: { label: string; value: string }) {

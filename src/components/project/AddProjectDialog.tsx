@@ -8,7 +8,7 @@ import { chordOf } from "@/lib/shortcuts";
 import { attachProject, openLocalProject, startFailure, type ProjectStartDialog } from "@/lib/projectStart";
 
 /** A text field of the dialog. */
-export const PROJECT_FIELD = "tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-xs outline-none placeholder:text-faint disabled:opacity-60";
+export const PROJECT_FIELD = "tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-60";
 
 const LEAD: Record<ProjectStartDialog, string> = {
   local: "A folder that is already on this computer.",
@@ -68,7 +68,7 @@ function LocalFolderForm({ onClose }: { onClose: () => void }) {
   return (
     <form onSubmit={submit} className="flex flex-col gap-3">
       <div>
-        <label htmlFor="start-local-path" className="mb-1.5 block text-xs font-medium">Folder</label>
+        <label htmlFor="start-local-path" className="mb-1.5 block text-body font-medium">Folder</label>
         <div className="flex items-center gap-2">
           <input id="start-local-path" autoFocus {...NO_AUTOCORRECT_INPUT_PROPS} value={path} onChange={(event) => setPath(event.target.value)} disabled={busy} placeholder="/path/to/project" className={`${PROJECT_FIELD} font-mono`} />
           <Button variant="secondary" className="h-9" disabled={busy} onClick={() => void add(openLocalProject)}>Choose…</Button>

@@ -62,7 +62,7 @@ const DAYS = [
 
 /** Words of the sentence, wrapping between its pickers. */
 function Sentence({ children }: { children: ReactNode }) {
-  return <div className="text-sm leading-10 text-foreground [&>*]:align-middle [&>button]:inline-flex">{children}</div>;
+  return <div className="text-body leading-10 text-foreground [&>*]:align-middle [&>button]:inline-flex">{children}</div>;
 }
 
 function LabelInput({ value, onChange, name }: { value: string; onChange: (next: string) => void; name: string }) {
@@ -76,7 +76,7 @@ function LabelInput({ value, onChange, name }: { value: string; onChange: (next:
       autoCorrect="off"
       aria-invalid={!!labelProblem(value, TICKET_LABEL_LIMIT) || undefined}
       onChange={(event) => onChange(event.target.value)}
-      className="tx-field h-8 min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-xs text-foreground outline-none aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60"
+      className="tx-field h-8 min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-code text-foreground outline-none aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60"
     />
   );
 }
@@ -243,8 +243,8 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
     <Dialog open onOpenChange={(open) => !saving && onOpenChange(open)}>
       <DialogContent layout="pinned" width="max-w-[38rem]" className="p-0">
         <div className="px-6 pt-5">
-          <DialogTitle className="text-base font-semibold">{title}</DialogTitle>
-          <DialogDescription className="mt-1 text-xs text-muted-foreground">
+          <DialogTitle className="text-heading font-semibold">{title}</DialogTitle>
+          <DialogDescription className="mt-1 text-support text-muted-foreground">
             {kind === "tickets" ? "Read the sentence and change what does not fit. The rest is set for you." : "The agent looks and proposes; TerminalX opens the tickets. No code is changed."}
           </DialogDescription>
         </div>
@@ -270,12 +270,12 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
             <Sentence>
               Every <OnyxSelect aria-label="Day" variant="pill" value={day} onValueChange={setDay} options={DAYS} /> an agent looks through {projectPicker} for rules that are no longer true, tests that do not hold, risky dependencies and dead code. At most{" "}
               <OnyxSelect aria-label="Tickets open at once" variant="pill" value={String(maxOpen)} onValueChange={(next) => setMaxOpen(Number(next))} options={[1, 2, 3, 5, 10].map((count) => ({ value: String(count), label: count === 1 ? "1 ticket" : `${count} tickets` }))} />{" "}
-              of its own are open at once, with the label <code className="font-mono text-xs">{UPKEEP_LABEL}</code>.
+              of its own are open at once, with the label <code className="font-mono text-code">{UPKEEP_LABEL}</code>.
             </Sentence>
           )}
 
           {kind === "tickets" && settings.enabled && merging === "auto" && (
-            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">Merged only once the review has passed and the checks are green. What the Autopilot settings keep for a person still waits for you.</p>
+            <p className="mt-3 text-support leading-relaxed text-muted-foreground">Merged only once the review has passed and the checks are green. What the Autopilot settings keep for a person still waits for you.</p>
           )}
           {kind === "tickets" && project && !unread && (!settings.enabled || !mayMerge) && (
             <div role="note" className={cn(AUTOMATION_WARNING_NOTE, "mt-3 flex flex-wrap items-center justify-between gap-2")}>
@@ -286,7 +286,7 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
             </div>
           )}
           {kind === "tickets" && waiting > 0 && !twin && (
-            <Checkbox className="mt-3 text-xs text-foreground" label="Also start on the issues that have the label now" checked={alsoExisting === existingKey} onChange={(on) => setAlsoExisting(on ? existingKey : null)}>
+            <Checkbox className="mt-3 text-body text-foreground" label="Also start on the issues that have the label now" checked={alsoExisting === existingKey} onChange={(on) => setAlsoExisting(on ? existingKey : null)}>
               {waiting === 1 ? "Also start on the issue that has the label now" : `Also start on the ${waiting >= 50 ? "50 or more" : waiting} issues that have the label now`}
             </Checkbox>
           )}
@@ -297,16 +297,16 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
           )}
           {kind === "upkeep" && repo && !upkeepTwin && !takesAnyway && (
             taker ? (
-              <Checkbox className="mt-3 text-xs text-foreground" label="Have the tickets worked on at once" checked={handOn} onChange={(on) => setHandOnIn(on ? repo : null)}>
+              <Checkbox className="mt-3 text-body text-foreground" label="Have the tickets worked on at once" checked={handOn} onChange={(on) => setHandOnIn(on ? repo : null)}>
                 Have them worked on at once: they get the label <code className="font-mono">{ticketLabelOf(taker, repo)}</code>, which “{taker.name}” starts on. Nobody reads a ticket before that{taker.pipeline?.autoMerge ? ", and what passes the review is merged without anybody having asked for it" : ""}.
               </Checkbox>
             ) : (
-              <p className="mt-3 text-xs leading-relaxed text-muted-foreground">You read the tickets and decide what is done with them. In a public repository everybody can read them.</p>
+              <p className="mt-3 text-support leading-relaxed text-muted-foreground">You read the tickets and decide what is done with them. In a public repository everybody can read them.</p>
             )
           )}
 
           <div className="mt-5 flex flex-wrap items-center gap-2">
-            <span className="mr-1 text-xs text-muted-foreground">Agent</span>
+            <span className="mr-1 text-support text-muted-foreground">Agent</span>
             {places.length > 1 && (
               <OnyxSelect
                 aria-label="Runs on"
@@ -322,7 +322,7 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
             )}
             <SessionAgentControls selection={selection} disabled={saving} />
           </div>
-          <p className="mt-2 text-xs leading-relaxed text-faint">
+          <p className="mt-2 text-support leading-relaxed text-faint">
             Runs in {modeLabel(chosen.mode)}, each time in a worktree of its own. {here ? "Only while this computer is awake." : `On ${place.name}, also with this computer asleep.`}
           </p>
           </fieldset>
@@ -330,7 +330,7 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
         </DialogScrollArea>
         <div className="flex flex-wrap items-center gap-2 border-t border-hairline px-6 py-3.5">
           <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => onAllSettings({ ...input, enabled: true })}>All settings</Button>
-          <span role="status" className={cn("min-w-0 flex-1 text-right text-xs", error ? "text-destructive" : "text-muted-foreground")}>{error ?? problem}</span>
+          <span role="status" className={cn("min-w-0 flex-1 text-right text-body", error ? "text-destructive" : "text-muted-foreground")}>{error ?? problem}</span>
           <Button type="button" variant="secondary" size="sm" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button type="button" size="sm" disabled={!!problem || saving} onClick={() => void save()}>
             {saving && <ProcessingMark tone="current" decorative className="size-3" />} {readiness.held ? "Save switched off" : "Turn on"}

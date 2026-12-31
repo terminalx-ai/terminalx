@@ -67,9 +67,9 @@ export function MoveToLocalSectionItems({ sessionIds, home, contextMenu = false 
       {sections.map((section) => {
         const current = sessionIds.every((id) => section.sessions.includes(id));
         return <Item key={section.id} role="menuitemradio" aria-checked={current} onSelect={() => { if (!current) runSectionEdit({ kind: "move", sessionIds, sectionId: section.id }); }}>
-          {section.emoji ? <span aria-hidden className="grid size-4 shrink-0 place-items-center text-xs leading-none">{section.emoji}</span> : <Folder />}
+          {section.emoji ? <span aria-hidden className="grid size-4 shrink-0 place-items-center text-dense leading-none">{section.emoji}</span> : <Folder />}
           <span className="min-w-0 flex-1 truncate">{section.name}</span>
-          <span aria-hidden className="font-mono text-xs text-faint tabular-nums">{section.sessions.filter((id) => live.has(id)).length}</span>
+          <span aria-hidden className="font-mono text-code text-faint tabular-nums">{section.sessions.filter((id) => live.has(id)).length}</span>
           <span className="grid w-4 shrink-0 place-items-center">{current && <Check className="text-foreground!" />}</span>
         </Item>;
       })}
@@ -97,8 +97,8 @@ export function GroupHeader({ icon, prefix, name, count, badge, open, onToggle, 
       <button type="button" data-row-trigger aria-expanded={open} aria-label={`${name} ${count}`} onClick={onToggle} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pl-2.5 text-left text-muted-foreground outline-none">
         {prefix}
         <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
-        <span className="min-w-0 truncate text-sm font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{name}</span>
-        {badge ?? <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{count}</span>}
+        <span className="min-w-0 truncate text-body font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{name}</span>
+        {badge ?? <span className="shrink-0 font-mono text-code tabular-nums text-faint">{count}</span>}
       </button>
       {handle}
       {actions && <RowActions trailingInset="chevron">{actions}</RowActions>}
@@ -131,7 +131,7 @@ export function LocalSidebarSections({ groups, filtered, statusFiltered = false,
         role="status"
         data-testid="agent-sidebar-edit-toast"
         title={lastAgentEdit.summary}
-        className="mx-1 mt-1.5 mb-1 flex items-center gap-2 rounded-lg bg-surface-raised px-2.5 py-1.5 text-xs text-foreground shadow-sm"
+        className="mx-1 mt-1.5 mb-1 flex items-center gap-2 rounded-lg bg-surface-raised px-2.5 py-1.5 text-body text-foreground shadow-sm"
       >
         <PanelLeftDashed className="size-3.5 shrink-0 text-violet-400" />
         <span className="min-w-0 flex-1 truncate">
@@ -140,7 +140,7 @@ export function LocalSidebarSections({ groups, filtered, statusFiltered = false,
         <button
           type="button"
           onClick={() => { void undoAgentSidebarEdit(lastAgentEdit.editId).catch(() => {}); }}
-          className="shrink-0 rounded-md bg-surface-hover px-1.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-selected"
+          className="shrink-0 rounded-md bg-surface-hover px-1.5 py-0.5 text-body font-medium text-foreground transition-colors hover:bg-surface-selected"
         >
           Undo
         </button>
@@ -154,7 +154,7 @@ export function LocalSidebarSections({ groups, filtered, statusFiltered = false,
         </button>
       </div>
     )}
-    {error && <p role="alert" className="px-2 py-1 text-xs text-destructive">{error}</p>}
+    {error && <p role="alert" className="px-2 py-1 text-body text-destructive">{error}</p>}
   </>;
   // Inside the sidebar's own drag scope the main list is a drop target too. Alone (the simple layout), sessions move
   // between sections, leave them by a target after the last one, and come in from the project tree by SidebarSort's bridge.
@@ -188,16 +188,16 @@ function PriorityDialog({ section, onClose }: { section: LocalSection; onClose: 
       setBusy(false);
     }
   };
-  const inputClass = "mt-1 w-full rounded-md border border-border bg-well px-2.5 py-1.5 text-sm outline-none focus:border-ring";
+  const inputClass = "mt-1 w-full rounded-md border border-border bg-well px-2.5 py-1.5 text-body outline-none focus:border-ring";
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent width="max-w-[24rem]" onEscapeKeyDown={(event) => event.stopPropagation()}>
         <DialogHeader>
-          <DialogTitle className="text-base font-semibold">Set standing priority</DialogTitle>
+          <DialogTitle className="text-heading font-semibold">Set standing priority</DialogTitle>
           <DialogDescription>Rank “{section.name}” relative to other workstreams (1 is highest; leave empty to clear).</DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
-          <label className="block text-sm">
+          <label className="block text-body">
             Priority rank
             <input
               autoFocus
@@ -211,7 +211,7 @@ function PriorityDialog({ section, onClose }: { section: LocalSection; onClose: 
               className={inputClass}
             />
           </label>
-          <label className="mt-3 block text-sm">
+          <label className="mt-3 block text-body">
             Rationale (optional)
             <input
               value={basis}
@@ -222,7 +222,7 @@ function PriorityDialog({ section, onClose }: { section: LocalSection; onClose: 
               className={inputClass}
             />
           </label>
-          {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={busy}>Save</Button>
@@ -252,7 +252,7 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
 
   // The section's emoji is its icon; one with none has a line icon in the accent colour (02.14).
   const icon = section.emoji
-    ? <span className="max-w-6 truncate text-xs leading-none">{section.emoji}</span>
+    ? <span className="max-w-6 truncate text-dense leading-none">{section.emoji}</span>
     : workstream
       ? workstream.state === "paused"
         ? <Pause className="size-3 text-faint" />
@@ -260,22 +260,22 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
       : <Layers className="size-3.5 text-accent" />;
 
   const priorityPrefix = workstream?.priority != null ? (
-    <span data-workstream-priority className="shrink-0 font-mono text-2xs font-semibold tabular-nums text-faint">
+    <span data-workstream-priority className="shrink-0 font-mono text-support font-semibold tabular-nums text-faint">
       P{workstream.priority}
     </span>
   ) : undefined;
 
   const workstreamBadge = workstream ? (
     runningCount > 0 ? (
-      <span data-workstream-running className="ml-auto shrink-0 font-mono text-2xs tabular-nums text-emerald-500">
+      <span data-workstream-running className="ml-auto shrink-0 font-mono text-support tabular-nums text-emerald-500">
         {runningCount} run
       </span>
     ) : workstream.state === "paused" ? (
-      <span data-workstream-state className="ml-auto shrink-0 text-2xs text-faint">paused</span>
+      <span data-workstream-state className="ml-auto shrink-0 text-support text-faint">paused</span>
     ) : workstream.state === "completed" ? (
-      <span data-workstream-state className="ml-auto shrink-0 text-2xs text-faint">done</span>
+      <span data-workstream-state className="ml-auto shrink-0 text-support text-faint">done</span>
     ) : workstream.state === "queued" ? (
-      <span data-workstream-state className="ml-auto shrink-0 text-2xs text-faint">queued</span>
+      <span data-workstream-state className="ml-auto shrink-0 text-support text-faint">queued</span>
     ) : undefined
   ) : undefined;
 
@@ -405,7 +405,7 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
             data-workstream-compact-toggle={section.id}
             aria-expanded={showFoldedWorkers}
             onClick={() => setShowFoldedWorkers((prev) => !prev)}
-            className="flex h-6 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-faint transition-colors hover:bg-surface-hover hover:text-muted-foreground"
+            className="flex h-6 w-full items-center gap-1.5 rounded-md px-2 text-left text-body text-faint transition-colors hover:bg-surface-hover hover:text-muted-foreground"
           >
             <ChevronRight className={cn("size-3 shrink-0 transition-transform", showFoldedWorkers && "rotate-90")} />
             <span className="truncate">{foldedSummary}</span>
@@ -419,6 +419,6 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
           )}
         </div>
       )}
-    </> : <p className={cn("mx-2 grid h-8 place-items-center rounded-md border border-dashed border-border text-xs text-faint", drag.over && "border-info/60 text-foreground")}>Drag sessions here</p>}</SidebarSection>}
+    </> : <p className={cn("mx-2 grid h-8 place-items-center rounded-md border border-dashed border-border text-support text-faint", drag.over && "border-info/60 text-foreground")}>Drag sessions here</p>}</SidebarSection>}
   </section>;
 }

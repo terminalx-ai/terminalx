@@ -171,13 +171,13 @@ export function ArtifactPreviewSurface({
         >
           <FileCode2 aria-hidden className="size-3.5 shrink-0 text-accent" />
           {parsed ? (
-            <div className="flex min-w-0 items-baseline gap-0.5 font-mono text-2xs">
+            <div className="flex min-w-0 items-baseline gap-0.5 font-mono text-support">
               <span className="shrink-0 text-faint">artifact://</span>
               <span className="shrink-0 font-medium text-foreground">{parsed.artifactId}</span>
               <span className="min-w-0 truncate text-muted-foreground">{parsed.path}</span>
             </div>
           ) : (
-            <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">
+            <span className="min-w-0 truncate font-mono text-support text-muted-foreground">
               {trimmedUrl || "artifact://"}
             </span>
           )}
@@ -187,7 +187,7 @@ export function ArtifactPreviewSurface({
           data-testid="artifact-sandbox-badge"
           title={`Iframe sandbox: ${sandbox || "maximum isolation"}`}
           className={cn(
-            "tx-quiet inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-3xs text-muted-foreground",
+            "tx-quiet inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-support text-muted-foreground",
             compact && "px-1",
           )}
         >
@@ -260,9 +260,9 @@ export function ArtifactPreviewSurface({
               <FileCode2 aria-hidden className="size-4 text-muted-foreground" />
             </div>
             <div className="space-y-0.5">
-              <p className="text-sm font-medium text-foreground">No artifact preview loaded</p>
-              <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
-                Open an <code className="rounded bg-well px-1 py-0.5 font-mono text-2xs">artifact://</code> bundle to render it inside a sandboxed preview frame.
+              <p className="text-body font-medium text-foreground">No artifact preview loaded</p>
+              <p className="max-w-xs text-support leading-relaxed text-muted-foreground">
+                Open an <code className="rounded bg-well px-1 py-0.5 font-mono text-support">artifact://</code> bundle to render it inside a sandboxed preview frame.
               </p>
             </div>
           </div>
@@ -276,12 +276,12 @@ export function ArtifactPreviewSurface({
               <AlertCircle aria-hidden className="size-4 text-destructive" />
             </div>
             <div className="space-y-0.5">
-              <p className="text-sm font-medium text-foreground">Invalid artifact URL</p>
-              <p className="max-w-sm break-all font-mono text-2xs text-muted-foreground">
+              <p className="text-body font-medium text-foreground">Invalid artifact URL</p>
+              <p className="max-w-sm break-all font-mono text-support text-muted-foreground">
                 {trimmedUrl}
               </p>
-              <p className="text-xs text-muted-foreground">
-                Expected a sandboxed <code className="font-mono text-2xs">artifact://&lt;id&gt;/...</code> address.
+              <p className="text-support text-muted-foreground">
+                Expected a sandboxed <code className="font-mono text-support">artifact://&lt;id&gt;/...</code> address.
               </p>
             </div>
           </div>
@@ -310,7 +310,7 @@ export function ArtifactPreviewSurface({
               >
                 <div
                   className={cn(
-                    "inline-flex items-center gap-2 rounded-lg bg-popover px-3 py-1.5 text-xs text-muted-foreground",
+                    "inline-flex items-center gap-2 rounded-lg bg-popover px-3 py-1.5 text-support text-muted-foreground",
                   )}
                 >
                   {timedOut ? <FileCode2 aria-hidden className="size-3.5 text-accent" /> : <ProcessingMark decorative />}
@@ -335,8 +335,8 @@ export function ArtifactPreviewSurface({
                   <AlertCircle aria-hidden className="size-4 text-destructive" />
                 </div>
                 <div className="space-y-0.5">
-                  <p className="text-sm font-medium text-foreground">Artifact failed to load</p>
-                  <p className="max-w-sm truncate font-mono text-2xs text-muted-foreground">
+                  <p className="text-body font-medium text-foreground">Artifact failed to load</p>
+                  <p className="max-w-sm truncate font-mono text-support text-muted-foreground">
                     {parsed!.raw}
                   </p>
                 </div>

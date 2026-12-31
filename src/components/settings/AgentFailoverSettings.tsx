@@ -195,15 +195,15 @@ export function AgentFailoverSettings() {
       {config?.enabled && (
         <div className="mx-4 flex flex-col gap-3 border-t border-hairline py-3.5">
           <div>
-            <div className="text-xs font-medium text-foreground" id="agent-failover-chain-heading">
+            <div className="text-body font-medium text-foreground" id="agent-failover-chain-heading">
               Who takes over
             </div>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+            <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
               The first agent here that has room, when no other account of the same agent does. It gets the chat so far and carries on in the same session.
             </p>
 
             {config.chain.length === 0 ? (
-              <p className="mt-2 text-xs text-muted-foreground">
+              <p className="mt-2 text-support text-muted-foreground">
                 Add two agents or more, so that there is one to switch to.
               </p>
             ) : (
@@ -230,13 +230,13 @@ export function AgentFailoverSettings() {
                   return (
                     <li
                       key={`${target.harness}:${index}`}
-                      className="flex flex-wrap items-center gap-2 border-b border-hairline py-2 text-xs last:border-b-0"
+                      className="flex flex-wrap items-center gap-2 border-b border-hairline py-2 text-body last:border-b-0"
                     >
                       <span className="w-4 shrink-0 text-right tabular-nums text-faint">{index + 1}.</span>
                       <AgentMark id={target.harness} className="size-3.5 shrink-0" decorative brand />
                       <span className="min-w-[6.5rem] font-medium text-foreground">{label}</span>
                       {unavailable && (
-                        <span className="text-xs text-faint">
+                        <span className="text-support text-faint">
                           Not installed
                         </span>
                       )}
@@ -257,7 +257,7 @@ export function AgentFailoverSettings() {
                             );
                             void save({ ...config, chain: nextChain });
                           }}
-                          className="min-w-[9rem] flex-1 tx-field h-7 rounded-[9px] bg-transparent px-2 text-xs text-foreground outline-none"
+                          className="min-w-[9rem] flex-1 tx-field h-7 rounded-[9px] bg-transparent px-2 text-body text-foreground outline-none"
                         >
                           <option value="">Default model</option>
                           {hasCustomSaved && (
@@ -283,7 +283,7 @@ export function AgentFailoverSettings() {
                               e.currentTarget.blur();
                             }
                           }}
-                          className="min-w-[8rem] flex-1 tx-field h-7 rounded-[9px] bg-transparent px-2 text-xs text-foreground placeholder:text-faint outline-none"
+                          className="min-w-[8rem] flex-1 tx-field h-7 rounded-[9px] bg-transparent px-2 text-body text-foreground placeholder:text-faint outline-none"
                         />
                       )}
                       {efforts.length > 0 && (
@@ -298,7 +298,7 @@ export function AgentFailoverSettings() {
                             );
                             void save({ ...config, chain: nextChain });
                           }}
-                          className="tx-field h-7 rounded-[9px] bg-transparent px-2 text-xs text-foreground outline-none"
+                          className="tx-field h-7 rounded-[9px] bg-transparent px-2 text-body text-foreground outline-none"
                         >
                           <option value="">Default effort</option>
                           {efforts.map((effort) => (
@@ -355,7 +355,7 @@ export function AgentFailoverSettings() {
                   value={addHarnessId}
                   disabled={busy}
                   onChange={(e) => setAddHarnessId(e.target.value)}
-                  className="tx-field h-7 rounded-[9px] bg-transparent px-2 text-xs text-foreground outline-none"
+                  className="tx-field h-7 rounded-[9px] bg-transparent px-2 text-body text-foreground outline-none"
                 >
                   {addableHarnesses.map((h) => (
                     <option key={h.id} value={h.id}>
@@ -367,7 +367,7 @@ export function AgentFailoverSettings() {
                   <Plus /> Add agent
                 </Button>
                 {alreadyListed && (
-                  <p id="agent-failover-listed" className="text-xs text-muted-foreground">
+                  <p id="agent-failover-listed" className="text-support text-muted-foreground">
                     {harnessById.get(addHarnessId)?.name ?? agentName(addHarnessId)} is already in the list. To add it again, first choose a model for it there.
                   </p>
                 )}
@@ -377,8 +377,8 @@ export function AgentFailoverSettings() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
             <div>
-              <div className="text-xs font-medium text-foreground">What it is told</div>
-              <p className="text-xs text-muted-foreground">
+              <div className="text-body font-medium text-foreground">What it is told</div>
+              <p className="text-support text-muted-foreground">
                 Every message, or only the last 40,000 characters. Both include where the whole chat is saved.
               </p>
             </div>
@@ -393,8 +393,8 @@ export function AgentFailoverSettings() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
             <div>
-              <div className="text-xs font-medium text-foreground">Switches at most</div>
-              <p className="text-xs text-muted-foreground">
+              <div className="text-body font-medium text-foreground">Switches at most</div>
+              <p className="text-support text-muted-foreground">
                 In one session within 30 minutes.
               </p>
             </div>
@@ -409,8 +409,8 @@ export function AgentFailoverSettings() {
 
           <div className="flex items-center justify-between gap-2 border-t border-hairline pt-3">
             <div>
-              <div className="text-xs font-medium text-foreground">Tell me when it switches</div>
-              <p className="text-xs text-muted-foreground">
+              <div className="text-body font-medium text-foreground">Tell me when it switches</div>
+              <p className="text-support text-muted-foreground">
                 Also when no agent has room left. Only for sessions you are not looking at.
               </p>
             </div>
@@ -427,7 +427,7 @@ export function AgentFailoverSettings() {
       )}
 
       {error && (
-        <p role="alert" className="px-4 pb-3 text-xs text-destructive">
+        <p role="alert" className="px-4 pb-3 text-body text-destructive">
           {error}
         </p>
       )}
@@ -462,18 +462,18 @@ function FailoverSwitchLog() {
   const shown = entries ? (showAll ? entries : entries.slice(0, LOG_SHOWN)) : [];
   return (
     <div className="border-t border-hairline pt-3">
-      <div className="text-xs font-medium text-foreground" id="agent-failover-log">
+      <div className="text-body font-medium text-foreground" id="agent-failover-log">
         Recent switches
       </div>
-      <p className="text-xs text-muted-foreground">The last 30 days, on {thisComputer}.</p>
+      <p className="text-support text-muted-foreground">The last 30 days, on {thisComputer}.</p>
       {error && (
-        <p role="alert" className="mt-1 text-xs text-destructive">
+        <p role="alert" className="mt-1 text-body text-destructive">
           {error}
         </p>
       )}
-      {entries && entries.length === 0 && <p className="mt-1 text-xs text-faint">None yet.</p>}
+      {entries && entries.length === 0 && <p className="mt-1 text-support text-faint">None yet.</p>}
       {shown.length > 0 && (
-        <ol aria-labelledby="agent-failover-log" className="mt-2 flex flex-col gap-1.5 text-xs">
+        <ol aria-labelledby="agent-failover-log" className="mt-2 flex flex-col gap-1.5 text-body">
           {shown.map((entry) => (
             <li key={`${entry.at}:${entry.fromTabId}:${entry.outcome}`} className="min-w-0">
               <div className="flex gap-2">

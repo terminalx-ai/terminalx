@@ -24,9 +24,9 @@ import { confirmInApp } from "@/lib/confirm";
 import { cn } from "@/lib/cn";
 
 const ROUNDS = ["1", "2", "3", "4", "5"];
-const COMMAND_INPUT = "h-8 w-full min-w-0 tx-field rounded-[10px] px-2.5 font-mono text-xs text-foreground outline-none placeholder:text-placeholder @[480px]:w-56";
+const COMMAND_INPUT = "h-8 w-full min-w-0 tx-field rounded-[10px] px-2.5 font-mono text-code text-foreground outline-none placeholder:text-placeholder @[480px]:w-56";
 
-const LINES_INPUT = "resize-y rounded-md bg-well px-2 py-1.5 font-mono text-xs outline-none placeholder:text-placeholder focus-visible:ring-2 focus-visible:ring-ring/40";
+const LINES_INPUT = "resize-y rounded-md bg-well px-2 py-1.5 font-mono text-code outline-none placeholder:text-placeholder focus-visible:ring-2 focus-visible:ring-ring/40";
 const linesOf = (typed: string) => typed.split("\n").map((line) => line.trim()).filter(Boolean);
 
 type Errors = Partial<Record<string, string>>;
@@ -34,7 +34,7 @@ type Errors = Partial<Record<string, string>>;
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <fieldset aria-label={title} className="flex min-w-0 flex-col border-t border-hairline pt-4">
-      <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
+      <h3 className="text-body font-medium text-muted-foreground">{title}</h3>
       {children}
     </fieldset>
   );
@@ -71,12 +71,12 @@ export function TicketReach({ isProtected, withheld }: { isProtected: boolean | 
   const [moreOpen, setMoreOpen] = useState(false);
   return (
     <Section title="What a ticket's agent can reach">
-      <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-xs leading-relaxed text-muted-foreground">
+      <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-support leading-relaxed text-muted-foreground">
         {ticketReachLines(isProtected).map((line) => <li key={line}>{line}</li>)}
       </ul>
-      {withheld && <p className="mt-1.5 text-xs leading-relaxed text-foreground wrap-anywhere">{withheld}</p>}
-      {branchNote && <p data-testid="branch-protection-note" className="mt-1.5 rounded-lg px-2.5 py-2 text-xs text-foreground bg-warning/8">{branchNote}</p>}
-      <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)} className="py-1.5 text-xs text-muted-foreground">
+      {withheld && <p className="mt-1.5 text-body leading-relaxed text-foreground wrap-anywhere">{withheld}</p>}
+      {branchNote && <p data-testid="branch-protection-note" className="mt-1.5 rounded-lg px-2.5 py-2 text-body text-foreground bg-warning/8">{branchNote}</p>}
+      <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)} className="py-1.5 text-support text-muted-foreground">
         <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded font-medium outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
           {moreOpen ? <ChevronDown aria-hidden className="size-3" /> : <ChevronRight aria-hidden className="size-3" />}
           Learn more
@@ -134,7 +134,7 @@ export function TicketAutopilotSettings({ value, changedTestsKnown, errors, onCh
         control={<Segmented packed aria-label="When a run is ready to merge" value={settings.merge} onChange={(merge) => void chooseMerge(merge)} options={withSaved(MERGE_CHOICES, settings.merge)} />}
       />
       {verified && (
-        <div data-testid="ticket-verified-rules" className="mb-2.5 flex flex-col gap-2.5 text-xs leading-relaxed">
+        <div data-testid="ticket-verified-rules" className="mb-2.5 flex flex-col gap-2.5 text-body leading-relaxed">
           <Points title="It merges only when all of this holds" items={verifiedRules(settings)} />
           <Points title="Always left for a person" items={alwaysAPerson(settings.mergeChangedTests)} />
           <p className="text-foreground">{WORKFLOW_TOKEN_NOTE}</p>
@@ -157,7 +157,7 @@ export function TicketAutopilotSettings({ value, changedTestsKnown, errors, onCh
             value={settings.localCheckCommand ?? ""} onChange={(event) => patch({ localCheckCommand: event.target.value })} />
         }
       />
-      {errors.localCheckCommand && <p role="status" className="pb-2 text-xs text-destructive">{errors.localCheckCommand}</p>}
+      {errors.localCheckCommand && <p role="status" className="pb-2 text-body text-destructive">{errors.localCheckCommand}</p>}
       <SettingRow stacked="narrow"
         disabled={!hasCommand}
         label="Its result is enough without a GitHub check"
@@ -165,7 +165,7 @@ export function TicketAutopilotSettings({ value, changedTestsKnown, errors, onCh
         control={<Switch aria-label="Its result is enough without a GitHub check" disabled={!hasCommand} checked={settings.acceptLocalChecks} onCheckedChange={(checked) => void acceptLocal(checked)} />}
       />
       <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)} data-testid="ticket-more-options" className="mt-1.5 rounded-xl py-2.5 @[480px]:border @[480px]:border-hairline @[480px]:bg-card @[480px]:px-3.5">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded text-body font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
           <span className="inline-flex shrink-0 items-center gap-1.5">
             {moreOpen ? <ChevronDown aria-hidden className="size-3.5" /> : <ChevronRight aria-hidden className="size-3.5" />}
             More options
@@ -184,8 +184,8 @@ export function TicketAutopilotSettings({ value, changedTestsKnown, errors, onCh
             control={<Segmented aria-label="Review rounds" value={String(settings.maxReviewRounds)} onChange={(rounds) => patch({ maxReviewRounds: Number(rounds) })}
               options={withSaved(ROUNDS.map((round) => ({ value: round, label: round })), String(settings.maxReviewRounds))} />}
           />
-          <label className="flex flex-col gap-1 py-2 text-xs">
-            <span className="text-sm font-medium">Checks that must pass</span>
+          <label className="flex flex-col gap-1 py-2 text-body">
+            <span className="text-body font-medium">Checks that must pass</span>
             <span className="leading-relaxed text-muted-foreground">For “Merge when verified”: the full name of a check on GitHub, one per line. Empty: at least one GitHub check, whichever it is. Naming the check that runs your tests is safer, since a preview deployment also reports a passed check. If your tests run outside GitHub Actions, name them here; to be sure that a merge waits for them, also make them required on GitHub.</span>
             <textarea aria-label="Checks that must pass" rows={2} spellCheck={false} placeholder="At least one GitHub check" value={checks}
               onChange={(event) => {
@@ -194,8 +194,8 @@ export function TicketAutopilotSettings({ value, changedTestsKnown, errors, onCh
               }}
               className={LINES_INPUT} />
           </label>
-          <label className="flex flex-col gap-1 py-2 text-xs">
-            <span className="text-sm font-medium">Paths always left for a person</span>
+          <label className="flex flex-col gap-1 py-2 text-body">
+            <span className="text-body font-medium">Paths always left for a person</span>
             <span className="leading-relaxed text-muted-foreground">One per line, written as in a .gitignore. Added to migrations, deploy and CI files, which always are.</span>
             <textarea aria-label="Protected paths" rows={3} spellCheck={false} placeholder={"src/billing/\n*.plist"} value={paths}
               onChange={(event) => {
@@ -207,8 +207,8 @@ export function TicketAutopilotSettings({ value, changedTestsKnown, errors, onCh
         </div>
       </details>
       {/* Outside the fold: a problem there must not hide in it. */}
-      {errors.requiredChecks && <p role="status" className="pt-2 text-xs text-destructive">Checks that must pass: {errors.requiredChecks}</p>}
-      {errors.protectedPaths && <p role="status" className="pt-2 text-xs text-destructive">Protected paths: {errors.protectedPaths}</p>}
+      {errors.requiredChecks && <p role="status" className="pt-2 text-body text-destructive">Checks that must pass: {errors.requiredChecks}</p>}
+      {errors.protectedPaths && <p role="status" className="pt-2 text-body text-destructive">Protected paths: {errors.protectedPaths}</p>}
     </Section>
   );
 }
@@ -239,15 +239,15 @@ export function TicketLimitFields({ value, spendCap, currency, errors, onChange,
           <div key={key} className={AUTOMATION_LABEL}>
             <span>{label}</span>
             <BoundedNumberInput aria-label={label} min={TICKET_BOUNDS[key].min} max={Math.max(TICKET_BOUNDS[key].max, saved[key])} value={limits[key]} onChange={(next) => onChange({ ...limits, [key]: next })} />
-            <span className="text-xs font-normal text-muted-foreground">{hint}</span>
+            <span className="text-support font-normal text-muted-foreground">{hint}</span>
           </div>
         ))}
         <label className={AUTOMATION_LABEL}>
           <span>Spend per day{currency ? ` (${currency})` : ""}</span>
           <input aria-label="Spend per day" inputMode="decimal" placeholder="No cap" className={cn(AUTOMATION_INPUT, "tabular-nums")} value={spendCap} aria-invalid={errors.spendCap ? true : undefined} onChange={(event) => onSpendCap(event.target.value)} />
           {errors.spendCap
-            ? <span role="status" className="text-xs font-normal text-destructive">{errors.spendCap}</span>
-            : <span className="text-xs font-normal text-muted-foreground">Computer time in any 24 hours.</span>}
+            ? <span role="status" className="text-body font-normal text-destructive">{errors.spendCap}</span>
+            : <span className="text-support font-normal text-muted-foreground">Computer time in any 24 hours.</span>}
         </label>
       </div>
     </Section>

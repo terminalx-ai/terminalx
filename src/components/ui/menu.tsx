@@ -152,7 +152,7 @@ export function DropdownMenuSearch({ onKeyDownCapture, ...props }: React.InputHT
 }
 
 const itemClass =
-  "relative flex cursor-default select-none items-center gap-2.5 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-xs outline-none data-[highlighted]:bg-(--control-hover) data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
+  "relative flex cursor-default select-none items-center gap-2.5 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-body outline-none data-[highlighted]:bg-(--control-hover) data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
 
 /** A row that opens a submenu, styled as an item; the arrow at its end says so. */
 export const DropdownMenuSubTrigger = React.forwardRef<
@@ -218,7 +218,7 @@ export const DropdownMenuRadioItem = React.forwardRef<
 DropdownMenuRadioItem.displayName = "DropdownMenuRadioItem";
 
 export function DropdownMenuLabel({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("px-2.5 pb-1 pt-1.5 text-2xs font-medium text-faint", className)} {...props} />;
+  return <div className={cn("px-2.5 pb-1 pt-1.5 text-support font-medium text-faint", className)} {...props} />;
 }
 
 export function DropdownMenuSeparator({ className }: { className?: string }) {
@@ -227,7 +227,7 @@ export function DropdownMenuSeparator({ className }: { className?: string }) {
 
 export function MenuShortcut({ keys }: { keys: string[] }) {
   return (
-    <span className="ml-auto flex gap-0.5 pl-4 text-xs text-faint">
+    <span className="ml-auto flex gap-0.5 pl-4 text-support text-faint">
       {keys.map((k, i) => (
         <span key={i}>{k}</span>
       ))}
@@ -240,7 +240,7 @@ export function MenuKbd({ keys }: { keys: string | string[] }) {
   const text = Array.isArray(keys) ? joinKeycaps(keys) : keys;
   if (!text) return null;
   return (
-    <kbd aria-hidden data-menu-kbd="" className="ml-auto inline-flex shrink-0 items-center justify-center pl-4 font-sans text-2xs font-medium text-faint">
+    <kbd aria-hidden data-menu-kbd="" className="ml-auto inline-flex shrink-0 items-center justify-center pl-4 font-sans text-support font-medium text-faint">
       {text}
     </kbd>
   );
@@ -251,7 +251,7 @@ export function MenuItemText({ label, hint }: { label: React.ReactNode; hint: Re
   return (
     <span className="flex min-w-0 flex-1 flex-col">
       <span className="truncate">{label}</span>
-      <span className="whitespace-normal text-xs leading-4 text-faint">{hint}</span>
+      <span className="whitespace-normal text-support leading-4 text-faint">{hint}</span>
     </span>
   );
 }

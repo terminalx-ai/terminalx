@@ -38,8 +38,8 @@ export function LocalRuntimeSettings() {
       <section aria-label="When quitting TerminalX" className="flex flex-col gap-2.5 px-4 py-3.5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0 flex-1">
-            <label className="block text-sm font-medium text-foreground" htmlFor="local-runtime-quit-behavior">When quitting TerminalX</label>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Agents and terminals can go on in the background; TerminalX picks them up when you open it again. The app menu can always stop everything.</p>
+            <label className="block text-body font-medium text-foreground" htmlFor="local-runtime-quit-behavior">When quitting TerminalX</label>
+            <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">Agents and terminals can go on in the background; TerminalX picks them up when you open it again. The app menu can always stop everything.</p>
           </div>
           <SettingsSelect
               id="local-runtime-quit-behavior"
@@ -51,7 +51,7 @@ export function LocalRuntimeSettings() {
               <option value="stopAll">Stop agents and terminals</option>
             </SettingsSelect>
         </div>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-body text-destructive">{error}</p>}
       </section>
     </RegisteredSetting>
   );

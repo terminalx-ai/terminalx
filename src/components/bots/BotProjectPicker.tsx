@@ -113,14 +113,14 @@ export function BotProjectPicker({
             className="pointer-events-auto fixed z-(--z-menu) flex w-72 max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-elevated"
           >
             {sortedProjects.length === 0 ? (
-              <div className="space-y-1 p-3 text-xs">
+              <div className="space-y-1 p-3 text-body">
                 <p className="font-medium text-foreground">No projects added yet</p>
                 <p className="text-muted-foreground">Add a project or leave this bot standalone.</p>
               </div>
             ) : (
               <>
                 <div className="border-b border-hairline p-2">
-                  <label className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-2.5 text-xs">
+                  <label className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-2.5 text-body">
                     <Search className="size-3.5 shrink-0 text-faint" />
                     <input
                       ref={searchRef}
@@ -130,14 +130,14 @@ export function BotProjectPicker({
                       aria-label="Search projects"
                       {...NO_AUTOCORRECT_INPUT_PROPS}
                       data-testid="new-bot-project-search"
-                      className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
+                      className="min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-faint"
                     />
                   </label>
                 </div>
 
                 <div className="max-h-52 min-h-0 flex-1 overflow-y-auto p-1.5 scrollbar-thin">
                   {filteredProjects.length === 0 ? (
-                    <p className="px-2.5 py-3 text-center text-xs text-faint">No matching projects</p>
+                    <p className="px-2.5 py-3 text-center text-support text-faint">No matching projects</p>
                   ) : (
                     <div className="flex flex-col gap-0.5">
                       {!query.trim() && (
@@ -149,7 +149,7 @@ export function BotProjectPicker({
                           }}
                           data-testid="new-bot-project-standalone"
                           className={cn(
-                            "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+                            "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-body transition-colors",
                             !selectedProject ? "bg-selected font-medium text-foreground" : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
                           )}
                         >
@@ -170,7 +170,7 @@ export function BotProjectPicker({
                             }}
                             data-testid={`new-bot-project-option-${project.name}`}
                             className={cn(
-                              "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+                              "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-body transition-colors",
                               active ? "bg-selected font-medium text-foreground" : "text-foreground hover:bg-surface-hover",
                             )}
                           >
@@ -192,7 +192,7 @@ export function BotProjectPicker({
                 disabled={adding}
                 onClick={() => void handleAddProject()}
                 data-testid="new-bot-add-project"
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-body font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
               >
                 <Plus className="size-3.5 shrink-0" />
                 <span>Add project…</span>
@@ -205,7 +205,7 @@ export function BotProjectPicker({
                     onManageProjects(selectedProject?.path ?? null);
                   }}
                   data-testid="new-bot-manage-projects"
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-body font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
                 >
                   <Settings className="size-3.5 shrink-0" />
                   <span>Manage projects</span>
@@ -220,7 +220,7 @@ export function BotProjectPicker({
   return (
     <div className="relative flex flex-wrap items-center gap-2 pt-0.5">
       {selectedProject ? (
-        <span className="tx-quiet inline-flex h-8 max-w-full items-center gap-1 rounded-full pl-3 pr-1.5 text-xs font-medium text-foreground">
+        <span className="tx-quiet inline-flex h-8 max-w-full items-center gap-1 rounded-full pl-3 pr-1.5 text-body font-medium text-foreground">
           <button
             ref={triggerRef}
             type="button"
@@ -253,7 +253,7 @@ export function BotProjectPicker({
           data-new-bot-trigger
           onClick={() => onOpenChange(!open)}
           aria-expanded={open}
-          className="tx-control inline-flex h-8 items-center gap-1.5 rounded-[10px] px-3.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+          className="tx-control inline-flex h-8 items-center gap-1.5 rounded-[10px] px-3.5 text-body font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
           data-testid="new-bot-link-project"
         >
           <Plus className="size-3.5" />

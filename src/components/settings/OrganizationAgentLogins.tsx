@@ -364,7 +364,7 @@ export function CodexSignInDialog({
               </Button>
             </div>
             {/* Where the code goes, as the CLI printed it: visible, and there to open again if the browser tab was closed. */}
-            <p className="text-xs text-muted-foreground" data-testid="codex-sign-in-page">
+            <p className="text-support text-muted-foreground" data-testid="codex-sign-in-page">
               Enter the code at{" "}
               <a
                 href={signIn.verificationUrl}
@@ -382,7 +382,7 @@ export function CodexSignInDialog({
           </div>
         )}
         {signIn.replaceAsked && waiting && (
-          <label className="mt-3 flex items-start gap-2 rounded-md border border-destructive/25 p-2 text-xs" data-testid="agent-login-replace">
+          <label className="mt-3 flex items-start gap-2 rounded-md border border-destructive/25 p-2 text-body" data-testid="agent-login-replace">
             <input type="checkbox" checked={signIn.consent.replaceExisting} disabled={busy} onChange={(event) => onReplace(event.target.checked)} />
             <span>
               <strong>Replace the login now stored for Codex.</strong> It was stored after this sign-in began. The organization has one login per
@@ -390,12 +390,12 @@ export function CodexSignInDialog({
             </span>
           </label>
         )}
-        <p role="status" aria-live="polite" className={`mt-3 text-xs ${line.warn ? "text-warning" : "text-muted-foreground"}`} data-testid="codex-sign-in-status">
+        <p role="status" aria-live="polite" className={`mt-3 text-body ${line.warn ? "text-warning" : "text-muted-foreground"}`} data-testid="codex-sign-in-status">
           {waiting && !signIn.replaceAsked && <ProcessingMark tone="current" decorative className="mr-1.5 inline size-3.5" />}
           {line.text}
         </p>
         {signIn.detail && (
-          <p role="alert" className="mt-1 text-xs text-destructive">
+          <p role="alert" className="mt-1 text-body text-destructive">
             {signIn.detail}
           </p>
         )}
@@ -775,7 +775,7 @@ export function OrganizationAgentLogins({
   return (
     <div ref={section} className="tx-quiet rounded-lg p-3" data-testid="agent-logins">
       <div className="flex items-center justify-between">
-        <div className="text-sm font-medium" data-testid="agent-logins-title">
+        <div className="text-body font-medium" data-testid="agent-logins-title">
           Agent logins for {organization}
         </div>
         <Button variant="ghost" size="icon-xs" aria-label="Refresh agent logins" disabled={loading || busy}
@@ -788,18 +788,18 @@ export function OrganizationAgentLogins({
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
-      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+      <p className="mt-1 text-support leading-relaxed text-muted-foreground">
         What the agents in the cloud VMs of {organization} sign in with: one login per agent, for this organization only. A login is
         stored encrypted by the account service and is never shown again; VM machines only ever receive short-lived access made from it
         {bedrockReady || logins?.some((login) => login.authKind === "bedrock") ? ", except Amazon Bedrock, whose AWS key they receive as it is." : "."}
       </p>
 
       {loading && !logins && !adminOnly ? (
-        <p role="status" className="tx-late mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+        <p role="status" className="tx-late mt-2 flex items-center gap-1.5 text-support text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Loading agent logins…
         </p>
       ) : adminOnly ? (
-        <div className="mt-2 text-xs text-muted-foreground" data-testid="agent-logins-member">
+        <div className="mt-2 text-support text-muted-foreground" data-testid="agent-logins-member">
           <p>
             Organization owners and administrators connect agent logins. If an agent in a cloud VM says it needs to sign in, an admin can
             connect it here.
@@ -816,7 +816,7 @@ export function OrganizationAgentLogins({
         </div>
       ) : (
         logins && (
-          <ul className="mt-2 flex flex-col gap-2 text-xs">
+          <ul className="mt-2 flex flex-col gap-2 text-body">
             {AGENTS.map((agent) => {
               const login = logins.find((candidate) => candidate.provider === agent.id);
               const stored = !!login && login.state !== "disconnected";
@@ -1089,12 +1089,12 @@ export function OrganizationAgentLogins({
       )}
 
       {notice && !error && (
-        <p role="status" className="mt-2 text-xs text-muted-foreground" data-testid="agent-logins-notice">
+        <p role="status" className="mt-2 text-support text-muted-foreground" data-testid="agent-logins-notice">
           {notice}
         </p>
       )}
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-body text-destructive">
           {error}
         </p>
       )}

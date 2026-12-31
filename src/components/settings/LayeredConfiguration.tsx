@@ -15,7 +15,7 @@ import { SettingRowActions } from "./SettingRowActions";
 import { isLocalKey } from "@/types/target";
 
 /** Labels and fields at the size of the setting rows around them: 12px (PRO-374). */
-const fieldClass = "h-8 w-full rounded-lg border border-hairline-strong bg-well px-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const fieldClass = "h-8 w-full rounded-lg border border-hairline-strong bg-well px-3 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
 
 export function LayeredConfiguration() {
   const { projects } = useSessionStore();
@@ -24,9 +24,9 @@ export function LayeredConfiguration() {
   const local = projects.filter((p) => p.kind !== "folder" && isLocalKey(p.path) && !p.archived);
   return <RegisteredSetting setting="general.layeredConfiguration"><section className="flex flex-col gap-3 px-4 py-3.5" aria-label="Layered configuration">
     {/* Its one “…” sits beside Branch prefix, the value it sets (design 09.23). */}
-    <h4 className="text-sm font-medium text-foreground">Branch prefix by project</h4>
-    <p className="-mt-2.5 text-xs leading-relaxed text-muted-foreground">What new branches start with. A project’s own files win over yours, and your organization’s rules win over both.</p>
-    <div className="flex flex-col gap-1"><label htmlFor={repositoryId} className="text-xs font-medium">Project</label>
+    <h4 className="text-body font-medium text-foreground">Branch prefix by project</h4>
+    <p className="-mt-2.5 text-support leading-relaxed text-muted-foreground">What new branches start with. A project’s own files win over yours, and your organization’s rules win over both.</p>
+    <div className="flex flex-col gap-1"><label htmlFor={repositoryId} className="text-body font-medium">Project</label>
       <select id={repositoryId} className={fieldClass} value={project} onChange={(e) => setProject(e.target.value)}>
         <option value="">Every project</option>
         {local.map((p) => <option value={p.path} key={p.path}>{p.name}</option>)}
@@ -149,12 +149,12 @@ function ConfigurationEditor({ project, identityPath }: { project: string | null
     save(next);
   };
   return <div className="flex flex-col gap-3">
-    {(error || loadError) && <p role="alert" className="text-xs text-destructive">{error || loadError}</p>}
-    {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
-    {resolved?.warnings.map((warning) => <p key={warning} role="status" className="text-xs text-muted-foreground">{warning}</p>)}
+    {(error || loadError) && <p role="alert" className="text-body text-destructive">{error || loadError}</p>}
+    {notice && <p role="status" className="text-support text-muted-foreground">{notice}</p>}
+    {resolved?.warnings.map((warning) => <p key={warning} role="status" className="text-support text-muted-foreground">{warning}</p>)}
     {project && resolved?.trust?.required && <div className="tx-quiet rounded-md p-3">
-      <p className="text-sm">This project’s shared settings can run commands. Look at them before work can start.</p>
-      <p className="my-2 break-words font-mono text-xs">{resolved.trust.keys.join(", ")}</p>
+      <p className="text-body">This project’s shared settings can run commands. Look at them before work can start.</p>
+      <p className="my-2 break-words font-mono text-code">{resolved.trust.keys.join(", ")}</p>
       <Button size="sm" disabled={busy} onClick={() => void run(async () => {
         const trusted = await configuration.review(project);
         install(await configuration.resolve(project));
@@ -163,7 +163,7 @@ function ConfigurationEditor({ project, identityPath }: { project: string | null
     </div>}
     <div role="radiogroup" aria-labelledby={groupId} className="group/setting flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <span id={groupId} className="text-xs font-medium">Branch prefix</span>
+        <span id={groupId} className="text-body font-medium">Branch prefix</span>
         {value && <ValueSource value={value} label="Branch prefix" repository={!!project} files={files ?? []} onReset={resetLayer} />}
         <SettingRowActions id="general.layeredConfiguration" title="Layered configuration" label="Branch prefix"
           reset={{ value: defaultPrefix ? defaultPrefix : "none", disabled: busy || !value || !resettable, onReset: () => { if (resettable) void resetLayer(resettable.layer); } }} />
@@ -175,12 +175,12 @@ function ConfigurationEditor({ project, identityPath }: { project: string | null
         ["custom", "Custom", null],
         ["none", "None", null],
       ] as const).map(([option, title, shown]) => <div key={option} className="flex flex-col gap-1.5">
-        <label className={cn("flex w-fit items-center gap-2.5 text-xs", (locked || (option === "github" && !login)) && "opacity-60")}>
+        <label className={cn("flex w-fit items-center gap-2.5 text-body", (locked || (option === "github" && !login)) && "opacity-60")}>
           <input type="radio" name={groupId} value={option} checked={choice === option} disabled={locked || (option === "github" && !login)}
             className="size-3.5 accent-accent" onChange={() => choose(option)} />
           <span>{title}</span>
-          {shown && <span className="font-mono text-xs text-faint">{shown}</span>}
-          {option === "github" && !login && <span className="text-xs text-faint">not signed in</span>}
+          {shown && <span className="font-mono text-code text-faint">{shown}</span>}
+          {option === "github" && !login && <span className="text-support text-faint">not signed in</span>}
         </label>
         {option === "custom" && choice === "custom" && <div className="ml-6 flex flex-wrap items-center gap-3">
           <input id={prefixId} aria-label="Custom prefix" className={cn(fieldClass, "w-48 font-mono")} value={prefix} disabled={locked}
@@ -189,22 +189,22 @@ function ConfigurationEditor({ project, identityPath }: { project: string | null
         </div>}
       </div>)}
       {/* What the next branch gets: the saved prefix, not an unsaved draft in the Custom field. */}
-      <p className="font-mono text-xs text-faint" aria-live="polite">Next branch: {current}fix-login-bug</p>
+      <p className="font-mono text-code text-faint" aria-live="polite">Next branch: {current}fix-login-bug</p>
     </div>
-    {value?.locked && <p className="text-xs text-muted-foreground">Set by your organization</p>}
-    {project && value && (value.source === "repositoryShared" || value.source === "repositoryLocal") && <p className="text-xs text-muted-foreground">This project has its own prefix. Saving it for every project changes the projects without one.</p>}
-    {project && repositoryAllowed && <div className="flex flex-col gap-1"><label htmlFor={layerId} className="text-xs font-medium">Save to</label>
+    {value?.locked && <p className="text-support text-muted-foreground">Set by your organization</p>}
+    {project && value && (value.source === "repositoryShared" || value.source === "repositoryLocal") && <p className="text-support text-muted-foreground">This project has its own prefix. Saving it for every project changes the projects without one.</p>}
+    {project && repositoryAllowed && <div className="flex flex-col gap-1"><label htmlFor={layerId} className="text-body font-medium">Save to</label>
       <select id={layerId} className={fieldClass} value={layer} disabled={busy || value?.locked} onChange={(e) => setLayer(e.target.value as ConfigurationLayer)}>
         <option value="user">You, in every project</option>
         <option value="repositoryLocal">You, in this project</option><option value="repositoryShared">Everyone on this project (committed)</option>
       </select>
     </div>}
     {notice?.startsWith("Automatic refresh") && <div><Button size="sm" variant="outline" disabled={busy} onClick={() => void run(async () => { install(await configuration.resolve(project)); setLoadError(null); })}>Refresh configuration</Button></div>}
-    {resolved && Object.keys(resolved.values).some((key) => key.startsWith("environment.")) && <table className="w-full text-left text-xs" aria-label="Resolved environment sources">
+    {resolved && Object.keys(resolved.values).some((key) => key.startsWith("environment.")) && <table className="w-full text-left text-body" aria-label="Resolved environment sources">
       <thead><tr><th className="py-2">Variable</th><th>Source</th><th>Status</th></tr></thead>
       <tbody>{Object.entries(resolved.values).filter(([key]) => key.startsWith("environment.")).map(([key, entry]) => <tr key={key}><td className="break-all py-1 font-mono">{key.slice(12)}</td><td>{layerLabels[entry.source]}</td><td>{entry.locked ? "Locked" : "Value hidden"}</td></tr>)}</tbody>
     </table>}
     <SettingsFiles files={files} error={filesError} />
-    <p className="text-xs text-muted-foreground">A project’s own files are .terminalx/settings.json (shared) and .terminalx/settings.local.json (yours).</p>
+    <p className="text-support text-muted-foreground">A project’s own files are .terminalx/settings.json (shared) and .terminalx/settings.local.json (yours).</p>
   </div>;
 }

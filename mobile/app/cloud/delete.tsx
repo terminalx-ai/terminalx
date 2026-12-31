@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
@@ -123,6 +124,6 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 16, gap: 12 },
   title: { fontSize: 20, lineHeight: 26, fontWeight: "600", marginHorizontal: 4, marginTop: 4 },
   heading: { fontSize: 17, lineHeight: 22, fontWeight: "600", marginHorizontal: 4, marginTop: 4 },
-  help: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  help: { ...typography.body, marginHorizontal: 4 },
   foot: { paddingHorizontal: 16, paddingTop: 10, gap: 8 },
 });

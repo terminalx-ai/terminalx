@@ -219,11 +219,11 @@ export function CloudAgentSessions({
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-agents" data-unified-bridge={unifiedClient ? "active" : undefined}>
       <div className="flex shrink-0 items-center gap-2 bg-background px-3 py-1.5">
-        <span className="text-xs font-medium text-muted-foreground">
+        <span className="text-body font-medium text-muted-foreground">
           {machine ? `Agent sessions on ${machine.name}` : "Agent sessions in this VM"}
         </span>
         {rows.length > 0 && (
-          <span className="rounded-[8px] bg-well px-1.5 py-0.5 font-mono text-xs tabular-nums text-muted-foreground">
+          <span className="rounded-[8px] bg-well px-1.5 py-0.5 font-mono text-code tabular-nums text-muted-foreground">
             {rows.length}
           </span>
         )}
@@ -266,9 +266,9 @@ export function CloudAgentSessions({
           }}
         />
       )}
-      {error && <p role="alert" className="border-b border-destructive/20 px-4 py-1.5 text-xs text-destructive">Agent: {error}</p>}
+      {error && <p role="alert" className="border-b border-destructive/20 px-4 py-1.5 text-body text-destructive">Agent: {error}</p>}
       {tabsError && (
-        <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-destructive/20 px-4 py-1.5 text-xs text-destructive">
+        <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-destructive/20 px-4 py-1.5 text-body text-destructive">
           <span className="min-w-0 flex-1 break-words">Couldn’t read this VM’s agent tabs. {tabsError}</span>
           <Button size="xs" variant="outline" className="shrink-0" onClick={() => { setTabsError(null); setTabsAttempt((n) => n + 1); }}>Retry</Button>
         </div>
@@ -279,7 +279,7 @@ export function CloudAgentSessions({
             <li key={row.sessionId}>
               <button
                 type="button"
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-veil-raised focus-visible:bg-veil-raised focus-visible:outline-none"
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-body transition-colors hover:bg-veil-raised focus-visible:bg-veil-raised focus-visible:outline-none"
                 onClick={() => onOpenSession(row.sessionId, row.lead.tabId)}
                 data-testid="cloud-agent-session"
                 data-session={row.sessionId}
@@ -289,8 +289,8 @@ export function CloudAgentSessions({
                 {/* Unread is the dot beside the title, as on a local row: the title keeps its weight, so it never re-truncates. */}
                 <span data-unread={row.unread ? "true" : undefined} className="min-w-0 flex-1 truncate font-medium text-foreground">{row.title}</span>
                 {row.unread && <UnreadDot />}
-                {row.tabs.length > 1 && <span className="shrink-0 rounded bg-well px-1.5 py-0.5 text-xs text-faint">{row.tabs.length} tabs</span>}
-                <span className={cn("shrink-0 text-xs", row.lead.info.signIn || row.lead.info.status === "waiting" ? "text-warning" : "text-muted-foreground")}>{turnLabel(row.lead)}</span>
+                {row.tabs.length > 1 && <span className="shrink-0 rounded bg-well px-1.5 py-0.5 text-support text-faint">{row.tabs.length} tabs</span>}
+                <span className={cn("shrink-0 text-body", row.lead.info.signIn || row.lead.info.status === "waiting" ? "text-warning" : "text-muted-foreground")}>{turnLabel(row.lead)}</span>
                 {row.lead.info.status === "in_progress" && row.lead.info.process !== "exited" && !row.lead.info.signIn && <StatusPinwheel state="working" decorative className="size-3" />}
                 {row.unread && <span className="sr-only" data-testid="cloud-agent-unread">Unread</span>}
                 <ChevronRight className="size-3.5 shrink-0 text-faint" />
@@ -305,13 +305,13 @@ export function CloudAgentSessions({
               <button
                 type="button"
                 data-testid="cloud-agent-replica-session"
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-veil-raised focus-visible:bg-veil-raised focus-visible:outline-none"
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-body transition-colors hover:bg-veil-raised focus-visible:bg-veil-raised focus-visible:outline-none"
                 onClick={() => onOpenSession(session.id, null)}
               >
                 <Bot className="size-3.5 shrink-0 text-faint" aria-hidden />
                 <span className="min-w-0 flex-1 truncate font-medium text-foreground">{session.title}</span>
                 {replicaStale && (
-                  <span className="tx-quiet shrink-0 rounded-[8px] px-1.5 py-0.5 text-xs text-muted-foreground">
+                  <span className="tx-quiet shrink-0 rounded-[8px] px-1.5 py-0.5 text-support text-muted-foreground">
                     Cached
                   </span>
                 )}
@@ -321,7 +321,7 @@ export function CloudAgentSessions({
           ))}
         </ul>
       ) : (
-        <div className="flex flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground">
+        <div className="flex flex-1 items-center justify-center px-6 text-center text-support text-muted-foreground">
           {!snapshot.loaded ? (
             <ProcessingMark tone="current" decorative className="size-4" />
           ) : manage ? (
@@ -467,7 +467,7 @@ export function SignInNotice({ info, organizationId }: { info: Pick<AgentTabInfo
   // A login the provider refused is signed in again where its organization's logins are, at that agent's sign-in (#667).
   const again = signInAgain(info, mayManage);
   return (
-    <p className="border-b border-warning/25 px-4 py-1.5 text-xs text-warning" role="status" data-testid="cloud-agent-sign-in">
+    <p className="border-b border-warning/25 px-4 py-1.5 text-body text-warning" role="status" data-testid="cloud-agent-sign-in">
       {message}{" "}
       {again ? (
         <Button type="button" size="xs" className="ml-1 align-baseline" data-testid="cloud-agent-sign-in-again" onClick={() => openAgentLogins(organizationId, again)}>
@@ -541,7 +541,7 @@ function NewAgentForm({
   const signInReason = machine ? machineAgentSignInReason(runtime?.agents, harness?.id, machine.name) : null;
   return (
     <form
-      className="flex shrink-0 flex-wrap items-center gap-1.5 px-3 py-2 text-xs"
+      className="flex shrink-0 flex-wrap items-center gap-1.5 px-3 py-2 text-body"
       data-testid="cloud-agent-new"
       data-project={chosen?.projectId}
       onSubmit={(event) => {
@@ -565,7 +565,7 @@ function NewAgentForm({
         aria-expanded={automationOpen}
         data-testid="cloud-agent-automation-toggle"
         onClick={() => setAutomationOpen((open) => !open)}
-        className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
+        className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-body text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
       >
         <span>Automation options</span>
         {automationOpen ? <ChevronDown className="size-3 text-faint" aria-hidden /> : <ChevronRight className="size-3 text-faint" aria-hidden />}
@@ -582,9 +582,9 @@ function NewAgentForm({
         </div>
       )}
       {signInReason && machine && (
-        <p className="flex w-full flex-wrap items-center gap-x-2 text-xs text-warning" role="status" data-testid="agent-sign-in-reason">
+        <p className="flex w-full flex-wrap items-center gap-x-2 text-body text-warning" role="status" data-testid="agent-sign-in-reason">
           <span>{signInReason}</span>
-          <Button size="xs" type="button" variant="link" className="h-auto px-0 text-xs" onClick={machine.openPage}>
+          <Button size="xs" type="button" variant="link" className="h-auto px-0 text-body" onClick={machine.openPage}>
             Open machine page
           </Button>
         </p>
@@ -665,7 +665,7 @@ export function CloudOutbox({
   return (
     // A bar of its own above the transcript: its own background, a bounded height
     // that scrolls, and rows whose reasons wrap rather than run off the pane.
-    <ul className="flex max-h-40 shrink-0 flex-col gap-1 overflow-y-auto border-b border-hairline bg-veil-raised px-3 py-1.5 text-xs" data-testid="cloud-agent-outbox">
+    <ul className="flex max-h-40 shrink-0 flex-col gap-1 overflow-y-auto border-b border-hairline bg-veil-raised px-3 py-1.5 text-body" data-testid="cloud-agent-outbox">
       {shown.map((entry) => {
         const dismissable = entry.state === "rejected" || entry.state === "outcome-unknown" || entry.state === "expired";
         return (

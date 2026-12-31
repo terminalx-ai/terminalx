@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState, type ReactNode } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -75,9 +76,9 @@ export function BranchSheet({ repository, onDone, onRemove, onClose }: { reposit
 }
 
 const styles = StyleSheet.create({
-  lede: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
-  smallLede: { fontSize: 15, lineHeight: 20, marginHorizontal: 4 },
-  help: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  lede: { ...typography.body, marginHorizontal: 4 },
+  smallLede: { ...typography.body, marginHorizontal: 4 },
+  help: { ...typography.body, marginHorizontal: 4 },
   count: { flexDirection: "row", justifyContent: "space-between", gap: 12 },
   number: { fontVariant: ["tabular-nums"] },
   link: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 9 },
@@ -89,6 +90,6 @@ const styles = StyleSheet.create({
   handleTarget: { alignSelf: "center", minWidth: 88, minHeight: 44, marginTop: -10, marginBottom: -8, alignItems: "center", justifyContent: "center" },
   handle: { width: 40, height: 4, borderRadius: 2, opacity: 0.6 },
   title: { fontSize: 17, fontWeight: "600", lineHeight: 22, paddingHorizontal: 4 },
-  subtitle: { fontSize: 13, lineHeight: 18, paddingHorizontal: 4, paddingTop: 2 },
+  subtitle: { ...typography.support, paddingHorizontal: 4, paddingTop: 2 },
   body: { gap: 12, marginTop: 10 },
 });

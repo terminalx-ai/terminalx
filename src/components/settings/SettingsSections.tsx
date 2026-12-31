@@ -89,7 +89,7 @@ export function GeneralTab() {
             ? <InstalledWord />
             : <Button size="sm" variant="outline" busy={cliBusy} onClick={() => void installCli()}>Install</Button>}
         />
-        {cliError && <p role="alert" className="px-4 py-2.5 text-xs text-destructive">{cliError}</p>}
+        {cliError && <p role="alert" className="px-4 py-2.5 text-body text-destructive">{cliError}</p>}
         <RegisteredSetting
           setting="general.quickSetup"
           control={
@@ -112,7 +112,7 @@ export function GeneralTab() {
 
 /** Something that is in place already: a word, not a button that cannot be pressed. */
 function InstalledWord() {
-  return <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><Check aria-hidden className="size-3.5" />Installed</span>;
+  return <span className="inline-flex items-center gap-1.5 text-support text-muted-foreground"><Check aria-hidden className="size-3.5" />Installed</span>;
 }
 
 const SIDEBAR_LINES = ["80%", "64%", "72%", "56%", "68%"];
@@ -198,8 +198,8 @@ export function AppearanceTab() {
                   )}
                 >
                   <ThemePreview accent={accent} theme={t.id} mode={hasLightMode(t.id) ? resolvedMode : "dark"} />
-                  <span className="truncate px-0.5 text-xs font-medium leading-4">{t.name}</span>
-                  <span className="-mt-1 truncate px-0.5 text-xs leading-4 text-muted-foreground" title={t.caption}>{t.caption}</span>
+                  <span className="truncate px-0.5 text-body font-medium leading-4">{t.name}</span>
+                  <span className="-mt-1 truncate px-0.5 text-support leading-4 text-muted-foreground" title={t.caption}>{t.caption}</span>
                 </button>
               ))}
             </div>
@@ -327,11 +327,11 @@ export function AgentsTab({ onOpenSkills, row, rowAgent, openRequest = 0, showIn
   };
   return (
     <div className="flex flex-col gap-6">
-      {showIntroduction && <p className="text-xs leading-relaxed text-muted-foreground">{AGENTS_SUBTITLE}</p>}
+      {showIntroduction && <p className="text-support leading-relaxed text-muted-foreground">{AGENTS_SUBTITLE}</p>}
       <AgentUpdatesSettings />
       <RegisteredSetting setting="agents.setup"><div>
         <AgentsPanel harnesses={store.harnesses} checkRun={checkRun} busy={busy} onRecheck={() => void recheck()} row={row} rowAgent={rowAgent} openRequest={openRequest} />
-        {recheckError && <p role="alert" className="mt-2 text-xs text-destructive">{recheckError}</p>}
+        {recheckError && <p role="alert" className="mt-2 text-body text-destructive">{recheckError}</p>}
       </div></RegisteredSetting>
       <SettingsCardGroup title="When agents wait or run out">
         <AgentIdleSettings />
@@ -351,7 +351,7 @@ export function AgentsTab({ onOpenSkills, row, rowAgent, openRequest = 0, showIn
               ? <InstalledWord />
               : <Button size="sm" variant="outline" busy={skillBusy} onClick={() => void installSkill()}>Install skill</Button>}
           >
-            {skillError && <p role="alert" className="text-xs text-destructive">{skillError}</p>}
+            {skillError && <p role="alert" className="text-body text-destructive">{skillError}</p>}
           </SettingsCardRow>
         </RegisteredSetting>
         <CopyAgentConfigsRow />
@@ -389,8 +389,8 @@ export function IntegrationsTab() {
           <div className="px-4 py-3.5" data-testid="account-github-row">
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
               <div className="min-w-0 flex-1 basis-56">
-                <div className="text-sm font-medium text-foreground">GitHub</div>
-                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                <div className="text-body font-medium text-foreground">GitHub</div>
+                <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
                   {githubIdentity?.login
                     ? `Signed in as ${githubIdentity.login}, with ${githubIdentity.source === "pat" ? "a personal access token" : "the GitHub CLI"}.`
                     : "Pull requests, pushes and issues. Signs in with the GitHub CLI or a personal access token."}
@@ -419,8 +419,8 @@ export function IntegrationsTab() {
         {gitlabOn && (
           <RegisteredSetting setting="integrations.gitlab">
             <div className="px-4 py-3.5">
-              <div className="text-sm font-medium text-foreground">GitLab</div>
-              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Merge requests go through the GitLab CLI. Sign in with <code className="font-mono">glab auth login</code> in a terminal.</p>
+              <div className="text-body font-medium text-foreground">GitLab</div>
+              <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">Merge requests go through the GitLab CLI. Sign in with <code className="font-mono">glab auth login</code> in a terminal.</p>
               <LocalGitLabConnection />
             </div>
           </RegisteredSetting>
@@ -457,7 +457,7 @@ export function AboutTab({ row }: { row?: string | null }) {
   }
 
   return (
-    <div className="flex flex-col gap-6 text-sm">
+    <div className="flex flex-col gap-6 text-body">
       <AboutUpdatesSection
         version={version}
         foldRollout
@@ -483,7 +483,7 @@ export function AboutTab({ row }: { row?: string | null }) {
           </>
         }
       />
-      <p className="text-xs text-muted-foreground">
+      <p className="text-support text-muted-foreground">
         TerminalX · MIT licensed.{" "}
         <button
           type="button"
@@ -512,7 +512,7 @@ function Changelog() {
   const earlier = RELEASES.length - FIRST_SHOWN;
   return (
     <div className="flex flex-col gap-2">
-      <div className="prose-chat text-xs">
+      <div className="prose-chat text-body">
         <Markdown text={(all ? RELEASES : RELEASES.slice(0, FIRST_SHOWN)).join("\n")} webLinksOnly remoteImages={false} />
       </div>
       {!all && earlier > 0 && (

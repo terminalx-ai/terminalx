@@ -112,8 +112,8 @@ function AreaRow({ title, area, onGo }: { title: string; area: Area | null; onGo
           <span role="img" className="size-1.5 rounded-full bg-faint" aria-label={mark === "unknown" ? "unknown" : "not done"} />
         )}
       </span>
-      <span className="w-28 shrink-0 text-sm">{title}</span>
-      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{area ? area.detail : "Checking…"}</span>
+      <span className="w-28 shrink-0 text-body">{title}</span>
+      <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">{area ? area.detail : "Checking…"}</span>
       {mark === "todo" && onGo && <Button size="xs" variant="ghost" aria-label={`Go to ${title}`} onClick={onGo}>Set up</Button>}
     </li>
   );
@@ -530,7 +530,7 @@ function InviteStepContent(props: InviteStepProps) {
     >
       {!roster ? (
         rosterState.loading ? (
-          <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="tx-late flex items-center gap-2 text-support text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-4" /> Loading members…
           </p>
         ) : (
@@ -541,7 +541,7 @@ function InviteStepContent(props: InviteStepProps) {
           {!manage ? (
             <NoAccessNote>Only owners and admins can invite people to {organization.name}.</NoAccessNote>
           ) : !canInvite ? (
-            <p className="text-xs text-muted-foreground">{organization.name} cannot invite members.</p>
+            <p className="text-support text-muted-foreground">{organization.name} cannot invite members.</p>
           ) : (
             <>
               <FieldLabel htmlFor="cloud-setup-invite-email">Invite by email</FieldLabel>
@@ -557,12 +557,12 @@ function InviteStepContent(props: InviteStepProps) {
                         key={chip.email}
                         title={problem ?? undefined}
                         className={cn(
-                          "inline-flex h-7 max-w-full items-center gap-1.5 rounded-[8px] pr-1 pl-1.5 text-xs",
+                          "inline-flex h-7 max-w-full items-center gap-1.5 rounded-[8px] pr-1 pl-1.5 text-body",
                           problem ? "bg-destructive/14 text-destructive" : "bg-(--control)",
                         )}
                       >
                         <span
-                          className={cn("grid size-[22px] shrink-0 place-items-center rounded-full text-xs leading-none font-semibold tracking-[-0.04em]", problem && "bg-destructive/15")}
+                          className={cn("grid size-[22px] shrink-0 place-items-center rounded-full text-body leading-none font-semibold tracking-[-0.04em]", problem && "bg-destructive/15")}
                           style={problem ? undefined : tint(personColor(chip.email))}
                         >
                           {initials(chip.email)}
@@ -591,7 +591,7 @@ function InviteStepContent(props: InviteStepProps) {
                     autoComplete="off"
                     autoFocus
                     placeholder={chips.length ? "" : "name@company.com"}
-                    className="h-7 min-w-[160px] flex-1 bg-transparent px-2 text-sm outline-none placeholder:text-faint"
+                    className="h-7 min-w-[160px] flex-1 bg-transparent px-2 text-body outline-none placeholder:text-faint"
                     value={text}
                     maxLength={320}
                     disabled={busy === "send"}
@@ -616,7 +616,7 @@ function InviteStepContent(props: InviteStepProps) {
                 <OnyxSelect
                   aria-label="Role for these invites"
                   variant="pill"
-                  className="h-9 w-[120px] shrink-0 px-3 text-sm font-normal"
+                  className="h-9 w-[120px] shrink-0 px-3 text-body font-normal"
                   value={role}
                   disabled={busy === "send"}
                   onValueChange={(next) => setRole(next === "admin" ? "admin" : "member")}
@@ -630,18 +630,18 @@ function InviteStepContent(props: InviteStepProps) {
                 </Button>
               </div>
               {chips.some((chip) => problemOf(chip)) && (
-                <ul className="mt-2 grid gap-0.5 text-xs text-destructive" aria-label="Addresses not sent">
+                <ul className="mt-2 grid gap-0.5 text-body text-destructive" aria-label="Addresses not sent">
                   {chips.flatMap((chip) => {
                     const problem = problemOf(chip);
                     return problem ? [<li key={chip.email}>{`${chip.email}: ${problem}`}</li>] : [];
                   })}
                 </ul>
               )}
-              <p className="mt-2 text-xs text-faint">Several addresses at once are fine. Nobody has access until they accept.</p>
+              <p className="mt-2 text-support text-faint">Several addresses at once are fine. Nobody has access until they accept.</p>
               {/* #1114: no domain-join policy exists in the accepted member contract, so no link for everyone is offered
                   until the dependency in docs/ACCOUNTS.md ships. */}
               {outcome && (
-                <p role="status" className="mt-2 text-xs text-muted-foreground">
+                <p role="status" className="mt-2 text-support text-muted-foreground">
                   {outcome}
                 </p>
               )}
@@ -649,7 +649,7 @@ function InviteStepContent(props: InviteStepProps) {
           )}
 
           {pending.length > 0 && <div className="mt-8">
-            <h2 className="mb-1 text-sm font-medium">Waiting for an answer <span className="ms-1 text-xs font-normal text-faint tabular-nums">{pending.length}</span></h2>
+            <h2 className="mb-1 text-body font-medium">Waiting for an answer <span className="ms-1 text-support font-normal text-faint tabular-nums">{pending.length}</span></h2>
             <ul aria-label="Pending invitations">
               {pending.map((invite) => {
                 const key = lower(invite.email);
@@ -658,17 +658,17 @@ function InviteStepContent(props: InviteStepProps) {
                 const copyable = canInvite && own?.inviteUrl && own.role === invite.role && !expired;
                 return (
                   <li key={invite.email} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2" aria-label={invite.email}>
-                    <span className="grid size-7 shrink-0 place-items-center rounded-full text-xs font-semibold" style={tint(personColor(invite.email))} aria-hidden>
+                    <span className="grid size-7 shrink-0 place-items-center rounded-full text-body font-semibold" style={tint(personColor(invite.email))} aria-hidden>
                       {initials(invite.email)}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm">{inviteeName(invite.email)}</div>
-                      <div className="truncate text-xs text-muted-foreground">{invite.email}</div>
-                      {copyable && <div className="text-xs text-muted-foreground">Only {invite.email} can accept this link, joining as {roleLabel(invite.role)}.</div>}
-                      {copyable && !own.emailSent && <div className="text-xs text-warning">The email could not be sent. Copy the link and share it with them.</div>}
+                      <div className="truncate text-body">{inviteeName(invite.email)}</div>
+                      <div className="truncate text-support text-muted-foreground">{invite.email}</div>
+                      {copyable && <div className="text-support text-muted-foreground">Only {invite.email} can accept this link, joining as {roleLabel(invite.role)}.</div>}
+                      {copyable && !own.emailSent && <div className="text-body text-warning">The email could not be sent. Copy the link and share it with them.</div>}
                     </div>
-                    <span className="text-xs text-muted-foreground">{roleLabel(invite.role)}</span>
-                    <span className={cn("text-xs", expired ? "text-warning" : "text-faint")}>{expired ? "Expired" : sentLabel(invite.createdAt, now)}</span>
+                    <span className="text-support text-muted-foreground">{roleLabel(invite.role)}</span>
+                    <span className={cn("text-body", expired ? "text-warning" : "text-faint")}>{expired ? "Expired" : sentLabel(invite.createdAt, now)}</span>
                     {copyable && (
                       <Button size="xs" variant="ghost" disabled={Boolean(busy) || rosterState.loading} aria-label={`Copy invitation link for ${invite.email}`} onClick={() => void copyLink(key, own.inviteUrl!)}>
                         {copied === key ? <Check /> : <Link />}

@@ -123,7 +123,7 @@ export const VISIBLE_MODEL_PICKER_AGENTS: ReadonlySet<string> = new Set([
 ]);
 
 const EFFORT_ITEM =
-  "flex-1 justify-center rounded-[8px] px-1.5 py-1 text-xs text-muted-foreground data-[state=checked]:bg-(--surface-thumb) data-[state=checked]:font-medium data-[state=checked]:text-foreground data-[state=checked]:shadow-button [&>.absolute]:hidden";
+  "flex-1 justify-center rounded-[8px] px-1.5 py-1 text-body text-muted-foreground data-[state=checked]:bg-(--surface-thumb) data-[state=checked]:font-medium data-[state=checked]:text-foreground data-[state=checked]:shadow-button [&>.absolute]:hidden";
 
 /** Shared search state for any host mounting `AgentModelMenu`. */
 export function useAgentModelMenu() {
@@ -503,7 +503,7 @@ export function AgentModelMenu({
         data-testid={`${testIdPrefix}-agent-${lower}`}
         onClick={() => handleRailAgentClick(agent)}
         className={cn(
-          "inline-flex h-7 min-w-0 items-center gap-1.5 rounded-[9px] px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40",
+          "inline-flex h-7 min-w-0 items-center gap-1.5 rounded-[9px] px-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40",
           isBrowsed ? "bg-(--control) font-medium text-foreground" : "text-muted-foreground hover:bg-(--control-hover) hover:text-foreground",
           isUninstalled && !isBrowsed && "opacity-55 hover:opacity-100",
         )}
@@ -529,7 +529,7 @@ export function AgentModelMenu({
           value={m.id}
           disabled={itemDisabled}
           {...starKeysFor(currentProvider, m.id, m.label, m.defaultEffort)}
-          className="min-w-0 flex-1 rounded-lg text-xs data-[state=checked]:font-medium"
+          className="min-w-0 flex-1 rounded-lg text-body data-[state=checked]:font-medium"
         >
           <span className="min-w-0 truncate">{m.label}</span>
           {note ? <span className="ml-1.5 shrink-0 font-normal text-faint">{note}</span> : null}
@@ -554,14 +554,14 @@ export function AgentModelMenu({
 
       {searching ? (
         searchGroups.length === 0 ? (
-          <div className="px-2.5 py-3 text-xs text-muted-foreground" data-testid="model-picker-no-match">
+          <div className="px-2.5 py-3 text-support text-muted-foreground" data-testid="model-picker-no-match">
             No models match “{query.trim()}”
           </div>
         ) : (
           <div className="max-h-72 overflow-y-auto overscroll-contain py-1 scrollbar-thin" data-testid="model-picker-search-results">
             {searchGroups.map((group, groupIndex) => (
               <div key={group.provider} className={cn(groupIndex > 0 && "mt-1 border-t border-hairline pt-1")}>
-                <div className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                <div className="flex items-center gap-1.5 px-2.5 py-1 text-body font-medium text-muted-foreground">
                   <AgentMark id={group.provider} decorative brand className="size-3 shrink-0" />
                   <span className="truncate">{group.name}</span>
                 </div>
@@ -609,7 +609,7 @@ export function AgentModelMenu({
                     return (
                       <div
                         key={`${choice.provider}::${choice.model}`}
-                        className="group flex items-center gap-1 rounded-control px-1.5 py-0.5 text-xs transition-colors hover:bg-surface-hover"
+                        className="group flex items-center gap-1 rounded-control px-1.5 py-0.5 text-body transition-colors hover:bg-surface-hover"
                       >
                         <button
                           type="button"
@@ -649,7 +649,7 @@ export function AgentModelMenu({
             <>
               <div data-picker-section="favourites" data-testid="model-picker-favourites" className="px-0.5 pb-1">
                 <div className="flex items-center gap-1 px-2.5 pb-0.5">
-                  <span className="flex-1 text-xs text-faint">Favourites</span>
+                  <span className="flex-1 text-support text-faint">Favourites</span>
                   <button
                     type="button"
                     disabled={!canAddCurrent}
@@ -726,7 +726,7 @@ export function AgentModelMenu({
                             data-favourite-row=""
                             data-testid={`favourite-menu-slot-${index}`}
                             className={cn(
-                              "group flex items-center gap-1 rounded-control px-1 py-0.5 text-xs transition-colors",
+                              "group flex items-center gap-1 rounded-control px-1 py-0.5 text-body transition-colors",
                               isCurrent ? "bg-veil-strong text-foreground" : "hover:bg-surface-hover",
                               dragOver === index && dragFrom !== index && "ring-1 ring-inset ring-accent",
                             )}
@@ -741,7 +741,7 @@ export function AgentModelMenu({
                             >
                               <AgentMark id={fav.provider} decorative brand className="size-3.5 shrink-0" />
                               <span className="min-w-0 flex-1 truncate font-medium text-foreground">{favLabel}</span>
-                              {effortLabel && <span className="shrink-0 text-xs text-muted-foreground">{effortLabel}</span>}
+                              {effortLabel && <span className="shrink-0 text-support text-muted-foreground">{effortLabel}</span>}
                               {fav.provider === "claude" && fav.fast && (
                                 <Zap aria-hidden className="size-3 shrink-0 text-warning" />
                               )}
@@ -798,12 +798,12 @@ export function AgentModelMenu({
               className="flex min-h-0 min-w-0 flex-col"
             >
               <div className={cn("flex items-center justify-between gap-2 px-2.5 pb-1", !browsingOtherInRunning && !modelRowError && "sr-only")}>
-                <span className="min-w-0 truncate text-xs text-faint">{browsedAgentLabel}</span>
+                <span className="min-w-0 truncate text-support text-faint">{browsedAgentLabel}</span>
                 {browsingOtherInRunning ? (
                   <span
                     data-opens-new-tab="true"
                     title={`Opens in a new tab: this tab runs ${currentAgentLabel}`}
-                    className="inline-flex shrink-0 items-center gap-1 text-xs text-faint"
+                    className="inline-flex shrink-0 items-center gap-1 text-support text-faint"
                   >
                     <ExternalLink aria-hidden className="size-3" />
                     Opens in a new tab
@@ -812,7 +812,7 @@ export function AgentModelMenu({
                   <span
                     data-testid={`${testIdPrefix}-model-value`}
                     className={cn(
-                      modelRowError ? "shrink-0 text-xs font-medium text-destructive" : "sr-only",
+                      modelRowError ? "shrink-0 text-body font-medium text-destructive" : "sr-only",
                     )}
                   >
                     {currentModelLabel}
@@ -823,7 +823,7 @@ export function AgentModelMenu({
               {browsedAgent?.signInRequired && (
                 <div
                   data-testid={`${testIdPrefix}-signin-required`}
-                  className="mb-1 flex items-center justify-between gap-2 rounded-lg bg-pill-warning-bg px-2 py-1 text-xs text-pill-warning-fg ring-1 ring-inset ring-pill-warning-border"
+                  className="mb-1 flex items-center justify-between gap-2 rounded-lg bg-pill-warning-bg px-2 py-1 text-body text-pill-warning-fg ring-1 ring-inset ring-pill-warning-border"
                 >
                   <span className="min-w-0 truncate">Sign in required</span>
                   {browsedAgent.onSignIn && (
@@ -865,7 +865,7 @@ export function AgentModelMenu({
                               onClose?.();
                             }}
                             {...starKeysFor(choice.provider, choice.model, choice.label, choice.defaultEffort)}
-                            className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-xs"
+                            className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-body"
                           >
                             <span className="min-w-0 flex-1 truncate">{choice.label}</span>
                             <ExternalLink aria-hidden className="ml-auto size-3 shrink-0 text-faint" />
@@ -887,7 +887,7 @@ export function AgentModelMenu({
                         });
                         onClose?.();
                       }}
-                      className="rounded-lg px-2 py-1.5 text-xs"
+                      className="rounded-lg px-2 py-1.5 text-body"
                     >
                       <span className="min-w-0 flex-1 truncate">Open {browsedAgentLabel} in a new tab</span>
                       <ExternalLink aria-hidden className="ml-auto size-3 shrink-0 text-faint" />
@@ -906,7 +906,7 @@ export function AgentModelMenu({
                       <DropdownMenuRadioItem
                         value=""
                         disabled={disabled}
-                        className="whitespace-normal rounded-lg px-2 py-1.5 text-xs data-[state=checked]:bg-selected data-[state=checked]:font-medium"
+                        className="whitespace-normal rounded-lg px-2 py-1.5 text-body data-[state=checked]:bg-selected data-[state=checked]:font-medium"
                       >
                         {defaultModelLabel}
                       </DropdownMenuRadioItem>
@@ -917,7 +917,7 @@ export function AgentModelMenu({
                         aria-expanded={allVersions}
                         data-testid={`${testIdPrefix}-versions`}
                         onSelect={(event) => { event.preventDefault(); setAllVersions((shown) => !shown); }}
-                        className="rounded-lg text-xs text-muted-foreground"
+                        className="rounded-lg text-support text-muted-foreground"
                       >
                         <ChevronDown aria-hidden className={cn("size-3.5! transition-transform", allVersions && "rotate-180")} />
                         {allVersions ? "Fewer versions" : `Other versions (${restModels.length})`}
@@ -931,7 +931,7 @@ export function AgentModelMenu({
 
             {showEffortSection && (
               <div data-picker-section="effort" data-testid={`${testIdPrefix}-effort`} className="mx-1 mt-1 border-t border-hairline pt-2">
-                <div className="flex items-center justify-between gap-2 px-1.5 pb-1.5 text-xs text-faint">
+                <div className="flex items-center justify-between gap-2 px-1.5 pb-1.5 text-support text-faint">
                   <span>Effort</span>
                   {cycleEffortHint && <span className="font-mono" title={`Cycle effort (${cycleEffortHint})`} data-testid="model-picker-cycle-effort-hint">{cycleEffortHint}</span>}
                 </div>
@@ -972,7 +972,7 @@ export function AgentModelMenu({
           {(workspaceConnecting || workspaceError) && (
             <div
               data-testid={`${testIdPrefix}-workspace-status`}
-              className="mt-1 flex items-center justify-between gap-2 border-t border-hairline px-2 pt-1.5 pb-0.5 text-xs text-muted-foreground"
+              className="mt-1 flex items-center justify-between gap-2 border-t border-hairline px-2 pt-1.5 pb-0.5 text-support text-muted-foreground"
             >
               <span className="min-w-0 truncate">Connecting to the workspace…</span>
               {onRetryWorkspace && (
@@ -997,7 +997,7 @@ export function AgentModelMenu({
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-picker-section="account" data-testid={`${testIdPrefix}-account`}>
                   <span className="flex-1">Account</span>
-                  <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{accountSection.label}</span>
+                  <span className="ml-auto max-w-[10rem] truncate pl-3 text-support text-faint">{accountSection.label}</span>
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="min-w-[14rem]">
                   {accountSection.content}

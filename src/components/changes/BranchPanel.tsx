@@ -162,10 +162,10 @@ export function BranchPanel({
   const held = !overview || !!found || overview.onBase || !github;
   useEffect(() => onStep?.(held), [held, onStep]);
 
-  if (error && !overview) return <div role="alert" className="p-4 text-xs text-destructive">Couldn’t read the branch. {error} <Button size="xs" variant="outline" onClick={() => { setError(null); setReread((n) => n + 1); }}>Retry</Button></div>;
+  if (error && !overview) return <div role="alert" className="p-4 text-dense text-destructive">Couldn’t read the branch. {error} <Button size="xs" variant="outline" onClick={() => { setError(null); setReread((n) => n + 1); }}>Retry</Button></div>;
   if (!overview) {
     return (
-      <p role="status" className="animate-panel-content flex items-center gap-1.5 p-4 text-xs text-faint">
+      <p role="status" className="animate-panel-content flex items-center gap-1.5 p-4 text-support text-faint">
         <ProcessingMark tone="current" decorative className="size-3" /> Reading the branch…
       </p>
     );
@@ -250,11 +250,11 @@ export function BranchPanel({
   const conflictFiles = step?.kind === "conflicts" && (
               <ul className="pl-3.5" data-testid="branch-conflicts">
                 {overview.merge.conflicted.slice(0, 6).map((path) => (
-                  <li key={path} className="truncate font-mono text-xs text-muted-foreground" title={path}>
+                  <li key={path} className="truncate font-mono text-dense text-muted-foreground" title={path}>
                     {path}
                   </li>
                 ))}
-                {overview.merge.conflicted.length > 6 && <li className="text-xs text-faint">and {overview.merge.conflicted.length - 6} more</li>}
+                {overview.merge.conflicted.length > 6 && <li className="text-support text-faint">and {overview.merge.conflicted.length - 6} more</li>}
               </ul>
             );
   // Back at where it started is "no commits yet"; anywhere else with nothing of its own, its work is in the base.
@@ -267,16 +267,16 @@ export function BranchPanel({
       {/* One left edge for the tab, 12px from the panel, in line with the pull request above: the branch icon, each box's own edge, the graph's dots and every row
           start on it. Only what is inside a box is indented. */}
       {/* A later read failed: what is shown is the last read, and says so. */}
-      {error && <div role="alert" className="mx-3 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">Couldn’t read the branch again; this is the last read. {error} <Button size="xs" variant="outline" onClick={() => { setError(null); setReread((n) => n + 1); }}>Retry</Button></div>}
+      {error && <div role="alert" className="mx-3 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-dense text-destructive">Couldn’t read the branch again; this is the last read. {error} <Button size="xs" variant="outline" onClick={() => { setError(null); setReread((n) => n + 1); }}>Retry</Button></div>}
       <div className="flex flex-col gap-3 px-3 py-4">
         <header className="flex min-h-6 min-w-0 items-center gap-2">
           {/* The glyph's drawing starts 3px into its box: pulled left by that, its ink lines up with the text and dots below. */}
           <GitBranch className="-ml-[3px] size-4 shrink-0 text-accent" aria-hidden />
-          <h3 className="truncate font-mono text-xs text-foreground" title={branch ?? "Detached HEAD"} data-testid="branch-name">
+          <h3 className="truncate font-mono text-dense text-foreground" title={branch ?? "Detached HEAD"} data-testid="branch-name">
             {branch ?? "Detached HEAD"}
           </h3>
           {localOnly && (
-            <span className="ml-auto shrink-0 rounded-[8px] bg-veil-raised px-2.5 py-0.5 text-xs text-muted-foreground" title="GitHub pull requests are unavailable for this project" data-testid="branch-local-only">
+            <span className="ml-auto shrink-0 rounded-[8px] bg-veil-raised px-2.5 py-0.5 text-support text-muted-foreground" title="GitHub pull requests are unavailable for this project" data-testid="branch-local-only">
               Local merge
             </span>
           )}
@@ -301,9 +301,9 @@ export function BranchPanel({
             )}
           </div>
         )}
-        {actionError && <p role="alert" className="px-1 text-xs text-destructive">{actionError}</p>}
+        {actionError && <p role="alert" className="px-1 text-dense text-destructive">{actionError}</p>}
         {done && (
-          <p role="status" className="text-xs text-success">
+          <p role="status" className="text-dense text-success">
             {done}
           </p>
         )}
@@ -327,7 +327,7 @@ export function BranchPanel({
         {/* The base moving on blocks nothing until it conflicts, which is the step above. */}
         {!overview.onBase && overview.behind > 0 && step?.kind !== "conflicts" && (
           <div className="flex items-center gap-1.5" data-testid="branch-behind">
-            <span className="min-w-0 flex-1 text-xs text-faint">
+            <span className="min-w-0 flex-1 text-support text-faint">
               {baseName} is {count(overview.behind)} ahead
             </span>
             {askButton("base", `Merge the latest ${overview.base ?? baseName} into ${here}, and resolve anything that conflicts with my work.`, `Update from ${baseName}`)}
@@ -344,7 +344,7 @@ function since(iso: string): string {
   return r === "now" ? "just now" : /^\d/.test(r) ? `${r} ago` : `on ${r}`;
 }
 
-const AGENT_BUTTON = "flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground";
+const AGENT_BUTTON = "flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-dense text-muted-foreground hover:bg-veil-raised hover:text-foreground";
 
 /** Commits of the base drawn on its line; older ones are counted above them. */
 const BASE_SHOWN = 12;
@@ -452,7 +452,7 @@ function BranchGraph({ overview, baseName, branch, who, github, landed }: { over
                   aria-hidden
                 />
                 {row.kind === "base" ? (
-                  <span className="min-w-0 truncate text-xs text-foreground">
+                  <span className="min-w-0 truncate text-dense text-foreground">
                     {overview.onBase || !overview.base ? branch ?? baseName : `Branched from ${baseName}`}
                     {overview.forkPoint && !overview.onBase && overview.base && (
                       <span className="text-faint">
@@ -468,7 +468,7 @@ function BranchGraph({ overview, baseName, branch, who, github, landed }: { over
                       aria-expanded={mine}
                       onClick={() => setMine(!mine)}
                       title={mine ? "Hide your commits" : "Show your commits"}
-                      className="group/you flex min-w-0 items-center gap-1 rounded-sm text-left text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                      className="group/you flex min-w-0 items-center gap-1 rounded-sm text-left text-dense text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                       data-testid="branch-you-toggle"
                     >
                       <span className="min-w-0 truncate">
@@ -478,7 +478,7 @@ function BranchGraph({ overview, baseName, branch, who, github, landed }: { over
                       <ChevronRight className={cn("size-3 shrink-0 text-faint transition-transform duration-200 group-hover/you:text-muted-foreground", mine && "rotate-90")} aria-hidden />
                     </button>
                   ) : (
-                    <span className="min-w-0 truncate text-xs text-foreground">
+                    <span className="min-w-0 truncate text-dense text-foreground">
                       You
                       <span className="text-faint">
                         {" "}
@@ -487,15 +487,15 @@ function BranchGraph({ overview, baseName, branch, who, github, landed }: { over
                     </span>
                   )
                 ) : row.kind === "more" ? (
-                  <span className="text-xs text-faint">{row.label}</span>
+                  <span className="text-support text-faint">{row.label}</span>
                 ) : (
                   <>
-                    <span className="min-w-0 flex-1 truncate text-xs" title={`${row.commit.subject}\n${row.commit.author} · ${relativeTime(row.commit.date)}`}>
+                    <span className="min-w-0 flex-1 truncate text-dense" title={`${row.commit.subject}\n${row.commit.author} · ${relativeTime(row.commit.date)}`}>
                       <span className="font-mono text-foreground">{row.commit.shortSha}</span>
                       <span className="text-faint"> {row.commit.subject}</span>
                     </span>
                     {i === newestBase && (
-                      <span className="shrink-0 rounded bg-veil-raised px-1 text-xs text-muted-foreground" data-testid="branch-base-now">
+                      <span className="shrink-0 rounded bg-veil-raised px-1 text-support text-muted-foreground" data-testid="branch-base-now">
                         {baseName} now
                       </span>
                     )}
@@ -532,7 +532,7 @@ function Face({ name, label = name, email, github, size = 20 }: { name: string; 
   return (
     <WithTooltip label={label} side="left">
       <span
-        className={cn("flex shrink-0 items-center justify-center overflow-hidden rounded-full text-3xs font-semibold text-white")}
+        className={cn("flex shrink-0 items-center justify-center overflow-hidden rounded-full text-support font-semibold text-white")}
         style={{ width: size, height: size, background: `hsl(${hue} 45% 45%)` }}
         role="img"
         aria-label={label}

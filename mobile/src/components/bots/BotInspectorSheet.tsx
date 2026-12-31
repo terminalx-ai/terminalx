@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -764,8 +765,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerText: { flex: 1, gap: 1 },
-  headerTitle: { fontSize: 16, fontWeight: "600" },
-  headerSub: { fontSize: 12, fontVariant: ["tabular-nums"] },
+  headerTitle: { ...typography.heading, fontWeight: "600" },
+  headerSub: { ...typography.support, fontVariant: ["tabular-nums"] },
   closeBtn: {
     width: 34,
     height: 34,
@@ -785,12 +786,12 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   itemText: { flex: 1, gap: 2 },
-  itemTitle: { fontSize: 15, fontWeight: "500" },
-  itemMeta: { fontSize: 13 },
+  itemTitle: { ...typography.body, fontWeight: "500" },
+  itemMeta: { ...typography.support },
   stateDot: { width: 8, height: 8, borderRadius: 4 },
   roleCard: { padding: 14 },
-  footnote: { fontSize: 13, textAlign: "center" },
-  error: { fontSize: 13, textAlign: "center" },
+  footnote: { ...typography.support, textAlign: "center" },
+  error: { ...typography.body, textAlign: "center" },
   flex1: { flex: 1 },
   memoryToggleRow: {
     flexDirection: "row",
@@ -801,8 +802,8 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  memoryToggleTitle: { fontSize: 15, fontWeight: "600" },
-  memoryToggleSub: { fontSize: 12 },
+  memoryToggleTitle: { ...typography.body, fontWeight: "600" },
+  memoryToggleSub: { ...typography.support },
   placeChips: {
     flexDirection: "row",
     alignItems: "center",
@@ -817,9 +818,9 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  placeChipText: { fontSize: 12 },
+  placeChipText: { ...typography.support },
   quickNoteCard: { padding: 14, gap: 8 },
-  quickNoteLabel: { fontSize: 12, fontWeight: "600" },
+  quickNoteLabel: { ...typography.support, fontWeight: "600" },
   quickNoteRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   quickNoteInput: {
     flex: 1,

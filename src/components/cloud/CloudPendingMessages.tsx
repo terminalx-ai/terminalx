@@ -163,12 +163,12 @@ export function CloudPendingMessages({
         const attachmentParts: string[] = [];
         if (message.images) attachmentParts.push(message.images === 1 ? "1 image" : `${message.images} images`);
         if (message.files) attachmentParts.push(message.files === 1 ? "1 file" : `${message.files} files`);
-        const attachmentSummary = attachmentParts.length ? <span className="text-xs">{attachmentParts.join(" · ")}</span> : null;
+        const attachmentSummary = attachmentParts.length ? <span className="text-body">{attachmentParts.join(" · ")}</span> : null;
         if (failed) {
           return (
             <div
               key={message.id}
-              className="tx-quiet my-3 rounded-panel px-3.5 py-2.5 text-xs text-muted-foreground"
+              className="tx-quiet my-3 rounded-panel px-3.5 py-2.5 text-support text-muted-foreground"
               data-testid="queued-message"
               data-cloud-command={message.id}
               data-phase={message.phase}
@@ -179,8 +179,8 @@ export function CloudPendingMessages({
                 {message.actorId && <span className="min-w-0 wrap-anywhere" data-user-id={message.actorId}>{nameOf(message.actorId)}:</span>}
                 {attachmentSummary}
               </div>
-              {message.text && <p className="mt-1.5 whitespace-pre-wrap wrap-anywhere text-sm text-foreground/85">{message.text}</p>}
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" role="status" data-testid="queued-status" data-category={message.entry!.category ?? undefined}>
+              {message.text && <p className="mt-1.5 whitespace-pre-wrap wrap-anywhere text-body text-foreground/85">{message.text}</p>}
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-body text-warning" role="status" data-testid="queued-status" data-category={message.entry!.category ?? undefined}>
                 <span className="min-w-0 flex-1 break-words">{line}</span>
                 {onSendAgain && !refusedForGood(message.entry!) && (
                   <Button size="xs" variant="outline" className="shrink-0" onClick={() => onSendAgain(message.entry!)}>
@@ -213,12 +213,12 @@ export function CloudPendingMessages({
               <div className={cn("mb-3 flex flex-col", layout === "chat" ? "items-end" : "items-stretch")}>
                 <div
                   className={cn(
-                    "tx-quiet min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-[16px] px-4 pt-3 pb-2.5 text-sm leading-relaxed",
+                    "tx-quiet min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-[16px] px-4 pt-3 pb-2.5 text-body leading-relaxed",
                     layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
                   )}
                 >
                   {message.actorId && (
-                    <div className="mb-1 text-xs text-muted-foreground" data-user-id={message.actorId}>
+                    <div className="mb-1 text-support text-muted-foreground" data-user-id={message.actorId}>
                       {nameOf(message.actorId)}
                     </div>
                   )}
@@ -226,7 +226,7 @@ export function CloudPendingMessages({
                   {message.text && <div>{message.text}</div>}
                 </div>
               </div>
-              <div className="mb-3.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status" data-testid="queued-status">
+              <div className="mb-3.5 flex flex-wrap items-center gap-2 text-support text-muted-foreground" role="status" data-testid="queued-status">
                 {moving && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
                 <span className="min-w-0 flex-1 break-words">{line}</span>
                 {canCancelUnsent && (
@@ -251,7 +251,7 @@ export function CloudPendingMessages({
             data-state={message.entry?.state}
           >
             {stuck ? (
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" role="status" data-testid="queued-status">
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-body text-warning" role="status" data-testid="queued-status">
                 <CircleAlert className="size-3.5 shrink-0" />
                 <span className="min-w-0 flex-1 break-words">{line}</span>
                 {onRemove && (
@@ -261,7 +261,7 @@ export function CloudPendingMessages({
                 )}
               </div>
             ) : (
-              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-faint" role="status" data-testid="queued-status">
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-support text-faint" role="status" data-testid="queued-status">
                 {moving && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
                 <span className="min-w-0 flex-1 break-words">{line}</span>
                 {canCancelUnsent && (

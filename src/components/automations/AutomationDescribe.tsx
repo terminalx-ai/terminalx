@@ -53,10 +53,10 @@ export function AutomationDescribe({ onReview }: { onReview: (sentence: Automati
             setText("");
           }
         }}
-        className="field-sizing-content block max-h-40 min-h-10 w-full resize-none bg-transparent px-2.5 py-2 text-sm leading-relaxed text-foreground outline-none placeholder:text-faint scrollbar-thin"
+        className="field-sizing-content block max-h-40 min-h-10 w-full resize-none bg-transparent px-2.5 py-2 text-body leading-relaxed text-foreground outline-none placeholder:text-faint scrollbar-thin"
       />
       <div className="flex min-h-8 flex-wrap items-center gap-2 ps-2.5">
-        <p id="automation-describe-next" role="status" className="flex min-w-0 flex-1 basis-48 items-center gap-1.5 text-xs text-muted-foreground">
+        <p id="automation-describe-next" role="status" className="flex min-w-0 flex-1 basis-48 items-center gap-1.5 text-support text-muted-foreground">
           {sentence ? (
             <><CalendarClock aria-hidden className="size-3.5 shrink-0 text-faint" /><span className="min-w-0 truncate"><span className="text-foreground">{whenOf(sentence)}</span>. You check it before it is turned on.</span></>
           ) : said ? (

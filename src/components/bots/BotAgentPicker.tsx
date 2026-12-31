@@ -238,7 +238,7 @@ export function BotAgentPicker({
               }}
               data-testid="new-bot-agent-chat-default"
               className={cn(
-                "flex w-full shrink-0 items-center gap-2.5 px-3.5 py-2 text-left text-sm transition-colors hover:bg-surface-hover",
+                "flex w-full shrink-0 items-center gap-2.5 px-3.5 py-2 text-left text-body transition-colors hover:bg-surface-hover",
                 useDefaultAgent ? "font-medium text-foreground" : "text-muted-foreground",
               )}
             >
@@ -249,7 +249,7 @@ export function BotAgentPicker({
 
             {/* Search models across all supported agents */}
             <div className="shrink-0 p-2 pb-1.5">
-              <label className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-2.5 text-xs">
+              <label className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-2.5 text-body">
                 <Search className="size-3.5 shrink-0 text-faint" />
                 <input
                   ref={searchRef}
@@ -259,7 +259,7 @@ export function BotAgentPicker({
                   aria-label="Search all agents and models"
                   spellCheck={false}
                   data-testid="new-bot-agent-search"
-                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
+                  className="min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-faint"
                 />
               </label>
             </div>
@@ -308,7 +308,7 @@ export function BotAgentPicker({
                 data-testid="new-bot-agent-models"
               >
                 {visibleModels.length === 0 ? (
-                  <p className="px-2.5 py-3 text-xs text-faint">No matching models</p>
+                  <p className="px-2.5 py-3 text-support text-faint">No matching models</p>
                 ) : (
                   visibleModels.map((item) => {
                     const picked = !useDefaultAgent && selectedHarness === item.harness && selectedModel === item.id;
@@ -323,7 +323,7 @@ export function BotAgentPicker({
                         }}
                         data-testid={`new-bot-model-${item.harness}-${item.id}`}
                         className={cn(
-                          "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors",
+                          "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-body transition-colors",
                           picked ? "bg-selected font-medium text-foreground" : "text-foreground/90 hover:bg-surface-hover",
                         )}
                       >
@@ -332,7 +332,7 @@ export function BotAgentPicker({
                           <span className="min-w-0 flex-1">
                             <span className="block truncate">{item.label}</span>
                             {query && (
-                              <span className="block truncate text-xs text-faint">{item.harnessName}</span>
+                              <span className="block truncate text-support text-faint">{item.harnessName}</span>
                             )}
                           </span>
                         </span>
@@ -345,7 +345,7 @@ export function BotAgentPicker({
 
               {/* Effort + Fast column (kept like before: Default through Max + Fast) */}
               <div className="tx-quiet flex w-36 shrink-0 flex-col rounded-xl p-1.5">
-                <span className="px-2 pb-1 pt-0.5 text-xs font-medium text-faint">Effort</span>
+                <span className="px-2 pb-1 pt-0.5 text-body font-medium text-faint">Effort</span>
                 <div className="flex flex-col gap-0.5">
                   {EFFORT_OPTIONS.map((opt) => {
                     const picked = effort === opt.value;
@@ -356,7 +356,7 @@ export function BotAgentPicker({
                         onClick={() => onEffortChange(opt.value)}
                         data-testid={`new-bot-effort-${opt.value || "default"}`}
                         className={cn(
-                          "flex items-center justify-between rounded-lg px-2 py-1 text-left text-xs transition-colors",
+                          "flex items-center justify-between rounded-lg px-2 py-1 text-left text-body transition-colors",
                           picked ? "bg-selected font-medium text-foreground" : "text-foreground/85 hover:bg-surface-hover",
                         )}
                       >
@@ -370,7 +370,7 @@ export function BotAgentPicker({
                 <label
                   title={fastAvailable ? "Uses credits 2× faster" : "Fast mode is available on Claude Opus and Sonnet models"}
                   className={cn(
-                    "flex items-center justify-between gap-2 px-2 py-1 text-xs",
+                    "flex items-center justify-between gap-2 px-2 py-1 text-body",
                     fastAvailable ? "cursor-pointer text-muted-foreground" : "cursor-not-allowed text-faint opacity-55",
                   )}
                 >
@@ -395,7 +395,7 @@ export function BotAgentPicker({
 
   return (
     <div className="relative flex flex-col gap-1.5">
-      <span className="text-xs font-medium text-muted-foreground">Agent</span>
+      <span className="text-body font-medium text-muted-foreground">Agent</span>
       <button
         ref={triggerRef}
         type="button"
@@ -404,7 +404,7 @@ export function BotAgentPicker({
         onClick={() => onOpenChange(!open)}
         aria-expanded={open}
         className={cn(
-          "tx-control tx-pressable flex h-9 w-full items-center gap-2.5 rounded-[10px] px-3 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 text-foreground",
+          "tx-control tx-pressable flex h-9 w-full items-center gap-2.5 rounded-[10px] px-3 text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 text-foreground",
         )}
         data-testid="new-bot-agent-trigger"
       >

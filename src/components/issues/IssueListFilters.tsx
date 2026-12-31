@@ -96,7 +96,7 @@ export function IssueListFilters(props: IssueFilterProps) {
         <Popover.Portal>
           <Popover.Content ref={panel} onCloseAutoFocus={returnFocusAfterKeyboardOnly} onKeyDown={moveBetweenLines} aria-label={page ? PAGE_NAME[page] : "Filter issues"} sideOffset={4} align="end" collisionPadding={12} sticky="always" className={popoverClass}>
             {page && (
-              <button type="button" onClick={() => turn(null)} className="m-1.5 mb-0 flex h-7 shrink-0 items-center gap-1 self-start rounded-[8px] pe-2.5 ps-1.5 text-xs text-muted-foreground outline-none hover:bg-(--control-hover) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
+              <button type="button" onClick={() => turn(null)} className="m-1.5 mb-0 flex h-7 shrink-0 items-center gap-1 self-start rounded-[8px] pe-2.5 ps-1.5 text-body text-muted-foreground outline-none hover:bg-(--control-hover) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
                 <ChevronLeft aria-hidden className="size-3.5" />All filters
               </button>
             )}
@@ -124,7 +124,7 @@ export function IssueListFilters(props: IssueFilterProps) {
   );
 }
 
-const lineClass = "flex w-full items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-start text-xs outline-none hover:bg-(--control-hover) focus-visible:bg-(--control-hover)";
+const lineClass = "flex w-full items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-start text-body outline-none hover:bg-(--control-hover) focus-visible:bg-(--control-hover)";
 
 /** Up and Down go from line to line, as in a menu. A text field keeps them for its own list. */
 function moveBetweenLines(event: KeyboardEvent<HTMLDivElement>) {
@@ -197,8 +197,8 @@ function useFilterChoices(projectPath: string | null, provider: IssueListProvide
 }
 
 function ChoicesStatus({ choices, what }: { choices: FilterChoices; what: string }) {
-  if (choices.error) return <div role="alert" className="px-3 py-2 text-xs text-destructive">{choices.error}</div>;
-  if (choices.loading) return <div className="tx-late flex items-center gap-1.5 px-3 py-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3.5" /> Loading {what}…</div>;
+  if (choices.error) return <div role="alert" className="px-3 py-2 text-body text-destructive">{choices.error}</div>;
+  if (choices.loading) return <div className="tx-late flex items-center gap-1.5 px-3 py-2 text-support text-faint"><ProcessingMark tone="current" decorative className="size-3.5" /> Loading {what}…</div>;
   return null;
 }
 
@@ -220,7 +220,7 @@ function JiraProjectFilter({ filter, teams, onChange }: { filter: IssueListFilte
           <Button variant="secondary" aria-label={active ? `Project: ${active.name}` : "Choose Jira project"}>
             {active ? (
               <>
-                <span className="font-mono text-xs text-faint">{active.key}</span>
+                <span className="font-mono text-code text-faint">{active.key}</span>
                 <span>{active.name}</span>
               </>
             ) : (
@@ -232,7 +232,7 @@ function JiraProjectFilter({ filter, teams, onChange }: { filter: IssueListFilte
         <DropdownMenuContent align="start">
           {teams.map((t) => (
             <DropdownMenuItem key={t.id} onSelect={() => onChange(t.key || t.id)}>
-              <span className="font-mono text-xs text-faint">{t.key}</span>
+              <span className="font-mono text-code text-faint">{t.key}</span>
               <span>{t.name}</span>
             </DropdownMenuItem>
           ))}
@@ -241,7 +241,7 @@ function JiraProjectFilter({ filter, teams, onChange }: { filter: IssueListFilte
     );
   }
   return (
-    <label className="tx-field flex h-8 items-center gap-1.5 rounded-[10px] px-3 text-xs text-muted-foreground">
+    <label className="tx-field flex h-8 items-center gap-1.5 rounded-[10px] px-3 text-body text-muted-foreground">
       Project
       <input
         aria-label="Jira project key"
@@ -254,7 +254,7 @@ function JiraProjectFilter({ filter, teams, onChange }: { filter: IssueListFilte
         }}
         placeholder="ENG"
         spellCheck={false}
-        className={cn("w-20 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-faint", !!typed && !valid && "text-destructive")}
+        className={cn("w-20 bg-transparent font-mono text-code text-foreground outline-none placeholder:text-faint", !!typed && !valid && "text-destructive")}
       />
     </label>
   );
@@ -343,12 +343,12 @@ function LabelChoices({
               toggle(shown[active].name);
             }
           }}
-          className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
+          className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint"
         />
       </div>
       <ChoicesStatus choices={choices} what="labels" />
       <div ref={listRef} role="listbox" aria-label="Labels" aria-multiselectable className="min-h-0 flex-1 max-h-64 overflow-y-auto overscroll-contain p-1 scrollbar-thin">
-        {!choices.loading && shown.length === 0 && <div className="px-2 py-1.5 text-xs text-faint">{all.length ? "No labels match." : "There are no labels here."}</div>}
+        {!choices.loading && shown.length === 0 && <div className="px-2 py-1.5 text-support text-faint">{all.length ? "No labels match." : "There are no labels here."}</div>}
         {shown.map((each, index) => {
           const on = labels.includes(each.name);
           return (
@@ -360,7 +360,7 @@ function LabelChoices({
               onMouseEnter={() => setActive(index)}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => toggle(each.name)}
-              className={cn("flex cursor-default items-center gap-2 rounded-md px-2 py-1 text-xs", index === active && "bg-veil-strong")}
+              className={cn("flex cursor-default items-center gap-2 rounded-md px-2 py-1 text-body", index === active && "bg-veil-strong")}
             >
               <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: each.color ? `#${each.color}` : "var(--ink-faint)" }} />
               <span className="min-w-0 flex-1 truncate">{each.name}</span>
@@ -369,7 +369,7 @@ function LabelChoices({
           );
         })}
       </div>
-      <div className="flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs text-faint">
+      <div className="flex shrink-0 items-center gap-2 px-3 py-1.5 text-support text-faint">
         <span className="min-w-0 flex-1">{provider === "github" ? "Issues with all of these" : "Issues with any of these"}</span>
         {labels.length > 0 && (
           <button type="button" onClick={() => onChange([])} className="shrink-0 hover:text-foreground">

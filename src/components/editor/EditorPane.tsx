@@ -698,7 +698,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         onDownload={() => void download()}
       />}
       {conflict && (
-        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-destructive/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-conflict">
+        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-destructive/10 px-3 py-1.5 text-body text-foreground" data-testid="editor-conflict">
           <AlertTriangle className="size-3.5 text-destructive" />
           Not saved: this file changed in the workspace since you opened it. Your changes are still here.
           <span className="ml-auto flex gap-1">
@@ -715,7 +715,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         </div>
       )}
       {changedOnDisk && !conflict && (
-        <div className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">
+        <div className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-body text-foreground">
           <AlertTriangle className="size-3.5 text-warning" />
           This file changed on disk while you were editing.
           <Button variant="outline" size="xs" className="ml-auto" onClick={() => void reloadFromDisk(true)}>
@@ -726,24 +726,24 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           </Button>
         </div>
       )}
-      {error && <div className="shrink-0 px-3 py-1.5 text-xs text-destructive">{error}</div>}
+      {error && <div className="shrink-0 px-3 py-1.5 text-body text-destructive">{error}</div>}
       {tooLarge && cloud && source?.readBytes && (
-        <div className="flex shrink-0 items-center gap-2 px-4 py-3 text-sm text-muted-foreground" data-testid="editor-too-large-download">
+        <div className="flex shrink-0 items-center gap-2 px-4 py-3 text-body text-muted-foreground" data-testid="editor-too-large-download">
           <span>Files over 4 MB cannot be edited in place.</span>
           <Button variant="outline" size="sm" onClick={() => void download()}>
             <Download className="size-3.5" /> Download copy
           </Button>
         </div>
       )}
-      {notice && !error && <div role="status" className="shrink-0 truncate px-3 py-1.5 text-xs text-muted-foreground" data-testid="editor-notice">{notice}</div>}
+      {notice && !error && <div role="status" className="shrink-0 truncate px-3 py-1.5 text-support text-muted-foreground" data-testid="editor-notice">{notice}</div>}
       {status === "binary" && (
-        <div className="p-4 text-sm text-muted-foreground">
+        <div className="p-4 text-body text-muted-foreground">
           Cannot preview {entry.name}. {cloud ? "It is binary or not UTF-8 text." : attachment ? `It is not text. Use Download to save a copy, or ${revealInFileManager} from the More menu.` : `This binary format is unsupported. Use ${revealInFileManager} to open it externally.`}
         </div>
       )}
-      {status === "loading" && <div className="tx-late p-4 text-sm text-muted-foreground">Loading…</div>}
+      {status === "loading" && <div className="tx-late p-4 text-body text-muted-foreground">Loading…</div>}
       {status === "offline" && (
-        <div className="p-4 text-sm text-muted-foreground">Open the cloud VM to read {entry.name}. Unsaved changes are kept until then.</div>
+        <div className="p-4 text-body text-muted-foreground">Open the cloud VM to read {entry.name}. Unsaved changes are kept until then.</div>
       )}
       {preview && status === "ready" && (
         excalidraw ? (

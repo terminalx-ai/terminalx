@@ -44,7 +44,7 @@ export function LocalTerminalLinks({ id, active }: { id: string; active: boolean
     catch (error) { if (generation.current === request) setError(errorMessage(error)); }
     finally { if (generation.current === request) setOpening(false); }
   };
-  return <div className="shrink-0 px-2 py-1 text-xs">
+  return <div className="shrink-0 px-2 py-1 text-dense">
     <div className="flex flex-wrap items-center gap-1" aria-label="Local server URLs">
       {links.urls.map((url) => <Button key={url} variant="ghost" size="xs" className="max-w-full" disabled={opening} onClick={() => void open(url)}
         title={`Open ${url} beside the chat`} aria-label={`Open ${url}`}><Globe aria-hidden /><span className="truncate">{url.replace(/^https?:\/\//, "").replace(/\/$/, "")}</span></Button>)}

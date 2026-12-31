@@ -151,7 +151,7 @@ export function ComposerOptionsMenu({
   const hasMore = Boolean(onToggleDictate || onToggleVoiceMode || microphoneControl || hasWritingEntries || onContinueOnDevice || hasSnippets || onCreateSnippet || onSearchHistory || onStashDraft || (stashedCount > 0 && onRestoreStash));
 
   const rowClass =
-    "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-xs outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0";
+    "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-body outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0";
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => { setOpen(next); if (next) setMore(false); }}>
@@ -189,7 +189,7 @@ export function ComposerOptionsMenu({
           collisionPadding={12}
           sticky="always"
           data-testid="composer-plus-popover"
-          className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-[14px] bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
+          className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-[14px] bg-popover p-1.5 text-body text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
         >
           {hasPrimaryActions && (
             <div className="flex flex-col gap-0.5">
@@ -215,7 +215,7 @@ export function ComposerOptionsMenu({
                 >
                   <Slash aria-hidden className="text-muted-foreground" />
                   <span className="flex-1">Slash commands</span>
-                  <span className="ml-auto pl-3 font-mono text-xs text-faint">/</span>
+                  <span className="ml-auto pl-3 font-mono text-code text-faint">/</span>
                 </button>
               )}
               {onMentionFile && (
@@ -228,7 +228,7 @@ export function ComposerOptionsMenu({
                 >
                   <AtSign aria-hidden className="text-muted-foreground" />
                   <span className="flex-1">{mentionLabel}</span>
-                  <span className="ml-auto pl-3 font-mono text-xs text-faint">@</span>
+                  <span className="ml-auto pl-3 font-mono text-code text-faint">@</span>
                 </button>
               )}
             </div>
@@ -263,7 +263,7 @@ export function ComposerOptionsMenu({
                   >
                     <Network aria-hidden className={swarmActive ? "text-accent" : "text-muted-foreground"} />
                     <span className="min-w-0 flex-1 truncate">Team mode</span>
-                    {swarmSummary && <span className="ml-auto pl-2 text-xs text-faint">{swarmSummary}</span>}
+                    {swarmSummary && <span className="ml-auto pl-2 text-support text-faint">{swarmSummary}</span>}
                     <Check aria-hidden className={swarmActive ? "size-3.5 text-accent" : "size-3.5 invisible"} />
                   </button>
                 )}
@@ -289,7 +289,7 @@ export function ComposerOptionsMenu({
                   >
                     <MessageCircleQuestion aria-hidden className="text-muted-foreground" />
                     <span className="flex-1">{sideQuestionOpen ? "Hide side question" : "Ask side question"}</span>
-                    {sideQuestionShortcut && <span className="ml-auto pl-3 font-mono text-xs text-faint">{sideQuestionShortcut}</span>}
+                    {sideQuestionShortcut && <span className="ml-auto pl-3 font-mono text-code text-faint">{sideQuestionShortcut}</span>}
                   </button>
                 )}
               </div>
@@ -302,26 +302,26 @@ export function ComposerOptionsMenu({
               <div className="flex flex-col gap-1.5 px-1.5 py-1" data-testid="composer-session-controls">
                 {permissionControl && (
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-muted-foreground">Permissions</span>
+                    <span className="text-support text-muted-foreground">Permissions</span>
                     {permissionControl}
                   </div>
                 )}
                 {autoPrControl && <div className="-mx-1.5 flex [&>button]:w-full [&>button]:justify-start [&>button]:px-2.5" data-testid="composer-option-auto-pr">{autoPrControl}</div>}
                 {mcpStatus && (
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-muted-foreground">Connected tools</span>
+                    <span className="text-support text-muted-foreground">Connected tools</span>
                     <div className="flex items-center">{mcpStatus}</div>
                   </div>
                 )}
                 {contextControl && (
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-muted-foreground">Context</span>
+                    <span className="text-support text-muted-foreground">Context</span>
                     {contextControl}
                   </div>
                 )}
                 {turnTrackControl && (
                   <div className="space-y-1.5 border-t border-hairline pt-1.5" data-testid="turn-track-bar">
-                    <span className="block text-xs text-muted-foreground">When the agent gets your message</span>
+                    <span className="block text-support text-muted-foreground">When the agent gets your message</span>
                     {turnTrackControl}
                   </div>
                 )}
@@ -371,7 +371,7 @@ export function ComposerOptionsMenu({
                   {microphoneControl && (
                     <div
                       data-testid="composer-option-microphone"
-                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs"
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-body"
                     >
                       <span className="inline-flex shrink-0 items-center gap-2 text-foreground">
                         <Mic aria-hidden className="size-3.5 text-muted-foreground" />
@@ -394,7 +394,7 @@ export function ComposerOptionsMenu({
                   >
                     <Sparkles aria-hidden className="text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate">AI editor</span>
-                    {aiEditorShortcut && <span className="ml-auto pl-3 font-mono text-xs text-faint">{aiEditorShortcut}</span>}
+                    {aiEditorShortcut && <span className="ml-auto pl-3 font-mono text-code text-faint">{aiEditorShortcut}</span>}
                   </button>
                 )}
                 {onToggleAutocorrect && (
@@ -423,7 +423,7 @@ export function ComposerOptionsMenu({
                   >
                     <Bookmark aria-hidden className="text-muted-foreground" />
                     <span className="flex-1">Snippets</span>
-                    {snippetsShortcut && <span className="ml-auto pl-3 font-mono text-xs text-faint">{snippetsShortcut}</span>}
+                    {snippetsShortcut && <span className="ml-auto pl-3 font-mono text-code text-faint">{snippetsShortcut}</span>}
                   </button>
                 )}
                 {!hasSnippets && onCreateSnippet && (
@@ -447,7 +447,7 @@ export function ComposerOptionsMenu({
                   >
                     <History aria-hidden className="text-muted-foreground" />
                     <span className="flex-1">Search history</span>
-                    {historySearchShortcut && <span className="ml-auto pl-3 font-mono text-xs text-faint">{historySearchShortcut}</span>}
+                    {historySearchShortcut && <span className="ml-auto pl-3 font-mono text-code text-faint">{historySearchShortcut}</span>}
                   </button>
                 )}
                 {onStashDraft && (

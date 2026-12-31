@@ -119,12 +119,12 @@ export function LocalArtifactViewer({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background" data-testid="local-artifact-viewer">
-      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 px-3 py-1.5 text-xs">
+      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 px-3 py-1.5 text-body">
         <span className="min-w-0 truncate font-medium text-foreground" data-testid="artifact-viewer-title">
           {title}
         </span>
 
-        <span className="shrink-0 text-xs text-faint" data-testid="artifact-sandboxed-badge">Sandboxed</span>
+        <span className="shrink-0 text-support text-faint" data-testid="artifact-sandboxed-badge">Sandboxed</span>
 
         {versions.length > 0 ? (
           <OnyxSelect
@@ -133,20 +133,20 @@ export function LocalArtifactViewer({
             value={String(shownVersion)}
             onValueChange={(next) => setSelectedVersion(Number(next))}
             data-testid="artifact-version-select"
-            className="h-6 px-2 font-mono text-xs"
+            className="h-6 px-2 font-mono text-code"
             options={versions.map((ver) => ({
               value: String(ver.version),
               label: `v${ver.version} · ${formatArtifactTime(ver.createdAt)}`,
             }))}
           />
         ) : (
-          <span className="tx-quiet rounded-[6px] px-2 py-0.5 font-mono text-xs text-muted-foreground">
+          <span className="tx-quiet rounded-[6px] px-2 py-0.5 font-mono text-code text-muted-foreground">
             v{shownVersion}
           </span>
         )}
 
         {content && (
-          <span className="shrink-0 text-xs text-faint">
+          <span className="shrink-0 text-support text-faint">
             {formatArtifactBytes(content.sizeBytes)}
           </span>
         )}
@@ -219,11 +219,11 @@ export function LocalArtifactViewer({
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {error ? (
-          <div className="p-6 text-xs text-destructive" role="alert">
+          <div className="p-6 text-body text-destructive" role="alert">
             {error}
           </div>
         ) : !content ? (
-          <div className="tx-late p-6 text-xs text-muted-foreground">Loading artifact…</div>
+          <div className="tx-late p-6 text-support text-muted-foreground">Loading artifact…</div>
         ) : content.kind === "html" && content.text != null ? (
           <iframe
             title={title}
@@ -255,13 +255,13 @@ export function LocalArtifactViewer({
           </div>
         ) : content.kind === "pdf" && content.dataBase64 ? (
           <div data-testid="local-artifact-pdf" className="flex h-full w-full flex-col">
-            <Suspense fallback={<div className="tx-late p-6 text-xs text-muted-foreground">Loading PDF…</div>}>
+            <Suspense fallback={<div className="tx-late p-6 text-support text-muted-foreground">Loading PDF…</div>}>
               <PdfSurface data={content.dataBase64} name={title} />
             </Suspense>
           </div>
         ) : content.kind === "markdown" && content.text != null ? (
           <div className="h-full overflow-y-auto scrollbar-thin px-8 py-6">
-            <Markdown text={content.text} className="mx-auto max-w-2xl text-sm" remoteImages={false} webLinksOnly rawHtml={false} />
+            <Markdown text={content.text} className="mx-auto max-w-2xl text-body" remoteImages={false} webLinksOnly rawHtml={false} />
           </div>
         ) : content.kind === "excalidraw" && content.text != null ? (
           excalidrawMode === "preview" ? (
@@ -271,13 +271,13 @@ export function LocalArtifactViewer({
           ) : (
             <pre
               data-testid="local-artifact-excalidraw-source"
-              className="h-full overflow-auto scrollbar-thin whitespace-pre-wrap px-6 py-4 font-mono text-xs text-foreground select-text"
+              className="h-full overflow-auto scrollbar-thin whitespace-pre-wrap px-6 py-4 font-mono text-code text-foreground select-text"
             >
               {content.text}
             </pre>
           )
         ) : (
-          <pre className="h-full overflow-auto scrollbar-thin whitespace-pre-wrap px-6 py-4 font-mono text-xs text-foreground select-text">
+          <pre className="h-full overflow-auto scrollbar-thin whitespace-pre-wrap px-6 py-4 font-mono text-code text-foreground select-text">
             {content.text ?? ""}
           </pre>
         )}

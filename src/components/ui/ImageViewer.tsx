@@ -212,7 +212,7 @@ function Viewer({ images, index }: { images: { src: string; name: string; path?:
     <>
       <DialogPrimitive.Title className="sr-only">{image.name}</DialogPrimitive.Title>
       <header className="pointer-events-none relative z-10 flex items-center justify-between gap-3 px-4 py-3 text-on-scrim">
-        <span className="min-w-0 truncate text-xs text-on-scrim/85" title={image.path ?? image.name}>
+        <span className="min-w-0 truncate text-body text-on-scrim/85" title={image.path ?? image.name}>
           {image.name}
           {images.length > 1 && <span className="ml-2 tabular-nums text-on-scrim-muted">{index + 1} of {images.length}</span>}
         </span>
@@ -253,19 +253,19 @@ function Viewer({ images, index }: { images: { src: string; name: string; path?:
       <footer className="relative z-10 flex justify-center px-4 pb-5 pt-3">
         <div role="toolbar" aria-label="Image" className="flex items-center gap-0.5 rounded-full bg-scrim-surface p-1 text-on-scrim/85 shadow-lg ring-1 ring-on-scrim/10">
           <Tool label="Zoom out (−)" onClick={() => zoomAt(view.scale / STEP)}><Minus /></Tool>
-          <button type="button" onClick={() => fit()} title="Fit to window (0)" className="h-8 min-w-14 rounded-full px-2 text-xs tabular-nums hover:bg-on-scrim/10" data-testid="image-viewer-zoom">
+          <button type="button" onClick={() => fit()} title="Fit to window (0)" className="h-8 min-w-14 rounded-full px-2 text-body tabular-nums hover:bg-on-scrim/10" data-testid="image-viewer-zoom">
             {percent}%
           </button>
           <Tool label="Zoom in (+)" onClick={() => zoomAt(view.scale * STEP)}><Plus /></Tool>
           <span aria-hidden className="mx-1 h-4 w-px bg-on-scrim/15" />
           <Tool label="Fit to window (0)" onClick={() => fit()} active={fitted}><Expand /></Tool>
-          <button type="button" onClick={() => actual()} title="Actual size (1)" className={cn("h-8 rounded-full px-2.5 text-xs hover:bg-on-scrim/10", !fitted && Math.abs(view.scale - 1) < 0.001 && "bg-on-scrim/15")}>1:1</button>
+          <button type="button" onClick={() => actual()} title="Actual size (1)" className={cn("h-8 rounded-full px-2.5 text-body hover:bg-on-scrim/10", !fitted && Math.abs(view.scale - 1) < 0.001 && "bg-on-scrim/15")}>1:1</button>
           <Tool label="Rotate (R)" onClick={rotate}><RotateCw /></Tool>
           <span aria-hidden className="mx-1 h-4 w-px bg-on-scrim/15" />
           <Tool label="Copy image" onClick={() => void copy()}><Copy /></Tool>
           {openOutside && <Tool label="Open in default app" onClick={openOutside}><ExternalLink /></Tool>}
         </div>
-        {note && <span role="status" className="absolute bottom-16 rounded-full bg-scrim-surface px-3 py-1 text-xs text-on-scrim/90 ring-1 ring-on-scrim/10">{note}</span>}
+        {note && <span role="status" className="absolute bottom-16 rounded-full bg-scrim-surface px-3 py-1 text-dense text-on-scrim/90 ring-1 ring-on-scrim/10">{note}</span>}
       </footer>
     </>
   );

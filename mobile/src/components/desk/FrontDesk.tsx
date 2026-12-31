@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ChevronRight } from "lucide-react-native";
@@ -265,13 +266,13 @@ const styles = StyleSheet.create({
   desk: { paddingBottom: 10 },
   head: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 14, gap: 4 },
   title: { fontSize: 24, lineHeight: 30, fontWeight: "700", letterSpacing: -0.4 },
-  note: { fontSize: 15, lineHeight: 20 },
+  note: { ...typography.support },
   again: { flexDirection: "row", marginTop: 8 },
-  heading: { fontSize: 15, lineHeight: 20, fontWeight: "600", marginHorizontal: 20, marginTop: 8, marginBottom: 8, fontVariant: ["tabular-nums"] },
+  heading: { ...typography.heading, fontWeight: "600", marginHorizontal: 20, marginTop: 8, marginBottom: 8, fontVariant: ["tabular-nums"] },
   after: { marginTop: 12 },
   more: { marginHorizontal: 16, marginTop: 4 },
   working: { alignSelf: "flex-start", minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, marginTop: 6 },
-  workingText: { fontSize: 15, fontVariant: ["tabular-nums"] },
+  workingText: { ...typography.body, fontVariant: ["tabular-nums"] },
   pressed: { opacity: 0.65 },
   card: { marginHorizontal: 16, borderLeftWidth: StyleSheet.hairlineWidth, borderRightWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   top: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 14, borderTopRightRadius: 14 },
@@ -280,7 +281,7 @@ const styles = StyleSheet.create({
   ready: { minHeight: 64, paddingHorizontal: 14, paddingVertical: 12, gap: 3 },
   readyLine: { flexDirection: "row", alignItems: "baseline", gap: 10 },
   readyTitle: { flex: 1, fontSize: 16, lineHeight: 22, fontWeight: "600" },
-  small: { fontSize: 13, lineHeight: 18 },
+  small: { ...typography.body },
   facts: { flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: 1 },
 });
 const TITLE_MAX_SCALE = maxScaleFor(styles.title.fontSize, HEADING_MAX_POINTS);

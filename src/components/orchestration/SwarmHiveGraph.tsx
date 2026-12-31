@@ -713,7 +713,7 @@ export function SwarmHoneycombGraph({
       <div
         data-testid="swarm-honeycomb-empty"
         className={cn(
-          "tx-quiet flex h-full min-h-48 items-center justify-center rounded-xl p-6 text-xs text-muted-foreground",
+          "tx-quiet flex h-full min-h-48 items-center justify-center rounded-xl p-6 text-support text-muted-foreground",
           className,
         )}
       >
@@ -1114,12 +1114,12 @@ export function SwarmHoneycombGraph({
         return (
           <section
             data-testid="swarm-honeycomb-detail"
-            className="border-t border-hairline px-1 pt-2.5 text-xs"
+            className="border-t border-hairline px-1 pt-2.5 text-body"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate font-semibold text-foreground">{selectedCell.title}</span>
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                <span className="shrink-0 text-support tabular-nums text-muted-foreground">
                   {selectedCell.subtitle}
                 </span>
               </div>
@@ -1127,7 +1127,7 @@ export function SwarmHoneycombGraph({
                 type="button"
                 aria-label="Close thread details"
                 onClick={() => setSelectedCellId(null)}
-                className="inline-flex h-5 shrink-0 items-center rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+                className="inline-flex h-5 shrink-0 items-center rounded px-1.5 text-body text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
               >
                 Close
               </button>
@@ -1140,7 +1140,7 @@ export function SwarmHoneycombGraph({
                     key={`detail-w-${w.id}`}
                     type="button"
                     onClick={() => onSelectWorker?.(w)}
-                    className="tx-control inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-foreground transition-colors"
+                    className="tx-control inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-body text-foreground transition-colors"
                   >
                     <span className="font-mono">@{w.name}</span>
                     <span className="text-muted-foreground">· {workerWord(w)}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""}</span>
@@ -1152,7 +1152,7 @@ export function SwarmHoneycombGraph({
             {cellTasks.length > 0 && (
               <ul className="mt-2 space-y-1 border-t border-hairline/70 pt-2">
                 {cellTasks.map((t) => (
-                  <li key={t.id} className="flex items-center justify-between gap-2 text-xs">
+                  <li key={t.id} className="flex items-center justify-between gap-2 text-body">
                     <span className="min-w-0 truncate text-foreground">{t.title}</span>
                     <span
                       className={cn(
@@ -1174,7 +1174,7 @@ export function SwarmHoneycombGraph({
             {recentEvents.length > 0 && (
               <div className="mt-2 space-y-1 border-t border-hairline/70 pt-2">
                 {recentEvents.map((m) => (
-                  <p key={m.seq} className="truncate text-xs text-muted-foreground">
+                  <p key={m.seq} className="truncate text-support text-muted-foreground">
                     <span className="font-mono text-foreground">@{m.sender}</span>{" "}
                     <span>{m.text}</span>
                   </p>
@@ -1186,7 +1186,7 @@ export function SwarmHoneycombGraph({
       })()}
 
       {/* Quiet bottom legend matching reference */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-support text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-[6px] bg-add" />
           Tasks done
@@ -1329,7 +1329,7 @@ export function SwarmHiveGraph({
       <div
         data-testid="swarm-hive-empty"
         className={cn(
-          "tx-quiet flex h-full min-h-48 items-center justify-center rounded-xl p-6 text-xs text-muted-foreground",
+          "tx-quiet flex h-full min-h-48 items-center justify-center rounded-xl p-6 text-support text-muted-foreground",
           className,
         )}
       >
@@ -1541,9 +1541,9 @@ export function SwarmHiveGraph({
       </div>
 
       {/* Quiet bottom legend matching 09_swarm_graph_mentions.png */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-support text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="font-mono text-xs leading-none">
+          <span aria-hidden className="font-mono text-code leading-none">
             →
           </span>
           @mention, width = count
@@ -1561,7 +1561,7 @@ export function SwarmHiveGraph({
         </span>
         {broadcastCount > 0 && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="rounded-[6px] bg-well px-1.5 py-0.5 font-mono text-xs font-medium text-foreground">
+            <span className="rounded-[6px] bg-well px-1.5 py-0.5 font-mono text-code font-medium text-foreground">
               @all {broadcastCount}
             </span>
             <span>@all posts{expandAll ? "" : ", drawn by Expand @all"}</span>

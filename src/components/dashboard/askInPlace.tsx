@@ -193,9 +193,9 @@ export function AskAnswers({ open, onOpen, className }: { open: OpenAsk; onOpen:
   const closed = answered?.state === "late" || answered?.state === "unknown";
   return (
     <span className="flex min-w-0 max-w-full flex-wrap items-center gap-1" role="group" aria-label={ask.kind === "questions" ? "Answers" : "Permission"} title={error ?? undefined}>
-      {error && <span role="alert" className="text-xs text-destructive">Not sent. Try again, or open the session.</span>}
-      {answered?.state === "late" && <span role="alert" className="text-xs text-warning">{LATE_WORDS}</span>}
-      {answered?.state === "unknown" && <span role="alert" className="text-xs text-warning">{UNKNOWN_WORDS}</span>}
+      {error && <span role="alert" className="text-body text-destructive">Not sent. Try again, or open the session.</span>}
+      {answered?.state === "late" && <span role="alert" className="text-body text-warning">{LATE_WORDS}</span>}
+      {answered?.state === "unknown" && <span role="alert" className="text-body text-warning">{UNKNOWN_WORDS}</span>}
       {closed ? <Button size="sm" variant="secondary" onClick={onOpen}>Open</Button> : choices.map((choice, index) => (
         <Button key={choice.id} size="sm" variant={ask.kind === "questions" || index > 0 ? "secondary" : "ghost"} busy={busy === choice.id}
           disabled={busy !== null && busy !== choice.id} onClick={() => { if (busy === null) void sendAnswer(open, choice).catch(() => {}); }}>{choice.label}</Button>

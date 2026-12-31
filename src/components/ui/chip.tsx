@@ -1,7 +1,7 @@
 import { forwardRef, type ButtonHTMLAttributes, type HTMLAttributes } from "react";
 import { cn } from "@/lib/cn";
 
-const chipClass = "inline-flex min-w-0 max-w-full items-center gap-1 rounded-[7px] bg-(--control) px-2 py-0.5 text-xs font-medium text-foreground";
+const chipClass = "inline-flex min-w-0 max-w-full items-center gap-1 rounded-[7px] bg-(--control) px-2 py-0.5 text-body font-medium text-foreground";
 
 /** A label only: plans and access descriptions confer no authority. Keep state in words. */
 export function Chip({ className, ...props }: HTMLAttributes<HTMLSpanElement>) {

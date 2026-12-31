@@ -268,7 +268,7 @@ function RunBoard({ run, lead, onShowChat, column }: { run: Run; lead: SessionEn
           : view === "map" ? <PieceMap run={run} selected={selected} onSelect={toggle} />
           : mergeBegan ? <MergeList run={run} selected={selected} onSelect={toggle} renderSlot={renderSlot} />
           : <PieceList run={run} selected={selected} editable={editable} busy={!!busy} refused={error?.piece} costOf={ledger.costOf} onSelect={toggle} onChange={change} renderSlot={renderSlot} />}
-        {view !== "list" && piece && !column && <div className="mt-4 border-t border-hairline pt-4"><h3 className="mb-3 text-sm font-medium">{numbers[piece.id]}. {piece.title}</h3><div ref={setSlot} className="scroll-mt-12" /></div>}
+        {view !== "list" && piece && !column && <div className="mt-4 border-t border-hairline pt-4"><h3 className="mb-3 text-body font-medium">{numbers[piece.id]}. {piece.title}</h3><div ref={setSlot} className="scroll-mt-12" /></div>}
         {mergeBegan && <MergeFootnote run={run} />}
       </Section>
       {merging && <FinalChecks run={run} />}
@@ -384,7 +384,7 @@ function LimitField({ label, value, min, max, step = 1, prefix, suffix, disabled
     if (draft.trim() !== "" && Number.isFinite(next) && next >= min && next <= max && next !== value) onSave(next);
   };
   return (
-    <label className="tx-field inline-flex h-7 items-center gap-1 rounded-[9px] px-2.5 text-xs">
+    <label className="tx-field inline-flex h-7 items-center gap-1 rounded-[9px] px-2.5 text-body">
       {prefix && <span className="text-muted-foreground">{prefix}</span>}
       {/* No stepper arrows, and as wide as what it holds. */}
       <input
@@ -426,7 +426,7 @@ function LimitsEditor({ run, busy, act }: { run: Run; busy: boolean; act: Act })
   const windows = usage?.windows ?? [];
   const line = (label: string, control: ReactNode) => <div className="contents"><span className="self-center text-muted-foreground">{label}</span><span>{control}</span></div>;
   return (
-    <div role="group" aria-label="Limits for this run" className="flex flex-col gap-3 pt-3 text-xs">
+    <div role="group" aria-label="Limits for this run" className="flex flex-col gap-3 pt-3 text-body">
       <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2">
         {line("Agents at once", <LimitField label="Agents at once in this run" value={limits.workers} min={1} max={50} disabled={busy} onSave={(workers) => save({ workers })} />)}
         {apiKey && line("API spend, at most", <CapLimitField label="Dollars this run may spend" value={limits.dollars} offLabel="No limit" offText="No limit" fallback={DEFAULTS.dollars} min={0.01} max={10000} step={0.01} prefix="$" disabled={busy} onSave={(dollars) => save({ dollars })} />)}
@@ -463,7 +463,7 @@ function RunProgress({ run, spend, unpriced, busy, act }: { run: Run; spend: num
           return <span key={piece.id} data-segment={done.has(piece.id) ? "settled" : group === "settled" ? "open" : group} title={piece.title} className="h-1 flex-1 rounded-full" />;
         })}
       </div>
-      <LimitsLine run={run} busy={busy} act={act} data-testid="run-budget"><span className="text-xs text-muted-foreground"><UsageText run={run} spend={spend} unpriced={unpriced} /></span></LimitsLine>
+      <LimitsLine run={run} busy={busy} act={act} data-testid="run-budget"><span className="text-support text-muted-foreground"><UsageText run={run} spend={spend} unpriced={unpriced} /></span></LimitsLine>
     </div>
   );
 }
@@ -553,8 +553,8 @@ function PlanSummary({ run, busy, act }: { run: Run; busy: boolean; act: Act }) 
         {
           label: "Changes", value: paths.length ? (
             <div data-testid="plan-paths">
-              <ul className="flex flex-col gap-0.5 font-mono text-xs leading-5">{shown.map((path) => <li key={path} className="break-words"><Unbroken text={path} /></li>)}</ul>
-              <p className="mt-1 text-xs text-muted-foreground">{shown.length < paths.length && <><Button variant="link" size="xs" className="h-auto px-0" onClick={() => setAll(true)}>Show {paths.length - shown.length} more</Button>. </>}No two pieces change the same file.</p>
+              <ul className="flex flex-col gap-0.5 font-mono text-code leading-5">{shown.map((path) => <li key={path} className="break-words"><Unbroken text={path} /></li>)}</ul>
+              <p className="mt-1 text-support text-muted-foreground">{shown.length < paths.length && <><Button variant="link" size="xs" className="h-auto px-0" onClick={() => setAll(true)}>Show {paths.length - shown.length} more</Button>. </>}No two pieces change the same file.</p>
             </div>
           ) : "No files. Every piece only reads.",
         },
@@ -574,7 +574,7 @@ function PlanSummary({ run, busy, act }: { run: Run; busy: boolean; act: Act }) 
 function MergeLine({ run }: { run: Run }) {
   if (run.state === "done") return null;
   return (
-    <p data-testid="merge-strip" className="mb-3 max-w-[70ch] text-xs text-muted-foreground">
+    <p data-testid="merge-strip" className="mb-3 max-w-[70ch] text-support text-muted-foreground">
       Merged one after the other into <span data-testid="merge-into" className={codeClass}>{run.merge?.into || "this session's branch"}</span>. After each, {run.integrationCheck ? <code className={cn(codeClass, "break-words")}><Unbroken text={run.integrationCheck} /></code> : "the project's own check, when it has one,"} must pass, or that merge is undone. Nothing is pushed.
     </p>
   );
@@ -589,7 +589,7 @@ function MergeFootnote({ run }: { run: Run }) {
     stopped && (stopped.state === "conflict" || stopped.state === "failed") ? `Your branch is at ${shortCommit(stopped.before)}, as it was before this merge was tried.` : null,
     run.state === "done" ? "The agents' branches stay until you clean them up." : null,
   ].filter(Boolean);
-  return said.length ? <p className="mt-2 px-1 text-xs text-muted-foreground" data-testid="run-footnote">{said.join(" ")}</p> : null;
+  return said.length ? <p className="mt-2 px-1 text-support text-muted-foreground" data-testid="run-footnote">{said.join(" ")}</p> : null;
 }
 
 /** The checks on the whole, once every piece is in: the check after a merge when it failed there, and each piece's commands run once more. */
@@ -614,7 +614,7 @@ function ChangedFiles({ files, open }: { files: ReturnType<typeof changedFiles>;
   const lines = files.some((file) => file.added != null || file.removed != null);
   return (
     <Section fold defaultOpen={open} title="Files changed" count={files.length} note={lines ? `+${sum("added")} −${sum("removed")}` : undefined} data-testid="run-changed-files">
-      <ul className="flex flex-col gap-1 font-mono text-xs">
+      <ul className="flex flex-col gap-1 font-mono text-code">
         {files.map((file) => (
           <li key={file.path} className="flex min-w-0 items-baseline gap-3">
             <span className="min-w-0 flex-1 break-words"><Unbroken text={file.path} /></span>
@@ -646,12 +646,12 @@ function RunEvents({ run, numbers, onSelect }: { run: Run; numbers: Record<strin
 function RunEventRow({ event, number, onSelect }: { event: RunEvent; number?: number; onSelect: (id: string) => void }) {
   useMinute();
   return (
-    <li className="flex min-w-0 items-baseline gap-3 text-sm" data-testid="run-event" data-step={event.step}>
-      <span className="w-10 shrink-0 text-xs text-faint tabular-nums" title={new Date(event.at).toLocaleString()}>{relativeTime(event.at)}</span>
+    <li className="flex min-w-0 items-baseline gap-3 text-body" data-testid="run-event" data-step={event.step}>
+      <span className="w-10 shrink-0 text-support text-faint tabular-nums" title={new Date(event.at).toLocaleString()}>{relativeTime(event.at)}</span>
       <span className="min-w-0 flex-1">
         <span>{AUTO_STEP_LABEL[event.step]}</span>
-        {event.piece && number != null && <Fragment>{", "}<Button variant="link" size="xs" className="h-auto px-0 text-sm" onClick={() => onSelect(event.piece!)}>piece {number}</Button></Fragment>}
-        <span className="block break-words text-xs text-muted-foreground"><Prose text={event.message} />{event.stuck && <> <Prose text={event.stuck} /></>}</span>
+        {event.piece && number != null && <Fragment>{", "}<Button variant="link" size="xs" className="h-auto px-0 text-body" onClick={() => onSelect(event.piece!)}>piece {number}</Button></Fragment>}
+        <span className="block break-words text-support text-muted-foreground"><Prose text={event.message} />{event.stuck && <> <Prose text={event.stuck} /></>}</span>
       </span>
     </li>
   );
@@ -682,15 +682,15 @@ function PlanForm({ run, busy, onCancel, onSave }: { run: Run; busy: boolean; on
   const [integrationCheck, setIntegrationCheck] = useState(run.integrationCheck ?? "");
   // "none" is No limit (PRO-335); empty follows the settings.
   const amount = (text: string): Cap | undefined => (text.trim().toLowerCase() === "none" ? "none" : text.trim() === "" || !Number.isFinite(Number(text)) || Number(text) < 0 ? undefined : Number(text));
-  const label = "flex flex-col gap-1.5 text-xs font-medium text-foreground";
+  const label = "flex flex-col gap-1.5 text-body font-medium text-foreground";
   const budget = run.limits ? run.budget : { points: amount(points), dollars: amount(dollars) };
   return (
     <form aria-label="Edit plan" className="tx-unfold flex flex-col gap-4" onKeyDown={(event) => { if (event.key === "Escape") onCancel(); }} onSubmit={(event) => { event.preventDefault(); onSave({ ...planOf(run), goal, budget, integrationCheck: integrationCheck.trim() || undefined }); }}>
       <label className={label}>Goal
-        <textarea autoFocus rows={2} className={cn(fieldClass, "resize-y text-lg font-semibold tracking-tight")} value={goal} onChange={(event) => setGoal(event.target.value)} />
+        <textarea autoFocus rows={2} className={cn(fieldClass, "resize-y text-heading")} value={goal} onChange={(event) => setGoal(event.target.value)} />
       </label>
       <label className={label}>Check after each merge
-        <input className={cn(fieldClass, "h-8 py-0 font-mono text-xs font-normal")} value={integrationCheck} placeholder="The project's own check command" onChange={(event) => setIntegrationCheck(event.target.value)} />
+        <input className={cn(fieldClass, "h-8 py-0 font-mono text-code font-normal")} value={integrationCheck} placeholder="The project's own check command" onChange={(event) => setIntegrationCheck(event.target.value)} />
         <span className="font-normal text-muted-foreground">A merge that fails it is undone.</span>
       </label>
       {/* A runtime with limits changes them in the line below; an older one knows only the plan's budget. */}
@@ -705,7 +705,7 @@ function PlanForm({ run, busy, onCancel, onSave }: { run: Run; busy: boolean; on
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">To change a piece, open it below.</p>
+        <p className="text-support text-muted-foreground">To change a piece, open it below.</p>
         <span className="flex gap-2">
           <Button variant="ghost" onClick={onCancel}>Cancel</Button>
           <Button type="submit" busy={busy} disabled={!goal.trim()}>Save plan</Button>
@@ -739,7 +739,7 @@ function useAskForPlan(session: SessionEntry, onShowChat: () => void) {
 function PlanAgain({ session, onShowChat }: { session: SessionEntry; onShowChat: () => void }) {
   const { ask, asking, error, able } = useAskForPlan(session, onShowChat);
   return <>
-    {error && <span role="alert" className="text-xs text-destructive">{error}</span>}
+    {error && <span role="alert" className="text-body text-destructive">{error}</span>}
     <Button variant="secondary" busy={asking} disabled={!able} title={able ? "Asks the main agent to write another plan" : "This session has no agent to ask."} onClick={() => void ask()}>Plan a new run</Button>
   </>;
 }
@@ -802,7 +802,7 @@ function NoRun({ session, onShowChat }: { session: SessionEntry; onShowChat: () 
       </Blank>
       {error && <Notice tone="failed" title="No run was made" onDismiss={() => setError(null)}>{error}</Notice>}
       <Section title="When it helps">
-        <ul className="flex flex-col gap-2 text-sm">
+        <ul className="flex flex-col gap-2 text-body">
           {SPLIT_WHEN.map(([split, line]) => (
             <li key={line} className="flex items-start gap-2.5">
               {split ? <Check aria-label="Helps" className="mt-0.5 size-4 shrink-0 text-success" /> : <X aria-label="Does not help" className="mt-0.5 size-4 shrink-0 text-faint" />}

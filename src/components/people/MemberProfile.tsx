@@ -16,7 +16,7 @@ function Photo({ member, className }: { member: OrganizationMember; className?: 
   const privacy = useDataPrivacy();
   const name = memberName(member);
   return (
-    <span className={cn("flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-veil-strong text-xs font-medium text-foreground", className)}>
+    <span className={cn("flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-veil-strong text-body font-medium text-foreground", className)}>
       {member.photoUrl && failedUrl !== member.photoUrl && !(privacy.enabled && externalImage(member.photoUrl))
         ? <PrivacyImage className="size-full object-cover" src={member.photoUrl} alt={name} referrerPolicy="no-referrer" onError={() => setFailedUrl(member.photoUrl!)} />
         : <span aria-hidden>{initials(name)}</span>}
@@ -56,11 +56,11 @@ export function MemberProfile({ member, online, open, onOpenChange, className, e
               <span data-testid="profile-presence" aria-label={online === undefined ? "Presence unavailable" : online ? "Online" : "Offline"} className={cn("absolute bottom-0 right-0 size-2.5 rounded-full ring-2 ring-popover", online ? "bg-add" : "bg-muted-foreground/30")} />
             </span>
             <div className="min-w-0">
-              <p className="break-words text-sm font-medium">{name}</p>
-              {about && <p className="text-xs text-muted-foreground">{about}</p>}
+              <p className="break-words text-body font-medium">{name}</p>
+              {about && <p className="text-support text-muted-foreground">{about}</p>}
             </div>
           </div>
-          {member.email && <p className="mt-3 break-all select-text text-xs">{member.email}</p>}
+          {member.email && <p className="mt-3 break-all select-text text-body">{member.email}</p>}
           <SharedSlotsSection userId={member.userId} name={name} />
           {extra}
         </Popover.Content>

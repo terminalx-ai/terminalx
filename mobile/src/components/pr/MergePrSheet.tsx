@@ -4,6 +4,7 @@
  * Allows Drivers to pick Merge / Squash / Rebase strategy, toggle Merge
  * Autopilot (`pr.setAutopilot`), and confirm merging (`pr.merge`).
  */
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -371,7 +372,7 @@ const styles = StyleSheet.create({
   },
   headerMeta: { flex: 1, minWidth: 0 },
   title: { fontSize: 16, fontWeight: "600" },
-  subtitle: { fontSize: 12, fontFamily: MONO_FONT, marginTop: 1 },
+  subtitle: { ...typography.code, fontFamily: MONO_FONT, marginTop: 1 },
   iconBtn: {
     width: 34,
     height: 34,
@@ -390,10 +391,10 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
   },
-  warningText: { flex: 1, fontSize: 13, lineHeight: 18 },
-  errorText: { flex: 1, fontSize: 13, fontWeight: "500" },
+  warningText: { flex: 1, ...typography.body },
+  errorText: { flex: 1, ...typography.body, fontWeight: "500" },
   section: { gap: 8 },
-  eyebrow: { fontSize: 12, fontWeight: "600" },
+  eyebrow: { ...typography.support, fontWeight: "600" },
   strategyCard: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -413,8 +414,8 @@ const styles = StyleSheet.create({
   },
   radioInner: { width: 8, height: 8, borderRadius: 4 },
   strategyCopy: { flex: 1, minWidth: 0, gap: 2 },
-  strategyTitle: { fontSize: 13, fontWeight: "600" },
-  strategyDesc: { fontSize: 12, lineHeight: 17 },
+  strategyTitle: { ...typography.body, fontWeight: "600" },
+  strategyDesc: { ...typography.support },
   autopilotCard: {
     flexDirection: "row",
     alignItems: "center",
@@ -464,7 +465,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  cancelText: { fontSize: 15, fontWeight: "600" },
+  cancelText: { ...typography.body, fontWeight: "600" },
   confirmBtn: {
     flex: 1,
     minHeight: 44,
@@ -475,5 +476,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 7,
   },
-  confirmText: { fontSize: 15, fontWeight: "600" },
+  confirmText: { ...typography.body, fontWeight: "600" },
 });

@@ -126,7 +126,7 @@ function MediaItem({ path, context }: { path: string; context: ChatLinkContext }
               <PrivacyImage src={shown.src} alt={name} className="max-h-96 max-w-full rounded-lg object-contain hairline" />
             </button>
           )}
-          <figcaption className="mt-1 truncate text-xs text-faint" title={isDataUrl ? undefined : path}>
+          <figcaption className="mt-1 truncate text-support text-faint" title={isDataUrl ? undefined : path}>
             {shown.kind === "video" || shown.kind === "audio" ? (
               <button
                 type="button"

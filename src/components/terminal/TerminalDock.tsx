@@ -63,7 +63,7 @@ export type DockDrawer = {
 /** Stands where a shell would be while its one screen is drawn in the dock's other place. */
 function ShellElsewhere({ title, place, onShowHere }: { title: string; place: DockPlace; onShowHere: () => void }) {
   return (
-    <div data-testid="terminal-elsewhere" className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-xs text-muted-foreground">
+    <div data-testid="terminal-elsewhere" className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-support text-muted-foreground">
       <p>{title} is shown {place === "drawer" ? "in the drawer under the chat" : "in the right panel"}.</p>
       <Button size="xs" variant="outline" onClick={onShowHere}>Show here</Button>
     </div>
@@ -386,7 +386,7 @@ export function TerminalDock({
       {open && (
         <div className="relative min-h-0 flex-1">
           {error && (
-            <p role="alert" className="px-3 py-2 text-xs text-destructive">
+            <p role="alert" className="px-3 py-2 text-dense text-destructive">
               {error}
             </p>
           )}
@@ -428,7 +428,7 @@ export function TerminalDock({
                   ? <TerminalView id={pane.id} visible={drawer.open && visible} focused={drawer.open && isPrimary} redraw={false} shell />
                   : <TerminalView id={pane.id} visible={visible} focused={isPrimary} redraw={false} moveToTab />}
                 {pane.exited && isHere(pane.id) && (
-                  <span className="absolute bottom-2.5 left-3 rounded-[8px] bg-popover px-2.5 py-1 text-2xs text-muted-foreground shadow-elevated hairline">
+                  <span className="absolute bottom-2.5 left-3 rounded-[8px] bg-popover px-2.5 py-1 text-support text-muted-foreground shadow-elevated hairline">
                     Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
                   </span>
                 )}
@@ -451,12 +451,12 @@ function DockRun({ sessionId, cwd, actions, runs }: { sessionId: string; cwd: st
   const runKeys = joinKeycaps(useShortcutKeys("session.runAction"));
   if (!actions.length) {
     return <div className="flex h-full flex-col gap-2 overflow-auto px-3.5 py-3 scrollbar-thin" data-testid="run-empty">
-      <h3 className="text-2xs font-medium text-faint">Run</h3>
-      <p className="text-xs text-muted-foreground">No run script yet. Add one in <span className="text-foreground">{RUN_ACTIONS_PLACE}</span>: it starts the project's dev server or app{runKeys ? <>, and {runKeys} runs it</> : null}.</p>
+      <h3 className="text-support font-medium text-faint">Run</h3>
+      <p className="text-support text-muted-foreground">No run script yet. Add one in <span className="text-foreground">{RUN_ACTIONS_PLACE}</span>: it starts the project's dev server or app{runKeys ? <>, and {runKeys} runs it</> : null}.</p>
     </div>;
   }
   return <div className="flex h-full flex-col gap-2 overflow-auto px-3.5 py-3 scrollbar-thin" data-testid="run-pane">
-    <h3 className="text-2xs font-medium text-faint">Run</h3>
+    <h3 className="text-support font-medium text-faint">Run</h3>
     <ul className="flex flex-col gap-1.5">
       {actions.map((action) => {
         const run = runs.get(action.id);
@@ -465,10 +465,10 @@ function DockRun({ sessionId, cwd, actions, runs }: { sessionId: string; cwd: st
         return <li key={action.id} data-action-id={action.id} className="tx-quiet flex min-w-0 items-center gap-2.5 rounded-xl px-3 py-2">
           <RepositoryIcon value={action.icon} />
           <div className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-xs text-foreground">{action.name}</span>
-            <code className="truncate font-mono text-2xs text-muted-foreground" title={action.command}>{action.command}</code>
+            <span className="truncate text-dense text-foreground">{action.name}</span>
+            <code className="truncate font-mono text-support text-muted-foreground" title={action.command}>{action.command}</code>
           </div>
-          {state && <span className={cn("shrink-0 text-2xs", running ? "text-add" : run?.exitCode ? "text-destructive" : "text-faint")}>{state}</span>}
+          {state && <span className={cn("shrink-0 text-support", running ? "text-add" : run?.exitCode ? "text-destructive" : "text-faint")}>{state}</span>}
           {run && <Button size="xs" variant="ghost" onClick={() => selectSessionTab(sessionId, { kind: "terminal", id: run.paneId })}>Show</Button>}
           <Button size="xs" variant="outline" onClick={() => void startAction({ id: sessionId, cwd }, action, { restart: running && !action.concurrent })}>
             {running && !action.concurrent ? "Restart" : "Run"}

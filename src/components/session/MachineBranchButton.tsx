@@ -241,7 +241,7 @@ export function MachineDiffSize({ branch, className }: { branch: MachineBranch; 
   const { diff, currentBranch } = branch;
   if (branch.diffNeedsUpdate) {
     const notice = `Update ${branch.input.machineName} for diff totals`;
-    return <span role="status" className={className}><span className="max-w-48 truncate text-xs text-warning" title={notice}>{notice}</span></span>;
+    return <span role="status" className={className}><span className="max-w-48 truncate text-body text-warning" title={notice}>{notice}</span></span>;
   }
   if (!diff || (!diff.additions && !diff.deletions)) return null;
   return (
@@ -440,7 +440,7 @@ export function MachineBranchButton({ branch, workspace, keysOnly = false }: { b
   const hasGitFeedback = !!(failure || running || pending);
   const showGitStep = !!snapshot && (snapshot.state !== "merged" || hasGitFeedback);
   // Without the button, what a key's action does shows on its own line; one that failed is an error over the app.
-  const keyLine = !error && (notice ?? running) && <span role="status" className="max-w-48 truncate text-xs text-muted-foreground" title={notice ?? running ?? undefined}>{notice ?? running}</span>;
+  const keyLine = !error && (notice ?? running) && <span role="status" className="max-w-48 truncate text-support text-muted-foreground" title={notice ?? running ?? undefined}>{notice ?? running}</span>;
   if (keysOnly ? !pending && !keyLine : !showGitStep && !workspace && !hasGitFeedback) return null;
   const where = `Runs on ${machineName} with its Git sign-in.`;
   const tooltip = snapshot
@@ -460,8 +460,8 @@ export function MachineBranchButton({ branch, workspace, keysOnly = false }: { b
               {where}
             </DialogDescription>
           </DialogHeader>
-          {needsMessage && <label className="block text-sm font-medium">{pending?.action === "createPr" ? "PR title" : "Commit message"}<input autoFocus className="tx-field mt-1.5 h-9 w-full rounded-[10px] bg-transparent px-3 text-sm font-normal outline-none" value={message} onChange={(event) => setMessage(event.target.value)} /></label>}
-          {pending?.action === "createPr" && <label className="mt-3 block text-sm font-medium">Description<textarea className="tx-field mt-1.5 min-h-24 w-full rounded-[10px] bg-transparent px-3 py-2 text-sm font-normal outline-none" value={body} onChange={(event) => setBody(event.target.value)} /></label>}
+          {needsMessage && <label className="block text-body font-medium">{pending?.action === "createPr" ? "PR title" : "Commit message"}<input autoFocus className="tx-field mt-1.5 h-9 w-full rounded-[10px] bg-transparent px-3 text-body font-normal outline-none" value={message} onChange={(event) => setMessage(event.target.value)} /></label>}
+          {pending?.action === "createPr" && <label className="mt-3 block text-body font-medium">Description<textarea className="tx-field mt-1.5 min-h-24 w-full rounded-[10px] bg-transparent px-3 py-2 text-body font-normal outline-none" value={body} onChange={(event) => setBody(event.target.value)} /></label>}
           <DialogFooter>
             <Button variant="ghost" onClick={() => setPending(null)}>Cancel</Button>
             <Button disabled={!pending || (needsMessage && !message.trim())} onClick={() => {
@@ -488,7 +488,7 @@ export function MachineBranchButton({ branch, workspace, keysOnly = false }: { b
           <DropdownMenuContent align="end">
             {showGitStep && (Object.entries(BRANCH_ACTIONS) as [BranchAction, typeof BRANCH_ACTIONS[BranchAction]][]).map(([action, definition]) => (
               <DropdownMenuItem key={action} disabled={!enabled(action) || !!pending} onSelect={() => void prepare(action)}>
-                {action === "resolveConflicts" && snapshot.state === "diverged" ? BRANCH_STATES.diverged.label : definition.label}{definition.shortcut && <span className="ml-auto pl-4 text-xs text-muted-foreground">{joinKeycaps(keycaps(definition.shortcut))}</span>}
+                {action === "resolveConflicts" && snapshot.state === "diverged" ? BRANCH_STATES.diverged.label : definition.label}{definition.shortcut && <span className="ml-auto pl-4 text-support text-muted-foreground">{joinKeycaps(keycaps(definition.shortcut))}</span>}
               </DropdownMenuItem>
             ))}
             {showGitStep && <DropdownMenuSeparator />}
@@ -502,8 +502,8 @@ export function MachineBranchButton({ branch, workspace, keysOnly = false }: { b
           </DropdownMenuContent>
         </DropdownMenu>
       </div>}
-      {failure ? <span role="alert" className="max-w-48 truncate text-xs text-destructive" title={failure}>{failure}</span>
-        : notice && <span role="status" className="max-w-48 truncate text-xs text-muted-foreground" title={notice}>{notice}</span>}
+      {failure ? <span role="alert" className="max-w-48 truncate text-body text-destructive" title={failure}>{failure}</span>
+        : notice && <span role="status" className="max-w-48 truncate text-support text-muted-foreground" title={notice}>{notice}</span>}
       {question}
     </div>
   );

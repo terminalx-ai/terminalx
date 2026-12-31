@@ -98,8 +98,8 @@ export function ProjectOverview({ path }: { path: string }) {
           lead={<>
             {identity?.repo
               ? <button type="button" onClick={() => void openExternalWebUrl(`https://github.com/${identity.repo}`)} className="rounded hover:text-foreground">github.com/{identity.repo}</button>
-              : <span className="break-all font-mono text-xs" title={path}>{homeShort(path, home)}</span>}
-            {overview?.defaultBranch && <> · <span className="font-mono text-xs">{overview.defaultBranch}</span></>}
+              : <span className="break-all font-mono text-code" title={path}>{homeShort(path, home)}</span>}
+            {overview?.defaultBranch && <> · <span className="font-mono text-code">{overview.defaultBranch}</span></>}
           </>}
           actions={<>
             <Button variant="ghost" onClick={() => requestProjectSettings(path, "general")}><Settings />Settings</Button>
@@ -131,7 +131,7 @@ export function ProjectOverview({ path }: { path: string }) {
             <Rows label="Open pull requests">{open.map((pr) => <PrRow key={pr.number} pr={pr} />)}</Rows>
           </Section>
         )}
-        {overview?.pullRequestNote && <p className="text-xs text-muted-foreground">{overview.pullRequestNote}</p>}
+        {overview?.pullRequestNote && <p className="text-support text-muted-foreground">{overview.pullRequestNote}</p>}
 
         <div className="flex flex-col gap-3">
           {overview && overview.branches.length > 0 && (
@@ -155,10 +155,10 @@ export function ProjectOverview({ path }: { path: string }) {
                         <li key={person.email} className="grid grid-cols-[minmax(0,11rem)_minmax(0,1fr)_auto] items-center gap-5 py-2">
                           <span className="flex min-w-0 items-center gap-2.5">
                             <Avatar login={person.login} name={person.name} />
-                            <span className="truncate text-sm text-foreground" title={person.email}>{person.name}</span>
+                            <span className="truncate text-body text-foreground" title={person.email}>{person.name}</span>
                           </span>
                           <ActivityStrip days={person.days} tone={STRIP[index % STRIP.length]} />
-                          <span className="text-right text-xs tabular-nums text-muted-foreground">{count(person.commits, "commit")}</span>
+                          <span className="text-right text-support tabular-nums text-muted-foreground">{count(person.commits, "commit")}</span>
                         </li>
                       ))}
                     </ul>
@@ -201,7 +201,7 @@ function Avatar({ login, name }: { login: string | null; name: string }) {
     return <PrivacyImage src={githubAvatarUrl(login, 24)} alt="" onError={() => setFailed(true)} className="size-6 shrink-0 rounded-full bg-well" />;
   }
   const initials = name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]!.toUpperCase()).join("") || "?";
-  return <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-veil-strong text-xs font-medium text-muted-foreground">{initials}</span>;
+  return <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-veil-strong text-body font-medium text-muted-foreground">{initials}</span>;
 }
 
 /** Commits a day over two weeks, today at the right: a dot a day, brighter for more. */

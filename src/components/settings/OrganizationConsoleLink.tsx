@@ -25,12 +25,12 @@ export function OrganizationConsoleLink({ organizationId, organizationName, memb
   return (
     <div className="tx-quiet flex flex-wrap items-start justify-between gap-3 rounded-lg p-3" data-testid="organization-console-link">
       <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium">API keys and webhooks</div>
-        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+        <div className="text-body font-medium">API keys and webhooks</div>
+        <p className="mt-1 text-support leading-relaxed text-muted-foreground">
           Integration keys for the public API and webhook endpoints of {organizationName} are managed in the web console.
         </p>
         {error && (
-          <p role="alert" className="mt-2 text-xs text-destructive">
+          <p role="alert" className="mt-2 text-body text-destructive">
             {error}
           </p>
         )}

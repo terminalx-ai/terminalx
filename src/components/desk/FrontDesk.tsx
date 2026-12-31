@@ -221,7 +221,7 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
   const again = unread.length > 0 && <Button variant="link" size="xs" className="h-auto px-0" onClick={lookAgain}><RotateCw aria-hidden />Look again</Button>;
   const going = working > 0 && (
     <button type="button" data-testid="desk-working" onClick={openAgents}
-      className="tx-pressable group flex w-fit items-center gap-2 rounded-lg px-2 py-1 text-xs text-muted-foreground outline-none hover:bg-(--control) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
+      className="tx-pressable group flex w-fit items-center gap-2 rounded-lg px-2 py-1 text-body text-muted-foreground outline-none hover:bg-(--control) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
       <StatusPinwheel state="working" decorative />
       <span>{working} working</span>
       <ChevronRight aria-hidden className="size-3.5 text-faint" />
@@ -238,25 +238,25 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
           calm && "pt-[18vh] @max-[520px]:pt-[10vh] [@media(max-height:640px)]:pt-6")}>
           {calm ? <>
             {greeting}
-            <div className="mt-2 flex flex-col items-center gap-1 text-center text-sm text-muted-foreground" data-testid="desk-words">
+            <div className="mt-2 flex flex-col items-center gap-1 text-center text-body text-muted-foreground" data-testid="desk-words">
               <div aria-live="polite" className="min-h-5">{!blank && (words.title || loading) && <p key={words.title} className="tx-appear">{words.title ? [words.title, words.note].filter(Boolean).join(". ").replace(/\.?$/, ".") : title}</p>}</div>
               {again}
               {going}
             </div>
           </> : (
             <header className="mb-6 flex flex-col gap-1.5 [@media(max-height:640px)]:mb-1" data-testid="desk-words">
-              <div aria-live="polite"><h1 key={title} className="tx-appear text-2xl font-semibold tracking-tight text-balance text-foreground [@media(max-height:640px)]:text-base">{title}</h1></div>
-              {(words.note || again) && <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">{words.note}{again}</p>}
+              <div aria-live="polite"><h1 key={title} className="tx-appear text-title text-balance text-foreground [@media(max-height:640px)]:text-heading">{title}</h1></div>
+              {(words.note || again) && <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-muted-foreground">{words.note}{again}</p>}
               {/* Its place is kept while the work itself is in sight: a line that came and went would move the rows. */}
               {toLookAt && rows.length > 0 && (
                 <button type="button" onClick={() => readyPart.current?.scrollIntoView?.({ block: "nearest" })} aria-hidden={!below.ready} tabIndex={below.ready ? undefined : -1}
-                  className={cn("w-fit rounded-md text-start text-sm text-muted-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45 [@media(max-height:640px)]:hidden", !below.ready && "invisible")}>{toLookAt}</button>
+                  className={cn("w-fit rounded-md text-start text-body text-muted-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45 [@media(max-height:640px)]:hidden", !below.ready && "invisible")}>{toLookAt}</button>
               )}
             </header>
           )}
           {rows.length > 0 && <Suspense fallback={null}>
             <section aria-label="Needs you" data-testid="desk-needs-you" className="mb-8">
-              <h2 className={cn("mb-1 text-sm font-medium transition-colors duration-[160ms] [@media(max-height:640px)]:sr-only", things.length ? "text-warning" : "text-muted-foreground")}>Needs you</h2>
+              <h2 className={cn("mb-1 text-body font-medium transition-colors duration-[160ms] [@media(max-height:640px)]:sr-only", things.length ? "text-warning" : "text-muted-foreground")}>Needs you</h2>
               <ul {...queue.list}>
                 {shown.map((row) => <DeskRow key={row.id} thing={row.thing} goneAt={row.goneAt} closing={row.closingAt !== undefined} folded={!open.has(row.id)} context={context} still={queue.still} moved={queue.moved}
                   unfolded={unfolded.has(row.id)} onUnfold={() => unfold(row.id)}
@@ -267,7 +267,7 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
           </Suspense>}
           {work.rows.length > 0 && <Suspense fallback={null}>
             <section ref={readyPart} aria-label="Ready to review" data-testid="desk-ready" className="mb-8">
-              <h2 className="mb-1 text-sm font-medium text-foreground">Ready to review</h2>
+              <h2 className="mb-1 text-body font-medium text-foreground">Ready to review</h2>
               <ul {...work.list}>
                 {finished.map((entry, index) => <ReadyRow key={entry.id} thing={entry.thing} further={index >= READY_SHOWN} goneAt={entry.goneAt} closing={entry.closingAt !== undefined} context={context} onMerged={(number, late) => { setMerged((before) => new Map([...before, [entry.id, number]])); if (!late) next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }} />)}
               </ul>

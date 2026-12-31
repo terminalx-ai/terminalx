@@ -191,8 +191,8 @@ const ImageViewerHost = lazy(() => import("@/components/ui/ImageViewer").then((m
 const GENERAL_SETTINGS_TAB: SettingsTab = "general";
 const SettingsPage = lazy(() => import("@/components/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
 const statusBarFallback = <div aria-hidden className="h-(--chrome-bar-h) shrink-0 bg-transparent" />;
-const viewFallback = <div className="tx-late flex min-h-0 flex-1 select-none items-center justify-center text-xs text-faint">Loading…</div>;
-const settingsModalFallback = <div className="fixed inset-0 z-(--z-dialog) flex select-none items-center justify-center bg-(--scrim)"><span className="tx-late text-xs text-faint">Loading…</span></div>;
+const viewFallback = <div className="tx-late flex min-h-0 flex-1 select-none items-center justify-center text-support text-faint">Loading…</div>;
+const settingsModalFallback = <div className="fixed inset-0 z-(--z-dialog) flex select-none items-center justify-center bg-(--scrim)"><span className="tx-late text-support text-faint">Loading…</span></div>;
 
 /**
  * The main slot: as tall as the window row it sits in and never taller. What
@@ -931,7 +931,7 @@ function UnselectedWorkspace({
           )}
           {(!sidebarOpen || (!startScreen && view !== "welcome")) && <NavigationButtons />}
           {/* The dashboard draws its own title, so the strip stays quiet for it. */}
-          <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium tracking-tight text-muted-foreground/90">
+          <span className="min-w-0 flex-1 truncate px-1 text-body font-medium tracking-tight text-muted-foreground/90">
             {view === "issues"
               ? "Issues"
               : view === "agents" || view === "portfolio" || view === "skills" || view === "project" || view === "projectSetup" || view === "bots" || view === "plans" || view === "automations" || view === "cloud"

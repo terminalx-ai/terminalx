@@ -19,13 +19,13 @@ export function CloudGeneralAccessControls({ mode, pending, everyone, editable, 
   const selected = pending ?? mode;
   return (
     <section className="flex flex-col gap-1.5" aria-labelledby={heading}>
-      <h3 id={heading} className="text-sm font-medium">General access</h3>
+      <h3 id={heading} className="text-body font-medium">General access</h3>
       <div className="flex flex-wrap items-center gap-2">
         {editable ? (
           <OnyxSelect
             variant="pill"
             aria-label="General access"
-            className="h-8 max-w-full rounded-[10px] px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="h-8 max-w-full rounded-[10px] px-2.5 text-body focus-visible:ring-2 focus-visible:ring-ring/50"
             value={selected}
             disabled={disabled}
             onValueChange={(value) => onChoose(value === "organisation" ? "organisation" : "invited_only")}

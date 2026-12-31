@@ -77,10 +77,10 @@ export function ProjectTemplatesSettings() {
             Add a template from a folder…
           </Button>}
         >
-          {error && <p role="alert" className="mb-2 text-xs text-destructive">{error}</p>}
-          {notice && <p role="status" className="mb-2 text-xs text-muted-foreground">{notice}</p>}
+          {error && <p role="alert" className="mb-2 text-body text-destructive">{error}</p>}
+          {notice && <p role="status" className="mb-2 text-support text-muted-foreground">{notice}</p>}
           {templates === null && !error ? (
-            <p role="status" className="tx-late flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark decorative /> Loading templates…</p>
+            <p role="status" className="tx-late flex items-center gap-2 text-support text-muted-foreground"><ProcessingMark decorative /> Loading templates…</p>
           ) : own.length ? (
             <Rows label="Your templates">
               {own.map((template) => (
@@ -95,7 +95,7 @@ export function ProjectTemplatesSettings() {
                 />
               ))}
             </Rows>
-          ) : <p className="text-xs text-muted-foreground">None of your own yet. Add a folder to start new projects with its files.</p>}
+          ) : <p className="text-support text-muted-foreground">None of your own yet. Add a folder to start new projects with its files.</p>}
         </Section>
         {builtIn.length > 0 && (
           <Section title="Built in">
@@ -108,7 +108,7 @@ export function ProjectTemplatesSettings() {
           </Section>
         )}
         <Section fold title="What is copied from a folder">
-          <ul className="max-w-[70ch] list-disc space-y-1 ps-4 text-xs text-muted-foreground">
+          <ul className="max-w-[70ch] list-disc space-y-1 ps-4 text-support text-muted-foreground">
             <li>The folder is read each time, so changing it changes what the next project gets.</li>
             <li>In a Git repository, only the files Git would commit there, without submodules or nested repositories.</li>
             <li>Anywhere else, everything except .git, node_modules, .venv, target and dist.</li>

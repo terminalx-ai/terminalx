@@ -365,7 +365,7 @@ export function AgentDashboard() {
       ownerCell: isCloudDashboardSession(session) ? (session.ownerId
         ? <OwnerProfile orgId={session.orgId} userId={session.ownerId} name={showPresence ? ownerName : owners.get(session.ownerId) ?? "Owner unavailable"} photoUrl={showPresence ? owner?.photoUrl : undefined} avatarOnly={showPresence} />
         : "Owner unavailable") : undefined,
-      locationCell: showPresence ? <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><Cloud aria-hidden className="size-[13px] shrink-0 text-info" /><span className="min-w-0 truncate">Cloud</span><PresenceFaces orgId={session.orgId} workspaceId={session.workspaceId} quiet /></span> : undefined,
+      locationCell: showPresence ? <span className="flex min-w-0 items-center gap-1.5 text-support text-muted-foreground"><Cloud aria-hidden className="size-[13px] shrink-0 text-info" /><span className="min-w-0 truncate">Cloud</span><PresenceFaces orgId={session.orgId} workspaceId={session.workspaceId} quiet /></span> : undefined,
       // A cloud row's last activity is its workspace's own lastActivityAt and nothing else:
       // absent or invalid stays unknown rather than borrowing another time (docs/PHASE2-PRESENCE-UI.md).
       updated: isCloudDashboardSession(session) ? cloudLastActive(catalog.orgs[session.orgId]?.workspaces.find((item) => item.workspace.id === session.workspaceId)?.workspace.lastActivityAt) : session.lastMessageAt ?? session.modified,
@@ -596,7 +596,7 @@ export function AgentDashboard() {
           {ticketsOnly && (allTickets.earlier > 0 || earlierDays) && <Button variant="link" size="xs" className="px-0" aria-pressed={earlierDays} onClick={() => setEarlierDays((on) => !on)}>{earlierDays ? "Only today" : `${allTickets.earlier} from earlier days`}</Button>}
         </TicketDay>}
         {hiddenWorkingAutomations && !ticketsOnly && archived !== "only" && (
-          <p className="text-xs text-muted-foreground">An automation is working too, and is hidden. <Button variant="link" size="xs" className="h-auto px-0" onClick={() => setFilters((f) => ({ ...f, automations: "show" }))}>Show automations</Button></p>
+          <p className="text-support text-muted-foreground">An automation is working too, and is hidden. <Button variant="link" size="xs" className="h-auto px-0" onClick={() => setFilters((f) => ({ ...f, automations: "show" }))}>Show automations</Button></p>
         )}
       </div>
       {preferences.view === "table" && !nothingYet ? (
@@ -697,7 +697,7 @@ function PlaceItem({ label, icon, mark, count, selected, onSelect }: { label: st
       {icon}
       <span className="min-w-0 truncate">{label}</span>
       {mark}
-      <span className="ml-auto flex items-center gap-1.5 text-2xs text-faint tabular-nums">
+      <span className="ml-auto flex items-center gap-1.5 text-support text-faint tabular-nums">
         {count}
         <Check aria-hidden className={cn("size-3.5", !selected && "invisible")} />
       </span>

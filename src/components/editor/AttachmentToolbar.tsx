@@ -84,14 +84,14 @@ export function AttachmentToolbar({ path, name, sentAt, markdown = false, viewMo
   return (
     <div className="shrink-0" data-testid="attachment-toolbar">
       <div className="@container/editor-toolbar h-8 border-b border-hairline bg-card" data-testid="editor-toolbar">
-        <div className="flex h-full items-center gap-1.5 overflow-x-auto px-2.5 text-xs scrollbar-thin">
+        <div className="flex h-full items-center gap-1.5 overflow-x-auto px-2.5 text-body scrollbar-thin">
           <Paperclip aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="flex min-w-0 flex-1 overflow-hidden font-mono text-xs text-faint" title={path} data-testid="attachment-path">
+          <span className="flex min-w-0 flex-1 overflow-hidden font-mono text-code text-faint" title={path} data-testid="attachment-path">
             <span className="truncate">{shown.slice(0, slash)}</span>
             <span className="min-w-0 max-w-full shrink-0 truncate">{shown.slice(slash)}</span>
           </span>
           {sent && (
-            <span className="hidden shrink-0 rounded-[10px] bg-veil-raised px-1.5 py-px text-xs whitespace-nowrap text-muted-foreground @min-[600px]/editor-toolbar:inline" data-testid="attachment-sent">
+            <span className="hidden shrink-0 rounded-[10px] bg-veil-raised px-1.5 py-px text-support whitespace-nowrap text-muted-foreground @min-[600px]/editor-toolbar:inline" data-testid="attachment-sent">
               {sent}
             </span>
           )}
@@ -133,7 +133,7 @@ export function AttachmentToolbar({ path, name, sentAt, markdown = false, viewMo
           </span>
         </div>
       </div>
-      {error && <p role="alert" className="border-b border-hairline px-3 py-1.5 text-xs text-destructive" data-testid="attachment-error">{error}</p>}
+      {error && <p role="alert" className="border-b border-hairline px-3 py-1.5 text-body text-destructive" data-testid="attachment-error">{error}</p>}
       <span className="sr-only" role="status">{done === "copied" ? "Copied" : done === "saved" ? `Saved a copy of ${name}` : ""}</span>
     </div>
   );

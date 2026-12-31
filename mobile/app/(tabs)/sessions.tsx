@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, AppState, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -1485,18 +1486,18 @@ const styles = StyleSheet.create({
   unifiedIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   unifiedSubtitle: { flexDirection: "row", alignItems: "center", gap: 5 },
   unifiedDot: { width: 7, height: 7, borderRadius: 3.5 },
-  unifiedSubtitleText: { flexShrink: 1, fontSize: 13, fontVariant: ["tabular-nums"] },
+  unifiedSubtitleText: { flexShrink: 1, ...typography.support, fontVariant: ["tabular-nums"] },
   chip: { alignSelf: "flex-start", minHeight: 32, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 10, paddingLeft: 12, paddingRight: 9 },
-  chipText: { fontSize: 15, fontWeight: "500" },
+  chipText: { ...typography.body, fontWeight: "500" },
   newWrap: { position: "absolute", right: 16, zIndex: 15 },
   search: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, borderRadius: 12, paddingHorizontal: 12 },
   searchInput: { flex: 1, fontSize: 16, paddingVertical: 8 },
   // A section's name over its card, in sentence case.
-  section: { fontSize: 15, fontWeight: "600", marginTop: 8, marginBottom: 8, marginHorizontal: 20 },
+  section: { ...typography.heading, fontWeight: "600", marginTop: 8, marginBottom: 8, marginHorizontal: 20 },
   sectionLine: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 32, marginTop: 6, marginBottom: 6, marginHorizontal: 20 },
   sectionPressed: { opacity: 0.65 },
   sectionText: { marginTop: 0, marginBottom: 0, marginHorizontal: 0, flexShrink: 1 },
-  sectionCount: { fontSize: 13, fontWeight: "400", fontVariant: ["tabular-nums"] },
+  sectionCount: { ...typography.support, fontWeight: "400", fontVariant: ["tabular-nums"] },
   // A cloud row sits in the card its section's other rows do.
   cloudRow: { marginHorizontal: 16 },
   sectionGap: { height: 10 },
@@ -1515,9 +1516,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  toastText: { flex: 1, fontSize: 13, fontWeight: "500" },
+  toastText: { flex: 1, ...typography.body, fontWeight: "500" },
   toastAction: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
-  toastActionText: { fontSize: 13, fontWeight: "600" },
+  toastActionText: { ...typography.body, fontWeight: "600" },
 });
 
 // Laid out again when the text size changes while the app is open (PRO-601).

@@ -6,6 +6,7 @@
  * - `"actions"` mode: Rename (`fs.rename`), Delete with confirmation (`fs.delete`),
  *   and Share / export via React Native `Share` safely guarded for tests.
  */
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -467,8 +468,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerMeta: { flex: 1, minWidth: 0 },
-  title: { fontSize: 15, fontWeight: "600", fontFamily: MONO_FONT },
-  subtitle: { fontSize: 12, fontFamily: MONO_FONT, marginTop: 1 },
+  title: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
+  subtitle: { ...typography.code, fontFamily: MONO_FONT, marginTop: 1 },
   iconBtn: {
     width: 34,
     height: 34,
@@ -480,7 +481,7 @@ const styles = StyleSheet.create({
   body: { flex: 1 },
   content: { padding: 16, gap: 14, paddingBottom: 32 },
   errorBox: { padding: 11, borderRadius: 12, borderWidth: 1 },
-  errorText: { fontSize: 13, fontWeight: "500" },
+  errorText: { ...typography.dense, fontWeight: "500" },
   segmentBar: {
     flexDirection: "row",
     gap: 6,
@@ -499,9 +500,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  segmentText: { fontSize: 13, fontWeight: "600" },
+  segmentText: { ...typography.dense, fontWeight: "600" },
   field: { gap: 6 },
-  label: { fontSize: 12, fontWeight: "600" },
+  label: { ...typography.support, fontWeight: "600" },
   input: {
     minHeight: 42,
     paddingHorizontal: 12,
@@ -528,7 +529,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 16,
   },
-  primaryBtnText: { fontSize: 15, fontWeight: "600" },
+  primaryBtnText: { ...typography.body, fontWeight: "600" },
   actionCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -541,7 +542,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 13,
   },
-  actionRowText: { fontSize: 15, fontWeight: "500" },
+  actionRowText: { ...typography.body, fontWeight: "500" },
   renameCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -557,7 +558,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  secondaryBtnText: { fontSize: 13, fontWeight: "600" },
+  secondaryBtnText: { ...typography.support, fontWeight: "600" },
   saveRenameBtn: {
     flex: 1,
     minHeight: 40,
@@ -571,8 +572,8 @@ const styles = StyleSheet.create({
     padding: 13,
     gap: 10,
   },
-  deleteTitle: { fontSize: 15, fontWeight: "600" },
-  deleteBody: { fontSize: 13, lineHeight: 18 },
+  deleteTitle: { ...typography.body, fontWeight: "600" },
+  deleteBody: { ...typography.dense },
   dangerBtn: {
     flex: 1,
     minHeight: 40,
@@ -582,7 +583,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  dangerBtnText: { color: "#ffffff", fontSize: 13, fontWeight: "600" },
+  dangerBtnText: { color: "#ffffff", ...typography.dense, fontWeight: "600" },
   deleteTriggerBtn: {
     minHeight: 44,
     borderRadius: 12,
@@ -592,5 +593,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  deleteTriggerText: { fontSize: 15, fontWeight: "600" },
+  deleteTriggerText: { ...typography.body, fontWeight: "600" },
 });

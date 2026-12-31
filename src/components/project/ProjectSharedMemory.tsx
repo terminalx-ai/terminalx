@@ -60,7 +60,7 @@ export interface ProjectSharedMemoryProps {
 }
 
 const ABOUT = "Notes that every agent working in this project reads.";
-const FIELD = "tx-field h-8 w-full rounded-[10px] bg-transparent px-3 text-xs font-normal text-foreground outline-none placeholder:text-faint disabled:opacity-60";
+const FIELD = "tx-field h-8 w-full rounded-[10px] bg-transparent px-3 text-body font-normal text-foreground outline-none placeholder:text-faint disabled:opacity-60";
 
 /**
  * Project-wide shared memory shared across all agents (Claude, Codex, local
@@ -217,8 +217,8 @@ export function ProjectSharedMemory({ path, reloadKey = 0, inDialog = false }: P
       {!inDialog && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 id="project-shared-memory-heading" className="text-sm font-medium text-foreground">Shared memory</h2>
-            <p className="text-xs text-muted-foreground">{ABOUT}</p>
+            <h2 id="project-shared-memory-heading" className="text-body font-medium text-foreground">Shared memory</h2>
+            <p className="text-support text-muted-foreground">{ABOUT}</p>
           </div>
           {totalCount > 0 && <Button size="sm" variant="secondary" onClick={openNew}><Plus /> Add a note</Button>}
         </div>
@@ -245,7 +245,7 @@ export function ProjectSharedMemory({ path, reloadKey = 0, inDialog = false }: P
       )}
 
       {entries.length === 0 ? (
-        totalCount > 0 || query || topic ? <p role="status" className="py-6 text-center text-xs text-muted-foreground">No note matches.</p> : (
+        totalCount > 0 || query || topic ? <p role="status" className="py-6 text-center text-support text-muted-foreground">No note matches.</p> : (
           <Blank icon={BookOpen} title="No notes yet" className="py-8" action={<Button onClick={openNew}>Add a note</Button>}>
             {ABOUT} They write notes here too, as they learn something worth keeping.
           </Blank>
@@ -259,7 +259,7 @@ export function ProjectSharedMemory({ path, reloadKey = 0, inDialog = false }: P
             return (
               <li key={entry.id} className="tx-row group/row rounded-lg px-3 py-3 [&+&]:border-t [&+&]:border-hairline">
                 <div className="relative flex items-start justify-between gap-3">
-                  <h3 className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground">
+                  <h3 className="flex min-w-0 items-center gap-1.5 text-body font-medium text-foreground">
                     {entry.pinned && <Pin className="size-3.5 shrink-0 text-muted-foreground" aria-label="Pinned" />}
                     <span className="min-w-0 break-words">{entry.title}</span>
                   </h3>
@@ -271,8 +271,8 @@ export function ProjectSharedMemory({ path, reloadKey = 0, inDialog = false }: P
                     <WithTooltip label="Delete"><Button size="icon-xs" variant="ghost" aria-label={`Delete ${entry.title}`} disabled={busy} onClick={() => void handleDelete(entry)}><Trash2 /></Button></WithTooltip>
                   </div>
                 </div>
-                <div className="mt-1 text-xs leading-relaxed text-foreground/90"><Markdown text={entry.content} /></div>
-                <p className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-faint" title={entry.authorModel ?? undefined}>
+                <div className="mt-1 text-body leading-relaxed text-foreground/90"><Markdown text={entry.content} /></div>
+                <p className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 text-support text-faint" title={entry.authorModel ?? undefined}>
                   {author.isAgent && entry.authorAgent && <AgentMark id={entry.authorAgent} className="size-3 shrink-0" decorative brand />}
                   {facts.map((fact, index) => <Fragment key={`${fact}${index}`}>{index > 0 && <span aria-hidden>·</span>}<span>{fact}</span></Fragment>)}
                 </p>
@@ -285,35 +285,35 @@ export function ProjectSharedMemory({ path, reloadKey = 0, inDialog = false }: P
       <Dialog open={editor !== null} onOpenChange={(open) => { if (!open && !saving) setEditor(null); }}>
         <DialogContent width="max-w-[32rem]" showClose={!saving}>
           <DialogHeader className="pe-8">
-            <DialogTitle className="text-base font-semibold">{editor?.id ? "Edit note" : "Add a note"}</DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">Every agent that works in this project reads it.</DialogDescription>
+            <DialogTitle className="text-heading font-semibold">{editor?.id ? "Edit note" : "Add a note"}</DialogTitle>
+            <DialogDescription className="text-support text-muted-foreground">Every agent that works in this project reads it.</DialogDescription>
           </DialogHeader>
           {editor && (
             <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void handleSave(); }}>
-              <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+              <label className="flex flex-col gap-1.5 text-body font-medium text-foreground">
                 Title
                 <input autoFocus placeholder="Sign-in always goes through the middleware" value={editor.title} disabled={saving} onChange={(e) => setEditor({ ...editor, title: e.target.value })} className={FIELD} />
               </label>
-              <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+              <label className="flex flex-col gap-1.5 text-body font-medium text-foreground">
                 What to remember
                 <textarea rows={5} placeholder="A decision, a convention, something that surprised you" value={editor.content} disabled={saving} onChange={(e) => setEditor({ ...editor, content: e.target.value })} className={cn(FIELD, "h-auto resize-y py-2 leading-5")} />
               </label>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+                <label className="flex flex-col gap-1.5 text-body font-medium text-foreground">
                   Topic
                   <input list="project-memory-topic-suggestions" value={editor.topic} disabled={saving} onChange={(e) => setEditor({ ...editor, topic: e.target.value })} className={FIELD} />
                   <datalist id="project-memory-topic-suggestions">{TOPIC_SUGGESTIONS.map((item) => <option key={item} value={item} />)}</datalist>
                 </label>
-                <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+                <label className="flex flex-col gap-1.5 text-body font-medium text-foreground">
                   Tags
                   <input placeholder="auth, api" value={editor.tagsText} disabled={saving} onChange={(e) => setEditor({ ...editor, tagsText: e.target.value })} className={FIELD} />
                 </label>
               </div>
-              <label className="flex items-center justify-between gap-3 text-xs">
+              <label className="flex items-center justify-between gap-3 text-body">
                 <span><span className="block text-foreground">Pin it</span><span className="block text-muted-foreground">Keeps it first, and hands it to an agent that takes over.</span></span>
                 <Switch aria-label="Pin it" checked={editor.pinned} disabled={saving} onCheckedChange={(pinned) => setEditor({ ...editor, pinned })} />
               </label>
-              {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+              {error && <p role="alert" className="text-body text-destructive">{error}</p>}
               <DialogFooter className="mt-1">
                 <Button variant="ghost" disabled={saving} onClick={() => setEditor(null)}>Cancel</Button>
                 <Button type="submit" busy={saving} disabled={!editor.title.trim() || !editor.content.trim()}>{editor.id ? "Save note" : "Add note"}</Button>
@@ -348,8 +348,8 @@ export function ProjectSharedMemoryDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent width="max-w-[40rem]" data-testid="project-shared-memory-dialog">
         <DialogHeader className="pe-8">
-          <DialogTitle className="text-base font-semibold">Shared memory{projectName ? ` of ${projectName}` : ""}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">{ABOUT}</DialogDescription>
+          <DialogTitle className="text-heading font-semibold">Shared memory{projectName ? ` of ${projectName}` : ""}</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">{ABOUT}</DialogDescription>
         </DialogHeader>
         {open && <ProjectSharedMemory path={projectPath} inDialog />}
       </DialogContent>

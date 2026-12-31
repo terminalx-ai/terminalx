@@ -44,7 +44,7 @@ export function WorkStatusSettings() {
       <RegisteredSetting setting="account.workStatus"
         control={<Switch aria-label="Show my team what I’m working on" checked={shareWithTeam ?? true} disabled={shareWithTeam === null} onCheckedChange={(on) => void changeShare(on)} />}
       />
-      {error && <p role="alert" className="pb-3 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="pb-3 text-body text-destructive">{error}</p>}
     </div>
   );
 }
@@ -152,7 +152,7 @@ function OrganizationSwitch({ organization }: { organization: OrganizationSummar
           }
         />
       )}
-      {workspaces != null && !keys && <p role="alert" className="pb-2 text-xs text-destructive">A workspace is the name after linear.app/ in an issue’s address: letters, digits and dashes.</p>}
+      {workspaces != null && !keys && <p role="alert" className="pb-2 text-body text-destructive">A workspace is the name after linear.app/ in an issue’s address: letters, digits and dashes.</p>}
     </div>
   );
 }

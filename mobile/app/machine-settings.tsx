@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Pressable,
@@ -1080,9 +1081,9 @@ const styles = StyleSheet.create({
   title: { fontSize: 17, fontWeight: "600", letterSpacing: -0.3 },
   subtitleRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  subtitle: { fontSize: 13, flex: 1 },
+  subtitle: { ...typography.support, flex: 1 },
   versionBadge: {  },
-  versionBadgeText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  versionBadgeText: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   content: { padding: 16, gap: 16 },
   section: { gap: 8 },
   sectionHeader: {
@@ -1092,8 +1093,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 4,
   },
-  sectionTitle: { fontSize: 15, fontWeight: "600", paddingHorizontal: 4 },
-  sectionMeta: { fontSize: 12, paddingHorizontal: 4 },
+  sectionTitle: { ...typography.body, fontWeight: "600", paddingHorizontal: 4 },
+  sectionMeta: { ...typography.support, paddingHorizontal: 4 },
   emptyCard: { padding: 14 },
   pickerRow: {
     minHeight: 52,
@@ -1105,10 +1106,10 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   disabledRow: { opacity: 0.5 },
-  rowLabel: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
+  rowLabel: { ...typography.body, fontWeight: "600", flexShrink: 1 },
   rowValueWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "56%", flexShrink: 1 },
-  rowValue: { fontSize: 15, flexShrink: 1 },
-  rowSub: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  rowValue: { ...typography.body, flexShrink: 1 },
+  rowSub: { ...typography.body, marginTop: 2 },
   inlinePicker: {
     paddingHorizontal: 10,
     paddingVertical: 8,
@@ -1124,7 +1125,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  pickerOptionText: { flex: 1, fontSize: 15, fontWeight: "500" },
+  pickerOptionText: { flex: 1, ...typography.body, fontWeight: "500" },
   effortRow: {
     paddingHorizontal: 14,
     paddingVertical: 12,
@@ -1149,13 +1150,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  effortPillText: { fontSize: 13, fontWeight: "600" },
+  effortPillText: { ...typography.body, fontWeight: "600" },
   providerBanner: {
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  providerBannerText: { fontSize: 12, fontWeight: "600" },
+  providerBannerText: { ...typography.support, fontWeight: "600" },
   accountRow: {
     padding: 14,
     flexDirection: "row",
@@ -1174,8 +1175,8 @@ const styles = StyleSheet.create({
   badge: { flexDirection: "row",
     alignItems: "center",
     gap: 4 },
-  badgeText: { fontSize: 12, fontWeight: "600" },
-  setDefaultText: { fontSize: 13, fontWeight: "600" },
+  badgeText: { ...typography.support, fontWeight: "600" },
+  setDefaultText: { ...typography.body, fontWeight: "600" },
   switchRow: {
     padding: 14,
     flexDirection: "row",
@@ -1195,7 +1196,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  revokePillText: { fontSize: 13, fontWeight: "600" },
+  revokePillText: { ...typography.body, fontWeight: "600" },
   confirmBox: {
     padding: 14,
     gap: 10,
@@ -1206,8 +1207,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   confirmHeader: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
-  confirmTitle: { fontSize: 15, fontWeight: "600" },
-  confirmBody: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  confirmTitle: { ...typography.body, fontWeight: "600" },
+  confirmBody: { ...typography.body, marginTop: 2 },
   confirmButtons: { flexDirection: "row", gap: 8 },
   confirmBtn: {
     flex: 1,
@@ -1218,7 +1219,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  confirmBtnText: { fontSize: 13, fontWeight: "600", textAlign: "center" },
+  confirmBtnText: { ...typography.body, fontWeight: "600", textAlign: "center" },
   updaterCard: { padding: 14, gap: 12 },
   updaterHeader: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   updaterActions: { flexDirection: "row", alignItems: "center", gap: 8 },
@@ -1232,7 +1233,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  updaterPrimaryText: { fontSize: 15, fontWeight: "600" },
+  updaterPrimaryText: { ...typography.support, fontWeight: "600" },
   updaterSecondaryBtn: {
     minHeight: 42,
     paddingHorizontal: 14,
@@ -1241,7 +1242,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  updaterSecondaryText: { fontSize: 13, fontWeight: "600" },
+  updaterSecondaryText: { ...typography.support, fontWeight: "600" },
 });
 
 export default withTextSizePage(ConnectedMachineSettingsScreen);

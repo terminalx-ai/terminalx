@@ -27,7 +27,7 @@ export function PasteSignInLink({ autoFocus = false, hint = "Button didn't open 
         if (link.trim()) void submit();
       }}
     >
-      <label htmlFor="sign-in-link" className="text-xs text-muted-foreground">{hint}</label>
+      <label htmlFor="sign-in-link" className="text-body text-muted-foreground">{hint}</label>
       <div className="flex items-center gap-2">
         <input
           id="sign-in-link"
@@ -37,13 +37,13 @@ export function PasteSignInLink({ autoFocus = false, hint = "Button didn't open 
           placeholder="terminalx-dev://auth/callback?…"
           spellCheck={false}
           autoComplete="off"
-          className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-2 font-mono text-xs outline-none focus:border-ring"
+          className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-2 font-mono text-code outline-none focus:border-ring"
         />
         <Button type="submit" size="sm" disabled={sending || !link.trim()}>
           {sending ? <ProcessingMark size="icon" tone="current" decorative /> : null} Finish sign-in
         </Button>
       </div>
-      {problem && <p role="alert" className="text-xs text-destructive">{problem}</p>}
+      {problem && <p role="alert" className="text-body text-destructive">{problem}</p>}
     </form>
   );
 }

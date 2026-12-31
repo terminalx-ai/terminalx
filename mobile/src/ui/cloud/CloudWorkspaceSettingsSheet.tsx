@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -762,9 +763,9 @@ const styles = StyleSheet.create({
   headerCopy: { flex: 1, minWidth: 0 },
   headerTitleRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
   title: { fontSize: 17, fontWeight: "600", lineHeight: 23 },
-  subtitle: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  subtitle: { ...typography.support, marginTop: 2 },
   managerBadge: {  },
-  managerBadgeText: { fontSize: 12, fontWeight: "600" },
+  managerBadgeText: { ...typography.support, fontWeight: "600" },
   closeButton: {
     width: 36,
     height: 36,
@@ -776,12 +777,12 @@ const styles = StyleSheet.create({
   scroll: { flexGrow: 0 },
   body: { padding: 16, gap: 18 },
   loadingRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  loadingText: { fontSize: 13, lineHeight: 18 },
+  loadingText: { ...typography.body },
   section: { gap: 8 },
   sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  sectionLabel: { fontSize: 15, fontWeight: "600" },
-  sectionAccentValue: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  sectionMeta: { fontSize: 12 },
+  sectionLabel: { ...typography.body, fontWeight: "600" },
+  sectionAccentValue: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  sectionMeta: { ...typography.support },
   sectionMetaMono: { fontSize: 12, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) },
   idleRow: {
     flexDirection: "row",
@@ -801,8 +802,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 6,
   },
-  idleButtonText: { fontSize: 13, fontVariant: ["tabular-nums"] },
-  helperText: { fontSize: 12, lineHeight: 17 },
+  idleButtonText: { ...typography.body, fontVariant: ["tabular-nums"] },
+  helperText: { ...typography.support },
   machineList: { gap: 8 },
   machineCard: {
     borderRadius: 14,
@@ -825,7 +826,7 @@ const styles = StyleSheet.create({
   machineCopy: { flex: 1, minWidth: 0, gap: 2 },
   machineNameRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
   machineName: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
-  machineSpecs: { fontSize: 12, lineHeight: 17, fontVariant: ["tabular-nums"] },
+  machineSpecs: { ...typography.support, fontVariant: ["tabular-nums"] },
   machineRate: {
     fontSize: 13,
     fontWeight: "600",
@@ -833,7 +834,7 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
   inlineBadge: {  },
-  inlineBadgeText: { fontSize: 12, fontWeight: "600" },
+  inlineBadgeText: { ...typography.support, fontWeight: "600" },
   impactCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -842,8 +843,8 @@ const styles = StyleSheet.create({
   },
   impactHeader: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 10 },
   impactCopy: { flex: 1, minWidth: 0, gap: 2 },
-  impactTitle: { fontSize: 13, fontWeight: "600" },
-  impactBody: { fontSize: 12, lineHeight: 17 },
+  impactTitle: { ...typography.body, fontWeight: "600" },
+  impactBody: { ...typography.support },
   impactNumbers: { alignItems: "flex-end" },
   impactDelta: {
     fontSize: 14,
@@ -866,7 +867,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  saveButtonText: { fontSize: 15, fontWeight: "600", textAlign: "center", flexShrink: 1 },
+  saveButtonText: { ...typography.body, fontWeight: "600", textAlign: "center", flexShrink: 1 },
   listCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -900,9 +901,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  snapshotMeta: { fontSize: 12, fontVariant: ["tabular-nums"] },
+  snapshotMeta: { ...typography.support, fontVariant: ["tabular-nums"] },
   stateBadge: {  },
-  stateBadgeText: { fontSize: 12, fontWeight: "600" },
+  stateBadgeText: { ...typography.support, fontWeight: "600" },
   archiveCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -918,7 +919,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   archiveCopy: { flex: 1, minWidth: 0, gap: 3 },
-  archiveTitle: { fontSize: 15, fontWeight: "600" },
+  archiveTitle: { ...typography.body, fontWeight: "600" },
   archiveButton: {
     minHeight: 44,
     borderRadius: 12,
@@ -930,5 +931,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 7,
   },
-  archiveButtonText: { fontSize: 13, fontWeight: "600" },
+  archiveButtonText: { ...typography.body, fontWeight: "600" },
 });

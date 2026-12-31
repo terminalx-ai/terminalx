@@ -732,7 +732,7 @@ export function VerifyPrCard({
         data-testid="verify-result-header"
         className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1"
       >
-        <h3 className="text-sm font-medium text-foreground">Pull request #{prNumber}</h3>
+        <h3 className="text-body font-medium text-foreground">Pull request #{prNumber}</h3>
         {run && (
           <>
             <span data-testid="verify-run-state">
@@ -744,7 +744,7 @@ export function VerifyPrCard({
               <span
                 data-testid="verify-result-meta"
                 title={effectiveSha}
-                className="min-w-0 truncate text-xs text-muted-foreground"
+                className="min-w-0 truncate text-support text-muted-foreground"
               >
                 · {totalCheckCount} {totalCheckCount === 1 ? "check" : "checks"}
                 {runtimeBadgeLabel && (
@@ -762,7 +762,7 @@ export function VerifyPrCard({
           {copied && (
             <span
               data-testid="verify-copied-indicator"
-              className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+              className="inline-flex items-center gap-1 text-support text-muted-foreground"
             >
               <Check className="tx-tick size-3.5 text-success" aria-hidden />
               Copied
@@ -867,7 +867,7 @@ export function VerifyPrCard({
                     setRuntime(id);
                   }}
                   className={cn(
-                    "h-6.5 rounded-[8px] px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-40",
+                    "h-6.5 rounded-[8px] px-3 text-dense font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-40",
                     selected
                       ? "bg-(--surface-thumb) text-foreground shadow-button"
                       : "text-muted-foreground enabled:hover:text-foreground",
@@ -878,11 +878,11 @@ export function VerifyPrCard({
               );
             })}
           </div>
-          <p className="mt-1.5 text-xs text-muted-foreground" data-testid="verify-runtime-subtitle">
+          <p className="mt-1.5 text-support text-muted-foreground" data-testid="verify-runtime-subtitle">
             {runtimeOf(runtime).about}
           </p>
           {recordingSupported && (
-            <label className="mt-2 flex w-fit cursor-pointer items-center gap-2 text-xs text-foreground">
+            <label className="mt-2 flex w-fit cursor-pointer items-center gap-2 text-dense text-foreground">
               <input
                 type="checkbox"
                 data-testid="verify-record-video-toggle"
@@ -899,7 +899,7 @@ export function VerifyPrCard({
 
       {isRunning && summary && (
         <div className="mt-3" data-testid="verify-progress-bar" role="status" aria-live="polite">
-          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <div className="flex items-center justify-between gap-2 text-support text-muted-foreground">
             <span className="min-w-0 truncate text-foreground">
               {summary.activeStepLabel || `${formatRunStateLabel(run!.state)}…`}
             </span>
@@ -967,7 +967,7 @@ export function VerifyPrCard({
       {/* 2. Checks (proven outcomes) */}
       <div data-testid="verify-checks-section" className="mt-4 min-w-0">
         {planLoading && !run && displayedSpecSteps.length === 0 && (
-          <p role="status" className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+          <p role="status" className="flex items-center gap-2 py-2 text-support text-muted-foreground">
             <ProcessingMark decorative className="size-3.5 shrink-0" />
             Looking at the project…
           </p>
@@ -986,7 +986,7 @@ export function VerifyPrCard({
                     key={`${step.stepId}-${outcomeIdx}`}
                     data-testid={outcomeIdx === 0 ? `verify-step-${step.stepId}` : undefined}
                     data-step-status="passed"
-                    className="flex items-start gap-2 text-sm text-foreground"
+                    className="flex items-start gap-2 text-body text-foreground"
                   >
                     <StepStatusIcon status="passed" />
                     <span className="min-w-0 flex-1 break-words">{outcome}</span>
@@ -1007,7 +1007,7 @@ export function VerifyPrCard({
                   <div className="min-w-0 flex-1">
                     <p
                       className={cn(
-                        "break-words text-sm",
+                        "break-words text-body",
                         step.status === "failed" || step.status === "running"
                           ? "text-foreground"
                           : "text-muted-foreground",
@@ -1016,10 +1016,10 @@ export function VerifyPrCard({
                       {step.label}
                     </p>
                     {step.error && (
-                      <p className="mt-1 break-words text-xs text-destructive">{step.error}</p>
+                      <p className="mt-1 break-words text-dense text-destructive">{step.error}</p>
                     )}
                     {log && (
-                      <pre className="mt-1.5 max-h-28 overflow-auto rounded-md bg-(--control) px-2.5 py-1.5 font-mono text-xs text-muted-foreground scrollbar-thin">
+                      <pre className="mt-1.5 max-h-28 overflow-auto rounded-md bg-(--control) px-2.5 py-1.5 font-mono text-dense text-muted-foreground scrollbar-thin">
                         {log}
                       </pre>
                     )}
@@ -1036,7 +1036,7 @@ export function VerifyPrCard({
               <li
                 key={step.id}
                 data-testid={`verify-suggested-step-${step.id}`}
-                className="flex items-start gap-2 text-sm text-muted-foreground"
+                className="flex items-start gap-2 text-body text-muted-foreground"
               >
                 <StepStatusIcon status="pending" />
                 <span className="min-w-0 flex-1 break-words">{step.label}</span>
@@ -1046,7 +1046,7 @@ export function VerifyPrCard({
         )}
 
         {!planLoading && !planError && displayedRunSteps.length === 0 && displayedSpecSteps.length === 0 && (
-          <p className="py-2 text-xs text-muted-foreground">
+          <p className="py-2 text-support text-muted-foreground">
             No checks were inferred for this project. Running verification will boot the app and verify it responds.
           </p>
         )}
@@ -1087,7 +1087,7 @@ export function VerifyPrCard({
               <div className="pointer-events-none absolute inset-x-4 bottom-3 flex justify-center">
                 <span
                   data-testid="verify-demo-caption"
-                  className="max-w-[92%] rounded-md bg-black/75 px-3 py-1.5 text-center text-sm text-white"
+                  className="max-w-[92%] rounded-md bg-black/75 px-3 py-1.5 text-center text-body text-white"
                 >
                   {activeSegment.caption}
                 </span>
@@ -1125,7 +1125,7 @@ export function VerifyPrCard({
 
             <span
               data-testid="verify-demo-time"
-              className="shrink-0 text-xs text-muted-foreground tabular-nums"
+              className="shrink-0 text-support text-muted-foreground tabular-nums"
             >
               {formatClockMs(elapsedMs)} / {formatClockMs(totalDurationMs)}
             </span>
@@ -1201,7 +1201,7 @@ export function VerifyPrCard({
               )}
               {effectiveComment && (
                 <div
-                  className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground"
+                  className="flex min-w-0 flex-wrap items-center gap-x-2 text-support text-muted-foreground"
                   data-testid="verify-footer-status"
                 >
                   <StateWord tone="done">
@@ -1238,7 +1238,7 @@ export function VerifyPrCard({
           <p
             data-testid="verify-privacy-line"
             className={cn(
-              "mt-2 text-xs",
+              "mt-2 text-dense",
               privacyNotice.warning ? "text-warning" : "text-muted-foreground",
             )}
           >

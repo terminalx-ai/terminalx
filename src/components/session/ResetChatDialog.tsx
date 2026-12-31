@@ -40,20 +40,20 @@ function PreviewFileRow({ file }: { file: ResetPreviewFile }) {
   const { name, dir } = splitPreviewPath(file.path);
   const tooltip = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
   return (
-    <li className="flex min-w-0 items-center gap-2.5 text-sm" data-testid="reset-preview-file">
+    <li className="flex min-w-0 items-center gap-2.5 text-body" data-testid="reset-preview-file">
       <FileTypeIcon name={name} isDir={false} size={16} className="shrink-0" />
       <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={tooltip}>
         {name}
-        {dir ? <span className="ml-1.5 text-xs font-normal text-muted-foreground">{dir}</span> : null}
+        {dir ? <span className="ml-1.5 text-support font-normal text-muted-foreground">{dir}</span> : null}
       </span>
       {file.status === "deleted" ? (
-        <span className="ml-auto shrink-0 text-sm font-medium text-destructive">Delete</span>
+        <span className="ml-auto shrink-0 text-body font-medium text-destructive">Delete</span>
       ) : file.status === "added" ? (
-        <span className="ml-auto shrink-0 text-sm font-medium text-add">Restore</span>
+        <span className="ml-auto shrink-0 text-body font-medium text-add">Restore</span>
       ) : file.binary ? (
-        <span className="ml-auto shrink-0 text-xs font-medium text-muted-foreground">Binary</span>
+        <span className="ml-auto shrink-0 text-body font-medium text-muted-foreground">Binary</span>
       ) : (
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums">
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-code tabular-nums">
           {file.additions > 0 && <span className="text-add">+{file.additions}</span>}
           {file.deletions > 0 && <span className="text-destructive">-{file.deletions}</span>}
           {file.additions === 0 && file.deletions === 0 && (
@@ -197,18 +197,18 @@ export function ResetChatDialog({
         }}
       >
         <DialogHeader className="mb-3 gap-2">
-          <DialogTitle className="text-base font-semibold">{title}</DialogTitle>
-          <DialogDescription className="text-sm text-muted-foreground">{description}</DialogDescription>
+          <DialogTitle className="text-heading font-semibold">{title}</DialogTitle>
+          <DialogDescription className="text-body text-muted-foreground">{description}</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3 text-sm">
+        <div className="space-y-3 text-body">
           {!undo && (
             <div className="space-y-2.5">
               <Checkbox
                 checked={willRevertFiles}
                 disabled={busy || !canRevertFiles}
                 label="Revert file changes"
-                className="gap-2.5 text-sm font-medium text-foreground"
+                className="gap-2.5 text-body font-medium text-foreground"
                 onChange={(checked) => {
                   setRevertFiles(checked);
                   setRefusal(null);
@@ -219,19 +219,19 @@ export function ResetChatDialog({
               </Checkbox>
 
               {!canRevertFiles && preview?.unavailableReason && (
-                <p className="text-xs text-muted-foreground" data-testid="reset-revert-unavailable">
+                <p className="text-support text-muted-foreground" data-testid="reset-revert-unavailable">
                   {preview.unavailableReason}
                 </p>
               )}
 
               {previewFailed && !loadingPreview && (
-                <p className="text-xs text-warning" role="status" data-testid="reset-preview-failed">
+                <p className="text-body text-warning" role="status" data-testid="reset-preview-failed">
                   Couldn’t check which files would change. Untick Revert file changes to rewind only the chat.
                 </p>
               )}
 
               {loadingPreview && (
-                <div className="tx-late flex items-center gap-2 text-xs text-muted-foreground" data-testid="reset-preview-loading">
+                <div className="tx-late flex items-center gap-2 text-support text-muted-foreground" data-testid="reset-preview-loading">
                   <ProcessingMark tone="current" decorative className="size-3.5" />
                   <span>Loading file changes…</span>
                 </div>
@@ -252,7 +252,7 @@ export function ResetChatDialog({
                 <div
                   role="status"
                   data-testid="reset-running-notice"
-                  className="rounded-lg px-3 py-2 text-xs text-foreground bg-warning/8"
+                  className="rounded-lg px-3 py-2 text-body text-foreground bg-warning/8"
                 >
                   The agent is working. It is interrupted first.
                 </div>
@@ -261,7 +261,7 @@ export function ResetChatDialog({
           )}
 
           {overlap && overlap.length > 0 && (
-            <div role="alert" className="rounded-lg p-3 text-xs bg-warning/8">
+            <div role="alert" className="rounded-lg p-3 text-body bg-warning/8">
               <p>
                 {overlap.length === 1 ? "This file was" : `${overlap.length} files were`} changed by another chat or by hand since {undo ? "the reset" : "this turn"}:
               </p>
@@ -277,7 +277,7 @@ export function ResetChatDialog({
             </div>
           )}
 
-          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-body text-destructive">{error}</p>}
         </div>
 
         <DialogFooter className="mt-6 items-center gap-2.5">

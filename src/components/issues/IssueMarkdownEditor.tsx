@@ -56,11 +56,11 @@ export function IssueMarkdownEditor({
           aria-busy={readOnly}
           placeholder={placeholder}
           onChange={(e) => onChange(e.target.value)}
-          className="tx-field min-h-40 w-full resize-y rounded-[12px] bg-transparent px-3 py-2 font-mono text-xs leading-relaxed outline-none placeholder:text-faint read-only:opacity-60"
+          className="tx-field min-h-40 w-full resize-y rounded-[12px] bg-transparent px-3 py-2 font-mono text-code leading-relaxed outline-none placeholder:text-faint read-only:opacity-60"
         />
       ) : (
         <div className="min-h-40 rounded-[12px] px-3 py-2 hairline" data-testid="markdown-preview">
-          {value.trim() ? <Markdown text={value} webLinksOnly remoteImages={false} /> : <div className="text-sm text-faint">Nothing to preview.</div>}
+          {value.trim() ? <Markdown text={value} webLinksOnly remoteImages={false} /> : <div className="text-body text-faint">Nothing to preview.</div>}
         </div>
       )}
     </div>

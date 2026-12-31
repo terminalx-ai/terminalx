@@ -63,7 +63,7 @@ function UpdateAll({ items, size = "sm", variant = "accent" }: { items: readonly
 
 function Versions({ release }: { release: AgentRelease }) {
   return (
-    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+    <span className="shrink-0 text-support tabular-nums text-muted-foreground">
       {release.installed} <span aria-hidden>→</span><span className="sr-only">to</span> <span className="font-medium text-foreground">{release.latest}</span>
     </span>
   );
@@ -78,7 +78,7 @@ function CommandLine({ command }: { command: string }) {
   }, [copied]);
   return (
     <div className="mt-1.5 flex min-w-0 items-center gap-1.5 rounded-md bg-surface-terminal py-0.5 pl-2.5 pr-1">
-      <code className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground" title={command}>{command}</code>
+      <code className="min-w-0 flex-1 truncate font-mono text-support text-foreground" title={command}>{command}</code>
       <Button size="icon-xs" variant="ghost" aria-label={copied ? "Copied" : "Copy command"} onClick={() => void copyText(command).then(() => setCopied(true), (error) => showError("Couldn’t copy the command", error))}>
         {copied ? <Check /> : <Copy />}
       </Button>
@@ -94,23 +94,23 @@ function Row({ item: { release, run }, className }: { item: Item; className?: st
   let end;
   let note = null;
   if (run?.phase === "done") {
-    end = <span className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-muted-foreground"><Check aria-hidden className="size-3.5 text-add" /><span className="sr-only">Updated to</span>{run.version}</span>;
+    end = <span className="flex shrink-0 items-center gap-1.5 text-support tabular-nums text-muted-foreground"><Check aria-hidden className="size-3.5 text-add" /><span className="sr-only">Updated to</span>{run.version}</span>;
   } else if (run?.phase === "failed") {
     end = <Button size="xs" variant="outline" aria-label={`Try updating ${name} again`} onClick={() => retryAgentUpdate(release)}>Try again</Button>;
     note = <p role="alert" className="break-words">{run.reason}</p>;
   } else if (run?.phase === "running") {
     end = <>
-      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{release.latest}</span>
-      <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3 text-info" />Installing</span>
+      <span className="shrink-0 text-support tabular-nums text-muted-foreground">{release.latest}</span>
+      <span className="flex shrink-0 items-center gap-1.5 text-support text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3 text-info" />Installing</span>
     </>;
-    note = <p className="truncate font-mono text-2xs">{run.line ?? offer?.command}</p>;
+    note = <p className="truncate font-mono text-support">{run.line ?? offer?.command}</p>;
   } else if (run?.phase === "queued" && waits > 0) {
     end = <Button size="xs" variant="outline" aria-label={`Update ${name} now`} onClick={() => updateAgentNow(harness)}>Update now</Button>;
     note = <p>Starts when {plural(waits, "tab")} {waits === 1 ? "finishes its turn" : "finish their turns"}. This install replaces files {waits === 1 ? "the tab is" : "the tabs are"} using.</p>;
   } else if (run?.phase === "queued") {
     end = <>
-      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{release.latest}</span>
-      <span className="shrink-0 text-xs text-faint">Waiting</span>
+      <span className="shrink-0 text-support tabular-nums text-muted-foreground">{release.latest}</span>
+      <span className="shrink-0 text-support text-faint">Waiting</span>
     </>;
   } else if (offer?.action === "terminal") {
     end = <>
@@ -132,12 +132,12 @@ function Row({ item: { release, run }, className }: { item: Item; className?: st
   }
   return (
     <li className={cn("px-3", className)} data-agent-update={harness}>
-      <div className="flex min-h-10 items-center gap-2.5 text-sm">
+      <div className="flex min-h-10 items-center gap-2.5 text-body">
         <AgentMark id={harness} className="size-4" decorative />
         <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
         {end}
       </div>
-      {note && <div className="-mt-1 pb-2.5 pl-6.5 text-xs leading-relaxed text-muted-foreground">{note}</div>}
+      {note && <div className="-mt-1 pb-2.5 pl-6.5 text-support leading-relaxed text-muted-foreground">{note}</div>}
     </li>
   );
 }
@@ -237,7 +237,7 @@ export function AgentUpdatesButton({ className }: { className?: string }) {
       </WithTooltip>
       <PopoverContent label={label} side="top" align="start" className="w-95">
         {items.length > 0 && <div className="tx-quiet rounded-lg"><AgentUpdateRows items={items} /></div>}
-        <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{NEW_TABS}</p>
+        <p className="mt-2 text-support leading-relaxed text-muted-foreground">{NEW_TABS}</p>
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <UpdateAll items={items} />
           <Button size="sm" variant="ghost" onClick={() => { setOpen(false); openSettingRow("agents.updates"); }}>Agent settings</Button>
@@ -268,8 +268,8 @@ function TerminalUpdate({ harness }: { harness: string }) {
   const name = info?.name ?? release?.name ?? "the agent";
   const running = setupActive(flow) && flow.step === "update" ? flow : null;
   return <>
-    <DialogTitle className="pr-8 text-sm font-medium">Update {name}</DialogTitle>
-    <DialogDescription className="mt-1 text-xs leading-relaxed text-muted-foreground">
+    <DialogTitle className="pr-8 text-body font-medium">Update {name}</DialogTitle>
+    <DialogDescription className="mt-1 text-support leading-relaxed text-muted-foreground">
       {running ? "You can close this. The update goes on, and Settings → Agents and models shows it."
         : checking || !release ? "Checking the installed version…"
         : release.behind ? `Still on ${release.installed}. ${release.offer?.installedWith ?? "The package manager"} may not have ${release.latest} yet. Try again later.`
@@ -284,13 +284,13 @@ function UpdateOutput({ harness }: { harness: string }) {
   const run = useAgentUpdates().runs.find((candidate) => candidate.release.harness === harness);
   // Kept while the dialog is open: closing the card forgets the run.
   const [shown] = useState(run);
-  if (shown?.phase !== "failed") return <DialogTitle className="text-sm font-medium">No output to show</DialogTitle>;
+  if (shown?.phase !== "failed") return <DialogTitle className="text-body font-medium">No output to show</DialogTitle>;
   const { release, reason, output } = shown;
   return <>
-    <DialogTitle className="pr-8 text-sm font-medium">{release.name} wasn’t updated</DialogTitle>
-    <DialogDescription className="mt-1 text-xs leading-relaxed text-muted-foreground">{reason}</DialogDescription>
+    <DialogTitle className="pr-8 text-body font-medium">{release.name} wasn’t updated</DialogTitle>
+    <DialogDescription className="mt-1 text-support leading-relaxed text-muted-foreground">{reason}</DialogDescription>
     {release.offer && <CommandLine command={release.offer.command} />}
-    <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-terminal p-3 font-mono text-2xs scrollbar-thin" tabIndex={0} aria-label="What the updater printed">{output}</pre>
+    <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-terminal p-3 font-mono text-support scrollbar-thin" tabIndex={0} aria-label="What the updater printed">{output}</pre>
     <div className="mt-4 flex flex-wrap justify-end gap-2">
       <Button size="sm" variant="ghost" onClick={() => void copyText(output).catch((error) => showError("Couldn’t copy the output", error))}><Copy /> Copy output</Button>
       <Button size="sm" onClick={() => { closeAgentUpdateDialog(); retryAgentUpdate(release); }}>Try again</Button>

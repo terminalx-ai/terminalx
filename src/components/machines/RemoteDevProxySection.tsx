@@ -41,7 +41,7 @@ const DEFAULT_DRAFT: RemoteProxyDraft = {
   label: "",
 };
 
-const FIELD_CLASS = "tx-field mt-1.5 h-8 w-full rounded-[10px] bg-transparent px-3 text-xs font-normal text-foreground outline-none placeholder:text-faint";
+const FIELD_CLASS = "tx-field mt-1.5 h-8 w-full rounded-[10px] bg-transparent px-3 text-body font-normal text-foreground outline-none placeholder:text-faint";
 
 const CONTROL_OR_SPACE_RE = /\s|[\u0000-\u001f\u007f]/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
@@ -305,13 +305,13 @@ export function RemoteDevProxySection() {
                 { value: "socks5", label: "SOCKS5" },
               ]}
             />
-            <p className="mt-2 text-xs text-muted-foreground" data-testid="remote-dev-proxy-mode-note">
+            <p className="mt-2 text-support text-muted-foreground" data-testid="remote-dev-proxy-mode-note">
               {http
                 ? "Gives a local address to a tunnel that is already open, such as one from ssh -L. It opens no tunnel itself."
                 : "A SOCKS5 proxy only this computer can reach. Give it a tunnel’s local port to send that traffic there."}
             </p>
           </div>
-          <div className="grid gap-4 text-xs font-medium text-foreground sm:grid-cols-2">
+          <div className="grid gap-4 text-body font-medium text-foreground sm:grid-cols-2">
             <label>
               Remote host
               <input type="text" aria-label="Remote host" placeholder="dev-box" spellCheck={false} value={draft.remoteHost} onChange={(event) => setDraft((prev) => ({ ...prev, remoteHost: event.target.value }))} className={FIELD_CLASS} />
@@ -336,16 +336,16 @@ export function RemoteDevProxySection() {
               </select>
             </label>
           </div>
-          {formError && <p role="alert" className="text-xs text-destructive" data-testid="remote-dev-proxy-form-error">{formError}</p>}
+          {formError && <p role="alert" className="text-body text-destructive" data-testid="remote-dev-proxy-form-error">{formError}</p>}
           <div className="flex justify-end gap-2">
             <Button size="sm" variant="ghost" disabled={starting} onClick={() => { setFormOpen(false); setFormError(null); }}>Cancel</Button>
             <Button type="submit" size="sm" variant="secondary" busy={starting}>Start proxy</Button>
           </div>
         </form>
       )}
-      {error && <p role="alert" className="text-xs text-destructive" data-testid="remote-dev-proxy-error">{error}</p>}
-      {loading && mappings.length === 0 && !error && <p role="status" className="text-xs text-muted-foreground" data-testid="remote-dev-proxy-loading">Looking for running proxies…</p>}
-      {!loading && mappings.length === 0 && !error && !formOpen && <p className="text-xs text-muted-foreground" data-testid="remote-dev-proxy-empty">None running. Start one to open a server on another computer as if it ran on this one.</p>}
+      {error && <p role="alert" className="text-body text-destructive" data-testid="remote-dev-proxy-error">{error}</p>}
+      {loading && mappings.length === 0 && !error && <p role="status" className="text-support text-muted-foreground" data-testid="remote-dev-proxy-loading">Looking for running proxies…</p>}
+      {!loading && mappings.length === 0 && !error && !formOpen && <p className="text-support text-muted-foreground" data-testid="remote-dev-proxy-empty">None running. Start one to open a server on another computer as if it ran on this one.</p>}
       {mappings.length > 0 && (
         <Rows label="Remote dev proxies">
           {mappings.map((mapping) => {
@@ -371,7 +371,7 @@ export function RemoteDevProxySection() {
                   <Button size="xs" variant="ghost" busy={stoppingIds.has(mapping.id)} disabled={stoppingIds.has(mapping.id)} aria-label={`Stop proxy ${displayName}`} onClick={() => void handleStop(mapping)}>Stop</Button>
                 </>}
               >
-                {mapping.state.kind === "unhealthy" && <p className="text-xs text-destructive">{mapping.state.reason}</p>}
+                {mapping.state.kind === "unhealthy" && <p className="text-body text-destructive">{mapping.state.reason}</p>}
               </Row>
             );
           })}

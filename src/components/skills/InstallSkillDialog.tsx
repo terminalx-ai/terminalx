@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { thisComputer } from "@/lib/platform";
 import type { RepoSkill, SkillInstallAgent, SkillInstalled, SkillInstallPreview } from "@/types/skills";
 
-const FIELD = "tx-field h-9 w-full rounded-[10px] bg-transparent px-3 font-mono text-xs text-foreground outline-none placeholder:text-faint disabled:opacity-60";
+const FIELD = "tx-field h-9 w-full rounded-[10px] bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint disabled:opacity-60";
 
 const AGENT_LABEL: Record<SkillInstallAgent, string> = { claude: "Claude Code", codex: "Codex" };
 
@@ -141,7 +141,7 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
 
         <div className="flex flex-col gap-3">
           <div>
-            <label htmlFor="install-skill-url" className="mb-1 block text-xs text-muted-foreground">Repository URL (https://)</label>
+            <label htmlFor="install-skill-url" className="mb-1 block text-body text-muted-foreground">Repository URL (https://)</label>
             <input
               id="install-skill-url"
               autoFocus
@@ -157,7 +157,7 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
             />
           </div>
           <div>
-            <label htmlFor="install-skill-folder" className="mb-1 block text-xs text-muted-foreground">Folder in the repository (optional)</label>
+            <label htmlFor="install-skill-folder" className="mb-1 block text-body text-muted-foreground">Folder in the repository (optional)</label>
             <input
               id="install-skill-folder"
               value={folder}
@@ -173,13 +173,13 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
           </div>
 
           {phase.kind === "previewing" && (
-            <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+            <div role="status" className="flex items-center gap-2 text-support text-muted-foreground">
               <ProcessingMark tone="current" decorative className="size-3.5" /> Downloading and checking the repository…
             </div>
           )}
-          {error && <p role="alert" className="whitespace-pre-wrap break-words text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="whitespace-pre-wrap break-words text-body text-destructive">{error}</p>}
           {installed && (
-            <p role="status" className="tx-notice break-words rounded-xl px-3.5 py-2.5 text-xs text-muted-foreground">
+            <p role="status" className="tx-notice break-words rounded-xl px-3.5 py-2.5 text-support text-muted-foreground">
               Installed to <span className="font-mono">{installed.map((item) => item.path).join(", ")}</span>.
               {installed.some((item) => item.backup) && <> The skill there before was backed up to <span className="font-mono">{installed.flatMap((item) => (item.backup ? [item.backup] : [])).join(", ")}</span>.</>}
               {" "}Agents pick it up in new tabs.
@@ -198,7 +198,7 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
                       aria-checked={item.folder === chosen}
                       onClick={() => setChosen(item.folder)}
                       className={cn(
-                        "tx-pressable flex h-6.5 items-center rounded-[8px] px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        "tx-pressable flex h-6.5 items-center rounded-[8px] px-2.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         item.folder === chosen ? "tx-control text-foreground" : "text-muted-foreground hover:text-foreground",
                         item.problem && "text-destructive",
                       )}
@@ -246,27 +246,27 @@ function SkillSummary({ skill, agents, onToggle, disabled }: { skill: RepoSkill;
     <section className="flex flex-col gap-3 border-t border-hairline pt-4" data-testid="install-skill-preview">
       <div>
         <div className="flex items-baseline gap-2">
-          <h3 className="font-mono text-sm font-semibold">{skill.name}</h3>
-          <span className="truncate text-xs text-faint">{skill.folder ? `${skill.folder}/` : "repository root"}</span>
+          <h3 className="font-mono text-code font-semibold">{skill.name}</h3>
+          <span className="truncate text-support text-faint">{skill.folder ? `${skill.folder}/` : "repository root"}</span>
         </div>
-        {skill.description && <p className="mt-0.5 text-xs text-muted-foreground">{skill.description}</p>}
+        {skill.description && <p className="mt-0.5 text-support text-muted-foreground">{skill.description}</p>}
       </div>
       {skill.problem ? (
-        <p role="alert" className="break-words text-xs text-destructive">Can’t install this skill: {skill.problem}</p>
+        <p role="alert" className="break-words text-body text-destructive">Can’t install this skill: {skill.problem}</p>
       ) : (
         <>
           {skill.hasExecutables && (
-            <p className="flex items-start gap-1.5 text-xs text-warning" data-testid="install-skill-executables">
+            <p className="flex items-start gap-1.5 text-body text-warning" data-testid="install-skill-executables">
               <TriangleAlert aria-hidden className="mt-[2px] size-3.5 shrink-0" />
               This skill holds executable files. Read them before an agent runs this skill.
             </p>
           )}
           <div>
-            <div className="mb-1 flex text-xs text-faint">
+            <div className="mb-1 flex text-support text-faint">
               <span className="flex-1">{skill.files.length} {skill.files.length === 1 ? "file" : "files"}</span>
               <span>{formatBytes(skill.totalBytes)}</span>
             </div>
-            <ul aria-label="Files" className="max-h-40 overflow-y-auto tx-notice rounded-lg px-2.5 py-1.5 font-mono text-xs scrollbar-thin">
+            <ul aria-label="Files" className="max-h-40 overflow-y-auto tx-notice rounded-lg px-2.5 py-1.5 font-mono text-code scrollbar-thin">
               {skill.files.map((file) => (
                 <li key={file.path} className="flex gap-2 py-0.5">
                   <span className="min-w-0 flex-1 truncate" title={file.path}>{file.path}</span>
@@ -284,7 +284,7 @@ function SkillSummary({ skill, agents, onToggle, disabled }: { skill: RepoSkill;
                   <span className="font-mono text-faint">{target.path}</span>
                 </Checkbox>
                 {target.exists && (
-                  <p className="ml-5 text-xs text-warning">
+                  <p className="ml-5 text-body text-warning">
                     {AGENT_LABEL[target.agent]} already has a skill named {skill.name}. It is backed up{target.backup && <> to <span className="font-mono">{target.backup}</span></>} and then replaced.
                   </p>
                 )}

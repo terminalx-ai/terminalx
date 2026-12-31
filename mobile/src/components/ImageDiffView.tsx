@@ -5,6 +5,7 @@
  * displays format & size metadata, and renders a graceful fallback when a media
  * payload exceeds the wire limit (`too_large` / Relay 1 MiB / fragmented 10 MiB).
  */
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Image, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";
 import { AlertTriangle, Check, ChevronLeft, Image as ImageIcon, RefreshCw } from "lucide-react-native";
@@ -599,10 +600,10 @@ const styles = StyleSheet.create({
   },
   backButton: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 },
   fileMeta: { flex: 1, minWidth: 0 },
-  fileName: { fontSize: 13, fontWeight: "600", fontFamily: MONO_FONT },
-  fileDir: { fontSize: 12, fontFamily: MONO_FONT, marginTop: 1 },
+  fileName: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
+  fileDir: { ...typography.code, fontFamily: MONO_FONT, marginTop: 1 },
   badge: {  },
-  badgeText: { fontSize: 12, fontWeight: "600" },
+  badgeText: { ...typography.support, fontWeight: "600" },
   content: { padding: 16, gap: 14, paddingBottom: 32 },
   modeBar: {
     flexDirection: "row",
@@ -621,7 +622,7 @@ const styles = StyleSheet.create({
     borderColor: "transparent",
     alignItems: "center",
   },
-  modeText: { fontSize: 12, fontWeight: "600" },
+  modeText: { ...typography.support, fontWeight: "600" },
   sideBySideRow: { flexDirection: "row", gap: 10 },
   toggleContainer: { gap: 10 },
   sideCard: { flex: 1, borderRadius: 14, borderWidth: 1.5, overflow: "hidden" },
@@ -635,8 +636,8 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  cardHeaderText: { fontSize: 12, fontWeight: "600", flexShrink: 1 },
-  cardMetaMono: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  cardHeaderText: { ...typography.support, fontWeight: "600", flexShrink: 1 },
+  cardMetaMono: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   sideStage: { height: 188, alignItems: "center", justifyContent: "center", padding: 12 },
   sideImage: { width: "100%", height: "100%" },
   sideFooter: {
@@ -649,7 +650,7 @@ const styles = StyleSheet.create({
   largeStage: { height: 240, alignItems: "center", justifyContent: "center", padding: 12, position: "relative" },
   largeImage: { width: "100%", height: "100%" },
   overlayImage: { position: "absolute", top: 12, bottom: 12, left: 12, right: 12 },
-  emptyStageText: { fontSize: 12, textAlign: "center" },
+  emptyStageText: { ...typography.support, textAlign: "center" },
   opacityPills: { flexDirection: "row", gap: 4 },
   opacityPill: {
     paddingHorizontal: 7,
@@ -657,7 +658,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  opacityPillText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  opacityPillText: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   quickCard: {
     padding: 14,
     borderRadius: 14,
@@ -665,8 +666,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   quickHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  sectionEyebrow: { fontSize: 15, fontWeight: "600" },
-  rpcHint: { fontSize: 12, fontFamily: MONO_FONT },
+  sectionEyebrow: { ...typography.body, fontWeight: "600" },
+  rpcHint: { ...typography.code, fontFamily: MONO_FONT },
   quickButtons: { flexDirection: "row", gap: 8 },
   quickButton: {
     flex: 1,
@@ -678,7 +679,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 10,
   },
-  quickButtonText: { fontSize: 13, fontWeight: "600" },
+  quickButtonText: { ...typography.dense, fontWeight: "600" },
   metaCard: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   metaRow: {
     flexDirection: "row",
@@ -697,8 +698,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
-  metaLabel: { fontSize: 13 },
-  metaValue: { fontSize: 13, fontFamily: MONO_FONT, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  metaLabel: { ...typography.support },
+  metaValue: { ...typography.code, fontFamily: MONO_FONT, fontWeight: "500", fontVariant: ["tabular-nums"] },
   stateCard: {
     padding: 24,
     borderRadius: 14,
@@ -706,7 +707,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  stateTitle: { fontSize: 15, fontWeight: "600" },
+  stateTitle: { ...typography.body, fontWeight: "600" },
   stateBody: { fontSize: 13, textAlign: "center", lineHeight: 18 },
   warningCard: {
     padding: 14,
@@ -715,8 +716,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   warningHeader: { flexDirection: "row", alignItems: "center", gap: 8 },
-  warningTitle: { fontSize: 13, fontWeight: "600" },
-  warningBody: { fontSize: 13, lineHeight: 18 },
+  warningTitle: { ...typography.dense, fontWeight: "600" },
+  warningBody: { ...typography.dense },
   retryButton: {
     alignSelf: "flex-start",
     flexDirection: "row",
@@ -727,5 +728,5 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  retryText: { fontSize: 13, fontWeight: "600" },
+  retryText: { ...typography.dense, fontWeight: "600" },
 });

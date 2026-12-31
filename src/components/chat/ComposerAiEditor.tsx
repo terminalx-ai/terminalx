@@ -104,7 +104,7 @@ function ReviewDiff({
                 data-testid={`ai-editor-accept-${seg.id}`}
                 onClick={() => onToggle(seg.id, true)}
                 className={cn(
-                  "inline-flex size-4 items-center justify-center rounded border border-border-control text-2xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  "inline-flex size-4 items-center justify-center rounded border border-border-control text-support transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                   isAccepted
                     ? "bg-accent text-accent-foreground border-transparent"
                     : "bg-popover text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -119,7 +119,7 @@ function ReviewDiff({
                 data-testid={`ai-editor-reject-${seg.id}`}
                 onClick={() => onToggle(seg.id, false)}
                 className={cn(
-                  "inline-flex size-4 items-center justify-center rounded border border-border-control text-2xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  "inline-flex size-4 items-center justify-center rounded border border-border-control text-support transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                   !isAccepted
                     ? "bg-destructive text-accent-foreground border-transparent"
                     : "bg-popover text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -353,7 +353,7 @@ export function ComposerAiEditor({
                 title={option.hint}
                 onClick={() => { stop(); setStyle(option.value); setRun({ state: "idle" }); }}
                 className={cn(
-                  "rounded-[9px] px-2.5 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                  "rounded-[9px] px-2.5 py-0.5 text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                   style === option.value
                     ? "bg-accent text-accent-foreground"
                     : "bg-veil-raised text-muted-foreground hover:bg-veil-strong hover:text-foreground",
@@ -365,7 +365,7 @@ export function ComposerAiEditor({
           </div>
         )}
         {mode === "translate" && (
-          <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="mb-2 flex items-center gap-2 text-support text-muted-foreground">
             <span className="shrink-0">Into</span>
             <OnyxSelect
               variant="compact"
@@ -377,12 +377,12 @@ export function ComposerAiEditor({
                 setRun({ state: "idle" });
               }}
               options={LANGUAGES.map((name) => ({ value: name, label: name }))}
-              className="h-7 min-w-0 flex-1 border-border-control bg-well text-xs"
+              className="h-7 min-w-0 flex-1 border-border-control bg-well text-body"
             />
           </div>
         )}
-        <div className="mb-2 rounded-md bg-well p-2.5 text-xs leading-relaxed">
-          <div className="mb-1.5 flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+        <div className="mb-2 rounded-md bg-well p-2.5 text-body leading-relaxed">
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-support text-muted-foreground">
             <span className="min-w-0 truncate font-medium">
               {done && !stale && !unchanged && done.mode !== "translate"
                 ? `${changes} ${changes === 1 ? "suggestion" : "suggestions"} · ${acceptedCount} accepted`
@@ -399,7 +399,7 @@ export function ComposerAiEditor({
                   data-testid="ai-editor-accept-all"
                   onClick={() => setAccepted(new Set(changeIds))}
                   disabled={acceptedCount === changes}
-                  className="rounded px-1.5 py-0.5 text-2xs font-medium text-foreground hover:bg-veil-raised disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="rounded px-1.5 py-0.5 text-support font-medium text-foreground hover:bg-veil-raised disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   Accept all
                 </button>
@@ -408,7 +408,7 @@ export function ComposerAiEditor({
                   data-testid="ai-editor-reject-all"
                   onClick={() => setAccepted(new Set())}
                   disabled={acceptedCount === 0}
-                  className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-veil-raised hover:text-foreground disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="rounded px-1.5 py-0.5 text-support text-muted-foreground hover:bg-veil-raised hover:text-foreground disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   Reject all
                 </button>
@@ -429,25 +429,25 @@ export function ComposerAiEditor({
             )}
           </div>
         </div>
-        <div className="mb-2 text-2xs text-muted-foreground">
+        <div className="mb-2 text-support text-muted-foreground">
           {run.state === "running" && (
-            <div role="status" className="mb-1 flex items-center gap-1.5 text-xs text-foreground">
+            <div role="status" className="mb-1 flex items-center gap-1.5 text-body text-foreground">
               <ProcessingMark tone="current" decorative className="size-3 shrink-0" />
               <span>Checking with {modelLabel}…</span>
             </div>
           )}
           {run.state === "failed" && (
-            <div role="alert" className="mb-1 text-xs text-destructive">
+            <div role="alert" className="mb-1 text-body text-destructive">
               {run.message}
             </div>
           )}
           {done && stale && (
-            <div role="status" className="mb-1 text-xs text-warning">
+            <div role="status" className="mb-1 text-body text-warning">
               The draft changed, so this result can&apos;t be applied. Run it again.
             </div>
           )}
           {done && !stale && unchanged && (
-            <div role="status" className="mb-1 text-xs text-foreground">
+            <div role="status" className="mb-1 text-body text-foreground">
               Looks good. Nothing to change.
             </div>
           )}

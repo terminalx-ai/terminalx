@@ -30,10 +30,10 @@ export function EnvironmentsTab() {
   }
 
   return (
-    <div className="space-y-5 text-xs">
+    <div className="space-y-5 text-body">
       <label className="flex items-start justify-between gap-6">
         <span>
-          <span className="block text-sm font-medium">Enable local VM tasks</span>
+          <span className="block text-body font-medium">Enable local VM tasks</span>
           <span className="text-muted-foreground">An agent can then work in a virtual computer of its own, for the tasks you choose. Nothing starts by itself, and turning this off keeps the history.</span>
         </span>
         <Switch aria-label="Enable local VM tasks" checked={state?.enabled === true} disabled={!state || busy} onCheckedChange={(enabled) => void run(async () => { await localVmRequest("configure", { enabled }); await reconcileLocalVmState(); })} />
@@ -49,7 +49,7 @@ export function EnvironmentsTab() {
 
       <div>
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-sm font-medium">Your local VMs</h3>
+          <h3 className="text-body font-medium">Your local VMs</h3>
           <Button size="xs" variant="ghost" busy={refreshing} onClick={() => void refreshLocalVmState()}>Refresh environments</Button>
         </div>
         {!state && !error ? <p role="status" className="tx-late text-muted-foreground">Loading…</p> : null}
@@ -101,7 +101,7 @@ function EnvironmentCard({ environment, tasks, setupEnabled }: { environment: Lo
 
   return (
     <article aria-label={`Environment ${environment.name}`} className="space-y-3 border-t border-hairline pt-4">
-      <div><h4 className="text-sm font-medium">{environment.name}{deleted ? environment.detached ? " · Removed from TerminalX" : " · Deleted" : ""}</h4><p className="break-all text-muted-foreground">{environment.sandbox} · {tasks.length} unfinished task{tasks.length === 1 ? "" : "s"}</p></div>
+      <div><h4 className="text-body font-medium">{environment.name}{deleted ? environment.detached ? " · Removed from TerminalX" : " · Deleted" : ""}</h4><p className="break-all text-muted-foreground">{environment.sandbox} · {tasks.length} unfinished task{tasks.length === 1 ? "" : "s"}</p></div>
       {deleted ? <p className="text-muted-foreground">{environment.detached ? `Removed from TerminalX at ${environment.deletedAt}; the VM itself was kept.` : `VM deleted at ${environment.deletedAt}.`} Retained task records remain in their parent conversations.</p> : null}
       {progress ? <EnvironmentProgress label="Environment progress" progress={progress} /> : null}
       {!deleted ? <>
@@ -132,15 +132,15 @@ function EnvironmentCard({ environment, tasks, setupEnabled }: { environment: Lo
       <Dialog open={stopOpen && !deleted} onOpenChange={setStopOpen}>
         <DialogContent>
           <DialogHeader><DialogTitle>Stop {environment.name}?</DialogTitle><DialogDescription>This stops the whole VM and affects every task using it, including tasks from other conversations. It does not delete the retained task history.</DialogDescription></DialogHeader>
-          <p className="text-xs">{tasks.length} unfinished task{tasks.length === 1 ? "" : "s"} will be affected.</p>
-          {tasks.length ? <ul className="mt-2 max-h-40 list-inside list-disc overflow-auto text-xs">{tasks.map((task) => <li key={task.target.taskId}>{task.input.prompt.slice(0, 120)} ({task.status})</li>)}</ul> : null}
+          <p className="text-body">{tasks.length} unfinished task{tasks.length === 1 ? "" : "s"} will be affected.</p>
+          {tasks.length ? <ul className="mt-2 max-h-40 list-inside list-disc overflow-auto text-body">{tasks.map((task) => <li key={task.target.taskId}>{task.input.prompt.slice(0, 120)} ({task.status})</li>)}</ul> : null}
           <DialogFooter><Button variant="ghost" onClick={() => setStopOpen(false)}>Keep VM running</Button><Button variant="destructive" onClick={() => { setStopOpen(false); void run("Stopping VM", () => localVmRequest("environment.stop", { environmentId: environment.id, confirm: true })); }}>Stop VM and its tasks</Button></DialogFooter>
         </DialogContent>
       </Dialog>
       <Dialog open={deleteOpen && !deleted} onOpenChange={setDeleteOpen}><DialogContent>
         <DialogHeader><DialogTitle>{owned ? `Delete ${environment.name}?` : `Remove ${environment.name} from TerminalX?`}</DialogTitle><DialogDescription>{owned ? "This removes the whole local VM and its guest files, affecting every task and conversation using it. Export needed artifacts first. Task history is retained; it does not restore deleted guest data." : "TerminalX did not create this VM, so it is kept with its guest files: only TerminalX stops using it, for every task and conversation. Task history is retained. The guest runtime TerminalX installed in it stays until you remove it from the VM yourself."}</DialogDescription></DialogHeader>
-        <p className="text-xs">{tasks.length} unfinished task{tasks.length === 1 ? "" : "s"} will be affected.</p>
-        <div className="max-h-[45vh] space-y-3 overflow-y-auto text-xs">
+        <p className="text-body">{tasks.length} unfinished task{tasks.length === 1 ? "" : "s"} will be affected.</p>
+        <div className="max-h-[45vh] space-y-3 overflow-y-auto text-body">
           {deletion ? <>
             <p role="status" className={deletion.canDelete ? "text-muted-foreground" : "text-warning"}>{deletion.reason ?? (deletion.canDelete ? "The host permits deletion based on this inspection. Confirmation checks again." : "The host does not permit deletion.")}</p>
             <section aria-label="Retained task and provider resume identities" className="space-y-2"><h4 className="font-medium">Retained task and provider resume identities</h4>{deletion.tasks.length ? deletion.tasks.map((task) => <dl key={task.target.taskId} className="space-y-1 break-all rounded-[10px] bg-(--control) p-2"><dt>Task / status</dt><dd>{task.target.taskId} / {task.status}</dd><dt>Environment / generation / workspace</dt><dd>{task.target.environmentId} / {task.target.generation} / {task.target.workspaceId}</dd><dt>Guest agent session / tab</dt><dd>{task.workerSessionId ?? "Not recorded"} / {task.workerTabId ?? "Not recorded"}</dd><dt>Provider resume ID</dt><dd>{task.providerConversationId ?? "Not recorded"}</dd><dt>Guest directory</dt><dd>{task.guestCwd}</dd></dl>) : <p>No retained tasks reported.</p>}</section>

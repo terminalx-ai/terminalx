@@ -89,7 +89,7 @@ export function FirstBot() {
       {error && <Notice tone="failed">{error}</Notice>}
       <Section title="Start with one of these" note="Hired in one press, under its role's name. You can change everything later." data-testid="bots-first-roles">
         {!templates && !error && (
-          <p className="flex items-center gap-2 text-xs text-faint" role="status"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading the roles…</p>
+          <p className="flex items-center gap-2 text-support text-faint" role="status"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading the roles…</p>
         )}
         <Rows label="Roles to start with">
           {offered.map((template) => {
@@ -121,7 +121,7 @@ export function FirstBot() {
           ]}
         />
       </Section>
-      <p className="text-xs text-muted-foreground" data-testid="bots-first-points">
+      <p className="text-support text-muted-foreground" data-testid="bots-first-points">
         A bot runs on {thisComputer} with the agent logins you already have. Pause stops one bot, or all of them at once.
       </p>
     </Page>

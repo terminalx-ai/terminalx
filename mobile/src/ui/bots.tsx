@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { BookOpen, Bot as BotGlyph, Bug, ClipboardList, Compass, Eye, PenTool, Rocket, ShieldCheck } from "lucide-react-native";
@@ -187,17 +188,17 @@ const styles = StyleSheet.create({
   dot: { position: "absolute", right: -2, bottom: -2, width: 11, height: 11, borderRadius: 6, borderWidth: 2 },
   statusPill: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 },
   statusPillDot: { width: 6, height: 6, borderRadius: 3 },
-  statusPillText: { fontSize: 13, fontWeight: "500" },
+  statusPillText: { ...typography.body, fontWeight: "500" },
   heading: { flexDirection: "row", alignItems: "center", gap: 6, marginLeft: 4, marginTop: 8 },
-  headingText: { fontSize: 15, fontWeight: "600" },
-  section: { fontSize: 15, lineHeight: 20, fontWeight: "600", marginLeft: 4, marginTop: 12 },
+  headingText: { ...typography.heading, fontWeight: "600" },
+  section: { ...typography.heading, fontWeight: "600", marginLeft: 4, marginTop: 12 },
   card: { padding: 14, gap: 10 },
   askerRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   asker: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8 },
-  askerText: { flexShrink: 1, fontSize: 13 },
-  time: { fontSize: 13, fontVariant: ["tabular-nums"] },
+  askerText: { flexShrink: 1, ...typography.body },
+  time: { ...typography.support, fontVariant: ["tabular-nums"] },
   question: { fontSize: 16, fontWeight: "600", lineHeight: 22 },
-  summary: { fontSize: 15, lineHeight: 20, marginTop: 4 },
+  summary: { ...typography.support, marginTop: 4 },
   answers: { gap: 8 },
-  error: { fontSize: 13, lineHeight: 18 },
+  error: { ...typography.body },
 });

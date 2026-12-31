@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useMemo, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -407,7 +408,7 @@ const styles = StyleSheet.create({
   },
   headerText: { flex: 1, minWidth: 0 },
   title: { fontSize: 17, fontWeight: "600", lineHeight: 22 },
-  subtitle: { fontSize: 12, lineHeight: 17, marginTop: 2 },
+  subtitle: { ...typography.support, marginTop: 2 },
   closeButton: {
     width: 34,
     height: 34,
@@ -419,9 +420,9 @@ const styles = StyleSheet.create({
   scroll: { flexGrow: 0 },
   body: { padding: 16, gap: 16 },
   loadingRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  loadingText: { fontSize: 13, lineHeight: 18 },
+  loadingText: { ...typography.body },
   section: { gap: 8 },
-  sectionLabel: { fontSize: 15, fontWeight: "600" },
+  sectionLabel: { ...typography.body, fontWeight: "600" },
   modelChips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   modelChip: {
     maxWidth: "100%",
@@ -434,8 +435,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  modelChipText: { flexShrink: 1, fontSize: 13, lineHeight: 18 },
-  modelAliasTag: { fontSize: 12, lineHeight: 16 },
+  modelChipText: { flexShrink: 1, ...typography.body },
+  modelAliasTag: { ...typography.support },
   effortGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -454,7 +455,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  effortButtonText: { fontSize: 13, lineHeight: 18 },
+  effortButtonText: { ...typography.body },
   modeCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -470,8 +471,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   modeCopy: { flex: 1, minWidth: 0, gap: 2 },
-  modeLabel: { fontSize: 15, lineHeight: 20 },
-  modeHint: { fontSize: 12, lineHeight: 17 },
+  modeLabel: { ...typography.body },
+  modeHint: { ...typography.support },
   bypassCard: {
     marginTop: 4,
     paddingHorizontal: 13,
@@ -488,5 +489,5 @@ const styles = StyleSheet.create({
   bypassTitle: { fontSize: 13, fontWeight: "600", lineHeight: 18 },
   desktopBadge: {  },
   desktopBadgeText: { fontSize: 12, fontWeight: "600", lineHeight: 16 },
-  bypassText: { fontSize: 12, lineHeight: 17 },
+  bypassText: { ...typography.support },
 });

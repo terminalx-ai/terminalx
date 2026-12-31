@@ -312,7 +312,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
       ) : (
         <>
           <TitleStrip sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} inset={titlebarInset}>
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1 text-sm">{place}{state}</div>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1 text-body">{place}{state}</div>
             {actions}
           </TitleStrip>
           {notices}
@@ -417,7 +417,7 @@ function NoBot({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: boolean; 
 
 function Waiting({ children }: { children: ReactNode }) {
   return (
-    <p role="status" className="flex items-center gap-2 px-6 py-8 text-sm text-muted-foreground">
+    <p role="status" className="flex items-center gap-2 px-6 py-8 text-body text-muted-foreground">
       <ProcessingMark tone="current" decorative className="size-4" /> {children}
     </p>
   );
@@ -435,7 +435,7 @@ function PageActions({ children }: { children: ReactNode }) {
 function FailureStrip({ failure, onDismiss, onFailed }: { failure: Failure; onDismiss?: () => void; onFailed?: (message: string) => void }) {
   return (
     <div className="flex shrink-0 items-start gap-2 px-4 py-2" data-testid="bot-failure">
-      <MachineHostError error={failure.message} onRestarted={() => (failure.retry ? failure.retry() : onDismiss?.())} onFailed={onFailed} className="min-w-0 flex-1 py-1 text-xs break-words" />
+      <MachineHostError error={failure.message} onRestarted={() => (failure.retry ? failure.retry() : onDismiss?.())} onFailed={onFailed} className="min-w-0 flex-1 py-1 text-body break-words" />
       {failure.retry && !restartRequired(failure.message) && <Button size="xs" variant="secondary" onClick={failure.retry} data-testid="bot-failure-retry">Try again</Button>}
       {onDismiss && <Button size="icon-xs" variant="ghost" aria-label="Dismiss" onClick={onDismiss}><X /></Button>}
     </div>
@@ -507,7 +507,7 @@ function NeedsBadge({ asking, trouble }: { asking: number; trouble: string | nul
         type="button"
         aria-label={label}
         onClick={showBotPanel}
-        className={cn("h-5 min-w-5 shrink-0 rounded-full px-1.5 text-xs font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/50", trouble ? "bg-destructive/15 text-destructive" : "bg-warning/15 text-warning")}
+        className={cn("h-5 min-w-5 shrink-0 rounded-full px-1.5 text-body font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/50", trouble ? "bg-destructive/15 text-destructive" : "bg-warning/15 text-warning")}
         data-testid={trouble ? "bot-inspector-count-error" : "bot-inspector-count"}
       >
         {trouble ? "!" : asking}
@@ -527,8 +527,8 @@ function BotHomeEmptyState({ bot, harnessName, yields, onStart }: { bot: Bot; ha
   return (
     <div className={cn("flex w-full max-w-md flex-col items-center px-4 text-center", yields && "[@media(max-height:600px)]:hidden")} data-testid="bot-home-empty-state">
       <BotMascotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="lg" className="mb-3 rounded-2xl [@media(max-height:600px)]:hidden" />
-      <h2 className="text-base font-medium text-foreground">Tell {bot.name} what you need</h2>
-      <p className="mt-0.5 text-xs text-muted-foreground">{bot.name.trim().toLowerCase() === bot.roleTitle.trim().toLowerCase() ? "" : `${bot.roleTitle}, `}running on {harnessName}. It remembers what you teach it.</p>
+      <h2 className="text-heading font-medium text-foreground">Tell {bot.name} what you need</h2>
+      <p className="mt-0.5 text-support text-muted-foreground">{bot.name.trim().toLowerCase() === bot.roleTitle.trim().toLowerCase() ? "" : `${bot.roleTitle}, `}running on {harnessName}. It remembers what you teach it.</p>
       {onStart && (
         <div className="mt-4 flex flex-wrap justify-center gap-1.5">
           {STARTERS.map((text) => <Button key={text} variant="secondary" size="sm" onClick={() => onStart(text)} data-testid="bot-starter">{text}</Button>)}
@@ -562,8 +562,8 @@ function NeedsYouTopBar({
       const prompt = entryAsks(entry, bot.name);
       return (
         <div key={entry.requestId} className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="min-w-0 flex-1 basis-40 truncate text-sm text-foreground" title={prompt}>{prompt}</span>
-          <span className="shrink-0 text-xs text-faint">{waited(entry.at)}</span>
+          <span className="min-w-0 flex-1 basis-40 truncate text-body text-foreground" title={prompt}>{prompt}</span>
+          <span className="shrink-0 text-support text-faint">{waited(entry.at)}</span>
           <Button size="xs" variant={isLead ? "accent" : "secondary"} onClick={() => openTarget({ sessionId: entry.sessionId, tabId: entry.tabId })}>Answer</Button>
         </div>
       );
@@ -575,8 +575,8 @@ function NeedsYouTopBar({
     const key = `item-${item.number}`;
     return (
       <div key={key} className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="line-clamp-2 min-w-0 flex-1 basis-40 text-sm text-foreground" title={`#${item.number} ${item.title}`}>{question?.text ?? item.title}</span>
-        {question && <span className="shrink-0 text-xs text-faint">{waited(question.asked)}</span>}
+        <span className="line-clamp-2 min-w-0 flex-1 basis-40 text-body text-foreground" title={`#${item.number} ${item.title}`}>{question?.text ?? item.title}</span>
+        {question && <span className="shrink-0 text-support text-faint">{waited(question.asked)}</span>}
         {recLabel && rec != null && <QuickAnswer bot={bot} item={item} index={rec} label={recLabel} lead={isLead} />}
         <Button size="xs" variant="ghost" onClick={() => onInspectItem(item.number)} aria-label={`Open #${item.number} ${item.title}`} data-testid="bot-needs-you-inspect">Open</Button>
       </div>
@@ -593,7 +593,7 @@ function NeedsYouTopBar({
       <div className="flex min-w-0 items-center gap-2">
         <span className="shrink-0"><StateWord tone="attention" className="font-medium">{entries.length === 1 ? "Needs you" : `${entries.length} need you`}</StateWord></span>
         {collapsed ? (
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">
             {entryAsks(first, bot.name)}
           </span>
         ) : (
@@ -642,7 +642,7 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
       )}
     >
       <Pause className={cn("size-4 shrink-0", asked ? "text-warning" : "text-muted-foreground")} />
-      <p className="min-w-0 flex-1 basis-60 text-xs text-muted-foreground">
+      <p className="min-w-0 flex-1 basis-60 text-support text-muted-foreground">
         {asked ? (
           <>
             <span className="font-medium text-foreground">Resume {bot.name}?</span> The terminalx command line asked to resume it. Only you can, here.
@@ -731,7 +731,7 @@ function InspectorDrawerDialog({
         data-testid={`bot-drawer-${drawer}`}
       >
         <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-5">
-          <DialogTitle className="truncate text-sm font-medium text-foreground">
+          <DialogTitle className="truncate text-body font-medium text-foreground">
             {drawer === "brief" ? meta.title : `${bot.name} · ${meta.title}`}
           </DialogTitle>
           <DialogDescription className="sr-only">{bot.name}'s {meta.title.toLowerCase()}</DialogDescription>
@@ -777,7 +777,7 @@ function QuickAnswer({ bot, item, index, label, lead }: { bot: Bot; item: Extrac
       <Button size="xs" variant={lead ? "accent" : "secondary"} disabled={busy} onClick={() => void sendReply({ answer: index })} data-testid="bot-needs-you-quick-answer">
         <span className="max-w-44 truncate">{label}</span>
       </Button>
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
     </>
   );
 }

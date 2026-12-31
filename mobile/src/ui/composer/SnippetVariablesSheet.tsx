@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useMemo, useState } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -97,14 +98,14 @@ const styles = StyleSheet.create({
   titleGroup: { flexDirection: "row", alignItems: "center", gap: 7, flex: 1 },
   title: { fontSize: 17, fontWeight: "600" },
   countPill: {  },
-  countText: { fontSize: 12, fontWeight: "600" },
-  snippetTitle: { fontSize: 13, fontWeight: "500" },
+  countText: { ...typography.support, fontWeight: "600" },
+  snippetTitle: { ...typography.body, fontWeight: "500" },
   previewBox: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12, maxHeight: 110 },
-  previewText: { fontSize: 13, lineHeight: 19 },
+  previewText: { ...typography.body },
   fields: { maxHeight: 230 },
   field: { gap: 5, marginBottom: 10 },
-  fieldLabel: { fontSize: 12, fontWeight: "600" },
-  input: { minHeight: 42, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, fontSize: 15 },
+  fieldLabel: { ...typography.support, fontWeight: "600" },
+  input: { minHeight: 42, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, ...typography.body },
   actions: { flexDirection: "row", gap: 10 },
   flex: { flex: 1 },
 });

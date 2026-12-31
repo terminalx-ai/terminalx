@@ -233,7 +233,7 @@ export function DeskRow({ thing, goneAt, closing = false, folded = false, unfold
     return (
       <li ref={row} data-desk-row={thing.id} data-state="waits" data-folded="" className={frame}>
         <button type="button" data-desk-open aria-expanded={false} aria-label={`${name}: ${title}`} onClick={onUnfold}
-          className="tx-pressable -mx-2 flex h-9 min-w-0 items-center gap-3 rounded-lg px-2 text-start text-xs text-muted-foreground outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
+          className="tx-pressable -mx-2 flex h-9 min-w-0 items-center gap-3 rounded-lg px-2 text-start text-body text-muted-foreground outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
           <span aria-hidden className="flex h-4 w-4 shrink-0 items-center justify-center"><Lead thing={thing} /></span>
           <span className="max-w-[40%] shrink-0 truncate font-medium text-foreground">{name}</span>
           <span className="min-w-0 flex-1 truncate">{subject ?? title}</span>
@@ -249,20 +249,20 @@ export function DeskRow({ thing, goneAt, closing = false, folded = false, unfold
       <div style={settled && height.current ? { minHeight: height.current } : undefined} className={cn("flex min-w-0 gap-3 py-3.5", unfolded && "tx-unfold")}>
         <span aria-hidden className="mt-px flex h-4 w-4 shrink-0 items-center justify-center"><Lead thing={thing} /></span>
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-          <div className="flex min-w-0 items-baseline gap-3 text-xs text-muted-foreground">
+          <div className="flex min-w-0 items-baseline gap-3 text-support text-muted-foreground">
             <span className="min-w-0 flex-1 truncate" title={name}>{name}<Where thing={thing} context={context} /></span>
             {waited && !settled && <time dateTime={new Date(thing.since!).toISOString()} title={`Waiting since ${new Date(thing.since!).toLocaleString()}`} className="shrink-0 text-faint tabular-nums">{waited}</time>}
           </div>
           {/* What is allowed is louder than the words that ask for it: it is what has to be read. */}
           <button type="button" data-desk-open aria-label={`${name}: ${title}`} disabled={gone} onClick={() => openThing(thing)}
-            className={cn("w-fit max-w-full rounded-md text-start outline-none [overflow-wrap:anywhere] hover:underline focus-visible:ring-2 focus-visible:ring-ring/45 disabled:no-underline", allows ? "text-xs" : "text-sm font-medium", settled || allows ? "text-muted-foreground" : "text-foreground", ask?.kind === "questions" && "whitespace-pre-wrap", clamp("line-clamp-3"))}>
+            className={cn("w-fit max-w-full rounded-md text-start outline-none [overflow-wrap:anywhere] hover:underline focus-visible:ring-2 focus-visible:ring-ring/45 disabled:no-underline", allows ? "text-body" : "text-body font-medium", settled || allows ? "text-muted-foreground" : "text-foreground", ask?.kind === "questions" && "whitespace-pre-wrap", clamp("line-clamp-3"))}>
             {title}
           </button>
-          {subject && <code className={cn("whitespace-pre-wrap font-mono text-sm [overflow-wrap:anywhere]", settled ? "text-muted-foreground" : "text-foreground", clamp("line-clamp-4"))}>{subject}</code>}
-          {plan && <p className="text-xs text-muted-foreground">{plan}</p>}
-          {thing.source === "run" && thing.more > 0 && <p className="text-xs text-muted-foreground">And {thing.more} more {thing.more === 1 ? "piece" : "pieces"} of this run</p>}
+          {subject && <code className={cn("whitespace-pre-wrap font-mono text-code [overflow-wrap:anywhere]", settled ? "text-muted-foreground" : "text-foreground", clamp("line-clamp-4"))}>{subject}</code>}
+          {plan && <p className="text-support text-muted-foreground">{plan}</p>}
+          {thing.source === "run" && thing.more > 0 && <p className="text-support text-muted-foreground">And {thing.more} more {thing.more === 1 ? "piece" : "pieces"} of this run</p>}
           <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-1.5">
-            {settled ? <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">{here?.state === "sent" && !late && <span className="text-success"><DrawnTick /></span>}{outcome}</p> : <>
+            {settled ? <p role="status" className="flex items-center gap-1.5 text-support text-muted-foreground">{here?.state === "sent" && !late && <span className="text-success"><DrawnTick /></span>}{outcome}</p> : <>
               {offered && (
                 <div role="group" aria-label={`${ask?.kind === "questions" ? "Answers" : "Permission"} for ${name}`} className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
                   onPointerDownCapture={() => { began.current = still(); }} onKeyDown={(event) => { notHeld(event); began.current = null; }}>
@@ -280,9 +280,9 @@ export function DeskRow({ thing, goneAt, closing = false, folded = false, unfold
                 // The words above open it as well: beside Allow and Deny it only comes when somebody is at the row. Its place is kept.
                 : <Button size="sm" variant={offered ? "ghost" : "secondary"} title={blocked ?? undefined} onClick={() => openThing(thing)}
                   className={offered ? "opacity-0 transition-opacity duration-[90ms] group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100" : undefined}>{offered ? "Open" : opensFor(thing, ask)}</Button>}
-              {unknown && <p role="status" className="w-full text-xs text-muted-foreground">{UNKNOWN_WORDS}</p>}
-              {failed && <p role="alert" className="w-full text-xs text-destructive [overflow-wrap:anywhere]">Not sent: {failed.replace(/\.$/, "")}. Try again, or open it.</p>}
-              {nudge && <p role="status" className="text-xs text-muted-foreground">It moved as you pressed. Press again.</p>}
+              {unknown && <p role="status" className="w-full text-support text-muted-foreground">{UNKNOWN_WORDS}</p>}
+              {failed && <p role="alert" className="w-full text-body text-destructive [overflow-wrap:anywhere]">Not sent: {failed.replace(/\.$/, "")}. Try again, or open it.</p>}
+              {nudge && <p role="status" className="text-support text-muted-foreground">It moved as you pressed. Press again.</p>}
             </>}
           </div>
         </div>

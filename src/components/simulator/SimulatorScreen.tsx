@@ -319,17 +319,17 @@ export function SimulatorScreen({
         )}
 
         {isConnecting && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/90 px-4 text-center text-xs text-muted-foreground">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/90 px-4 text-center text-support text-muted-foreground">
             <ProcessingMark decorative className="size-5" />
             <span className="font-medium text-foreground/90">{target.name}</span>
-            <span className="text-xs text-muted-foreground">Connecting live display…</span>
+            <span className="text-support text-muted-foreground">Connecting live display…</span>
           </div>
         )}
 
         {streamState?.state === "error" && !hasFrame && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/95 px-4 text-center text-xs text-destructive">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/95 px-4 text-center text-body text-destructive">
             <span className="font-medium">{target.name}</span>
-            <span className="text-xs text-muted-foreground">{streamState.message ?? "Display unavailable"}</span>
+            <span className="text-support text-muted-foreground">{streamState.message ?? "Display unavailable"}</span>
           </div>
         )}
       </div>
@@ -349,11 +349,11 @@ export function SimulatorScreen({
             onChange={(e) => setUrlDraft(e.target.value)}
             placeholder="https://... or myapp://..."
             autoFocus
-            className="min-w-0 flex-1 bg-transparent px-1.5 text-xs text-white placeholder:text-white/45 focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent px-1.5 text-body text-white placeholder:text-white/45 focus:outline-none"
           />
           <button
             type="submit"
-            className="rounded bg-white/15 px-2 py-0.5 text-xs font-medium text-white hover:bg-white/25"
+            className="rounded bg-white/15 px-2 py-0.5 text-body font-medium text-white hover:bg-white/25"
           >
             Go
           </button>
@@ -372,7 +372,7 @@ export function SimulatorScreen({
         <div
           role={inputError ? "alert" : "status"}
           className={cn(
-            "pointer-events-none absolute inset-x-2.5 bottom-3 z-30 truncate rounded-md px-2 py-1 text-center text-xs backdrop-blur-md",
+            "pointer-events-none absolute inset-x-2.5 bottom-3 z-30 truncate rounded-md px-2 py-1 text-center text-body backdrop-blur-md",
             inputError ? "bg-destructive/90 text-white" : "bg-black/80 text-white/95",
           )}
         >
@@ -401,7 +401,7 @@ export function SimulatorScreen({
           e.preventDefault();
           e.stopPropagation();
         }}
-        className="mb-1.5 flex w-full shrink-0 items-center gap-1 rounded-[6px] border border-white/15 bg-black/85 px-2.5 py-0.5 text-xs text-white shadow-lg backdrop-blur-md"
+        className="mb-1.5 flex w-full shrink-0 items-center gap-1 rounded-[6px] border border-white/15 bg-black/85 px-2.5 py-0.5 text-body text-white shadow-lg backdrop-blur-md"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {streamState?.state === "live" || streamState?.state === "error" ? <span

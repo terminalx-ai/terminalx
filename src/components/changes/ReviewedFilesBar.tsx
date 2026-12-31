@@ -39,7 +39,7 @@ export function ReviewedFilesBar({
     <div
       data-testid="reviewed-files-bar"
       className={cn(
-        "flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-1.5 text-xs",
+        "flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-1.5 text-dense",
         className,
       )}
     >
@@ -57,7 +57,7 @@ export function ReviewedFilesBar({
         </span>
         <span
           className={cn(
-            "shrink-0 rounded px-1 py-0.5 font-mono text-xs tabular-nums",
+            "shrink-0 rounded px-1 py-0.5 font-mono text-dense tabular-nums",
             allReviewed ? "bg-add/12 text-add" : "bg-well text-muted-foreground",
           )}
         >
@@ -86,7 +86,7 @@ export function ReviewedFilesBar({
       {staleCount > 0 && (
         <span
           data-testid="reviewed-stale-summary"
-          className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-warning/12 px-2 py-0.5 text-xs font-medium text-warning tabular-nums"
+          className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-warning/12 px-2 py-0.5 text-dense font-medium text-warning tabular-nums"
           title="Files edited after being marked reviewed were automatically reset"
         >
           <RotateCcw aria-hidden className="size-3 shrink-0" />
@@ -98,7 +98,7 @@ export function ReviewedFilesBar({
         <div
           role="group"
           aria-label="Filter reviewed files"
-          className="tx-quiet inline-flex shrink-0 items-center gap-0.5 rounded-[6px] p-0.5 text-xs"
+          className="tx-quiet inline-flex shrink-0 items-center gap-0.5 rounded-[6px] p-0.5 text-dense"
         >
           <button
             type="button"
@@ -192,7 +192,7 @@ export function FileReviewedToggle({
       {status.stale && (
         <span
           data-testid={`stale-badge-${path}`}
-          className="text-xs text-warning"
+          className="text-dense text-warning"
           title="Edited after you viewed it, so its mark was taken off"
         >
           Changed since

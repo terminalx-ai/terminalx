@@ -243,11 +243,11 @@ export function BrowserImportDialog({
         className="flex max-h-[calc(100dvh-2rem)] flex-col gap-4 overflow-y-auto scrollbar-thin rounded-dialog"
       >
         <div className="space-y-1 pr-6">
-          <DialogTitle className="flex items-center gap-2 text-base font-semibold">
+          <DialogTitle className="flex items-center gap-2 text-heading font-semibold">
             <KeyRound aria-hidden className="size-4 text-muted-foreground" />
             Import browser logins
           </DialogTitle>
-          <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
+          <DialogDescription className="text-support leading-relaxed text-muted-foreground">
             Copy active cookies from Chrome, Arc, Brave, Edge, or Firefox into TerminalX&apos;s built-in browser so agents can work in your signed-in apps.
           </DialogDescription>
         </div>
@@ -255,7 +255,7 @@ export function BrowserImportDialog({
         {/* 1. Source browser profile */}
         <section className="space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <span id="browser-import-source-label" className="text-xs font-medium text-foreground">
+            <span id="browser-import-source-label" className="text-body font-medium text-foreground">
               Source browser profile
             </span>
             <Button
@@ -272,12 +272,12 @@ export function BrowserImportDialog({
           </div>
 
           {loadingSources ? (
-            <div className="tx-quiet flex items-center gap-2 rounded-lg px-3 py-2.5 text-xs text-muted-foreground">
+            <div className="tx-quiet flex items-center gap-2 rounded-lg px-3 py-2.5 text-support text-muted-foreground">
               <ProcessingMark tone="current" decorative className="size-3.5" />
               Scanning installed browsers…
             </div>
           ) : sources.length === 0 ? (
-            <div className="tx-quiet rounded-lg px-3 py-3 text-xs text-muted-foreground">
+            <div className="tx-quiet rounded-lg px-3 py-3 text-support text-muted-foreground">
               No supported browser profiles were found on this computer. Sign in to Chrome, Arc, Brave, Edge, or Firefox first, then refresh.
             </div>
           ) : (
@@ -298,7 +298,7 @@ export function BrowserImportDialog({
                     data-testid={`import-source-${src.id}`}
                     onClick={() => setSelectedSourceId(src.id)}
                     className={cn(
-                      "flex min-w-0 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                      "flex min-w-0 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                       active
                         ? "border-accent/60 bg-selected text-foreground"
                         : "border-hairline bg-well text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground",
@@ -321,7 +321,7 @@ export function BrowserImportDialog({
         {selectedSource && (
           <section className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-medium text-foreground">
+              <span className="text-body font-medium text-foreground">
                 Sites to import
                 {domains.length > 0 && (
                   <span className="ml-1.5 font-normal text-muted-foreground">
@@ -351,7 +351,7 @@ export function BrowserImportDialog({
                       value={domainQuery}
                       onChange={(e) => setDomainQuery(e.target.value)}
                       placeholder="Search sites…"
-                      className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
+                      className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint"
                     />
                     {domainQuery && (
                       <button
@@ -378,12 +378,12 @@ export function BrowserImportDialog({
                 </div>
 
                 {loadingDomains ? (
-                  <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+                  <div className="flex items-center gap-2 py-2 text-support text-muted-foreground">
                     <ProcessingMark tone="current" decorative className="size-3.5" />
                     Reading available sites…
                   </div>
                 ) : filteredDomains.length === 0 ? (
-                  <p className="py-2 text-xs text-muted-foreground">
+                  <p className="py-2 text-support text-muted-foreground">
                     {domains.length === 0 ? "No active cookies found in this profile." : "No domains match your filter."}
                   </p>
                 ) : (
@@ -399,21 +399,21 @@ export function BrowserImportDialog({
                             data-testid={`import-domain-${item.domain}`}
                             onClick={() => toggleDomain(item.domain)}
                             className={cn(
-                              "inline-flex h-6 max-w-full items-center gap-1.5 rounded-[8px] border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                              "inline-flex h-6 max-w-full items-center gap-1.5 rounded-[8px] border px-2.5 text-dense transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                               picked
                                 ? "border-accent/70 bg-accent/15 text-foreground"
                                 : "border-hairline bg-card text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground",
                             )}
                           >
                             {picked && <Check aria-hidden className="size-3 shrink-0 text-accent" />}
-                            <span className="max-w-[14rem] truncate font-mono text-xs">{item.domain}</span>
-                            <span className="shrink-0 text-xs text-faint tabular-nums">{item.count}</span>
+                            <span className="max-w-[14rem] truncate font-mono text-code">{item.domain}</span>
+                            <span className="shrink-0 text-support text-faint tabular-nums">{item.count}</span>
                           </button>
                         );
                       })}
                     </div>
                     {matchingDomains.length > 80 && (
-                      <div className="flex items-center justify-between gap-2 text-xs text-faint" data-testid="import-domain-truncated">
+                      <div className="flex items-center justify-between gap-2 text-support text-faint" data-testid="import-domain-truncated">
                         <span>
                           Showing {filteredDomains.length} of {matchingDomains.length} sites
                         </span>
@@ -423,7 +423,7 @@ export function BrowserImportDialog({
                           variant="ghost"
                           data-testid="import-domain-show-all"
                           onClick={() => setShowAllDomains((prev) => !prev)}
-                          className="h-6 rounded-[8px] px-2 text-xs text-muted-foreground hover:text-foreground"
+                          className="h-6 rounded-[8px] px-2 text-support text-muted-foreground hover:text-foreground"
                         >
                           {showAllDomains ? "Show top 80" : `Show all (${matchingDomains.length})`}
                         </Button>
@@ -439,7 +439,7 @@ export function BrowserImportDialog({
         {/* 3. Destination TerminalX profile */}
         <section className="space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-foreground">Destination TerminalX profile</span>
+            <span className="text-body font-medium text-foreground">Destination TerminalX profile</span>
             {!creatingProfile && (
               <Button
                 type="button"
@@ -470,7 +470,7 @@ export function BrowserImportDialog({
                   aria-checked={active}
                   onClick={() => setTargetProfile(profile.id)}
                   className={cn(
-                    "inline-flex h-7 max-w-full items-center gap-1.5 rounded-[9px] border px-3 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                    "inline-flex h-7 max-w-full items-center gap-1.5 rounded-[9px] border px-3 text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                     active
                       ? "border-accent/70 bg-selected font-medium text-foreground"
                       : "border-hairline bg-well text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground",
@@ -497,7 +497,7 @@ export function BrowserImportDialog({
                   }
                 }}
                 placeholder="e.g. Work, Staging, QA"
-                className="h-8 min-w-40 flex-1 rounded-md border border-hairline-strong bg-well px-2.5 text-xs outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                className="h-8 min-w-40 flex-1 rounded-md border border-hairline-strong bg-well px-2.5 text-body outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               />
               <Button
                 type="button"
@@ -525,7 +525,7 @@ export function BrowserImportDialog({
         </section>
 
         {/* Privacy note */}
-        <p className="text-xs leading-relaxed text-muted-foreground">
+        <p className="text-support leading-relaxed text-muted-foreground">
           Reads a temporary snapshot copy so your browser can stay open.
           {selectedSource?.requiresKeychain
             ? " Encrypted Chromium cookies are decrypted locally using your OS credential store (macOS Keychain, Windows DPAPI, or Linux keyring)."
@@ -533,7 +533,7 @@ export function BrowserImportDialog({
         </p>
 
         {error && (
-          <p role="alert" className="rounded-lg px-3 py-2 text-xs text-destructive bg-destructive/8">
+          <p role="alert" className="rounded-lg px-3 py-2 text-body text-destructive bg-destructive/8">
             {error}
           </p>
         )}
@@ -543,7 +543,7 @@ export function BrowserImportDialog({
             <div
               role="status"
               data-testid="browser-import-result"
-              className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs text-foreground bg-add/8"
+              className="flex items-center gap-2 rounded-lg px-3 py-2 text-body text-foreground bg-add/8"
             >
               <CheckCircle2 aria-hidden className="size-4 shrink-0 text-add" />
               <span>
@@ -558,7 +558,7 @@ export function BrowserImportDialog({
               <div
                 role="status"
                 data-testid="browser-import-v20-warning"
-                className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs text-foreground bg-warning/8"
+                className="flex items-start gap-2 rounded-lg px-3 py-2 text-body text-foreground bg-warning/8"
               >
                 {(result.skippedV20 ?? 0) > 0 ? (
                   <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
