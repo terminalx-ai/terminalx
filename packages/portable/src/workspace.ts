@@ -699,6 +699,8 @@ export interface RuntimeSessionTab {
   hasMessages?: boolean;
   /** When its chat goes on by itself after its turn was cut off, in ms; absent when it does not, and from an older runtime. */
   goesOnAt?: number | null;
+  /** Its last turn ended in an error and nobody has looked since; absent otherwise, and from an older runtime. */
+  turnFailed?: boolean;
   /** Tokens and estimated cost by model as of its last turn end (PRO-273); absent until one is read. */
   usage?: RuntimeTabUsage | null;
   /** On a machine (`machine/8`): the account the tab runs on, only when its agent has several there. */

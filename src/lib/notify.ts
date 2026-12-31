@@ -32,7 +32,7 @@ import {
   systemWakeGrace,
   type AttentionFocusTarget,
 } from "@/lib/attentionPolicy";
-import { noLongerWaits, unlessItGoesOn } from "@/lib/goesOnQuietly";
+import { noLongerWaits, onceKnown, unlessItGoesOn } from "@/lib/goesOnQuietly";
 import { playCoalescedTone, type CoalescedChimeOptions } from "@/lib/notificationAudio";
 import { flashNotificationTarget } from "@/lib/paneFlash";
 import { getTerminalState, selectSessionTab, setActiveTerminal, setSelectedAgent } from "@/lib/terminal";
@@ -887,9 +887,10 @@ export function raiseMachineAttention({ kind, session, tab }: MachineAttention) 
     return;
   }
   const agent = agentLabel(tab.harness);
-  const title = `TerminalX — ${agent} needs attention`;
+  const failed = kind === "failed";
+  const title = `TerminalX — ${agent} ${failed ? "hit a problem" : "needs attention"}`;
   const where = `${session.title} · ${session.machineName}`;
-  const body = `${where}. Open the session to review its pending request.`;
+  const body = `${where}. Open the session to review ${failed ? "the conversation" : "its pending request"}.`;
   if (kind === "waiting") noteNeedsReader(session.key, session.title);
   if (!looking()) {
     if (!sendsBanner()) return;
@@ -911,8 +912,8 @@ export function raiseMachineAttention({ kind, session, tab }: MachineAttention) 
     sessionId: session.key,
     tabId: tab.tabId,
     kind,
-    title: `${session.machineName} needs you`,
-    body: machineWaitText(session.title, tab.pendingApprovals),
+    title: failed ? `${agent} hit a problem on ${session.machineName}` : `${session.machineName} needs you`,
+    body: failed ? `Open ${session.title} to review the conversation.` : machineWaitText(session.title, tab.pendingApprovals),
     at: Date.now(),
     action: "open",
   };
@@ -929,7 +930,22 @@ export function machineWaitText(sessionTitle: string, pendingApprovals: number):
 function onMachineSessions() {
   observeMachines ??= createMachineAttentionTracker();
   // Off, the list is empty: the tracker forgets every tab, and turning it on again starts from what is known then.
-  for (const event of observeMachines(getMachineDashboard())) raiseMachineAttention(event);
+  for (const event of observeMachines(getMachineDashboard())) {
+    // An approval is asked of the person. Any other wait may be a turn that was cut off, and goes on by itself.
+    if (event.kind === "waiting" && !event.tab.pendingApprovals) holdMachineWait(event);
+    else raiseMachineAttention(event);
+  }
+}
+
+/** Say of a chat that waits what is known of it a moment later: that it waits, that it failed, or nothing, as it goes on by itself. */
+function holdMachineWait({ session: { key }, tab: { tabId } }: MachineAttention) {
+  onceKnown(`${key}/${tabId}`, () => {
+    const session = getMachineDashboard().find((one) => one.key === key);
+    const tab = session?.tabs.find((one) => one.tabId === tabId);
+    if (!session || !tab) return;
+    if (tab.status === "waiting") raiseMachineAttention({ kind: "waiting", session, tab });
+    else if (tab.turnFailed) raiseMachineAttention({ kind: "failed", session, tab });
+  });
 }
 
 /** Sessions that want the reader back: waiting, or finished and unread. */

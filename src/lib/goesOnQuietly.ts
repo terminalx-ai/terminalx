@@ -72,3 +72,17 @@ export function unlessItGoesOn(sessionId: string, tabId: string, say: () => void
 
 /** The chat does not wait any more: nothing is left to say. */
 export function noLongerWaits(sessionId: string, tabId: string) { letGo(keyOf(sessionId, tabId)); }
+
+const untilKnown = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * For a chat of another computer, whose rows tell by themselves when it goes on: it says that it waits a moment before
+ * it says when it goes on, or that it failed. `say` is called once that is known, and looks then what there is to say.
+ */
+export function onceKnown(key: string, say: () => void) {
+  clearTimeout(untilKnown.get(key));
+  untilKnown.set(key, setTimeout(() => {
+    untilKnown.delete(key);
+    say();
+  }, UNTIL_KNOWN_MS));
+}

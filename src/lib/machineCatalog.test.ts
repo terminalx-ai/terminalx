@@ -434,6 +434,39 @@ describe("machine catalog", () => {
     expect(catalog.buildMachineSessions("m1", entry, []).map((row) => row.sessionId)).toEqual(["pinned-old", "newest", "middle"]);
   });
 
+  describe("a chat that needs nobody", () => {
+    const at = () => Date.now() + 60_000;
+    const cut = (patch: Partial<RuntimeSession["tabs"][number]>, rowStatus?: RuntimeSession["rowStatus"]) => {
+      const one = session("s1", "P1", "Cut off");
+      one.tabs = [{ ...one.tabs[0], id: "t1", status: "waiting", ...patch }];
+      return { projects: [project("P1", "terminalx")], sessions: [{ ...one, ...(rowStatus ? { rowStatus } : {}) }], unread: [], source: "live" as const, syncedAt: null };
+    };
+    const asks = { tabId: "t1", unread: false, live: true, info: tab("s1", "waiting", { pendingPermissions: [{}] as AgentTabInfo["pendingPermissions"] }) } as unknown as CloudAgentTab;
+
+    it("is at work while it goes on by itself, and waits once that time has run out or it asks something", () => {
+      const row = (goesOnAt: number, agents: CloudAgentTab[] = []) => catalog.buildMachineSessions("m1", cut({ goesOnAt }), agents)[0];
+      expect(catalog.machineSessionStatus(row(at()))).toBe("in_progress");
+      expect(catalog.machineSessionStatus(row(Date.now() - 31_000))).toBe("waiting");
+      expect(catalog.machineSessionStatus(row(at(), [asks]))).toBe("waiting");
+      expect(catalog.machineSessionStatus(row(undefined as never))).toBe("waiting");
+    });
+
+    it("takes the machine's own word for it off the row as well once the time has run out", () => {
+      const word = { tabs: [{ status: "in_progress" as const, activity: "going_on" as const }] } as RuntimeSession["rowStatus"];
+      const said = (goesOnAt: number) => catalog.buildMachineSessions("m1", cut({ goesOnAt }, word), [])[0].rowStatus?.tabs[0];
+      expect(said(at())).toEqual({ status: "in_progress", activity: "going_on" });
+      expect(said(Date.now() - 31_000)).toEqual({ status: "waiting", activity: null });
+    });
+
+    it("is news and no question when its last turn failed", () => {
+      const [row] = catalog.buildMachineSessions("m1", cut({ turnFailed: true }), []);
+      expect(row.tabs[0]).toMatchObject({ status: "completed", unread: true, turnFailed: true });
+      expect(catalog.machineSessionStatus(row)).toBe("completed");
+      // Going on by itself comes first: a failure from before says nothing then.
+      expect(catalog.buildMachineSessions("m1", cut({ turnFailed: true, goesOnAt: at() }), [])[0].tabs[0].status).toBe("in_progress");
+    });
+  });
+
   it("says when a chat goes on by itself only as the machine says it now, and not for one that asks", () => {
     const at = Date.now() + 60_000;
     const cut = session("s1", "P1", "Cut off");

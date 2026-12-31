@@ -79,8 +79,9 @@ class FakeMachine {
     for (const listener of [...this.stateListeners]) listener(this.connection);
   }
   /** The runtime says a session's tab changed: its sessions list (and agent tabs, when tracked) again, as it sends them. */
-  setTab(status: RuntimeSession["tabs"][number]["status"]) {
-    this.sessions = [session(status)];
+  setTab(status: RuntimeSession["tabs"][number]["status"], patch: Partial<RuntimeSession["tabs"][number]> = {}) {
+    const one = session(status);
+    this.sessions = [{ ...one, tabs: [{ ...one.tabs[0], ...patch }] }];
     if (this.tabs.length > 0) {
       this.tabs = [agentTab(status)];
       for (const listener of [...this.notificationListeners]) listener({ event: "session.tabs", params: { tabs: this.tabs } } as WorkspaceNotification);
@@ -155,7 +156,10 @@ beforeEach(() => {
   mocks.setBadgeCount.mockClear();
   mocks.connections = { ready: false, error: null, machines: [], states: {}, attachErrors: {}, connections: {} };
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("machine sessions in the dock badge", () => {
   it("count a saved wait and an unread finish while the machine is paired, and nothing once it is removed", async () => {
@@ -206,9 +210,9 @@ describe("machine session notices", () => {
     // The first connected pass is what is known: the working tab raises nothing.
     expect(result.current.filter((n) => n.sessionId === KEY)).toEqual([]);
 
+    vi.useFakeTimers();
     mini.setTab("waiting");
-    await settle();
-    await settle();
+    await vi.advanceTimersByTimeAsync(3_100);
     const notice = result.current.find((n) => n.sessionId === KEY);
     // 21.09: the machine needs the person, with Open.
     expect(notice).toMatchObject({ kind: "waiting", tabId: "t1", title: "Mac mini needs you", action: "open" });
@@ -216,6 +220,53 @@ describe("machine session notices", () => {
 
     notify.openNotice(notice!);
     expect(sessions.getSessions().selectedSessionId).toBe(KEY);
+  });
+
+  it("say nothing of a chat that goes on by itself, unless its time runs out", async () => {
+    const mini = new FakeMachine();
+    mini.sessions = [session("in_progress")];
+    const { notify } = await boot(true);
+    pair(mini);
+    mini.connect();
+    await settle();
+    await settle();
+    const { renderHook, act } = await import("@testing-library/react");
+    const { result } = renderHook(() => notify.useNotices());
+    const mine = () => result.current.filter((n) => n.sessionId === KEY);
+
+    vi.useFakeTimers();
+    // As the machine tells it: that it waits, and a moment later when it goes on.
+    mini.setTab("waiting");
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    mini.setTab("waiting", { goesOnAt: Date.now() + 10_000 });
+    await act(() => vi.advanceTimersByTimeAsync(9_000));
+    expect(mine()).toEqual([]);
+    expect(lastBadge()).toBeUndefined();
+
+    // Nothing more came: the machine's runtime ended before it could go on.
+    await act(() => vi.advanceTimersByTimeAsync(35_000));
+    expect(mine()).toMatchObject([{ kind: "waiting", title: "Mac mini needs you" }]);
+    expect(lastBadge()).toBe(1);
+  });
+
+  it("say of a failed turn that it failed, not that it waits", async () => {
+    const mini = new FakeMachine();
+    mini.sessions = [session("in_progress")];
+    const { notify } = await boot(true);
+    pair(mini);
+    mini.connect();
+    await settle();
+    await settle();
+    const { renderHook, act } = await import("@testing-library/react");
+    const { result } = renderHook(() => notify.useNotices());
+    vi.useFakeTimers();
+    mini.setTab("waiting");
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    mini.setTab("waiting", { turnFailed: true });
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    const mine = result.current.filter((n) => n.sessionId === KEY);
+    expect(mine).toMatchObject([{ kind: "failed" }]);
+    expect(mine[0].title).toMatch(/hit a problem on Mac mini$/);
   });
 
   it("send a banner when nobody is looking", async () => {
@@ -227,9 +278,9 @@ describe("machine session notices", () => {
     await settle();
     await settle();
     expect(mocks.sendNotification).not.toHaveBeenCalled();
+    vi.useFakeTimers();
     mini.setTab("waiting");
-    await settle();
-    await settle();
+    await vi.advanceTimersByTimeAsync(3_100);
     expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
     expect(mocks.sendNotification.mock.calls[0][0]).toMatchObject({ title: expect.stringContaining("needs attention"), body: expect.stringContaining("Mac mini") });
   });

@@ -2,6 +2,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import { remoteLayoutKey } from "@/lib/sessionTabs";
 import { NO_LAYOUT, saveTabLayout } from "@/lib/tabLayouts";
 import type { SessionDeletion } from "@/lib/worktreeConfirm";
+import { GOES_ON_GRACE_MS, goesOnByItself, goesOnSoon, tabTurnFailed } from "@terminalx/portable/goesOn";
 import type { AgentTabInfo, MachineProject, RuntimeIssueRef, RuntimeSession, RuntimeSessionPatch, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { CloudWorkspaceConnection } from "@/lib/api";
 import { applyLiveTabs, getCloudAgents, subscribeAllCloudAgents, useCloudAgents, watchLiveTabs, type CloudAgentTab } from "@/lib/cloudAgents";
@@ -56,8 +57,10 @@ export interface MachineSessionTab {
   created?: string;
   lastMessageAt?: string | null;
   live: boolean;
-  /** When its chat goes on by itself, in ms, as the machine says now. Absent when it does not, or asks something. */
+  /** When its chat goes on by itself, in ms, as the machine says now: `in_progress` until then. Absent when it does not, asks something, or its time has run out. */
   goesOnAt?: number;
+  /** Its last turn ended in an error and nobody has looked since: `completed` and unread, for it asks nothing. */
+  turnFailed?: boolean;
 }
 
 /** A session on a machine, as its sidebar row, the overview and the badge read it. */
@@ -105,7 +108,27 @@ const listeners = new Set<() => void>();
 let loaded = false;
 
 function publish() {
+  watchGoesOn();
   for (const listener of [...listeners]) listener();
+}
+
+let goesOnTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Rows are built from what a machine said last. One that has ended since sends nothing: build them again when the first time to go on has run out. */
+function watchGoesOn() {
+  if (goesOnTimer) clearTimeout(goesOnTimer);
+  goesOnTimer = null;
+  let due = Infinity;
+  for (const entry of Object.values(state.machines)) {
+    if (entry.source !== "live") continue;
+    for (const session of entry.sessions) for (const tab of session.tabs) if (goesOnSoon(tab.goesOnAt)) due = Math.min(due, tab.goesOnAt! + GOES_ON_GRACE_MS);
+  }
+  if (due === Infinity) return;
+  goesOnTimer = setTimeout(() => {
+    goesOnTimer = null;
+    state = { ...state };
+    publish();
+  }, Math.min(Math.max(0, due - Date.now()), 2 ** 31 - 1));
 }
 
 export function subscribeMachineCatalog(listener: () => void): () => void {
@@ -325,20 +348,34 @@ function tabRow(tab: RuntimeSession["tabs"][number], session: RuntimeSession, fi
   const reported = (agent ? agent.info.status : tab.status) as TabStatus;
   // Only a machine that answers now says a turn is running: a saved "working" may long have ended there.
   // So the row mark, the sidebar's filters, the overview and the badge all read an unreachable machine's turn as idle.
-  const status: TabStatus = reported === "in_progress" && !live ? "idle" : reported;
+  const pendingApprovals = agent?.info.pendingPermissions.length ?? 0;
+  // A chat that goes on by itself waits for nobody, and a failed one asks nothing. Said here once, for every reader of the row.
+  const goesOn = live && !pendingApprovals && goesOnByItself({ status: reported, goesOnAt: tab.goesOnAt });
+  const failed = !goesOn && !pendingApprovals && tabTurnFailed({ status: reported, turnFailed: tab.turnFailed });
+  const status: TabStatus = goesOn ? "in_progress" : failed ? "completed" : reported === "in_progress" && !live ? "idle" : reported;
   const title = agent?.info.title ?? tab.title ?? null;
   return {
     tabId: tab.id,
     harness: agent?.info.harness || tab.harness,
     title: cloudTabTitle(title, session.title, first),
     status,
-    unread: agent ? agent.unread : unread.includes(tab.id),
-    pendingApprovals: agent?.info.pendingPermissions.length ?? 0,
+    unread: failed || (agent ? agent.unread : unread.includes(tab.id)),
+    pendingApprovals,
     created: agent?.info.created ?? tab.created,
     lastMessageAt: newestMessageTime(agent?.info.lastMessageAt, tab.lastMessageAt),
     live: agent?.live ?? false,
-    ...(live && status === "waiting" && tab.goesOnAt && !agent?.info.pendingPermissions.length ? { goesOnAt: tab.goesOnAt } : {}),
+    ...(goesOn ? { goesOnAt: tab.goesOnAt! } : {}),
+    ...(failed ? { turnFailed: true } : {}),
   };
+}
+
+/** The row status a machine sent, without what no longer holds here: a turn it can not confirm any more, or a time to go on that has run out. */
+function heldRowStatus(session: RuntimeSession, tabs: readonly MachineSessionTab[], live: boolean): RuntimeSession["rowStatus"] {
+  const said = session.rowStatus;
+  if (!said) return said;
+  const over = (tab: (typeof said.tabs)[number]) => (live ? tab.activity === "going_on" && !tabs.some((one) => one.goesOnAt || one.status === "in_progress") : tab.status === "in_progress");
+  if (!said.tabs.some(over)) return said;
+  return { ...said, tabs: said.tabs.map((tab) => (over(tab) ? { ...tab, status: live ? ("waiting" as const) : ("idle" as const), activity: null } : tab)) };
 }
 
 /** A machine's session rows, archived ones included, most recent activity first. Sessions with no project are left out: no key can name them. */
@@ -365,8 +402,7 @@ export function buildMachineSessions(machineId: string, entry: MachineCatalogEnt
       hasMessages: session.hasMessages,
       pinned: session.pinned,
       archived: session.archived,
-      // Saved, the row status keeps its branch and PR, but not a turn the machine can no longer confirm is running (as `tabRow`).
-      rowStatus: live || !session.rowStatus ? session.rowStatus : { ...session.rowStatus, tabs: session.rowStatus.tabs.map((tab) => (tab.status === "in_progress" ? { ...tab, status: "idle" as const, activity: null } : tab)) },
+      rowStatus: heldRowStatus(session, tabs, live),
       manualStatus: session.manualStatus,
       tabs,
       activeTab: session.activeTab ?? null,
@@ -546,6 +582,8 @@ export function resetMachineCatalogForTests() {
   unsubscribe = null;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = null;
+  if (goesOnTimer) clearTimeout(goesOnTimer);
+  goesOnTimer = null;
   state = { machines: {} };
   loaded = false;
   listeners.clear();
