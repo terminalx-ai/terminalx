@@ -291,6 +291,8 @@ export interface SessionEntry {
   /** When it last came back from the archive; its idle time counts from here too. */
   unarchivedAt?: string | null;
   pinned: boolean;
+  /** Put aside by the person (see `lib/setAside.ts`); absent otherwise, and from a runtime that does not know it. */
+  setAside?: { until: string | null; at: string } | null;
   tabs: TabEntry[];
   activeTab?: string | null;
   /** A chat's link: the repo its agent last worked in, and the branch there. */

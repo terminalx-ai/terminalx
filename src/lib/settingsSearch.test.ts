@@ -5,10 +5,9 @@ import { setPrefs } from "@/lib/prefs";
 import { settingOffered } from "@/lib/settingsSections";
 import { groupSettingsByPage, searchSettings, SETTINGS_SEARCH_LIMIT, settingsSearchSummary } from "./settingsSearch";
 
-const orchestratorRuns = (on: boolean) => noteExperimentalSettings({ nativeCodex: false, sessionCost: false, orchestratorRuns: on, localVmTasks: false });
-const localVmTasks = (on: boolean) => noteExperimentalSettings({ nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks: on });
-const bots = (on: boolean) => noteExperimentalSettings({ nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks: false, opencode: false, bots: on });
-const openCode = (on: boolean) => noteExperimentalSettings({ nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks: false, opencode: on });
+const orchestratorRuns = (on: boolean) => noteExperimentalSettings({ nativeCodex: false, showSessionCost: false, orchestratorRuns: on, localVmTasks: false });
+const localVmTasks = (on: boolean) => noteExperimentalSettings({ nativeCodex: false, showSessionCost: false, orchestratorRuns: false, localVmTasks: on });
+const bots = (on: boolean) => noteExperimentalSettings({ nativeCodex: false, showSessionCost: false, orchestratorRuns: false, localVmTasks: false, bots: on });
 
 beforeEach(() => orchestratorRuns(false));
 afterEach(() => orchestratorRuns(false));
@@ -230,12 +229,12 @@ describe("settings row search", () => {
 
   it("offers every row behind a switch only while that switch is on, and every other row always", () => {
     const behind = SETTINGS_ROWS.filter((row) => "requires" in row && row.requires);
-    expect(behind.map((row) => row.id)).toEqual(["agents.opencodeProviders", "repositories.orchestrator", "shortcuts.app.showIntro", "shortcuts.app.bots", "shortcuts.app.pauseAllBots"]);
+    expect(behind.map((row) => row.id)).toEqual(["repositories.orchestrator", "shortcuts.app.showIntro", "shortcuts.app.bots", "shortcuts.app.pauseAllBots"]);
     expect(behind.every((row) => !settingOffered(row))).toBe(true);
     orchestratorRuns(true);
     expect(behind.filter((row) => settingOffered(row)).map((row) => row.id)).toEqual(["repositories.orchestrator"]);
-    openCode(true);
-    expect(behind.filter((row) => settingOffered(row)).map((row) => row.id)).toEqual(["agents.opencodeProviders"]);
+    // OpenCode is offered to everybody, so its providers are too.
+    expect(settingOffered(SETTINGS_ROWS.find((row) => row.id === "agents.opencodeProviders")!)).toBe(true);
     bots(true);
     expect(behind.filter((row) => settingOffered(row)).map((row) => row.id)).toEqual(["shortcuts.app.bots", "shortcuts.app.pauseAllBots"]);
     expect(searchSettings("bots").map((match) => match.id)).toContain("shortcuts.app.bots");

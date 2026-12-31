@@ -557,6 +557,45 @@ pub enum ManualStatus {
     Canceled,
 }
 
+/// See [`SessionEntry::set_aside`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAside {
+    /// When it comes back (RFC 3339); `None`, only when it needs the person.
+    #[serde(default)]
+    pub until: Option<String>,
+    pub at: String,
+}
+
+impl SetAside {
+    /// Whether it lasts beyond `time`. One whose end cannot be read does: not
+    /// knowing is no reason to put a session away.
+    pub fn lasts_past(&self, time: chrono::DateTime<chrono::Utc>) -> bool {
+        self.until.as_deref().and_then(|until| chrono::DateTime::parse_from_rfc3339(until).ok()).is_none_or(|until| until > time)
+    }
+}
+
+/// Take the set-aside mark off a session that wants the person, and off those
+/// it was started from: the list leaves a session out together with what it
+/// started, so the mark that hides it can sit on any of them. Returns the ids
+/// that had one.
+pub fn bring_back(sessions: &mut [SessionEntry], id: &str) -> Vec<String> {
+    let (mut back, mut seen) = (Vec::new(), std::collections::HashSet::new());
+    let mut next = Some(id.to_string());
+    while let Some(id) = next.take().filter(|id| seen.insert(id.clone())) {
+        let Some(session) = sessions.iter_mut().find(|session| session.id == id) else { break };
+        if session.set_aside.take().is_some() { back.push(id); }
+        next = session.parent.as_ref().map(|parent| parent.session_id.clone());
+    }
+    back
+}
+
+/// As [`stored_manual_status`]: one that cannot be read is none, and costs nothing else.
+fn stored_set_aside<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<SetAside>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 /// Stored metadata may come from a newer build. An unknown status must not
 /// prevent loading or updating any session. Mutations still use the strict enum.
 fn stored_manual_status<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<ManualStatus>, D::Error> {
@@ -637,6 +676,10 @@ pub struct SessionEntry {
     pub pinned: bool,
     #[serde(default, deserialize_with = "stored_manual_status", skip_serializing_if = "Option::is_none")]
     pub manual_status: Option<ManualStatus>,
+    /// The person put it aside until later: the sidebar leaves it out until
+    /// then, or until it needs them. Nothing else about it changes.
+    #[serde(default, deserialize_with = "stored_set_aside", skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<SetAside>,
     /// What a person chose for Auto PR here; empty, the session follows its project.
     #[serde(default, skip_serializing_if = "crate::issue_pipeline::auto_pr::Choice::is_empty")]
     pub auto_pr: crate::issue_pipeline::auto_pr::Choice,
@@ -1512,12 +1555,30 @@ mod tests {
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             tabs: vec![],
             active_tab: None,
             link: None,
             parent: None,
             unknown: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_session_set_aside_survives_the_index_and_one_that_is_not_is_written_as_before() {
+        let entry = |set_aside: serde_json::Value| -> SessionEntry {
+            let mut value = serde_json::json!({"id":"s","projectPath":"/repos/shop","cwd":"/repos/shop","title":"Sort the orders","created":"2026-10-12T10:00:00Z","modified":"2026-10-12T10:00:00Z"});
+            if !set_aside.is_null() { value["setAside"] = set_aside; }
+            serde_json::from_value(value).unwrap()
+        };
+        let plain = serde_json::to_value(entry(serde_json::Value::Null)).unwrap();
+        assert!(plain.get("setAside").is_none());
+        for kept in [serde_json::json!({"until":"2026-10-13T09:00:00Z","at":"2026-10-12T20:00:00Z"}), serde_json::json!({"until":null,"at":"2026-10-12T20:00:00Z"})] {
+            assert_eq!(serde_json::to_value(entry(kept.clone())).unwrap()["setAside"], kept);
+        }
+        // From a newer build, or damaged: the session itself stays.
+        for odd in [serde_json::json!("later"), serde_json::json!({"until": 5}), serde_json::json!([])] {
+            assert_eq!(entry(odd).set_aside, None);
         }
     }
 

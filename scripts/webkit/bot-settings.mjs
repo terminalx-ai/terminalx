@@ -19,7 +19,7 @@ const extra = (orgs) => `(() => {
   const answers = stub.answers;
   // Linear was added to the bot: only a connector it has is listed, with its state.
   localStorage.setItem("terminalx.bots.apps.v1:b1", JSON.stringify({ appIds: ["linear"], custom: [] }));
-  answers.experimental_settings = { nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks: false, bots: true };
+  answers.experimental_settings = { nativeCodex: false, showSessionCost: false, orchestratorRuns: false, localVmTasks: false, bots: true };
   if (answers.account_status.organizations) answers.account_status.organizations = answers.account_status.organizations.slice(0, ${orgs});
   answers.gh_connection_status = { state: "connected", details: null };
   answers.linear_status = { connected: true, viewer: "A person with a long name in Linear" };

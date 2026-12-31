@@ -107,6 +107,8 @@ export interface SwarmWorker {
   heldWake?: SwarmHeldWake | null;
   /** Its last word was that it could not finish (see `withLastReports`). */
   couldNotFinish?: boolean;
+  /** Its plan's limit ended its turn, and it goes on by itself then (epoch milliseconds). */
+  limitUntil?: number | null;
 }
 
 export type SwarmThreadStatus = "active" | "blocked" | "completed";

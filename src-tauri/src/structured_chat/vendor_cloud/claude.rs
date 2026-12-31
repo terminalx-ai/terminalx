@@ -466,7 +466,7 @@ struct ClaudeLaunchContext {
 
 impl ClaudeLaunchContext {
     fn build_std_command(&self, cwd: &Path, args: &[String]) -> Command {
-        let mut cmd = Command::new(&self.binary);
+        let mut cmd = crate::binpath::command_for(&self.binary);
         cmd.current_dir(cwd);
         for extra in &self.extra_args {
             cmd.arg(extra);
@@ -501,7 +501,7 @@ impl ClaudeLaunchContext {
             cmd.env_remove(key);
         }
         // Apply login PATH so GUI launches find node and sibling tools.
-        let mut probe = Command::new(&self.binary);
+        let mut probe = crate::binpath::command_for(&self.binary);
         apply_login_path(&mut probe, &self.binary, &self.env);
         if let Some((_, Some(path_val))) = probe.get_envs().find(|(k, _)| *k == "PATH") {
             cmd.env("PATH", path_val);

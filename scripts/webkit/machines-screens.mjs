@@ -60,7 +60,7 @@ const fixture = (settings, none = false) => `(() => {
   const answers = window.__PW_STUB__.answers;
   const emit = window.__PW_STUB__.emit;
   const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
-  answers.experimental_settings = { nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks: false };
+  answers.experimental_settings = { nativeCodex: false, showSessionCost: false, orchestratorRuns: false, localVmTasks: false };
   answers["plugin:app|version"] = "0.2.33";
   answers.machine_name = { name: "Paresh’s MacBook Pro", chosen: false, computerName: "Paresh’s MacBook Pro" };
   answers.machines_account_list = { signedIn: false };

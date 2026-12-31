@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setPrefs } from "@/lib/prefs";
 import { wirePipeline } from "@/test/fakeAutomationMachine";
 import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
+import { Home } from "@/icons";
 import { AppDestinations, DEFAULT_SIDEBAR_VISIBILITY, setSidebarVisibilityOverrides } from "./ProjectRail";
 import { resetPortfolioStoresForTests, seedPortfolioQuotaPaceForTests } from "@/components/portfolio/portfolioData";
 
@@ -381,4 +382,11 @@ it("places Portfolio underneath Overview when experimental.portfolio is enabled,
   expect(pill.className).toContain("text-destructive");
   fireEvent.click(screen.getByRole("button", { name: "Portfolio, Over budget (4.1×)" }));
   expect(onOpenPortfolio).toHaveBeenCalledOnce();
+});
+
+it("gives Overview a drawing of its own, not the house of Home", () => {
+  render(<><Home /><AppDestinations onOpenHome={vi.fn()} onNewSession={vi.fn()} onSearch={vi.fn()} onOpenIssues={vi.fn()} onOpenAgents={vi.fn()} onOpenAutomations={vi.fn()} onOpenSkills={vi.fn()} /></>);
+  const house = document.querySelector("svg")!.innerHTML;
+  const overview = screen.getByRole("button", { name: /^Overview/ }).querySelector("svg")!.innerHTML;
+  expect(overview).not.toBe(house);
 });

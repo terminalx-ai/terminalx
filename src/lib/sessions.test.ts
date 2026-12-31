@@ -808,6 +808,12 @@ describe("openNewSessionWithPrompt", () => {
     sessions.takeNewSessionPrompt(nonce);
     expect(sessions.getSessionStore().newSessionPrompt).toBeNull();
 
+    // "New team" is the same page with Team mode on: the page puts the command in front of what the box holds.
+    sessions.openNewTeam();
+    expect(sessions.getSessionStore()).toMatchObject({ view: "new", selectedSessionId: null, newSessionPrompt: { text: "/swarm ", team: true } });
+    sessions.openNewSessionWithPrompt("Plain");
+    expect(sessions.getSessionStore().newSessionPrompt).not.toHaveProperty("team");
+
     // Navigating away before consumption also clears any pending prompt.
     sessions.openNewSessionWithPrompt("Second draft");
     expect(sessions.getSessionStore().newSessionPrompt?.text).toBe("Second draft");
@@ -895,5 +901,28 @@ describe("patchTab and archived state synchronization", () => {
 
     setArchivedSpy.mockRestore();
     forgetViewsSpy.mockRestore();
+  });
+});
+
+describe("harness list refresh semantics", () => {
+  it("uses the warm cache on boot and runtime reattach, and requests a fresh probe on explicit refresh", async () => {
+    const bootCalls = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "list_harnesses");
+    expect(bootCalls).toEqual([["list_harnesses"]]);
+
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: { generation: 3 } });
+    await vi.waitFor(() =>
+      expect(mocks.invoke.mock.calls.some(([cmd]) => cmd === "list_harnesses")).toBe(true),
+    );
+    const reattachCalls = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "list_harnesses");
+    expect(reattachCalls).toEqual([["list_harnesses"]]);
+
+    mocks.invoke.mockClear();
+    await sessions.refreshHarnesses();
+    expect(mocks.invoke).toHaveBeenCalledWith("list_harnesses", { refresh: true });
+
+    mocks.invoke.mockClear();
+    await sessions.refreshHarnesses(false);
+    expect(mocks.invoke).toHaveBeenCalledWith("list_harnesses");
   });
 });

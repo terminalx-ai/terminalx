@@ -427,7 +427,7 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
                 archived: false,
                 archive: Default::default(),
                 pinned: false,
-                manual_status: Default::default(),
+                manual_status: Default::default(), set_aside: None,
                 tabs: vec![new_tab.clone()],
                 active_tab: Some(new_tab.id.clone()),
                 link: None,

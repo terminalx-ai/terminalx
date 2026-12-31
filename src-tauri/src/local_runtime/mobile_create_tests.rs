@@ -152,7 +152,7 @@ fn phone_create_child() {
         "settings" => {
             // A desktop-only switch the phone neither shows nor changes (PRO-273).
             let mut desktop = store::settings::load();
-            desktop.experimental.session_cost = true;
+            desktop.experimental.session_cost = false;
             // Saved on where Bots cannot run, as a settings file copied from a Mac would be.
             desktop.experimental.bots = true;
             store::settings::save(&desktop).unwrap();
@@ -167,12 +167,12 @@ fn phone_create_child() {
             assert_eq!(call("tablet", "settings", json!({})).unwrap(), expected(false));
             assert_eq!(call("phone", "setSettings", json!({"nativeCodex":true})).unwrap(), expected(true));
             assert!(store::settings::load().experimental.native_codex);
-            assert!(store::settings::load().experimental.session_cost, "the phone's change leaves the desktop's other switches as they were");
+            assert!(!store::settings::load().experimental.session_cost, "the phone's change leaves the desktop's other switches as they were");
             // The desktop's Settings → Experimental follows it while open: its
             // every switch, of which the phone changed this one.
             let published = std::iter::from_fn(|| events.try_recv().ok()).find(|published| &*published.event == "experimental_settings_changed").unwrap();
             let published: Value = serde_json::from_str(&published.payload).unwrap();
-            assert_eq!((&published["nativeCodex"], &published["sessionCost"]), (&json!(true), &json!(true)));
+            assert_eq!((&published["nativeCodex"], &published["showSessionCost"]), (&json!(true), &json!(false)));
             assert_eq!(published["bots"], json!(crate::bots::SUPPORTED), "a switch this computer cannot run is published as off");
             assert_eq!(call("tablet", "settings", json!({})).unwrap(), expected(true));
             assert!(call("phone", "setSettings", json!({"nativeCodex":"yes"})).is_err());

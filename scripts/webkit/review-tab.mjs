@@ -280,7 +280,7 @@ try {
       "card actions: filled Add to chat, quiet Add all 2, Edit · Delete": card.filled && card.quietAll && card.quietEdit,
       "resolved thread collapses to one row": resolvedShape.height < 90 && resolvedShape.text.includes("Resolved") && resolvedShape.text.includes("Unresolve") && resolvedShape.text.includes("· 2 replies") && clean(resolvedLayout),
       "thread text is 13px with the reply box and Send to agent helper": openShape.body === "13px" && /mono/i.test(openShape.code) && openShape.reply && openShape.text.includes("Send to agent adds the comment") && clean(openLayout),
-      "composer says the comments are ready to send": stripText.includes("2 review comments ready to send") && stripText.includes("they go to the agent as one message") && clean(stripLayout),
+      "composer says the comments are ready to send, and names each": ["2 review comments ready to send", "slug.js:4", "slug.test.js:11"].every((words) => stripText.includes(words)) && clean(stripLayout),
       "no browser errors": errors.length === 0,
     }, { panel, tabTitle, reviewTabs, landed, shape, toolbarLayout, hoverPlus, draftPlace, draftLayout, askPlace, askLayout, card, cardLayout, resolvedShape, resolvedLayout, openShape, openLayout, stripText, stripLayout, errors });
     await page.close();

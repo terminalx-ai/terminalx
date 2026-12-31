@@ -113,7 +113,7 @@ pub fn build_acp_command(config: &StructuredSessionConfig) -> Command {
     let dialect = dialect_for(&config.provider);
     let binary = resolve_provider_binary(&config.provider, config.binary.as_ref())
         .unwrap_or_else(|| PathBuf::from(config.provider.default_binary()));
-    let mut cmd = Command::new(&binary);
+    let mut cmd = crate::binpath::command_for(&binary);
     cmd.current_dir(&config.cwd);
 
     // Dialect env scrubbing runs first so explicit config.env / routes can layer on top.

@@ -537,7 +537,7 @@ impl SessionManager {
             at: now_ms(), agent: agent.into(), session_id: session_id.into(), tab_id: tab_id.into(), title: Some(facts.title.clone()),
             from: facts.current.clone(), from_label: from_label.clone(), to: to.map(|(id, _)| id.to_string()), to_label: to.map(|(_, label)| label.to_string()), outcome, reason,
         });
-        if let Err(error) = self.switch_account_on(session_id, tab_id, to) {
+        if let Err(error) = self.switch_account_on(session_id, tab_id, to, false) {
             log::warn!("automatic switch of {session_id}/{tab_id} to account {to}: {error:#}");
             log(Outcome::Failed, format!("{to_label} could not take the conversation over"), Some((to, &to_label)));
             {
@@ -639,7 +639,7 @@ impl SessionManager {
 
     /// Put `tab` back on the account it was switched from.
     fn switch_back(&self, session_id: &str, tab_id: &str, just: &auto_switch::JustSwitched, from_label: &str, to_label: &str) {
-        if let Err(error) = self.switch_account_on(session_id, tab_id, &just.from) {
+        if let Err(error) = self.switch_account_on(session_id, tab_id, &just.from, false) {
             log::warn!("return {session_id}/{tab_id} to its account: {error:#}");
         }
         self.tab_account_changed(session_id);

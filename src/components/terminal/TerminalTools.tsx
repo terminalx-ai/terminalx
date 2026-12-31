@@ -2,7 +2,8 @@ import { isMac } from "@/lib/platform";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { SearchAddon, type ISearchOptions, type ISearchResultChangeEvent } from "@xterm/addon-search";
 import type { Terminal } from "@xterm/xterm";
-import { ChevronDown, ChevronUp, MessageSquarePlus, Search, X } from "@/icons";
+import { ChevronDown, ChevronUp, Search, X } from "@/icons";
+import { ADD_TO_CHAT_CHORD, AddToChatPill, placePill, type PillPlace } from "@/components/ui/AddToChatPill";
 import { cn } from "@/lib/cn";
 import { useTheme } from "@/lib/theme";
 import { hasEscapeOverlay, useHotkey, useShortcut } from "@/lib/hotkeys";
@@ -32,7 +33,7 @@ function terminalKey(chord: string) {
 
 export const TERMINAL_KEYS = {
   clear: terminalKey("mod+k"),
-  addToChat: terminalKey("mod+shift+l"),
+  addToChat: terminalKey(ADD_TO_CHAT_CHORD),
   matchCase: terminalKey("mod+alt+c"),
 } as const;
 
@@ -54,28 +55,18 @@ const TOGGLES: { key: Toggle; label: string; text: string }[] = [
   { key: "regex", label: "Use regular expression", text: ".*" },
 ];
 
-/** Where the Add to chat pill goes: under the selection's last line, inside the frame. */
-function pillPlace(term: Terminal, frame: HTMLElement, pill: { width: number; height: number }): { left: number; top: number } | null {
+/** Where the Add to chat pill goes for this terminal's selection. */
+function pillPlace(term: Terminal, frame: HTMLElement, pill: { width: number; height: number }): PillPlace | null {
   const position = term.getSelectionPosition?.();
   const screen = term.element?.querySelector(".xterm-screen");
   if (!position || !screen) return null;
   const box = screen.getBoundingClientRect();
-  const outer = frame.getBoundingClientRect();
   if (!box.width || !box.height || !term.cols || !term.rows) return null;
   const cellWidth = box.width / term.cols;
   const cellHeight = box.height / term.rows;
   const end = position.end ?? position.start;
-  const row = end.y - term.buffer.active.viewportY;
-  const gap = 6;
-  const margin = 8;
-  const below = box.top - outer.top + (row + 1) * cellHeight + gap;
-  const above = box.top - outer.top + (position.start.y - term.buffer.active.viewportY) * cellHeight - gap - pill.height;
-  const bottom = outer.height - margin - pill.height;
-  // Under the last line when there is room, over the first line when there is not, and always in the frame.
-  const top = below <= bottom ? below : Math.max(margin, Math.min(bottom, above));
-  const anchor = box.left - outer.left + end.x * cellWidth - pill.width;
-  const left = Math.max(margin, Math.min(outer.width - margin - pill.width, anchor));
-  return { left: Math.round(left), top: Math.round(Math.max(margin, top)) };
+  const top = (line: number) => box.top + (line - term.buffer.active.viewportY) * cellHeight;
+  return placePill({ top: top(position.start.y) }, { bottom: top(end.y + 1), right: box.left + end.x * cellWidth }, frame.getBoundingClientRect(), pill);
 }
 
 /** Search and selection act on the instance currently mounted in this view. */
@@ -92,7 +83,7 @@ export function TerminalTools({ id, shown, frame }: { id: string; shown: boolean
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  const [place, setPlace] = useState<PillPlace | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const pill = useRef<HTMLDivElement>(null);
   const search = useRef<SearchAddon | null>(null);
@@ -251,18 +242,7 @@ export function TerminalTools({ id, shown, frame }: { id: string; shown: boolean
         </ul>
       </div>
     </div>}
-    {hasPill && <div ref={pill} data-testid="terminal-add-to-chat"
-      className={cn("absolute z-20 flex max-w-[90%] items-center gap-1 rounded-full border border-card-edge bg-popover/95 px-1 py-0.5 text-xs shadow-elevated backdrop-blur-md", !place && "right-4 bottom-3")}
-      style={place ? { left: place.left, top: place.top } : undefined}>
-      {selection.trim() && <button type="button" disabled={pending} onMouseDown={(event) => event.preventDefault()} onClick={() => void add()}
-        aria-label="Add to chat" aria-keyshortcuts={TERMINAL_KEYS.addToChat.aria}
-        className="flex items-center gap-1.5 rounded-full py-1 pr-1 pl-2 hover:bg-veil-raised disabled:opacity-50">
-        <MessageSquarePlus className="size-3.5 shrink-0" aria-hidden />
-        <span>{pending ? "Adding…" : "Add to chat"}</span>
-        <kbd className={kbd} aria-hidden>{TERMINAL_KEYS.addToChat.label}</kbd>
-      </button>}
-      {notice && <span role="status" className="px-2 py-1">{notice}</span>}
-      {error && <p role="alert" className="px-2 py-1 text-destructive">{error}</p>}
-    </div>}
+    {hasPill && <AddToChatPill ref={pill} testId="terminal-add-to-chat" place={place} className="right-4 bottom-3"
+      onAdd={selection.trim() ? () => void add() : undefined} pending={pending} notice={notice} error={error} />}
   </>;
 }

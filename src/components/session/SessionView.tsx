@@ -46,6 +46,7 @@ import { tabNodeId, tabPanelId } from "@/lib/sessionTabs";
 import { runTerminalOpen } from "@/lib/errorToasts";
 import { activateLatestTerminal, selectSessionTab, setSelectedBrowser, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
 import { TerminalChatProvider } from "@/components/terminal/TerminalChat";
+import { FileToChatContext } from "@/components/chat/SelectionToChat";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { bootBrowser, getBrowserState, pagesFor, useBrowser } from "@/lib/browser";
 import { setLastFocused, useEditors } from "@/lib/editors";
@@ -1277,6 +1278,12 @@ export const SessionView = memo(function SessionView({
     [fallbackChatTabId, session.id, session.activeTab],
   );
 
+  // What is selected in a file beside the chat goes into the same box, and the file stays in view.
+  const fileToChat = useMemo(
+    () => (fallbackChatTabId ? { cwd: session.cwd, add: (text: string) => { appendToDraftAndFocus(fallbackChatTabId, text); } } : null),
+    [fallbackChatTabId, session.cwd],
+  );
+
   // Opening a session shows that session (#721). One with no tabs shows its
   // own page (`EmptySession`): its closed tabs, a new tab, Reopen. It is
   // never swapped for another session in the same folder, and nothing is
@@ -1354,6 +1361,7 @@ export const SessionView = memo(function SessionView({
   );
   return (
     <TerminalChatProvider session={local && !cloud ? session : undefined}>
+    <FileToChatContext value={fileToChat}>
     <div className="relative flex h-full min-h-0 min-w-0 flex-1">
       {/* "Port N forwarded to 127.0.0.1:N" for each forward that opened unasked (14.10). */}
       {cloud?.ports.offered && <PortToasts connectionId={cloud.ports.connectionId} where={machine ? `on ${machine.name}` : `in ${cloud.workspaceName}`} />}
@@ -2157,6 +2165,7 @@ export const SessionView = memo(function SessionView({
         <SessionFileDialogs sessionId={session.id} root={session.cwd} branch={session.branch} />
       )}
     </div>
+    </FileToChatContext>
     </TerminalChatProvider>
   );
 });

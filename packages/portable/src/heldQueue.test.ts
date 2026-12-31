@@ -4,6 +4,8 @@ import {
   EMPTY_HELD_QUEUE,
   enqueueHeldIdempotent,
   heldQueueFrom,
+  limitTime,
+  limitWaitText,
   markHeldDeliveryUncertain,
   reconcileHeldAfterCrash,
   resolveUncertainHeld,
@@ -141,5 +143,26 @@ describe("idempotent heldQueue with resume_token and uncertain delivery state", 
     expect(rebuilt.items.map((i) => i.id)).toEqual(["h2"]);
     expect(rebuilt.uncertain).toBeNull();
     expect(rebuilt.error).toBeNull();
+  });
+});
+
+describe("a queue at the plan's limit", () => {
+  const now = new Date(2026, 9, 12, 23, 41).getTime();
+  const at = (day: number) => ({ waitsForLimit: { until: new Date(2026, 9, day, 2, 10).getTime() } });
+
+  it("writes the time as the place does", () => {
+    expect(limitTime(at(13).waitsForLimit.until, now, "en-US").replace(/\s/g, " ")).toBe("2:10 AM");
+    expect(limitTime(at(13).waitsForLimit.until, now, "en-GB")).toBe("02:10");
+  });
+
+  it("names the time it goes out, and the day when that is not the next one", () => {
+    expect(limitWaitText(at(13), now, "en-GB")).toBe("Goes out at 02:10, when the limit resets");
+    expect(limitWaitText(at(16), now, "en-GB")).toMatch(/^Goes out at Fri,? 02:10, when the limit resets$/);
+    expect(limitWaitText(at(16), now, "en-GB", true)).toBe("Goes out after the limit resets");
+  });
+
+  it("promises no time it does not know, and says nothing without a limit", () => {
+    expect(limitWaitText({ waitsForLimit: {} }, now)).toBe("Paused by the usage limit. When it resets is not known.");
+    expect(limitWaitText(EMPTY_HELD_QUEUE, now)).toBeNull();
   });
 });

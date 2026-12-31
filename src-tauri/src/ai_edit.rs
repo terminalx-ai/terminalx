@@ -7,7 +7,6 @@
 //! shown: the person decides which changes to apply.
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -379,7 +378,7 @@ fn run(
     let task = task(edit, variant)?;
     let marker = uuid::Uuid::new_v4().simple().to_string();
     let folder = tempfile::tempdir().map_err(|_| "The AI Editor could not start.".to_string())?;
-    let mut command = Command::new(program);
+    let mut command = crate::binpath::command_for(program);
     command.args(arguments_for(model)).current_dir(folder.path()).env("PATH", crate::binpath::login_path());
     for (name, value) in env {
         match value {

@@ -461,12 +461,16 @@ impl Client {
     /// asking never takes a request place that stays taken.
     pub fn liveness(&self, timeout: Duration) -> Result<Value> { liveness(&self.socket, &self.token, timeout) }
 
+    /// Stop the owner and all it runs, to start another in its place: what was at work goes on there.
     pub fn stop_all(&self) -> Result<()> {
-        self.stop_all_within(CALL_TIMEOUT)
+        let _: Value = self.call_within("runtime.stopAll", json!({"epoch":self.epoch}), CALL_TIMEOUT)?;
+        Ok(())
     }
 
-    pub fn stop_all_within(&self, timeout: Duration) -> Result<()> {
-        let _: Value = self.call_within("runtime.stopAll", json!({"epoch":self.epoch}), timeout)?;
+    /// [`Self::stop_all`] because a person asked for it: nothing goes on by
+    /// itself afterwards. An older owner does not read why, and stops all the same.
+    pub fn stop_all_for_person(&self, timeout: Duration) -> Result<()> {
+        let _: Value = self.call_within("runtime.stopAll", json!({"epoch":self.epoch,"byPerson":true}), timeout)?;
         Ok(())
     }
 

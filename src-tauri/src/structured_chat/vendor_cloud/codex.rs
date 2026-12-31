@@ -266,7 +266,7 @@ impl CodexCloudDriver {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Command {
-        let mut cmd = Command::new(&self.binary);
+        let mut cmd = crate::binpath::command_for(&self.binary);
         cmd.current_dir(&self.config.cwd);
         for arg in &self.config.extra_args {
             cmd.arg(arg);

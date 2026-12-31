@@ -406,6 +406,10 @@ pub struct SwarmMember {
     /// Messages wait for this member and the host has not woken it. Gone once it is woken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_wake: Option<HeldWake>,
+    /// Its plan's limit ended its turn, and it goes on by itself then, in milliseconds since 1970.
+    /// It keeps its turn, but no place among the members at work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_until: Option<i64>,
 }
 
 /// Why messages wait for a member that is not working.
@@ -2075,7 +2079,7 @@ impl SwarmInstance {
         self.plan
             .members
             .iter()
-            .filter(|m| m.is_live() && (m.wake_mode == SwarmWakeMode::Working || self.leased.contains_key(&m.name)))
+            .filter(|m| m.is_live() && (m.wake_mode == SwarmWakeMode::Working && m.limit_until.is_none() || self.leased.contains_key(&m.name)))
             .count()
     }
 
@@ -2694,6 +2698,7 @@ impl SwarmManager {
             brief: Some(goal.clone()),
             stop_pending: false,
             held_wake: None,
+            limit_until: None,
         };
         coordinator.sync_model();
 
@@ -3612,6 +3617,7 @@ impl SwarmManager {
             brief: Some(brief.clone()),
             stop_pending: false,
             held_wake: None,
+            limit_until: None,
         };
         member.sync_model();
 
@@ -4842,6 +4848,7 @@ impl SwarmManager {
             let active = inst.plan.members[idx].last_active_at.clone();
             inst.park_member_quietly(idx, &now);
             inst.plan.members[idx].last_active_at = active;
+            inst.plan.members[idx].limit_until = None;
             inst.wake_turns.remove(&handle);
             if requeue {
                 inst.rescan_pending_for_member(&handle);
@@ -4893,6 +4900,38 @@ impl SwarmManager {
             }
         }
         self.release_held_wake(swarm_id, &handle, Some(HeldWakeReason::Restart))
+    }
+
+    /// Note until when `name` waits for its plan's limit, or that it no longer does. Returns whether
+    /// it did not wait before.
+    pub fn wait_for_limit(&self, swarm_id: &str, name: &str, until: Option<i64>) -> Result<bool> {
+        let handle = normalize_handle(name);
+        let (updated, tx, is_new) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == handle && m.is_live()) else {
+                return Ok(false);
+            };
+            if member.limit_until == until {
+                return Ok(false);
+            }
+            let is_new = member.limit_until.is_none();
+            member.limit_until = until;
+            let updated = member.clone();
+            inst.plan.updated_at = Utc::now().to_rfc3339();
+            inst.persist_state_files()?;
+            (updated, inst.tx.clone(), is_new)
+        };
+        self.emit_event(
+            Some(&tx),
+            SwarmBoardEvent::MemberAdded {
+                swarm_id: swarm_id.to_string(),
+                member: Box::new(updated),
+            },
+        );
+        Ok(is_new)
     }
 
     /// Take the wakes that were on their way when the runtime ended: whoever settles them asks
@@ -7113,6 +7152,7 @@ mod tests {
             brief: None,
             stop_pending: false,
             held_wake: None,
+            limit_until: None,
         }
     }
 
@@ -8882,6 +8922,7 @@ mod tests {
                 brief: Some("Build RPC".into()),
                 stop_pending: false,
                 held_wake: None,
+                limit_until: None,
             }),
         };
 

@@ -133,7 +133,7 @@ impl Fixture {
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             active_tab: None,
             tabs: vec![tab],
             unknown: BTreeMap::new(),

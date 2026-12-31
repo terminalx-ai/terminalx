@@ -16,7 +16,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
@@ -605,7 +605,7 @@ pub fn start_sign_in(account_key: &str) -> anyhow::Result<AntigravitySignInStatu
     let binary = resolve_provider_binary(&ProviderKind::Antigravity, None)
         .ok_or_else(|| anyhow::anyhow!("Antigravity CLI (`agy`) is not installed. Install it first, then try signing in again."))?;
 
-    let mut cmd = Command::new(&binary);
+    let mut cmd = crate::binpath::command_for(&binary);
     cmd.args(["acp", "--login"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

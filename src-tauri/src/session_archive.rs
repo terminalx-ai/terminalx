@@ -113,6 +113,8 @@ pub(crate) fn mark(session: &mut SessionEntry, archived: bool, by: By, now: &str
         return false;
     }
     session.archived = archived;
+    // The archive takes its place, and coming back from there is to be in the list.
+    session.set_aside = None;
     // A person's (or an automation's) archive stays theirs until a person brings the
     // session back: an agent bringing it back and archiving it again does not strip it.
     match (archived, by) {
@@ -150,6 +152,8 @@ pub enum Kept {
     /// Written in within the limit, or brought back from the archive since.
     Recent,
     Pinned,
+    /// Set aside until later, or back from it for less than the limit.
+    SetAside,
     /// A bot's chat (PRO-468): it stands as long as its bot does.
     Bot,
     /// Open in a window.
@@ -223,6 +227,9 @@ pub struct Sweep<'a> {
 pub fn kept(session: &SessionEntry, sweep: &Sweep) -> Option<Kept> {
     if session.pinned {
         return Some(Kept::Pinned);
+    }
+    if session.set_aside.as_ref().is_some_and(|aside| aside.lasts_past(sweep.now - sweep.limit)) {
+        return Some(Kept::SetAside);
     }
     if crate::bots::chat::session_bot(session).is_some() {
         return Some(Kept::Bot);
@@ -304,7 +311,7 @@ pub fn sweep(sink: &dyn EventSink, sweep: &Sweep) -> Result<Vec<SessionEntry>> {
             // The list read above carried the message times; the file under the lock does not.
             let mut again = session.clone();
             crate::store::message_activity::project(std::slice::from_mut(&mut again))?;
-            let still = !again.archived && !again.pinned && !sweep.shown.contains(&again.id)
+            let still = !again.archived && !again.pinned && !again.set_aside.as_ref().is_some_and(|aside| aside.lasts_past(sweep.now - sweep.limit)) && !sweep.shown.contains(&again.id)
                 && last_active(&again, || (sweep.logs_written)(&again)).is_some_and(|last| sweep.now - last >= sweep.limit)
                 && again.tabs.iter().all(|tab| tab.status == TabStatus::Idle);
             if still && mark(session, true, By::Idle, &now) {

@@ -14,7 +14,7 @@ import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, sidebar, openBotsPa
 const extra = (on) => `(() => {
   const stub = window.__PW_STUB__;
   const answers = stub.answers;
-  answers.experimental_settings = { nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks: false, bots: ${on} };
+  answers.experimental_settings = { nativeCodex: false, showSessionCost: false, orchestratorRuns: false, localVmTasks: false, bots: ${on} };
   const duty = (id, title, wake) => ({ id, title, description: title + ".", wake, enabled: false });
   const role = (title) => "# " + title + "\\n\\n## What you do\\n\\n- Reads every change that lands and says what it found, with the lines, a severity and a proposed fix, in one short report.\\n- Follows up on what it reported until it is fixed or a person says to leave it.\\n";
   const templates = [

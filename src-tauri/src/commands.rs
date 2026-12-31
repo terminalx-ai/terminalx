@@ -4079,6 +4079,20 @@ pub async fn set_session_pinned(app: AppHandle, session_id: String, pinned: bool
     .map_err(err)?
 }
 
+/// Set a session aside until `until` (RFC 3339; none: until it needs the person), or bring it back.
+#[tauri::command]
+pub async fn set_session_set_aside(app: AppHandle, session_id: String, aside: bool, until: Option<String>) -> CmdResult<()> {
+    if until.as_deref().is_some_and(|until| chrono::DateTime::parse_from_rfc3339(until).is_err()) {
+        return Err("That time could not be read.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let set_aside = aside.then(|| crate::store::index::SetAside { until, at: crate::store::index::now() });
+        patch_session(&app, &session_id, crate::session_ops::SessionPatch { set_aside: Some(set_aside), ..Default::default() })
+    })
+    .await
+    .map_err(err)?
+}
+
 /// What a person chose in a session's Auto PR menu; `choice` names what changes.
 #[tauri::command]
 pub async fn set_session_auto_pr(app: AppHandle, session_id: String, choice: crate::issue_pipeline::auto_pr::Choice) -> CmdResult<()> {
@@ -4199,10 +4213,15 @@ pub async fn sole_workspace_of(session_id: String) -> CmdResult<Option<String>> 
 // ------------------------------------------------------------------ harnesses
 
 #[tauri::command]
-pub async fn list_harnesses() -> CmdResult<Vec<harness::HarnessInfo>> {
-    // Re-reads the login shell's PATH, so it runs off the async runtime.
-    tauri::async_runtime::spawn_blocking(|| {
-        crate::binpath::recheck_missing();
+pub async fn list_harnesses(refresh: Option<bool>) -> CmdResult<Vec<harness::HarnessInfo>> {
+    let refresh = refresh.unwrap_or(false);
+    // Re-reads the login shell's PATH on explicit refresh, or scans PATH directories
+    // on a cold cache, so run off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || {
+        if refresh {
+            crate::binpath::recheck_missing();
+        }
+        crate::binpath::warm_duplicate_candidates();
         harness::offered()
     })
     .await
@@ -4815,6 +4834,14 @@ pub async fn ensure_tab_started(state: State<'_, AppState>, session_id: String, 
 pub async fn stop_tab(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<()> {
     let m = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || m.stop(&session_id, &tab_id).map_err(err)).await.map_err(err)?
+}
+
+/// Start a tab's agent again with the secrets the person approved for it.
+/// `false` where it gets them with the next message.
+#[tauri::command]
+pub async fn restart_tab_with_approvals(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<bool> {
+    let m = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || m.restart_with_approvals(&session_id, &tab_id).map_err(err)).await.map_err(err)?
 }
 
 /// Change a reader-owned follow-up queue, persisting before acknowledging.
@@ -5624,7 +5651,7 @@ pub async fn generate_commit_message(cwd: String, agent: String) -> CmdResult<St
         let p = Path::new(&cwd);
         let diff = git::staged_diff(p, 48 * 1024).map_err(err)?;
         let prompt = format!("Write one concise conventional commit subject for these staged changes. Return only the subject, with no quotes or markdown.\n\n{diff}");
-        let mut command = std::process::Command::new(crate::binpath::resolve(&agent).unwrap_or_else(|| std::path::PathBuf::from(&agent)));
+        let mut command = crate::binpath::command_for(crate::binpath::resolve(&agent).unwrap_or_else(|| std::path::PathBuf::from(&agent)));
         // Keep repository instructions and hooks out of this one-shot request;
         // the only repository content provided to the model is the staged diff.
         command.env("PATH", crate::binpath::login_path()).current_dir(std::env::temp_dir());
@@ -8451,7 +8478,7 @@ mod command_tests {
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             tabs: Vec::new(),
             link: None,
             parent: None,
@@ -9084,11 +9111,9 @@ pub async fn set_experimental_settings(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     native_codex: Option<bool>,
-    session_cost: Option<bool>,
+    show_session_cost: Option<bool>,
     orchestrator_runs: Option<bool>,
     local_vm_tasks: Option<bool>,
-    opencode: Option<bool>,
-    cursor: Option<bool>,
     custom_agents: Option<bool>,
     jira: Option<bool>,
     gitlab: Option<bool>,
@@ -9115,12 +9140,6 @@ pub async fn set_experimental_settings(
     if let Some(on) = bots {
         settings.experimental.bots = on;
     }
-    if let Some(on) = opencode {
-        settings.experimental.opencode = on;
-    }
-    if let Some(on) = cursor {
-        settings.experimental.cursor = on;
-    }
     if let Some(on) = custom_agents {
         settings.experimental.custom_agents = on;
     }
@@ -9133,7 +9152,7 @@ pub async fn set_experimental_settings(
     if let Some(on) = native_codex {
         settings.experimental.native_codex = on;
     }
-    if let Some(on) = session_cost {
+    if let Some(on) = show_session_cost {
         settings.experimental.session_cost = on;
     }
     let _ = orchestrator_runs;
@@ -11354,6 +11373,12 @@ pub async fn review_comments(workspace: String, action: crate::store::review_com
     tauri::async_runtime::spawn_blocking(move || {
         crate::store::review_comments::apply(&crate::store::root().map_err(err)?, &workspace, action).map_err(err)
     }).await.map_err(err)?
+}
+
+/// Whether the agent of this chat may answer under the notes sent to it.
+#[tauri::command]
+pub async fn review_answers_allowed(session_id: String, tab_id: String) -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || crate::control::review::may_answer(&session_id, &tab_id)).await.map_err(err)
 }
 
 #[tauri::command]

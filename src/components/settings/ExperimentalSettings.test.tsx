@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
   setNativeCodex: vi.fn(),
   setSessionCost: vi.fn(),
   setOrchestratorRuns: vi.fn(),
-  setOpenCode: vi.fn(),
   setBots: vi.fn(),
   setMatrixWorkingIndicator: vi.fn(),
   setGraphiteStacks: vi.fn(),
@@ -18,7 +17,6 @@ const mocks = vi.hoisted(() => ({
   setAntigravityClaudeGptLimits: vi.fn(),
   setPortfolio: vi.fn(),
   setAgentSessionToolsMcp: vi.fn(),
-  setCursor: vi.fn(),
   setCustomAgents: vi.fn(),
   setJira: vi.fn(),
   setGitlab: vi.fn(),
@@ -29,7 +27,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setExperimentalChatTerminalHandoff: mocks.setExperimentalChatTerminalHandoff, setExperimentalLegacyPtyAgent: mocks.setExperimentalLegacyPtyAgent, setComputerUseOwnApp: mocks.setComputerUseOwnApp, setWorktreeFromRemoteMain: mocks.setWorktreeFromRemoteMain, setAntigravityClaudeGptLimits: mocks.setAntigravityClaudeGptLimits, setPortfolio: mocks.setPortfolio, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setExperimentalChatTerminalHandoff: mocks.setExperimentalChatTerminalHandoff, setExperimentalLegacyPtyAgent: mocks.setExperimentalLegacyPtyAgent, setComputerUseOwnApp: mocks.setComputerUseOwnApp, setWorktreeFromRemoteMain: mocks.setWorktreeFromRemoteMain, setAntigravityClaudeGptLimits: mocks.setAntigravityClaudeGptLimits, setPortfolio: mocks.setPortfolio, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -50,7 +48,6 @@ beforeEach(() => {
   mocks.setNativeCodex.mockReset();
   mocks.setSessionCost.mockReset();
   mocks.setOrchestratorRuns.mockReset();
-  mocks.setOpenCode.mockReset();
   mocks.setBots.mockReset();
   mocks.setMatrixWorkingIndicator.mockReset();
   mocks.setGraphiteStacks.mockReset();
@@ -61,7 +58,6 @@ beforeEach(() => {
   mocks.setAntigravityClaudeGptLimits.mockReset();
   mocks.setPortfolio.mockReset();
   mocks.setAgentSessionToolsMcp.mockReset();
-  mocks.setCursor.mockReset();
   mocks.setCustomAgents.mockReset();
   mocks.setJira.mockReset();
   mocks.setGitlab.mockReset();
@@ -82,15 +78,16 @@ function explained(): string {
 describe("Settings → Experimental: session cost (PRO-273)", () => {
   const cost = () => screen.getByRole("switch", { name: "Session cost" });
 
-  it("is off by default, says the figure is not a bill, and saves only its own switch", async () => {
-    mocks.setSessionCost.mockResolvedValue({ nativeCodex: false, sessionCost: true });
+  it("says the figure is not a bill, and saves only its own switch", async () => {
+    mocks.settings.mockResolvedValue({ nativeCodex: false, showSessionCost: true });
+    mocks.setSessionCost.mockResolvedValue({ nativeCodex: false, showSessionCost: false });
     render(<ExperimentalTab />);
     await waitFor(() => expect(cost().hasAttribute("disabled")).toBe(false));
-    expect(cost().getAttribute("aria-checked")).toBe("false");
+    expect(cost().getAttribute("aria-checked")).toBe("true");
     expect(explained()).toContain("not what you are billed");
     fireEvent.click(cost());
-    await waitFor(() => expect(mocks.setSessionCost).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(cost().getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect(mocks.setSessionCost).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(cost().getAttribute("aria-checked")).toBe("false"));
     expect(mocks.setNativeCodex).not.toHaveBeenCalled();
   });
 });
@@ -160,34 +157,6 @@ describe("Settings → Experimental: Bots moved to Settings → Bots", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(toggle().hasAttribute("disabled")).toBe(false));
     expect(screen.queryByRole("switch", { name: "Bots" })).toBeNull();
-  });
-});
-
-describe("Settings → Experimental: OpenCode (PRO-157)", () => {
-  const openCode = () => screen.getByRole("switch", { name: "OpenCode" });
-
-  it("is off until turned on, then offers OpenCode in the agent and model pickers at once", async () => {
-    mocks.setOpenCode.mockResolvedValue({ nativeCodex: false, opencode: true });
-    render(<ExperimentalTab />);
-    await waitFor(() => expect(openCode().hasAttribute("disabled")).toBe(false));
-    expect(openCode().getAttribute("aria-checked")).toBe("false");
-    expect(explained()).toContain("Tabs already on OpenCode run whether this is on or off.");
-    fireEvent.click(openCode());
-    await waitFor(() => expect(openCode().getAttribute("aria-checked")).toBe("true"));
-    expect(mocks.setOpenCode).toHaveBeenCalledWith(true);
-    expect(mocks.setNativeCodex).not.toHaveBeenCalled();
-    await waitFor(() => expect(mocks.refreshHarnesses).toHaveBeenCalledTimes(1));
-    expect(mocks.refreshModels).toHaveBeenCalledTimes(1);
-  });
-
-  it("puts the switch back and says why when saving fails", async () => {
-    mocks.setOpenCode.mockRejectedValue(new Error("The settings file has a problem."));
-    render(<ExperimentalTab />);
-    await waitFor(() => expect(openCode().hasAttribute("disabled")).toBe(false));
-    fireEvent.click(openCode());
-    expect((await screen.findByRole("alert")).textContent).toBe("The settings file has a problem.");
-    expect(openCode().getAttribute("aria-checked")).toBe("false");
-    expect(mocks.refreshHarnesses).not.toHaveBeenCalled();
   });
 });
 
@@ -366,21 +335,11 @@ describe("Settings → Experimental: agents start and prompt sessions", () => {
   });
 });
 
-describe("Settings → Experimental: Cursor", () => {
-  const cursor = () => screen.getByRole("switch", { name: "Cursor" });
-
-  it("is off by default, says the agent is installed outside TerminalX, and refreshes the agent and model lists", async () => {
-    mocks.setCursor.mockResolvedValue({ nativeCodex: false, cursor: true });
+describe("Settings → Experimental: agents that are offered to everybody", () => {
+  it("has no switch for them: it would change nothing", async () => {
     render(<ExperimentalTab />);
-    await waitFor(() => expect(cursor().hasAttribute("disabled")).toBe(false));
-    expect(cursor().getAttribute("aria-checked")).toBe("false");
-    expect(explained()).toContain("Install cursor-agent and sign in to it yourself");
-    fireEvent.click(cursor());
-    await waitFor(() => expect(mocks.setCursor).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(cursor().getAttribute("aria-checked")).toBe("true"));
-    expect(mocks.refreshHarnesses).toHaveBeenCalled();
-    expect(mocks.refreshModels).toHaveBeenCalled();
-    expect(mocks.setOpenCode).not.toHaveBeenCalled();
+    await waitFor(() => expect(toggle().hasAttribute("disabled")).toBe(false));
+    for (const name of ["OpenCode", "Cursor"]) expect(screen.queryByRole("switch", { name })).toBeNull();
   });
 });
 
@@ -397,7 +356,6 @@ describe("Settings → Experimental: custom ACP agents", () => {
     await waitFor(() => expect(mocks.setCustomAgents).toHaveBeenCalledWith(true));
     await waitFor(() => expect(custom().getAttribute("aria-checked")).toBe("true"));
     expect(mocks.refreshHarnesses).toHaveBeenCalled();
-    expect(mocks.setCursor).not.toHaveBeenCalled();
   });
 
   it("goes back to off when the change is refused", async () => {
@@ -422,7 +380,6 @@ describe("Settings → Experimental: Jira", () => {
     fireEvent.click(jira());
     await waitFor(() => expect(mocks.setJira).toHaveBeenCalledWith(true));
     await waitFor(() => expect(jira().getAttribute("aria-checked")).toBe("true"));
-    expect(mocks.setCursor).not.toHaveBeenCalled();
     expect(mocks.setCustomAgents).not.toHaveBeenCalled();
   });
 

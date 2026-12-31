@@ -199,3 +199,21 @@ export function resolveUncertainHeld(
     ...(nextResumeToken !== undefined ? { resumeToken: nextResumeToken } : {}),
   };
 }
+
+/** A time of day as this computer's place writes it: "02:10" or "2:10 AM". */
+export const clockTime = (at: number, locale?: string): string => new Date(at).toLocaleTimeString(locale, { timeStyle: "short" });
+
+/** A time the plan's limit ends, as this computer writes it, "02:10" or "2:10 AM"; with its day when it is a day or more off, which the time alone would not say. */
+export function limitTime(until: number, now = Date.now(), locale?: string): string {
+  const day = until - now >= 24 * 60 * 60 * 1000;
+  return `${day ? `${new Date(until).toLocaleDateString(locale, { weekday: "short" })} ` : ""}${clockTime(until, locale)}`;
+}
+
+/** What a queue at the plan's limit says; null while it does not wait for one. `timeSaid`: the reset stands right above it, so it is not said again. */
+export function limitWaitText(queue: Pick<HeldQueue, "waitsForLimit">, now = Date.now(), locale?: string, timeSaid = false): string | null {
+  const wait = queue.waitsForLimit;
+  if (!wait) return null;
+  if (wait.until === undefined) return "Paused by the usage limit. When it resets is not known.";
+  if (timeSaid) return "Goes out after the limit resets";
+  return `Goes out at ${limitTime(wait.until, now, locale)}, when the limit resets`;
+}

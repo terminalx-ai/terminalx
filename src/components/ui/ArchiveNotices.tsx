@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Archive, ArchiveRestore } from "@/icons";
+import { Archive, ArchiveRestore, Moon, Undo2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { CornerNotice } from "@/components/ui/CornerNotice";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
@@ -35,17 +35,18 @@ function ArchiveNoticeCard({ notice }: { notice: ArchiveNotice }) {
   return (
     <CornerNotice
       data-testid="archive-notice"
-      icon={Archive}
-      title={`Archived ${notice.title}`}
-      error={error && `Couldn't restore it: ${error}`}
+      icon={notice.headline ? Moon : Archive}
+      title={notice.headline ?? `Archived ${notice.title}`}
+      error={error && `Couldn't ${notice.headline ? "bring it back" : "restore it"}: ${error}`}
       busy={busy}
       onDismiss={() => dismissArchiveNotice(notice.id)}
       actions={
         <Button size="sm" variant="secondary" disabled={busy} aria-busy={busy || undefined} onClick={restore}>
-          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <ArchiveRestore aria-hidden />}Restore
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : notice.headline ? <Undo2 aria-hidden /> : <ArchiveRestore aria-hidden />}{notice.headline ? "Undo" : "Restore"}
         </Button>
       }
     >
+      {notice.headline && <span className="block truncate">{notice.title}</span>}
       {notice.project && <span className="block truncate">{notice.project}{notice.workspaceRemoved ? " · worktree removed, chats kept" : ""}</span>}
     </CornerNotice>
   );
