@@ -93,6 +93,38 @@ fn startup_restores_the_listener_for_a_saved_phone_without_sign_in_or_a_new_code
 }
 
 #[test]
+fn startup_sets_a_damaged_phone_list_aside_says_so_and_can_pair_again() {
+    let _home = crate::store::temp_home();
+    let file = crate::store::root().unwrap().join("devices.json");
+    std::fs::write(&file, [0u8; 64]).unwrap();
+    let manager = configure(0);
+    let said = manager.0.status().last_error.unwrap();
+    assert!(said.contains("pair it again"), "{said}");
+    assert!(!file.exists());
+    let kept: Vec<_> = std::fs::read_dir(crate::store::root().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("devices.json.corrupt."))
+        .map(|entry| std::fs::read(entry.path()).unwrap())
+        .collect();
+    assert_eq!(kept, [vec![0u8; 64]]);
+    DeviceRegistry.add(saved_device()).unwrap();
+    assert_eq!(DeviceRegistry.list().unwrap().len(), 1);
+}
+
+#[test]
+fn startup_keeps_a_phone_list_that_a_newer_version_wrote() {
+    let _home = crate::store::temp_home();
+    let file = crate::store::root().unwrap().join("devices.json");
+    let newer = br#"{"devices":{"phone":{"form":2}}}"#;
+    std::fs::write(&file, newer).unwrap();
+    let manager = configure(0);
+    let said = manager.0.status().last_error.unwrap();
+    assert!(said.contains("newer version"), "{said}");
+    assert_eq!(std::fs::read(&file).unwrap(), newer);
+}
+
+#[test]
 fn startup_retries_a_busy_port_and_accepts_the_saved_phone_when_it_is_released() {
     let _home = crate::store::temp_home();
     DeviceRegistry.add(saved_device()).unwrap();

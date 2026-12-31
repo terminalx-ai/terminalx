@@ -241,7 +241,11 @@ fn parse_reset_log_entries(index_path: &Path) -> Result<HashMap<(String, String)
     #[cfg(test)]
     TEST_LOG_PATH_PARSES.with(|count| count.set(count.get() + 1));
 
-    let minimal: MinimalIndex = read_json_or_quarantine(index_path)?;
+    let minimal: MinimalIndex = match read_json(index_path) {
+        Ok(Some(minimal)) => minimal,
+        // Missing or damaged: the list's own reader puts its last good copy back.
+        _ => read_json_or_quarantine(&index::readable_at(index_path)?)?,
+    };
     let mut entries = HashMap::new();
     let classify = |val: Option<serde_json::Value>| -> Option<ResetLogEntry> {
         match val {
@@ -637,26 +641,40 @@ pub fn read_json_or_quarantine<T: serde::de::DeserializeOwned + Default>(path: &
 
 /// Append one line to an event log.
 pub fn append_line(path: &Path, line: &str) -> Result<()> {
-    let mut f = fs::OpenOptions::new().create(true).append(true).open(path)?;
-    f.write_all(line.as_bytes())?;
-    f.write_all(b"\n")?;
+    let mut f = fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
+    let start = line_start(&mut f)?;
+    f.write_all(format!("{start}{line}\n").as_bytes())?;
     Ok(())
 }
 
+/// What an append to `log` (opened to read and append) writes before its line. After a power cut the
+/// log can end in the middle of a line, or in zero bytes: a line written straight after them would
+/// be a part of that broken line, and never be read.
+pub(crate) fn line_start(log: &mut fs::File) -> std::io::Result<&'static str> {
+    use std::io::{Read, Seek, SeekFrom};
+    if log.metadata()?.len() == 0 {
+        return Ok("");
+    }
+    let mut last = [0u8];
+    log.seek(SeekFrom::End(-1))?;
+    log.read_exact(&mut last)?;
+    Ok(if last == *b"\n" { "" } else { "\n" })
+}
+
 /// Read every line of a log as `T`, skipping lines that no longer parse so one
-/// event written by a newer build can't hide the whole conversation.
+/// event written by a newer build, or one damaged byte, can't hide the whole conversation.
 pub fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
     let mut out = Vec::new();
-    for line in text.lines() {
-        if line.trim().is_empty() {
+    for line in bytes.split(|byte| *byte == b'\n') {
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        match serde_json::from_str::<T>(line) {
+        match serde_json::from_slice::<T>(line) {
             Ok(v) => out.push(v),
             Err(e) => {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log");
@@ -677,20 +695,26 @@ pub fn last_seq(path: &Path) -> Result<u64> {
         Err(e) => return Err(e.into()),
     };
     let len = f.metadata()?.len();
-    let window = len.min(64 * 1024);
-    f.seek(SeekFrom::Start(len - window))?;
-    let mut buf = String::new();
-    f.read_to_string(&mut buf)?;
-    let mut best = 0u64;
-    for line in buf.lines().rev() {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-            if let Some(seq) = v.get("seq").and_then(|s| s.as_u64()) {
-                best = seq;
-                break;
+    let mut window = len.min(64 * 1024);
+    loop {
+        f.seek(SeekFrom::Start(len - window))?;
+        let mut buf = Vec::with_capacity(window as usize);
+        (&mut f).take(window).read_to_end(&mut buf)?;
+        // The window can begin inside a line, and inside a character of it: that line is not read.
+        let first = if window == len { 0 } else { buf.iter().position(|byte| *byte == b'\n').map_or(buf.len(), |at| at + 1) };
+        for line in buf[first..].split(|byte| *byte == b'\n').rev() {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) {
+                if let Some(seq) = v.get("seq").and_then(|s| s.as_u64()) {
+                    return Ok(seq);
+                }
             }
         }
+        if window == len {
+            return Ok(0);
+        }
+        // One event can be longer than the window.
+        window = len.min(window * 8);
     }
-    Ok(best)
 }
 
 /// Tests that touch `~/.raccoon` point it at a temp dir. The env var is
@@ -784,6 +808,48 @@ mod tests {
         }
         assert_eq!(last_seq(&p).unwrap(), 500);
         assert_eq!(last_seq(&dir.path().join("none")).unwrap(), 0);
+    }
+
+    #[test]
+    fn last_seq_is_found_wherever_the_window_cuts_a_character_and_behind_a_long_event() {
+        let dir = tempfile::tempdir().unwrap();
+        // Two bytes a letter: with one more byte before it, the window begins in the middle of one.
+        for shift in ["", "x"] {
+            let p = dir.path().join(format!("log{shift}.jsonl"));
+            append_line(&p, &format!("{{\"seq\":1,\"pad\":\"{}\"}}", "é".repeat(80 * 1024))).unwrap();
+            append_line(&p, &format!("{{\"seq\":2,\"pad\":\"{shift}\"}}")).unwrap();
+            assert_eq!(last_seq(&p).unwrap(), 2);
+        }
+        let long = dir.path().join("long.jsonl");
+        append_line(&long, "{\"seq\":6}").unwrap();
+        append_line(&long, &format!("{{\"seq\":7,\"pad\":\"{}\"}}", "é".repeat(200 * 1024))).unwrap();
+        assert_eq!(last_seq(&long).unwrap(), 7);
+    }
+
+    #[test]
+    fn a_line_appended_after_an_unfinished_end_is_a_line_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, end) in [("zeros", &[0u8; 16][..]), ("cut", &b"{\"seq\":2,\"te"[..])] {
+            let p = dir.path().join(name);
+            append_line(&p, "{\"seq\":1}").unwrap();
+            fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(end).unwrap();
+            append_line(&p, "{\"seq\":3}").unwrap();
+            append_line(&p, "{\"seq\":4}").unwrap();
+            let v: Vec<serde_json::Value> = read_lines(&p).unwrap();
+            assert_eq!(v.iter().map(|v| v["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 3, 4], "{name}");
+            // What was there is kept as it was, and no empty line is written.
+            let bytes = fs::read(&p).unwrap();
+            assert_eq!(bytes, [&b"{\"seq\":1}\n"[..], end, &b"\n{\"seq\":3}\n{\"seq\":4}\n"[..]].concat());
+        }
+    }
+
+    #[test]
+    fn one_damaged_byte_costs_its_line_and_not_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("log.jsonl");
+        fs::write(&p, b"{\"seq\":1}\r\n{\"seq\":2,\"text\":\"\xFF\"}\n \n{\"seq\":3}").unwrap();
+        let v: Vec<serde_json::Value> = read_lines(&p).unwrap();
+        assert_eq!(v.iter().map(|v| v["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 3]);
     }
 
     #[test]

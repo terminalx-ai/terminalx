@@ -20,6 +20,11 @@ pub mod local_sections;
 #[path = "workspace_ports.rs"]
 pub mod workspace_ports;
 
+#[path = "index_backup.rs"]
+mod backup;
+pub(super) use backup::readable_at;
+pub use backup::{take_notice, ListNotice};
+
 const TRANSACTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The launch mode of any session or tab whose creator did not name one —
@@ -891,7 +896,7 @@ fn load_cached_at(path: &Path) -> Result<IndexLookup> {
             }
         }
     }
-    let parsed = super::read_json_or_quarantine::<IndexFile>(path)?;
+    let parsed = backup::read(path)?;
     let by_id = std::sync::Arc::new(build_id_map(&parsed.sessions));
     let file = std::sync::Arc::new(parsed);
     let post_stamp = super::file_stamp(path).ok().flatten();
@@ -949,6 +954,7 @@ fn save_file_at(path: &Path, file: &mut IndexFile) -> Result<()> {
     let IndexFile { sessions, closed_tabs, .. } = file;
     closed_tabs.retain(|closed| sessions.iter().any(|session| session.id == closed.session_id));
     super::write_json(path, &*file)?;
+    backup::keep(path, file);
     #[cfg(test)]
     TEST_WRITES.with(|writes| writes.set(writes.get() + 1));
     let post_stamp = super::file_stamp(path).ok().flatten();
@@ -1002,7 +1008,10 @@ fn with_file_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
 
 fn update_file<R>(f: impl FnOnce(&mut IndexFile) -> Result<R>) -> Result<R> {
     with_locked_path(|path| {
-        let mut file = load_file_uncached_at(path)?;
+        let mut file = match backup::emptied(path)? {
+            Some(file) => file,
+            None => load_file_uncached_at(path)?,
+        };
         let previous = workspace_ports::locations(&file.sessions);
         let r = f(&mut file)?;
         workspace_ports::relocate(&mut file, &previous);

@@ -4226,7 +4226,7 @@ fn attachments_upload_init(connection: &MobileConnection, params: AttachmentUplo
     };
     let _ = std::fs::remove_file(&part_path);
     std::fs::File::create(&part_path)?;
-    std::fs::write(&meta_path, serde_json::to_vec(&meta)?)?;
+    store::write_json(&meta_path, &meta)?;
 
     Ok(json!({
         "uploadId": upload_id,
@@ -4358,7 +4358,7 @@ fn attachments_upload_finish(connection: &MobileConnection, params: AttachmentUp
     let final_path = attachments_dir.join(&final_filename);
     std::fs::rename(&part_path, &final_path)?;
     meta.finalized_filename = Some(final_filename);
-    std::fs::write(&meta_path, serde_json::to_vec(&meta)?)?;
+    store::write_json(&meta_path, &meta)?;
 
     Ok(json!({
         "uploadId": meta.upload_id,
@@ -4465,7 +4465,7 @@ fn prepare_uploaded_attachments(
         // calls can no longer delete the live session attachment file.
         if !meta.attached {
             meta.attached = true;
-            let _ = std::fs::write(&meta_path, serde_json::to_vec(&meta)?);
+            let _ = store::write_json(&meta_path, &meta);
         }
 
         let size = std::fs::metadata(&final_path)?.len();
@@ -5693,6 +5693,27 @@ pub(super) fn is_forbidden_external_media_path(canonical: &Path) -> bool {
     false
 }
 
+/// [`session_transcript_mentions_path`], with the logs read once per connection and file: a video
+/// comes in hundreds of parts, and each part asks. Only a yes is kept, for the resolved path, so
+/// every other check of the path is made again for each part.
+fn session_mentions_media(
+    connection: Option<&MobileConnection>,
+    session: &index::SessionEntry,
+    raw_original: &str,
+    raw_normalized: &str,
+    canonical: &Path,
+) -> bool {
+    let key = format!("mentioned:{}", canonical.display());
+    if connection.is_some_and(|connection| connection.cached_chat_media_token(&session.id, &key).is_some()) {
+        return true;
+    }
+    let mentioned = session_transcript_mentions_path(session, raw_original, raw_normalized, canonical);
+    if let (true, Some(connection)) = (mentioned, connection) {
+        connection.cache_chat_media_token(&session.id, &key, String::new());
+    }
+    mentioned
+}
+
 fn session_transcript_mentions_path(
     session: &index::SessionEntry,
     raw_original: &str,
@@ -5728,9 +5749,11 @@ fn session_transcript_mentions_path(
         let Ok(log_path) = store::log_path(&session.id, &tab.id) else {
             continue;
         };
-        let Ok(contents) = std::fs::read_to_string(&log_path) else {
+        let Ok(contents) = std::fs::read(&log_path) else {
             continue;
         };
+        // One damaged byte in the log must not hide the files it names.
+        let contents = String::from_utf8_lossy(&contents);
         if needles.iter().any(|needle| contents.contains(needle.as_str())) {
             return true;
         }
@@ -6643,7 +6666,7 @@ fn read_session_media_preview_chunk_inner(
                         .file_name()
                         .and_then(|n| n.to_str())
                         .is_some_and(crate::artifacts::is_secret_filename)
-                    || !session_transcript_mentions_path(&session, &raw_target, &normalized, &canonical_target)
+                    || !session_mentions_media(connection, &session, &raw_target, &normalized, &canonical_target)
                 {
                     return Err(forbidden());
                 }
@@ -6672,7 +6695,7 @@ fn read_session_media_preview_chunk_inner(
                     .file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(crate::artifacts::is_secret_filename)
-                || !session_transcript_mentions_path(&session, &raw_target, &normalized, &canonical_target)
+                || !session_mentions_media(connection, &session, &raw_target, &normalized, &canonical_target)
             {
                 return Err(forbidden());
             }
@@ -9830,6 +9853,77 @@ mod tests {
             let err = read_session_media_preview("s-media", path.to_str().unwrap(), 4096).unwrap_err();
             assert_eq!(super::super::error_response("1", &err)["error"]["code"], "path_forbidden");
         }
+    }
+
+    #[test]
+    fn a_file_outside_the_workspace_is_looked_up_in_the_transcript_once_per_connection() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let (repo, outside) = (workspace.path().join("repo"), workspace.path().join("outside"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        index::save(&[session_entry("s-once", "t-once", &repo, None, None)]).unwrap();
+        let (video, other) = (outside.join("clip.mp4"), outside.join("other.mp4"));
+        std::fs::write(&video, b"01234567").unwrap();
+        std::fs::write(&other, b"private").unwrap();
+        let log = store::log_path("s-once", "t-once").unwrap();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        // One damaged byte in the log does not hide what it names.
+        let mut named = json!({ "path": video.to_str().unwrap() }).to_string().into_bytes();
+        named.extend_from_slice(b"\n\xFF\n");
+        std::fs::write(&log, named).unwrap();
+        let part = |connection: &MobileConnection, path: &Path, offset: u64| {
+            read_session_media_preview_chunk_inner(Some(connection), "s-once", path.to_str().unwrap(), Some(offset), Some(4), false, false, 4096)
+        };
+
+        let (_host, connection, _viewer) = test_phone_connection(DeviceScope::Viewer);
+        let mut reply = part(&connection, &video, 0).unwrap();
+        let mut bytes = general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap();
+        assert_eq!(reply["hasMore"], true, "the file must need another part");
+        // Without the log, only what this connection already looked up can be read.
+        std::fs::write(&log, b"").unwrap();
+        // A part is rounded down to whole groups of three bytes, so each one says where the next begins.
+        while reply["hasMore"] == true {
+            reply = part(&connection, &video, reply["nextOffset"].as_u64().unwrap()).unwrap();
+            bytes.extend(general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap());
+        }
+        assert_eq!(bytes, b"01234567");
+        assert!(part(&connection, &other, 0).is_err());
+        let (_other_host, another, _other_viewer) = test_phone_connection(DeviceScope::Viewer);
+        assert!(part(&another, &video, 0).is_err());
+    }
+
+    #[test]
+    fn an_uploads_record_is_replaced_and_never_rewritten_in_place() {
+        let _home = store::temp_home();
+        let repo = tempfile::tempdir().unwrap();
+        index::save(&[session_entry("s-record", "t-record", repo.path(), None, None)]).unwrap();
+        let (host, connection, driver) = test_phone_connection(DeviceScope::Driver);
+        let call = |method: &str, params: Value| dispatch_req(&host, &connection, &driver, method, params).unwrap();
+        let started = call("attachments.uploadInit", json!({ "sessionId": "s-record", "name": "note.txt", "mediaType": "text/plain", "totalBytes": 3 }));
+        let upload = started["uploadId"].as_str().unwrap();
+        let record = upload_staging_dir("s-record").unwrap().join(format!("{upload}.json"));
+        let before = std::fs::read(&record).unwrap();
+        // A second name of the same file: it changes with a write in place, and not when the file is replaced.
+        let second_name = repo.path().join("second-name");
+        std::fs::hard_link(&record, &second_name).unwrap();
+        call("attachments.uploadChunk", json!({ "sessionId": "s-record", "uploadId": upload, "offset": 0, "data": general_purpose::STANDARD.encode(b"abc") }));
+        call("attachments.uploadFinish", json!({ "sessionId": "s-record", "uploadId": upload }));
+        assert_ne!(std::fs::read(&record).unwrap(), before);
+        assert_eq!(std::fs::read(&second_name).unwrap(), before);
+    }
+
+    #[test]
+    fn one_damaged_byte_costs_the_phone_its_line_and_not_the_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        write_log(&path, &(1..=3).map(prompt).collect::<Vec<_>>());
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.windows(8).position(|part| part == b"prompt 2").unwrap();
+        bytes[at] = 0xFF;
+        std::fs::write(&path, bytes).unwrap();
+        let log = super::super::sync_cache::read_log(&path, Wanted::ALWAYS).unwrap();
+        assert_eq!(log.events.iter().map(|event| event.seq).collect::<Vec<_>>(), [1, 3]);
     }
 
     #[test]
