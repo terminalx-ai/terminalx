@@ -2490,7 +2490,7 @@ describe("a paste or a stash the window cannot keep", () => {
   const drafts = () => import("@/lib/composerDrafts");
   function Field({ id }: { id: string }) {
     const [draft, setDraft] = useState("");
-    return <Composer tab={{ ...tab, id }} draft={draft} onDraftChange={setDraft} working={false} onSend={vi.fn()} onStop={vi.fn()} onConfigure={vi.fn()} />;
+    return <Composer tab={{ ...tab, id }} busy={false} draft={draft} onDraftChange={setDraft} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
   }
   const said = () => screen.queryByTestId("composer-draft-unkept")?.textContent ?? null;
   const type = (value: string) => fireEvent.change(screen.getByRole("textbox"), { target: { value } });
