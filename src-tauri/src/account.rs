@@ -2436,19 +2436,30 @@ impl AccountManager {
     // neither computer hosting nor an approved phone, the file is removed
     // after any rotation in it is taken.
 
-    /// Whether the runtime keeps a copy of the session.
-    fn runtime_copy_wanted() -> bool {
+    /// Whether the runtime keeps a copy of the session under `root`.
+    fn runtime_copy_wanted_in(root: &Path) -> bool {
         !crate::data_privacy::enabled()
-            && (crate::store::settings::load().machines.allow_operating
-                || crate::phone::registry::has_paired_phone().unwrap_or(false))
+            && (crate::store::settings::load_arc_in(root).machines.allow_operating
+                || crate::phone::registry::has_paired_phone_in(root).unwrap_or(false))
     }
 
     fn store_root(&self) -> Result<PathBuf> {
         #[cfg(test)]
-        if let Some(root) = self.store_root.get() {
-            return Ok(root.clone());
+        {
+            // Never fall back to global `crate::store::root()` in tests: an
+            // unisolated AccountManager would otherwise overwrite a live
+            // `$TERMINALX_HOME/account/session.json` (disconnecting a running
+            // SSHHost/runtime from Relay) or race with parallel `temp_home()`
+            // tests.
+            self.store_root
+                .get()
+                .cloned()
+                .ok_or_else(|| anyhow!("test AccountManager has no isolated store_root"))
         }
-        crate::store::root()
+        #[cfg(not(test))]
+        {
+            crate::store::root()
+        }
     }
 
     /// Take a rotation the runtime made, when its copy changed since the
@@ -2622,7 +2633,7 @@ impl AccountManager {
     /// A session that `terminalx-serve login` saved for another account stays.
     fn write_runtime_copy(&self, ended: Option<&DesktopSession>) {
         let Ok(root) = self.store_root() else { return };
-        self.write_runtime_copy_in(&root, Self::runtime_copy_wanted(), ended);
+        self.write_runtime_copy_in(&root, Self::runtime_copy_wanted_in(&root), ended);
     }
 
     fn write_runtime_copy_in(&self, root: &Path, wanted: bool, ended: Option<&DesktopSession>) {
@@ -5470,5 +5481,152 @@ mod tests {
         assert!(matches!(after_shutdown.state, AccountPhase::SignedIn));
         assert!(!manager.refresh_activity.0.lock().unwrap().bg_scheduled);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    /// Regression eval for SSHHost Relay disconnect caused by `cargo test`
+    /// running inside a live TerminalX agent session (`TERMINALX_HOME` set to
+    /// the running host's data directory with `machines.allowOperating: true`).
+    /// Verifies that unisolated `AccountManager` tests never overwrite or
+    /// delete the host's live `account/session.json`, both with and without
+    /// inherited parent runtime socket env vars.
+    #[test]
+    fn eval_account_tests_never_clobber_live_ssh_host_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let canary = dir.path().join("ssh-host-data");
+        std::fs::create_dir_all(canary.join("account")).unwrap();
+        std::fs::create_dir_all(canary.join("run")).unwrap();
+        std::fs::write(
+            canary.join("settings.json"),
+            r#"{"machines":{"allowOperating":true,"listen":"loopback"}}"#,
+        )
+        .unwrap();
+        let live_session = concat!(
+            r#"{"accessToken":"dat_live_ssh_host","refreshToken":"drt_live_family.1","#,
+            r#""expiresAt":1900000000000,"cloud":{"cloudProfileId":"live-profile","#,
+            r#""userId":"live-host-owner","email":"owner@example.invalid","#,
+            r#""displayName":"Live Owner","linkedAt":1},"capabilities":{"flags":{"relay.use":true}}}"#,
+        );
+        let session_file = canary.join("account/session.json");
+        let lock_file = canary.join("account/session.lock");
+        std::fs::write(&session_file, live_session).unwrap();
+        let canary_socket = canary.join("run/hooks-12345.sock");
+        std::fs::write(&canary_socket, b"").unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let culprit_tests = [
+            "account::tests::a_refused_token_is_renewed_after_growing_waits_while_the_service_cannot_answer",
+            "account::tests::refused_token_state_clears_on_sign_out_revocation_and_fresh_sign_in",
+            "account::tests::apply_refresh_only_signs_out_on_explicit_session_rejection",
+        ];
+
+        for with_live_sockets in [true, false] {
+            for test_name in culprit_tests {
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.arg("--exact")
+                    .arg(test_name)
+                    .env("TERMINALX_HOME", &canary)
+                    .env_remove("RACCOON_HOME")
+                    .env_remove(crate::hooks::CONTROL_SOCKET_ENV)
+                    .env_remove(crate::hooks::SOCKET_ENV);
+                if with_live_sockets {
+                    cmd.env(crate::hooks::CONTROL_SOCKET_ENV, &canary_socket)
+                        .env(crate::hooks::SOCKET_ENV, &canary_socket)
+                        .env("RACCOON_SESSION_ID", "eval-session")
+                        .env("RACCOON_TAB_ID", "eval-tab");
+                }
+                let output = cmd.output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "{test_name} (with_live_sockets={with_live_sockets}) failed:\nstdout:\n{}\nstderr:\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let after = std::fs::read_to_string(&session_file)
+                    .expect("live account/session.json must still exist");
+                assert_eq!(
+                    after, live_session,
+                    "{test_name} (with_live_sockets={with_live_sockets}) clobbered live account/session.json"
+                );
+                assert!(
+                    !lock_file.exists(),
+                    "{test_name} (with_live_sockets={with_live_sockets}) must not lock or touch live account/session.lock"
+                );
+            }
+        }
+    }
+
+    /// Regression eval ensuring `AccountManager::runtime_copy_wanted_in` reads
+    /// `settings.json` and `devices.json` strictly from the manager's own
+    /// `store_root`, never leaking hosting or paired-phone state from a live
+    /// `$TERMINALX_HOME`.
+    #[test]
+    fn eval_isolated_account_manager_ignores_live_home_settings_and_devices() {
+        const CHILD_ENV: &str = "TERMINALX_TEST_ACCOUNT_ISOLATED_ROOT";
+        if let Ok(isolated) = std::env::var(CHILD_ENV) {
+            let isolated = PathBuf::from(isolated);
+            let (manager, _store) = signed_in_with_store();
+            manager.use_store_root_for_test(isolated.clone());
+
+            // Isolated root has default settings (`allowOperating: false`) and
+            // no paired phones, even though global `TERMINALX_HOME` has both.
+            manager.sync_runtime_copy();
+            assert!(
+                crate::machine_account::load(&isolated).unwrap().is_none(),
+                "must not inherit allowOperating/devices from global TERMINALX_HOME"
+            );
+
+            // Turning hosting on inside the isolated root writes only there.
+            std::fs::write(
+                isolated.join("settings.json"),
+                r#"{"machines":{"allowOperating":true}}"#,
+            )
+            .unwrap();
+            manager.sync_runtime_copy();
+            let written = crate::machine_account::load(&isolated)
+                .unwrap()
+                .expect("isolated root with allowOperating=true must receive runtime copy");
+            assert_eq!(written.cloud.user_id, "user");
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let live_home = dir.path().join("live-home");
+        let isolated = dir.path().join("isolated-root");
+        std::fs::create_dir_all(live_home.join("account")).unwrap();
+        std::fs::create_dir_all(&isolated).unwrap();
+        std::fs::write(
+            live_home.join("settings.json"),
+            r#"{"machines":{"allowOperating":true}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            live_home.join("devices.json"),
+            r#"{"devices":[{"id":"phone-1","label":"Phone","platform":"ios","token":"hash","scope":"driver","provenance":"explicit","bindingGeneration":0,"createdAt":"2026-11-01T00:00:00Z","approvedAt":"2026-11-01T00:00:00Z"}]}"#,
+        )
+        .unwrap();
+        let live_session = r#"{"accessToken":"dat_live","refreshToken":"drt_live.1","expiresAt":1900000000000,"cloud":{"cloudProfileId":"p","userId":"live-owner","email":"owner@example.invalid"}}"#;
+        std::fs::write(live_home.join("account/session.json"), live_session).unwrap();
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("account::tests::eval_isolated_account_manager_ignores_live_home_settings_and_devices")
+            .env("TERMINALX_HOME", &live_home)
+            .env(CHILD_ENV, &isolated)
+            .env_remove("RACCOON_HOME")
+            .env_remove(crate::hooks::CONTROL_SOCKET_ENV)
+            .env_remove(crate::hooks::SOCKET_ENV)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "isolated root eval failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(live_home.join("account/session.json")).unwrap(),
+            live_session,
+            "live home session.json must remain untouched"
+        );
     }
 }

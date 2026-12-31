@@ -92,7 +92,16 @@ pub(crate) fn file_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
 pub fn root() -> Result<PathBuf> {
     let root = match state_home_env() {
         Some(p) => PathBuf::from(p),
-        None => dirs::home_dir().context("no home directory")?.join(".raccoon"),
+        None => {
+            #[cfg(test)]
+            anyhow::bail!(
+                "refusing to use a live TerminalX data directory in tests; call crate::store::temp_home() or set an isolated TERMINALX_HOME"
+            );
+            #[cfg(not(test))]
+            {
+                dirs::home_dir().context("no home directory")?.join(".raccoon")
+            }
+        }
     };
     #[cfg(windows)]
     harden_root(&root)?;
@@ -127,8 +136,107 @@ fn harden_root(root: &Path) -> Result<()> {
 
 /// Resolve the state directory. TERMINALX_HOME is canonical; RACCOON_HOME is
 /// accepted during migration when the canonical variable is unset.
+///
+/// Under `cfg(test)`, a live TerminalX data directory (such as `~/.raccoon`,
+/// `~/.terminalx/data`, or an inherited `TERMINALX_HOME` belonging to a parent
+/// TerminalX runtime whose hook/control socket lives inside it) is ignored so
+/// unit tests run inside a TerminalX agent session can never mutate live state.
 pub fn state_home_env() -> Option<String> {
-    std::env::var("TERMINALX_HOME").ok().or_else(|| std::env::var("RACCOON_HOME").ok())
+    let value = std::env::var("TERMINALX_HOME")
+        .ok()
+        .or_else(|| std::env::var("RACCOON_HOME").ok())?;
+    #[cfg(test)]
+    if is_protected_live_home_in_test(Path::new(&value)) {
+        return None;
+    }
+    Some(value)
+}
+
+#[cfg(test)]
+static INHERITED_CONTROL_SOCKETS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
+    [crate::hooks::CONTROL_SOCKET_ENV, crate::hooks::SOCKET_ENV]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .collect()
+});
+
+#[cfg(test)]
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(component.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+fn same_path_or_canonical(a: &Path, b: &Path) -> bool {
+    if normalize_lexical(a) == normalize_lexical(b) {
+        return true;
+    }
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(ca), Ok(cb)) if ca == cb)
+}
+
+#[cfg(test)]
+fn dir_contains_path(dir: &Path, child: &Path) -> bool {
+    let lex_dir = normalize_lexical(dir);
+    let lex_child = normalize_lexical(child);
+    if lex_child.starts_with(&lex_dir) {
+        return true;
+    }
+    if let Ok(canon_dir) = fs::canonicalize(dir) {
+        if let Ok(canon_child) = fs::canonicalize(child) {
+            return canon_child.starts_with(&canon_dir);
+        }
+        if let Some(parent) = child.parent() {
+            if let Ok(canon_parent) = fs::canonicalize(parent) {
+                return canon_parent.starts_with(&canon_dir);
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+fn is_protected_live_home(
+    candidate: &Path,
+    user_home: Option<&Path>,
+    inherited_sockets: &[PathBuf],
+) -> bool {
+    if candidate.to_string_lossy().trim().is_empty() {
+        return true;
+    }
+    if let Some(home) = user_home {
+        for protected in [
+            home.join(".raccoon"),
+            home.join(".terminalx"),
+            home.join(".terminalx").join("data"),
+        ] {
+            if same_path_or_canonical(candidate, &protected) {
+                return true;
+            }
+        }
+    }
+    inherited_sockets
+        .iter()
+        .any(|socket| dir_contains_path(candidate, socket))
+}
+
+#[cfg(test)]
+fn is_protected_live_home_in_test(candidate: &Path) -> bool {
+    let home = dirs::home_dir();
+    is_protected_live_home(candidate, home.as_deref(), &INHERITED_CONTROL_SOCKETS)
 }
 
 pub fn ensure_dir(p: PathBuf) -> Result<PathBuf> {
@@ -883,6 +991,122 @@ mod tests {
             "denied",
         )));
         assert!(!is_ignorable_dir_sync_error(&std::io::Error::from_raw_os_error(libc::EIO)));
+    }
+
+    #[test]
+    fn protected_live_home_classifier_catches_default_and_inherited_runtime_homes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_home = dir.path().join("home");
+        let custom_live = dir.path().join("srv-terminalx-data");
+        let isolated_tmp = dir.path().join("isolated-test");
+        fs::create_dir_all(fake_home.join(".raccoon")).unwrap();
+        fs::create_dir_all(fake_home.join(".terminalx/data")).unwrap();
+        fs::create_dir_all(custom_live.join("run")).unwrap();
+        fs::create_dir_all(&isolated_tmp).unwrap();
+
+        let socket = custom_live.join("run/hooks-4242.sock");
+        let sockets = vec![socket];
+
+        assert!(is_protected_live_home(Path::new(""), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&fake_home.join(".raccoon"), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&fake_home.join(".raccoon/"), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&fake_home.join(".terminalx/data"), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&custom_live, Some(&fake_home), &sockets));
+        assert!(
+            !is_protected_live_home(&isolated_tmp, Some(&fake_home), &sockets),
+            "an explicit test tempdir must remain usable even when parent runtime sockets are inherited"
+        );
+    }
+
+    #[test]
+    fn eval_store_root_refuses_live_terminalx_home_in_tests() {
+        const CHILD_CASE: &str = "TERMINALX_TEST_STORE_LIVE_HOME_CASE";
+        if let Ok(case) = std::env::var(CHILD_CASE) {
+            match case.as_str() {
+                "unset" | "live-socket" | "default-raccoon" | "default-terminalx-data" => {
+                    assert!(
+                        state_home_env().is_none(),
+                        "{case}: state_home_env() must ignore protected live home"
+                    );
+                    assert!(
+                        root().is_err(),
+                        "{case}: store::root() must refuse to touch live home"
+                    );
+                    assert!(
+                        crate::status::usage::pace::history_path().is_none(),
+                        "{case}: usage pace history_path() must not resolve into live home"
+                    );
+                    assert!(
+                        crate::agent_data::claude_projects_root().is_none(),
+                        "{case}: agent_data::claude_projects_root() must not resolve into live home"
+                    );
+                }
+                "isolated-with-parent-socket" => {
+                    let expected = std::env::var("TERMINALX_TEST_EXPECTED_HOME").unwrap();
+                    assert_eq!(state_home_env().as_deref(), Some(expected.as_str()));
+                    assert_eq!(root().unwrap(), PathBuf::from(expected));
+                }
+                other => panic!("unexpected eval case: {other}"),
+            }
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_home = dir.path().join("fake-home");
+        let canary = dir.path().join("live-ssh-host-data");
+        let isolated = dir.path().join("isolated-test-home");
+        fs::create_dir_all(fake_home.join(".raccoon")).unwrap();
+        fs::create_dir_all(fake_home.join(".terminalx/data")).unwrap();
+        fs::create_dir_all(canary.join("run")).unwrap();
+        fs::create_dir_all(&isolated).unwrap();
+        let canary_socket = canary.join("run/hooks-12345.sock");
+        fs::write(&canary_socket, b"").unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let run_case = |case: &str, configure: &dyn Fn(&mut std::process::Command)| {
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.arg("--exact")
+                .arg("store::tests::eval_store_root_refuses_live_terminalx_home_in_tests")
+                .arg("--nocapture")
+                .env(CHILD_CASE, case)
+                .env_remove("TERMINALX_HOME")
+                .env_remove("RACCOON_HOME")
+                .env_remove(crate::hooks::CONTROL_SOCKET_ENV)
+                .env_remove(crate::hooks::SOCKET_ENV);
+            configure(&mut cmd);
+            let output = cmd.output().unwrap();
+            assert!(
+                output.status.success(),
+                "eval case '{case}' failed:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+
+        run_case("unset", &|cmd| {
+            cmd.env("HOME", &fake_home);
+        });
+        run_case("live-socket", &|cmd| {
+            cmd.env("HOME", &fake_home)
+                .env("TERMINALX_HOME", &canary)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_socket)
+                .env(crate::hooks::SOCKET_ENV, &canary_socket);
+        });
+        run_case("default-raccoon", &|cmd| {
+            cmd.env("HOME", &fake_home)
+                .env("TERMINALX_HOME", fake_home.join(".raccoon"));
+        });
+        run_case("default-terminalx-data", &|cmd| {
+            cmd.env("HOME", &fake_home)
+                .env("TERMINALX_HOME", fake_home.join(".terminalx/data"));
+        });
+        run_case("isolated-with-parent-socket", &|cmd| {
+            cmd.env("HOME", &fake_home)
+                .env("TERMINALX_HOME", &isolated)
+                .env("TERMINALX_TEST_EXPECTED_HOME", &isolated)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_socket)
+                .env(crate::hooks::SOCKET_ENV, &canary_socket);
+        });
     }
 }
 

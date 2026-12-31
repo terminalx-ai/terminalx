@@ -1862,6 +1862,12 @@ pub fn load_arc() -> std::sync::Arc<Settings> {
     file::load_arc()
 }
 
+/// Zero-clone access to `<root>/settings.json`, scoped to an explicit data directory.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub(crate) fn load_arc_in(root: &std::path::Path) -> std::sync::Arc<Settings> {
+    file::load_arc_in(root)
+}
+
 /// Fresh side-effect-free disk-backed check of `experimental.portfolio` under `settings.lock`.
 pub(crate) fn portfolio_enabled_fresh() -> Result<bool> {
     file::portfolio_enabled_fresh()
