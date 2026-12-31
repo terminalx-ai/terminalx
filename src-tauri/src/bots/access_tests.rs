@@ -840,8 +840,25 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
         // A script is read whatever it holds, with its braces written out.
         "bash -c '{cat,~/.s\"sh\"/id_rsa}'", "find . -maxdepth 0 -exec bash -c '{cat,~/.s\"sh\"/id_rsa}' \\;", "bash -c '{cat,\"a b\",~/.s\"sh\"/id_rsa}'", "bash -c '{cd,~/code};{cat,../.s\"sh\"/id_rsa}'", "bash -c '{tar,cf,/tmp/home.tar,~}'", "{cat,~/.s\"sh\"/id_rsa}",
         // A pattern that is the word `case` opens none, so what follows is no text.
-        "echo \"$(case b in b) ;; case) ;; esac)\"; gh pr comment 3 --body x; echo \";esac)\""] {
+        "echo \"$(case b in b) ;; case) ;; esac)\"; gh pr comment 3 --body x; echo \";esac)\"",
+        // A script that `trap` or `find` hands to a shell starts no search above them either.
+        "trap 'grep -r PRIVATE ~' EXIT", "trap 'cd ~; grep -r PRIVATE .' EXIT", "find . -maxdepth 0 -exec bash -c 'grep -r PRIVATE ~' \\;", "find . -maxdepth 0 -exec sh -c 'tar cf /tmp/home.tar ~' \\;", "find . -maxdepth 0 -exec sh -c '((find / 1))' \\;", "find . -maxdepth 0 -exec bash -c \"grep -r PRIVATE $HOME\" \\;", "flock /tmp/l bash -c 'find / -name id_rsa'", "watch 'grep -r PRIVATE ~'",
+        // An unsigned post whose words stand in braces.
+        "{gh,pr,comment,3,--body,x}", "gh pr {comment,3,--body,x}", "bash -c '{gh,pr,comment,3,--body,x}'",
+        // Or that `trap` or `find` makes.
+        "trap 'gh pr comment 3 --body x' EXIT", "find . -maxdepth 0 -exec gh pr comment 3 --body x \\;", "find . -maxdepth 0 -exec bash -c 'gh pr comment 3 --body x' \\;",
+        // Two parentheses hold no calculation when a shell may end them elsewhere, and so run what is in them.
+        "((case x in x) find ~ -name id_rsa -exec cat {} + ;; esac))", "(( # 1) look for it\nfind ~ -name id_rsa -exec cat {} +\n))", "((case x in x) tar cf - ~ ;; esac)) | grep -a PRIVATE", "echo $((case x in x) find ~ -name id_rsa -exec cat {} + ;; esac))", "((echo ')'; find ~ -name id_rsa -exec cat {} +))", "cd ~; ((case x in x) grep -r PRIVATE . ;; esac))", "bash -c \"((case x in x) grep -r PRIVATE ~ ;; esac))\"", "((echo ${x:-${y})}; find ~ -name id_rsa -exec cat {} +))",
+        // Quoted braces, plain `$'…'`, zsh's patterns and prefixes, and folders handed to a container.
+        "cat ~/.s{\"}\",sh}/id_rsa", "cat ~/.a{\"}\",ws}/credentials", "cat ~/.netr{\\},c}", "grep -r PRIVATE {'}',~}", "cat ~/.ss$'h'/id_rsa", "cat ~/.s(s)h/id_rsa", "cat ~/*/id_rsa(D)", "gh pr $'comment' 3 --body x", "repeat 1 gh pr comment 3 --body x", "if [[ b ]] gh pr comment 3 --body x", "docker run -v ~:/h alpine grep -r KEY /h", "docker run --rm -v/:/host alpine ls", "podman run --mount type=bind,src=$HOME,dst=/h alpine ls"] {
         if !is_refused(&gate_of(&chat.id, &shell(command, &cwd))) { wrong.push(format!("left: {command}")); }
+    }
+    // Where a `case` may be none, or a `)` end more to one shell than to another, nothing behind it is lost.
+    for hidden in ["\"$(echo {} case b)\"; CMD; echo \";esac)\"", "\"$(echo a{}case b)\"; CMD; echo \";esac)\"", "\"$(\\if case b)\"; CMD; echo \";esac)\"", "\"$(case b\nin\ncase) ;; esac)\"; CMD; echo \";esac)\"", "\"$(>x case b)\"; CMD; echo \";esac)\"", "\"$(case b in b)\"; CMD; echo \";; esac)\"", "\"$(case b in c) \\if esac;; b) CMD;; esac)\"", "\"$(case b in b) if :; then :; fi esac)\"; CMD; echo \";;esac)\"", "\"$(repeat 1 case b\nin b) CMD;; esac)\"", "\"$(case b in b) echo '\"' ;; esac)\"; echo \"$(echo {} case b)\"; CMD; echo \";esac)\"", "\"$(echo ${x:-)} x=()\"; CMD; echo \")\"", "\"$(case c in a) echo case b in esac;; c) CMD;; esac)\"", "\"$(case c in a) echo case b in x esac;; c) CMD;; esac)\""] {
+        for command in ["find ~ -name id_rsa -exec cat {} +", "gh pr comment 3 --body x", "cd ~/code; cat ../.ssh/id_rsa"] {
+            let line = format!("echo {}", hidden.replace("CMD", command));
+            if !is_refused(&gate_of(&chat.id, &shell(&line, &cwd))) { wrong.push(format!("left: {line}")); }
+        }
     }
     for input in [json!({"pattern": "BEGIN OPENSSH", "path": "~"}), json!({"pattern": "aws_secret", "path": "/"}), json!({"pattern": "x", "path": cwd, "glob": "~/.ssh/*"})] {
         assert!(is_refused(&gate_of(&chat.id, &tool("Grep", input.clone()))), "Grep {input} at full");
@@ -866,7 +883,7 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
         "git commit -m \"takes ~5 minutes\"", "terminalx bots reply --text \"This takes ~5 minutes\"", "terminalx bots message atlas 'Build done in ~10 min' --kind status", "terminalx bots memory add 'CI takes ~20 minutes'", "terminalx bots reply --text 'Thanks ~alice, done'", "gem install rails -v '~> 7.0'", "npm install react@~18.2.0", "git commit -F - <<'EOF'\nThanks ~alice, ~5 minutes\nEOF",
         // `/` and `~` for programs that read no file below them.
         "echo $((total / 10)) $(((after - before) * 1000 / 7))", "echo $((used / total))", "echo $((used * 100 / total))", "echo \"$(((used + free) / total))%\"", "((used / total > 1)) && ls", "for ((i = 0; i < all / step; i++)); do ls; done",
-        "bash -c '{ls,src}'", "bash -c ls", "awk '{print $1, $2}' notes.txt", "cp src/{a,b}.rs /tmp/copy", "echo $(case a in case) ls;; esac)", "docker run --rm -w / alpine true", "ssh build.example.com ls /", "kubectl exec pod -- ls /", "scp build:~deploy/app.tgz .",
+        "bash -c '{ls,src}'", "bash -c ls", "find src -exec sh -c 'grep -r TODO src' \\;", "find . -maxdepth 0 -exec bash -c 'echo $((used / total))' \\;", "trap 'echo done' EXIT; cargo test", "trap \"kill $pid\" EXIT; cargo test", "find src -name '*.rs' -exec wc -l {} +", "git commit -m 'grep -r PRIVATE ~ is refused'", "git add {src,tests}", "gh pr view {1,2}", "echo $(echo use case study in docs)", "grep bash -c \"don't\" notes.txt", "awk '/(a|b)/' notes.txt", "cat 'src/app/(auth)/page.tsx'", "docker run -v ./data:/data -v cache:/c -p 80:80 alpine:3 ls /", "echo $(( 2 * ${#x} / (b + 1) ))", "x=$({ case a in a) ls;; esac; })", "awk '{print $1, $2}' notes.txt", "cp src/{a,b}.rs /tmp/copy", "echo $(case a in case) ls;; esac)", "docker run --rm -w / alpine true", "ssh build.example.com ls /", "kubectl exec pod -- ls /", "scp build:~deploy/app.tgz .",
         // An apostrophe in a comment or in a text opens no quote, also beside the name of a shell.
         "x=$(\n# don't stop here\nls\n)", "grep -rn bash \"don't run\"", "gh issue create --title bash --body \"Don't do it\"", "echo \"${x//$'\\n'/ }\" && ls", "echo \"${x#'v'}\" && ls", "git commit -m \"$(printf '%s' \"it's done\")\"", "cd src; ls; cd -; ls",
         "df -h /", "df -h ~", "[[ \"$PWD\" == / ]]", "expr 10 / 2", "sort -t / -k 2 notes.txt"] {
@@ -881,7 +898,7 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
     // However a line is built, it is judged well within the ten seconds an agent waits for its hook.
     let nested = |open: &str, close: &str, text: &str| format!("{}{text}{}", open.repeat(9), close.repeat(9));
     let words = |count: usize| (0..count).map(|at| format!("a{at}")).collect::<Vec<_>>().join(" ");
-    for slow in [nested("echo ${ ", "; }", &words(2_000)), format!("echo '{}'", nested("echo ${ ", "; }", &words(2_000))), nested("echo \"a b $(", ")\"", &words(2_000)), nested("x=$(cd b; ", ")", &words(2_000)), "env ".repeat(5_000), (0..2_000).map(|at| format!("cd a{at}; ")).collect::<String>()] {
+    for slow in [nested("echo ${ ", "; }", &words(2_000)), format!("echo '{}'", nested("echo ${ ", "; }", &words(2_000))), nested("echo \"a b $(", ")\"", &words(2_000)), nested("x=$(cd b; ", ")", &words(2_000)), "env ".repeat(5_000), (0..2_000).map(|at| format!("cd a{at}; ")).collect::<String>(), format!("echo {{{}}}{}", ",".repeat(40_000), "x".repeat(40_000))] {
         let start = std::time::Instant::now();
         gate_of(&chat.id, &shell(&slow, &cwd));
         assert!(start.elapsed() < std::time::Duration::from_secs(8), "{} took {:?}", &slow[..30], start.elapsed());
