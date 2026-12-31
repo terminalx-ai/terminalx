@@ -163,6 +163,7 @@ Usage:
       [--state STATE] [--priority none|urgent|high|medium|low] [--json]
   terminalx review comment --file PATH --line N[-M] --body TEXT [--json]
   terminalx review comments [--json]
+  terminalx review answer NOTE --body TEXT [--json]
   terminalx pipelines start SESSION-OR-TAB [--adopt-pr] [--auto-merge|--no-auto-merge]
       [--resolve-conflicts|--no-resolve-conflicts] [--json]
   terminalx pipelines list [--project PROJECT] [--json]
@@ -1876,7 +1877,14 @@ fn parse_review(tokens: &mut Tokens) -> Result<Action, ControlError> {
             params["body"] = json!(body);
         }
         "comments" => {}
-        _ => return Err(invalid(format!("Unknown review command {command}. Use comment or comments."))),
+        "answer" => {
+            let note = tokens.required_front("note")?;
+            let body = tokens.required_option("--body")?;
+            crate::control::review::validate_body(&body).map_err(|error| invalid(error.to_string()))?;
+            params["note"] = json!(note);
+            params["body"] = json!(body);
+        }
+        _ => return Err(invalid(format!("Unknown review command {command}. Use comment, comments or answer."))),
     }
     rpc(&format!("review.{command}"), params, tokens)
 }
@@ -3525,9 +3533,12 @@ mod tests {
             assert!(params["caller"].is_object());
         }
         assert_eq!(rpc_of(&["review", "comments"]).0, "review.comments");
+        let (command, params, _) = rpc_of(&["review", "answer", "3f2a91c0", "--body", "It sorts by date."]);
+        assert_eq!((command.as_str(), &params["note"], &params["body"]), ("review.answer", &json!("3f2a91c0"), &json!("It sorts by date.")));
         for arguments in [
             vec!["review"], vec!["review", "unknown"], vec!["review", "comment"],
             vec!["review", "comments", "--file", "foo.ts"],
+            vec!["review", "answer"], vec!["review", "answer", "3f2a91c0"], vec!["review", "answer", "3f2a91c0", "--body", " "],
             vec!["review", "comment", "--file", "foo.ts", "--line", "0", "--body", "note"],
             vec!["review", "comment", "--file", "foo.ts", "--line", "2-1", "--body", "note"],
             vec!["review", "comment", "--file", "foo.ts", "--line", "1", "--body", " "],

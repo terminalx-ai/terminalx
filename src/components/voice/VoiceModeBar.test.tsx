@@ -42,7 +42,7 @@ describe("VoiceModeBar", () => {
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Idle");
     expect(screen.getByTestId("voice-engine-badge").textContent).toContain("System speech");
     expect(
-      (screen.getByRole("button", { name: "Interrupt agent speech" }) as HTMLButtonElement)
+      (screen.getByRole("button", { name: "Stop agent speech" }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
     expect(
@@ -87,7 +87,7 @@ describe("VoiceModeBar", () => {
       "All tests passed in voice_duplex.rs.",
     );
 
-    const interruptBtn = screen.getByRole("button", { name: "Interrupt agent speech" });
+    const interruptBtn = screen.getByRole("button", { name: "Stop agent speech" });
     expect((interruptBtn as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(interruptBtn);
     expect(onInterrupt).toHaveBeenCalledTimes(1);

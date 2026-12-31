@@ -562,6 +562,45 @@ pub enum ManualStatus {
     Canceled,
 }
 
+/// See [`SessionEntry::set_aside`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAside {
+    /// When it comes back (RFC 3339); `None`, only when it needs the person.
+    #[serde(default)]
+    pub until: Option<String>,
+    pub at: String,
+}
+
+impl SetAside {
+    /// Whether it lasts beyond `time`. One whose end cannot be read does: not
+    /// knowing is no reason to put a session away.
+    pub fn lasts_past(&self, time: chrono::DateTime<chrono::Utc>) -> bool {
+        self.until.as_deref().and_then(|until| chrono::DateTime::parse_from_rfc3339(until).ok()).is_none_or(|until| until > time)
+    }
+}
+
+/// Take the set-aside mark off a session that wants the person, and off those
+/// it was started from: the list leaves a session out together with what it
+/// started, so the mark that hides it can sit on any of them. Returns the ids
+/// that had one.
+pub fn bring_back(sessions: &mut [SessionEntry], id: &str) -> Vec<String> {
+    let (mut back, mut seen) = (Vec::new(), std::collections::HashSet::new());
+    let mut next = Some(id.to_string());
+    while let Some(id) = next.take().filter(|id| seen.insert(id.clone())) {
+        let Some(session) = sessions.iter_mut().find(|session| session.id == id) else { break };
+        if session.set_aside.take().is_some() { back.push(id); }
+        next = session.parent.as_ref().map(|parent| parent.session_id.clone());
+    }
+    back
+}
+
+/// As [`stored_manual_status`]: one that cannot be read is none, and costs nothing else.
+fn stored_set_aside<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<SetAside>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 /// Stored metadata may come from a newer build. An unknown status must not
 /// prevent loading or updating any session. Mutations still use the strict enum.
 fn stored_manual_status<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<ManualStatus>, D::Error> {
@@ -642,6 +681,10 @@ pub struct SessionEntry {
     pub pinned: bool,
     #[serde(default, deserialize_with = "stored_manual_status", skip_serializing_if = "Option::is_none")]
     pub manual_status: Option<ManualStatus>,
+    /// The person put it aside until later: the sidebar leaves it out until
+    /// then, or until it needs them. Nothing else about it changes.
+    #[serde(default, deserialize_with = "stored_set_aside", skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<SetAside>,
     /// What a person chose for Auto PR here; empty, the session follows its project.
     #[serde(default, skip_serializing_if = "crate::issue_pipeline::auto_pr::Choice::is_empty")]
     pub auto_pr: crate::issue_pipeline::auto_pr::Choice,
@@ -885,6 +928,10 @@ fn load_cached() -> Result<IndexLookup> {
 }
 
 fn load_cached_at(path: &Path) -> Result<IndexLookup> {
+    Ok(load_cached_with_stamp_at(path)?.0)
+}
+
+fn load_cached_with_stamp_at(path: &Path) -> Result<(IndexLookup, Option<super::FileStamp>)> {
     #[cfg(test)]
     TEST_READS.with(|reads| reads.set(reads.get() + 1));
     let stamp = super::file_stamp(path).ok().flatten();
@@ -892,14 +939,15 @@ fn load_cached_at(path: &Path) -> Result<IndexLookup> {
         let guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.as_ref() {
             if cached.path == path && cached.stamp == stamp && stamp.is_some() {
-                return Ok((std::sync::Arc::clone(&cached.file), std::sync::Arc::clone(&cached.by_id)));
+                return Ok(((std::sync::Arc::clone(&cached.file), std::sync::Arc::clone(&cached.by_id)), stamp));
             }
         }
     }
-    let parsed = backup::read(path)?;
+    let (parsed, on_disk) = backup::read(path)?;
     let by_id = std::sync::Arc::new(build_id_map(&parsed.sessions));
     let file = std::sync::Arc::new(parsed);
-    let post_stamp = super::file_stamp(path).ok().flatten();
+    // The stamp of a damaged file does not stand for the copy that is shown in its place.
+    let post_stamp = if on_disk { super::file_stamp(path).ok().flatten() } else { None };
     if post_stamp.is_some() {
         let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(CachedIndex {
@@ -909,7 +957,7 @@ fn load_cached_at(path: &Path) -> Result<IndexLookup> {
             by_id: std::sync::Arc::clone(&by_id),
         });
     }
-    Ok((file, by_id))
+    Ok(((file, by_id), post_stamp))
 }
 
 fn load_file() -> Result<IndexFile> {
@@ -1037,6 +1085,21 @@ pub fn load() -> Result<Vec<SessionEntry>> {
 pub(crate) fn session_cwds() -> Result<Vec<String>> {
     let (file, _) = load_cached()?;
     Ok(file.sessions.iter().map(|session| session.cwd.clone()).collect())
+}
+
+/// Visit the raw cached session entries without cloning [`SessionEntry`]s or
+/// projecting message activity, along with the index path, its current
+/// [`super::FileStamp`], and the in-process index [`revision`].
+pub(crate) fn with_cached_sessions<R>(
+    f: impl FnOnce(&Path, Option<super::FileStamp>, u64, &[SessionEntry]) -> Result<R>,
+) -> Result<R> {
+    let path = file_path()?;
+    // Sample `revision()` before reading the file stamp so a concurrent in-process
+    // write can only force one harmless refresh, never pair stale entries with a
+    // newer revision.
+    let rev = revision();
+    let ((file, _), stamp) = load_cached_with_stamp_at(&path)?;
+    f(&path, stamp, rev, &file.sessions)
 }
 
 /// Replace the sessions. What the file holds besides them (tab layouts,
@@ -1502,12 +1565,30 @@ mod tests {
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             tabs: vec![],
             active_tab: None,
             link: None,
             parent: None,
             unknown: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_session_set_aside_survives_the_index_and_one_that_is_not_is_written_as_before() {
+        let entry = |set_aside: serde_json::Value| -> SessionEntry {
+            let mut value = serde_json::json!({"id":"s","projectPath":"/repos/shop","cwd":"/repos/shop","title":"Sort the orders","created":"2026-10-12T10:00:00Z","modified":"2026-10-12T10:00:00Z"});
+            if !set_aside.is_null() { value["setAside"] = set_aside; }
+            serde_json::from_value(value).unwrap()
+        };
+        let plain = serde_json::to_value(entry(serde_json::Value::Null)).unwrap();
+        assert!(plain.get("setAside").is_none());
+        for kept in [serde_json::json!({"until":"2026-10-13T09:00:00Z","at":"2026-10-12T20:00:00Z"}), serde_json::json!({"until":null,"at":"2026-10-12T20:00:00Z"})] {
+            assert_eq!(serde_json::to_value(entry(kept.clone())).unwrap()["setAside"], kept);
+        }
+        // From a newer build, or damaged: the session itself stays.
+        for odd in [serde_json::json!("later"), serde_json::json!({"until": 5}), serde_json::json!([])] {
+            assert_eq!(entry(odd).set_aside, None);
         }
     }
 
@@ -2432,5 +2513,62 @@ mod tests {
         std::fs::remove_file(file_path().unwrap()).unwrap();
         assert!(session_cwds().unwrap().is_empty());
         assert!(load().unwrap().is_empty());
+    }
+
+    #[test]
+    fn with_cached_sessions_tracks_stamp_revision_and_matches_load() {
+        let _home = crate::store::temp_home();
+        let (initial_ids, initial_stamp) = with_cached_sessions(|_, stamp, _, sessions| {
+            Ok((sessions.iter().map(|s| (s.id.clone(), s.cwd.clone())).collect::<Vec<_>>(), stamp))
+        })
+        .unwrap();
+        assert!(initial_ids.is_empty());
+        assert!(initial_stamp.is_none());
+
+        let mut a = entry("a");
+        a.cwd = "/workspace/alpha".into();
+        let mut b = entry("b");
+        b.cwd = "/workspace/beta".into();
+        save(&[a, b]).unwrap();
+
+        let (pairs, stamp1, rev1) = with_cached_sessions(|_, stamp, rev, sessions| {
+            Ok((
+                sessions.iter().map(|s| (s.id.clone(), s.cwd.clone())).collect::<Vec<_>>(),
+                stamp,
+                rev,
+            ))
+        })
+        .unwrap();
+        assert!(stamp1.is_some());
+        assert_eq!(
+            pairs,
+            vec![("a".into(), "/workspace/alpha".into()), ("b".into(), "/workspace/beta".into())]
+        );
+
+        update(|sessions| {
+            sessions.retain(|s| s.id != "b");
+            Ok(())
+        })
+        .unwrap();
+        let (pairs2, stamp2, rev2) = with_cached_sessions(|_, stamp, rev, sessions| {
+            Ok((
+                sessions.iter().map(|s| (s.id.clone(), s.cwd.clone())).collect::<Vec<_>>(),
+                stamp,
+                rev,
+            ))
+        })
+        .unwrap();
+        assert!(stamp2.is_some());
+        assert!(rev2 > rev1);
+        assert_eq!(pairs2, vec![("a".into(), "/workspace/alpha".into())]);
+
+        // External deletion clears entries and drops stamp to None immediately.
+        std::fs::remove_file(file_path().unwrap()).unwrap();
+        let (pairs3, stamp3) = with_cached_sessions(|_, stamp, _, sessions| {
+            Ok((sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), stamp))
+        })
+        .unwrap();
+        assert!(pairs3.is_empty());
+        assert!(stamp3.is_none());
     }
 }

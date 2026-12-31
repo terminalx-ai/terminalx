@@ -37,9 +37,9 @@ import {
 } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { SIDEBAR_MENU_PLACEMENT } from "../sidebarMenu";
-import { StatusMarkIcon } from "@/components/ui/SessionStatus";
+import { rowStatusText, StatusMarkIcon } from "@/components/ui/SessionStatus";
 import { pinwheelForStatus, StatusPinwheel, WorkingIndicator } from "@/components/ui/StatusPinwheel";
-import { sessionStatus as detailedStatus, statusText, type StatusDescription } from "@terminalx/portable/sessionStatus";
+import { sessionStatus as detailedStatus, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { archiveLine, deletionLine } from "@/components/cloud/CloudWorkspaceLifecycle";
 import { archivingText, describeWorkspace } from "@/lib/cloudWorkspaceDescribe";
@@ -767,7 +767,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
   const mentioned = useMentionMarked(row.key);
   const { harnesses } = useSessionStore();
   // The local rows' hover card, with the lines a cloud row has (read when it opens); the workspace's own card follows as notes.
-  const cardFacts = () => cloudSessionCardFacts(row, { workspace: node.item.workspace.name, harnesses, frontTabId, status: rowStatus.label, unread });
+  const cardFacts = () => cloudSessionCardFacts(row, { workspace: node.item.workspace.name, harnesses, frontTabId, status: rowStatusText({ ...rowStatus, pr: null }), unread });
   const cardNotes = workspaceCard(node.item, activity).split("\n").slice(1).filter(Boolean);
   const menu = useRowMenu();
   const [renaming, setRenaming] = useState(false);
@@ -936,7 +936,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
         >
           {/* Leading status icons stay behind visibility.showStatusMarks to match local ConversationRow; multi-provider sessions show overlapping brand icons inline. */}
           {visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
-          <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{statusText(rowStatus)}</span>
+          <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{rowStatusText(rowStatus)}</span>
           {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
           <span data-row-title className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", !row.archived && activity.tone === "stopped" && !selected && "text-muted-foreground", (unread || mentioned) && "text-foreground")}>{row.title}</span>
           {unread && <UnreadDot className={yieldsToRowActions} />}

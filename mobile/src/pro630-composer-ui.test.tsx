@@ -346,6 +346,16 @@ describe("PRO-630 Rich Composer UI", () => {
     }));
   });
 
+  it("says that queued messages wait for the plan's limit", async () => {
+    const act1 = vi.fn(async () => ({ done: true }));
+    const held = { items: [{ id: "q1", text: "Then the tests", images: [] }], sending: null, next: null, paused: true, error: null, waitsForLimit: {} };
+    await act(async () => { root.render(<HeldQueueTray held={held} canEdit pendingItemId={null} onEdit={act1} onCancel={act1} onSendNow={act1} />); });
+    expect(container.textContent).toContain("Paused by the usage limit");
+    await act(async () => { root.render(<HeldQueueTray held={{ ...held, paused: false, waitsForLimit: { until: Date.now() + 3_600_000 } }} canEdit pendingItemId={null} onEdit={act1} onCancel={act1} onSendNow={act1} />); });
+    expect(container.textContent).toMatch(/Goes out at .+, when the limit resets/);
+    expect(container.textContent).not.toContain("Sends after this turn");
+  });
+
   it("renders interactive HeldQueueTray for Drivers (edit, send now, cancel, reorder) and read-only for Viewers", async () => {
     const onEdit = vi.fn(async () => ({ done: true }));
     const onCancel = vi.fn(async () => ({ done: true }));

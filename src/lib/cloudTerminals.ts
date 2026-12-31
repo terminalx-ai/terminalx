@@ -160,6 +160,88 @@ export function errorCode(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Why typing in a terminal did not reach it, as the end of a sentence. Never the bare code. */
+export function inputErrorText(code: string, agent = false, machineName?: string): string {
+  if (agent && code === "unavailable") return "the agent is not running.";
+  switch (code) {
+    case "lease_held":
+      return "someone else is driving this tab.";
+    case "not_controller":
+      return "another device controls this terminal. Take control to type.";
+    case "forbidden":
+      return machineName
+        ? `your access to ${machineName} does not allow typing in terminals.`
+        : "your access to this VM does not allow typing in terminals (it needs a VM admin, or a driver who can approve permissions).";
+    case "unavailable":
+      return "the shell has exited.";
+    case "not_found":
+      return "the terminal no longer exists.";
+    case "timeout":
+      return `${machineName ?? "the VM"} did not answer in time. Try again.`;
+    case "conflict":
+    case "busy":
+    case "backpressure":
+      return `${machineName ?? "the VM"} has too much to do right now. Try again in a moment.`;
+    default:
+      if (notConnected(code)) return machineName ? `not connected to ${machineName}.` : "not connected to the VM.";
+      return isSentence(code) ? code : "it did not go through. Try again.";
+  }
+}
+
+/** What the connection's own client says while it has none; it gives these no code. */
+const notConnected = (message: string) => message === "not connected" || /^Workspace runtime (?:is |did not reconnect)/.test(message);
+
+/** Words for a person, not a code such as `cloud_workspace_stopped`. */
+const isSentence = (text: string) => /\s/.test(text.trim()) && !/\b[a-z]+_[a-z_]+\b/.test(text);
+
+export interface TerminalErrorText {
+  text: string;
+  /** The code or words of something not known here, to show small. */
+  details: string | null;
+}
+
+/**
+ * What failed with a terminal, and what to do. The act is needed because one
+ * code stands for several things: `unavailable` is too many terminals when one
+ * is opened, and an ended shell when one is closed.
+ */
+export function terminalErrorText(act: "open" | "close" | "list", error: unknown, machineName?: string): TerminalErrorText {
+  const place = machineName ?? "The VM";
+  const failed = { open: "Couldn't open a terminal.", close: "Couldn't close the terminal.", list: "Couldn't read the terminals." }[act];
+  const code = errorCode(error);
+  const said = error && typeof error === "object" && "message" in error ? error.message : typeof error === "string" ? error : null;
+  const message = typeof said === "string" && said ? said : code;
+  const say = (why: string): TerminalErrorText => ({ text: `${failed} ${why}`, details: null });
+  // The server names its own limit, so no number is written here.
+  const limit = act === "open" && code === "unavailable" ? /at most (\d+) terminals/.exec(message)?.[1] : undefined;
+  if (limit) return say(`${limit} are open ${machineName ? `on ${machineName}` : "in this VM"}, which is the most. Close one, then try again.`);
+  if (notConnected(message)) return say(`${place} is not connected. Nothing in it is lost.`);
+  switch (code) {
+    case "unavailable":
+      if (act === "close") return say("Its shell has already ended.");
+      break;
+    case "not_controller":
+    case "lease_held":
+      return say("Someone else, or another window, controls it. Take control first.");
+    case "forbidden":
+    case "permission_denied":
+    case "capability_not_granted":
+      return say(`Your access to ${machineName ?? "this VM"} does not allow it. Ask an admin for more access.`);
+    case "not_found":
+      if (act === "close") return say("It no longer exists.");
+      break;
+    case "timeout":
+      return say(act === "open" ? `${place} did not answer in time. It may still appear; if not, try again.` : `${place} did not answer in time. Try again.`);
+    case "conflict":
+    case "busy":
+    case "backpressure":
+      return say(`${place} has too much to do right now. Try again in a moment.`);
+  }
+  // An error of this computer, such as a folder that is gone, comes as a sentence without a code.
+  if (code === message && isSentence(message)) return say(/[.!?]$/.test(message) ? message : `${message}.`);
+  return { text: `${failed} Try again.`, details: code === message ? code : `${code}: ${message}` };
+}
+
 /**
  * Ctrl+V pastes on Windows, as in that system's own terminals. xterm would send it as ^V, which a shell on
  * this computer pastes from the clipboard itself; one in a workspace cannot reach this clipboard. Left to the

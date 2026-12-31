@@ -2118,13 +2118,20 @@ async fn next_json(socket: &mut Socket) -> Result<Value> {
     }
 }
 
+pub(crate) async fn send_sealed_text<S>(socket: &mut S, session: &mut E2eeSession, text: &str) -> Result<()>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let frame = session.seal(text.as_bytes(), PayloadKind::Text)?;
+    socket.send(Message::Text(general_purpose::STANDARD.encode(frame).into())).await?;
+    Ok(())
+}
+
 pub(crate) async fn send_sealed<S>(socket: &mut S, session: &mut E2eeSession, value: &Value) -> Result<()>
 where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    let frame = session.seal(value.to_string().as_bytes(), PayloadKind::Text)?;
-    socket.send(Message::Text(general_purpose::STANDARD.encode(frame).into())).await?;
-    Ok(())
+    send_sealed_text(socket, session, &value.to_string()).await
 }
 
 async fn before_rpc_close<T>(
@@ -2178,9 +2185,9 @@ where
                     let _ = socket.close().await;
                     return Ok(());
                 }
-                notification = notifications.recv() => {
+                notification = notifications.recv_serialized() => {
                     let Some(notification) = notification else { return Ok(()) };
-                    send_sealed(socket, session, &notification).await?;
+                    send_sealed_text(socket, session, &notification).await?;
                 }
                 answer = answers.recv() => {
                     if let Some((answer, branch_read)) = answer {

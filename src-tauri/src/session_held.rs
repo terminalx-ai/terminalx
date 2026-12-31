@@ -24,6 +24,19 @@ pub struct Queue {
     /// once that is answered.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaits_answer: bool,
+    /// The plan's limit is reached. With a time, the chat goes on by itself
+    /// then and this queue after it; without one, the queue is also `paused`,
+    /// since nothing is known to go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for_limit: Option<LimitWait>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitWait {
+    /// When the chat goes on, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -119,7 +132,22 @@ impl Queue {
     }
 
     fn enabled(&self) -> bool {
-        !self.items.is_empty() && (!self.paused || self.next.is_some()) && self.sending.is_none() && self.uncertain.is_none()
+        !self.items.is_empty() && ((!self.paused && self.waits_for_limit.is_none()) || self.next.is_some()) && self.sending.is_none() && self.uncertain.is_none()
+    }
+
+    /// Wait for the chat to go on at `until`, and go out after that.
+    fn wait_until(&mut self, until: i64) {
+        self.waits_for_limit = Some(LimitWait { until: Some(until) });
+        self.paused = false;
+        self.error = None;
+        self.resume_token = None;
+    }
+
+    /// Nothing goes on by itself any more, so no time is promised.
+    pub(super) fn limit_timer_is_gone(&mut self) {
+        self.paused = true;
+        self.waits_for_limit = Some(LimitWait::default());
+        self.error = Some("This chat did not go on by itself after its usage limit. Use Resume or Send now to send this message.".into());
     }
 
     pub(super) fn keeps_runtime_busy(&self) -> bool {
@@ -257,6 +285,8 @@ impl SessionManager {
             Change::SendNow { .. } | Change::Pause { paused: false } => (true, true),
             _ => (false, false),
         };
+        // Asked before the tab is locked: it reads the session and its run.
+        let limit_until = if matches!(change, Change::Enqueue { send_now: false, .. }) { self.goes_on_after_limit(session, tab) } else { None };
         let ready = !sends || self.start_anew_on_another_answer(session, tab, pressed && by_person)?;
         if !ready && !matches!(change, Change::Enqueue { .. }) { bail!(crate::outside_code::STILL_AT_WORK); }
         let admission = crate::issue_pipeline::admission::lock_for(session, tab);
@@ -274,6 +304,21 @@ impl SessionManager {
                 queue.next = None;
                 queue.error = Some(crate::outside_code::HELD_MESSAGE.into());
                 let held = self.save_held(&mut rt, queue)?;
+                return Ok(SendOutcome { queued: true, events: vec![held], in_input: false });
+            }
+            // Sent now, the agent would only refuse it. A command is no work. A queue the person paused stays paused.
+            let held = &rt.held_queue;
+            let by_hand = held.paused && held.waits_for_limit.is_none();
+            let joins = held.next.is_none() && held.sending.is_none() && held.uncertain.is_none();
+            if let Some(until) = limit_until.filter(|_| joins && !rt.turn_open_for_prompts() && !tui::is_slash_command(&text)) {
+                let (images, _) = Self::archive_images(session, &images)?;
+                let mut queue = rt.held_queue.clone();
+                queue.items.push(Item { id: uuid::Uuid::now_v7().to_string(), text, images, files, replaces: None, by_person });
+                if !by_hand { queue.wait_until(until); }
+                let held = self.save_held(&mut rt, queue)?;
+                drop(rt);
+                // The timer may have ended since it was asked.
+                self.limit_timer_changed(session, tab);
                 return Ok(SendOutcome { queued: true, events: vec![held], in_input: false });
             }
             // What no person sent takes its place behind what waits, and waits with it: in a queue a person paused, for
@@ -317,6 +362,7 @@ impl SessionManager {
                 if queue.items.is_empty() {
                     queue.paused = false;
                     queue.awaits_answer = false;
+                    queue.waits_for_limit = None;
                     queue.error = None;
                     queue.resume_token = None;
                 }
@@ -332,6 +378,7 @@ impl SessionManager {
             }
             Change::Pause { paused } => {
                 queue.paused = paused;
+                queue.waits_for_limit = None;
                 queue.awaits_answer = false;
                 queue.error = None;
                 if paused {
@@ -482,6 +529,116 @@ impl SessionManager {
         self.schedule_held(rt);
     }
 
+    /// When this chat goes on by itself after its limit, where its queue may
+    /// go with it. `None` with no such timer. Locks no tab.
+    fn goes_on_after_limit(&self, session: &str, tab: &str) -> Option<i64> {
+        let timer = self.auto_resume.get(session, tab).filter(|timer| timer.cut_off.is_none() && timer.status.is_pending())?;
+        match self.work_may_go_on(session, tab) {
+            Ok(may) => may.then_some(timer.resume_at_ms),
+            Err(error) => { log::warn!("a queue does not wait for its chat's limit: {error:#}"); None }
+        }
+    }
+
+    pub(super) fn queue_waits_until(&self, rt: &mut TabRuntime, until: i64) {
+        let mut queue = rt.held_queue.clone();
+        queue.wait_until(until);
+        if queue != rt.held_queue { self.record_held_outcome(rt, queue); }
+    }
+
+    /// The time a tab's queue waits for, before its account is changed.
+    pub(super) fn queue_waits_for(&self, session: &str, tab: &str) -> Option<LimitWait> {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session, tab)).cloned()?;
+        let wait = runtime.lock().unwrap().held_queue.waits_for_limit;
+        wait
+    }
+
+    /// What changes when a person stops the tab's agent or holds its queue, and
+    /// not when the app does either on the way to something else.
+    pub(super) fn persons_word_on_queue(&self, session: &str, tab: &str) -> Option<(u64, Option<String>)> {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session, tab)).cloned()?;
+        let rt = runtime.lock().unwrap();
+        Some((rt.stops_asked, rt.held_queue.resume_token.clone()))
+    }
+
+    /// The tab's account was changed, or was to be: the limit its queue waited
+    /// for (`waited`) is another account's now. Only here is the queue let go,
+    /// since before this a message would have gone to the old account.
+    pub(super) fn queue_after_switch(&self, session: &str, tab: &str, waited: Option<LimitWait>, switched: bool, by_hand: bool) {
+        let Some(waited) = waited else { return };
+        let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session, tab)).cloned() else { return };
+        let mut rt = runtime.lock().unwrap();
+        if rt.held_queue.items.is_empty() || rt.held_queue.sending.is_some() || rt.held_queue.uncertain.is_some() { return; }
+        let mut queue = rt.held_queue.clone();
+        if switched {
+            queue.waits_for_limit = None;
+            queue.error = None;
+            if waited.until.is_some() {
+                queue.paused = false;
+                queue.resume_token = None;
+                // The limit still stands as this chat's trouble. Switching on its own, the chat goes on first and ends that.
+                if by_hand && queue.next.is_none() { queue.next = queue.items.first().map(|item| item.id.clone()); }
+            }
+        } else if waited.until.is_some() && !self.auto_resume.get(session, tab).is_some_and(|timer| timer.status.is_pending()) {
+            queue.limit_timer_is_gone();
+        } else {
+            return;
+        }
+        self.record_held_outcome(&mut rt, queue);
+        // The end of a restart that is still under way lets it go.
+        if switched && rt.restart_claim.is_none() && !rt.stdio_starting { self.schedule_held(&rt); }
+    }
+
+    /// The chat's own timer was set, moved, taken away or has fired: its queue
+    /// goes with it. On a thread of its own, since its callers hold locks.
+    pub(super) fn limit_timer_changed(&self, session: &str, tab: &str) {
+        let (manager, session, tab) = (self.clone(), session.to_string(), tab.to_string());
+        std::thread::spawn(move || {
+            if let Err(error) = manager.follow_limit_timer(&session, &tab) {
+                log::warn!("a queue does not follow its chat's timer: {error:#}");
+            }
+        });
+    }
+
+    pub(super) fn follow_limit_timer(&self, session: &str, tab: &str) -> Result<()> {
+        use crate::session_recovery::AutoResumeStatus;
+        let rt_arc = self.runtime(session, tab)?;
+        if rt_arc.lock().unwrap().held_queue.items.is_empty() { return Ok(()); }
+        // A send under way decides about the timer itself.
+        let _admission = crate::issue_pipeline::admission::lock_for(session, tab);
+        let until = self.goes_on_after_limit(session, tab);
+        let timer = self.auto_resume.get(session, tab).filter(|timer| timer.cut_off.is_none());
+        let mut rt = rt_arc.lock().unwrap();
+        let held = &rt.held_queue;
+        if held.items.is_empty() || held.sending.is_some() || held.uncertain.is_some() { return Ok(()); }
+        if let Some(until) = until {
+            let limited = !rt.turn_open || matches!(rt.recovery, Some(RecoveryKind::UsageLimit | RecoveryKind::Capacity));
+            if held.waits_for_limit.is_some() || (!held.paused && limited) { self.queue_waits_until(&mut rt, until); }
+            return Ok(());
+        }
+        // Without a time it is paused already, and stays so.
+        if held.waits_for_limit.is_none_or(|wait| wait.until.is_none()) { return Ok(()); }
+        if timer.as_ref().is_some_and(|timer| timer.status == AutoResumeStatus::Dispatching) { return Ok(()); }
+        let mut queue = held.clone();
+        queue.waits_for_limit = None;
+        match &timer {
+            // The switch lets it go once it is through ([`Self::queue_after_switch`]).
+            Some(timer) if timer.cancel_reason.as_deref() == Some("account_switched") => return Ok(()),
+            // "Not now" is said of all that would go out by itself, and so is a stop.
+            Some(timer) if matches!(timer.cancel_reason.as_deref(), Some("user_cancelled" | "session_stopped" | "tab_closed" | crate::session_recovery::cut_off::ALL_STOPPED)) => {
+                queue.paused = true;
+                queue.resume_token = Some(uuid::Uuid::now_v7().to_string());
+            }
+            Some(timer) if matches!(timer.status, AutoResumeStatus::Exhausted | AutoResumeStatus::Failed) || timer.cancel_reason.as_deref() == Some("restart_requires_confirmation") => {
+                queue.limit_timer_is_gone();
+            }
+            // Fired, or somebody wrote: the queue goes out after that turn.
+            _ => {}
+        }
+        self.record_held_outcome(&mut rt, queue);
+        self.schedule_held(&rt);
+        Ok(())
+    }
+
     pub(super) fn schedule_held(&self, rt: &TabRuntime) {
         if !rt.held_queue.enabled() || (rt.turn_open_for_prompts() && rt.recovery.is_none()) { return; }
         if matches!(rt.held_queue.blocked(rt), Some(Block::WaitingForCli)) { return; }
@@ -499,6 +656,7 @@ impl SessionManager {
         if rt.held_queue.items.is_empty() { return; }
         let mut queue = rt.held_queue.clone();
         queue.paused = true;
+        queue.waits_for_limit = None;
         // What asked goes with the agent.
         if std::mem::take(&mut queue.awaits_answer) { queue.error = None; }
         queue.next = None;
@@ -519,7 +677,8 @@ impl SessionManager {
 
     pub(super) fn deliver_held(&self, session: &str, tab: &str) -> Result<()> {
         self.accepting_work()?;
-        // Asked before the locks: it reads the repository.
+        // Asked before the locks: they read the session, its run and the repository.
+        let limit_until = self.goes_on_after_limit(session, tab);
         let mut anew = self.folder_answers_otherwise(session, tab);
         // A person chose this one while a turn was open, and it has ended.
         let chosen = if anew { self.chosen_by_a_person(session, tab)? } else { None };
@@ -541,11 +700,20 @@ impl SessionManager {
         }
         // A limit hit pauses nothing while a switch to another account is owed (#981).
         if self.account_switch_holds_queue(&rt) { return Ok(()); }
+        // The chat goes on first, and what waits here after it.
+        if let Some(until) = limit_until.filter(|_| rt.held_queue.next.is_none()) {
+            self.queue_waits_until(&mut rt, until);
+            // It was read before the locks, and may have fired since.
+            self.limit_timer_changed(session, tab);
+            return Ok(());
+        }
         match rt.held_queue.blocked(&rt) {
             Some(Block::WaitingForCli) => return Ok(()),
             Some(Block::NeedsAttention(reason)) => {
                 let mut queue = rt.held_queue.clone();
                 queue.paused = true;
+                // Its timer may be on the way: it is set beside this.
+                queue.waits_for_limit = (queue.next.is_none() && rt.recovery == Some(RecoveryKind::UsageLimit)).then(LimitWait::default);
                 queue.next = None;
                 queue.error = Some(reason);
                 self.record_held_outcome(&mut rt, queue);

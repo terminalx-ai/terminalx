@@ -265,20 +265,67 @@ fn unreadable_snapshots_are_preserved_and_valid_backup_is_used() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = Collector::open(dir.path().into(), T).unwrap();
     c.record_pr("https://github.com/o/r/pull/1", T).unwrap();
+    // The backup holds what was last saved for certain, as when the runtime stops.
+    c.save_durable().unwrap();
     drop(c);
     fs::write(dir.path().join(FILE), "{broken").unwrap();
     let c = Collector::open(dir.path().into(), T).unwrap();
     assert_eq!(c.summary().prs_created, 1);
     assert!(c.summary().accounting_error.is_some());
     drop(c);
+    // Unreadable, but not for good: a newer version wrote the other one. Nothing is touched.
+    let newer = r#"{"schemaVersion":99}"#;
     fs::write(dir.path().join(FILE), "{broken").unwrap();
-    fs::write(dir.path().join(BACKUP), "").unwrap();
+    fs::write(dir.path().join(BACKUP), newer).unwrap();
     assert!(Collector::open(dir.path().into(), T).is_err());
-    assert_eq!(
-        fs::read_to_string(dir.path().join(FILE)).unwrap(),
-        "{broken"
-    );
-    assert_eq!(fs::read_to_string(dir.path().join(BACKUP)).unwrap(), "");
+    assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), "{broken");
+    assert_eq!(fs::read_to_string(dir.path().join(BACKUP)).unwrap(), newer);
+}
+
+#[test]
+fn a_crash_that_empties_both_snapshots_does_not_stop_the_counting_for_good() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    drop(Collector::open(root.into(), T).unwrap());
+    let zeros = vec![0u8; 64];
+    fs::write(root.join(FILE), &zeros).unwrap();
+    fs::write(root.join(BACKUP), &zeros).unwrap();
+    pending::keep(root, &ActivityEvent::work(START, "s/t", T + 1100, 0), Some(T + 1000)).unwrap();
+
+    let c = Collector::open(root.into(), T + 5000).unwrap();
+    assert_eq!(c.summary().agents_spawned, 1, "what was kept aside meanwhile counts");
+    assert_eq!(c.summary().accounting_error.as_deref(), Some(STARTED_ANEW));
+    drop(c);
+    let kept: Vec<_> = fs::read_dir(root).unwrap().map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt.")).collect();
+    assert_eq!(kept.len(), 2, "nothing is deleted");
+    assert!(kept.iter().all(|entry| fs::read(entry.path()).unwrap() == zeros));
+
+    let c = Collector::open(root.into(), T + 6000).unwrap();
+    assert_eq!((c.summary().agents_spawned, c.summary().accounting_error), (1, None), "said once");
+}
+
+#[test]
+fn the_backup_is_always_a_snapshot_that_reached_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let prs = |file: &str| read_snapshot(&root.join(file)).unwrap().map(|data| data.prs.len());
+    let mut c = Collector::open(root.into(), T).unwrap();
+    for number in 1..=3 {
+        c.record_pr(&format!("https://github.com/o/r/pull/{number}"), T).unwrap();
+        // The three may still be on their way to the disk; the one from the start is not.
+        assert_eq!((prs(FILE), prs(BACKUP)), (Some(number), Some(0)));
+    }
+    // Now and then a save waits for the disk, and the next backup is that one.
+    c.durable_at = Instant::now().checked_sub(DURABLE_EVERY).unwrap();
+    c.record_pr("https://github.com/o/r/pull/4", T).unwrap();
+    c.record_pr("https://github.com/o/r/pull/5", T).unwrap();
+    assert_eq!((prs(FILE), prs(BACKUP)), (Some(5), Some(4)));
+    drop(c);
+
+    // The crash of the computer: what was written without a sync is gone.
+    fs::write(root.join(FILE), vec![0u8; 64]).unwrap();
+    assert_eq!(Collector::open(root.into(), T).unwrap().summary().prs_created, 4);
 }
 
 #[test]
@@ -315,7 +362,8 @@ fn failed_write_keeps_memory_and_retries_on_rediscovery() {
             .unwrap()
             .prs
             .len(),
-        1
+        0,
+        "the last one that is on the disk for certain"
     );
     fs::remove_dir(dir.path().join(FILE)).unwrap();
     c.record_pr("https://github.com/o/r/pull/2", T).unwrap();
@@ -957,9 +1005,9 @@ fn work_kept_aside_after_a_failed_open_is_not_recovered_from_the_logs_too() {
     let _home = crate::store::temp_home();
     let _runtime = writer_for_test();
     let root = root().unwrap();
-    // History cannot be read: the runtime keeps its work aside.
+    // A newer version wrote the history: the runtime keeps its work aside.
     for file in [FILE, BACKUP] {
-        fs::write(root.join(file), "broken").unwrap();
+        fs::write(root.join(file), r#"{"schemaVersion":99}"#).unwrap();
     }
     claim();
     assert!(summary().is_err());
@@ -976,7 +1024,7 @@ fn work_kept_aside_after_a_failed_open_is_not_recovered_from_the_logs_too() {
         ],
     );
     assert_eq!(pending::list(&root).unwrap().kept.len(), 2);
-    // With the unreadable files gone, Retry opens a new history.
+    // With those files gone, Retry opens a new history.
     for file in [FILE, BACKUP] {
         fs::remove_file(root.join(file)).unwrap();
     }

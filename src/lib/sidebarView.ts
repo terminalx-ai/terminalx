@@ -2,12 +2,12 @@ import type { AgentActivity, SessionStatusInput } from "@terminalx/portable/sess
 import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
 import { isUnread, type DashboardTabStatus } from "@/lib/dashboard";
 import { compareMessageActivity } from "@/lib/messageActivity";
+import { isInFolder, isWindowsPath, trimTrailingSeparators } from "@/lib/paths";
 import type { Project, SessionEntry, Workspace } from "@/types/session";
 
 export type SidebarSort = "updated" | "created" | "custom";
-export const canonicalProject = (path: string) => path === "/" ? path : path.replace(/\/+$/, "");
-
-const holds = (dir: string, path: string) => path === dir || path.startsWith(`${dir}/`);
+/** A project's path without a trailing separator, on POSIX and Windows. Other keys, such as a cloud project's, stay as they are. */
+export const canonicalProject = (path: string) => (isWindowsPath(path) ? trimTrailingSeparators(path) : path === "/" ? path : path.replace(/\/+$/, ""));
 
 /**
  * The listed project a quick chat was pointed into, its folder or one of its
@@ -33,7 +33,7 @@ export function quickChatProject(
     const checkouts = workspaces[project.path] ?? workspaces[root] ?? [];
     const places = [{ path: root, branch: checkouts.find((checkout) => checkout.isMain)?.branch ?? null }, ...checkouts.map((checkout) => ({ path: canonicalProject(checkout.path), branch: checkout.branch }))];
     for (const place of places) {
-      if (!place.path || !holds(place.path, cwd) || (best && best.depth >= place.path.length)) continue;
+      if (!place.path || !isInFolder(place.path, cwd) || (best && best.depth >= place.path.length)) continue;
       best = { depth: place.path.length, project, branch: place.branch };
     }
   }

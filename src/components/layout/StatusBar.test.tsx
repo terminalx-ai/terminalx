@@ -19,6 +19,8 @@ const { openStats, refreshUsage, resetCodexUsage, sessionState, statusState } = 
     settings: { visible: true, usage: true, resources: false, percent: "used" as "used" | "remaining", usageMode: "detailed" as "detailed" | "compact", usageRefreshMinutes: 1 },
     usage: { windows: [] } as UsageSnapshot,
     usageRefreshing: false,
+    usageError: null as string | null,
+    usageErrorReason: null as string | null,
     resources: { agentCount: 0, orphanCount: 0, rssBytes: null, pressure: null },
     resourcesAvailable: true,
     resourceGeneration: 0,
@@ -87,6 +89,8 @@ beforeEach(() => {
   statusState.settings.visible = true;
   statusState.settings.percent = "used";
   statusState.settings.resources = false;
+  statusState.usageError = null;
+  statusState.usageErrorReason = null;
   statusState.resourcesAvailable = true;
   statusState.resourceGeneration = 0;
   statusState.resourceSample = null;
@@ -1036,7 +1040,7 @@ it("removes stale resource counts and kill rows on disconnect, then restores a f
   // Deliberately retain the old payload: availability alone must hide authority.
   statusState.resourcesAvailable = false;
   rerender(<TooltipProvider><StatusBar /></TooltipProvider>);
-  expect(screen.getByRole("button", { name: "Resources unavailable" })).toBeTruthy();
+  expect(screen.queryByText(/Resources unavailable/)).toBeNull();
   expect(screen.queryByRole("button", { name: /live agents/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "Kill Old agent" })).toBeNull();
   expect(screen.queryByText("No live tab or terminal processes.")).toBeNull();
@@ -1271,3 +1275,26 @@ it("omits the idle status bar when no usage or runtime metrics are active", () =
   expect(container.querySelector("[data-status-bar]")).toBeNull();
 });
 
+it("says nothing about resources until there is a reading, and keeps the usage beside it", () => {
+  statusState.settings.resources = true;
+  statusState.resources = { agentCount: 0, orphanCount: 0, rssBytes: null, pressure: null };
+  statusState.resourcesAvailable = false;
+  const { container } = render(<TooltipProvider><StatusBar /></TooltipProvider>);
+  expect(screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([expect.stringMatching(/^Claude 5h 12% used/)]);
+  expect(container.textContent).not.toContain("unavailable");
+});
+
+it("says that usage could not be read, with the reason and another try behind it", () => {
+  statusState.usage = { windows: [] };
+  statusState.usageError = "Usage refresh failed. Showing last known usage; try Refresh again.";
+  statusState.usageErrorReason = "request failed: the network is unreachable";
+  render(<TooltipProvider><StatusBar /></TooltipProvider>);
+  const words = screen.getByRole("button", { name: "Usage could not be read" });
+  expect(words.textContent).toBe("Usage could not be read");
+  fireEvent.click(words);
+  expect(screen.getByText("The network is unreachable")).toBeTruthy();
+  // No number is known, so nothing may speak of a last known one.
+  expect(screen.queryByText(/last known/i)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(refreshUsage).toHaveBeenCalledWith(true);
+});

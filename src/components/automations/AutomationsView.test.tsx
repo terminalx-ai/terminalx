@@ -1777,7 +1777,7 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     await screen.findByTestId("automation-editor-canvas");
     openMoreOptions();
-    expect(screen.getByTestId("automation-run-timeout-hint").textContent).toMatch(/including time waiting for your answer/);
+    expect(screen.getByTestId("automation-run-timeout-hint").textContent).toMatch(/time it waits for your answer does not count/);
   });
 
   it("omits resident persona templates under the empty state and keeps them collapsed when automations exist", () => {

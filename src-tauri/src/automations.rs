@@ -44,6 +44,11 @@ pub trait AutomationHost: Clone + Send + Sync + 'static {
     fn change_queue(&self, session_id: &str, tab_id: &str, change: crate::session::held::Change) -> Result<crate::session::SendOutcome> {
         self.sessions()?.change_held_by(session_id, tab_id, change, false)
     }
+    /// Whether the agent there waits until a person answers or approves something; `None` while that cannot be told.
+    fn waits_for_person(&self, session_id: &str, tab_id: &str) -> Option<bool> {
+        let sessions = self.sessions().ok()?;
+        Some(sessions.pending_permissions_now().iter().any(|ask| ask.session_id == session_id && ask.tab_id == tab_id))
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -210,6 +215,9 @@ fn default_poll_interval() -> u32 {
 
 /// The most issue runs one poll may start; the editor offers the same.
 const MAX_RUNS_PER_TICK: u32 = 50;
+/// Keys of a run's record: since when it waits for its owner, and how many seconds it waited before that.
+const WAITING_SINCE: &str = "waitingSince";
+const WAITED_SECONDS: &str = "waitedSeconds";
 
 fn default_max_runs() -> u32 {
     3
@@ -3104,8 +3112,34 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
     }
 }
 
+/// Whether `run` waits for its owner now (its agent asked them a question, or for a permission), and how long it has
+/// waited in all, which is not time it worked. Kept on the run's record as the wait begins and ends, so a run is
+/// never stopped with its question still open, nor right after the answer for the time the answer took.
+pub(crate) fn waits_for_owner(app: &impl AutomationHost, run: &AutomationRun, now: DateTime<Utc>) -> (bool, chrono::TimeDelta) {
+    let waited = chrono::TimeDelta::seconds(run.unknown.get(WAITED_SECONDS).and_then(serde_json::Value::as_i64).unwrap_or(0).max(0));
+    let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) else { return (false, waited) };
+    let Some(waiting) = app.waits_for_person(session, tab) else { return (false, waited) };
+    let since = run.unknown.get(WAITING_SINCE).and_then(serde_json::Value::as_str).and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc));
+    let total = waited + since.map_or(chrono::TimeDelta::zero(), |since| now.signed_duration_since(since).max(chrono::TimeDelta::zero()));
+    if waiting != since.is_some() {
+        let kept = automation_store::replace_run(&run.automation_id, &run.run_id, |run| {
+            if waiting {
+                run.unknown.insert(WAITING_SINCE.into(), serde_json::json!(now.to_rfc3339()));
+            } else {
+                run.unknown.remove(WAITING_SINCE);
+                run.unknown.insert(WAITED_SECONDS.into(), serde_json::json!(total.num_seconds()));
+            }
+            Ok(())
+        });
+        if let Err(error) = kept {
+            log::warn!("automation {}: note that its run waits for its owner: {error:#}", run.automation_id);
+        }
+    }
+    (waiting, total)
+}
+
 /// Stop active runs of local automations that have exceeded their configured
-/// `run_timeout_minutes` and mark them `TimedOut`. Bot duties enforce their
+/// `run_timeout_minutes`, the time they waited for their owner aside, and mark them `TimedOut`. Bot duties enforce their
 /// own timeout in `crate::bots::duties`.
 pub(crate) fn enforce_run_timeouts(
     app: &impl AutomationHost,
@@ -3119,21 +3153,16 @@ pub(crate) fn enforce_run_timeouts(
         let Some(limit) = automation.run_timeout_minutes.filter(|minutes| *minutes > 0) else {
             continue;
         };
-        let threshold = chrono::TimeDelta::minutes(i64::from(limit));
         let Ok(runs) = automation_store::list_runs(&automation.id) else {
             continue;
         };
         // One whose message still waits in a session's queue has not begun, and the turn there is not its own to stop.
         for run in runs.into_iter().filter(|run| !run.status.is_terminal() && !continued::waiting(run)) {
-            let Some(started) = run
-                .started_at
-                .as_deref()
-                .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-                .map(|at| at.with_timezone(&Utc))
-            else {
+            let Some(started) = run.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else {
                 continue;
             };
-            if now.signed_duration_since(started) < threshold {
+            let (waiting, waited) = waits_for_owner(app, &run, now);
+            if waiting || now.signed_duration_since(started) - waited < chrono::TimeDelta::minutes(i64::from(limit)) {
                 continue;
             }
             // Its own turn ended and another goes on in the conversation: that one is not stopped for it.
@@ -3882,6 +3911,7 @@ mod tests {
         Arc<AtomicBool>,
         Arc<std::sync::atomic::AtomicU64>,
         Arc<Mutex<Vec<(String, String)>>>,
+        Arc<AtomicBool>,
     );
 
     impl AutomationHost for EndHost {
@@ -3910,6 +3940,9 @@ mod tests {
                 .push((session_id.to_owned(), tab_id.to_owned()));
             Ok(())
         }
+        fn waits_for_person(&self, _: &str, _: &str) -> Option<bool> {
+            Some(self.6.load(Ordering::SeqCst))
+        }
     }
 
     fn end_host() -> EndHost {
@@ -3918,6 +3951,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Arc::default(),
             Arc::new(AtomicBool::new(false)),
+            Arc::default(),
             Arc::default(),
             Arc::default(),
         )
@@ -4860,6 +4894,46 @@ mod tests {
 
         // Running again is a no-op since the expired run is now terminal.
         assert!(enforce_run_timeouts(&host, now + chrono::TimeDelta::minutes(1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_time_a_run_waits_for_an_answer_does_not_count() {
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let start = at("2026-12-08T12:00:00Z");
+        let after = |minutes: i64| start + chrono::TimeDelta::minutes(minutes);
+        let mut automation = automation();
+        automation.run_timeout_minutes = Some(15);
+        automation_store::save(&[automation.clone()]).unwrap();
+        let (run, ..) = running_run(&automation);
+        automation_store::replace_run(&automation.id, &run.run_id, |run| {
+            run.started_at = Some(start.to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+        let kept = || automation_store::list_runs(&automation.id).unwrap().remove(0).unknown;
+        let before = kept();
+        let timed_out = |minutes: i64| enforce_run_timeouts(&host, after(minutes)).unwrap().len();
+
+        assert_eq!(timed_out(10), 0);
+        assert_eq!(kept(), before, "nothing is written while it only works");
+        // It asks something after ten minutes, and the person answers after two hours.
+        host.6.store(true, Ordering::SeqCst);
+        assert_eq!(timed_out(10), 0);
+        let noted = kept();
+        assert!(noted.contains_key(WAITING_SINCE));
+        assert_eq!(timed_out(100), 0);
+        assert_eq!(kept(), noted, "written when the wait begins, not at every look");
+        host.6.store(false, Ordering::SeqCst);
+        assert_eq!(timed_out(130), 0);
+        assert_eq!((kept().get(WAITING_SINCE), kept()[WAITED_SECONDS].as_i64()), (None, Some(120 * 60)));
+        // Five minutes of its own time are left, and a second question stops the clock again.
+        assert_eq!(timed_out(134), 0);
+        host.6.store(true, Ordering::SeqCst);
+        assert_eq!(timed_out(134), 0);
+        host.6.store(false, Ordering::SeqCst);
+        assert_eq!(timed_out(144), 0);
+        assert_eq!(timed_out(145), 1);
     }
 
     #[test]

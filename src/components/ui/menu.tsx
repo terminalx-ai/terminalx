@@ -41,11 +41,11 @@ const contentClass =
   "z-(--z-menu) min-w-[10rem] overflow-x-hidden overflow-y-auto overscroll-contain rounded-[14px] bg-popover p-1.5 text-popover-foreground shadow-elevated hairline scrollbar-thin animate-menu-in";
 
 const dropdownHeightClass =
-  "max-h-[min(var(--radix-dropdown-menu-content-available-height),28rem,calc(100dvh-24px))] max-w-[min(var(--radix-dropdown-menu-content-available-width),calc(100vw-24px))]";
+  "max-h-[min(var(--radix-dropdown-menu-content-available-height),32rem,calc(100dvh-24px))] max-w-[min(var(--radix-dropdown-menu-content-available-width),calc(100vw-24px))]";
 const dropdownSubHeightClass =
   "max-h-[min(var(--radix-dropdown-menu-content-available-height),24rem,calc(100dvh-24px))]";
 const contextHeightClass =
-  "max-h-[min(var(--radix-context-menu-content-available-height),28rem,calc(100dvh-24px))]";
+  "max-h-[min(var(--radix-context-menu-content-available-height),32rem,calc(100dvh-24px))]";
 const contextSubHeightClass =
   "max-h-[min(var(--radix-context-menu-content-available-height),24rem,calc(100dvh-24px))]";
 
@@ -160,7 +160,7 @@ export const DropdownMenuSubTrigger = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof Prim.SubTrigger>
 >(({ className, children, ...props }, ref) => (
   <Prim.SubTrigger ref={ref} className={cn(itemClass, "data-[state=open]:bg-(--control)", className)} {...props}>
-    <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
+    <span className="flex min-w-0 flex-1 items-center gap-2.5">{children}</span>
     <ChevronRight className="shrink-0 size-3.5! text-faint!" />
   </Prim.SubTrigger>
 ));
@@ -341,7 +341,7 @@ export const ContextMenuSubTrigger = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof Ctx.SubTrigger>
 >(({ className, children, ...props }, ref) => (
   <Ctx.SubTrigger ref={ref} className={cn(itemClass, "data-[state=open]:bg-(--control)", className)} {...props}>
-    <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
+    <span className="flex min-w-0 flex-1 items-center gap-2.5">{children}</span>
     <ChevronRight className="shrink-0 size-3.5! text-faint!" />
   </Ctx.SubTrigger>
 ));

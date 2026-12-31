@@ -8,7 +8,7 @@ import type { RepositoryFilesPreview } from "@/types/repositorySettings";
 import type { Project } from "@/types/session";
 
 const mock = vi.hoisted(() => ({ persist: vi.fn(), preview: vi.fn(), update: vi.fn(), reveal: vi.fn(), copy: vi.fn(), remove: vi.fn(), projects: [] as Project[] }));
-vi.mock("@/lib/api", () => ({ api: { repositoryFilesPreview: mock.preview }, errorMessage: (e: unknown) => String(e) }));
+vi.mock("@/lib/api", () => ({ api: { repositoryFilesPreview: mock.preview }, issues: { githubRepo: async () => null }, errorMessage: (e: unknown) => String(e) }));
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
   TooltipProvider: ({ children }: { children: React.ReactNode }) => children,

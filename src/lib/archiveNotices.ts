@@ -20,6 +20,8 @@ export interface ArchiveNotice {
   workspaceRemoved: boolean;
   /** Optional custom restore handler (e.g. Cloud VM session unarchive). */
   restore?: () => Promise<void>;
+  /** Said instead of "Archived <title>", for a session that was set aside; its title is then the second line. */
+  headline?: string;
 }
 
 /** How long Restore is offered. The project's Archived fold has the session after that. */
@@ -87,6 +89,7 @@ export function offerCustomArchiveUndo(input: {
   title: string;
   project?: string | null;
   restore: () => Promise<void>;
+  headline?: string;
 }): string {
   const id = `archive-${++next}`;
   for (const old of notices.filter((notice) => notice.sessionId === input.sessionId)) clearTimer(old.id);
@@ -97,10 +100,16 @@ export function offerCustomArchiveUndo(input: {
     project: input.project ?? null,
     workspaceRemoved: false,
     restore: input.restore,
+    ...(input.headline ? { headline: input.headline } : {}),
   };
   set([...notices.filter((candidate) => candidate.sessionId !== input.sessionId), notice]);
   timers.schedule(id, ARCHIVE_UNDO_MS, () => dismissArchiveNotice(id));
   return id;
+}
+
+/** Say that a session was set aside, with Undo. */
+export function offerSetAsideUndo(input: { sessionId: string; title: string; headline: string; restore: () => Promise<void> }): string {
+  return offerCustomArchiveUndo(input);
 }
 
 /** Restore: the session comes back to the list, and the notice goes. */

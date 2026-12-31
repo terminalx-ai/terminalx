@@ -1264,25 +1264,29 @@ pub struct TurnTail {
     /// A tab that has not been prompted starts closed, so a stray boundary
     /// before the first prompt is not a turn either.
     closed: bool,
+    /// A hook opened the turn, and the record of the prompt that starts it is
+    /// still to be read.
+    prompt_due: bool,
 }
 
 impl Default for TurnTail {
     fn default() -> Self {
-        Self { said: None, anticipated: VecDeque::new(), closed: true }
+        Self { said: None, anticipated: VecDeque::new(), closed: true, prompt_due: false }
     }
 }
 
 impl TurnTail {
     /// What a handover carries of it (#765): the reply said, the replies
-    /// drawn ahead of their records, and whether the turn is closed.
+    /// drawn ahead of their records, whether the turn is closed, and whether
+    /// its prompt is still to be read.
     #[cfg(unix)]
-    pub(crate) fn parts(&self) -> (Option<String>, Vec<String>, bool) {
-        (self.said.clone(), self.anticipated.iter().cloned().collect(), self.closed)
+    pub(crate) fn parts(&self) -> (Option<String>, Vec<String>, bool, bool) {
+        (self.said.clone(), self.anticipated.iter().cloned().collect(), self.closed, self.prompt_due)
     }
 
     #[cfg(unix)]
-    pub(crate) fn from_parts(said: Option<String>, anticipated: Vec<String>, closed: bool) -> Self {
-        Self { said, anticipated: anticipated.into(), closed }
+    pub(crate) fn from_parts(said: Option<String>, anticipated: Vec<String>, closed: bool, prompt_due: bool) -> Self {
+        Self { said, anticipated: anticipated.into(), closed, prompt_due }
     }
 
     /// The last reply already delivered for this turn. A watcher closing a
@@ -1320,6 +1324,20 @@ impl TurnTail {
     pub fn opened(&mut self) {
         self.said = None;
         self.closed = false;
+        self.prompt_due = false;
+    }
+
+    /// A hook opened the turn ahead of its prompt's record: `Stop` may close
+    /// it, and the first prompt read is still the one that starts it.
+    pub fn opened_by_hook(&mut self) {
+        self.opened();
+        self.prompt_due = true;
+    }
+
+    /// A prompt of the turn was read. `true` for the one a turn opened by a
+    /// hook was waiting for.
+    pub fn prompt_read(&mut self) -> bool {
+        std::mem::take(&mut self.prompt_due)
     }
 
     /// Whether the turn's boundary has been published (or no turn has been
@@ -1500,6 +1518,27 @@ mod tests {
         // The next prompt is a new turn, which closes on its own account.
         t.opened();
         assert!(t.closing());
+    }
+
+    /// A hook tells of a prompt before its record is read. `Stop` may close
+    /// that turn, and only the first prompt read is the one that started it.
+    fn a_turn_a_hook_opened_waits_for_one_prompt() {
+        let mut t = TurnTail::default();
+        t.opened_by_hook();
+        #[cfg(unix)]
+        {
+            let (said, anticipated, closed, prompt_due) = t.parts();
+            t = TurnTail::from_parts(said, anticipated, closed, prompt_due);
+        }
+        assert!(t.prompt_read());
+        assert!(!t.prompt_read(), "the next one is sent into the turn");
+        assert!(t.closing());
+
+        // Its prompt was never recorded: the turn after it owes nothing.
+        t.opened_by_hook();
+        assert!(t.closing());
+        t.opened();
+        assert!(!t.prompt_read());
     }
 
     fn a_boundary_with_no_prompt_behind_it_is_not_a_turn() {
@@ -1826,6 +1865,7 @@ mod tests {
         a_reply_is_published_once_whichever_of_stop_and_the_record_lands_first();
         the_same_reply_in_the_next_turn_is_not_mistaken_for_one_already_seen();
         a_turn_is_closed_once_whichever_closer_arrives_first();
+        a_turn_a_hook_opened_waits_for_one_prompt();
     }
 
     #[test]

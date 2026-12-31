@@ -24,6 +24,48 @@ use std::time::{Duration, Instant};
 /// again. Every agent check resolves every CLI, so this bounds the cost.
 const MISS_RECHECK: Duration = Duration::from_secs(2);
 
+/// How long `$SHELL -lc` may take to report `PATH` before falling back to the
+/// inherited `PATH` and [`known_dirs`]. A heavy `.zshrc` (nvm, conda) finishes
+/// within a second or two; a hung or interactive startup script must never
+/// wedge app boot.
+#[cfg(unix)]
+const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// How long a freshly read login-shell `PATH` is treated as current by
+/// [`refresh_login_path`] when `force` is `false`. Prevents back-to-back
+/// `$SHELL -lc` spawns right after [`warm_async`] or another recent read.
+/// Explicit Re-check passes `force = true` to bypass this window.
+#[cfg(unix)]
+const LOGIN_PATH_FRESHNESS: Duration = Duration::from_secs(15);
+
+/// Non-duplicate-prone binaries pre-resolved by [`warm_async`] in one pass:
+/// `git` plus the remaining built-in harness CLIs so boot `list_harnesses`
+/// hits the warm cache without scanning PATH directories on the IPC call.
+const WARM_SINGLE_BINARIES: &[&str] = &[
+    "git",
+    "opencode",
+    "cursor-agent",
+    "pi",
+    "omp",
+    "grok",
+    "gemini",
+    "copilot",
+    "kiro-cli",
+    "hermes",
+    "goose",
+    "cline",
+    "devin",
+    "kimi",
+    "kilo",
+    "qwen",
+    "droid",
+    "auggie",
+    "mimo",
+    "codebuddy",
+    "dsh",
+    "fx",
+];
+
 #[derive(Clone)]
 enum Lookup {
     Found(PathBuf),
@@ -137,15 +179,8 @@ fn installs_in(name: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
 
 #[cfg(unix)]
 fn is_executable(p: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        p.is_file() && p.metadata().map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        p.is_file()
-    }
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 static PRIORITY_DIR: OnceLock<String> = OnceLock::new();
@@ -174,7 +209,27 @@ static LOGIN_PATH_READ: Mutex<()> = Mutex::new(());
 /// reports without touching the process environment other tests share.
 #[cfg(all(unix, test))]
 static TEST_LOGIN_SHELL: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Test-only override for [`LOGIN_SHELL_TIMEOUT`], so timeout tests do not
+/// have to wait several seconds.
+#[cfg(all(unix, test))]
+static TEST_LOGIN_SHELL_TIMEOUT: Mutex<Option<Duration>> = Mutex::new(None);
 static WARM_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Single-flight gate for cold per-binary probes so concurrent boot callers
+/// (`warm_async`, model pre-warm, and `list_harnesses`) share one directory
+/// scan and `--version` probe per binary instead of duplicating subprocesses.
+struct InFlight {
+    active: Mutex<std::collections::HashSet<String>>,
+    ready: std::sync::Condvar,
+}
+
+fn in_flight() -> &'static InFlight {
+    static F: OnceLock<InFlight> = OnceLock::new();
+    F.get_or_init(|| InFlight {
+        active: Mutex::new(std::collections::HashSet::new()),
+        ready: std::sync::Condvar::new(),
+    })
+}
 
 /// Pre-warm [`login_path`] and pre-resolve frequently used CLI binaries on a
 /// background thread so the first session creation or agent boot never blocks
@@ -185,13 +240,107 @@ pub fn warm_async() {
     }
     let _ = std::thread::Builder::new()
         .name("tx-binpath-warm".into())
-        .spawn(|| {
-            let _ = login_path();
-            for bin in ["git", "claude", "codex", "agy", "opencode", "cursor-agent", "pi", "gemini"] {
-                let _ = resolve(bin);
-            }
-        });
+        .spawn(warm_sync);
 }
+
+#[cfg(unix)]
+fn warm_sync() {
+    let login = current_login_path();
+    let existing_dirs: Vec<PathBuf> = login
+        .dirs
+        .iter()
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .cloned()
+        .collect();
+    let extra_dirs: Vec<PathBuf> = crate::store::settings::load_arc()
+        .extra_bin_dirs
+        .iter()
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .collect();
+    let now = Instant::now();
+    std::thread::scope(|scope| {
+        for &bin in OFTEN_INSTALLED_TWICE {
+            let existing_dirs = &existing_dirs;
+            let extra_dirs = &extra_dirs;
+            scope.spawn(move || {
+                let _ = resolve_at_with(bin, now, || {
+                    resolve_uncached_in(bin, existing_dirs, extra_dirs)
+                });
+            });
+        }
+        for &bin in WARM_SINGLE_BINARIES {
+            let _ = resolve_at_with(bin, now, || {
+                resolve_uncached_in(bin, &existing_dirs, &extra_dirs)
+            });
+        }
+    });
+}
+
+#[cfg(windows)]
+fn warm_sync() {
+    let path = login_path();
+    let search = std::ffi::OsStr::new(&path);
+    let now = Instant::now();
+    for &bin in ["claude", "codex", "agy"].iter().chain(WARM_SINGLE_BINARIES.iter()) {
+        let _ = resolve_at_with(bin, now, || resolve_in(bin, search));
+    }
+}
+
+/// Concurrently resolve any uncached binaries in [`OFTEN_INSTALLED_TWICE`] so
+/// multiple `--version` probes run in parallel rather than serially. Returns
+/// immediately without spawning threads when all entries are already warm.
+#[cfg(unix)]
+pub(crate) fn warm_duplicate_candidates() {
+    let now = Instant::now();
+    let pending: Vec<&'static str> = {
+        let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        OFTEN_INSTALLED_TWICE
+            .iter()
+            .copied()
+            .filter(|&bin| {
+                let warm = match guard.get(bin) {
+                    Some(Lookup::Found(_)) => true,
+                    Some(Lookup::Missing(at)) => now.saturating_duration_since(*at) < MISS_RECHECK,
+                    None => false,
+                };
+                !warm
+            })
+            .collect()
+    };
+    if pending.len() < 2 {
+        return;
+    }
+    let login = current_login_path();
+    let existing_dirs: Vec<PathBuf> = login
+        .dirs
+        .iter()
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .cloned()
+        .collect();
+    let extra_dirs: Vec<PathBuf> = crate::store::settings::load_arc()
+        .extra_bin_dirs
+        .iter()
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .collect();
+    std::thread::scope(|scope| {
+        for bin in pending {
+            let existing_dirs = &existing_dirs;
+            let extra_dirs = &extra_dirs;
+            scope.spawn(move || {
+                let _ = resolve_at_with(bin, now, || {
+                    resolve_uncached_in(bin, existing_dirs, extra_dirs)
+                });
+            });
+        }
+    });
+}
+
+#[cfg(windows)]
+pub(crate) fn warm_duplicate_candidates() {}
 
 /// Put `dir` before every other directory in [`login_path`], so a shim in it
 /// (the cloud workspace's `gh`, see `cloud_github`) wins over the real
@@ -238,21 +387,36 @@ fn current_login_path() -> Arc<LoginPath> {
     fresh
 }
 
-/// Read the login shell's `PATH` again and replace the kept one, so a CLI in
-/// a directory the person added to their shell startup files after launch is
-/// found. Concurrent callers share one read: a caller that waited while
-/// another read finished uses that result instead of starting a second shell.
+/// Read the login shell's `PATH` again and replace the kept one.
+///
+/// When `force` is `false`, a reading younger than [`LOGIN_PATH_FRESHNESS`] is
+/// reused so callers right after [`warm_async`] never spawn a duplicate
+/// `$SHELL -lc`. When `force` is `true` (explicit user-triggered Re-check),
+/// the freshness window is bypassed so a directory just added to shell startup
+/// files is found without waiting. Concurrent callers share one read in either
+/// mode.
 #[cfg(unix)]
-pub fn refresh_login_path() {
+pub fn refresh_login_path(force: bool) {
     let requested = Instant::now();
-    let _reading = LOGIN_PATH_READ.lock().unwrap_or_else(|e| e.into_inner());
-    if LOGIN_PATH
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|current| current.read_at >= requested)
+    if !force
+        && LOGIN_PATH
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|current| requested.saturating_duration_since(current.read_at) < LOGIN_PATH_FRESHNESS)
     {
         return;
+    }
+    let _reading = LOGIN_PATH_READ.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(current) = LOGIN_PATH.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let fresh = if force {
+            current.read_at >= requested
+        } else {
+            requested.saturating_duration_since(current.read_at) < LOGIN_PATH_FRESHNESS
+        };
+        if fresh {
+            return;
+        }
     }
     let fresh = Arc::new(read_login_path());
     *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = Some(fresh);
@@ -261,7 +425,7 @@ pub fn refresh_login_path() {
 /// Windows builds its `PATH` fresh on every [`login_path`] call, so there is
 /// nothing kept to refresh.
 #[cfg(windows)]
-pub fn refresh_login_path() {}
+pub fn refresh_login_path(_force: bool) {}
 
 #[cfg(unix)]
 fn login_shell() -> String {
@@ -273,20 +437,46 @@ fn login_shell() -> String {
 }
 
 #[cfg(unix)]
+fn login_shell_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(timeout) = *TEST_LOGIN_SHELL_TIMEOUT.lock().unwrap_or_else(|e| e.into_inner()) {
+        return timeout;
+    }
+    LOGIN_SHELL_TIMEOUT
+}
+
+#[cfg(unix)]
 fn read_login_path() -> LoginPath {
     let started = Instant::now();
     let inherited = std::env::var("PATH").unwrap_or_default();
-    let from_shell = Command::new(login_shell())
-        .args(["-lc", "printf %s \"$PATH\""])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
+    let shell = login_shell();
+    let timeout = login_shell_timeout();
+    let mut command = Command::new(&shell);
+    command.args(["-lc", "printf %s \"$PATH\""]);
+    let from_shell = match crate::git::capture_within(command, timeout) {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+        Ok(_) => String::new(),
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                log::warn!(
+                    "login shell {shell:?} timed out after {} ms reading PATH; falling back to inherited PATH and known directories",
+                    timeout.as_millis()
+                );
+            }
+            String::new()
+        }
+    };
     let mut seen = std::collections::HashSet::new();
     let mut parts: Vec<String> = Vec::new();
     let priority = PRIORITY_DIR.get().cloned();
-    for dir in priority.into_iter().chain(known_dirs().iter().map(|p| p.to_string_lossy().into_owned())).chain(from_shell.split(':').map(String::from)).chain(inherited.split(':').map(String::from)) {
+    for dir in priority
+        .into_iter()
+        .chain(known_dirs().iter().map(|p| p.to_string_lossy().into_owned()))
+        .chain(from_shell.split(':').map(String::from))
+        .chain(inherited.split(':').map(String::from))
+    {
         if dir.is_empty() || !seen.insert(dir.clone()) {
             continue;
         }
@@ -430,16 +620,52 @@ fn system_tool_in(name: &str, root: &std::path::Path) -> Option<PathBuf> {
 }
 
 fn resolve_at(name: &str, now: Instant) -> Option<PathBuf> {
-    let cached = cache().lock().unwrap().get(name).cloned();
-    let found = match cached {
-        Some(Lookup::Found(path)) => return Some(path),
-        Some(Lookup::Missing(at)) if now.saturating_duration_since(at) < MISS_RECHECK => return None,
-        Some(Lookup::Missing(_)) => resolve_uncached(name),
-        None => resolve_uncached(name),
-    };
-    let entry = found.clone().map_or(Lookup::Missing(now), Lookup::Found);
-    cache().lock().unwrap().insert(name.to_string(), entry);
-    found
+    resolve_at_with(name, now, || resolve_uncached(name))
+}
+
+fn resolve_at_with(name: &str, now: Instant, probe: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    let mut probe = Some(probe);
+    loop {
+        {
+            let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+            match guard.get(name) {
+                Some(Lookup::Found(path)) => return Some(path.clone()),
+                Some(Lookup::Missing(at)) if now.saturating_duration_since(*at) < MISS_RECHECK => return None,
+                _ => {}
+            }
+        }
+        let inflight = in_flight();
+        let mut active = inflight.active.lock().unwrap_or_else(|e| e.into_inner());
+        if active.contains(name) {
+            let _active = inflight.ready.wait(active).unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
+        {
+            let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+            match guard.get(name) {
+                Some(Lookup::Found(path)) => return Some(path.clone()),
+                Some(Lookup::Missing(at)) if now.saturating_duration_since(*at) < MISS_RECHECK => return None,
+                _ => {}
+            }
+        }
+        active.insert(name.to_string());
+        drop(active);
+
+        struct FlightGuard<'a>(&'a str);
+        impl Drop for FlightGuard<'_> {
+            fn drop(&mut self) {
+                let inflight = in_flight();
+                inflight.active.lock().unwrap_or_else(|e| e.into_inner()).remove(self.0);
+                inflight.ready.notify_all();
+            }
+        }
+        let _flight = FlightGuard(name);
+
+        let found = probe.take().expect("probe runs once")();
+        let entry = found.clone().map_or(Lookup::Missing(now), Lookup::Found);
+        cache().lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), entry);
+        return found;
+    }
 }
 
 
@@ -461,8 +687,8 @@ pub fn invalidate_binary(name: &str) {
 /// scan, and drops any previously found entry whose file disappeared on disk.
 /// Runs a login shell: call it off the async runtime.
 pub fn recheck_missing() {
-    refresh_login_path();
-    let mut guard = cache().lock().unwrap();
+    refresh_login_path(true);
+    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|_name, lookup| match lookup {
         // Another install may be the newest by now.
         #[cfg(unix)]
@@ -481,35 +707,12 @@ pub fn recheck_missing() {
     });
 }
 
-/// `name` itself when it is a path, else the first executable of that name in
-/// [`login_path`]'s directories (or any extra bin dirs configured in settings).
 #[cfg(unix)]
-fn scan(name: &str) -> Option<PathBuf> {
-    if name.contains('/') {
-        let p = PathBuf::from(name);
-        return is_executable(&p).then_some(p);
-    }
-    if !is_safe_command_name(name) {
-        return None;
-    }
-    if let Some(found) = current_login_path()
-        .dirs
-        .iter()
+fn scan_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter()
+        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(name))
-        .find(|p| p.is_absolute() && is_executable(p))
-    {
-        return Some(found);
-    }
-    let settings = crate::store::settings::load_arc();
-    if !settings.extra_bin_dirs.is_empty() {
-        return settings
-            .extra_bin_dirs
-            .iter()
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| PathBuf::from(dir).join(name))
-            .find(|p| p.is_absolute() && is_executable(p));
-    }
-    None
+        .find(|p| is_executable(p))
 }
 
 #[cfg(unix)]
@@ -528,11 +731,51 @@ fn is_safe_command_name(name: &str) -> bool {
 /// An agent found more than once is asked for its version, see [`newest_install`].
 #[cfg(unix)]
 fn resolve_uncached(name: &str) -> Option<PathBuf> {
-    let first = scan(name)?;
-    if !OFTEN_INSTALLED_TWICE.contains(&name) || priority_dir().is_some_and(|dir| first.starts_with(dir)) {
-        return Some(first);
+    if name.contains('/') {
+        let p = PathBuf::from(name);
+        return is_executable(&p).then_some(p);
     }
-    newest_install(installs_in(name, &current_login_path().dirs), |path| {
+    if !is_safe_command_name(name) {
+        return None;
+    }
+    let login = current_login_path();
+    let settings = crate::store::settings::load_arc();
+    let extra_dirs: Vec<PathBuf> = settings
+        .extra_bin_dirs
+        .iter()
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    resolve_uncached_in(name, &login.dirs, &extra_dirs)
+}
+
+#[cfg(unix)]
+fn resolve_uncached_in(name: &str, dirs: &[PathBuf], extra_dirs: &[PathBuf]) -> Option<PathBuf> {
+    if name.contains('/') {
+        let p = PathBuf::from(name);
+        return is_executable(&p).then_some(p);
+    }
+    if !is_safe_command_name(name) {
+        return None;
+    }
+    if !OFTEN_INSTALLED_TWICE.contains(&name) {
+        return scan_dirs(name, dirs).or_else(|| scan_dirs(name, extra_dirs));
+    }
+    if let Some(dir) = priority_dir() {
+        let prioritized = dir.join(name);
+        if prioritized.is_absolute() && is_executable(&prioritized) && dirs.iter().any(|d| d == dir) {
+            return Some(prioritized);
+        }
+    }
+    let installs = installs_in(name, dirs);
+    if installs.is_empty() {
+        return scan_dirs(name, extra_dirs);
+    }
+    if installs.len() == 1 {
+        return installs.into_iter().next();
+    }
+    let first = installs[0].clone();
+    newest_install(installs, |path| {
         crate::harness::executables::version_within(path, INSTALL_VERSION_TIMEOUT)
     })
     .or(Some(first))
@@ -577,6 +820,85 @@ fn resolve_in(name: &str, search: &std::ffi::OsStr) -> Option<PathBuf> {
 #[cfg(windows)]
 fn windows_can_start(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|ext| ["exe", "com", "cmd", "bat"].iter().any(|known| ext.eq_ignore_ascii_case(known)))
+}
+
+/// Tells cmd to look a plain program name up on the PATH only.
+#[cfg(windows)]
+pub(crate) const PROGRAMS_FROM_PATH_ONLY: &str = "NoDefaultCurrentDirectoryInExePath";
+
+/// Whether `program` is a batch file, which Windows hands to cmd.
+#[cfg(windows)]
+pub(crate) fn is_batch(program: &std::path::Path) -> bool {
+    program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+/// A command that starts `program`, an agent's CLI or another program found by [`resolve`]. On Windows an npm
+/// launcher is a batch file: what it runs is started itself, by its full path, so cmd takes no part. Any other
+/// batch file looks its programs up on the PATH only. An `env_clear` on the command takes that second part away.
+pub fn command_for(program: impl AsRef<std::path::Path>) -> std::process::Command {
+    let program = program.as_ref();
+    #[cfg(windows)]
+    if is_batch(program) {
+        if let Some(argv) = npm_launcher_target(program) {
+            let mut command = std::process::Command::new(&argv[0]);
+            command.args(&argv[1..]);
+            return command;
+        }
+        let mut command = std::process::Command::new(program);
+        command.env(PROGRAMS_FROM_PATH_ONLY, "1");
+        return command;
+    }
+    std::process::Command::new(program)
+}
+
+/// What an npm `.cmd` launcher runs: a native `.exe`/`.com` binary named as
+/// `"%dp0%\...exe" %*`, or its `node` followed by a script named as
+/// `"%dp0%\...js" %*`. None for any other batch file.
+#[cfg(windows)]
+pub(crate) fn npm_launcher_target(launcher: &std::path::Path) -> Option<Vec<String>> {
+    const LARGEST_LAUNCHER: u64 = 64 * 1024;
+    if std::fs::metadata(launcher).ok()?.len() > LARGEST_LAUNCHER {
+        return None;
+    }
+    let text = std::fs::read_to_string(launcher).ok()?;
+    let (before, after_dp0) = text
+        .rsplit_once("\"%dp0%\\")
+        .or_else(|| text.rsplit_once("\"%~dp0\\"))?;
+    let before = before.lines().last().filter(|_| !before.ends_with('\n')).unwrap_or_default().trim_end();
+    let (relative, rest) = after_dp0.split_once('"')?;
+    if !rest.trim_start().starts_with("%*") {
+        return None;
+    }
+    let folder = launcher.parent()?;
+    let target = folder.join(relative);
+    if !target.is_file() {
+        return None;
+    }
+    let ext = target.extension()?;
+    if ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com") {
+        // Nothing else on its line starts it, or is given to it first.
+        if !(before.is_empty() || before == "@" || before.ends_with('&')) {
+            return None;
+        }
+        return Some(vec![target.to_string_lossy().into_owned()]);
+    }
+    let is_script = ["js", "cjs", "mjs"].iter().any(|known| ext.eq_ignore_ascii_case(known));
+    if !is_script {
+        return None;
+    }
+    // Started by node, with nothing between the two.
+    let set = |value: &str| value.trim_end().trim_end_matches('"').rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case("node") || name.eq_ignore_ascii_case("node.exe"));
+    let by_node = if before.ends_with("\"%_prog%\"") {
+        text.lines().filter_map(|line| line.split_once("_prog=")).all(|(_, value)| set(value))
+    } else {
+        before.split(['&', '(', '@', ' ', '\t']).next_back().is_some_and(|word| !word.is_empty() && set(word))
+    };
+    if !by_node {
+        return None;
+    }
+    let beside = folder.join("node.exe");
+    let node = if beside.is_file() { beside } else { resolve("node")? };
+    Some(vec![node.to_string_lossy().into_owned(), target.to_string_lossy().into_owned()])
 }
 
 /// The POSIX shell a setup, archive or action script runs in on Windows:
@@ -973,7 +1295,7 @@ mod tests {
     impl Drop for RealLoginShell {
         fn drop(&mut self) {
             *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            refresh_login_path();
+            *TEST_LOGIN_SHELL_TIMEOUT.lock().unwrap_or_else(|e| e.into_inner()) = None;
             recheck_missing();
         }
     }
@@ -1081,5 +1403,319 @@ mod tests {
         assert!(release_numbers("18.20.5") > release_numbers("18.8.0"));
         assert_eq!(release_numbers("2.1.0-beta"), None);
         assert_eq!(release_numbers(""), None);
+    }
+
+    /// The freshness window on [`refresh_login_path`] prevents back-to-back
+    /// `$SHELL -lc` spawns right after [`warm_sync`], while explicit
+    /// `refresh_login_path(true)` still forces a fresh shell read.
+    #[cfg(unix)]
+    #[test]
+    fn refresh_login_path_freshness_window_prevents_duplicate_shell_spawn_after_warm() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RealLoginShell;
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir(&bin_dir).unwrap();
+        let counter = dir.path().join("shell-count");
+        std::fs::write(&counter, "").unwrap();
+        let shell = dir.path().join("counting-shell");
+        std::fs::write(
+            &shell,
+            format!("#!/bin/sh\necho 1 >> '{}'\nprintf '%s' '{}'\n", counter.display(), bin_dir.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(shell);
+        *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate();
+
+        warm_sync();
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+
+        // Immediate sequential and concurrent refreshes within LOGIN_PATH_FRESHNESS
+        // must reuse the warm LoginPath without spawning another shell.
+        refresh_login_path(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| refresh_login_path(false));
+            }
+        });
+        assert_eq!(
+            std::fs::read_to_string(&counter).unwrap().lines().count(),
+            1,
+            "freshness window must suppress duplicate login-shell spawns right after warm"
+        );
+
+        // Explicit forced refresh bypasses the freshness window.
+        refresh_login_path(true);
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 2);
+    }
+
+    /// A hung login shell (for example a broken `.zshrc` or `sleep 30`) must
+    /// time out cleanly, kill its process group without leaving zombies, and
+    /// fall back to the inherited PATH and [`known_dirs`].
+    #[cfg(unix)]
+    #[test]
+    fn hung_login_shell_times_out_cleanly_and_falls_back_to_inherited_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RealLoginShell;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let shell = dir.path().join("hung-shell");
+        std::fs::write(
+            &shell,
+            format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", pid_file.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(shell);
+        *TEST_LOGIN_SHELL_TIMEOUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Duration::from_millis(250));
+        *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate();
+
+        let started = Instant::now();
+        let path = login_path();
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "hung login shell took {elapsed:?}, expected bounded timeout around 250ms"
+        );
+        assert!(path.contains("/usr/bin"), "fallback PATH should keep inherited/known dirs: {path}");
+        assert!(resolve("git").is_some(), "fallback PATH should still resolve git");
+
+        // Verify the grandchild `sleep 30` was terminated along with the shell's process group.
+        if let Ok(pid_text) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = pid_text.trim().parse::<libc::pid_t>() {
+                // Give the kernel a brief moment to complete SIGKILL teardown.
+                std::thread::sleep(Duration::from_millis(50));
+                // SAFETY: signal 0 only probes whether the process still exists.
+                let alive = unsafe { libc::kill(pid, 0) } == 0;
+                assert!(!alive, "grandchild sleep process {pid} survived login shell timeout");
+            }
+        }
+    }
+
+    /// Explicit [`recheck_missing`] discovers a newly installed binary in a
+    /// PATH directory immediately without waiting for `MISS_RECHECK`.
+    #[cfg(unix)]
+    #[test]
+    fn recheck_missing_discovers_newly_installed_binary_in_path_immediately() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RealLoginShell;
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("fresh-bin");
+        std::fs::create_dir(&bin_dir).unwrap();
+        let shell = dir.path().join("fake-shell");
+        std::fs::write(&shell, format!("#!/bin/sh\nprintf '%s' '{}'\n", bin_dir.display())).unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(shell);
+        *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate();
+
+        let cli_name = "tx-brand-new-installed-cli";
+        assert_eq!(resolve_system(cli_name), None);
+
+        let cli_path = bin_dir.join(cli_name);
+        std::fs::write(&cli_path, "#!/bin/sh\necho 1.0.0\n").unwrap();
+        std::fs::set_permissions(&cli_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Still cached as missing within MISS_RECHECK until explicit refresh.
+        assert_eq!(resolve_system(cli_name), None);
+        recheck_missing();
+        assert_eq!(resolve_system(cli_name), Some(cli_path));
+    }
+
+    /// Every built-in harness binary in the catalog is covered by [`warm_sync`]
+    /// so boot `list_harnesses` hits the warm cache without scanning PATH dirs.
+    #[cfg(unix)]
+    #[test]
+    fn warm_sync_warms_all_catalog_binaries_and_probes_duplicates_concurrently() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RealLoginShell;
+        let dir = tempfile::tempdir().unwrap();
+        let d1 = dir.path().join("d1");
+        let d2 = dir.path().join("d2");
+        std::fs::create_dir(&d1).unwrap();
+        std::fs::create_dir(&d2).unwrap();
+        let counter = dir.path().join("shell-count");
+        std::fs::write(&counter, "").unwrap();
+        let shell = dir.path().join("fake-shell");
+        std::fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\necho 1 >> '{}'\nprintf '%s:%s' '{}' '{}'\n",
+                counter.display(),
+                d1.display(),
+                d2.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        for bin in OFTEN_INSTALLED_TWICE {
+            let p1 = d1.join(bin);
+            let p2 = d2.join(bin);
+            std::fs::write(&p1, "#!/bin/sh\nsleep 0.15\necho 1.0.0\n").unwrap();
+            std::fs::set_permissions(&p1, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(&p2, "#!/bin/sh\nsleep 0.15\necho 99.0.0\n").unwrap();
+            std::fs::set_permissions(&p2, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(shell);
+        *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate();
+
+        warm_sync();
+
+        let t_offered = Instant::now();
+        let offered = crate::harness::offered();
+        let offered_elapsed = t_offered.elapsed();
+        assert!(!offered.is_empty());
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+        assert!(
+            offered_elapsed < Duration::from_millis(50),
+            "warm harness::offered() took {offered_elapsed:?}, expected cache hit"
+        );
+        for bin in OFTEN_INSTALLED_TWICE {
+            let found = resolve_system(bin).expect("duplicate test binary should resolve");
+            assert!(
+                found == d2.join(bin) || found.starts_with(known_dirs()[0].parent().unwrap_or(Path::new("/"))),
+                "expected newest install for {bin}, got {found:?}"
+            );
+        }
+        // Every built-in harness binary should be cached (Found or Missing) by warm_sync.
+        let cached = cache().lock().unwrap_or_else(|e| e.into_inner());
+        for info in offered {
+            if !info.id.starts_with("acp:") {
+                assert!(
+                    cached.contains_key(&info.binary),
+                    "binary {} (harness {}) was not warmed by warm_sync",
+                    info.binary,
+                    info.id
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod command_for_tests {
+    use super::{command_for, PROGRAMS_FROM_PATH_ONLY};
+    use std::path::Path;
+
+    /// A folder with a program called `helper` that says which folder it came from.
+    fn helper_in(dir: &Path, says: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("helper.cmd"), format!("@echo {says}\r\n")).unwrap();
+    }
+
+    fn said(command: &mut std::process::Command, cwd: &Path) -> String {
+        let output = command.current_dir(cwd).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn an_npm_launcher_is_started_as_the_program_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("node_modules").join("cli").join("bin.js");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, b"").unwrap();
+        let node = dir.path().join("node.exe");
+        std::fs::write(&node, b"").unwrap();
+        let launcher = dir.path().join("cli.cmd");
+        std::fs::write(&launcher, "@ECHO off\r\nSET \"_prog=node\"\r\n\"%_prog%\"  \"%dp0%\\node_modules\\cli\\bin.js\" %*\r\n").unwrap();
+        let mut command = command_for(&launcher);
+        command.arg("--version");
+        assert_eq!(command.get_program(), node.as_os_str());
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [script.as_os_str(), "--version".as_ref()]);
+    }
+
+    #[test]
+    fn a_launcher_that_starts_its_script_another_way_is_started_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cli.js"), b"").unwrap();
+        std::fs::write(dir.path().join("cli.exe"), b"").unwrap();
+        std::fs::write(dir.path().join("node.exe"), b"").unwrap();
+        let launcher = dir.path().join("cli.cmd");
+        let reads = |lines: &str| {
+            std::fs::write(&launcher, lines).unwrap();
+            super::npm_launcher_target(&launcher).is_some()
+        };
+        for lines in [
+            "SET \"_prog=%dp0%\\node.exe\"\r\nSET \"_prog=node\"\r\n\"%_prog%\"  \"%dp0%\\cli.js\" %*\r\n",
+            "@IF EXIST \"%~dp0\\node.exe\" (\r\n  \"%~dp0\\node.exe\"  \"%~dp0\\cli.js\" %*\r\n) ELSE (\r\n  node  \"%~dp0\\cli.js\" %*\r\n)\r\n",
+            "\"%dp0%\\cli.exe\"   %*\r\n",
+            "title %COMSPEC% & \"%dp0%\\cli.exe\" %*\r\n",
+        ] {
+            assert!(reads(lines), "{lines}");
+        }
+        for lines in [
+            "SET \"_prog=bun\"\r\n\"%_prog%\"  \"%dp0%\\cli.js\" %*\r\n",
+            "SET \"_prog=node\"\r\n\"%_prog%\" --no-warnings \"%dp0%\\cli.js\" %*\r\n",
+            "node --no-warnings \"%~dp0\\cli.js\" %*\r\n",
+            "wrapper \"%~dp0\\cli.exe\" %*\r\n",
+        ] {
+            assert!(!reads(lines), "{lines}");
+        }
+    }
+
+    #[test]
+    fn any_other_launcher_finds_its_programs_on_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tools, work) = (dir.path().join("tools"), dir.path().join("work"));
+        helper_in(&tools, "from the path");
+        helper_in(&work, "from the working folder");
+        let launcher = tools.join("cli.cmd");
+        std::fs::write(&launcher, "@helper %*\r\n").unwrap();
+        let path = std::env::join_paths(std::iter::once(tools.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+        assert_eq!(said(command_for(&launcher).env("PATH", path), &work), "from the path");
+    }
+
+    #[test]
+    fn a_program_is_started_as_it_is() {
+        let command = command_for(r"C:\Tools\cli.exe");
+        assert_eq!(command.get_program(), r"C:\Tools\cli.exe");
+        assert!(command.get_envs().all(|(name, _)| name != PROGRAMS_FROM_PATH_ONLY));
+    }
+}
+
+#[cfg(test)]
+mod program_starts_tests {
+    /// Agent programs, and others an npm launcher may stand for, are started by [`super::command_for`]. These files
+    /// start something else by a name of the same kind: a tool of the system, a program of the app's own, or a
+    /// machine's.
+    const OTHERS: &[&str] = &[
+        "background_tasks.rs", "binpath.rs", "browser/process.rs", "computer/desktop_script/bridge.rs", "computer/permissions.rs", "container_vm.rs",
+        "forge/gitlab.rs", "github.rs", "harness/read_only.rs", "idle_agents.rs", "local_runtime/handover.rs", "local_vm/fake_helper.rs",
+        "local_vm/guest_readiness.rs", "local_vm/linux_activation.rs", "local_vm/linux_install.rs", "local_vm/process.rs", "os_sandbox/bwrap.rs", "os_sandbox/mod.rs",
+        "pty/supervisor.rs", "remote/cloud_desktop.rs", "serve.rs", "serve_cli/service.rs", "serve_cli/update.rs", "sidebar_activity.rs",
+        "simulator/devices.rs",
+    ];
+
+    #[test]
+    fn agent_programs_are_started_by_command_for() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let start = regex::Regex::new(r"Command::new\(&?(?:[a-z_]+\.)?(?:program|binary|resolved|path|launcher|gt_bin|command|agent|cli|npx|npm|pnpm|yarn|bun|node)\)").unwrap();
+        let (mut folders, mut found) = (vec![root.clone()], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { folders.push(path); continue; }
+                let name = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+                if !name.ends_with(".rs") || name.contains("test") || OTHERS.contains(&name.as_str()) { continue; }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text.split("\nmod tests {").next().unwrap();
+                found.extend(code.lines().enumerate().filter(|(_, line)| start.is_match(line)).map(|(at, line)| format!("{name}:{}: {}", at + 1, line.trim())));
+            }
+        }
+        assert!(found.is_empty(), "start these with binpath::command_for, or name the file in OTHERS:\n{}", found.join("\n"));
     }
 }

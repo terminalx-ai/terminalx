@@ -177,6 +177,30 @@ describe("TabView model switches main's picker requests (P6, G22)", () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
   });
 
+  it.each([["waited for the limit follow", false], ["the person holds stay", true]] as const)("goes on at once on another model picked at a limit, and the messages that %s", async (_, paused) => {
+    setPrefs({ favourites: [fav("claude", "claude-sonnet-5-5")], favouritesMigrated: true });
+    const tabId = session.tabs[0].id;
+    const at = (seq: number, payload: unknown) => ({ id: `e${seq}`, seq, sessionId: session.id, tabId, harness: "claude", ts: "2026-10-01T10:00:00Z", payload });
+    mocks.events = [
+      at(1, { type: "user_message", text: "fix the parser", queued: false }),
+      at(2, { type: "recovery", kind: "usage_limit" }),
+      at(3, { type: "held_queue", queue: { items: [{ id: "q1", text: "then the docs", images: [] }], paused, sending: null, next: null, error: null, ...(paused ? {} : { waitsForLimit: { until: Date.now() + 3_600_000 } }) } }),
+    ];
+    const answer = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) =>
+      command === "send_message" || command === "change_held_queue" ? { queued: false, events: [] } : answer(command, args));
+    render(<Harness />);
+    await screen.findByText("then the docs");
+    fireEvent.keyDown(await composer(), { key: "1", code: "Digit1", altKey: true });
+    const order = () => mocks.invoke.mock.calls.map(([command]) => command).filter((command) => ["stop_tab", "set_tab_model", "send_message", "change_held_queue"].includes(command));
+    const wentOn = ["stop_tab", "set_tab_model", "send_message"];
+    // The stop pauses the queue; it is let go once the chat goes on, so it goes out after that turn.
+    await waitFor(() => expect(order()).toEqual(paused ? wentOn : [...wentOn, "change_held_queue"]));
+    await act(async () => {});
+    expect(order()).toHaveLength(paused ? 3 : 4);
+    if (!paused) expect(mocks.invoke).toHaveBeenCalledWith("change_held_queue", { sessionId: session.id, tabId, change: { type: "pause", paused: false } });
+  });
+
   it("says why a favourite does nothing while the session is still being created, instead of failing silently (G22)", async () => {
     const id = `${OPTIMISTIC_SESSION_PREFIX}g22`;
     session = { ...session, id, tabs: [{ ...session.tabs[0], id: `${id}-tab-1` }] };

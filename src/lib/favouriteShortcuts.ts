@@ -1,6 +1,19 @@
 import { useMemo, useRef } from "react";
 import { FAVOURITE_SHORTCUT_IDS } from "@/lib/favouriteModels";
 import { useShortcut } from "@/lib/hotkeys";
+import { showError } from "@/lib/errorToasts";
+import { openSettingRow } from "@/lib/settingsLinks";
+
+/** The key of a favourite nobody saved was pressed on purpose: say what is missing, and lead there. Pressed again, the same notice stays. */
+export function sayNoFavourite(index: number): void {
+  showError("Save a model as a favourite in Settings, Default models", undefined, {
+    title: `No favourite ${index + 1} yet`,
+    key: "no-favourite",
+    tone: "warning",
+    copy: false,
+    actions: [{ label: "Open settings", primary: true, run: () => openSettingRow("defaultModels.slots") }],
+  });
+}
 
 /**
  * Bind the keys of the first favourite models, wherever a model is chosen. `pick` gets the favourite's place in the

@@ -65,7 +65,7 @@ fn partial_start_rollback_reaps_process_and_joins_each_started_reader() {
     // Exercise the exact rollback used after stdout/stderr/wait Builder failure.
     // The shell is a local pipe fixture, never a provider.
     for reader_count in 0..=2 {
-        let mut command = Command::new("/bin/sh");
+        let mut command = std::process::Command::new("/bin/sh");
         command.args(["-c", "read line"]).process_group(0)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = command.spawn().unwrap();

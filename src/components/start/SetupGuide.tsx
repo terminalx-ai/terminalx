@@ -148,7 +148,7 @@ export function SetupGuide({ onOpenSettings, onDone }: { onOpenSettings?: OpenSe
           <Rows label="Found on this computer" data-testid="setup-found-projects">
             {offers.map((entry) => (
               <Row key={entry.path} lead={<FolderGit2 aria-hidden />} title={entry.name} openLabel={`Add ${entry.name}`}
-                note={<span className="font-mono">{homeShort(entry.path, home)}</span>}
+                note={<span className="font-mono" title={entry.path}>{homeShort(entry.path, home)}</span>}
                 state={adding === entry.path ? <StateWord tone="working" live>Adding</StateWord> : undefined}
                 meta={`Used with ${entry.agents.map((id) => AGENT_NAMES[id] ?? id).join(", ")}`}
                 onOpen={adding ? undefined : () => void add(async () => entry.path)} />

@@ -4,7 +4,7 @@
 //! chat's log is still there. The copy lies outside `sessions/`, whose entries are taken for sessions.
 //!
 //! It is not written with every change, as the index is: only when a session or a tab was added or
-//! removed, and otherwise with the first change of a process and then at most once in [`EVERY`]. So
+//! removed, or a chat was set aside or brought back, and otherwise with the first change of a process and then at most once in [`EVERY`]. So
 //! the chats in it are complete, and a title in it can be that much older.
 
 use std::hash::{Hash, Hasher};
@@ -50,6 +50,8 @@ pub(super) fn keep(index: &Path, file: &IndexFile) {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for session in &file.sessions {
         session.id.hash(&mut hasher);
+        // A chat brought back from "later" would be hidden again by an older copy.
+        session.set_aside.as_ref().map(|aside| (&aside.at, &aside.until)).hash(&mut hasher);
         // Each tab is a conversation. The count keeps one session's tabs apart from the next session.
         session.tabs.len().hash(&mut hasher);
         for tab in &session.tabs {
@@ -81,36 +83,33 @@ fn good_copy(index: &Path) -> Option<IndexFile> {
 }
 
 /// The index, for a reader. A missing one is an empty list. A damaged one is set aside, and the last
-/// good copy takes its place; without a copy the list begins empty.
-pub(super) fn read(index: &Path) -> Result<IndexFile> {
+/// good copy takes its place; without a copy the list begins empty. The second value is whether the
+/// file holds this list now: while it does not, the next read tries again.
+pub(super) fn read(index: &Path) -> Result<(IndexFile, bool)> {
     let damage = match std::fs::read(index) {
         Ok(bytes) => match serde_json::from_slice::<IndexFile>(&bytes) {
-            Ok(file) => return Ok(file),
+            Ok(file) => return Ok((file, true)),
             Err(error) => error.to_string(),
         },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(IndexFile::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((IndexFile::default(), true)),
         Err(error) => return Err(error.into()),
     };
     let lock = transaction::write_lock(&index.with_extension("lock"), REPAIR_WAIT);
     // Another process may have put it right, or written it anew, while this one waited.
     if let Ok(Some(file)) = crate::store::read_json::<IndexFile>(index) {
-        return Ok(file);
+        return Ok((file, true));
     }
     if let Some(file) = good_copy(index) {
-        match &lock {
-            Ok(_) => {
-                if let Err(error) = put_back(index, &file) {
-                    log::warn!("put the last good session list back: {error:#}");
-                }
-            }
-            Err(error) => log::warn!("the session list is damaged and shown from its copy: {error:#}"),
+        let back = lock.and_then(|_lock| put_back(index, &file));
+        if let Err(error) = &back {
+            log::warn!("the session list is damaged and shown from its copy: {error:#}");
         }
-        return Ok(file);
+        return Ok((file, back.is_ok()));
     }
     if let Some(aside) = crate::store::quarantine_corrupt_file(index, &damage) {
         note(index, false, &aside);
     }
-    Ok(IndexFile::default())
+    Ok((IndexFile::default(), true))
 }
 
 /// The last good copy, put back over an index that lost all its content. Read as it is, such a file
@@ -223,6 +222,34 @@ mod tests {
         // A session that was deleted is not kept in the copy either.
         update(|sessions| { sessions.retain(|session| session.id == "b"); Ok(()) }).unwrap();
         assert_eq!(ids(&copied()), ["b"]);
+    }
+
+    #[test]
+    fn a_list_that_could_not_be_put_right_is_put_right_by_a_later_read() {
+        let _home = crate::store::temp_home();
+        save(&[session("a", "First")]).unwrap();
+        let index = file_path().unwrap();
+        let held = transaction::write_lock(&index.with_extension("lock"), Duration::ZERO).unwrap();
+        std::fs::write(&index, [0u8; 64]).unwrap();
+        // Somebody else holds the lock: the chats are shown, and the damaged file is still there.
+        assert_eq!(ids(&load().unwrap()), ["a"]);
+        assert_eq!(std::fs::read(&index).unwrap(), [0u8; 64]);
+        drop(held);
+        assert_eq!(ids(&load().unwrap()), ["a"]);
+        assert_eq!(crate::store::read_json::<IndexFile>(&index).unwrap().unwrap().sessions.len(), 1);
+        update_session("a", |session| { session.title = "Changed".into(); Ok(()) }).unwrap();
+        assert_eq!(get("a").unwrap().title, "Changed");
+    }
+
+    #[test]
+    fn a_chat_brought_back_is_not_hidden_again_by_the_copy() {
+        let _home = crate::store::temp_home();
+        let mut aside = session("a", "First");
+        aside.set_aside = Some(SetAside { until: None, at: "2026-01-01T00:00:00Z".into() });
+        save(&[aside]).unwrap();
+        assert!(copied()[0].set_aside.is_some());
+        update_session("a", |session| { session.set_aside = None; Ok(()) }).unwrap();
+        assert!(copied()[0].set_aside.is_none());
     }
 
     #[test]

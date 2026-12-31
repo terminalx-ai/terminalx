@@ -208,7 +208,7 @@ pub fn recoverable_codex_resume(error_message: &str) -> bool {
 /// Build the `codex app-server` command for structured JSON-RPC stdio.
 pub fn build_codex_app_server_command(config: &StructuredSessionConfig) -> Command {
     let binary = resolve_command_binary(config.binary.as_ref(), config.provider.default_binary());
-    let mut cmd = Command::new(&binary);
+    let mut cmd = crate::binpath::command_for(&binary);
     cmd.current_dir(&config.cwd);
     for arg in &config.extra_args {
         cmd.arg(arg);

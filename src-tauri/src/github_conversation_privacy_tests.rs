@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 const PR: &str = "https://github.com/acme/widgets/pull/799";
-const METHODS: &[&str] = &["read", "search", "edit", "request", "remove", "approve"];
+const METHODS: &[&str] = &["read", "search", "edit", "request", "remove", "approve", "requestChanges"];
 
 #[test]
 fn privacy_conversation_entrypoints_keep_one_authority() {
@@ -58,6 +58,7 @@ fn action(operation: &str) -> Action {
         "request" => Action::Request { login: "ada".into(), team: false },
         "remove" => Action::Remove { login: "ada".into(), team: false },
         "approve" => Action::Approve { viewer: "reviewer".into() },
+        "requestChanges" => Action::RequestChanges { viewer: "reviewer".into(), body: "Sort the list.".into() },
         _ => unreachable!(),
     }
 }
@@ -120,7 +121,7 @@ fn conversation_privacy_child() {
     // One logical read spans pagination; edit/approval spans identity/current
     // text preflight, mutation and readback, even without an outer test scope.
     for cycle in [false, true] {
-        for (operation, completed, mutated) in [("read",1,false),("edit",1,false),("approve",1,false),("edit",2,true),("approve",2,true),("request",1,true),("remove",1,true)] {
+        for (operation, completed, mutated) in [("read",1,false),("edit",1,false),("approve",1,false),("edit",2,true),("approve",2,true),("requestChanges",1,false),("requestChanges",2,true),("request",1,true),("remove",1,true)] {
             policy(false, managed);
             let before = launches(&root); let writes = mutations(&root);
             let (arrived, release) = pause_after(completed);
@@ -183,7 +184,8 @@ fn runtime_entrypoints(root: &Path, cwd: &Path, managed: bool) {
             let before = launches(root); policy(false, managed); assert_eq!(launches(root), before);
             runtime.block_on(ipc(operation)).unwrap();
         }
-        if operation == "approve" {
+        // Only from GitHub itself, with the person's own account: refused before anything is started.
+        if ["approve", "requestChanges"].contains(&operation) {
             let input = request(operation); let before = launches(root);
             let error = workspace.handle(input["method"].as_str().unwrap(), &input["params"]).unwrap().unwrap_err();
             assert!(error.message.contains("personal account")); assert_eq!(launches(root), before); continue;

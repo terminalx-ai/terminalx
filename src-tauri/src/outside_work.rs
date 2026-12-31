@@ -513,7 +513,7 @@ fn on() -> bool {
 
 /// The servers Codex has under `args`, and whether each is on.
 fn codex_servers<'a>(program: &Path, cwd: &Path, home: Option<&Path>, args: impl Iterator<Item = &'a String>) -> Result<Vec<CodexServer>> {
-    let mut ask = std::process::Command::new(program);
+    let mut ask = crate::binpath::command_for(program);
     ask.args(args).args(["mcp", "list", "--json"]).current_dir(cwd).env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
     if let Some(home) = home { ask.env("CODEX_HOME", home); }
     let said = crate::git::output_within(ask, CODEX_ANSWERS_WITHIN).map_err(|error| anyhow::anyhow!("{error:?}")).context("ask Codex which MCP servers it has")?;

@@ -320,8 +320,7 @@ describe("PRO-619 secretRequests helper & live Chat approval wiring", () => {
       );
       const status = screen.getByTestId("secret-request-handle-status").textContent ?? "";
       expect(status).toContain("STRIPE_API_KEY");
-      expect(status).toContain("sec-handle-abc123");
-      expect(status).toContain("[REDACTED]");
+      expect(status).not.toContain("sec-handle-abc123");
       // Handle ownership was transferred to the backend; do NOT revoke prematurely.
       expect(mocks.invoke).not.toHaveBeenCalledWith("revoke_secret_handle", expect.anything());
     });

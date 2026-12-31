@@ -22,7 +22,7 @@ use crate::local_runtime::mobile::model::{AccountMirror, DeviceEntry, DeviceProv
 use super::send_ids::{Reply, SendIds, SendKey, ID_REUSED, STILL_SENDING};
 use crate::local_runtime::mobile::Repeat;
 use super::latest_worker::LatestWorker;
-use super::sync_cache::{Reader, Stopped, SyncCache, Verified, Wanted, WANTED_EVERY};
+use super::sync_cache::{ConnectionSyncCache, Reader, Stopped, SyncCache, Verified, Wanted, WANTED_EVERY};
 use super::wire::{megabytes, ReplyLimits, Transport, Wire};
 use super::PhoneHost;
 use crate::events::{AgentEvent, Payload};
@@ -382,6 +382,10 @@ pub(crate) struct MobileRuntime {
     /// Shared by every connection: the retry of a send whose reply was lost
     /// comes over the connection that replaced the one that dropped (#675).
     send_ids: SendIds,
+    /// Verified transcript checkpoints shared across reconnecting and concurrent
+    /// mobile connections so reconnects resume from SHA-256 midstates instead of
+    /// re-reading and re-hashing full JSONL logs from byte 0.
+    sync_cache: Arc<SyncCache>,
     /// The desktop's own Codex model list, so a phone choosing a model for a
     /// new session sees what the new-session view offers.
     codex_models: OnceLock<Arc<crate::harness::codex::models::Cache>>,
@@ -426,6 +430,7 @@ impl MobileRuntime {
             started: Utc::now(),
             notes: Mutex::new(()),
             send_ids: SendIds::new(),
+            sync_cache: Arc::new(SyncCache::default()),
             codex_models: OnceLock::new(),
             cloud_push: OnceLock::new(),
             offline_push_targets: OnceLock::new(),
@@ -437,6 +442,10 @@ impl MobileRuntime {
             updater_provider: OnceLock::new(),
             visual_snapshot_provider: OnceLock::new(),
         }
+    }
+
+    pub(super) fn sync_cache(&self) -> Arc<SyncCache> {
+        self.sync_cache.clone()
     }
 
     pub(super) fn transfers(&self) -> &Arc<super::phase2_fleet_transfer::TransferManager> {
@@ -1085,8 +1094,9 @@ pub(crate) struct MobileConnection {
     health_wake: Arc<tokio::sync::Notify>,
     invalidations: Arc<super::Invalidations>,
     closed: std::sync::atomic::AtomicBool,
-    /// The transcript checkpoints this connection's `session.sync` replies ended at (#1283).
-    sync_cache: SyncCache,
+    /// This connection's view of `MobileRuntime`'s shared transcript checkpoints,
+    /// with per-connection continuation and recent-read heuristics kept isolated (#1283).
+    sync_cache: ConnectionSyncCache,
     /// Sends what this connection's latest `sync.prefetch` asked for, on one
     /// thread: a newer request or a stop ends the one under way (#1338).
     prefetch: LatestWorker<PrefetchJob>,
@@ -1128,6 +1138,7 @@ impl MobileConnection {
         let notification_filter = ConnectionFilter::default();
         let invalidations = Arc::new(super::Invalidations::default());
         runtime.register_client_with_wake(&id, &device.id, outbound.clone(), overflowed.clone(), health_wake.clone(), notification_filter.clone(), invalidations.clone());
+        let sync_cache = ConnectionSyncCache::shared(runtime.sync_cache(), device.id.clone());
         Ok(Self {
             id, device: device.clone(), owner, actor, overflowed, health_wake, notification_filter, invalidations,
             runtime,
@@ -1139,7 +1150,7 @@ impl MobileConnection {
             opening: Mutex::new(None),
             polling: std::sync::atomic::AtomicBool::new(false),
             closed: std::sync::atomic::AtomicBool::new(false),
-            sync_cache: SyncCache::default(),
+            sync_cache,
             prefetch: LatestWorker::new("mobile-prefetch", run_prefetch),
             fs_peer_id: NEXT_FS_PEER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             active_session: Mutex::new(None),
@@ -2647,7 +2658,7 @@ fn session_sync(connection: &MobileConnection, request_id: &str, params: Session
 /// or hashing the log again (#1283); any other, or a log that is not the one
 /// verified plus appended lines, is checked against the whole log as before.
 /// The page's end is kept as `reader`'s checkpoint, beside the other's.
-fn synced_page(reader: (&SyncCache, Reader), path: &Path, cursor: Option<&SyncCursor>, session: &str, tab: &str, request_id: &str, limits: ReplyLimits) -> Result<Value> {
+fn synced_page(reader: (&ConnectionSyncCache, Reader), path: &Path, cursor: Option<&SyncCursor>, session: &str, tab: &str, request_id: &str, limits: ReplyLimits) -> Result<Value> {
     synced_page_while(reader, path, cursor, session, tab, request_id, limits, Wanted::ALWAYS)
 }
 
@@ -2655,7 +2666,7 @@ fn synced_page(reader: (&SyncCache, Reader), path: &Path, cursor: Option<&SyncCu
 /// prefetch that a newer one replaced stops inside a whole-log read (#1338).
 /// Nothing is kept of a page given up.
 #[allow(clippy::too_many_arguments)]
-fn synced_page_while((cache, reader): (&SyncCache, Reader), path: &Path, cursor: Option<&SyncCursor>, session: &str, tab: &str, request_id: &str, limits: ReplyLimits, wanted: Wanted) -> Result<Value> {
+fn synced_page_while((cache, reader): (&ConnectionSyncCache, Reader), path: &Path, cursor: Option<&SyncCursor>, session: &str, tab: &str, request_id: &str, limits: ReplyLimits, wanted: Wanted) -> Result<Value> {
     if let Some(cursor) = cursor {
         if let Some(verified) = cache.matching(session, tab, cursor) {
             if let Some(tail) = super::sync_cache::read_after(path, &verified, wanted)? {
@@ -2683,7 +2694,7 @@ fn bench_phone_first_page() {
         let mut times = Vec::new();
         let mut page = Value::Null;
         for _ in 0..7 {
-            let cache = SyncCache::default();
+            let cache = ConnectionSyncCache::default();
             let at = std::time::Instant::now();
             page = synced_page((&cache, Reader::Phone), Path::new(path), None, "s", "t", "bench", ReplyLimits { page: TAIL_RESPONSE_BYTES_LIMIT, single: TAIL_RESPONSE_BYTES_LIMIT }).unwrap();
             times.push(at.elapsed().as_millis());
@@ -2949,7 +2960,7 @@ fn run_prefetch(job: PrefetchJob, wanted: &dyn Fn() -> bool) {
 /// own list is the whole of it (#1381): one it just closed is sent its new
 /// events. The phone drops a page sent for an open one, and the data it
 /// spent on that page is wasted.
-fn reading_for_itself(cache: &SyncCache, open: Option<&HashSet<(String, String)>>, session: &str, tab: &str) -> bool {
+fn reading_for_itself(cache: &ConnectionSyncCache, open: Option<&HashSet<(String, String)>>, session: &str, tab: &str) -> bool {
     match open {
         Some(open) => open.contains(&(session.to_string(), tab.to_string())),
         None => cache.read_within(session, tab, PREFETCH_READING),
@@ -7420,7 +7431,7 @@ mod tests {
 
     /// Reads every page from `checkpoint` to the end with the connection's checkpoints, and checks each
     /// page is the one the whole log gives for the same cursor (#1283).
-    fn drain_cached(cache: &SyncCache, path: &Path, mut checkpoint: Option<SyncCursor>, limits: ReplyLimits) -> (Vec<u64>, SyncCursor, bool) {
+    fn drain_cached(cache: &ConnectionSyncCache, path: &Path, mut checkpoint: Option<SyncCursor>, limits: ReplyLimits) -> (Vec<u64>, SyncCursor, bool) {
         let mut seqs = Vec::new();
         let mut reset = false;
         loop {
@@ -7442,13 +7453,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
         write_log(&path, &(1..=1300).map(prompt).collect::<Vec<_>>());
-        let read = |cache: &SyncCache, cursor: Option<&SyncCursor>, wanted: Wanted| synced_page_while(
+        let read = |cache: &ConnectionSyncCache, cursor: Option<&SyncCursor>, wanted: Wanted| synced_page_while(
             (cache, Reader::Prefetch), &path, cursor, "session", "tab", "prefetch", direct(), wanted);
 
         // How many checks a whole read and hash makes.
         let checks = AtomicUsize::new(0);
         let counting = || { checks.fetch_add(1, Ordering::SeqCst); true };
-        let whole = read(&SyncCache::default(), None, Wanted(&counting)).unwrap();
+        let whole = read(&ConnectionSyncCache::default(), None, Wanted(&counting)).unwrap();
         let total = checks.load(Ordering::SeqCst);
         assert!(total > 1300 / WANTED_EVERY * 2, "the read and the hash both check as they go: {total}");
 
@@ -7456,7 +7467,7 @@ mod tests {
         for stop_at in 1..=total {
             let checks = AtomicUsize::new(0);
             let wanted = || checks.fetch_add(1, Ordering::SeqCst) + 1 < stop_at;
-            let cache = SyncCache::default();
+            let cache = ConnectionSyncCache::default();
             let error = read(&cache, None, Wanted(&wanted)).expect_err("a read no longer wanted stops");
             assert!(error.is::<Stopped>(), "{error:#}");
             assert_eq!(checks.load(Ordering::SeqCst), stop_at, "nothing more is read once it is not wanted");
@@ -7464,7 +7475,7 @@ mod tests {
         }
 
         // From a checkpoint the prefetch kept: the appended part stops too.
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         let page = read(&cache, None, Wanted::ALWAYS).unwrap();
         append_log(&path, &(1301..=2000).map(prompt).collect::<Vec<_>>());
         let never = || false;
@@ -7476,7 +7487,7 @@ mod tests {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         write_log(&path, &(1..=100).map(prompt).collect::<Vec<_>>());
         let (seqs, checkpoint, reset) = drain_cached(&cache, &path, None, direct());
         assert!(reset);
@@ -7535,7 +7546,7 @@ mod tests {
         for size in [1_000u64, 10_000, 50_000] {
             let path = dir.path().join(format!("log-{size}.jsonl"));
             write_log(&path, &(1..=size).map(|seq| if seq % 10 == 0 { prompt(seq) } else { tool(seq) }).collect::<Vec<_>>());
-            let cache = SyncCache::default();
+            let cache = ConnectionSyncCache::default();
             let mut checkpoint = cursor(&synced_page((&cache, Reader::Phone), &path, None, "session", "tab", "test", relay(true)).unwrap());
             let rounds = 20;
             let (mut before, mut after) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
@@ -7559,7 +7570,7 @@ mod tests {
     fn a_checkpoint_is_kept_per_conversation_and_only_for_the_cursor_last_returned() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         write_log(&path, &(1..=30).map(prompt).collect::<Vec<_>>());
         let first = cursor(&synced_page((&cache, Reader::Phone), &path, None, "session", "tab", "test", direct()).unwrap());
         assert!(cache.matching("session", "tab", &first).is_some());
@@ -7576,7 +7587,7 @@ mod tests {
     fn a_page_that_says_there_is_more_is_continued_without_another_reconcile_and_a_prefetch_is_not() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         write_log(&path, &(1..=20).map(prompt).collect::<Vec<_>>());
         let start = cursor(&synced_page((&cache, Reader::Phone), &path, None, "session", "tab", "test", direct()).unwrap());
         assert!(!cache.continuing("session", "tab", &start), "the last page of a read is not continued");
@@ -7599,7 +7610,7 @@ mod tests {
     fn a_named_open_list_replaces_the_recently_read_guess() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         write_log(&path, &(1..=20).map(prompt).collect::<Vec<_>>());
         // The phone read the conversation a moment ago, then closed it; new events follow.
         drain_cached(&cache, &path, None, direct());
@@ -7627,7 +7638,7 @@ mod tests {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         let events: Vec<_> = (1..=300).map(prompt).collect();
         write_log(&path, &events);
         // What the phone saved of this conversation earlier: up to record 200.
@@ -13418,5 +13429,599 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(super::super::error_response("1", &secret_err)["error"]["code"], "path_forbidden");
+    }
+
+    #[test]
+    fn a_reconnecting_connection_reuses_the_runtimes_sync_cache() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        index::save(&[session_entry("reconn-sess", "tab-1", workspace.path(), None, None)]).unwrap();
+        let path = store::log_path("reconn-sess", "tab-1").unwrap();
+        write_log(&path, &(1..=40).map(prompt).collect::<Vec<_>>());
+
+        let (host, conn1, dev) = test_phone_connection(DeviceScope::Driver);
+        let first = dispatch_req(
+            &host,
+            &conn1,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "reconn-sess", "tabId": "tab-1" }),
+        )
+        .unwrap();
+        let checkpoint = cursor(&first);
+        assert!(conn1.sync_cache.matching("reconn-sess", "tab-1", &checkpoint).is_some());
+        drop(conn1);
+
+        // Reconnect as a brand-new MobileConnection on the same MobileRuntime.
+        let (tx, _rx) = mpsc::channel(16);
+        let conn2 = Arc::new(
+            MobileConnection::new(&host, &dev, host.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+        );
+        assert!(
+            conn2.sync_cache.matching("reconn-sess", "tab-1", &checkpoint).is_some(),
+            "reconnecting connection must reuse MobileRuntime's verified checkpoint"
+        );
+        assert!(
+            !conn2.sync_cache.read_within("reconn-sess", "tab-1", PREFETCH_READING),
+            "reconnecting connection must not inherit dead connection's open-tab read state"
+        );
+        assert!(
+            !conn2.sync_cache.continuing("reconn-sess", "tab-1", &checkpoint),
+            "reconnecting connection must reconcile instead of inheriting continuation"
+        );
+        append_log(&path, &[prompt(41)]);
+        let expected = sync_page(
+            &store::read_lines::<AgentEvent>(&path).unwrap(),
+            Some(&checkpoint),
+            "reconn-sess",
+            "tab-1",
+            "req-1",
+            conn2.wire.reply_limits(TAIL_RESPONSE_BYTES_LIMIT),
+        )
+        .unwrap();
+        let after = dispatch_req(
+            &host,
+            &conn2,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "reconn-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(after, expected, "reconnected cached page must equal whole-log sync");
+        assert_eq!(after["reset"], false);
+        let seqs: Vec<u64> = after["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, vec![41]);
+    }
+
+    #[test]
+    fn a_reconnecting_connection_safely_resets_when_log_is_truncated_rewritten_or_replaced_while_offline() {
+        use std::io::Write;
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        index::save(&[session_entry("mut-sess", "tab-1", workspace.path(), None, None)]).unwrap();
+        let path = store::log_path("mut-sess", "tab-1").unwrap();
+        write_log(&path, &(1..=80).map(prompt).collect::<Vec<_>>());
+
+        let (host, conn1, dev) = test_phone_connection(DeviceScope::Driver);
+        let initial = dispatch_req(
+            &host,
+            &conn1,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1" }),
+        )
+        .unwrap();
+        let mut checkpoint = cursor(&initial);
+        drop(conn1);
+
+        let reconnect = |host: &Arc<PhoneHost>, dev: &DeviceEntry| {
+            let (tx, _rx) = mpsc::channel(16);
+            Arc::new(
+                MobileConnection::new(host, dev, host.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+            )
+        };
+
+        // 1. Rewritten in place at the same length within the 4 KiB fingerprint: must miss and reset.
+        let mut changed = store::read_lines::<AgentEvent>(&path).unwrap();
+        let last = changed.len() - 1;
+        changed[last] = event(
+            80,
+            Payload::UserMessage {
+                author: None,
+                bot: None,
+                text: "prompt 99".into(),
+                images: Vec::new(),
+                files: Vec::new(),
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        );
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .write_all(
+                changed
+                    .iter()
+                    .map(|e| serde_json::to_string(e).unwrap() + "\n")
+                    .collect::<String>()
+                    .as_bytes(),
+            )
+            .unwrap();
+        let conn2 = reconnect(&host, &dev);
+        let rewritten = dispatch_req(
+            &host,
+            &conn2,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(rewritten["reset"], true, "in-place rewrite must miss fingerprint and reset");
+        checkpoint = cursor(&rewritten);
+        drop(conn2);
+
+        // 2. Replaced atomically via rename (new inode, even longer than before): must miss and reset.
+        let replacement = workspace.path().join("rotated.jsonl");
+        write_log(&replacement, &(100..=200).map(prompt).collect::<Vec<_>>());
+        std::fs::rename(&replacement, &path).unwrap();
+        let conn3 = reconnect(&host, &dev);
+        let replaced = dispatch_req(
+            &host,
+            &conn3,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(replaced["reset"], true, "rotated file with new inode must reset");
+        checkpoint = cursor(&replaced);
+        drop(conn3);
+
+        // 3. Truncated in place (shorter file): must miss and reset cleanly.
+        write_log(&path, &(1..=5).map(prompt).collect::<Vec<_>>());
+        let conn4 = reconnect(&host, &dev);
+        let truncated = dispatch_req(
+            &host,
+            &conn4,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(truncated["reset"], true, "truncated file must reset");
+        assert_eq!(truncated["events"].as_array().unwrap().len(), 5);
+        checkpoint = cursor(&truncated);
+        drop(conn4);
+
+        // 4. Partial trailing line written while disconnected: skips partial line via whole-log fallback,
+        // then resumes incrementally once the line completes.
+        let partial = serde_json::to_string(&prompt(6)).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&partial.as_bytes()[..16])
+            .unwrap();
+        let conn5 = reconnect(&host, &dev);
+        let mid_write = dispatch_req(
+            &host,
+            &conn5,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(mid_write["reset"], false);
+        assert!(mid_write["events"].as_array().unwrap().is_empty());
+        drop(conn5);
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(format!("{}\n", &partial[16..]).as_bytes())
+            .unwrap();
+        let conn6 = reconnect(&host, &dev);
+        let finished = dispatch_req(
+            &host,
+            &conn6,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(finished["reset"], false);
+        let seqs: Vec<u64> = finished["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, vec![6]);
+    }
+
+    #[test]
+    fn concurrent_devices_share_runtime_sync_cache_without_clobbering_cursors_or_per_connection_state() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        index::save(&[session_entry("shared-sess", "tab-1", workspace.path(), None, None)]).unwrap();
+        let path = store::log_path("shared-sess", "tab-1").unwrap();
+        write_log(&path, &(1..=30).map(prompt).collect::<Vec<_>>());
+
+        let (host, conn_a, dev_a) = test_phone_connection(DeviceScope::Driver);
+        let mut dev_b = dev_a.clone();
+        dev_b.id = "device-b".into();
+        let (tx_b, _rx_b) = mpsc::channel(16);
+        let conn_b = Arc::new(
+            MobileConnection::new(&host, &dev_b, host.mobile.clone(), tx_b, Transport::Direct, None).unwrap(),
+        );
+
+        // Device A syncs at 30 events; Device B has NOT read this tab yet.
+        let page_a1 = dispatch_req(
+            &host,
+            &conn_a,
+            &dev_a,
+            "session.sync",
+            json!({ "sessionId": "shared-sess", "tabId": "tab-1" }),
+        )
+        .unwrap();
+        let cur_a = cursor(&page_a1);
+        assert!(conn_a.sync_cache.read_within("shared-sess", "tab-1", PREFETCH_READING));
+        assert!(
+            !conn_b.sync_cache.read_within("shared-sess", "tab-1", PREFETCH_READING),
+            "Device A's recent-read heuristic must not leak into Device B"
+        );
+
+        // Append more events so Device A gets a multi-page `hasMore` continuation while Device B stays at 30.
+        append_log(&path, &(31..=1250).map(prompt).collect::<Vec<_>>());
+        let page_a2 = dispatch_req(
+            &host,
+            &conn_a,
+            &dev_a,
+            "session.sync",
+            json!({ "sessionId": "shared-sess", "tabId": "tab-1", "cursor": cur_a }),
+        )
+        .unwrap();
+        assert_eq!(page_a2["hasMore"], true);
+        let cur_a2 = cursor(&page_a2);
+        assert!(conn_a.sync_cache.continuing("shared-sess", "tab-1", &cur_a2));
+        assert!(
+            !conn_b.sync_cache.continuing("shared-sess", "tab-1", &cur_a2),
+            "Device A's pagination continuation must stay isolated from Device B"
+        );
+
+        // Device B syncs from scratch (cold reset -> lands at 1250): must NOT clobber Device A's mid-pagination cursor.
+        let page_b1 = dispatch_req(
+            &host,
+            &conn_b,
+            &dev_b,
+            "session.sync",
+            json!({ "sessionId": "shared-sess", "tabId": "tab-1" }),
+        )
+        .unwrap();
+        let cur_b = cursor(&page_b1);
+        assert_ne!(cur_a2, cur_b);
+        assert!(
+            conn_a.sync_cache.matching("shared-sess", "tab-1", &cur_a2).is_some(),
+            "Device B syncing at a different offset must not clobber Device A's checkpoint"
+        );
+        assert!(
+            conn_b.sync_cache.matching("shared-sess", "tab-1", &cur_b).is_some(),
+            "Device B's own checkpoint must also remain cached"
+        );
+
+        // Concurrent reconnects from both devices syncing the same tab in parallel threads.
+        append_log(&path, &[prompt(1251)]);
+        let host_a = host.clone();
+        let host_b = host.clone();
+        let dev_a2 = dev_a.clone();
+        let dev_b2 = dev_b.clone();
+        let expected_b = sync_page(
+            &store::read_lines::<AgentEvent>(&path).unwrap(),
+            Some(&cur_b),
+            "shared-sess",
+            "tab-1",
+            "req-1",
+            conn_b.wire.reply_limits(TAIL_RESPONSE_BYTES_LIMIT),
+        )
+        .unwrap();
+        let t1 = std::thread::spawn(move || {
+            let (tx, _rx) = mpsc::channel(16);
+            let conn = Arc::new(
+                MobileConnection::new(&host_a, &dev_a2, host_a.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+            );
+            let page = dispatch_req(
+                &host_a,
+                &conn,
+                &dev_a2,
+                "session.sync",
+                json!({ "sessionId": "shared-sess", "tabId": "tab-1", "cursor": cur_a2 }),
+            )
+            .unwrap();
+            assert_eq!(page["reset"], false);
+            assert!(!page["events"].as_array().unwrap().is_empty());
+        });
+        let t2 = std::thread::spawn(move || {
+            let (tx, _rx) = mpsc::channel(16);
+            let conn = Arc::new(
+                MobileConnection::new(&host_b, &dev_b2, host_b.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+            );
+            let page = dispatch_req(
+                &host_b,
+                &conn,
+                &dev_b2,
+                "session.sync",
+                json!({ "sessionId": "shared-sess", "tabId": "tab-1", "cursor": cur_b }),
+            )
+            .unwrap();
+            assert_eq!(page, expected_b);
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+    }
+
+    #[test]
+    fn shared_sync_cache_bounds_memory_under_many_tabs_and_devices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        write_log(&path, &(1..=10).map(prompt).collect::<Vec<_>>());
+
+        let shared = Arc::new(SyncCache::default());
+        let conn = ConnectionSyncCache::shared(shared.clone(), "device-0");
+        for i in 0..(super::super::sync_cache::ENTRIES * 3) {
+            let sid = format!("sess-{i}");
+            let _ = synced_page((&conn, Reader::Phone), &path, None, &sid, "tab-1", "test", direct()).unwrap();
+        }
+        assert!(
+            shared.entry_count() <= super::super::sync_cache::ENTRIES,
+            "shared SyncCache must bound conversation count: {}",
+            shared.entry_count()
+        );
+        assert!(
+            conn.local_entry_count() <= super::super::sync_cache::ENTRIES,
+            "per-connection state must bound conversation count: {}",
+            conn.local_entry_count()
+        );
+
+        // Many distinct devices syncing the same conversation must also stay bounded per tab.
+        for d in 0..(super::super::sync_cache::SLOTS_PER_ENTRY * 3) {
+            let dev_cache = ConnectionSyncCache::shared(shared.clone(), format!("dev-{d}"));
+            let _ = synced_page((&dev_cache, Reader::Phone), &path, None, "hot-sess", "hot-tab", "test", direct()).unwrap();
+            let _ = synced_page((&dev_cache, Reader::Prefetch), &path, None, "hot-sess", "hot-tab", "test", direct()).unwrap();
+        }
+        assert!(
+            shared.slot_count("hot-sess", "hot-tab") <= super::super::sync_cache::SLOTS_PER_ENTRY,
+            "shared SyncCache must bound per-tab checkpoint slots: {}",
+            shared.slot_count("hot-sess", "hot-tab")
+        );
+    }
+
+    /// End-to-end reconnect benchmark on real `MobileConnection` + `MobileRuntime`:
+    /// `cargo test --release --locked --lib phone::rpc::tests::reconnect_sync_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn reconnect_sync_cost() {
+        use std::io::Write;
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let tool = |seq: u64| event(seq, Payload::AssistantText { block: None, text: "x".repeat(600) });
+
+        let make_conn = |host: &Arc<PhoneHost>, dev: &DeviceEntry, transport: Transport| {
+            let (tx, _rx) = mpsc::channel(64);
+            Arc::new(
+                MobileConnection::new(host, dev, host.mobile.clone(), tx, transport, None).unwrap(),
+            )
+        };
+
+        // 1. Single-tab reconnect `session.sync` for 1k / 10k / 50k events.
+        for size in [1_000u64, 10_000, 50_000] {
+            let sid = format!("bench-{size}");
+            index::save(&[session_entry(&sid, "tab-1", workspace.path(), None, None)]).unwrap();
+            let path = store::log_path(&sid, "tab-1").unwrap();
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            {
+                let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+                for seq in 1..=size {
+                    let ev = if seq % 10 == 0 { prompt(seq) } else { tool(seq) };
+                    serde_json::to_writer(&mut out, &ev).unwrap();
+                    out.write_all(b"\n").unwrap();
+                }
+                out.flush().unwrap();
+            }
+
+            let (host, conn1, dev) = test_phone_connection(DeviceScope::Driver);
+            let initial = dispatch_req(
+                &host,
+                &conn1,
+                &dev,
+                "session.sync",
+                json!({ "sessionId": sid, "tabId": "tab-1" }),
+            )
+            .unwrap();
+            let mut checkpoint = cursor(&initial);
+            drop(conn1);
+
+            let rounds = 10u64;
+            let mut total = std::time::Duration::ZERO;
+            for n in 0..rounds {
+                append_log(&path, &[tool(size + 1 + n)]);
+                let conn = make_conn(&host, &dev, Transport::Direct);
+                let started = std::time::Instant::now();
+                let page = dispatch_req(
+                    &host,
+                    &conn,
+                    &dev,
+                    "session.sync",
+                    json!({ "sessionId": sid, "tabId": "tab-1", "cursor": checkpoint }),
+                )
+                .unwrap();
+                total += started.elapsed();
+                assert_eq!(page["reset"], false);
+                assert_eq!(page["events"].as_array().unwrap().len(), 1);
+                checkpoint = cursor(&page);
+                drop(conn);
+            }
+            let bytes = std::fs::metadata(&path).unwrap().len();
+            println!(
+                "reconnect session.sync {size:>6} events ({:>5.1} MB): {:>8.3} ms avg over {rounds} reconnects",
+                bytes as f64 / 1e6,
+                total.as_secs_f64() * 1e3 / rounds as f64
+            );
+        }
+
+        // 2. 24-tab reconnect `sync.prefetch` storm (8 sessions x 3 tabs, 50,000 events each).
+        let template_path = workspace.path().join("template-50k.jsonl");
+        {
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&template_path).unwrap());
+            for seq in 1..=50_000u64 {
+                let ev = if seq % 10 == 0 { prompt(seq) } else { tool(seq) };
+                serde_json::to_writer(&mut out, &ev).unwrap();
+                out.write_all(b"\n").unwrap();
+            }
+            out.flush().unwrap();
+        }
+        let mut sessions = Vec::new();
+        let mut targets = Vec::new();
+        for s in 0..PREFETCH_SESSIONS {
+            let sid = format!("storm-s{s}");
+            let mut tabs = Vec::new();
+            for t in 0..PREFETCH_TABS_PER_SESSION {
+                let tid = format!("t{t}");
+                tabs.push(json!({ "id": tid, "harness": "claude", "created": "2026-01-01T00:00:00Z" }));
+                let path = store::log_path(&sid, &tid).unwrap();
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).unwrap();
+                }
+                std::fs::copy(&template_path, &path).unwrap();
+                targets.push((sid.clone(), tid));
+            }
+            sessions.push(
+                serde_json::from_value::<SessionEntry>(json!({
+                    "id": sid,
+                    "projectPath": workspace.path().to_string_lossy(),
+                    "cwd": workspace.path().to_string_lossy(),
+                    "title": sid,
+                    "created": "2026-01-01T00:00:00Z",
+                    "modified": "2026-01-01T00:00:00Z",
+                    "tabs": tabs,
+                }))
+                .unwrap(),
+            );
+        }
+        index::save(&sessions).unwrap();
+
+        let (host, conn1, dev) = test_phone_connection(DeviceScope::Driver);
+        let mut known = Vec::with_capacity(targets.len());
+        for (sid, tid) in &targets {
+            let msg = prefetch_message(&conn1, sid, tid, None, PREFETCH_BYTES, Wanted::ALWAYS)
+                .unwrap()
+                .expect("cold prefetch returns page");
+            known.push((sid.clone(), tid.clone(), cursor(&msg["params"]["page"])));
+        }
+        drop(conn1);
+
+        let conn2 = make_conn(&host, &dev, Transport::Direct);
+        let started = std::time::Instant::now();
+        for (sid, tid, cur) in &known {
+            let msg = prefetch_message(&conn2, sid, tid, Some(cur), PREFETCH_BYTES, Wanted::ALWAYS).unwrap();
+            assert!(msg.is_none(), "unchanged tab sends nothing");
+        }
+        let storm_elapsed = started.elapsed();
+        let total_mb = std::fs::metadata(&template_path).unwrap().len() as f64 * targets.len() as f64 / 1e6;
+        println!(
+            "reconnect sync.prefetch 24x50k tabs ({total_mb:>5.1} MB total): {:>8.3} ms ({:.3} ms/tab)",
+            storm_elapsed.as_secs_f64() * 1e3,
+            storm_elapsed.as_secs_f64() * 1e3 / targets.len() as f64
+        );
+        drop(conn2);
+
+        // 3. Bad conditions: dropped mid-stream (200 appended events), truncated/replaced file, 2 concurrent devices.
+        let (sid_bad, tid_bad) = (&targets[0].0, &targets[0].1);
+        let bad_path = store::log_path(sid_bad, tid_bad).unwrap();
+        let mut bad_cur = known[0].2.clone();
+        append_log(&bad_path, &(50_001..=50_200).map(tool).collect::<Vec<_>>());
+        let conn_mid = make_conn(&host, &dev, Transport::Direct);
+        let started = std::time::Instant::now();
+        let mut drained = 0usize;
+        loop {
+            let page = dispatch_req(
+                &host,
+                &conn_mid,
+                &dev,
+                "session.sync",
+                json!({ "sessionId": sid_bad, "tabId": tid_bad, "cursor": bad_cur }),
+            )
+            .unwrap();
+            assert_eq!(page["reset"], false);
+            drained += page["events"].as_array().unwrap().len();
+            bad_cur = cursor(&page);
+            if page["hasMore"] == false {
+                break;
+            }
+        }
+        println!(
+            "bad-condition dropped mid-stream (+200 events on 50k log): {:>8.3} ms ({drained} events drained)",
+            started.elapsed().as_secs_f64() * 1e3
+        );
+        drop(conn_mid);
+
+        // Truncated/replaced file between reconnects: must safely reset.
+        let replacement = workspace.path().join("replaced.jsonl");
+        write_log(&replacement, &(1..=50).map(prompt).collect::<Vec<_>>());
+        std::fs::rename(&replacement, &bad_path).unwrap();
+        let conn_trunc = make_conn(&host, &dev, Transport::Direct);
+        let started = std::time::Instant::now();
+        let reset_page = dispatch_req(
+            &host,
+            &conn_trunc,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": sid_bad, "tabId": tid_bad, "cursor": bad_cur }),
+        )
+        .unwrap();
+        println!(
+            "bad-condition replaced/truncated log fallback: {:>8.3} ms (reset={})",
+            started.elapsed().as_secs_f64() * 1e3,
+            reset_page["reset"]
+        );
+        assert_eq!(reset_page["reset"], true);
+        drop(conn_trunc);
+
+        // Concurrent reconnects from 2 devices across remaining 50k-event tabs.
+        let mut dev_b = dev.clone();
+        dev_b.id = "phone-b".into();
+        let host_a = host.clone();
+        let host_b = host.clone();
+        let known_a = known[1..13].to_vec();
+        let known_b = known[13..24].to_vec();
+        let dev_a = dev.clone();
+        let started = std::time::Instant::now();
+        let t1 = std::thread::spawn(move || {
+            let conn = make_conn(&host_a, &dev_a, Transport::Direct);
+            for (sid, tid, cur) in &known_a {
+                assert!(prefetch_message(&conn, sid, tid, Some(cur), PREFETCH_BYTES, Wanted::ALWAYS).unwrap().is_none());
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            let conn = make_conn(&host_b, &dev_b, Transport::Direct);
+            for (sid, tid, cur) in &known_b {
+                assert!(prefetch_message(&conn, sid, tid, Some(cur), PREFETCH_BYTES, Wanted::ALWAYS).unwrap().is_none());
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+        println!(
+            "bad-condition 2 concurrent devices reconnecting (23x50k tabs): {:>8.3} ms",
+            started.elapsed().as_secs_f64() * 1e3
+        );
     }
 }

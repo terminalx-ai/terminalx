@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { FolderGit2, Lock } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { normalizeRepositoryIdentity } from "@terminalx/portable/repositoryIdentity";
+import { ErrorDetails } from "@/components/cloud/ErrorDetails";
 import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/page";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, type CloudSelectedRepositories } from "@/lib/api";
 import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
@@ -31,9 +33,11 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
   const [result, setResult] = useState<CloudSelectedRepositories | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const [tries, setTries] = useState(0);
 
   useEffect(() => {
     let live = true;
+    setError(null);
     api
       .cloudWorkspaceRepositories(cloudOrgArg(orgId))
       .then((value) => {
@@ -46,7 +50,7 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
     return () => {
       live = false;
     };
-  }, [orgId]);
+  }, [orgId, tries]);
 
   // What the sidebar already shows: projects with workspaces, and those added before.
   const shown = useMemo(() => {
@@ -96,7 +100,10 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
             {openGithubSettings}
           </div>
         ) : error ? (
-          <p className="text-sm text-destructive">The repositories could not be read ({error}).</p>
+          <Notice tone="failed" title="The repositories could not be read" action={<Button size="sm" variant="secondary" onClick={() => setTries((count) => count + 1)}>Try again</Button>}>
+            Nothing was changed.
+            <ErrorDetails>{error}</ErrorDetails>
+          </Notice>
         ) : !result ? (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-4" /> Reading repositories…

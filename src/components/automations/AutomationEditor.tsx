@@ -1678,7 +1678,7 @@ export function AutomationEditor({
                   <span className="text-xs font-normal text-destructive">Enter a whole number from 1 to 1440 minutes, or leave blank for no limit.</span>
                 ) : (
                   <span className="text-xs text-faint" data-testid="automation-run-timeout-hint">
-                    Stop a run this many minutes after it starts (1–1440), including time waiting for your answer. Leave blank for no limit.
+                    Stop a run once it has worked this many minutes (1–1440). The time it waits for your answer does not count. Leave blank for no limit.
                   </span>
                 )}
               </div>

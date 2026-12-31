@@ -20,6 +20,7 @@ import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { googlePluginAuth, type GooglePluginAccount } from "@/lib/googlePluginAuth";
 import { mcp, type McpAuth, type McpServerRow, type McpStatus } from "@/lib/mcpServers";
+import { secretStoreShort } from "@/lib/platform";
 import { openSettingRow } from "@/lib/settingsLinks";
 import type { SettingId } from "./settingsRegistry";
 import { BotAppLogo } from "./BotAppLogo";
@@ -1139,7 +1140,7 @@ export function AddBotAppsModal({
       if (listing?.servers) setMcpServers(listing.servers);
       markAppAdded(item.id);
       setTokenInput("");
-      setActionNotice(`Saved credentials for ${item.name} in OS Keychain.`);
+      setActionNotice(`Saved credentials for ${item.name} in ${secretStoreShort}.`);
       const saved = listing?.servers.find((s) => s.name === (row?.name ?? item.id));
       if (saved) void checkServer(saved.key);
     } catch (cause) {
@@ -1713,7 +1714,7 @@ export function AddBotAppsModal({
                     type="password"
                     value={customToken}
                     onChange={(event) => setCustomToken(event.target.value)}
-                    placeholder="Bearer token (stored in OS Keychain)"
+                    placeholder={`Bearer token (kept in ${secretStoreShort})`}
                     aria-label="Custom MCP Bearer token"
                     className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
                   />

@@ -140,6 +140,19 @@ describe("sidebar view choices", () => {
     expect(sidebarProjectOf(quick("/repos/website"), "/Chats", listed)).toBeNull();
     expect(sidebarProjectOf(quick("/store/quick/q"), "/Chats", listed)).toBeNull();
   });
+
+  it("lists a quick chat under the project it was pointed into on Windows too", () => {
+    const listed = {
+      projects: [{ path: "C:\\code\\web", name: "web", kind: "git" as const }],
+      workspaces: { "C:\\code\\web": [{ path: "C:\\code\\web-fix", branch: "fix", isMain: false } as never] },
+    };
+    const quick = (cwd: string) => session("quick", { kind: "quick", projectPath: "C:\\store\\quick\\q", cwd });
+    expect(sidebarProjectOf(quick("C:\\code\\web\\src"), "C:\\Chats", listed)).toBe("C:\\code\\web");
+    expect(sidebarProjectOf(quick("c:/Code/web/src/"), "C:\\Chats", listed)).toBe("C:\\code\\web");
+    expect(sidebarProjectOf(quick("C:\\code\\web-fix\\src"), "C:\\Chats", listed)).toBe("C:\\code\\web");
+    expect(sidebarProjectOf(quick("C:\\code\\website"), "C:\\Chats", listed)).toBeNull();
+    expect(sidebarProjectOf(session("project", { projectPath: "C:\\code\\web\\" }), null)).toBe("C:\\code\\web");
+  });
 });
 
 it("files a session under the status its Autopilot pipeline is at, by id or cloud key, as the Overview does", () => {

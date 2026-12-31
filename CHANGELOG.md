@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.90
+
+- Software factory & cloud delegation: added software factory upgrades across desktop, headless runtime, and mobile (#2228), supported Codex Cloud and Claude Cloud chat delegation across local, Cloud VM, and SSH hosts (#2230), and connected ChatGPT, Claude, Grok Bot, and Cursor from one dialog while keeping full-control MCP servers scoped to external apps (#2221, #2227).
+- Bots, swarms & command guards: hardened shell command and bot credential guards to parse folder changes, redirections, calculations, case patterns, brace expansions, and handed-on commands across shells (#2229, #2236); fixed stuck bot progress, Done Means layout, narrow bot pages, and Windows bot launches (#2216, #2217, #2223, #2237); and chunked remote swarm wakes under the 48 KB relay limit while letting Auto target Windows computers and notifying parent agents when restarts cut off workers (#2218, #2224, #2233).
+- Sessions, runtime & UI polish: fixed unread state on closed sessions, remote new-session composers, locked Keychain reads, and remote root permission handling (#2214, #2220, #2231, #2237); restored chat timestamps, model shortcuts, and the usage status bar (#2219); delivered runtime performance improvements (#2222); and removed unnecessary UI borders while keeping Machines names readable in narrow windows (#2232, #2234, #2235).
+- Mobile release: enabled switching Autopilot on from the phone merge sheet (#2215), fixed dark-mode phone status bar and header clock visibility (#2234, #2235), and bumped mobile to `0.1.24` (build `28`), aligned across Android APK and iOS TestFlight.
+
 ## 0.2.89
 
 - Unified desktop & mobile redesign: redesigned every desktop and phone screen around one page system, restoring keyboard and mobile accessibility, empty-org automation refresh, copy toasts, Escape dismissal, frozen merge confirmations, narrow sidebar footers, and consistent corner notices (#2190, #2194, #2195, #2198, #2199, #2202, #2207).

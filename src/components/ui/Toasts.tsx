@@ -3,6 +3,7 @@ import { AlertCircle, Bot, CheckCircle2, CircleX, Copy, ExternalLink, FileX, Git
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { MachineNoticeCard, MachineToasts } from "@/components/machines/MachineToasts";
 import { AgentMark } from "@/components/AgentMark";
+import { AskNotice } from "@/components/ui/AskNotice";
 import { Button } from "@/components/ui/button";
 import { CopySwap } from "@/components/ui/CopySwap";
 import { CornerNotice } from "@/components/ui/CornerNotice";
@@ -33,7 +34,10 @@ export function Toasts() {
       <MachineToasts />
       {notices.map((n) => {
         if (n.action === "open") return <MachineNoticeCard key={n.id} notice={n} />;
-        const tab = store.sessions.find((s) => s.id === n.sessionId)?.tabs.find((t) => t.id === n.tabId);
+        const session = store.sessions.find((s) => s.id === n.sessionId);
+        // One card for one tab, whichever of its notices raised it: an answer on its way is not lost with the next request.
+        if (n.asks) return <AskNotice key={`ask:${n.sessionId}:${n.tabId}`} notice={n} session={session} onScreen={store.selectedSessionId === n.sessionId} />;
+        const tab = session?.tabs.find((t) => t.id === n.tabId);
         const Icon = n.kind === "started" ? Play : n.kind === "waiting" ? MessageCircleQuestion : n.kind === "failed" ? AlertCircle : CheckCircle2;
         return (
           <CornerNotice

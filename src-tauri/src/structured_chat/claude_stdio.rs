@@ -62,7 +62,7 @@ pub fn build_claude_prewarm_command(config: &StructuredSessionConfig) -> Command
 
 fn build_claude_command_inner(config: &StructuredSessionConfig, print_flag: bool) -> Command {
     let binary = resolve_command_binary(config.binary.as_ref(), config.provider.default_binary());
-    let mut cmd = Command::new(&binary);
+    let mut cmd = crate::binpath::command_for(&binary);
     cmd.current_dir(&config.cwd);
 
     for arg in &config.extra_args {

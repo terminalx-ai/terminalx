@@ -216,7 +216,7 @@ pub(crate) fn installed_version(path: &std::path::Path) -> Option<String> {
         }
     }
 
-    let mut version = std::process::Command::new(path);
+    let mut version = crate::binpath::command_for(path);
     version.arg("--version").env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
     let parsed = crate::git::output_within(version, Duration::from_secs(3))
         .ok()
@@ -275,7 +275,7 @@ fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -
                     }).unwrap_or(State::Unknown)
                 }
                 "claude" => {
-                    let mut command = std::process::Command::new(&path);
+                    let mut command = crate::binpath::command_for(&path);
                     command.args(["auth", "status", "--json"]).env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
                     if let Some(dir) = account {
                         command.env("CLAUDE_CONFIG_DIR", dir);

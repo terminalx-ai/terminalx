@@ -55,7 +55,7 @@ fn detected_version() -> Option<CodexVersion> {
         }
     }
     let version = super::pty::program().and_then(|program| {
-        let mut cmd = std::process::Command::new(program);
+        let mut cmd = crate::binpath::command_for(program);
         cmd.arg("--version")
             .env("PATH", crate::binpath::login_path())
             .env("NO_COLOR", "1");

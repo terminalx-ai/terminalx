@@ -1,22 +1,23 @@
-//! What each paired-device connection has verified of a transcript log, so
+//! What paired-device connections have verified of a transcript log, so
 //! the next `session.sync` page reads only what was appended since (#1283).
 //!
 //! A `session.sync` cursor is an offset and a hash of every record before it.
 //! Checking one meant reading and hashing the whole log, so each page, and
 //! each live event's catch-up, cost as much as the whole conversation. The
-//! connection now keeps, for each cursor it last returned, the hash state at
-//! that offset and where in the file its last record ends. A cursor that
-//! matches is continued from there, as long as the file is the one that was
-//! read: the same file (inode), no shorter, the bytes just before that point
-//! unchanged, and only whole lines after it. Logs grow by appends; one
-//! replaced (a new inode), truncated or rewritten under that point is read
-//! and hashed whole again, as before.
+//! runtime now keeps, for each recently verified cursor, the hash state at
+//! that offset and where in the file its last record ends, shared across
+//! reconnects and concurrent connections. A cursor that matches is continued
+//! from there, as long as the file is the one that was read: the same file
+//! (inode), no shorter, the bytes just before that point unchanged, and only
+//! whole lines after it. Logs grow by appends; one replaced (a new inode),
+//! truncated or rewritten under that point is read and hashed whole again, as
+//! before.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -27,8 +28,13 @@ use crate::events::AgentEvent;
 
 /// The bytes before a verified point compared again before reading on from it.
 const FINGERPRINT_BYTES: usize = 4 * 1024;
-/// Conversations one connection keeps a checkpoint for; the least recently used goes first.
-const ENTRIES: usize = 64;
+/// Conversations kept in the shared checkpoint cache (and per-connection state);
+/// the least recently used goes first.
+pub(super) const ENTRIES: usize = 128;
+/// Distinct `(device, reader)` checkpoints retained per conversation in the shared cache,
+/// so concurrent devices at different offsets do not thrash each other while total memory
+/// remains strictly bounded.
+pub(super) const SLOTS_PER_ENTRY: usize = 8;
 /// How long a page that said `hasMore` counts as one read under way: its next page skips the reconcile.
 const CONTINUATION: Duration = Duration::from_secs(30);
 
@@ -99,7 +105,7 @@ fn identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
 #[cfg(not(unix))]
 fn identity(_: &std::fs::Metadata) -> Option<FileIdentity> { None }
 
-/// A cursor this connection returned, and what continuing it needs.
+/// A cursor this host returned, and what continuing it needs.
 #[derive(Clone)]
 pub(super) struct Verified {
     pub offset: usize,
@@ -110,8 +116,8 @@ pub(super) struct Verified {
     identity: Option<FileIdentity>,
     /// The file's last bytes before `bytes`.
     fingerprint: Vec<u8>,
-    /// When the page that ended here said there was more.
-    continued: Option<Instant>,
+    /// Whether the page that ended at this checkpoint reported `hasMore`.
+    has_more: bool,
 }
 
 impl Verified {
@@ -138,7 +144,7 @@ impl Verified {
             digest: format!("{:x}", page.hash.clone().finalize()),
             hash: page.hash.clone(),
             bytes, identity, fingerprint,
-            continued: page.has_more.then(Instant::now),
+            has_more: page.has_more,
         }
     }
 }
@@ -160,69 +166,171 @@ pub(super) struct Tail {
 /// Who a page was read for. A prefetch keeps its own checkpoint (#1337): the
 /// phone may never adopt what it sent, and then the cursor the phone's reader
 /// holds must still be the one this connection continues from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Reader { Phone, Prefetch }
 
-/// One conversation's checkpoints on this connection.
-struct Entry {
-    /// Where the phone's own last `session.sync` page ended.
-    phone: Option<Verified>,
-    /// Where the last prefetch page ended, which the phone may or may not have kept.
-    prefetch: Option<Verified>,
-    /// When the phone itself last read this conversation.
-    read: Option<Instant>,
+/// One `(device, reader)` checkpoint stored in the shared cache.
+struct CheckpointSlot {
+    verified: Verified,
     used: Instant,
 }
 
+/// One conversation's verified checkpoints shared across connections.
+struct SharedEntry {
+    /// Keyed by `(device_id, reader)` so a device's `Phone` and `Prefetch`
+    /// cursors stay independent (#1337), and concurrent devices at different
+    /// offsets do not evict each other's checkpoints.
+    slots: HashMap<(String, Reader), CheckpointSlot>,
+    used: Instant,
+}
+
+/// Verified transcript checkpoints shared on `MobileRuntime` across reconnects
+/// and concurrent connections.
+///
+/// The mutex is only held for in-memory map lookups and inserts, never across
+/// file I/O or SHA-256 hashing, so concurrent connections and prefetch workers
+/// do not serialize on disk reads.
 #[derive(Default)]
 pub(crate) struct SyncCache {
-    entries: Mutex<HashMap<(String, String), Entry>>,
+    entries: Mutex<HashMap<(String, String), SharedEntry>>,
 }
 
 impl SyncCache {
-    /// The checkpoint `cursor` names, if this connection returned it last for
-    /// this conversation, to the phone's reader or in a prefetch.
+    /// The checkpoint `cursor` names, if any recently verified slot for this
+    /// conversation ended at it. Prefers the most recently used matching slot
+    /// so freshly re-verified file identities win immediately.
     pub(super) fn matching(&self, session: &str, tab: &str, cursor: &SyncCursor) -> Option<Verified> {
-        let mut entries = self.entries.lock().unwrap();
+        let now = Instant::now();
+        let mut entries = self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let entry = entries.get_mut(&(session.to_string(), tab.to_string()))?;
-        let names = |verified: &&Verified| verified.offset == cursor.offset && verified.digest == cursor.digest;
-        let verified = entry.phone.as_ref().filter(names).or(entry.prefetch.as_ref().filter(names))?.clone();
-        entry.used = Instant::now();
+        let verified = {
+            let slot = entry.slots.values_mut()
+                .filter(|slot| slot.verified.offset == cursor.offset && slot.verified.digest == cursor.digest)
+                .max_by_key(|slot| slot.used)?;
+            slot.used = now;
+            slot.verified.clone()
+        };
+        entry.used = now;
         Some(verified)
     }
 
-    /// Whether `cursor` ends a page of the phone's own that said there was more, a moment ago.
-    pub(super) fn continuing(&self, session: &str, tab: &str, cursor: &SyncCursor) -> bool {
-        self.entries.lock().unwrap().get(&(session.to_string(), tab.to_string()))
-            .and_then(|entry| entry.phone.as_ref())
-            .is_some_and(|verified| verified.offset == cursor.offset && verified.digest == cursor.digest
-                && verified.continued.is_some_and(|at| at.elapsed() < CONTINUATION))
-    }
-
-    /// Whether the phone itself read this conversation within `within`: one
-    /// open on its screen reads every few seconds, and reads for itself.
-    pub(super) fn read_within(&self, session: &str, tab: &str, within: Duration) -> bool {
-        self.entries.lock().unwrap().get(&(session.to_string(), tab.to_string()))
-            .and_then(|entry| entry.read)
-            .is_some_and(|at| at.elapsed() < within)
-    }
-
-    /// Keeps `verified` as `reader`'s checkpoint; the other reader's stays.
-    pub(super) fn store(&self, session: &str, tab: &str, reader: Reader, mut verified: Verified) {
-        let mut entries = self.entries.lock().unwrap();
+    /// Keeps `verified` under `(device_id, reader)` for `(session, tab)`,
+    /// evicting least-recently-used slots and conversations to stay bounded.
+    pub(super) fn store(&self, device_id: &str, session: &str, tab: &str, reader: Reader, verified: Verified) {
+        let mut entries = self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = Instant::now();
         let entry = entries.entry((session.to_string(), tab.to_string()))
-            .or_insert(Entry { phone: None, prefetch: None, read: None, used: now });
+            .or_insert_with(|| SharedEntry { slots: HashMap::new(), used: now });
         entry.used = now;
-        match reader {
-            Reader::Phone => { entry.phone = Some(verified); entry.read = Some(now); }
-            // Not a read under way: the phone's own next read reconciles first.
-            Reader::Prefetch => { verified.continued = None; entry.prefetch = Some(verified); }
+        entry.slots.insert((device_id.to_string(), reader), CheckpointSlot { verified, used: now });
+        while entry.slots.len() > SLOTS_PER_ENTRY {
+            let Some(oldest) = entry.slots.iter().min_by_key(|(_, slot)| slot.used).map(|(key, _)| key.clone()) else { break };
+            entry.slots.remove(&oldest);
         }
         while entries.len() > ENTRIES {
             let Some(oldest) = entries.iter().min_by_key(|(_, entry)| entry.used).map(|(key, _)| key.clone()) else { break };
             entries.remove(&oldest);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn entry_count(&self) -> usize {
+        self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn slot_count(&self, session: &str, tab: &str) -> usize {
+        self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&(session.to_string(), tab.to_string()))
+            .map_or(0, |entry| entry.slots.len())
+    }
+}
+
+/// Per-connection continuation and recent-read tracking for one conversation.
+struct ConnectionEntry {
+    /// Cursor and timestamp of this connection's last `Reader::Phone` page that
+    /// reported `hasMore`, used to skip redundant `reconcile` calls during a
+    /// multi-page read (#1283).
+    continued: Option<(usize, String, Instant)>,
+    /// When this connection's phone reader itself last read this conversation.
+    read: Option<Instant>,
+    used: Instant,
+}
+
+/// Per-connection view over `MobileRuntime`'s shared `SyncCache`.
+///
+/// Verified SHA-256 midstates live in `shared` so reconnecting connections
+/// resume immediately without re-reading whole logs. Per-connection pagination
+/// continuation and legacy open-tab heuristics remain isolated in `local` so
+/// dropped connections and concurrent devices cannot interfere with each other.
+pub(crate) struct ConnectionSyncCache {
+    shared: Arc<SyncCache>,
+    device_id: String,
+    local: Mutex<HashMap<(String, String), ConnectionEntry>>,
+}
+
+impl Default for ConnectionSyncCache {
+    fn default() -> Self {
+        Self::shared(Arc::new(SyncCache::default()), String::new())
+    }
+}
+
+impl ConnectionSyncCache {
+    pub(crate) fn shared(shared: Arc<SyncCache>, device_id: impl Into<String>) -> Self {
+        Self {
+            shared,
+            device_id: device_id.into(),
+            local: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The checkpoint `cursor` names, if the shared cache holds one for this
+    /// conversation.
+    pub(super) fn matching(&self, session: &str, tab: &str, cursor: &SyncCursor) -> Option<Verified> {
+        self.shared.matching(session, tab, cursor)
+    }
+
+    /// Whether `cursor` ends a page of this connection's own that said there was more, a moment ago.
+    pub(super) fn continuing(&self, session: &str, tab: &str, cursor: &SyncCursor) -> bool {
+        self.local.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&(session.to_string(), tab.to_string()))
+            .and_then(|entry| entry.continued.as_ref())
+            .is_some_and(|(offset, digest, at)| *offset == cursor.offset && digest == &cursor.digest
+                && at.elapsed() < CONTINUATION)
+    }
+
+    /// Whether this connection itself read this conversation within `within`:
+    /// one open on its screen reads every few seconds, and reads for itself.
+    pub(super) fn read_within(&self, session: &str, tab: &str, within: Duration) -> bool {
+        self.local.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&(session.to_string(), tab.to_string()))
+            .and_then(|entry| entry.read)
+            .is_some_and(|at| at.elapsed() < within)
+    }
+
+    /// Keeps `verified` as this device and `reader`'s checkpoint in the shared
+    /// cache, and updates this connection's local state when `reader` is `Phone`.
+    pub(super) fn store(&self, session: &str, tab: &str, reader: Reader, verified: Verified) {
+        if reader == Reader::Phone {
+            let now = Instant::now();
+            let continued = verified.has_more.then(|| (verified.offset, verified.digest.clone(), now));
+            let mut local = self.local.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = local.entry((session.to_string(), tab.to_string()))
+                .or_insert(ConnectionEntry { continued: None, read: None, used: now });
+            entry.used = now;
+            entry.read = Some(now);
+            entry.continued = continued;
+            while local.len() > ENTRIES {
+                let Some(oldest) = local.iter().min_by_key(|(_, entry)| entry.used).map(|(key, _)| key.clone()) else { break };
+                local.remove(&oldest);
+            }
+        }
+        self.shared.store(&self.device_id, session, tab, reader, verified);
+    }
+
+    #[cfg(test)]
+    pub(super) fn local_entry_count(&self) -> usize {
+        self.local.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len()
     }
 }
 

@@ -80,17 +80,17 @@ async function checkFreshRunRows(page, dialog) {
  await dialog.getByRole('button',{name:'Show runs',exact:true}).click();
  const pending=dialog.getByTestId('automation-run-pending');
  await pending.getByText(/Creating VM/).waitFor();
- await pending.getByText('Run VM not allocated.',{exact:true}).waitFor();
- await dialog.getByTestId('automation-run-placeholder').getByText('Run VM not allocated.',{exact:true}).waitFor();
+ await pending.getByText('No VM',{exact:true}).waitFor();
+ await dialog.getByTestId('automation-run-placeholder').getByText('No VM',{exact:true}).waitFor();
  const allocated=dialog.getByTestId('automation-run-allocated');
- await allocated.getByText('VM ID run-own',{exact:true}).waitFor();
+ await allocated.getByTitle('run-own',{exact:true}).waitFor();
  assert.equal(await allocated.getByText('VM Previous run name',{exact:true}).count(),0,'the earlier list never labels the run');
  await page.evaluate(() => { window.finishAutomationCatalogList(); });
  await allocated.getByText('VM PR review workspace',{exact:true}).waitFor();
  assert.equal(await dialog.getByText('VM Automation template',{exact:true}).count(),0,'the template never labels a run');
- await allocated.getByText(/Archive due .*archival not observed/).waitFor();
+ await allocated.getByText(/(Goes to|Was due for) the archive/).waitFor();
  const archived=dialog.getByTestId('automation-run-archived');
- await archived.getByText('VM ID run-archived',{exact:true}).waitFor();
+ await archived.getByTitle('run-archived',{exact:true}).waitFor();
  await archived.getByText(/^Archived /).waitFor();
  assert.equal(await dialog.getByRole('button',{name:'Open run VM',exact:true}).count(),2,'only allocated run workspaces, including archived, enable navigation');
  assert.equal(await archived.getByRole('button',{name:'Open run VM',exact:true}).count(),1,'observed archival retains its own workspace link');
@@ -168,7 +168,7 @@ try {
   assert.equal(await page.getByText(/^rotate-b{72}$/).count(),0,'closing removes the rotated secret immediately');
   await dialog.getByRole('button',{name:'Show runs',exact:true}).click();
   await dialog.getByTestId('automation-run-webhook-failed').getByText(/prompt exceeded 32 KiB.*Webhook/).waitFor();
-  await dialog.getByTestId('automation-run-manual-completed').getByText(/Completed.*Manual/).waitFor();
+  await dialog.getByTestId('automation-run-manual-completed').getByText(/Completed.*Started by hand/).waitFor();
   await checkLayout(dialog,'rotated state and run history');
   assert.deepEqual(errors,[]);await page.close();console.log('ok cloud-automations '+width+'px: real form, single trigger, filters, authoritative IDs, fresh quote, run states and webhook create/rotate');
  }

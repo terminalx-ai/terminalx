@@ -539,7 +539,7 @@ pub(super) fn review_submit_to_agent(connection: &MobileConnection, params: Valu
     let submitted_ids: Vec<String> = selected.iter().map(|c| c.id.clone()).collect();
     let submitted_count = submitted_ids.len();
 
-    let mut updated = review_comments::apply(&store_root, &workspace, Action::Sent { comments: revisions })
+    let mut updated = review_comments::apply(&store_root, &workspace, Action::Sent { comments: revisions, to: Some(review_comments::Recipient { session_id: p.session_id.clone(), tab_id: p.tab_id.clone() }) })
         .unwrap_or(all);
     sort_comments(&mut updated);
     let pending = pending_count(&updated);

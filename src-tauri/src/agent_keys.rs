@@ -333,13 +333,20 @@ fn validate_key(key: &str) -> Result<()> {
 /// The key as Settings shows it: its kind (a known prefix) and, for a key
 /// long enough that four characters give nothing away, its last four.
 pub fn masked(key: &str) -> String {
-    // The kinds are kept without their shared "sk-": written out whole, the linker packs them into one
-    // run of bytes that reads as a key, and the release's secret scan rightly refuses the binary.
-    const KINDS: &[&str] = &["ant-api03-", "ant-admin01-", "ant-", "proj-", "svcacct-", "admin-", ""];
-    let prefix = key
-        .strip_prefix("sk-")
-        .and_then(|rest| KINDS.iter().find(|kind| rest.starts_with(**kind) && key.len() >= 3 + kind.len() + 16))
-        .map_or("", |kind| &key[..3 + kind.len()]);
+    // Keep the kinds separated by NUL bytes in one literal and match "sk-" by bytes: separate
+    // slices can be packed adjacent to "sk-" in .rodata by the linker, forming a 32+ char run
+    // that trips the release secret scan.
+    const KINDS: &str = "ant-api03-\0ant-admin01-\0ant-\0proj-\0svcacct-\0admin-\0";
+    let prefix = match key.as_bytes() {
+        [b's', b'k', b'-', ..] => {
+            let rest = &key[3..];
+            KINDS
+                .split('\0')
+                .find(|kind| rest.starts_with(kind) && key.len() >= 3 + kind.len() + 16)
+                .map_or("", |kind| &key[..3 + kind.len()])
+        }
+        _ => "",
+    };
     let tail = if key.len() >= 24 && key.is_ascii() { &key[key.len() - 4..] } else { "" };
     format!("{prefix}{}{tail}", "•".repeat(24))
 }

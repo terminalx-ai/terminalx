@@ -1040,6 +1040,8 @@ export const api = {
   setSessionStatus: (sessionId: string, status: import("@/types/session").ManualStatus) => invoke<void>("set_session_status", { sessionId, status }),
   setSessionAutoPr: (sessionId: string, choice: AutoPrChoice) => invoke<void>("set_session_auto_pr", { sessionId, choice }),
   setSessionPinned: (sessionId: string, pinned: boolean) => invoke<void>("set_session_pinned", { sessionId, pinned }),
+  /** Set a session aside until `until` (RFC 3339; null: until it needs the person), or bring it back. */
+  setSessionSetAside: (sessionId: string, aside: boolean, until: string | null) => invoke<void>("set_session_set_aside", { sessionId, aside, until }),
   setActiveTab: (sessionId: string, tabId: string) => invoke<void>("set_active_tab", { sessionId, tabId }),
   /** Delete one session; its workspace and every other session stay. */
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
@@ -1056,7 +1058,10 @@ export const api = {
     invoke<{ session: SessionEntry; tabId: string; note: string | null; turn?: number | null }>("fork_turn", { sessionId, tabId, endSeq, into }),
 
   // harnesses
-  listHarnesses: () => invoke<HarnessInfo[]>("list_harnesses"),
+  listHarnesses: (refresh?: boolean) =>
+    refresh
+      ? invoke<HarnessInfo[]>("list_harnesses", { refresh: true })
+      : invoke<HarnessInfo[]>("list_harnesses"),
 
   // first-party command line tool and discovery skill
   cliToolStatus: () => invoke<CliToolStatus>("cli_tool_status"),
@@ -3551,6 +3556,8 @@ export const agent = {
   noteTyping: (sessionId: string, tabId: string) => invoke<void>("tab_note_typing", { sessionId, tabId }),
   /** The hard stop: ends the tab's agent process, keeping what it needs to resume. */
   stop: (sessionId: string, tabId: string) => invoke<void>("stop_tab", { sessionId, tabId }),
+  /** Start the agent again with the secrets approved for this tab, which an ordinary stop would drop. False where it gets them with the next message. */
+  restartWithApprovals: (sessionId: string, tabId: string) => invoke<boolean>("restart_tab_with_approvals", { sessionId, tabId }),
   /** Dry-run preview of resetting or undoing a chat to `endSeq`. */
   previewResetChat: (sessionId: string, tabId: string, endSeq: number, boundary?: ResetBoundary) =>
     invoke<ResetChatPreview>("preview_reset_chat", {
@@ -4814,15 +4821,11 @@ export interface ExperimentalSettings {
   /** New Codex sessions connect to Codex's app server instead of its terminal, where it can serve them (#644). */
   nativeCodex: boolean;
   /** The session header shows the session's estimated cost and its tokens by model (PRO-273). */
-  sessionCost?: boolean;
+  showSessionCost?: boolean;
   /** Show orchestration runs: a session's Run view and Settings → Runs (PRO-274). */
   orchestratorRuns?: boolean;
   /** Show Local VM tasks and chosen computers: Settings → Local VMs, a tab's computer choice, its task cards (PRO-114). */
   localVmTasks?: boolean;
-  /** Offer OpenCode: Settings → Agents with its providers and models, the agent pickers and the model picker (PRO-157). */
-  opencode?: boolean;
-  /** Offer Cursor's agent (cursor-agent): Settings → Agents, the agent pickers and the model picker. */
-  cursor?: boolean;
   /** ACP agents the person adds in Settings → Agents, each run from a program they approve. */
   customAgents?: boolean;
   /** Jira Cloud as a read-only issue tracker on the Issues page. */
@@ -4892,11 +4895,9 @@ export const experimental = {
   /** Why a switch cannot be on here, by switch; absent where it can. */
   unsupported: () => invoke<{ localVmTasks?: string; bots?: string }>("experimental_unsupported"),
   setNativeCodex: (nativeCodex: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { nativeCodex }),
-  setSessionCost: (sessionCost: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { sessionCost }),
+  setSessionCost: (showSessionCost: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { showSessionCost }),
   setOrchestratorRuns: (orchestratorRuns: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { orchestratorRuns }),
   setLocalVmTasks: (localVmTasks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { localVmTasks }),
-  setOpenCode: (opencode: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { opencode }),
-  setCursor: (cursor: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { cursor }),
   setCustomAgents: (customAgents: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { customAgents }),
   setJira: (jira: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { jira }),
   setGitlab: (gitlab: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { gitlab }),

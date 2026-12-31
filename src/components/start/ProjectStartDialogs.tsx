@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { homeShort, useHome } from "@/lib/homePath";
+import { isWindowsPath } from "@/lib/paths";
 import { ghInstallCommand } from "@/lib/ghInstall";
 import type { LucideIcon } from "lucide-react";
 import { Atom, Bot, Check, File, Folder, FolderGit2, Lock } from "@/icons";
@@ -82,15 +83,17 @@ function useProjectsDir(): [string | null, (dir: string) => void] {
 /** Where it goes, in one line: the whole path it gets, and a way to put it elsewhere. */
 function Destination({ label, dir, target, disabled, onChange }: { label: string; dir: string | null; target: string | null; disabled?: boolean; onChange: (dir: string) => void }) {
   const home = useHome();
-  const parent = dir?.replace(/\/+$/, "") ?? null;
+  const windows = dir !== null && isWindowsPath(dir);
+  const parent = dir?.replace(windows ? /[\\/]+$/ : /\/+$/, "") ?? null;
   const shown = parent === null ? null : homeShort(parent, home);
+  const separator = windows ? "\\" : "/";
   return (
     <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
       <span className="shrink-0">{label}</span>
       {/* The folder gives way first: the name the project gets stays in view at the end of a long path. */}
-      <output aria-label={label} className="flex min-w-0 font-mono text-foreground" title={parent === null ? undefined : target ? `${parent}/${target}` : parent} data-testid="start-destination">
+      <output aria-label={label} className="flex min-w-0 font-mono text-foreground" title={parent === null ? undefined : target ? `${parent}${separator}${target}` : parent} data-testid="start-destination">
         {shown === null ? "…" : <>
-          <span className="min-w-0 truncate">{target ? `${shown}/` : shown}</span>
+          <span className="min-w-0 truncate">{target ? `${shown}${shown.startsWith("~") ? "/" : separator}` : shown}</span>
           {target && <span className="max-w-[60%] shrink-0 truncate">{target}</span>}
         </>}
       </output>
