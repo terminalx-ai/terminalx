@@ -77,6 +77,23 @@ pub(super) struct Followups {
     active: Option<(u64, bool)>, // message sequence, acknowledged by Codex
 }
 
+/// The tab whose Codex goes on in thread `id`, saved when it was not known yet. A thread it had already is only read:
+/// on a full disk a chat that is saved must be able to start its agent.
+fn tab_of_thread(session: &str, tab: &str, id: &str) -> Result<TabEntry> {
+    let same = |tab: &TabEntry| -> Result<()> {
+        anyhow::ensure!(selected(tab) && tab.provider_session_id.as_ref().is_none_or(|known| known == id), "Codex thread identity changed");
+        Ok(())
+    };
+    let known = index::get(session)?.tab(tab).context("tab not found")?.clone();
+    same(&known)?;
+    if known.provider_session_id.is_some() { return Ok(known); }
+    index::update_tab(session, tab, |tab| {
+        same(tab)?;
+        tab.provider_session_id = Some(id.to_owned());
+        Ok(tab.clone())
+    })
+}
+
 pub(super) fn selected(tab: &TabEntry) -> bool {
     tab.transport == AgentTransport::ExperimentalCodexStdio
 }
@@ -1207,10 +1224,7 @@ impl SessionManager {
                     let Engine::CodexStdio(engine) = &rt.engine else { bail!("Codex owner was replaced") };
                     let identity = compaction::Identity::Stdio { launch: engine.launch.clone(), epoch: rt.child.as_ref().context("Codex child missing")?.epoch };
                     // A resumed thread keeps the identity it was indexed under.
-                    let tab = index::update_tab(&rt.session_id, &rt.tab_id, |tab| {
-                        anyhow::ensure!(selected(tab) && tab.provider_session_id.as_ref().is_none_or(|known| *known == id), "Codex thread identity changed");
-                        tab.provider_session_id = Some(id.clone()); Ok(tab.clone())
-                    })?;
+                    let tab = tab_of_thread(&rt.session_id, &rt.tab_id, &id)?;
                     let scope = CompactionScope { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), provider: "codex".into(), thread_id: id, conversation_id: tab.follow.conversation, subagent_id: None };
                     rt.stdio_compaction = Some(self.bind_compaction_locked(rt, scope, identity)?);
                 }

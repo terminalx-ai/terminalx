@@ -708,7 +708,7 @@ pub fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>>
     Ok(out)
 }
 
-/// The lines of a log as text, the first `max` bytes of it, and what waits to be saved behind it. A line that was cut
+/// The lines of a log as text, the first `max` bytes of it, and what waits to be saved behind it, also when nothing is. A line that was cut
 /// short within a character is one that cannot be read, and not the end of the log.
 pub fn log_lines(path: &Path, max: u64) -> std::io::Result<impl Iterator<Item = String>> {
     use std::io::{BufRead, Read};
@@ -717,10 +717,13 @@ pub fn log_lines(path: &Path, max: u64) -> std::io::Result<impl Iterator<Item = 
         let len = file.metadata()?.len();
         Ok::<_, std::io::Error>((file, len))
     });
-    let (file, len) = opened?;
-    // Kept entries that are written meanwhile are not read twice.
-    let end = if kept.is_empty() { max } else { max.min(len) };
-    let lines = std::io::BufReader::new(file.take(end)).split(b'\n').map_while(std::result::Result::ok);
+    let read: Box<dyn Read> = match opened {
+        // Kept entries that are written meanwhile are not read twice.
+        Ok((file, len)) => Box::new(file.take(if kept.is_empty() { max } else { max.min(len) })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !kept.is_empty() => Box::new(std::io::empty()),
+        Err(error) => return Err(error),
+    };
+    let lines = std::io::BufReader::new(read).split(b'\n').map_while(std::result::Result::ok);
     Ok(lines.map(|line| String::from_utf8_lossy(&line).into_owned()).chain(kept))
 }
 
@@ -884,6 +887,11 @@ mod tests {
         assert_eq!(log_lines(&p, 10).unwrap().count(), 1, "no further than asked");
         unsaved::keep(&p, "{\"seq\":5}", true);
         assert_eq!(log_lines(&p, u64::MAX).unwrap().last().unwrap(), "{\"seq\":5}");
+        // Nor is a chat empty of which nothing could be saved yet.
+        let new = dir.path().join("new.jsonl");
+        assert!(log_lines(&new, u64::MAX).is_err());
+        unsaved::keep(&new, "{\"seq\":1}", true);
+        assert_eq!(log_lines(&new, u64::MAX).unwrap().collect::<Vec<_>>(), ["{\"seq\":1}"]);
     }
 
     #[test]
