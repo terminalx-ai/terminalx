@@ -124,8 +124,12 @@ try {
       // A drop's own movement ends first: a press while it lasts picks nothing up.
       const dropEnded = async () => {
         await page.waitForFunction(() => !document.querySelector('[aria-label="Move VM Owned workspace"]')?.hasAttribute("aria-pressed"));
-        await page.evaluate(() => Promise.all(document.querySelector('[data-testid="conversation-list"]').getAnimations({ subtree: true })
-          .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
+        // The carried copy flies back over the row, outside the list, and is taken away a drawing later: until then it lies over the handle.
+        await page.evaluate(async () => {
+          await Promise.all(document.getAnimations()
+            .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {})));
+          for (let frame = 0; frame < 2; frame++) await new Promise((resolve) => requestAnimationFrame(resolve));
+        });
       };
       await dropEnded();
       const { from, to } = await dragBetween(handle, target, `${width}px drag into a section`);
