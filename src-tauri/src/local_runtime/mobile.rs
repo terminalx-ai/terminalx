@@ -1496,7 +1496,7 @@ fn lifecycle_and_tools(
                     }
                     Some(_) => bail!("title must be a string or null"),
                 };
-                crate::session_ops::rename_tab_entry(session, tab, title).map_err(anyhow::Error::msg)?;
+                crate::session_ops::name_tab_by_person(session, tab, title).map_err(anyhow::Error::msg)?;
                 let updated = crate::store::index::get(session)?;
                 let resolved_title = updated.tab(tab).and_then(|t| t.title.clone());
                 manager.sink().emit("session_updated", &updated);

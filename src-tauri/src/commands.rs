@@ -3651,7 +3651,7 @@ pub async fn reopen_tab(app: AppHandle, session_id: String, tab_id: String) -> C
 #[tauri::command]
 pub async fn rename_tab(app: AppHandle, session_id: String, tab_id: String, title: Option<String>) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::session_ops::rename_tab_entry(&session_id, &tab_id, title)?;
+        crate::session_ops::name_tab_by_person(&session_id, &tab_id, title)?;
         announce_session(&app, &session_id);
         Ok(())
     })
