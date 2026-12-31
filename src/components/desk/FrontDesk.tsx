@@ -9,7 +9,7 @@ import { refreshNeedsYou } from "@/lib/botItems";
 import { refreshCloudCatalog } from "@/lib/cloudCatalog";
 import { isCloudDashboardSession } from "@/lib/cloudDashboard";
 import { cn } from "@/lib/cn";
-import { useDesk } from "@/lib/desk";
+import { useDesk } from "@/lib/deskState";
 import { readPipelinesAgain } from "@/lib/issuePipeline";
 import { reconnectMachine, useMachineConnections } from "@/lib/machineConnections";
 import { isMachineDashboardSession } from "@/lib/machineDashboard";

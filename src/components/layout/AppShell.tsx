@@ -34,6 +34,7 @@ import { StartScreen } from "@/components/start/StartScreen";
 import { introDue, showIntro, useIntroOpen } from "@/lib/intro";
 import { closeQuickSetup, openQuickSetup, useQuickSetupOpen } from "@/lib/quickSetup";
 
+const DeskKeeper = lazy(() => import("@/lib/desk").then((m) => ({ default: m.DeskKeeper })));
 const NewSessionView = lazy(() => import("@/components/session/NewSessionView").then((m) => ({ default: m.NewSessionView })));
 const IntroScreen = lazy(() => import("@/components/start/IntroScreen").then((m) => ({ default: m.IntroScreen })));
 const SetupGuideDialog = lazy(() => import("@/components/start/SetupGuide").then((m) => ({ default: m.SetupGuideDialog })));
@@ -572,6 +573,7 @@ export function AppShell() {
     <SettingsLeaveBoundaryContext.Provider value={settingsBoundary}>
     <div data-app-shell className="flex h-full w-full flex-col bg-(--surface-shell,var(--surface-chrome))">
       <SelfUiAccess />
+      <Suspense fallback={null}><DeskKeeper /></Suspense>
       {/* All in-app notices and toasts (including update notices, merged-workspace clean-up, archive undo,
           close undo, errors, and status notices) club together into the bottom-right deck and expand upward
           on hover. Update notices come first so newer transient/urgent toasts stack in front of them; the

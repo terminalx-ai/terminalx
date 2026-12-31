@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { ChevronRight } from "@/icons";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
-import { useDesk, type DeskThing } from "@/lib/desk";
+import type { DeskThing } from "@/lib/desk";
 import { openThing, sessionOf } from "@/lib/deskOpen";
+import { useDesk } from "@/lib/deskState";
 import { useSessionStore } from "@/lib/sessions";
 
 /**

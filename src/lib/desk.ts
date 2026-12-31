@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { deskQueue, deskWords, type DeskEntry, type DeskKind, type DeskWords } from "@terminalx/portable/desk";
 import { sessionStatus, type SessionStatusInput } from "@terminalx/portable/sessionStatus";
 import { overviewTickets, ticketSessions, type TicketView } from "@/components/dashboard/overviewTickets";
@@ -10,6 +10,7 @@ import { useCloudCatalog, type CloudCatalogState } from "@/lib/cloudCatalog";
 import { dashboardOrgs, isCloudDashboardSession, useCloudDashboard } from "@/lib/cloudDashboard";
 import { getCollab, subscribeCollab } from "@/lib/cloudCollab";
 import { bucketSessions, filterSessions, NO_FILTERS, type DashboardSession } from "@/lib/dashboard";
+import { publishDesk } from "@/lib/deskState";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useIssuePipelines, usePipelinesRead, useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
 import { useMachineCatalog, type MachineCatalogState } from "@/lib/machineCatalog";
@@ -274,7 +275,16 @@ export interface FrontDesk extends Desk {
   blank: boolean;
 }
 
-export function useDesk(): FrontDesk {
+/** Reads every source and keeps `deskState` in step with them. Once in a window, whatever is open in it. */
+export function DeskKeeper() {
+  const desk = useDeskNow();
+  // Before the page is painted: nobody sees a row that was settled with its buttons for one more frame.
+  useLayoutEffect(() => publishDesk(desk), [desk]);
+  useLayoutEffect(() => () => publishDesk(null), []);
+  return null;
+}
+
+function useDeskNow(): FrontDesk {
   const store = useSessionStore();
   const account = useAccount();
   const { status } = account;

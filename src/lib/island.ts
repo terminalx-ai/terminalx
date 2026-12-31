@@ -1,4 +1,5 @@
 import { askChoices, askOpens, askSubject, askTitle, type AskChoice, type OpenAsk, type OpenWait, type RowAsk } from "@/components/dashboard/askInPlace";
+import { LATE_WORDS } from "@/lib/requestAnswers";
 import type { SessionEntry, TabEntry } from "@/types/session";
 
 /**
@@ -38,6 +39,9 @@ export interface IslandWait extends OpenWait {
   since: number;
 }
 
+/** Something else that waits: a run's plan, a bot's question, a chat on another computer, a helper's request. It has no card, and is counted. */
+export interface IslandOther { id: string; agent: string; title: string; project: string; since: number | null; failed: boolean }
+
 /** A turn that ended while its session was not being looked at. */
 export interface IslandNews { sessionId: string; tabId: string; at: number; tookMs: number | null }
 
@@ -46,6 +50,8 @@ export interface IslandInput {
   sessions: readonly SessionEntry[];
   /** Everything each waiting tab asks, the oldest first, by `tabKey`. A tab that is not in it has not been read yet. */
   waits: ReadonlyMap<string, readonly IslandWait[]>;
+  /** The rest of Home's queue (`deskState`): what waits and is not a session followed here. */
+  others: readonly IslandOther[];
   /** When each working session began to, by its id. */
   workingSince: ReadonlyMap<string, number>;
   news: IslandNews | null;
@@ -53,7 +59,8 @@ export interface IslandInput {
   away: boolean;
   /** Cards that were folded away, or already seen in the app. */
   put: ReadonlySet<string>;
-  sending: { card: string; choice: string } | null;
+  /** The answer a request is busy with, given on the island or in the window; null for none. */
+  busy: (ask: OpenAsk) => string | null;
   /** The card whose answer was not used, and why: it could not be sent, or the request was closed by then. */
   failed: { card: string; late: boolean } | null;
   projectName: (session: SessionEntry) => string;
@@ -75,6 +82,9 @@ export function islandSessions(sessions: readonly SessionEntry[]): SessionEntry[
 export function waitingTabs(session: SessionEntry, muted: IslandInput["muted"]): TabEntry[] {
   return session.tabs.filter((tab) => tab.status === "waiting" && !muted(session, tab.id));
 }
+
+/** The row of something that is no session of this computer. A session's row has the session's own id. */
+export const otherRowId = (id: string): string => `desk:${id}`;
 
 export const tabKey = (sessionId: string, tabId: string): string => `${sessionId}/${tabId}`;
 
@@ -121,16 +131,17 @@ function requestCard(input: IslandInput, session: SessionEntry, wait: IslandWait
   const choices = islandChoices(ask);
   if (!choices) return opens(askTitle(ask), detailOf(input, session), askOpens(ask));
   const command = askSubject(ask);
+  const sending = input.busy(wait.ask!);
   return {
     card: {
       ...base,
       title: askTitle(ask),
       detail: input.failed?.card !== id ? detailOf(input, session)
-        : input.failed.late ? "Already closed. Your answer came too late and was not used." : "Not sent. Try again, or open the session.",
+        : input.failed.late ? LATE_WORDS : "Not sent. Try again, or open the session.",
       ...(command ? { command } : {}),
       buttons: choices.map((choice) => ({ id: choice.id, label: choice.label, ...(choice.id === "allow" ? { solid: true } : {}) })),
       ...(ask.kind === "questions" ? { stacked: true } : {}),
-      ...(input.sending?.card === id ? { sending: input.sending.choice } : {}),
+      ...(sending ? { sending } : {}),
     },
     request: { sessionId: session.id, tabId: wait.tabId, open: wait.ask, choices },
   };
@@ -139,19 +150,22 @@ function requestCard(input: IslandInput, session: SessionEntry, wait: IslandWait
 interface Waiting { session: SessionEntry; tabs: TabEntry[]; waits: IslandWait[]; failed: boolean }
 
 function list(input: IslandInput, waiting: readonly Waiting[], working: readonly SessionEntry[]): IslandList | undefined {
+  const { others } = input;
+  const count = waiting.length + others.length;
   // Names are what the reader asked not to show; a list without them says no more than the mark.
-  if (input.shows === "nothing" || (!waiting.length && !working.length)) return undefined;
+  if (input.shows === "nothing" || (!count && !working.length)) return undefined;
   const row = (session: SessionEntry, tab: TabEntry | undefined, state: string, tone: IslandTone, since: number | null): IslandRow =>
     ({ id: session.id, agent: tab?.harness ?? "", title: input.sessionTitle(session), project: input.projectName(session), state, tone, since });
   const rows = [
     ...waiting.map(({ session, tabs, waits, failed }) => failed
       ? row(session, tabs[0], "Setup failed", "failed", waits[0]?.since ?? null)
       : row(session, tabs[0], input.shows === "everything" && waits.some((wait) => wait.ask) ? "Needs approval" : "Needs you", "waiting", waits[0]?.since ?? null)),
+    ...others.map(({ failed, id, agent, title, project, since }): IslandRow => ({ id: otherRowId(id), agent, title, project, state: failed ? "Stopped" : "Needs you", tone: failed ? "failed" : "waiting", since })),
     ...working.map((session) => row(session, session.tabs.find((tab) => tab.status === "in_progress"), "Working", "working", input.workingSince.get(session.id) ?? null)),
   ].slice(0, MOST_ROWS);
   const works = `${working.length} working`;
-  if (!waiting.length) return { word: works, tone: "working", rows };
-  return { word: `${waiting.length} ${waiting.length === 1 ? "needs" : "need"} you`, tone: "waiting", ...(working.length ? { note: works } : {}), rows };
+  if (!count) return { word: works, tone: "working", rows };
+  return { word: `${count} ${count === 1 ? "needs" : "need"} you`, tone: "waiting", ...(working.length ? { note: works } : {}), rows };
 }
 
 export interface IslandPicture {
@@ -178,7 +192,9 @@ export function islandView(input: IslandInput): IslandPicture {
   const working = sessions.filter((session) => isWorking(session) && !waitingTabs(session, input.muted).length);
 
   const view: IslandView = {};
-  if (waiting.length) Object.assign(view, { mark: waiting.every(({ failed }) => failed) ? "failed" : "waiting", count: waiting.length });
+  // The number Home and the sidebar give, as all of them count the same things.
+  const needs = [...waiting, ...input.others];
+  if (needs.length) Object.assign(view, { mark: needs.every(({ failed }) => failed) ? "failed" : "waiting", count: needs.length });
   else if (working.length) Object.assign(view, { mark: "working", count: working.length });
   const rows = list(input, waiting, working);
   if (rows) view.list = rows;

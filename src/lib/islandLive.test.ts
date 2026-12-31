@@ -11,6 +11,7 @@ const f = vi.hoisted(() => ({
   changed: new Set<() => void>(),
   logs: new Map<string, { events: unknown[]; tell: Set<() => void> }>(),
   openTarget: vi.fn(),
+  openThing: vi.fn(),
   dnd: false,
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: f.invoke }));
@@ -22,6 +23,7 @@ vi.mock("@/lib/sessions", () => ({
   getSessions: () => f.sessions, subscribeSessions: (listener: () => void) => { f.changed.add(listener); return () => f.changed.delete(listener); },
   conversationTitle: (session: SessionEntry) => session.title, openTarget: f.openTarget, openAgents: vi.fn(), openNewSession: vi.fn(),
 }));
+vi.mock("@/lib/deskOpen", () => ({ openThing: f.openThing }));
 vi.mock("@/lib/tabLayouts", () => ({ isTabMuted: () => false }));
 vi.mock("@/lib/agentEvents", () => {
   const log = (session: string, tab: string) => f.logs.get(`${session}/${tab}`) ?? { events: [], tell: new Set<() => void>() };
@@ -123,6 +125,49 @@ describe("the island in step with the app", () => {
     await settle();
     expect(views().at(-1)).toMatchObject({ mark: "working" });
     expect(views().at(-1)?.card).toBeUndefined();
+  });
+
+  it("is busy with an answer that was given in the window, and sends no second one", async () => {
+    status("waiting");
+    log(asks("r1", "ls"));
+    await settle();
+    const { sendAnswer, askChoices, openWaits } = await import("@/components/dashboard/askInPlace");
+    const { ask } = openWaits([asks("r1", "ls")], "s", "t", "/work/storefront")[0];
+    void sendAnswer(ask!, askChoices(ask!.ask)![0]);
+    await settle();
+    expect(views().at(-1)?.card?.sending).toBe("deny");
+    press(views().at(-1)!.card!.id, "allow");
+    await settle();
+    expect(f.respond.mock.calls).toEqual([["s", "t", "r1", "no"]]);
+  });
+
+  it("counts and lists what Home counts, a run's plan and other computers among it, and opens those where they are", async () => {
+    const { publishDesk, getDesk } = await import("./deskState");
+    status("waiting");
+    const here = f.sessions.sessions[0] as SessionEntry;
+    const far = { id: "machine:m:p:x", title: "Bisect", projectName: "relay", tabs: [{ id: "x", harness: "claude", status: "waiting" }] };
+    const helper = { ...here, id: "h", title: "Helper", parent: { sessionId: "s" } };
+    f.sessions.sessions = [here, helper];
+    const about = { about: [], holds: 1, since: 1 };
+    const things = [
+      { ...about, id: "run:r", source: "run", kind: "plan", lead: { ...here, id: "lead", title: "Typed settings" } },
+      { ...about, id: "s", source: "chat", kind: "allow", session: here },
+      { ...about, id: "h", source: "chat", kind: "allow", session: helper },
+      { ...about, id: far.id, source: "chat", kind: "allow", session: far },
+    ];
+    publishDesk({ ...getDesk(), things: things as never });
+    await settle();
+    const view = views().at(-1) as unknown as { count: number; list: { word: string; rows: { id: string; title: string }[] } };
+    expect(view).toMatchObject({ count: things.length, list: { word: "4 need you" } });
+    expect(view.list.rows.map((row) => row.title)).toEqual(["Fix cart", "Typed settings", "Helper", "Bisect"]);
+    press(null, "desk:run:r");
+    await vi.dynamicImportSettled();
+    expect(f.openThing).toHaveBeenCalledWith(things[0]);
+    // The helper went on; Home's queue says so a moment later. It is not counted meanwhile.
+    f.sessions.sessions = [here, { ...helper, tabs: [{ ...helper.tabs[0], status: "in_progress" }] }];
+    for (const tell of f.changed) tell();
+    await settle();
+    expect(views().at(-1)).toMatchObject({ count: 3 });
   });
 
   it("a press on a card that was replaced answers nothing", async () => {

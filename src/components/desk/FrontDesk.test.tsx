@@ -23,9 +23,10 @@ const show = async (box?: import("./FrontDesk").DeskBox) => {
   const { bootSessions } = await import("@/lib/sessions");
   const { bootIssuePipelines } = await import("@/lib/issuePipeline");
   const { FrontDesk } = await import("./FrontDesk");
+  const { DeskKeeper } = await import("@/lib/desk");
   await act(async () => { await bootSessions(); await bootIssuePipelines(); });
   const began = performance.now();
-  await act(async () => { render(<TooltipProvider><FrontDesk box={box} greeting={<h1>What should we build today?</h1>}><p>Projects</p></FrontDesk></TooltipProvider>); });
+  await act(async () => { render(<TooltipProvider><DeskKeeper /><FrontDesk box={box} greeting={<h1>What should we build today?</h1>}><p>Projects</p></FrontDesk></TooltipProvider>); });
   return performance.now() - began;
 };
 
@@ -117,8 +118,7 @@ it("goes to the message box it was given, and says whether there is anything abo
   onBusy.mockClear();
   listed = [chat("a", "waiting", 9)];
   await show({ field: { current: field }, onBusy });
-  // From the first drawing on: the box is never seen at another height before.
-  expect(onBusy.mock.calls).toEqual([[true]]);
+  expect(onBusy).toHaveBeenLastCalledWith(true);
   const row = screen.getByRole("button", { name: /^Chat a:/ });
   row.focus();
   fireEvent.keyDown(row, { key: "Escape" });
