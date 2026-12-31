@@ -1038,7 +1038,7 @@ fn own_settings(
     if written.iter().any(sets) && (changes || written.iter().any(|word| !sets(word) && uses_home(word)) || written.iter().filter(|word| sets(word)).any(|word| word.split_once('=').is_some_and(|(_, value)| uses_home(&value.to_string())))) {
         return Some(OWN_HOME);
     }
-    let named = |word: &str| places.iter().find_map(|place| if spent(LOOKED_UP) { Some(TOO_MUCH) } else { guarded.word(word, place.as_deref()) });
+    let named = |word: &str| places.iter().find_map(|place| if spent(LOOKED_UP + word.len() / 32) { Some(TOO_MUCH) } else { guarded.word(word, place.as_deref()) });
     // Also the words a program takes before its subcommand, which the scan
     // below leaves out.
     if let Some(what) = written.iter().chain(&texts).find_map(|word| named(word)) {
@@ -1062,6 +1062,10 @@ fn own_settings(
     let unquoted = |word: &String| word.replace("$'", "").replace("\\(", " ").replace("\\)", " ").chars().filter(|c| !matches!(c, '\'' | '"' | '\\')).collect::<String>();
     // bash writes such a pattern `@(s)`, with one of these signs before it.
     let unsigned = |word: String| ["@(", "+(", "?(", "!("].iter().fold(word, |word, sign| word.replace(sign, "("));
+    // Behind a redirection it is what that points at (`<~/.s(s)h/id_rsa`).
+    fn target(word: &str) -> &str {
+        word.rsplit(['<', '>', '&', '|', ';']).next().unwrap_or_default()
+    }
     for word in raw.iter().filter(|word| word.contains('(')).flat_map(|word| [word.clone(), unsigned(unquoted(word))]) {
         // Written out as the alternatives they are: `/(Users|x)/me` is `/Users/me`, `/x/me`.
         match guard::braces(&word.replace('(', "{").replace(')', ",}").replace('|', ","), false) {
@@ -1071,18 +1075,19 @@ fn own_settings(
             // More than can be read: refused when what stands before the first could lead there, also behind a `=`. Most
             // others are a search's expression.
             None => {
-                let before = word.split('(').next().unwrap_or_default();
-                let starts = [Some(before), before.rsplit_once('=').map(|(_, value)| value)];
-                let leads = |start: &str| places.iter().any(|place| guarded.pattern(&format!("{start}*"), place.as_deref(), true).is_some());
-                if before.starts_with('$') || starts.into_iter().flatten().any(leads) {
+                let first = word.split_once("=(").filter(|(name, _)| guard::is_assignment(&format!("{name}="))).map_or(word.as_str(), |(_, first)| first);
+                let before = first.split('(').next().unwrap_or_default();
+                let starts = [before, target(before), before.rsplit('=').next().unwrap_or_default()];
+                let leads = |start: &str| places.iter().any(|place| spent(LOOKED_UP + start.len() / 32) || guarded.pattern(&format!("{start}*"), place.as_deref(), true).is_some());
+                if starts.into_iter().any(|start| start.starts_with('$') || leads(start)) {
                     return Some(LONG_BRACES);
                 }
             }
         }
-        let group = word.find('(').map(|at| &word[..at]).filter(|before| !matches!(*before, "" | "/") && !before.ends_with(['$', '=', '<', '>']));
-        let hidden = word.rsplit_once('(').filter(|(_, flags)| flags.contains('D')).map(|(before, _)| before);
+        let group = word.find('(').map(|at| target(&word[..at])).filter(|before| !matches!(*before, "" | "/") && !before.ends_with(['$', '=', '<', '>']));
+        let hidden = word.rsplit_once('(').filter(|(_, flags)| flags.contains('D')).map(|(before, _)| target(before));
         for pattern in group.map(|before| format!("{before}*")).into_iter().chain(hidden.map(str::to_owned)) {
-            if let Some(what) = places.iter().find_map(|place| if spent(LOOKED_UP) { Some(TOO_MUCH) } else { guarded.pattern(&pattern, place.as_deref(), true) }) {
+            if let Some(what) = places.iter().find_map(|place| if spent(LOOKED_UP + pattern.len() / 32) { Some(TOO_MUCH) } else { guarded.pattern(&pattern, place.as_deref(), true) }) {
                 return Some(what);
             }
         }
@@ -1114,7 +1119,7 @@ fn own_settings(
             if let Some(known) = starts_above.borrow().get(start) {
                 return if spent(1) { Some(TOO_MUCH) } else { *known };
             }
-            let found = places.iter().find_map(|place| if spent(LOOKED_UP) { Some(TOO_MUCH) } else { guarded.above(start, place.as_deref()).map(|_| TOO_BROAD) });
+            let found = places.iter().find_map(|place| if spent(LOOKED_UP + start.len() / 32) { Some(TOO_MUCH) } else { guarded.above(start, place.as_deref()).map(|_| TOO_BROAD) });
             starts_above.borrow_mut().insert(start.to_string(), found);
             found
         };
@@ -1131,18 +1136,25 @@ fn own_settings(
             let runs = args.get(verb).is_some_and(|word| matches!(*word, "run" | "exec") || (*word == "create" && name != "kubectl"));
             // Before it stand options of the program itself (`docker compose --project-directory ~ run`).
             let before = args[..verb].iter().flat_map(|arg| [Some(*arg), arg.split_once('=').map(|(_, value)| value)]).flatten();
-            // In `--from-file=name=folder` the folder is what follows the last name, which may have a `=` of its own.
-            let named = |arg: &'_ str| -> Option<&'static str> { arg.match_indices('=').find_map(|(at, _)| above(&arg[at + 1..])) };
             let given = before.into_iter().find_map(&above).or_else(|| args.iter().flat_map(|arg| arg.split(',')).find_map(|part| {
                 let source = ["src=", "source=", "device="].iter().find_map(|key| part.split_once(key)).map(|(_, source)| source);
                 // Joined to its option, a folder begins with the first character that can begin one (`-itv/:/h`, `-v=~:/h`).
                 let volume = || part.split_once(':').and_then(|(folder, _)| if folder.starts_with('-') { folder.find(['/', '~', '.', '$']).map(|at| &folder[at..]) } else { Some(folder) });
                 source.or_else(volume).filter(|folder| folder.starts_with(['/', '~', '.', '$'])).and_then(&above)
             }));
+            // The folder that is all of the container's (`podman create --rootfs ~ sh`).
+            if given.is_none() && args.iter().any(|arg| arg.starts_with("--rootfs")) {
+                return starts.iter().find_map(|start| above(start));
+            }
             if given.is_some() || runs {
                 return given;
             }
-            if let Some(what) = args.iter().filter(|_| name == "kubectl").find_map(|arg| named(arg)) {
+            // `--from-file=name=folder`, also with the value as a word of its own.
+            let files = args.iter().enumerate().filter_map(|(at, arg)| {
+                let value = arg.strip_prefix("--from-file")?;
+                if value.is_empty() { args.get(at + 1).copied() } else { value.strip_prefix('=') }
+            });
+            if let Some(what) = files.filter(|_| name == "kubectl").find_map(|file| above(file.split_once('=').map_or(file, |(_, folder)| folder))) {
                 return Some(what);
             }
         }
