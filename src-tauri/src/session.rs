@@ -3197,6 +3197,9 @@ pub struct TabRuntime {
     structured_active_subagents: HashSet<String>,
     /// Calls allowed to update the background task list, consumed by their result.
     structured_task_calls: HashMap<String, StructuredTaskCall>,
+    /// Tool call ids already registered or finished for structured background
+    /// tracking so duplicate `ToolUse` frames cannot re-insert stale tasks.
+    structured_seen_bg_calls: HashSet<String>,
     /// The transcript the tab's last CLI was writing, and how far it had been
     /// read when that CLI was let go of: where to read on from if a CLI is
     /// started on the same conversation by hand (#437).
@@ -5373,6 +5376,9 @@ impl SessionManager {
 
         if let StructuredEvent::BackgroundTask { task_id, tool_use_id, running, label, output_file } = event {
             let mut rt = rt_arc.lock().unwrap();
+            if let Some(id) = tool_use_id {
+                rt.structured_seen_bg_calls.insert(id.clone());
+            }
             let provisional = tool_use_id.as_ref().and_then(|id| rt.structured_bg_tasks.remove(id));
             if *running {
                 let task = rt.structured_bg_tasks.entry(task_id.clone()).or_insert_with(|| {
@@ -5513,6 +5519,7 @@ impl SessionManager {
         let mut signed_out = false;
         let mut claim_queued = false;
         let mut reopened_turn = false;
+        let mut settled_status = TabStatus::Completed;
         let retire_signed_out = {
             let mut rt = rt_arc.lock().unwrap();
             // Re-validate active structured callback token and open request status
@@ -5606,7 +5613,7 @@ impl SessionManager {
                     rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Launch { label: label.clone(), command, full_command: full_command.clone(), explicit });
                 }
                 let mut bg_changed = false;
-                if provisional {
+                if provisional && rt.structured_seen_bg_calls.insert(call_id.clone()) {
                     let kind = if name == "Monitor" { "a monitor" } else if name == "Bash" { "a background command" } else { "a background task" };
                     rt.structured_bg_tasks.insert(
                         call_id.clone(),
@@ -5637,6 +5644,7 @@ impl SessionManager {
                 }
             }
             if let StructuredEvent::ToolResult { call_id, output, is_error, exit_code } = event {
+                rt.structured_seen_bg_calls.insert(call_id.clone());
                 let call = rt.structured_task_calls.remove(call_id);
                 let mut bg_changed = false;
                 if *is_error {
@@ -5827,14 +5835,30 @@ impl SessionManager {
                     rt.structured_task_calls.clear();
                     self.clear_structured_accumulated_text(session_id, tab_id);
                     // Independent children can keep working after the parent responds.
-                    if !matches!(turn_done_parts, Some((TurnStatus::Ok, ..))) {
+                    if !matches!(turn_done_parts, Some((TurnStatus::Ok, ..))) && !rt.structured_active_subagents.is_empty() {
                         rt.structured_active_subagents.clear();
+                        self.row_prs.clear_background(&rt.key());
                     }
                     self.clear_asks_cancelling_mcp_questions(&mut rt);
+                    // Match CLI/ACP turn-end status transitions: an aborted turn
+                    // settles to Idle, and an idle/read tab whose provider exits
+                    // with no open turn must not flip back to Completed (unread).
+                    settled_status = match turn_done_parts.as_ref().map(|(status, ..)| *status) {
+                        Some(TurnStatus::Ok) if !refused => TabStatus::Completed,
+                        _ if rt.recovery.is_some() => TabStatus::Waiting,
+                        Some(TurnStatus::Aborted) => TabStatus::Idle,
+                        _ if matches!(event, StructuredEvent::ProviderExited { .. })
+                            && !turn_was_open
+                            && rt.status == TabStatus::Idle =>
+                        {
+                            TabStatus::Idle
+                        }
+                        _ => TabStatus::Completed,
+                    };
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
                         claim_queued = true;
                     } else {
-                        self.set_status(&mut rt, TabStatus::Completed);
+                        self.set_status(&mut rt, settled_status);
                         if turn_was_open {
                             if let Some((status, final_text, detail)) = turn_done_parts {
                                 // The provider queue above has priority. Once it is empty,
@@ -5867,7 +5891,7 @@ impl SessionManager {
                 // Withdrawn meanwhile: the turn's end still settles the tab.
                 if next_queued.is_none() {
                     rt.asker.turn = false;
-                    self.set_status(&mut rt, TabStatus::Completed);
+                    self.set_status(&mut rt, settled_status);
                 }
             } else if matches!(event, StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. } | StructuredEvent::ProviderExited { .. }) && !rt.turn_open {
                 rt.asker.turn = false;
@@ -5958,14 +5982,8 @@ impl SessionManager {
         if !queued_next {
             rt.engine = Engine::None;
         }
-        rt.structured_bg_tasks.clear();
-        rt.structured_task_calls.clear();
+        self.clear_structured_background_state(rt);
         self.clear_structured_accumulated_text(&rt.session_id, &rt.tab_id);
-        if !rt.last_background_tasks.is_empty() {
-            rt.last_background_tasks.clear();
-            self.row_prs.clear_background(&rt.key());
-            self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
-        }
         true
     }
 
@@ -7957,7 +7975,9 @@ impl SessionManager {
             bot_builtin: crate::bots::builtins::of_session(&entry),
             harness: tab.harness.clone(),
             seq,
-            status: TabStatus::Idle,
+            // Preserve persisted unread completion on cold load so stop/mark_read
+            // transitions persist Idle cleanly; stale InProgress/Waiting still start Idle.
+            status: if tab.status == TabStatus::Completed { TabStatus::Completed } else { TabStatus::Idle },
             child: None,
             child_pid: None,
             environment: Default::default(),
@@ -8017,6 +8037,7 @@ impl SessionManager {
             structured_bg_tasks: HashMap::new(),
             structured_active_subagents: HashSet::new(),
             structured_task_calls: HashMap::new(),
+            structured_seen_bg_calls: HashSet::new(),
             left_at: None,
             prepared_baseline: None,
             asker: Asker::default(),
@@ -8678,7 +8699,7 @@ impl SessionManager {
         // A tab that is a terminal has no agent to recover.
         let tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
         let terminal = tab.as_ref().is_some_and(TabEntry::is_terminal);
-        if rt.status == TabStatus::Idle && !rt.turn_open && !rt.stopping && !terminal {
+        if matches!(rt.status, TabStatus::Idle | TabStatus::Completed) && !rt.turn_open && !rt.stopping && !terminal {
             if let Some(kind) = recovery::from_history(&events) {
                 let kind = match &tab {
                     Some(tab) if codex_stdio::selected(tab) => codex_stdio::recovery_on_open(tab, &path, kind),
@@ -8739,7 +8760,7 @@ impl SessionManager {
         self.reconcile_compactions(&mut rt, &mut events)?;
         let tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
         let terminal = tab.as_ref().is_some_and(TabEntry::is_terminal);
-        if rt.status == TabStatus::Idle && !rt.turn_open && !rt.stopping && !terminal {
+        if matches!(rt.status, TabStatus::Idle | TabStatus::Completed) && !rt.turn_open && !rt.stopping && !terminal {
             if let Some(kind) = recovery::from_history(&events) {
                 let kind = match &tab {
                     Some(tab) if codex_stdio::selected(tab) => codex_stdio::recovery_on_open(tab, &path, kind),
@@ -12877,12 +12898,31 @@ impl SessionManager {
 
     fn set_stopped_status(&self, rt: &mut TabRuntime) {
         rt.live_text.clear();
+        let was_idle = rt.status == TabStatus::Idle;
         if rt.recovery == Some(RecoveryKind::SignedOut) {
             // Stopping the process does not authenticate it. Keep the same
             // incident (and banner) until a new authenticated turn starts.
             self.set_display_status(rt, TabStatus::Idle);
         } else {
             self.set_status(rt, TabStatus::Idle);
+        }
+        // A cold runtime starts Idle even when sessions.json still holds a stale
+        // non-Idle status from before restart; persist Idle so the index agrees.
+        if was_idle {
+            let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
+            let persisted_differs = index::get(&sid)
+                .ok()
+                .and_then(|s| s.tab(&tid).map(|t| t.status != TabStatus::Idle))
+                .unwrap_or(false);
+            if persisted_differs {
+                let _ = index::update_tab(&sid, &tid, |t| {
+                    t.status = TabStatus::Idle;
+                    Ok(())
+                });
+                self.observer.tab_status(rt.key(), TabStatus::Idle);
+                self.sink.emit("tab_status", &TabStatusEvent { session_id: sid, tab_id: tid, status: TabStatus::Idle });
+                self.notify_waiters();
+            }
         }
     }
 
@@ -13373,7 +13413,37 @@ impl SessionManager {
     /// A deferred automation still owns work while its CLI waits at a prompt.
     /// Keep this status persisted so all windows and the idle reaper agree.
     pub(crate) fn automation_deferred_status(&self, session_id: &str, tab_id: &str, active: bool) {
-        let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return };
+        let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else {
+            // A cold tab with no in-memory runtime cannot have an active turn, so
+            // clear any persisted deferred InProgress status on disk directly.
+            if !active {
+                let needs_clear = index::get(session_id)
+                    .ok()
+                    .and_then(|s| s.tab(tab_id).map(|t| t.status == TabStatus::InProgress))
+                    .unwrap_or(false);
+                if needs_clear {
+                    let changed = index::update_tab(session_id, tab_id, |t| {
+                        if t.status == TabStatus::InProgress {
+                            t.status = TabStatus::Completed;
+                            Ok(true)
+                        } else {
+                            Ok(false)
+                        }
+                    })
+                    .unwrap_or(false);
+                    if changed {
+                        self.observer.tab_status(key_of(session_id, tab_id), TabStatus::Completed);
+                        self.sink.emit("tab_status", &TabStatusEvent {
+                            session_id: session_id.into(),
+                            tab_id: tab_id.into(),
+                            status: TabStatus::Completed,
+                        });
+                        self.notify_waiters();
+                    }
+                }
+            }
+            return;
+        };
         let mut rt = runtime.lock().unwrap();
         if active {
             if let Some(watch) = &rt.background {
@@ -13387,6 +13457,36 @@ impl SessionManager {
             self.set_display_status(&mut rt, TabStatus::InProgress);
         } else if !active && rt.status == TabStatus::InProgress {
             self.set_display_status(&mut rt, TabStatus::Completed);
+        } else if !active {
+            // A cold-loaded runtime initializes to Idle in memory even when
+            // sessions.json still holds a stale deferred InProgress status.
+            let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
+            let persisted_in_progress = index::get(&sid)
+                .ok()
+                .and_then(|s| s.tab(&tid).map(|t| t.status == TabStatus::InProgress))
+                .unwrap_or(false);
+            if persisted_in_progress {
+                let target = if rt.status == TabStatus::Idle { TabStatus::Completed } else { rt.status };
+                let changed = index::update_tab(&sid, &tid, |t| {
+                    if t.status == TabStatus::InProgress {
+                        t.status = target;
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                })
+                .unwrap_or(false);
+                if changed {
+                    rt.status = target;
+                    self.observer.tab_status(rt.key(), target);
+                    self.sink.emit("tab_status", &TabStatusEvent {
+                        session_id: sid,
+                        tab_id: tid,
+                        status: target,
+                    });
+                    self.notify_waiters();
+                }
+            }
         }
     }
 
@@ -13534,14 +13634,7 @@ impl SessionManager {
                 self.abort_open_turn_directly(&mut rt);
                 rt.engine = Engine::None;
                 rt.structured_callback_token = None;
-                rt.structured_bg_tasks.clear();
-                rt.structured_active_subagents.clear();
-                rt.structured_task_calls.clear();
-                if !rt.last_background_tasks.is_empty() {
-                    rt.last_background_tasks.clear();
-                    self.row_prs.clear_background(&rt.key());
-                    self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
-                }
+                self.clear_structured_background_state(&mut rt);
                 if !(keep_unread && rt.status == TabStatus::Completed) {
                     self.set_stopped_status(&mut rt);
                 }
@@ -16453,14 +16546,8 @@ impl SessionManager {
         rt.restart_claim = None;
         rt.clear_route_mark();
         rt.background = None;
-        rt.structured_bg_tasks.clear();
-        rt.structured_task_calls.clear();
+        self.clear_structured_background_state(rt);
         self.clear_structured_accumulated_text(&rt.session_id, &rt.tab_id);
-        if !rt.last_background_tasks.is_empty() {
-            rt.last_background_tasks.clear();
-            self.row_prs.clear_background(&rt.key());
-            self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
-        }
         self.cli_panes.lock().unwrap_or_else(|e| e.into_inner()).remove(&rt.key());
         let Engine::Cli(p) = &rt.engine else { return None };
         let pane = p.pane_id.clone();
@@ -16528,6 +16615,17 @@ impl SessionManager {
     /// A tab slot survives stop/restart; a tail belongs to exactly one launch.
     fn has_tail(rt: &TabRuntime, tail: &tui::Tail) -> bool {
         matches!(&rt.engine, Engine::Cli(p) if std::ptr::eq(p.tail.as_ref(), tail))
+    }
+
+    fn clear_structured_background_state(&self, rt: &mut TabRuntime) {
+        rt.structured_bg_tasks.clear();
+        rt.structured_task_calls.clear();
+        rt.structured_seen_bg_calls.clear();
+        if !rt.structured_active_subagents.is_empty() {
+            rt.structured_active_subagents.clear();
+            self.row_prs.clear_background(&rt.key());
+        }
+        self.publish_structured_background_tasks(rt);
     }
 
     fn publish_structured_background_tasks(&self, rt: &mut TabRuntime) {
@@ -16892,6 +16990,7 @@ impl SessionManager {
             _ => Vec::new(),
         };
         self.queued_prompts_unsent(&mut rt, &unsent);
+        let mut transcript_completions: Vec<(TurnStatus, PtyCompletion)> = Vec::new();
         for (payload, ts, preceding_mark, record_mark, lineage) in payloads {
             rt.source_timestamp = Some(ts);
             if let Some(mark) = record_mark {
@@ -17191,6 +17290,17 @@ impl SessionManager {
                 // A transcript may supply a completion the hook missed. It
                 // may close actual live work but never open a replayed start.
                 self.record_activity(&rt, TabStatus::Completed, store::activity::Source::Replay);
+                // Capture completion metadata before `apply` closes `rt.turn_open`
+                // so automations still get notified when `pump()` beats `Stop`.
+                if rt.turn_open {
+                    if let Payload::TurnCompleted { status, ref final_text, .. } = payload {
+                        let said = final_text.clone().or_else(|| match &rt.engine {
+                            Engine::Cli(p) => p.turn_tail.last_assistant_message().map(str::to_owned),
+                            _ => None,
+                        });
+                        transcript_completions.push((status, rt.pty_completion(said)));
+                    }
+                }
             }
             self.apply(&mut rt, payload, None);
             // A prompt typed in the terminal: the message just published.
@@ -17242,8 +17352,39 @@ impl SessionManager {
                 }
             }
         }
-        // Only record application is serialized. Policy reconciliation takes
-        // sharing and can restart a provider: release both guards first.
+        // Only record application is serialized. Policy reconciliation and
+        // automation callbacks can re-enter the tab: release guards first.
+        if !transcript_completions.is_empty() {
+            drop(application);
+            let mut rt_opt = Some(rt);
+            for (status, mut completed) in transcript_completions {
+                let mut rt = rt_opt.take().unwrap_or_else(|| rt_arc.lock().unwrap());
+                match status {
+                    TurnStatus::Aborted => {
+                        let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+                        let cli_tail = match &rt.engine { Engine::Cli(p) => Some(p.tail.clone()), _ => None };
+                        rt.asker.pipeline_continuation = None;
+                        rt.automation_completions_in_flight += 1;
+                        let completion = AutomationCompletionGuard(rt_arc.clone());
+                        drop(rt);
+                        self.observer.automation_failed(&session, &tab, "The automation turn was interrupted.");
+                        drop(completion);
+                        self.restart_if_due(rt_arc, &session, &tab, cli_tail.as_deref());
+                    }
+                    TurnStatus::Error => {
+                        if completed.result.is_ok() {
+                            completed.result = Err(RecoveryKind::Failed);
+                        }
+                        self.after_turn_completed(rt_arc, rt, completed);
+                    }
+                    TurnStatus::Ok => {
+                        self.after_turn_completed(rt_arc, rt, completed);
+                    }
+                }
+            }
+            self.judge_reported_mode(rt_arc, tail);
+            return;
+        }
         drop(rt);
         drop(application);
         self.judge_reported_mode(rt_arc, tail);
@@ -18650,8 +18791,8 @@ impl SessionManager {
             || (kind == CliKind::Codex && frame.event == "SessionStart") {
             let mut rt = rt_arc.lock().unwrap();
             if !mine(&rt) { return HookReply::default(); }
-            // A late result belongs to the failed turn and confirms no new delivery.
-            if frame.event == "PostToolUse" && !rt.turn_open && rt.recovery.is_some() { return HookReply::default(); }
+            // A late result belongs to a turn that has already closed and confirms no new delivery.
+            if frame.event == "PostToolUse" && !rt.turn_open { return HookReply::default(); }
             // Unlike a synthesized Codex transcript start, this hook precedes the tool.
             if frame.event == "PreToolUse" && frame.payload["agent_id"].is_null() {
                 rt.pending_api_error = None;
@@ -18752,6 +18893,11 @@ impl SessionManager {
                 if frame.event == "PreToolUse" && rt.stopping {
                     return refuse("The worker is stopping; no tool decision was admitted".into());
                 }
+                // A late PostToolUse after a turn has already closed must not
+                // reopen the turn or flip status back to InProgress.
+                if frame.event == "PostToolUse" && !rt.turn_open {
+                    return HookReply::default();
+                }
                 if frame.event == "UserPromptSubmit" && source == claude::transcript::PromptSource::Reader {
                     if let Engine::Cli(p) = &mut rt.engine {
                         for echo in p.echoed.iter_mut().filter(|echo| echo.submitted && !echo.queued && !echo.command) {
@@ -18774,14 +18920,24 @@ impl SessionManager {
                 if frame.event == "UserPromptSubmit" {
                     // A slash command the CLI runs on a schedule is work, not
                     // a command typed at it that may never end.
+                    let was_open = rt.turn_open;
                     let command = source == claude::transcript::PromptSource::Reader && frame.payload["prompt"].as_str().is_some_and(tui::is_slash_command);
                     rt.prompt_taken(if command { frame.payload["prompt"].as_str().unwrap_or("") } else { "" }, "hook_user_prompt_submit");
+                    // Reset the TurnTail latch whenever a hook opens a turn so
+                    // the subsequent Stop hook can close it cleanly.
+                    if let Engine::Cli(p) = &mut rt.engine {
+                        if !was_open || p.turn_tail.is_closed() {
+                            p.turn_tail.opened();
+                        }
+                    }
                 } else {
                     if !rt.turn_open {
-                        if frame.event == "PostToolUse" && rt.recovery.is_some() { return HookReply::default(); }
                         rt.open_turn();
-                        rt.turn_opener = Some(("hook", if frame.event == "PreToolUse" { "pre_tool_use" } else { "post_tool_use" }));
+                        rt.turn_opener = Some(("hook", "pre_tool_use"));
                         rt.turn_started_at = Some(ActiveInstant::now());
+                        if let Engine::Cli(p) = &mut rt.engine {
+                            p.turn_tail.opened();
+                        }
                     }
                     // A tool running is work: the turn is not a bare command's.
                     rt.turn_by_command = false;

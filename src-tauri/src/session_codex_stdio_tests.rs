@@ -3276,3 +3276,224 @@ fn a_connection_being_let_go_keeps_the_route_mark() {
     assert_eq!(manager.route_switch_now(&mut rt), None);
     assert!(!rt.switching_route());
 }
+
+#[cfg(unix)]
+#[test]
+fn codex_stdio_turn_completion_and_failure_notify_automation_observer() {
+    use crate::harness::host::Sink as HostSink;
+    use crate::sink::SessionObserver;
+
+    type CompletedRecord = (String, String, Option<String>, u64, bool);
+    struct RecordingObserver {
+        manager: Mutex<Option<SessionManager>>,
+        completed: Mutex<Vec<CompletedRecord>>,
+        failed: Mutex<Vec<(String, String, String)>>,
+    }
+    impl SessionObserver for RecordingObserver {
+        fn automation_completed(&self, session_id: &str, tab_id: &str, final_message: Option<String>, generation: u64) {
+            // Re-entering `with_automation_quiescent` proves the tab runtime lock was released first.
+            let quiescent = self.manager.lock().unwrap().as_ref().is_some_and(|mgr| {
+                mgr.with_automation_quiescent(session_id, tab_id, Some(generation), || true).unwrap_or(false)
+            });
+            self.completed.lock().unwrap().push((session_id.into(), tab_id.into(), final_message, generation, quiescent));
+        }
+        fn automation_failed(&self, session_id: &str, tab_id: &str, message: &str) {
+            self.failed.lock().unwrap().push((session_id.into(), tab_id.into(), message.into()));
+        }
+    }
+
+    let _home = store::temp_home();
+    let root = store::root().unwrap();
+    let session: index::SessionEntry = serde_json::from_value(json!({
+        "id": "stdio-auto", "projectPath": root, "cwd": root, "title": "fixture",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{ "id": "tab", "harness": "codex", "transport": "experimentalCodexStdio", "permissionMode": "auto", "providerSessionId": "thr-1", "created": index::now() }]
+    })).unwrap();
+    index::save(&[session]).unwrap();
+    let observer = Arc::new(RecordingObserver {
+        manager: Mutex::new(None),
+        completed: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+    });
+    let manager = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(256)),
+        observer.clone(),
+        Arc::new(Host::new()),
+        Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    *observer.manager.lock().unwrap() = Some(manager.clone());
+    let rt_arc = manager.runtime("stdio-auto", "tab").unwrap();
+    let mut engine = Stdio::new(root.to_string_lossy().into_owned(), String::new(), None, "auto".into(), None);
+    engine.thread = Some("thr-1".into());
+    engine.ready = true;
+    let launch = engine.launch.clone();
+    let sink = Arc::new(StdioSink {
+        manager: manager.clone(),
+        rt: rt_arc.clone(),
+        launch: launch.clone(),
+        startup_stderr: Mutex::new(String::new()),
+        startup_stderr_bytes: Mutex::new(0),
+    });
+    {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.engine = Engine::CodexStdio(engine);
+        let args = vec!["-c".into(), "cat".into()];
+        let child = manager.host.spawn(&rt.key(), SpawnSpec { program: Path::new("/bin/sh"), args: &args, cwd: &root, env: &[], unset: &[] }, sink.clone()).unwrap();
+        let epoch = child.epoch;
+        rt.child_pid = Some(child.pid);
+        rt.child = Some(child);
+        let scope = CompactionScope {
+            session_id: "stdio-auto".into(),
+            tab_id: "tab".into(),
+            provider: "codex".into(),
+            thread_id: "thr-1".into(),
+            conversation_id: None,
+            subagent_id: None,
+        };
+        let identity = compaction::Identity::Stdio { launch: launch.clone(), epoch };
+        rt.stdio_compaction = Some(manager.bind_compaction_locked(&mut rt, scope, identity).unwrap());
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+
+    // Start and complete a turn with an assistant reply.
+    sink.stdout_line(json!({ "method": "turn/started", "params": { "threadId": "thr-1", "turn": { "id": "turn-1" } } }).to_string());
+    sink.stdout_line(json!({
+        "method": "item/completed",
+        "params": { "threadId": "thr-1", "item": { "id": "msg-1", "type": "agentMessage", "text": "Duty finished cleanly." } }
+    }).to_string());
+    sink.stdout_line(json!({
+        "method": "turn/completed",
+        "params": { "threadId": "thr-1", "turn": { "id": "turn-1", "status": "completed" } }
+    }).to_string());
+    assert_eq!(
+        *observer.completed.lock().unwrap(),
+        vec![("stdio-auto".to_string(), "tab".to_string(), Some("Duty finished cleanly.".to_string()), 1, true)]
+    );
+    assert!(observer.failed.lock().unwrap().is_empty());
+
+    // A failed turn notifies automation_failed with the error message.
+    {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    sink.stdout_line(json!({ "method": "turn/started", "params": { "threadId": "thr-1", "turn": { "id": "turn-2" } } }).to_string());
+    sink.stdout_line(json!({
+        "method": "turn/completed",
+        "params": { "threadId": "thr-1", "turn": { "id": "turn-2", "status": "failed", "error": { "message": "model error" } } }
+    }).to_string());
+    assert_eq!(
+        *observer.failed.lock().unwrap(),
+        vec![("stdio-auto".to_string(), "tab".to_string(), "model error".to_string())]
+    );
+
+    // Mid-turn sign-out (`signed_out_in_turn = true`) followed by an Ok turn/completed
+    // must notify automation_failed rather than automation_completed.
+    observer.completed.lock().unwrap().clear();
+    observer.failed.lock().unwrap().clear();
+    {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.open_turn();
+        rt.signed_out_in_turn = true;
+        rt.status = TabStatus::InProgress;
+    }
+    sink.stdout_line(json!({ "method": "turn/started", "params": { "threadId": "thr-1", "turn": { "id": "turn-3" } } }).to_string());
+    sink.stdout_line(json!({
+        "method": "turn/completed",
+        "params": { "threadId": "thr-1", "turn": { "id": "turn-3", "status": "completed" } }
+    }).to_string());
+    assert!(observer.completed.lock().unwrap().is_empty(), "mid-turn sign-out must not complete an automation");
+    assert_eq!(observer.failed.lock().unwrap().len(), 1);
+    assert_eq!(observer.failed.lock().unwrap()[0].2, RecoveryKind::SignedOut.message());
+    manager.stop("stdio-auto", "tab").unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_stdio_startup_and_stdout_closed_failures_notify_automation_failed() {
+    use crate::harness::host::Sink as HostSink;
+    use crate::sink::SessionObserver;
+
+    struct FailObserver(Mutex<Vec<(String, String, String)>>);
+    impl SessionObserver for FailObserver {
+        fn automation_failed(&self, session_id: &str, tab_id: &str, message: &str) {
+            self.0.lock().unwrap().push((session_id.into(), tab_id.into(), message.into()));
+        }
+    }
+
+    // 1. stdout_closed on a starting turn surfaces parsed EarlyExit stderr detail.
+    let _home = store::temp_home();
+    let root = store::root().unwrap();
+    let session: index::SessionEntry = serde_json::from_value(json!({
+        "id": "stdio-fail", "projectPath": root, "cwd": root, "title": "fixture",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{ "id": "tab", "harness": "codex", "transport": "experimentalCodexStdio", "permissionMode": "auto", "created": index::now() }]
+    })).unwrap();
+    index::save(&[session]).unwrap();
+    let observer = Arc::new(FailObserver(Mutex::new(Vec::new())));
+    let manager = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(256)),
+        observer.clone(),
+        Arc::new(Host::new()),
+        Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    let rt_arc = manager.runtime("stdio-fail", "tab").unwrap();
+    let mut engine = Stdio::new(root.to_string_lossy().into_owned(), String::new(), None, "auto".into(), None);
+    let _ = engine.start("run duty".into(), Vec::new()).unwrap();
+    let launch = engine.launch.clone();
+    {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.engine = Engine::CodexStdio(engine);
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    let sink = StdioSink {
+        manager: manager.clone(),
+        rt: rt_arc.clone(),
+        launch,
+        startup_stderr: Mutex::new("Error: 401 Unauthorized: token expired\n".into()),
+        startup_stderr_bytes: Mutex::new(40),
+    };
+    sink.stdout_closed(crate::harness::host::ReaderEnd::Eof);
+    {
+        let failed = observer.0.lock().unwrap();
+        assert_eq!(failed.len(), 1);
+        assert!(
+            failed[0].2.contains("401 Unauthorized"),
+            "stdout_closed should surface parsed startup stderr detail, got: {:?}",
+            failed[0].2
+        );
+    }
+
+    // 2. Startup thread failure (`prepare_codex_stdio` error) closes open turn and notifies automation_failed.
+    observer.0.lock().unwrap().clear();
+    let entry = index::get("stdio-fail").unwrap();
+    let tab = entry.tab("tab").unwrap().clone();
+    {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.recovery = None;
+        manager.start_codex_stdio(&mut rt, &rt_arc, &entry, &tab).unwrap();
+        let Engine::CodexStdio(engine) = &mut rt.engine else { unreachable!() };
+        let _ = engine.start("run duty".into(), Vec::new()).unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+        // Force prepare_codex_stdio to fail via accepting_work() on the background owner thread.
+        manager.shutting_down.store(true, Ordering::SeqCst);
+    }
+    let deadline = Instant::now() + WAIT;
+    while observer.0.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "startup failure never notified automation_failed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let failed = observer.0.lock().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].2.contains("stopping"), "unexpected detail: {:?}", failed[0].2);
+}

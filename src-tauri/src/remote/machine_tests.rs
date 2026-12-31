@@ -1492,5 +1492,42 @@ async fn a_one_root_runtime_has_no_machine_8() {
     terminals.kill_all();
 }
 
+/// Paired machines honor `pipelineOptions.autoMerge` on `session.create` instead
+/// of forcing `auto_merge: false` like cloud workspaces do.
+#[tokio::test(flavor = "multi_thread")]
+async fn machine_session_create_honors_pipeline_auto_merge() {
+    let m = machine_rpc();
+    let (dir, project_id) = project(&m.path("code"), "api");
+    crate::store::projects::mirror_issue_pipeline(
+        &dir.to_string_lossy(),
+        crate::store::projects::IssuePipelineSettings {
+            enabled: true,
+            auto_merge: Some(true),
+            trial: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (peer, _events, _hello) = computer(&m.rpc).await;
+    let created = call(
+        &m.rpc,
+        &peer,
+        "session.create",
+        json!({
+            "clientRequestId": "machine-auto-merge-1",
+            "projectId": project_id,
+            "agent": "claude",
+            "useWorktree": true,
+            "title": "Enable auto merge",
+            "pipeline": true,
+            "pipelineOptions": { "autoMerge": true, "resolveConflicts": false },
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created["pipeline"]["autoMerge"], true, "{created}");
+    assert_eq!(created["pipeline"]["resolveConflicts"], false, "{created}");
+}
+
 #[path = "automations_rpc_tests.rs"]
 mod automations;

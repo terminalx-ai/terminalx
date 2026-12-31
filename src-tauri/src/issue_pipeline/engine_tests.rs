@@ -192,6 +192,8 @@ struct World {
     asks_the_store: bool,
     /// Agents TerminalX stopped, with the note left in each transcript.
     stopped_agents: Vec<(String, String)>,
+    /// Pipeline helper tabs marked read when released.
+    marked_read: Vec<String>,
     /// What each conversation's agent left running, by [`key`]: it goes
     /// with the agent when that is stopped.
     background: BTreeMap<String, String>,
@@ -303,6 +305,7 @@ impl FakeHost {
             by_agent: BTreeSet::new(),
             asks_the_store: false,
             stopped_agents: Vec::new(),
+            marked_read: Vec::new(),
             background: BTreeMap::new(),
             carry: None,
             carry_asked: Vec::new(),
@@ -472,6 +475,10 @@ impl Host for FakeHost {
         world.background.remove(&key(who));
         world.stopped_agents.push((key(who), note.to_string()));
         Ok(AgentStop::Stopped)
+    }
+
+    fn mark_read(&self, who: &SessionRef) {
+        self.world().marked_read.push(key(who));
     }
 
     fn background_work(&self, who: &SessionRef) -> Option<String> {
@@ -7234,4 +7241,32 @@ fn a_run_on_the_projects_own_code_never_waits_for_what_its_agent_does_with_branc
         assert_eq!(run.merges().len(), 1, "{:?}", run.pipeline().events);
         assert!(run.pipeline().events.iter().all(|event| !event.message.starts_with(crate::outside_code::RUN_STOPPED)));
     }
+}
+
+#[test]
+fn releasing_a_finished_pipeline_marks_helper_tabs_read_while_keeping_the_author_unread() {
+    let host = FakeHost::new(&github_issue());
+    host.world().reviewer_tabs = true;
+    host.world().checks = vec![check("build", "failure")];
+    let run = Run::start_in(host, true);
+    let reviewer = run.to_review().reviewer.unwrap();
+    assert_eq!(reviewer.session_id, "author", "reviewer is a helper tab in the author session");
+    let stopped = run.reviewer(&reviewed_checks(C1, "merge", "not_run", "checks failed"));
+    assert!(matches!(stopped.reason, Some(StopReason::ChecksFailed { .. })));
+    // Both author and reviewer sit idle when the pull request is merged elsewhere.
+    run.host.agent(&author_tab(), false);
+    run.host.agent(&reviewer, false);
+    run.host.world().pr.as_mut().unwrap().state = "MERGED".into();
+    let merged = run.poll();
+    assert_eq!(merged.state, State::Merged);
+    assert_eq!(run.host.world().marked_read, vec![key(&reviewer)], "only helper tabs are marked read on release; author stays unread");
+
+    // A late reply from the reviewer after merge also marks the helper tab read.
+    let _ = run.reviewer(&reviewed(C1, "changes", HIGH));
+    assert_eq!(
+        run.host.world().marked_read,
+        vec![key(&reviewer), key(&reviewer)],
+        "ignored late helper reply keeps the helper tab marked read"
+    );
+    assert!(!run.host.world().marked_read.contains(&key(&author_tab())));
 }

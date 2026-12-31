@@ -240,6 +240,10 @@ pub trait Host: Send + Sync {
     fn stop_agent(&self, _who: &SessionRef, _note: &str) -> Result<AgentStop> {
         Ok(AgentStop::NotRunning)
     }
+    /// Clear unread status on a pipeline helper tab once the pipeline is done
+    /// with it, so a finished Autopilot session does not stay unread after the
+    /// author tab has been read.
+    fn mark_read(&self, _who: &SessionRef) {}
     /// What a conversation's agent left running that will wake it for
     /// another turn: a background command, monitor or agent it has not heard
     /// back from, a wakeup, a process it left behind (#696). `None` when it
@@ -1677,6 +1681,9 @@ impl Step<'_> {
                     if stop == AgentStop::Stopped {
                         stopped.push(the);
                     }
+                    if role != Role::Author {
+                        self.host.mark_read(&who);
+                    }
                     // One stopped here, waiting on its own checks (#753),
                     // has no turn left to end: after Stop too, the checkout
                     // is the person's now.
@@ -1753,14 +1760,25 @@ impl Step<'_> {
                     }
                     return Ok(());
                 }
-                Ok(AgentStop::Stopped) => " TerminalX stopped its agent.".to_string(),
-                Ok(AgentStop::NotRunning) => String::new(),
+                Ok(AgentStop::Stopped) => {
+                    if role != Role::Author {
+                        self.host.mark_read(who);
+                    }
+                    " TerminalX stopped its agent.".to_string()
+                }
+                Ok(AgentStop::NotRunning) => {
+                    if role != Role::Author {
+                        self.host.mark_read(who);
+                    }
+                    String::new()
+                }
                 Err(error) => format!(" Its agent could not be stopped: {error:#}"),
             };
             self.p.releasing.retain(|releasing| releasing != who);
             self.record("lateReply", format!("The {} replied {after}; its reply was ignored.{stopped}", role.label())).session_id = Some(who.session_id.clone());
         } else if role != Role::Author {
             // The author's conversation is a person's own again once its pipeline ends.
+            self.host.mark_read(who);
             let line = format!("The {} replied {after}; its reply was ignored.", role.label());
             if !self.p.events.last().is_some_and(|last| last.kind == "lateReply" && last.message == line) {
                 self.record("lateReply", line).session_id = Some(who.session_id.clone());

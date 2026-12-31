@@ -65,6 +65,28 @@ fn attachment_owner(peer: &Peer) -> String {
     peer.user_id.clone().unwrap_or_else(|| format!("device:{}", peer.device_id))
 }
 
+/// Attachment ids named by `session.create` (`composer/6`): accepts either
+/// bare id strings (`["att-1"]`) or `{ "id": "att-1" }` objects, checking the
+/// id format, uniqueness, and list cap.
+fn parse_create_attachment_ids(entries: Option<&[Value]>, max: usize) -> Option<Vec<String>> {
+    let Some(list) = entries else { return Some(Vec::new()) };
+    if list.len() > max {
+        return None;
+    }
+    let mut ids = Vec::with_capacity(list.len());
+    for entry in list {
+        let id = entry
+            .as_str()
+            .or_else(|| entry.get("id").and_then(Value::as_str))
+            .filter(|id| crate::cloud_agents::attachments::valid_id(id))?;
+        if ids.iter().any(|known| known == id) {
+            return None;
+        }
+        ids.push(id.to_string());
+    }
+    Some(ids)
+}
+
 /// `session.files`: how long a query may be, and how many hits it answers.
 const MAX_FILE_QUERY_BYTES: usize = 400;
 const DEFAULT_FILE_HITS: usize = 30;
@@ -2851,11 +2873,22 @@ impl WorkspaceRpc {
                 if params.get("cwd").is_some_and(|dir| !dir.is_null()) && !peer.granted("session-cwd/1") {
                     return Err(RpcError::new("capability_not_granted", "Launching a session in an explicit transferred checkout was not negotiated."));
                 }
+                let has_images = params.get("images").and_then(Value::as_array).is_some_and(|items| !items.is_empty());
+                let has_files = params.get("files").and_then(Value::as_array).is_some_and(|items| !items.is_empty());
+                if (has_images || has_files) && !peer.granted("composer/6") {
+                    return Err(RpcError::new("capability_not_granted", "Pre-start attachments were not negotiated."));
+                }
+                if has_images && !peer.granted("composer/3") {
+                    return Err(RpcError::new("capability_not_granted", "Image attachments were not negotiated."));
+                }
+                if has_files && !peer.granted("composer/4") {
+                    return Err(RpcError::new("capability_not_granted", "File attachments were not negotiated."));
+                }
                 // On a machine, refused here without `machine/1` or a project.
                 if self.is_machine() {
                     self.project(peer, &params)?;
                 }
-                self.session_create(params)
+                self.session_create(peer, params)
             },
             "session.close" => self.session_close(params),
             "session.send" if self.durable_command(peer, protocol::find_method("session.send").expect("session.send is a method")) => {
@@ -4513,7 +4546,7 @@ impl WorkspaceRpc {
         Ok(json!({ "session": session, "runningTabs": self.manager().map(|m| m.running_tabs()).unwrap_or_default() }))
     }
 
-    fn session_create(&self, params: Value) -> Result<Value, RpcError> {
+    fn session_create(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -4566,11 +4599,41 @@ impl WorkspaceRpc {
             /// Optional validated working directory inside the project or one of its git worktrees.
             #[serde(default)]
             cwd: Option<String>,
+            /// `composer/6`: uploaded image attachment IDs staged via `session.attach` before creation.
+            #[serde(default)]
+            images: Option<Vec<Value>>,
+            /// `composer/6`: uploaded file attachment IDs staged via `session.attach` before creation.
+            #[serde(default)]
+            files: Option<Vec<Value>>,
         }
         let mut p: Params = parse(params)?;
         let base_ref = p.base_ref.take().filter(|_| p.use_worktree).map(|base| check_base_ref(&base)).transpose()?;
         // A blank mode is no mode: the tab takes the default launch mode.
         p.mode = index::requested_mode(p.mode.take());
+        let image_ids = parse_create_attachment_ids(p.images.as_deref(), crate::cloud_agents::attachments::MAX_IMAGES)
+            .ok_or_else(|| RpcError::invalid("images is a list of at most 8 uploaded attachments"))?;
+        let file_ids = parse_create_attachment_ids(p.files.as_deref(), crate::cloud_agents::attachments::MAX_FILES)
+            .ok_or_else(|| RpcError::invalid("files is a list of uploaded attachments; with the images, at most 10"))?;
+        if image_ids.len() + file_ids.len() > crate::cloud_agents::attachments::MAX_FILES
+            || file_ids.iter().any(|id| image_ids.contains(id))
+        {
+            return Err(RpcError::invalid("files is a list of uploaded attachments; with the images, at most 10"));
+        }
+        let owner = attachment_owner(peer);
+        let images = if image_ids.is_empty() {
+            Vec::new()
+        } else {
+            self.agents()?.attachments.load(&owner, &image_ids).map_err(|_| {
+                RpcError::invalid("Not sent: an image of this message did not reach the workspace. Attach it and send again.")
+                    .with_data(json!({ "reason": "attachment-missing" }))
+            })?
+        };
+        if !file_ids.is_empty() {
+            self.agents()?.attachments.check_files(&owner, &file_ids).map_err(|_| {
+                RpcError::invalid(crate::cloud_agents::mailbox::FILE_MISSING_MESSAGE)
+                    .with_data(json!({ "reason": "attachment-missing" }))
+            })?;
+        }
         let manager = self.manager()?;
         self.check_new_tab(&p.agent, &p.model, p.mode.as_deref())?;
         if let Some(issue) = &p.issue {
@@ -4695,9 +4758,15 @@ impl WorkspaceRpc {
         let mut prompt = p.prompt.filter(|prompt| !prompt.trim().is_empty());
         let (mut pipeline, mut pipeline_note) = (Value::Null, Value::Null);
         if (p.issue.is_some() || p.pipeline == Some(true)) && p.pipeline != Some(false) {
+            let auto_merge = match self.scope {
+                // Paired/SSH machines merge with their own `gh`, honoring the project or request merge switch.
+                Scope::Machine { .. } => p.pipeline_options.as_ref().map(|options| options.auto_merge),
+                // Cloud VMs never merge automatically; a person merges from their own computer.
+                Scope::Workspace { .. } => Some(false),
+            };
             let started = self.pipeline_host().map_err(|error| anyhow::anyhow!(error.message)).and_then(|host| {
                 let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
-                    crate::issue_pipeline::Switches { auto_merge: Some(false), resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial), fix_checks: p.pipeline_options.as_ref().and_then(|options| options.fix_checks), standby: p.pipeline_options.as_ref().is_some_and(|options| options.standby), issue_kind: p.pipeline_options.as_ref().and_then(|options| options.issue_kind) },
+                    crate::issue_pipeline::Switches { auto_merge, resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial), fix_checks: p.pipeline_options.as_ref().and_then(|options| options.fix_checks), standby: p.pipeline_options.as_ref().is_some_and(|options| options.standby), issue_kind: p.pipeline_options.as_ref().and_then(|options| options.issue_kind) },
                     p.issue_body.as_deref(), &crate::issue_pipeline::SwitchActor::Person)?;
                 match p.pipeline_options.as_ref() {
                     Some(options) => crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts),
@@ -4723,14 +4792,55 @@ impl WorkspaceRpc {
             }
         }
         let mut start_error = None;
-        let outcome = match prompt {
-            Some(prompt) => match manager.send(&entry.id, &tab.id, prompt, Vec::new()) {
-                Ok(outcome) => Some(outcome),
+        let files = if file_ids.is_empty() {
+            Some(Vec::new())
+        } else {
+            use crate::cloud_agents::attachments::FilesError;
+            match self.agents()?.attachments.take_files(&owner, &entry.id, &file_ids) {
+                Ok(files) => Some(files),
                 Err(error) => {
-                    start_error = Some(self.session_start_failed(manager, &entry.id, &tab.id, &mut pipeline, error));
+                    if !image_ids.is_empty() {
+                        if let Ok(agents) = self.agents() {
+                            agents.attachments.remove_owned(&owner, &image_ids);
+                        }
+                    }
+                    let failure = match error {
+                        FilesError::Missing(_) => anyhow::anyhow!("{}", crate::cloud_agents::mailbox::FILE_MISSING_MESSAGE),
+                        FilesError::Failed(error) => error,
+                    };
+                    // The session/worktree already exists, so report `startError` and return `Ok`
+                    // so the session stays discoverable and cached for idempotent retries.
+                    start_error = Some(self.session_start_failed(manager, &entry.id, &tab.id, &mut pipeline, failure));
                     None
                 }
-            },
+            }
+        };
+        let outcome = match files {
+            Some(files) => {
+                let has_attachments = !images.is_empty() || !files.is_empty();
+                if prompt.is_some() || has_attachments {
+                    let text = prompt.unwrap_or_default();
+                    let sent = if has_attachments {
+                        manager.send_from_person(&entry.id, &tab.id, text, images, None, files, None)
+                    } else {
+                        manager.send(&entry.id, &tab.id, text, Vec::new())
+                    };
+                    if !image_ids.is_empty() {
+                        if let Ok(agents) = self.agents() {
+                            agents.attachments.remove_owned(&owner, &image_ids);
+                        }
+                    }
+                    match sent {
+                        Ok(outcome) => Some(outcome),
+                        Err(error) => {
+                            start_error = Some(self.session_start_failed(manager, &entry.id, &tab.id, &mut pipeline, error));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
             None => None,
         };
         let info = self.agents.get().and_then(|agents| {
@@ -7303,15 +7413,22 @@ impl WorkspaceRpc {
         Ok(json!({ "commands": commands, "restricted": restricted }))
     }
 
-    /// One part of an image the caller attaches to the message they are
-    /// about to send to an agent tab (`composer/3`, PRO-22). The image waits
-    /// in the runtime's private state until that message names it, and only
-    /// its uploader's message can. Needs what sending needs.
+    /// One part of an image or file the caller attaches to the message they are
+    /// about to send to an agent tab (`composer/3`, PRO-22; `composer/4`, PRO-407)
+    /// or to a session they are about to create (`composer/6`, omitting `sessionId`
+    /// and `tabId`). The upload waits in the runtime's private state until that
+    /// message or `session.create` names it, and only its uploader can use it.
     fn session_attach(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
-        let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
-        let tab_id = required_str(&params, "tabId")?;
-        if !session.tabs.iter().any(|tab| tab.id == tab_id) {
-            return Err(RpcError::not_found("no such tab"));
+        let has_session = params.get("sessionId").is_some_and(|value| !value.is_null());
+        let has_tab = params.get("tabId").is_some_and(|value| !value.is_null());
+        if has_session || has_tab {
+            let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
+            let tab_id = required_str(&params, "tabId")?;
+            if !session.tabs.iter().any(|tab| tab.id == tab_id) {
+                return Err(RpcError::not_found("no such tab"));
+            }
+        } else if !peer.granted("composer/6") {
+            return Err(RpcError::invalid("sessionId is required"));
         }
         // `kind: "file"` (`composer/4`, PRO-407): a file other than an image.
         let file = match params.get("kind").and_then(Value::as_str) {
@@ -7899,6 +8016,9 @@ impl WorkspaceRpc {
     fn session_mark_read(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let tab = self.visible_tab(peer, &params)?;
         self.manager()?.mark_read(&tab.session_id, &tab.tab_id).map_err(RpcError::internal)?;
+        if let Some(agents) = self.agents.get() {
+            agents.changed(Some(&tab.tab_id), false);
+        }
         Ok(json!({}))
     }
 

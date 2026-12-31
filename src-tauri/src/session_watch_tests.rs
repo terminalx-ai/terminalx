@@ -129,9 +129,14 @@ struct Observer {
     failed: Mutex<Vec<String>>,
     /// What the terminal showed when a message for it was held.
     held: Mutex<Vec<String>>,
+    /// Tab status notifications emitted by SessionManager.
+    statuses: Mutex<Vec<(String, TabStatus)>>,
 }
 
 impl SessionObserver for Observer {
+    fn tab_status(&self, key: String, status: TabStatus) {
+        self.statuses.lock().unwrap().push((key, status));
+    }
     fn interrupted(&self, _key: &str) {
         self.interrupts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -470,6 +475,7 @@ impl Rig {
             structured_bg_tasks: HashMap::new(),
             structured_active_subagents: HashSet::new(),
             structured_task_calls: HashMap::new(),
+            structured_seen_bg_calls: HashSet::new(),
             left_at: None,
             prepared_baseline: None,
             asker: Default::default(),
@@ -8246,4 +8252,210 @@ fn a_claude_in_a_terminal_set_to_bypass_starts_in_auto_as_root() {
         assert_eq!(rig.mode(), now_in(mode));
         assert_eq!(rig.notices().iter().any(|text| text == claude::root::NOTICE), !sandbox);
     }
+}
+
+#[test]
+fn stopping_a_cold_completed_tab_clears_persisted_unread_status() {
+    let rig = Rig::in_mode(CliKind::Claude, "auto");
+    index::update_tab(SESSION, TAB, |tab| {
+        tab.status = TabStatus::Completed;
+        Ok(())
+    })
+    .unwrap();
+    // Drop the warm runtime so stop() must cold-load TabRuntime from sessions.json.
+    rig.manager.tabs.lock().unwrap().remove(&key_of(SESSION, TAB));
+
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert_eq!(rig.tab().status, TabStatus::Idle, "persisted Completed status must clear to Idle on stop");
+    let loaded = rig.manager.tabs.lock().unwrap().get(&key_of(SESSION, TAB)).cloned().unwrap();
+    assert_eq!(loaded.lock().unwrap().status, TabStatus::Idle);
+}
+
+#[test]
+fn structured_aborted_turn_and_idle_provider_exit_stay_idle() {
+    use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
+    let (rig, engine) = Rig::chatting("opus");
+    let streamed = Mutex::new(String::new());
+    let hear = |event: StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+
+    // An aborted structured turn settles to Idle rather than Completed (unread).
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    hear(StructuredEvent::TurnCompleted {
+        turn_id: Some("t1".into()),
+        status: StructuredTurnStatus::Interrupted,
+        final_text: None,
+        usage: None,
+    });
+    assert_eq!(rig.status(), TabStatus::Idle);
+    assert_eq!(rig.tab().status, TabStatus::Idle);
+
+    // Once the tab is already Idle with no open turn, a later provider exit must
+    // not flip it back to Completed (unread).
+    hear(StructuredEvent::ProviderExited { code: Some(1), stderr: "eof".into() });
+    assert_eq!(rig.status(), TabStatus::Idle);
+    assert_eq!(rig.tab().status, TabStatus::Idle);
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn hook_opened_turns_close_on_stop_and_late_post_tool_use_does_not_reopen_them() {
+    for opener in ["UserPromptSubmit", "PreToolUse"] {
+        let rig = Rig::new();
+        assert!(!rig.turn_open());
+        match opener {
+            "UserPromptSubmit" => rig.hook("UserPromptSubmit", json!({ "prompt": "check status" })),
+            _ => rig.hook("PreToolUse", json!({ "tool_name": "Bash", "tool_input": { "command": "ls" } })),
+        }
+        assert!(rig.turn_open(), "{opener} should open a turn");
+        assert_eq!(rig.status(), TabStatus::InProgress, "{opener}");
+
+        // The Stop hook must be able to take the TurnTail latch and close the turn.
+        rig.hook("Stop", json!({ "last_assistant_message": "All done." }));
+        assert!(!rig.turn_open(), "{opener}: Stop must close the hook-opened turn");
+        assert_eq!(rig.status(), TabStatus::Completed, "{opener}");
+        assert_eq!(rig.observer.completed.lock().unwrap().len(), 1, "{opener}");
+
+        // A late PostToolUse after Stop must not reopen the closed turn or flip back to InProgress.
+        rig.hook("PostToolUse", json!({ "tool_name": "Bash" }));
+        assert!(!rig.turn_open(), "{opener}: late PostToolUse must not reopen turn");
+        assert_eq!(rig.status(), TabStatus::Completed, "{opener}: late PostToolUse must not restore InProgress");
+    }
+}
+
+#[test]
+fn transcript_turn_completed_in_pump_notifies_automation_observer() {
+    let rig = Rig::working(CliKind::Claude);
+    // Append an assistant reply followed by Claude's transcript abort/completion boundary
+    // so pump() closes the open turn before any Stop hook arrives.
+    rig.append(&format!(
+        "{}\n",
+        json!({
+            "type": "assistant",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Finished from transcript." }] }
+        })
+    ));
+    rig.append(&format!(
+        "{}\n",
+        json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{ "type": "text", "text": "[Request interrupted by user]" }] }
+        })
+    ));
+    assert!(!rig.turn_open(), "transcript TurnCompleted closes the open turn");
+    assert_eq!(
+        *rig.observer.failed.lock().unwrap(),
+        vec!["The automation turn was interrupted.".to_string()],
+        "pump() closing an open turn must notify the automation observer"
+    );
+    // A subsequent Stop hook must not notify a second time.
+    rig.hook("Stop", json!({ "last_assistant_message": "Finished from transcript." }));
+    assert!(rig.observer.completed.lock().unwrap().is_empty());
+    assert_eq!(rig.observer.failed.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn duplicate_structured_tool_use_does_not_reinsert_completed_background_task_and_stop_clears_provisional_tasks() {
+    use crate::structured_chat::provider::{StructuredEvent, ToolCallStatus};
+    let (rig, engine) = Rig::chatting("opus");
+    let streamed = Mutex::new(String::new());
+    let hear = |event: StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+
+    let bg_tool = StructuredEvent::ToolUse {
+        call_id: "toolu_bg_1".into(),
+        name: "Bash".into(),
+        input: json!({ "command": "sleep 5", "run_in_background": true }),
+        status: ToolCallStatus::Running,
+    };
+    hear(bg_tool.clone());
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks.len(), 1);
+    assert_eq!(rig.rt.lock().unwrap().last_background_tasks.len(), 1);
+
+    // Promote and complete the background task via BackgroundTask events.
+    hear(StructuredEvent::BackgroundTask {
+        task_id: "task_1".into(),
+        tool_use_id: Some("toolu_bg_1".into()),
+        running: true,
+        label: Some("sleep 5".into()),
+        output_file: None,
+    });
+    hear(StructuredEvent::BackgroundTask {
+        task_id: "task_1".into(),
+        tool_use_id: Some("toolu_bg_1".into()),
+        running: false,
+        label: Some("sleep 5".into()),
+        output_file: None,
+    });
+    assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
+    assert!(rig.rt.lock().unwrap().last_background_tasks.is_empty());
+
+    // A duplicate ToolUse with the same call_id must not re-insert the completed task.
+    hear(bg_tool);
+    assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
+    assert!(rig.rt.lock().unwrap().last_background_tasks.is_empty());
+
+    // A fresh provisional background task is cleared cleanly on stop().
+    hear(StructuredEvent::ToolUse {
+        call_id: "toolu_bg_2".into(),
+        name: "Monitor".into(),
+        input: json!({ "description": "Watch build" }),
+        status: ToolCallStatus::Running,
+    });
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks.len(), 1);
+    assert_eq!(rig.rt.lock().unwrap().last_background_tasks.len(), 1);
+
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
+    assert!(rig.rt.lock().unwrap().last_background_tasks.is_empty());
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn clearing_deferred_status_reconciles_stale_in_progress_on_cold_and_warm_tabs() {
+    // 1. A cold tab already loaded into self.tabs (rt.status == Idle in memory,
+    //    stale TabStatus::InProgress on disk) must still clear disk to Completed.
+    let rig = Rig::in_mode(CliKind::Claude, "auto");
+    index::update_tab(SESSION, TAB, |tab| {
+        tab.status = TabStatus::InProgress;
+        Ok(())
+    })
+    .unwrap();
+    rig.manager.tabs.lock().unwrap().remove(&key_of(SESSION, TAB));
+    let loaded = rig.manager.runtime(SESSION, TAB).unwrap();
+    assert_eq!(loaded.lock().unwrap().status, TabStatus::Idle, "cold runtime starts Idle for stale InProgress");
+    assert_eq!(rig.tab().status, TabStatus::InProgress, "disk still holds stale InProgress before reconciliation");
+
+    rig.observer.statuses.lock().unwrap().clear();
+    rig.manager.automation_deferred_status(SESSION, TAB, false);
+    assert_eq!(rig.tab().status, TabStatus::Completed, "warm branch must clear stale disk InProgress");
+    assert_eq!(loaded.lock().unwrap().status, TabStatus::Completed);
+    assert_eq!(
+        *rig.observer.statuses.lock().unwrap(),
+        vec![(key_of(SESSION, TAB), TabStatus::Completed)],
+        "clearing stale InProgress emits tab_status once"
+    );
+
+    // 2. Cold branch (not in self.tabs) emits only when status actually changed on disk.
+    rig.manager.tabs.lock().unwrap().remove(&key_of(SESSION, TAB));
+    rig.observer.statuses.lock().unwrap().clear();
+    rig.manager.automation_deferred_status(SESSION, TAB, false);
+    assert!(
+        rig.observer.statuses.lock().unwrap().is_empty(),
+        "already-Completed cold tab must not emit a redundant tab_status"
+    );
+
+    index::update_tab(SESSION, TAB, |tab| {
+        tab.status = TabStatus::InProgress;
+        Ok(())
+    })
+    .unwrap();
+    rig.manager.automation_deferred_status(SESSION, TAB, false);
+    assert_eq!(rig.tab().status, TabStatus::Completed);
+    assert_eq!(
+        *rig.observer.statuses.lock().unwrap(),
+        vec![(key_of(SESSION, TAB), TabStatus::Completed)]
+    );
 }

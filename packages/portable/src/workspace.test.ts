@@ -2117,4 +2117,74 @@ describe("transfer/1: bidirectional project transfer RPC methods", () => {
     expect(old.sent).toHaveLength(0);
     older.close();
   });
+
+  it("composer/6: stages pre-session attachments via attachPart and sends images/files on createAgentTab", async () => {
+    const runtime = new FakeRuntime();
+    const send = runtime.send.bind(runtime);
+    runtime.send = (frame) => {
+      if (frame.method === "session.attach") {
+        runtime.sent.push(frame);
+        const params = (frame.params ?? {}) as { attachmentId: string; last: boolean };
+        queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { attachmentId: params.attachmentId, size: 3, complete: params.last } }));
+        return true;
+      }
+      if (frame.method === "session.create") {
+        runtime.sent.push(frame);
+        queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { sessionId: "s-pre", tabId: "t-pre" } }));
+        return true;
+      }
+      return send(frame);
+    };
+    const client = new WorkspaceRpcClient(runtime, ids);
+    runtime.connect(WORKSPACE_CAPABILITIES);
+    expect(client.hasCapability("composer/6")).toBe(true);
+
+    const attached = await client.attachPart({
+      attachmentId: "pre-img-01",
+      mediaType: "image/png",
+      name: "shot.png",
+      offset: 0,
+      data: "YWJj",
+      last: true,
+    });
+    expect(attached).toEqual({ attachmentId: "pre-img-01", size: 3, complete: true });
+    const attachParams = runtime.sent.find((frame) => frame.method === "session.attach")!.params as Record<string, unknown>;
+    expect(attachParams).not.toHaveProperty("sessionId");
+    expect(attachParams).not.toHaveProperty("tabId");
+
+    await expect(client.createAgentTab({ agent: "claude", images: ["pre-img-01"], files: [] })).resolves.toEqual({ sessionId: "s-pre", tabId: "t-pre" });
+    const createParams = runtime.sent.find((frame) => frame.method === "session.create")!.params as Record<string, unknown>;
+    expect(createParams).toMatchObject({ agent: "claude", images: ["pre-img-01"] });
+    expect(createParams).not.toHaveProperty("files");
+    client.close();
+
+    const old = new FakeRuntime();
+    const older = new WorkspaceRpcClient(old, ids);
+    old.connect(["session/1", "composer/3", "composer/4"]);
+    expect(older.hasCapability("composer/6")).toBe(false);
+    expect(() =>
+      older.attachPart({ attachmentId: "pre-img-02", mediaType: "image/png", offset: 0, data: "YWJj", last: true }),
+    ).toThrow(WorkspaceRpcError);
+    expect(() =>
+      older.attachPart({ sessionId: "s1", attachmentId: "pre-img-03", mediaType: "image/png", offset: 0, data: "YWJj", last: true }),
+    ).toThrow(WorkspaceRpcError);
+    expect(() =>
+      older.createAgentTab({ agent: "claude", images: ["pre-img-02"] }),
+    ).toThrow(WorkspaceRpcError);
+    expect(old.sent).toHaveLength(0);
+    older.close();
+
+    // Symmetric composer/3 gate: composer/6 without composer/3 still refuses image uploads and creates.
+    const noImageCap = new FakeRuntime();
+    const noImageClient = new WorkspaceRpcClient(noImageCap, ids);
+    noImageCap.connect(["session/1", "composer/6"]);
+    expect(() =>
+      noImageClient.attachPart({ attachmentId: "pre-img-04", mediaType: "image/png", offset: 0, data: "YWJj", last: true }),
+    ).toThrow(WorkspaceRpcError);
+    expect(() =>
+      noImageClient.createAgentTab({ agent: "claude", images: ["pre-img-04"] }),
+    ).toThrow(WorkspaceRpcError);
+    expect(noImageCap.sent).toHaveLength(0);
+    noImageClient.close();
+  });
 });
