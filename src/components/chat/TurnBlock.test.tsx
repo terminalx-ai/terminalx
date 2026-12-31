@@ -494,25 +494,13 @@ describe("a settled turn's header and footer", () => {
     expect(footerOf(new Date())).toMatch(/^\d{1,2}:\d{2}/);
   });
 
-  it.each([["aborted", "Stopped after 14s"], ["failed", "Failed after 14s"]] as const)("says once, in the head, that a turn %s, and leaves the time in the footer", (status, words) => {
+  it("says a stopped or failed turn plainly in the footer", () => {
     setPrefs({ foldToolCalls: true });
-    const { container } = render(<TurnBlock turn={worked(status)} sessionId="s" stream={[]} working={false} />);
-    expect(screen.getByTestId("turn-fold").textContent).toContain(words);
-    expect(container.textContent!.split(words)).toHaveLength(2);
-    const footer = screen.getByTestId("turn-footer");
-    expect(within(footer).getByRole("button", { name: /^Turn details: Oct 3(, 2026)?, \d{1,2}:\d{2}/ })).toBeDefined();
-    expect(footer.querySelector("[data-status-pinwheel]")).toBeNull();
-  });
-
-  it("still says in the footer that a turn stopped when its head only says how long it thought", () => {
-    setPrefs({ foldToolCalls: true });
-    const value = { ...turn([]), completed: { status: "aborted", ts: "2026-10-03T00:01:00Z", durationMs: 9_000 }, toolCount: 0, editedFiles: 0, work: [
-      { kind: "reasoning", key: "r1", seq: 2, text: "Check edge cases first.", durationMs: 9_000 },
-      { kind: "text", key: "a2", seq: 3, text: "Half of it." },
-    ] } as unknown as Turn;
-    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
-    expect(screen.getByTestId("turn-fold").textContent).toBe("Thought for 9s");
-    expect(screen.getByTestId("turn-footer").textContent).toContain("Stopped after 9s");
+    render(<TurnBlock turn={worked("aborted")} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getByTestId("turn-footer").textContent).toContain("Stopped after 14s");
+    cleanup();
+    render(<TurnBlock turn={worked("failed")} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getByTestId("turn-footer").textContent).toContain("Failed after 14s");
   });
 
   it("says a /clear that ran cleared the conversation, not how long it worked (#1498)", () => {
@@ -646,15 +634,6 @@ describe("a settled turn's header and footer", () => {
       expect(screen.getByTestId("turn-footer").textContent).toMatch(/\d{1,2}:\d{2}/);
       rerender(<TurnBlock turn={ended("aborted")} sessionId="s" stream={[]} working={false} />);
       expect(shown()).toEqual(["00:01:00", "00:05:00"]);
-    });
-
-    it("is said once when the turn was stopped in the minute of its last words", () => {
-      const stopped = (at: string) => ({ ...working([text("a2", "00:01:00"), text("a3", "00:05:10")]), live: false, completed: { status: "aborted", ts: at, seq: 9 } }) as unknown as Turn;
-      const { rerender } = render(<TurnBlock turn={stopped("2026-10-03T00:05:40Z")} sessionId="s" stream={[]} working={false} />);
-      expect(shown()).toEqual(["00:01:00"]);
-      expect(screen.getByTestId("turn-footer").textContent).toMatch(/\d{1,2}:\d{2}/);
-      rerender(<TurnBlock turn={stopped("2026-10-03T00:06:00Z")} sessionId="s" stream={[]} working={false} />);
-      expect(shown()).toEqual(["00:01:00", "00:05:10"]);
     });
   });
 });

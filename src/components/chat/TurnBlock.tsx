@@ -912,7 +912,7 @@ function TurnBody({
 
       {prefs.turnChanges && turn.completed && <TurnChanges key={`${sessionId}:${checkpointTabId ?? ""}:${turn.checkpointSeq ?? turn.seq}`} changes={changes} cwd={cwd} linkContext={linkContext} turnPrompt={turn.prompt?.text} checkpoint={checkpointTabId ? { sessionId, tabId: checkpointTabId, seq: turn.checkpointSeq ?? turn.seq, api: checkpoints } : undefined} range={turn.prompt?.baseline && turn.completed.head ? { base: turn.prompt.baseline, head: turn.completed.head } : null} />}
 
-      {!isStandaloneCancelledTaskTurn && (turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} headLine={foldable ? summarize(turn) : null} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
+      {!isStandaloneCancelledTaskTurn && (turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} hasWorkedHeader={foldable} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
         unavailable={{ fork: forkUnavailable, reset: resetUnavailable, secondOpinion: turn.completed && !turn.live ? secondOpinionUnavailable : undefined }} />}
       </div>
     </div>
@@ -1625,10 +1625,9 @@ function OutcomeIcon({ tone }: { tone: Outcome["tone"] }) {
  * and output speed (PRO-378), a copy of the answer, read aloud on hover, a "…" menu with what can be done from this
  * turn (PRO-379), and a second opinion.
  */
-function TurnFooter({ showSecondOpinionButton, headLine, turn, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
+function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
   showSecondOpinionButton: boolean;
-  /** What the line above the reply says of the turn; null for a turn with no such line. */
-  headLine: string | null;
+  hasWorkedHeader: boolean;
   turn: Turn;
   sessionId: string;
   tabId?: string;
@@ -1668,10 +1667,9 @@ function TurnFooter({ showSecondOpinionButton, headLine, turn, sessionId, tabId,
   const ended = messageTime(turn.completed?.ts ?? ts);
   if (!messageTime(ts) && !outcome && !text && !turn.completed && !onSecondOpinion && !onReset) return null;
   const quiet = outcome?.tone === "ok";
-  // The head has said how it ended, so the foot does not say it again. A head that counts or thought ("Thought for 4s") has not.
-  const saidInHead = headLine !== null && !!outcome && (quiet || headLine.includes(outcome.label));
+  const suppressWorkedLabel = hasWorkedHeader && quiet;
   const outcomePart = outcome
-    ? saidInHead
+    ? suppressWorkedLabel
       ? null
       : quiet
         ? outcome.word === "Conversation cleared"
@@ -1681,15 +1679,15 @@ function TurnFooter({ showSecondOpinionButton, headLine, turn, sessionId, tabId,
     : null;
   // The card above has said that it failed, when and why; here it is only the way to the details.
   const saidAbove = outcome?.tone === "failed" && failureOf(turn) !== null;
-  const label = saidAbove ? "Details" : [outcomePart, ended ? shownTime(ended) : null].filter(Boolean).join(" · ") || (settled ? "Details" : "");
+  const label = saidAbove ? "Details" : [outcomePart, ended ? shownTime(ended) : null].filter(Boolean).join(" · ") || (settled && quiet ? "Details" : "");
   const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
   return (
     <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-faint" data-testid="turn-footer">
       {settled ? (
         <TurnDetailsPopover turn={turn} fallback={fallback} label={label}>
-          {outcome && !quiet && !saidAbove && !saidInHead && <OutcomeIcon tone={outcome.tone} />}
-          <span className={cn("tabular-nums", outcome?.tone === "failed" && !saidAbove && !saidInHead && "text-destructive")}>{label}</span>
+          {outcome && !quiet && !saidAbove && <OutcomeIcon tone={outcome.tone} />}
+          <span className={cn("tabular-nums", outcome?.tone === "failed" && !saidAbove && "text-destructive")}>{label}</span>
         </TurnDetailsPopover>
       ) : (
         <MessageTime ts={ts} inline />
@@ -2625,12 +2623,11 @@ function ReaderMessageBody({
 
 /**
  * Which of the agent's messages say when they were written. Of several within one minute the last says it for all, and
- * the footer says it for the answer of a turn that ended well, or was stopped in the very minute of its last words.
+ * the footer says it for the answer of a turn that ended well.
  */
 function repliesWithTime(turn: Turn, shown: (item: Extract<WorkItem, { kind: "text" }>) => boolean): ReadonlySet<string> {
   const timed = new Set<string>();
   const footerSaysIt = turn.completed ? turn.completed.status === "ok" : !turn.live;
-  const stoppedAt = turn.completed?.status === "aborted" ? messageTime(turn.completed.ts)?.iso.slice(0, 16) : undefined;
   let nextMinute: string | null = null;
   let last = true;
   for (let i = turn.work.length - 1; i >= 0; i--) {
@@ -2639,7 +2636,7 @@ function repliesWithTime(turn: Turn, shown: (item: Extract<WorkItem, { kind: "te
     if (item.kind === "message") nextMinute = null;
     if (item.kind !== "text" || !shown(item)) continue;
     const minute = messageTime(item.messageTs)?.iso.slice(0, 16) ?? null;
-    if (minute && minute !== nextMinute && !(last && (footerSaysIt || minute === stoppedAt))) timed.add(item.key);
+    if (minute && minute !== nextMinute && !(last && footerSaysIt)) timed.add(item.key);
     nextMinute = minute;
     last = false;
   }
