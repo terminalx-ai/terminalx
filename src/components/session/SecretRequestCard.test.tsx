@@ -26,7 +26,7 @@ function detail(label: string): HTMLElement {
 }
 
 describe("SecretRequestCard", () => {
-  it("renders op:// reference, target env var, command, reason, and Hidden from agent context badge", () => {
+  it("renders op:// reference, target env var, command, reason, and that the secret is not shown", () => {
     render(
       <SecretRequestCard
         request={baseRequest}
@@ -42,7 +42,7 @@ describe("SecretRequestCard", () => {
     expect(detail("Reason").textContent).toBe(baseRequest.reason);
     expect(detail("Requesting agent").textContent).toBe("Claude Code");
     expect(screen.getByTestId("secret-context-badge").textContent).toContain(
-      "Hidden from agent context",
+      "Not shown in the chat",
     );
     expect(screen.getByRole("status").textContent).toBe("Waiting for approval");
   });
@@ -145,6 +145,24 @@ describe("SecretRequestCard", () => {
     expect(screen.getByText(/invalid or protected/i)).toBeTruthy();
   });
 
+  it("asks only while the request is open, and says what approving does only then", () => {
+    const { container, rerender } = render(<SecretRequestCard request={baseRequest} state="pending" />);
+    const heading = () => screen.getByRole("heading", { level: 3 }).textContent;
+    expect(heading()).toBe("Approve this secret request?");
+    expect(container.textContent).toContain("when you start it again within 5 minutes.");
+    rerender(<SecretRequestCard request={baseRequest} state="approved" />);
+    expect(heading()).toBe("Secret request");
+    expect(container.textContent).not.toContain("5 minutes");
+    expect(container.textContent).toContain("TerminalX does not show the secret, and puts [REDACTED] in its place");
+    for (const state of ["denied", "expired"] as const) {
+      rerender(<SecretRequestCard request={baseRequest} state={state} />);
+      expect(heading()).toBe("Secret request");
+      expect(container.textContent).not.toMatch(/5 minutes|REDACTED/);
+      const describedBy = screen.getByRole("region").getAttribute("aria-describedby");
+      expect(describedBy === null || document.getElementById(describedBy)).toBeTruthy();
+    }
+  });
+
   it("exposes accessible landmarks, unique ids, non-pending states, and escapes untrusted control/bidi characters", () => {
     const unsafe = "deploy\x1b[31m\u202eevil";
     const { container } = render(
@@ -166,7 +184,7 @@ describe("SecretRequestCard", () => {
     expect(new Set(labelledBy).size).toBe(2);
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(screen.getAllByRole("status").map((el) => el.textContent)).toEqual([
-      "Approved — bound for isolated child env injection",
+      "Approved",
       "Unavailable",
     ]);
     expect(container.textContent).not.toMatch(/[\x00-\x1f\u202e]/);

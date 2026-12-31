@@ -89,7 +89,8 @@ export interface SessionStoreState {
   /** A keyboard request to show Start from in the new-session form. */
   startFromRequest: number;
   /** One-shot prompt draft handed to NewSessionView (e.g. from Automations); consumed once and cleared on navigation away. */
-  newSessionPrompt: { text: string; nonce: number } | null;
+  /** `team`: opened with Team mode on. The command goes in front of what the box already holds; nothing in it is replaced. */
+  newSessionPrompt: { text: string; nonce: number; team?: true } | null;
   /** Personal local section chosen from its header; cleared on leaving the composer. */
   newSessionSectionId: string | null;
   /**
@@ -898,6 +899,8 @@ export interface OpenNewSessionPromptOptions {
   chat?: boolean;
   /** Open as an overlay dialog over the current view instead of full-screen New Session. */
   modal?: boolean;
+  /** Open with Team mode on (see `openNewTeam`). */
+  team?: boolean;
 }
 
 /**
@@ -907,7 +910,7 @@ export interface OpenNewSessionPromptOptions {
  */
 export function openNewSessionWithPrompt(prompt: string, options?: OpenNewSessionPromptOptions) {
   const back = options?.modal ? returnHere() : null;
-  const newSessionPrompt = { text: prompt, nonce: ++newSessionPromptNonce };
+  const newSessionPrompt = { text: prompt, nonce: ++newSessionPromptNonce, ...(options?.team ? { team: true as const } : {}) };
   if (options?.projectPath) {
     focusProject(options.projectPath, {
       newSessionReturn: back,
@@ -937,6 +940,11 @@ export function openNewSessionWithPrompt(prompt: string, options?: OpenNewSessio
     selectedAutomationId: null,
     navigationVersion: state.navigationVersion + 1,
   });
+}
+
+/** The new-session page with Team mode on: what "New team" does in the command palette. */
+export function openNewTeam() {
+  openNewSessionWithPrompt("/swarm ", { team: true });
 }
 
 /** Mark the pending one-shot new-session prompt draft as consumed once NewSessionView applies it. */
@@ -1194,6 +1202,17 @@ export function startIdleArchive() {
 export async function pinSession(id: string, pinned: boolean) {
   await api.setSessionPinned(id, pinned);
   patchSession(id, { pinned });
+}
+
+/** Leave a chat out of the sidebar until `until`, or, without a time, until it wants the person. */
+export async function setSessionAside(id: string, until: string | null) {
+  await api.setSessionSetAside(id, true, until);
+  patchSession(id, { setAside: { until, at: new Date().toISOString() } });
+}
+
+export async function bringSessionBack(id: string) {
+  await api.setSessionSetAside(id, false, null);
+  patchSession(id, { setAside: null });
 }
 
 export async function renameSession(id: string, title: string) {

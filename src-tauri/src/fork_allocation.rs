@@ -147,7 +147,7 @@ mod tests {
             worktree_name: None, branch: Some("main".into()), base_ref: None, worktree_base: None,
             worktree_removed: false, removed_workspace: None, issue: None, issue_work: Default::default(),
             automation: None, title: "source".into(), created: "now".into(), modified: "now".into(),
-            archived: false, archive: Default::default(), pinned: false, manual_status: Default::default(),
+            archived: false, archive: Default::default(), pinned: false, manual_status: Default::default(), set_aside: None,
             tabs: vec![], active_tab: None, link: None, parent: None, unknown: Default::default(),
         };
         crate::store::index::save(&[source]).unwrap();

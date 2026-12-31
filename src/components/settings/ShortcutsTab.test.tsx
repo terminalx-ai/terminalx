@@ -44,7 +44,7 @@ describe("Settings → Shortcuts", () => {
     // Ctrl+Shift+X stays with Fix failing CI checks; the Git button's step has no default of its own.
     expect(within(row("git.fixChecks")).getByRole("button", { name: "Fix checks: no shortcut. Set one" })).toBeTruthy();
     expect(within(row("app.commandPalette")).getByRole("button", { name: "Command palette: Ctrl+K. Change" })).toBeTruthy();
-    expect(within(row("session.interrupt")).getByRole("button", { name: "Interrupt the running turn: Esc. Change" })).toBeTruthy();
+    expect(within(row("session.interrupt")).getByRole("button", { name: "Stop the running turn: Esc. Change" })).toBeTruthy();
     // Ending the agent's process has no keys until the reader gives it some (#427).
     expect(within(row("session.stop")).getByRole("button", { name: "Stop the session (ends the agent's process): no shortcut. Set one" })).toBeTruthy();
     expect(within(row("composer.sendAlternate")).getByRole("button", { name: "Send the other way (hold or interrupt): Ctrl+⏎. Change" })).toBeTruthy();

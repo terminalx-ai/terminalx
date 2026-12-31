@@ -995,8 +995,8 @@ export function RightPanelNewTabHub({
                     <button
                       type="button"
                       data-testid={`hub-task-kill-${task.id}`}
-                      aria-label={`Kill ${task.label}`}
-                      title="Kill background task"
+                      aria-label={`Stop ${task.label}`}
+                      title="Stop background task"
                       onClick={(event) => {
                         event.stopPropagation();
                         onKillBackgroundTask(task);

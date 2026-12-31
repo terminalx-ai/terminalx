@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { secretStoreShort } from "@/lib/platform";
 import { invalidateMcpStatus } from "@/lib/startupCache";
 
 export type McpGatewayMode = "local" | "self_hosted" | "cloud";
@@ -129,7 +130,7 @@ export function validateGatewayEndpointUrl(rawUrl: string, mode: McpGatewayMode)
     return "Enter a valid URL (for example http://127.0.0.1:4788/mcp or https://gateway.example.com/mcp).";
   }
   if (parsed.username || parsed.password) {
-    return "Do not embed credentials in the URL. Store tokens in the OS Keychain instead.";
+    return `Do not put a password or token in the address. Keep it in ${secretStoreShort} instead.`;
   }
   if (!parsed.hostname) return "Endpoint URL must include a host.";
   if (mode === "local") {

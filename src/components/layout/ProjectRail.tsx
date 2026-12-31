@@ -1,7 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionRowData } from "./SessionRowExtras";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { CalendarClock, CircleDot, Cloud, Folder, Home, Layers, Plus, Puzzle, Search } from "@/icons";
+import { CalendarClock, CircleDot, Cloud, Folder, Home, Layers, LayoutList, Plus, Puzzle, Search } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -262,7 +262,7 @@ export function AppDestinations({
   const active = onNavView ? store.view : null;
   const newSession = { id: "new", label: "New session", shortcut: "app.newSession", kbd: true, primary: true, icon: <Plus />, onOpen: onNewSession } satisfies Destination;
   const home = { id: "home", label: "Home", shortcut: "app.home", kbd: true, icon: <Home />, onOpen: onOpenHome } satisfies Destination;
-  const overview = { id: "agents", label: "Overview", shortcut: "app.agentDashboard", kbd: true, icon: <Home />, onOpen: onOpenAgents, ...dashboardStatus(dashboardBuckets) } satisfies Destination;
+  const overview = { id: "agents", label: "Overview", shortcut: "app.agentDashboard", kbd: true, icon: <LayoutList />, onOpen: onOpenAgents, ...dashboardStatus(dashboardBuckets) } satisfies Destination;
   const portfolio: Destination = {
     id: "portfolio",
     label: "Portfolio",

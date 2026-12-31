@@ -7,6 +7,7 @@ import { noteLocalComposerProgress } from "./composerSends";
 import { refreshSessionRowSoon, syncSessionTabStatus } from "./sessionRowStatus";
 import { onAppResume } from "@/lib/appResume";
 import { noteUnsaved } from "@/lib/unsavedChats";
+import { notifyReviewsChanged } from "@/lib/reviewComments";
 import { contextMaxForUsage, type AgentEvent, type BlockRef, type LiveText } from "@/types/events";
 import { replaceUsageEventInPlace } from "@terminalx/portable/transcript";
 import type { SessionEntry, TabStatus } from "@/types/session";
@@ -639,6 +640,8 @@ export function applyEvent(ev: AgentEvent) {
   ) {
     refreshSessionRowSoon(ev.sessionId);
   }
+  // The answer is saved before this is sent, so whatever shows the comment reads it again now.
+  if (p.type === "tool_call_started" && p.name === "terminalx.review.answer") notifyReviewsChanged();
   if (p.type === "delta" && p.delta !== "unsaved") {
     if (ev.subagent) {
       if (progressed) touch(k);

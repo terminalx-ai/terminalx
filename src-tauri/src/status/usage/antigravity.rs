@@ -717,7 +717,7 @@ fn stage_isolated_usage_home(profile: &Path) -> PathBuf {
 }
 
 fn build_agy_usage_command(binary: &Path, key: &str, mode: AgyUsageMode) -> Command {
-    let mut cmd = Command::new(binary);
+    let mut cmd = crate::binpath::command_for(binary);
     match mode {
         AgyUsageMode::SubcommandJson => {
             cmd.args(["usage", "--json"]);

@@ -2360,7 +2360,7 @@ describe("mid-turn inline re-auth recovery and usage-limit auto-resume chip on F
     );
 
     const chip = screen.getByTestId("turn-failure-auto-resume");
-    expect(chip.textContent).toContain("Auto-resuming in");
+    expect(chip.textContent).toMatch(/Goes on at \d{1,2}:\d{2}/);
     fireEvent.click(screen.getByTestId("turn-auto-resume-snooze"));
     expect(onSnooze).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByTestId("turn-auto-resume-cancel"));

@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -417,7 +416,7 @@ fn run_with_program(
     let marker = uuid::Uuid::new_v4().simple().to_string();
     let folder =
         tempfile::tempdir().map_err(|_| "Could not create an isolated working folder.".to_string())?;
-    let mut command = Command::new(program);
+    let mut command = crate::binpath::command_for(program);
     let args = match provider {
         SideQuestionProvider::Claude => claude_arguments(model),
         SideQuestionProvider::Codex => codex_arguments(model),

@@ -19,7 +19,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -267,7 +267,7 @@ pub fn run_helper(program: &Path, cwd: &Path, timeout: Duration) -> Result<Zeroi
             return Err("helper-not-executable");
         }
     }
-    let mut command = Command::new(program);
+    let mut command = crate::binpath::command_for(program);
     command.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     for name in AGENT_CREDENTIAL_ENV {
         command.env_remove(name);

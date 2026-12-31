@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -87,7 +87,7 @@ struct LiveServer {
 
 impl LiveServer {
     fn spawn(key: &PoolKey, stamp: HomeStamp) -> Result<Self> {
-        let mut cmd = Command::new(&key.program);
+        let mut cmd = crate::binpath::command_for(&key.program);
         cmd.arg("app-server")
             .env("PATH", crate::binpath::login_path())
             .env("TERM", "dumb")

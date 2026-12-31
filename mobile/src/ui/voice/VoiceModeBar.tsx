@@ -570,7 +570,7 @@ export function VoiceModeBar({
               <Pressable hitSlop={3}
                 testID="voice-mode-interrupt"
                 accessibilityRole="button"
-                accessibilityLabel={snapshot.phase === "processing" ? "Cancel voice turn" : "Interrupt"}
+                accessibilityLabel={snapshot.phase === "processing" ? "Cancel voice turn" : "Stop"}
                 onPress={onInterrupt}
                 style={[
                   styles.interruptBtn,
@@ -592,7 +592,7 @@ export function VoiceModeBar({
                     },
                   ]}
                 >
-                  {snapshot.phase === "processing" ? "Cancel" : "Interrupt"}
+                  {snapshot.phase === "processing" ? "Cancel" : "Stop"}
                 </Text>
               </Pressable>
             </View>

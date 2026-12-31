@@ -1,3 +1,4 @@
+import { clockTime } from "@terminalx/portable/heldQueue";
 import { useEffect, useState } from "react";
 import type { RecoveryKind } from "@/types/events";
 import { recoveryOffer } from "@/lib/recovery";
@@ -14,7 +15,7 @@ import type { ModelInfo } from "@/lib/api";
 import { modelOptionText } from "@/lib/models";
 import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
 import {
-  formatAutoResumeCountdown,
+  autoResumeText,
   isAutoResumePending,
   type AutoResumeControls,
 } from "@/lib/sessionAutoResume";
@@ -29,11 +30,11 @@ export type UsageLimit = { status?: string; resetsAt?: number; window?: string }
 
 const WINDOW_NAMES: Record<string, string> = { five_hour: "5-hour limit", seven_day: "Weekly limit" };
 
-/** "Weekly limit · resets Sat 11 Oct, 11:00 pm (in 23h 5m)", or as much of it as is known. */
+/** "Weekly limit · resets Sat, Oct 11, 11:00 PM (in 23h 5m)", or as much of it as is known. The time is written as in the rest of the card. */
 export function usageLimitText(limit: UsageLimit, now: number): string | null {
   const name = WINDOW_NAMES[limit.window ?? ""] ?? "Usage limit";
   if (limit.resetsAt == null) return null;
-  const when = new Date(limit.resetsAt).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  const when = `${new Date(limit.resetsAt).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}, ${clockTime(limit.resetsAt)}`;
   const countdown = formatResetCountdown(limit.resetsAt, now, "");
   return `${name} · resets ${when}${countdown === "now" ? " (now)" : countdown ? ` (in ${countdown})` : ""}`;
 }
@@ -131,10 +132,6 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     (isAutoResumePending(autoResume.entry) ||
       autoResume.entry.status === "dispatching" ||
       autoResume.entry.status === "exhausted");
-  const autoResumeCountdown =
-    showAutoResumeChip && isAutoResumePending(autoResume!.entry)
-      ? formatAutoResumeCountdown(autoResume!.entry.resumeAtMs, autoResumeNow)
-      : null;
   const offer = recoveryOffer(kind, { asks: asks.length, limitReset, canResend: !!onResend, canSendContinue: !!onSendContinue, canSignIn: !!onSignIn, native });
   const org = kind === "usage_limit" && orgLimit ? orgLimit : null;
   const orgText = org ? usageLimitCardText({
@@ -183,13 +180,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
       >
         <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
           <Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          {autoResume.entry.status === "dispatching"
-            ? "Auto-resuming now…"
-            : autoResume.entry.status === "exhausted"
-              ? `Auto-resume limit reached (${autoResume.entry.attemptsUsed}/${autoResume.entry.maxAttempts})`
-              : autoResume.entry.status === "snoozed"
-                ? `Snoozed · auto-resuming in ${autoResumeCountdown}`
-                : `Auto-resuming in ${autoResumeCountdown}`}
+          {autoResumeText(autoResume, autoResumeNow, reset && !org ? limit?.resetsAt : null)}
         </span>
         {autoResume.entry.capped && isAutoResumePending(autoResume.entry) && (
           <span className="text-2xs text-muted-foreground">(capped at 24h)</span>
@@ -217,7 +208,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
                 data-testid="auto-resume-cancel"
                 onClick={pressed(() => void autoResume.onCancel?.())}
               >
-                Cancel
+                Not now
               </Button>
             )}
             {autoResume.onSwitchAccount && (

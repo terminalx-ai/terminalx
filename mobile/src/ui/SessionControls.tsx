@@ -468,8 +468,8 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
   if (children) return <>{children({ chips, settings, panel, busy, working, interrupt, stop })}</>;
   return <View style={styles.wrap}>
     {busy ? <View style={styles.row}>
-      <Button label="Interrupt" kind="secondary" disabled={working} onPress={interrupt} style={styles.flex} />
-      <Button label="Stop" kind="danger" disabled={working} onPress={stop} style={styles.flex} />
+      <Button label="Stop" kind="secondary" disabled={working} onPress={interrupt} style={styles.flex} />
+      <Button label="Stop session" kind="danger" disabled={working} onPress={stop} style={styles.flex} />
     </View> : null}
     <View style={styles.row}>{chips}</View>
     {panel}

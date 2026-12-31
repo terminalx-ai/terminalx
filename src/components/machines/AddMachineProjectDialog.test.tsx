@@ -270,7 +270,8 @@ describe("Projects on the machine's page (21.10)", () => {
   it("lists each project with its folder and its sessions", () => {
     mount(fakeClient());
     const lab = projectRow("tx-review-lab");
-    expect(within(lab).getByTestId("machine-project-path").textContent).toBe(`${CODE}/tx-review-lab`);
+    expect(within(lab).getByTestId("machine-project-path").textContent).toBe("~/code/tx-review-lab");
+    expect(within(lab).getByTestId("machine-project-path").title).toBe(`${CODE}/tx-review-lab`);
     expect(within(lab).getByTestId("machine-project-path").className).toContain("font-mono");
     expect(within(lab).getByTestId("machine-project-sessions").textContent).toBe("2 sessions");
     expect(within(projectRow("terminalx-server")).getByTestId("machine-project-sessions").textContent).toBe("No sessions");

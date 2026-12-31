@@ -1,13 +1,13 @@
 import { localCommands } from "@/lib/localCommands";
 import { onDraftInjected } from "@/lib/drafts";
-import { captureReviewSend, markReviewsSent, pendingReviewCount, restoreReviewSend } from "@/lib/reviewComments";
+import { captureReviewSend, markReviewsSent, pendingReviews, removeReviewFromChat, restoreReviewSend } from "@/lib/reviewComments";
 import { SetupCheckCoach } from "@/components/cloudSetup/SetupCheckCoach";
 import { dismissSetupCheckCoach } from "@/lib/setupCheckDraft";
 import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArchiveRestore, ArrowUp, Bookmark, ChevronDown, ChevronUp, CircleAlert, Eye, FileText, FolderOpen, GitFork, Lock, Maximize2, MessageSquare, Square, X } from "@/icons";
+import { ArchiveRestore, ArrowUp, Bookmark, ChevronDown, ChevronUp, CircleAlert, Eye, FileText, FolderOpen, GitFork, Lock, Maximize2, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
@@ -83,6 +83,7 @@ import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
 import { CLAUDE_CLOUD_HARNESS, isVendorCloudHarness, localHarnessForCloud } from "@/lib/vendorCloud";
 import { composerPlaceholder } from "./composerPlaceholder";
 import { nextEffortChoice } from "./ModelPickerSearch";
+import { ReviewChips } from "./ReviewChips";
 import { RichComposerEditor } from "./RichComposerEditor";
 import { SnippetPickerDialog } from "./SnippetPickerDialog";
 import { SnippetEditorDialog } from "./SnippetEditorDialog";
@@ -297,6 +298,7 @@ export function Composer({
   onTurnTrackChange,
   canSteer,
   queuedCount = 0,
+  waitsForLimit = false,
   onSendWithTrack,
   pasteAsChip = false,
   threadLabels,
@@ -343,6 +345,8 @@ export function Composer({
   canSteer?: boolean;
   /** Optional count of queued/held follow-ups displayed on the Queue pill. */
   queuedCount?: number;
+  /** The chat waits for its plan's limit: a message sent now joins the queue, which shows it. */
+  waitsForLimit?: boolean;
   /** Optional track-aware send handler invoked when `busy` is true. */
   onSendWithTrack?: (track: TurnTrackMode, text: string, images: ImageInput[], files?: FileInput[]) => Promise<void> | void;
   /** Automatically turn large pasted plain-text snippets into expandable paste chips (PRO-611). */
@@ -1463,13 +1467,13 @@ export function Composer({
           const msg = error instanceof Error ? error.message : String(error);
           if (!forceNewTask && /working|active/i.test(msg)) {
             showError(
-              "Agents of the last team are still working. Interrupt them to start the new task, or cancel to keep them running.",
+              "Agents of the last team are still working. Stop them to start the new task, or cancel to keep them running.",
               error,
               {
                 title: "The last team is still working",
                 copy: false,
                 key: `swarm-workers-active:${tab.id}`,
-                actions: [{ label: "Interrupt & start new task", run: () => { void launchSwarm(true); } }],
+                actions: [{ label: "Stop them and start the new task", run: () => { void launchSwarm(true); } }],
               },
             );
             return;
@@ -1565,7 +1569,7 @@ export function Composer({
         });
     // Enqueued follow-ups go directly into HeldQueueTray rather than rendering a transient SendingMessage bubble.
     const pendingPayload =
-      busy && resolvedAction === "queue"
+      (busy && resolvedAction === "queue") || (!busy && waitsForLimit)
         ? null
         : { text, images: previews, ...(fileNames.length ? { files: fileNames } : {}), pressedAt: Date.now(), afterSeq };
     const operation = beginComposerSend(sendScope, pendingPayload, afterSeq);
@@ -1632,7 +1636,7 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, swarmAllowed, effectiveSwarm, remoteSwarmClient, remoteSwarmProjectId, dictation.prepareSend, dictation.dictating, dictation.state.phase, dictation.stop, people, mentioning, peopleList, checkingMentions]);
+  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, waitsForLimit, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, swarmAllowed, effectiveSwarm, remoteSwarmClient, remoteSwarmProjectId, dictation.prepareSend, dictation.dictating, dictation.state.phase, dictation.stop, people, mentioning, peopleList, checkingMentions]);
 
   useEffect(() => {
     if (!sendAfterDictation || dictation.dictating) return;
@@ -1999,7 +2003,8 @@ export function Composer({
   const modelRowValue = noModels ? (noModelsFound ? NONE_FOUND : "Loading…") : modelName;
 
   // Review comments added from a diff wait in the draft (PRO-392): said above the box until they are sent or removed.
-  const reviewsReady = pendingReviewCount(tab.id, draft);
+  const reviews = pendingReviews(tab.id, draft);
+  const reviewsReady = reviews.length;
 
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
@@ -2024,11 +2029,23 @@ export function Composer({
       <DictationStatus dictation={dictation} />
       <VoiceModeTray session={voiceMode} />
       {reviewsReady > 0 && (
-        <div data-testid="review-comments-ready" className="mb-2 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-          <MessageSquare aria-hidden className="size-3.5 shrink-0 text-mention" />
-          <span className="shrink-0">{reviewsReady} review {reviewsReady === 1 ? "comment" : "comments"} ready to send</span>
-          <span className="min-w-0 truncate text-faint">· {reviewsReady === 1 ? "it goes" : "they go"} to the agent as one message</span>
-        </div>
+        <ReviewChips
+          key={tab.id}
+          reviews={reviews}
+          onShow={({ from, to }) => {
+            const el = ref.current;
+            if (!el) return;
+            el.focus({ preventScroll: true });
+            el.setSelectionRange(from, to);
+            setCaret(to);
+            // The rich editor scrolls to its selection by itself; a plain text box does not.
+            if (el instanceof HTMLTextAreaElement && el.value.length) el.scrollTop = (el.scrollHeight * from) / el.value.length;
+          }}
+          onRemove={(review) => {
+            removeReviewFromChat(tab.id, review);
+            ref.current?.focus({ preventScroll: true });
+          }}
+        />
       )}
       {reviewReceiptError && <div role="alert" className="mb-2 text-xs text-warning">Message accepted, but review comments could not be marked Sent: {reviewReceiptError.message} <button type="button" onClick={() => void reviewReceiptError.retry().then(() => setReviewReceiptError(null), (error) => setReviewReceiptError({ ...reviewReceiptError, message: String(error) }))}>Retry marking Sent</button></div>}
       {confirmModel && <ModelSwitchConfirm model={labelOf(confirmModel)} onCancel={() => setConfirmModel(null)} onConfirm={confirmSwitch} />}

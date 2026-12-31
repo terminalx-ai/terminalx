@@ -20,6 +20,35 @@ export function reviewComment(call: ToolCall): ReviewerComment | null {
   return value as ReviewerComment;
 }
 
+interface ReviewAnswerCall { path: string; startLine: number; endLine: number; text: string }
+
+/** An agent's answer under one of the person's comments. It stands in the review too; here it is one quiet line. */
+export function reviewAnswer(call: ToolCall): ReviewAnswerCall | null {
+  if (call.name !== "terminalx.review.answer" || !call.input || typeof call.input !== "object") return null;
+  const { path, startLine, endLine, text } = call.input as Partial<ReviewAnswerCall>;
+  if (typeof path !== "string" || !path || typeof text !== "string" || !Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) || startLine! < 1 || endLine! < startLine!) return null;
+  return { path, startLine: startLine!, endLine: endLine!, text };
+}
+
+export function ReviewAnswerCard({ call, answer, linkContext }: { call: ToolCall; answer: ReviewAnswerCall; linkContext?: ChatLinkContext }) {
+  const state = toolStepState(call);
+  const location = `${answer.path}:${answer.startLine}${answer.endLine === answer.startLine ? "" : `-${answer.endLine}`}`;
+  return (
+    <ToolStep
+      testId="review-answer-card"
+      state={state}
+      icon={MessageSquare}
+      tone="text-muted-foreground"
+      verb={state === "failed" ? "Couldn't answer your comment on" : call.result ? "Answered your comment on" : call.abandoned ? "Answer interrupted on" : "Answering your comment on"}
+      target={<> <span className="font-mono"><LinkedText text={location} context={linkContext} /></span></>}
+      targetTitle={location}
+      fact={state === "failed" ? firstLine(call.result?.text) : undefined}
+    >
+      {state !== "failed" && <p className="max-w-[70ch] text-sm whitespace-pre-wrap text-foreground wrap-anywhere select-text">{answer.text}</p>}
+    </ToolStep>
+  );
+}
+
 export function ReviewCommentCard({ call, comment, linkContext }: { call: ToolCall; comment: ReviewerComment; linkContext?: ChatLinkContext }) {
   const state = toolStepState(call);
   const label = state === "failed" ? "Couldn't comment on" : call.result ? "Commented on" : call.abandoned ? "Comment interrupted on" : "Commenting on";

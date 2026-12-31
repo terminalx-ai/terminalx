@@ -94,6 +94,7 @@ import {
   type SwarmWorker,
   type SwarmWorkerState,
 } from "@/lib/swarmBoard";
+import { limitTime } from "@terminalx/portable/heldQueue";
 import { readingPlace, rememberReadingPlace, rememberSwarmTab, shownSwarmTab, UNFOLDED_AGENT, useTeamState } from "@/lib/swarmBoardMemory";
 import type { SwarmPlanTask, SwarmWorkspaceMode } from "@/lib/swarmClient";
 import { parseMachineTargetToken } from "@/lib/swarmCommand";
@@ -2622,7 +2623,7 @@ export function SwarmBoardView({
               size={44}
               className="rounded-xl"
             />
-            {worker.state === "working" && !waitingHandles?.has(handle) && (
+            {worker.state === "working" && worker.limitUntil == null && !waitingHandles?.has(handle) && (
               <StatusPinwheel
                 state="working"
                 decorative
@@ -2670,6 +2671,11 @@ export function SwarmBoardView({
               {waitingHandles?.has(handle) && <StateWord tone="attention">Needs you</StateWord>}
               {worker.couldNotFinish && !isCoord && (
                 <span data-testid={`swarm-worker-gave-up-${handle}`}><StateWord tone="failed">{workerWord(worker)}</StateWord></span>
+              )}
+              {worker.limitUntil != null && worker.state !== "killed" && (
+                <span data-testid={`swarm-worker-limit-${handle}`}>
+                  <StateWord tone="attention">{`Waits for its limit, goes on at ${limitTime(worker.limitUntil)}`}</StateWord>
+                </span>
               )}
               {held && (
                 <span data-testid={`swarm-worker-held-${handle}`} title={`Since ${formatMessageTime(held.since)}`} className="inline-flex items-center gap-1.5">
@@ -3403,7 +3409,7 @@ export function SwarmBoardView({
                                 : "group-hover:ring-2 group-hover:ring-foreground/25",
                             )}
                           />
-                          {(worker.state === "working" || needsPerson(worker)) && (
+                          {((worker.state === "working" && worker.limitUntil == null) || needsPerson(worker)) && (
                             <StatusPinwheel
                               state={needsPerson(worker) ? "needs-you" : "working"}
                               decorative

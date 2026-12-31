@@ -31,6 +31,9 @@ const BACKUP: &str = "stats-activity.backup.json";
 const LOCK: &str = "stats-activity.lock";
 const MAX_EVENTS: usize = 1_000;
 const SCHEMA: u32 = 1;
+/// How much work a crash of the whole computer may take from the history: a save after this long
+/// waits for the disk again.
+const DURABLE_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How soon a runtime notices that the lease's holder let go of it.
 const LEASE_POLL: Duration = Duration::from_millis(500);
 /// How long a holder that could not be identified, or has exited while the
@@ -305,6 +308,9 @@ struct Collector {
     error: Option<String>,
     stopped: bool,
     dirty: bool,
+    /// [`FILE`] holds a snapshot that is on the disk for certain.
+    on_disk: bool,
+    durable_at: Instant,
 }
 
 impl Drop for Collector {
@@ -315,6 +321,20 @@ impl Drop for Collector {
     }
 }
 
+/// A snapshot no program can read again, such as one a crash of the computer left empty or full of
+/// zeros. One from a newer version, or that cannot be read right now, is not this.
+#[derive(Debug)]
+struct Unreadable(String);
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unreadable {}
+
+/// Said in Stats until the next start, when both snapshots were lost.
+const STARTED_ANEW: &str = "The saved activity history could not be read, probably after a crash of this computer. It was set aside, and a new one was started from your chats: earlier totals may be lower than they were.";
+
 // Unlike read_json, an empty file is corruption, not a new installation.
 fn read_snapshot(path: &Path) -> Result<Option<Snapshot>> {
     let bytes = match std::fs::read(path) {
@@ -322,12 +342,13 @@ fn read_snapshot(path: &Path) -> Result<Option<Snapshot>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     };
-    let data: Snapshot =
-        serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?;
-    if data.schema_version != SCHEMA {
+    let unreadable = |error: serde_json::Error| Unreadable(format!("parse {}: {error}", path.display()));
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(unreadable)?;
+    // Before the rest: a newer version may have changed any other field.
+    if value.get("schemaVersion").and_then(serde_json::Value::as_u64).is_some_and(|version| version != u64::from(SCHEMA)) {
         bail!("unsupported activity schema in {}", path.display());
     }
-    Ok(Some(data))
+    Ok(Some(serde_json::from_value(value).map_err(unreadable)?))
 }
 
 impl Collector {
@@ -352,12 +373,27 @@ impl Collector {
         let mut errors = Vec::new();
         let mut valid = Vec::new();
         let mut missing = 0;
-        for result in [primary, backup] {
+        let mut lost = Vec::new();
+        for (file, result) in [(FILE, primary), (BACKUP, backup)] {
             match result {
                 Ok(Some(data)) => valid.push(data),
                 Ok(None) => missing += 1,
-                Err(error) => errors.push(format!("{error:#}")),
+                Err(error) => {
+                    if error.is::<Unreadable>() {
+                        lost.push((root.join(file), format!("{error:#}")));
+                    }
+                    errors.push(format!("{error:#}"));
+                }
             }
+        }
+        // Nothing is left to read, and waiting brings nothing back: kept beside, they no longer keep
+        // every later start from counting. Any other failure may pass, so then all stays as it is.
+        if valid.is_empty() && !lost.is_empty() && lost.len() == errors.len()
+            && lost.iter().all(|(path, why)| super::quarantine_corrupt_file(path, why).is_some())
+        {
+            errors.clear();
+        } else {
+            lost.clear();
         }
         valid.sort_by_key(|data| data.generation);
         let data = match valid.pop() {
@@ -387,9 +423,11 @@ impl Collector {
             _lease: lease,
             data,
             tabs: Tabs::default(),
-            error: (!errors.is_empty()).then(|| errors.join("; ")),
+            error: if lost.is_empty() { (!errors.is_empty()).then(|| errors.join("; ")) } else { Some(STARTED_ANEW.into()) },
             stopped: false,
             dirty: false,
+            on_disk: false,
+            durable_at: Instant::now(),
         };
         // Persist the cutoff before recovery or any live work. A retry can never
         // import post-upgrade event logs on top of their live counters.
@@ -400,7 +438,7 @@ impl Collector {
     }
 
     fn save(&mut self) -> Result<()> {
-        self.save_with_sync(false)
+        self.save_with_sync(self.durable_at.elapsed() >= DURABLE_EVERY)
     }
 
     fn save_durable(&mut self) -> Result<()> {
@@ -412,17 +450,28 @@ impl Collector {
         self.data.generation += 1;
         let result = (|| {
             let bytes = serde_json::to_vec(&self.data)?;
+            let (file, backup) = (self.root.join(FILE), self.root.join(BACKUP));
             if durable {
                 // One fsync barrier on the primary snapshot at durable boundaries
-                // (open, pending import, shutdown); never issue a second F_FULLFSYNC
-                // on the backup copy.
-                super::write_atomic(&self.root.join(FILE), &bytes)?;
-            } else {
-                super::write_atomic_nosync(&self.root.join(FILE), &bytes)?;
+                // (open, pending import, shutdown, and now and then); never issue a
+                // second F_FULLFSYNC on the backup copy.
+                super::write_atomic(&file, &bytes)?;
+                self.on_disk = true;
+                self.durable_at = Instant::now();
+                // A second complete snapshot recovers a missing/corrupt primary.
+                // Generations handle a crash between the two atomic replacements.
+                return super::write_atomic_nosync(&backup, &bytes);
             }
-            // A second complete snapshot recovers a missing/corrupt primary.
-            // Generations handle a crash between the two atomic replacements.
-            super::write_atomic_nosync(&self.root.join(BACKUP), &bytes)
+            // A crash of the computer can empty every file written without a sync. The snapshot that
+            // is on the disk for certain becomes the backup before the first such write, and the
+            // backup is left alone until the next one that waited for the disk.
+            if self.on_disk {
+                match super::rename_with_retry(&file, &backup) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error).context("keep the activity backup"),
+                    _ => self.on_disk = false,
+                }
+            }
+            super::write_atomic_nosync(&file, &bytes)
         })();
         if let Err(error) = &result {
             self.error = Some(format!("Save activity history: {error:#}"));

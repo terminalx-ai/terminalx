@@ -9,6 +9,7 @@ vi.mock("@/lib/agentEvents", () => ({ applyEvent: vi.fn(), tabStatusReports: () 
 vi.mock("@/lib/sessions", () => ({ patchTab, useSessionStore: () => ({ sessions: [{ id: "s1", activeTab: "t1", tabs: [{ id: "t1", front: front.value }] }] }) }));
 import { ReviewCommentsProvider } from "./ReviewComments";
 import { getDraft, setDraft } from "@/lib/drafts";
+import { ANSWER_HINT } from "@/lib/reviewComments";
 
 let comments: ReviewComment[];
 const note = (id: string, path: string, text: string): ReviewComment => ({ id, revision: 1, path, side: "after", startLine: 1, endLine: 1, lineText: "code", note: text, sent: false, outdated: false });
@@ -33,9 +34,21 @@ it("sends every waiting comment to the agent as one message, then marks them sen
   fireEvent.click(await screen.findByRole("button", { name: "Send all to the agent" }));
   await screen.findByText("Sent to the agent.");
   expect(send).toHaveBeenCalledTimes(1);
-  expect(send).toHaveBeenCalledWith("s1", "t1", "a.ts:1 (after)\n> code\n\nRename this\n\nb.ts:1 (after)\n> code\n\nAdd a test");
+  expect(send).toHaveBeenCalledWith("s1", "t1", `a.ts:1 (after) · note a\n> code\n\nRename this\n\nb.ts:1 (after) · note b\n> code\n\nAdd a test\n\n${ANSWER_HINT}`);
   await waitFor(() => expect(screen.getByText("all sent")).toBeTruthy());
   expect(screen.queryByRole("button", { name: "Send all to the agent" })).toBeNull();
+});
+
+it("does not tell a chat to answer under the notes when it may not", async () => {
+  const stored = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (command: string, args: unknown) => (command === "review_answers_allowed" ? false : stored(command, args)));
+  show();
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("review_answers_allowed", { sessionId: "s1", tabId: "t1" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send all to the agent" }));
+  await screen.findByText("Sent to the agent.");
+  expect(send).toHaveBeenCalledWith("s1", "t1", "a.ts:1 (after)\n> code\n\nRename this\n\nb.ts:1 (after)\n> code\n\nAdd a test");
+  const sent = invoke.mock.calls.map(([, args]) => (args as { action?: { type: string } }).action).find((action) => action?.type === "sent");
+  expect(sent).not.toHaveProperty("to");
 });
 
 it("keeps the comments waiting when the agent could not be reached", async () => {

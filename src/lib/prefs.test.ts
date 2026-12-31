@@ -23,6 +23,16 @@ describe("organization display preferences", () => {
   });
 });
 
+describe("sidebar preferences", () => {
+  it("keeps a window's other choices when its saved record has one that is no longer there", async () => {
+    localStorage.setItem("raccoon.prefs.sidebar.main", JSON.stringify({ sidebarLayout: "status", sidebarSecondLine: false, sidebarAutoPin: true }));
+    const { getPrefs, setPrefs } = await import("./prefs");
+    expect(getPrefs()).toMatchObject({ sidebarLayout: "status", sidebarAutoPin: true, sidebarDecorationsPr: true, sidebarSubtitleWorktree: false });
+    setPrefs({ sidebarAutoPin: false });
+    expect(JSON.parse(localStorage.getItem("raccoon.prefs.sidebar.main")!)).toMatchObject({ sidebarLayout: "status", sidebarAutoPin: false });
+  });
+});
+
 describe("commit message generation preference (PRO-266)", () => {
   it("requires opt-in and remembers it", async () => {
     const { getPrefs, setPrefs } = await import("./prefs");

@@ -24,6 +24,18 @@ export function trimTrailingSeparators(p: string): string {
   return trimmed;
 }
 
+/** A drive path (C:\x or C:/x) or a UNC path: Windows reads both separators there, and capitals make no difference. */
+export function isWindowsPath(p: string): boolean {
+  return /^[A-Za-z]:(?:[\\/]|$)/.test(p) || p.startsWith("\\\\");
+}
+
+/** Whether `path` is the folder `dir` or lies in it, on POSIX and Windows. The root `/` holds only itself here. */
+export function isInFolder(dir: string, path: string): boolean {
+  const plain = (p: string) => (isWindowsPath(p) ? p.replace(/\\/g, "/").toLowerCase() : p).replace(/\/+$/, "") || p;
+  const [folder, inside] = [plain(dir), plain(path)];
+  return !!folder && (inside === folder || (folder !== "/" && inside.startsWith(`${folder}/`)));
+}
+
 /** The last part of a path split on / or \, ignoring trailing separators; a root or bare name stays as it is. */
 export function basename(p: string): string {
   const trimmed = trimTrailingSeparators(p);
