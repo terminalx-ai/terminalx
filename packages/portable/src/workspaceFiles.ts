@@ -13,6 +13,8 @@ import { WorkspaceRpcError, type WorkspaceRpcClient } from "./workspace";
 
 /** Raw bytes per part; matches the runtime's `fsPartBytes`. */
 export const FS_PART_BYTES = 384 * 1024;
+/** Maximum concurrent `fs.read` chunk requests in flight for a multi-part file read. */
+export const MAX_CONCURRENT_READ_PARTS = 8;
 /** Largest file read or written remotely; matches `fsMaxFileBytes`. */
 export const FS_MAX_FILE_BYTES = 32 * 1024 * 1024;
 
@@ -208,13 +210,14 @@ export async function readRemoteFile(client: WorkspaceRpcClient, path: string, o
     try {
       return await readOnce(client, rel, options);
     } catch (error) {
+      abortIfNeeded(options.signal);
       if (!isConflict(error) || attempt >= 1) throw error;
     }
   }
 }
 
 async function readOnce(client: WorkspaceRpcClient, path: string, { signal, maxBytes }: ReadOptions): Promise<RemoteFile> {
-  const first = await client.call<ReadPart>("fs.read", { path });
+  const first = await callWithAbort(client.call<ReadPart>("fs.read", { path }), signal);
   abortIfNeeded(signal);
   if (maxBytes !== undefined && first.size > maxBytes) throw new WorkspaceRpcError("too_large", `${path} is larger than ${maxBytes} bytes`, "fs.read");
   if (first.text !== undefined) {
@@ -230,14 +233,10 @@ async function readOnce(client: WorkspaceRpcClient, path: string, { signal, maxB
     };
   }
   const bytes = new Uint8Array(first.size);
-  let received = decodeInto(bytes, 0, first.dataB64 ?? "");
-  let eof = first.eof;
-  while (!eof) {
-    const part = await client.call<ReadPart>("fs.read", { path, offset: received, version: first.version });
-    abortIfNeeded(signal);
-    received += decodeInto(bytes, received, part.dataB64 ?? "");
-    eof = part.eof;
-    if (!eof && part.dataB64 === "") throw new WorkspaceRpcError("internal", "the runtime returned an empty part", "fs.read");
+  const firstReceived = decodeInto(bytes, 0, first.dataB64 ?? "");
+  if (!first.eof) {
+    if (firstReceived === 0) throw new WorkspaceRpcError("internal", "the runtime returned an empty part", "fs.read");
+    await readRemainingParts(client, path, first.version, bytes, firstReceived, signal);
   }
   const binary = first.binary ?? false;
   let text: string | null = null;
@@ -250,6 +249,128 @@ async function readOnce(client: WorkspaceRpcClient, path: string, { signal, maxB
     }
   }
   return { path: first.path, size: first.size, etag: first.etag ?? "", version: first.version, binary, mediaType: first.mediaType ?? null, bytes, text };
+}
+
+/**
+ * Fetch all parts after the initial chunk using a bounded sliding window so
+ * multi-part reads do not pay one full network RTT per 384 KiB part.
+ *
+ * If a runtime ever returns a shorter non-EOF chunk than `chunkSize`, stop
+ * dispatching new pipelined offsets and fill the remainder sequentially from
+ * the first gap so `bytes` never contains zero-filled holes.
+ */
+async function readRemainingParts(
+  client: WorkspaceRpcClient,
+  path: string,
+  version: string,
+  bytes: Uint8Array,
+  chunkSize: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const offsets: number[] = [];
+  for (let offset = chunkSize; offset < bytes.length; offset += chunkSize) {
+    offsets.push(offset);
+  }
+  if (offsets.length === 0) return;
+
+  const writtenByIndex = new Int32Array(offsets.length).fill(-1);
+  const workerCount = Math.min(MAX_CONCURRENT_READ_PARTS, offsets.length);
+  let nextIndex = 0;
+  let failed = false;
+  let stopDispatch = false;
+  let shortRead = false;
+
+  await new Promise<void>((resolve, reject) => {
+    const fail = (error: unknown) => {
+      if (failed) return;
+      failed = true;
+      stopDispatch = true;
+      signal?.removeEventListener("abort", onAbort);
+      reject(error);
+    };
+    const onAbort = () => fail(abortError());
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) {
+      fail(abortError());
+      return;
+    }
+
+    const runWorker = async () => {
+      while (!stopDispatch && nextIndex < offsets.length) {
+        if (signal?.aborted) {
+          fail(abortError());
+          return;
+        }
+        const index = nextIndex++;
+        const offset = offsets[index]!;
+        const expected = Math.min(chunkSize, bytes.length - offset);
+        let part: ReadPart;
+        try {
+          part = await client.call<ReadPart>("fs.read", { path, offset, version });
+        } catch (error) {
+          fail(signal?.aborted ? abortError() : error);
+          return;
+        }
+        if (failed) return;
+        if (signal?.aborted) {
+          fail(abortError());
+          return;
+        }
+        let written: number;
+        try {
+          written = decodeInto(bytes, offset, part.dataB64 ?? "");
+        } catch (error) {
+          fail(error);
+          return;
+        }
+        if (!part.eof && written === 0) {
+          fail(new WorkspaceRpcError("internal", "the runtime returned an empty part", "fs.read"));
+          return;
+        }
+        writtenByIndex[index] = written;
+        if (written < expected) {
+          if (part.eof) {
+            fail(new WorkspaceRpcError("conflict", "the file changed while it was being read", "fs.read"));
+            return;
+          }
+          shortRead = true;
+          stopDispatch = true;
+          return;
+        }
+      }
+    };
+
+    const workers = Array.from({ length: workerCount }, () => runWorker());
+    void Promise.all(workers).then(() => {
+      signal?.removeEventListener("abort", onAbort);
+      if (!failed) resolve();
+    });
+  });
+
+  if (!shortRead) return;
+
+  let cursor = chunkSize;
+  for (let i = 0; i < offsets.length; i++) {
+    const written = writtenByIndex[i]!;
+    if (written < 0) break;
+    const expected = Math.min(chunkSize, bytes.length - offsets[i]!);
+    cursor = offsets[i]! + written;
+    if (written < expected) break;
+  }
+
+  let eof = cursor >= bytes.length;
+  while (!eof) {
+    abortIfNeeded(signal);
+    const part = await callWithAbort(client.call<ReadPart>("fs.read", { path, offset: cursor, version }), signal);
+    abortIfNeeded(signal);
+    const written = decodeInto(bytes, cursor, part.dataB64 ?? "");
+    cursor += written;
+    eof = part.eof;
+    if (!eof && written === 0) throw new WorkspaceRpcError("internal", "the runtime returned an empty part", "fs.read");
+  }
+  if (cursor < bytes.length) {
+    throw new WorkspaceRpcError("conflict", "the file changed while it was being read", "fs.read");
+  }
 }
 
 /**
@@ -330,9 +451,34 @@ function abortIfNeeded(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw abortError();
 }
 
+function callWithAbort<T>(request: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return request;
+  if (signal.aborted) {
+    void request.catch(() => undefined);
+    return Promise.reject(abortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    request.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) reject(abortError());
+        else resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(signal.aborted ? abortError() : error);
+      },
+    );
+  });
+}
+
 function decodeInto(target: Uint8Array, offset: number, base64: string): number {
   const binary = atob(base64);
-  if (offset + binary.length > target.length) throw new WorkspaceRpcError("conflict", "the file grew while it was being read", "fs.read");
+  if (offset < 0 || offset + binary.length > target.length) {
+    throw new WorkspaceRpcError("conflict", "the file grew while it was being read", "fs.read");
+  }
   for (let index = 0; index < binary.length; index++) target[offset + index] = binary.charCodeAt(index);
   return binary.length;
 }
