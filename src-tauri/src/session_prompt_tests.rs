@@ -1985,20 +1985,20 @@ fn a_conversation_the_cli_keeps_in_another_folder_is_still_heard() {
     write(&cli.prompt("typed in the terminal"));
     write(&cli.reply("the reply"));
     rig.hook("Stop", json!({ "transcript_path": transcript.to_str().unwrap(), "last_assistant_message": "the reply" }));
-    assert_eq!(rig.told(), ["reply: the reply"], "the reply with no question, and a turn that never ends");
-    assert!(rig.turn_open());
+    assert_eq!(rig.told(), ["reply: the reply", "end"], "the reply with no question; `Stop` ends the turn its hook opened");
+    assert!(!rig.turn_open());
 
     // The tab knows its own conversation by name, in the folder it is in.
     follow(Some(crate::hooks::ConversationFile::new(projects.clone(), "conversation.jsonl".into())));
     rig.hook("SessionStart", named(&transcript));
     assert_eq!(rig.tail.path(), transcript);
-    assert_eq!(rig.told(), ["reply: the reply"], "what the file already held is history, not news");
+    assert_eq!(rig.told(), ["reply: the reply", "end"], "what the file already held is history, not news");
 
     rig.hook("UserPromptSubmit", named(&transcript));
     write(&cli.prompt("typed after the fix"));
     write(&cli.reply("heard"));
     rig.hook("Stop", json!({ "transcript_path": transcript.to_str().unwrap(), "last_assistant_message": "heard" }));
-    assert_eq!(rig.told()[1..], ["user: typed after the fix", "reply: heard", "end"]);
+    assert_eq!(rig.told()[2..], ["user: typed after the fix", "reply: heard", "end"]);
     assert!(!rig.turn_open());
 
     // Another checkout's conversations are not this tab's, in two frames or
@@ -2018,7 +2018,7 @@ fn a_conversation_the_cli_keeps_in_another_folder_is_still_heard() {
     std::fs::write(&neighbour, cli.prompt("a neighbour's prompt")).unwrap();
     rig.hook("UserPromptSubmit", named(&neighbour));
     assert_eq!(rig.tail.path(), transcript);
-    assert_eq!(rig.told().len(), 4, "nothing of anyone else's was read out: {:?}", rig.told());
+    assert_eq!(rig.told().len(), 5, "nothing of anyone else's was read out: {:?}", rig.told());
 
     // A `/clear` starts a new file. Whichever of the two folders the CLI
     // opens it in — beside the old file, or under the checkout as it is
@@ -2032,7 +2032,7 @@ fn a_conversation_the_cli_keeps_in_another_folder_is_still_heard() {
         rig.manager.pump(&rig.rt, &rig.tail);
         rig.hook("Stop", named(&cleared));
     }
-    assert_eq!(rig.told()[4..], ["user: after a clear", "end", "user: after a clear", "end"]);
+    assert_eq!(rig.told()[5..], ["user: after a clear", "end", "user: after a clear", "end"]);
     rig.hook("Stop", named(&transcript));
     assert_eq!(rig.tail.path(), transcript, "and the conversation it began with still is");
 }
