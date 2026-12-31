@@ -28,13 +28,11 @@ function useNowAt(times: readonly number[]): number {
 }
 
 /**
- * The ids the list leaves out now. The sessions a set-aside one started go
- * with it, and it comes back as soon as one of them wants the person (the
- * runtime sees to that too, with no window open). A chat
- * that has come back loses its mark, or it would be gone again the moment its
- * question is answered.
+ * The ids of the sessions that are set aside now, and the marked ones that have come back. The sessions a set-aside
+ * one started go with it, and it comes back as soon as one of them wants the person (the runtime sees to that too,
+ * with no window open).
  */
-export function useSetAside(sessions: readonly SessionEntry[]): ReadonlySet<string> {
+export function useSetAsideIds(sessions: readonly SessionEntry[]): { aside: ReadonlySet<string>; back: readonly string[] } {
   const families = useMemo(() => asideFamilies(sessions, (session) => session.parent?.sessionId), [sessions]);
   // Rows that are not drawn are not asked about otherwise, and a pull request can start to need the person meanwhile.
   const watched = useMemo(() => [...new Set(families.flatMap(({ lead, started }) => [lead, ...started]))], [families]);
@@ -42,10 +40,19 @@ export function useSetAside(sessions: readonly SessionEntry[]): ReadonlySet<stri
   const unreadable = useRowStatesUnreadable();
   const pipelines = useSessionPipelines();
   const now = useNowAt(useMemo(() => families.flatMap(({ lead }) => (lead.setAside?.until ? [Date.parse(lead.setAside.until)] : [])), [families]));
-  const { aside, back } = useMemo(
-    () => readAside(families, now, (session) => facts[session.id] ?? session.rowStatus, (session) => pipelines.get(session.id)),
-    [families, now, facts, pipelines],
-  );
+  return useMemo(() => {
+    const { aside, back } = readAside(families, now, (session) => facts[session.id] ?? session.rowStatus, (session) => pipelines.get(session.id));
+    // Whether a pull request needs the person cannot be told now: show them all, and keep their marks for when it can.
+    return { aside: unreadable ? NONE : aside, back };
+  }, [families, now, facts, pipelines, unreadable]);
+}
+
+/**
+ * The ids the sidebar's list leaves out now. A chat that has come back loses its mark here, or it would be gone again
+ * the moment its question is answered.
+ */
+export function useSetAside(sessions: readonly SessionEntry[]): ReadonlySet<string> {
+  const { aside, back } = useSetAsideIds(sessions);
   const clearing = useRef(new Set<string>());
   useEffect(() => {
     for (const id of back) {
@@ -55,6 +62,5 @@ export function useSetAside(sessions: readonly SessionEntry[]): ReadonlySet<stri
       void bringSessionBack(id).catch(() => undefined).finally(() => clearing.current.delete(id));
     }
   }, [back]);
-  // Whether a pull request needs the person cannot be told now: show them all, and keep their marks for when it can.
-  return unreadable ? NONE : aside;
+  return aside;
 }

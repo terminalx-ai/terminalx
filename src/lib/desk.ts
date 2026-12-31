@@ -24,6 +24,7 @@ import { cloudAccessBlocked } from "@/lib/remoteWaits";
 import { familyNeeds, pieceOf, runSpend, type Need } from "@/lib/runFamily";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { useSessionStore } from "@/lib/sessions";
+import { useSetAsideIds } from "@/lib/useSetAside";
 import { useTicketsAtAGlance, type TicketsState } from "@/lib/tickets";
 import type { NeedsYou, NeedsYouEntry } from "@/types/botItems";
 import type { Bot } from "@/types/bots";
@@ -63,6 +64,8 @@ export interface DeskSources {
   needs: NeedsYou | null;
   runs: Readonly<Record<string, Run | null>>;
   pipelines: readonly IssuePipeline[];
+  /** The chats the sidebar's list leaves out until later (`useSetAside`). One that wants its person is never among them. */
+  aside?: ReadonlySet<string>;
   now: Date;
 }
 
@@ -156,7 +159,7 @@ const READY_RANK: Record<string, number> = { ready_to_merge: 0, open_pr: 1, chec
 const readyRank = ({ session, view }: ReadyThing) => (view || (session && onlyToMerge(session)) ? 0 : READY_RANK[sessionStatus((session!.rowStatus ?? session!) as SessionStatusInput).id] ?? 3);
 
 /** Every source put together. Pure. */
-export function buildDesk({ sessions, tickets, bots, needs, runs, pipelines, now }: DeskSources): Desk {
+export function buildDesk({ sessions, tickets, bots, needs, runs, pipelines, aside, now }: DeskSources): Desk {
   const listed = filterSessions(sessions as (OverviewSession & DashboardSession)[], { query: "", filters: NO_FILTERS, projectName: () => "" }) as OverviewSession[];
   const { views, folded } = overviewTickets(tickets, listed as (OverviewSession & DashboardSession)[], { now, lookedAt: null });
   const buckets = bucketSessions(listed as (OverviewSession & DashboardSession)[]) as Record<"needs" | "working" | "done", OverviewSession[]>;
@@ -191,7 +194,8 @@ export function buildDesk({ sessions, tickets, bots, needs, runs, pipelines, now
   const ready = [
     ...merges.map((view): ReadyThing => ({ id: view.id, view, session: view.session, at: view.at })),
     ...mine.filter((session) => onlyToMerge(session) && !taken.has(session.id)).map((session): ReadyThing => ({ id: session.id, view: null, session, at: time(session.modified) ?? 0 })),
-    ...buckets.done.filter((session) => !folded.has(session.id) && readyToReview(session as OverviewSession & DashboardSession, at)).map((session): ReadyThing => ({ id: session.id, view: null, session, at: time(session.lastMessageAt ?? session.modified) ?? 0 })),
+    // Work that was put aside is looked at later. What waits for an answer above is not asked about here: that comes back by itself.
+    ...buckets.done.filter((session) => !folded.has(session.id) && !aside?.has(session.id) && readyToReview(session as OverviewSession & DashboardSession, at)).map((session): ReadyThing => ({ id: session.id, view: null, session, at: time(session.lastMessageAt ?? session.modified) ?? 0 })),
   ].map((entry) => ({ entry, rank: readyRank(entry) })).sort((a, b) => a.rank - b.rank || b.entry.at - a.entry.at || (a.entry.id < b.entry.id ? -1 : 1)).map(({ entry }) => entry);
   const working = buckets.working.filter((session) => !folded.has(session.id)).length + views.filter((view) => view.column === "working").length;
   return { things, ready, working };
@@ -295,6 +299,7 @@ function useDeskNow(): FrontDesk {
   const machineCatalog = useMachineCatalog();
   const { visibleIds } = useOrganizationVisibility();
   const facts = useSessionRowFacts(store.sessions);
+  const { aside } = useSetAsideIds(store.sessions);
   const pipelines = useIssuePipelines();
   const summaries = useSessionPipelines();
   const pipelinesRead = usePipelinesRead();
@@ -331,7 +336,7 @@ function useDeskNow(): FrontDesk {
     read();
     return subscribeCollab(keys, read);
   }, [vms]);
-  const desk = useMemo(() => buildDesk({ sessions, tickets: tickets.cards, bots: botsOn ? bots : [], needs: botsOn ? needs : null, runs, pipelines, now }), [sessions, tickets.cards, bots, botsOn, needs, runs, pipelines, now, catalog, roles]);
+  const desk = useMemo(() => buildDesk({ sessions, tickets: tickets.cards, bots: botsOn ? bots : [], needs: botsOn ? needs : null, runs, pipelines, aside, now }), [sessions, tickets.cards, bots, botsOn, needs, runs, pipelines, aside, now, catalog, roles]);
 
   const sources = useMemo(() => deskSources({
     loaded: store.loaded, account: accountSource(account), switches: experimental ? "read" : "asking", machineList: machinesError ? "failed" : machinesReady ? "read" : "asking", pipelines: pipelinesRead, runs: orchestrating ? runsRead : null,

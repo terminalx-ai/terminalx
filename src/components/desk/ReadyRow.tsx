@@ -5,6 +5,9 @@ import { ticketTitle } from "@/components/dashboard/overviewTickets";
 import { stateFact } from "@/components/dashboard/sessionFacts";
 import { Button } from "@/components/ui/button";
 import { DrawnTick } from "@/components/ui/CopySwap";
+import { WithTooltip } from "@/components/ui/tooltip";
+import { Moon } from "@/icons";
+import { showError } from "@/lib/errorToasts";
 import { errorMessage } from "@/lib/api";
 import { isCloudDashboardSession } from "@/lib/cloudDashboard";
 import { cn } from "@/lib/cn";
@@ -22,6 +25,8 @@ import { usePrefs } from "@/lib/prefs";
 import { mergePullRequest, mergeReadiness } from "@/lib/prMerge";
 import { openAttentionSession } from "@/lib/sessionNavigation";
 import { useSessionStore } from "@/lib/sessions";
+import { tomorrowMorning, wantsPerson } from "@/lib/setAside";
+import { setAsideWithUndo } from "@/lib/setAsideActions";
 import { parseGithubPrTarget } from "@/lib/verifyPr";
 import type { SessionEntry } from "@/types/session";
 import type { SessionStatusInput } from "@terminalx/portable/sessionStatus";
@@ -143,9 +148,11 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
     const url = view?.ticket.pr?.url ?? view?.ticket.issue?.url;
     if (url) void openExternalWebUrl(url);
   };
+  // As in the sidebar's menu: not one that wants the person now, nor one that stands under a bot or another session.
+  const later = !!local && !local.bot && !local.parent && !local.runWorker && !wantsPerson(local, status, session?.pipeline) && !working && !proving;
   const provable = !!(pr && target && local && fresh && pr.headSha && proof.state !== "running" && (proof.state !== "passed" || empty) && !done?.ok);
 
-  const frame = cn("tx-row relative grid min-w-0 border-t border-hairline transition-[grid-template-rows,opacity] duration-[180ms] ease-(--ease-out-strong) first:border-t-0 motion-reduce:transition-none", closing ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr]");
+  const frame = cn("tx-row group/row relative grid min-w-0 border-t border-hairline transition-[grid-template-rows,opacity] duration-[180ms] ease-(--ease-out-strong) first:border-t-0 motion-reduce:transition-none", closing ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr]");
   // Dealt with: what proved it and what could be done with it are of no use any more.
   if (done?.ok || goneAt !== null) {
     return (
@@ -180,6 +187,9 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {/* Beside what brings the work forward it only comes when somebody is at the row. Its place is kept. */}
+            {later && <WithTooltip label="Set aside until tomorrow"><Button size="icon-sm" variant="ghost" aria-label={`Set ${name} aside until tomorrow`} className="opacity-0 transition-opacity duration-[90ms] group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100"
+              onClick={() => void setAsideWithUndo([local.id], tomorrowMorning(Date.now())).catch((cause: unknown) => showError(`Couldn’t set “${name}” aside`, cause))}><Moon aria-hidden /></Button></WithTooltip>}
             {provable && <Button size="sm" variant={proveFirst ? "secondary" : "ghost"} aria-expanded={proving} aria-label={`${proof.state === "none" ? "Prove it" : "Prove again"}: ${name}`} onClick={() => setProving(!proving)}>{proof.state === "none" ? "Prove it" : "Prove again"}</Button>}
             <Button size="sm" variant={offered || asking ? "ghost" : "secondary"} aria-label={`Review ${name}`} onClick={review}>Review</Button>
             {local && pr && (offered || asking || working) && (

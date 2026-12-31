@@ -4,7 +4,7 @@ import { sessionStatus, type SessionStatusInput } from "./sessionStatus";
 /**
  * Chats put aside until a time, or until they want the person (W10). The mark
  * is kept with the chat in the runtime. A list leaves such a chat out, and the
- * phone's front desk does not offer its finished work: notices, the "Needs you"
+ * front desk does not offer its finished work: notices, the "Needs you"
  * number and Overview do not ask here.
  */
 export interface SetAsideMark {

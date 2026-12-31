@@ -114,3 +114,13 @@ it("asks GitHub nothing for a chat on another computer", async () => {
   expect(screen.getByText("Checks passed")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Review Coupon codes" })).toBeTruthy();
 });
+
+it("sets finished work aside until tomorrow, and not what wants the person now", async () => {
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Set Coupon codes aside until tomorrow" }));
+  await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("set_session_set_aside", expect.objectContaining({ sessionId: "s", aside: true, until: expect.any(String) })));
+  cleanup();
+  const failing = { ...session.rowStatus, branchStatus: { ...session.rowStatus.branchStatus, pr: { ...session.rowStatus.branchStatus.pr, checks: "FAILURE" } } };
+  await show(thing({ rowStatus: failing }));
+  expect(screen.queryByRole("button", { name: /aside until/ })).toBeNull();
+});

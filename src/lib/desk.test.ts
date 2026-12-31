@@ -118,6 +118,13 @@ describe("finished work on the front desk", () => {
     expect(ready.map((entry) => entry.id)).toEqual(["author"]);
   });
 
+  it("leaves work out that was set aside, and never what waits for an answer or for the merge of a run", () => {
+    const aside = new Set(["later", "asks", "author"]);
+    const { things, ready } = buildDesk({ ...nothing, aside, sessions: [chat("later", "completed", 1), chat("now", "completed", 1), chat("asks", "waiting"), chat("author", "idle", 5, { pipeline: pipe("Ready to merge", "add") })] });
+    expect(ready.map((entry) => entry.id)).toEqual(["author", "now"]);
+    expect(things.map((thing) => thing.id)).toEqual(["asks"]);
+  });
+
   it("puts what can be merged before what is only unread, and leaves out what is merged or old", () => {
     const pr = (branch: string, extra: object) => ({ tabs: [{ status: "completed" }], branch, branchStatus: { branch, checked: true, headMatches: true, pr: { number: 1, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "SUCCESS", inMergeQueue: false, ...extra } } });
     const { ready } = buildDesk({ ...nothing, sessions: [
