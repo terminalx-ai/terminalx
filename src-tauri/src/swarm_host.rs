@@ -107,6 +107,9 @@ pub fn worker_dispatch_prompt_with_workspace(
 /// seen by the coordinator; a worker elsewhere is told its own way, since its answers are relayed.
 const REPORT_ON_THE_BOARD: &str = "@coordinator sees only what you post on the board, not this chat. When you are finished, call post_message with a short report that begins with [done] @coordinator. If you are stuck, post what you need, beginning with [blocked] @coordinator. If you tried and could not do it, say what you tried and what stands now, beginning with [failed] @coordinator. Then call swarm_wait and end your turn.";
 
+/// The same in short, with each message that wakes it.
+const REPORT_AGAIN: &str = "When you stop, post your report on the board: begin it with [done] @coordinator, with [blocked] @coordinator if you are stuck, or with [failed] @coordinator if you could not do it.";
+
 /// Posted for a worker on this computer that did not get to the end of its turn.
 const STOPPED_AND_OFF: &str = "@coordinator My turn was stopped before it finished, and I was taken off the team.";
 const STOPPED: &str = "@coordinator My turn was stopped before it finished. Send me a message if I should go on.";
@@ -141,6 +144,13 @@ pub fn wake_prompt(through: u64) -> String {
     format!(
         "Swarm wake through sequence {through}. Read the board, respond to relevant messages, and continue your assigned work."
     )
+}
+
+/// [`wake_prompt`] for `member` on this computer. A worker hears again how it reports: it was told once, with its first
+/// brief, and an agent that condenses a long conversation can lose that.
+fn local_wake_prompt(member: &str, through: u64) -> String {
+    let wake = wake_prompt(through);
+    if member == "coordinator" { wake } else { format!("{wake} {REPORT_AGAIN}") }
 }
 
 /// Said where a team is led from a cloud VM or a server: only an app knows other machines.
@@ -2589,7 +2599,7 @@ impl SwarmHost {
                 .or_else(|| self.manager.member_machine_target(swarm_id, &wake.member))
                 .unwrap_or_default();
             let dispatch_result = if target.kind.is_local() {
-                self.driver.send_swarm_wake(&sid, &tid, wake_prompt(wake.through))
+                self.driver.send_swarm_wake(&sid, &tid, local_wake_prompt(&wake.member, wake.through))
             } else if let Some(ref d) = dispatcher {
                 // Remote workers do not share the coordinator's local board store, so peek
                 // their scoped unread messages WITHOUT advancing `last_read_seq`; commit the
@@ -5575,11 +5585,21 @@ mod tests {
     #[test]
     fn a_worker_on_this_computer_is_told_to_report_on_the_board() {
         let tmp = tempfile::tempdir().unwrap();
-        let (_host, _mgr, driver, _swarm_id) = host_with_parked_coordinator(&tmp);
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
         let prompts = driver.dispatched_prompts();
         let first = &prompts[0].2;
         assert!(first.contains("Backend slice"), "{first}");
         assert!(first.ends_with(REPORT_ON_THE_BOARD), "{first}");
+
+        // And again with each message: hours later it may have lost what it was told at the start.
+        let (sid, tid) = mgr.get_swarm_team(&swarm_id).unwrap().workers.into_iter().find(|m| m.name == "backend")
+            .and_then(|m| m.session_id.zip(m.tab_id)).unwrap();
+        driver.set_busy(&sid, &tid, false);
+        host.on_turn_completed(&sid, &tid, None).unwrap();
+        let next = host.post_message_and_pump(&swarm_id, "user", "@backend one more thing".into(), PostMessageOptions::default()).unwrap();
+        let (_, tab, woken) = driver.dispatched_prompts().last().unwrap().clone();
+        assert_eq!(tab, tid);
+        assert_eq!(woken, format!("{} {REPORT_AGAIN}", wake_prompt(next.seq)));
 
         // One elsewhere has no board to post on: what it answers is relayed.
         let _home = crate::store::temp_home();
