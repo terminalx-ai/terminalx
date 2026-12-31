@@ -1088,10 +1088,11 @@ fn load_cached() -> Result<IndexLookup> {
 
 fn load_cached_full() -> Result<CachedIndexHandle> {
     let path = file_path()?;
-    Ok(load_cached_handle_with_stamp_at(&path)?.0)
+    Ok(load_cached_handle_with_stamp_at(&path, false)?.0)
 }
 
-fn load_cached_handle_with_stamp_at(path: &Path) -> Result<(CachedIndexHandle, Option<super::FileStamp>)> {
+/// `locked`: the caller holds the index's lock.
+fn load_cached_handle_with_stamp_at(path: &Path, locked: bool) -> Result<(CachedIndexHandle, Option<super::FileStamp>)> {
     #[cfg(test)]
     TEST_READS.with(|reads| reads.set(reads.get() + 1));
     let stamp = super::file_stamp(path).ok().flatten();
@@ -1114,7 +1115,7 @@ fn load_cached_handle_with_stamp_at(path: &Path) -> Result<(CachedIndexHandle, O
     }
     #[cfg(test)]
     TEST_DISK_READS.with(|reads| reads.set(reads.get() + 1));
-    let (parsed, on_disk) = backup::read(path)?;
+    let (parsed, on_disk) = backup::read(path, locked)?;
     let by_id = std::sync::Arc::new(build_id_map(&parsed.sessions));
     let file = std::sync::Arc::new(parsed);
     let workspace_ports_index = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -1145,7 +1146,7 @@ fn load_cached_handle_with_stamp_at(path: &Path) -> Result<(CachedIndexHandle, O
 }
 
 fn load_cached_with_stamp_at(path: &Path) -> Result<(IndexLookup, Option<super::FileStamp>)> {
-    let (handle, stamp) = load_cached_handle_with_stamp_at(path)?;
+    let (handle, stamp) = load_cached_handle_with_stamp_at(path, false)?;
     Ok(((handle.file, handle.by_id), stamp))
 }
 
@@ -1189,7 +1190,7 @@ fn load_for_update_at(path: &Path) -> Result<(IndexFile, Option<super::FileStamp
 fn load_for_update_or_quarantine_at(
     path: &Path,
 ) -> Result<(IndexFile, Option<super::FileStamp>, Option<UpdateReuse>)> {
-    let (handle, stamp) = load_cached_handle_with_stamp_at(path)?;
+    let (handle, stamp) = load_cached_handle_with_stamp_at(path, true)?;
     let reuse = stamp.map(|_| UpdateReuse {
         by_id: std::sync::Arc::clone(&handle.by_id),
         workspace_ports_index: std::sync::Arc::clone(&handle.workspace_ports_index),
@@ -1204,7 +1205,7 @@ fn load_file() -> Result<IndexFile> {
 }
 
 fn load_file_at(path: &Path) -> Result<IndexFile> {
-    Ok((*load_cached_handle_with_stamp_at(path)?.0.file).clone())
+    Ok((*load_cached_handle_with_stamp_at(path, false)?.0.file).clone())
 }
 
 /// A legacy runtime checks its replacement before transferring its terminals.

@@ -84,8 +84,9 @@ fn good_copy(index: &Path) -> Option<IndexFile> {
 
 /// The index, for a reader. A missing one is an empty list. A damaged one is set aside, and the last
 /// good copy takes its place; without a copy the list begins empty. The second value is whether the
-/// file holds this list now: while it does not, the next read tries again.
-pub(super) fn read(index: &Path) -> Result<(IndexFile, bool)> {
+/// file holds this list now: while it does not, the next read tries again. `locked`: the caller holds
+/// the index's lock, and is about to write what it gets.
+pub(super) fn read(index: &Path, locked: bool) -> Result<(IndexFile, bool)> {
     let damage = match std::fs::read(index) {
         Ok(bytes) => match serde_json::from_slice::<IndexFile>(&bytes) {
             Ok(file) => return Ok((file, true)),
@@ -94,7 +95,7 @@ pub(super) fn read(index: &Path) -> Result<(IndexFile, bool)> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((IndexFile::default(), true)),
         Err(error) => return Err(error.into()),
     };
-    let lock = transaction::write_lock(&index.with_extension("lock"), REPAIR_WAIT);
+    let lock = if locked { Ok(None) } else { transaction::write_lock(&index.with_extension("lock"), REPAIR_WAIT).map(Some) };
     // Another process may have put it right, or written it anew, while this one waited.
     if let Ok(Some(file)) = crate::store::read_json::<IndexFile>(index) {
         return Ok((file, true));
@@ -127,7 +128,7 @@ pub(super) fn emptied(index: &Path) -> Result<Option<IndexFile>> {
 /// The file to read the list's raw content from: the index, or the copy while a damaged index waits
 /// for whoever holds its lock.
 pub(in crate::store) fn readable_at(index: &Path) -> Result<PathBuf> {
-    read(index)?;
+    read(index, false)?;
     if index.exists() && !matches!(crate::store::read_json::<IndexFile>(index), Ok(Some(_))) {
         if let Some(copy) = beside(index, COPY).filter(|copy| copy.exists()) {
             return Ok(copy);
@@ -239,6 +240,20 @@ mod tests {
         assert_eq!(crate::store::read_json::<IndexFile>(&index).unwrap().unwrap().sessions.len(), 1);
         update_session("a", |session| { session.title = "Changed".into(); Ok(()) }).unwrap();
         assert_eq!(get("a").unwrap().title, "Changed");
+    }
+
+    #[test]
+    fn a_save_over_a_damaged_list_keeps_the_damaged_file_and_says_so() {
+        let _home = crate::store::temp_home();
+        save(&[session("a", "First")]).unwrap();
+        let index = file_path().unwrap();
+        std::fs::write(&index, [0u8; 64]).unwrap();
+        // Reads and writes under one lock.
+        save(&[session("a", "First"), session("b", "Second")]).unwrap();
+        assert_eq!(ids(&load().unwrap()), ["a", "b"]);
+        let notice = take_notice().unwrap().unwrap();
+        assert!(notice.restored);
+        assert_eq!(std::fs::read(notice.set_aside).unwrap(), [0u8; 64]);
     }
 
     #[test]
