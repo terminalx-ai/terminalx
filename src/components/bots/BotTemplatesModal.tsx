@@ -141,7 +141,7 @@ export function BotTemplatesModal({
         className="flex h-[min(680px,calc(100dvh-2rem))] w-[min(920px,calc(100vw-2rem))] flex-col overflow-hidden rounded-dialog bg-popover shadow-elevated hairline animate-dialog-in"
       >
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-3 px-5 py-3.5">
           <h2 id="bot-templates-modal-title" className="text-sm font-semibold text-foreground">
             Roles
           </h2>
@@ -163,7 +163,7 @@ export function BotTemplatesModal({
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           {/* Left column: search, category pills, grouped list */}
           <div className="flex min-h-0 flex-1 flex-col border-b border-hairline md:border-r md:border-b-0">
-            <div className="shrink-0 space-y-2.5 border-b border-hairline px-4 py-3">
+            <div className="shrink-0 space-y-2.5 px-4 py-3">
               <label className="tx-field flex h-9 items-center gap-2 rounded-[10px] px-3 text-sm">
                 <Search className="size-3.5 shrink-0 text-faint" />
                 <input
@@ -245,7 +245,7 @@ export function BotTemplatesModal({
                         setQuery("");
                         setCategory(null);
                       }}
-                      className="rounded-lg border border-hairline-strong px-2.5 py-1 text-xs text-foreground hover:bg-surface-hover"
+                      className="tx-control rounded-lg px-2.5 py-1 text-xs text-foreground"
                     >
                       Clear search
                     </button>
@@ -298,7 +298,7 @@ export function BotTemplatesModal({
                                   {tpl.title}
                                 </span>
                                 {restricted && (
-                                  <span className="shrink-0 rounded-[6px] border border-hairline bg-well px-1.5 py-px text-xs text-muted-foreground">
+                                  <span className="tx-quiet shrink-0 rounded-[6px] px-1.5 py-px text-xs text-muted-foreground">
                                     {accessLabel(restricted)}
                                   </span>
                                 )}
@@ -395,7 +395,7 @@ export function BotTemplatesModal({
                       {selected.skills.map((skill) => (
                         <span
                           key={skill}
-                          className="inline-flex items-center gap-1 rounded-md border border-hairline bg-well/60 px-2 py-0.5 text-xs text-muted-foreground"
+                          className="tx-quiet inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs text-muted-foreground"
                         >
                           <Sparkles className="size-3 text-faint" />
                           <span>{skill}</span>
@@ -406,7 +406,7 @@ export function BotTemplatesModal({
                 )}
               </div>
 
-              <div className="shrink-0 border-t border-hairline p-4">
+              <div className="shrink-0 p-4">
                 <Button className="w-full min-w-0" onClick={() => onSelectTemplate(selected)} data-testid="bot-template-use">
                   <span className="truncate">Use {selected.title}</span>
                 </Button>

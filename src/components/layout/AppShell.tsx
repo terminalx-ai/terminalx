@@ -142,6 +142,7 @@ const MachineMain = lazy(() => import("@/components/machines/MachineMain").then(
 const CloudSetupFlow = lazy(() => import("@/components/cloudSetup/CloudSetupFlow").then((module) => ({ default: module.CloudSetupFlow })));
 const IssuesView = lazy(() => import("@/components/issues/IssuesView").then((module) => ({ default: module.IssuesView })));
 const ProjectOverview = lazy(() => import("@/components/project/ProjectOverview").then((module) => ({ default: module.ProjectOverview })));
+const RepoSetupView = lazy(() => import("@/components/project/RepoSetupView").then((module) => ({ default: module.RepoSetupView })));
 const AgentDashboard = lazy(() => import("@/components/dashboard/AgentDashboard").then((module) => ({ default: module.AgentDashboard })));
 const PortfolioView = lazy(() => import("@/components/portfolio/PortfolioView"));
 const SkillsView = lazy(() => import("@/components/skills/SkillsView").then((module) => ({ default: module.SkillsView })));
@@ -662,18 +663,11 @@ export function AppShell() {
 
             <div
               data-inset-sheet-frame
-              className={cn(
-                "flex min-h-0 min-w-0 flex-1",
-                !zenMode && "p-(--card-gap,8px)",
-              )}
+              className="flex min-h-0 min-w-0 flex-1"
             >
               <div
                 data-inset-sheet
-                className={cn(
-                  "relative flex min-h-0 min-w-0 flex-1 overflow-clip bg-background",
-                  !zenMode &&
-                    "rounded-[var(--card-radius,12px)] shadow-[var(--shadow-sheet,inset_0_0_0_0.5px_var(--card-edge,var(--border)))] after:pointer-events-none after:absolute after:inset-0 after:z-10 after:rounded-[var(--card-radius,12px)] after:shadow-[var(--shadow-sheet,inset_0_0_0_0.5px_var(--card-edge,var(--border)))]",
-                )}
+                className="relative flex min-h-0 min-w-0 flex-1 overflow-clip bg-background"
               >
             {machineSession ? (
               // A machine's session in the same SessionView as a local or cloud one (PRO-347, 21.08).
@@ -914,7 +908,7 @@ function UnselectedWorkspace({
   return (
     <>
       {/* The project overview is one dark surface, top bar included, like the chat. */}
-      <main className={cn(MAIN, view === "project" && "bg-chat")}>
+      <main className={cn(MAIN, (view === "project" || view === "projectSetup") && "bg-chat")}>
         {zenMode ? (
           <ZenModeBar />
         ) : (
@@ -945,7 +939,7 @@ function UnselectedWorkspace({
           <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium tracking-tight text-muted-foreground/90">
             {view === "issues"
               ? "Issues"
-              : view === "agents" || view === "portfolio" || view === "skills" || view === "project" || view === "bots" || view === "plans" || view === "automations" || view === "cloud"
+              : view === "agents" || view === "portfolio" || view === "skills" || view === "project" || view === "projectSetup" || view === "bots" || view === "plans" || view === "automations" || view === "cloud"
                 ? ""
                 : startScreen || view === "welcome"
                   ? ""
@@ -971,6 +965,10 @@ function UnselectedWorkspace({
             ) : view === "project" && store.selectedProject ? (
               <Suspense fallback={viewFallback}>
                 <ProjectOverview key={store.selectedProject} path={store.selectedProject} />
+              </Suspense>
+            ) : view === "projectSetup" && store.selectedProject ? (
+              <Suspense fallback={viewFallback}>
+                <RepoSetupView key={store.selectedProject} path={store.selectedProject} />
               </Suspense>
             ) : view === "agents" ? (
               <Suspense fallback={viewFallback}>

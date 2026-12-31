@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TERMINALX_VARIABLES, appliesTo, documentedVariables, environmentNameError, looksSecret, parseLocalEnv, withStorage, type EnvironmentRow } from "./localEnvironment";
+import { TERMINALX_VARIABLES, appliesTo, documentedVariables, environmentNameError, formatProxiedSecretSubtitle, looksSecret, looksSensitiveValue, parseLocalEnv, parseProxyHosts, validateOpSecretUri, validateProxyHost, withStorage, type EnvironmentRow, type ProxiedSecretRule } from "./localEnvironment";
 
 describe("local environment paste", () => {
   it("imports ten lines including secrets and equals signs literally", () => {
@@ -92,9 +92,54 @@ describe("sources and documented variables", () => {
     expect(documented.slice(-2).map((d) => [d.name, d.status, d.description])).toEqual([["LOCAL_FILE", "Set in .terminalx/settings.local.json", null], ["SHARED", "Set in .terminalx/settings.json", null]]);
     expect(documented.filter((d) => d.name === "OPENAI_BASE_URL")).toHaveLength(1);
   });
-  it("names the port block among what TerminalX sets", () => {
+  it("names the port block and managed GITHUB_TOKEN among what TerminalX sets", () => {
     const names = TERMINALX_VARIABLES.flatMap((v) => v.names.split(", "));
-    expect(names).toEqual(expect.arrayContaining(["TERMINALX_PORT", "TERMINALX_PORTS", "RACCOON_SESSION_ID", "TERMINALX_NEXT_TOKEN", "CODEX_HOME"]));
-    for (const name of names) expect(environmentNameError(name), name).toBeTruthy();
+    expect(names).toEqual(expect.arrayContaining(["TERMINALX_PORT", "TERMINALX_PORTS", "RACCOON_SESSION_ID", "TERMINALX_NEXT_TOKEN", "CODEX_HOME", "GITHUB_TOKEN"]));
+    for (const entry of TERMINALX_VARIABLES) {
+      if (entry.reserved === false) continue;
+      for (const name of entry.names.split(", ")) expect(environmentNameError(name), name).toBeTruthy();
+    }
+  });
+});
+
+describe("proxied secret helpers and sensitive value detection", () => {
+  it("validates exact lowercase host allowlists and rejects wildcards, IPs, localhost, and empty", () => {
+    expect(parseProxyHosts("API.Stripe.COM, api.stripe.com\nfiles.stripe.com")).toEqual({
+      hosts: ["api.stripe.com", "files.stripe.com"],
+      error: null,
+    });
+    expect(parseProxyHosts("   ").error).toBeTruthy();
+    for (const bad of ["", "*.stripe.com", "localhost", "api.localhost", "127.0.0.1", "::1", "https://api.stripe.com", "api.stripe.com:443", "api.stripe.com/v1", "intranet"]) {
+      expect(validateProxyHost(bad), bad).toBeTruthy();
+    }
+  });
+
+  it("validates 1Password op:// secret URIs", () => {
+    expect(validateOpSecretUri("op://Engineering/Stripe/api_key")).toBeNull();
+    expect(validateOpSecretUri("op://Engineering/Stripe/Prod/api_key")).toBeNull();
+    for (const bad of ["", "https://1password.com", "op://vault/item", "op://vault/../field", "op://vault/item/field?x=1"]) {
+      expect(validateOpSecretUri(bad), bad).toBeTruthy();
+    }
+  });
+
+  it("formats proxied secret row subtitles with hosts and project scope", () => {
+    const rule: ProxiedSecretRule = {
+      id: "r1",
+      envName: "STRIPE_SECRET_KEY",
+      source: { kind: "onePassword", opUri: "op://Engineering/Stripe/api_key" },
+      hosts: ["api.stripe.com"],
+      headerName: "authorization",
+      headerPrefix: "Bearer ",
+      projects: ["/code/storefront"],
+    };
+    expect(formatProxiedSecretSubtitle(rule, [{ name: "storefront", path: "/code/storefront" }])).toBe("Sent only to api.stripe.com · storefront");
+    expect(formatProxiedSecretSubtitle({ ...rule, projects: [] }, [])).toBe("Sent only to api.stripe.com · All projects");
+  });
+
+  it("flags sensitive-looking values like credentialed DATABASE_URL while leaving plain local URLs visible", () => {
+    expect(looksSensitiveValue("postgres://admin:s3cret@db.internal:5432/app")).toBe(true);
+    expect(looksSensitiveValue("sk_live_abcdefghijklmno")).toBe(true);
+    expect(looksSensitiveValue("postgres://localhost:5432/dev")).toBe(false);
+    expect(looksSensitiveValue("visible")).toBe(false);
   });
 });

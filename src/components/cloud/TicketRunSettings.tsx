@@ -75,7 +75,7 @@ export function TicketReach({ isProtected, withheld }: { isProtected: boolean | 
         {ticketReachLines(isProtected).map((line) => <li key={line}>{line}</li>)}
       </ul>
       {withheld && <p className="mt-1.5 text-xs leading-relaxed text-foreground wrap-anywhere">{withheld}</p>}
-      {branchNote && <p data-testid="branch-protection-note" className="mt-1.5 rounded-lg border border-warning/30 px-2.5 py-2 text-xs text-foreground">{branchNote}</p>}
+      {branchNote && <p data-testid="branch-protection-note" className="mt-1.5 rounded-lg px-2.5 py-2 text-xs text-foreground bg-warning/8">{branchNote}</p>}
       <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)} className="py-1.5 text-xs text-muted-foreground">
         <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded font-medium outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
           {moreOpen ? <ChevronDown aria-hidden className="size-3" /> : <ChevronRight aria-hidden className="size-3" />}

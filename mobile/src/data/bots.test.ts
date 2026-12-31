@@ -40,6 +40,37 @@ describe("reading the bots", () => {
     expect(readHome({ bot: {}, items: { items: [] } })).toBeNull();
   });
 
+  it("reads additive fixes and check-in fields on overview and home when present", () => {
+    const overview = readOverview({
+      bots: { revision: 1, bots: [bot()], unreadable: 0 },
+      needsYou: { entries: [], counts: [] },
+      team: [],
+      fixes: [
+        { id: "fx-1", botId: "b1", title: "Guard null refresh", state: "needs_you", prUrl: "https://github.com/acme/app/pull/1" },
+        { id: "fx-2", botId: "b1", title: "Clean retry timer", state: "in_review" },
+      ],
+      appliedFixesCount: 3,
+    });
+    expect(overview?.fixes).toHaveLength(2);
+    expect(overview?.fixes?.[0]?.state).toBe("needsYou");
+    expect(overview?.fixes?.[1]?.state).toBe("inReview");
+    expect(overview?.appliedFixesCount).toBe(3);
+
+    const home = readHome({
+      bot: bot(),
+      items: { botId: "b1", revision: 1, items: [], unreadable: 0 },
+      chats: [],
+      duties: [],
+      role: { text: "", cut: false },
+      checkIn: { id: "ci-1", nextAt: "2026-12-30T12:03:00Z", remaining: 2 },
+      fixes: [{ id: "fx-3", title: "Use monotonic timer", state: "ready_to_review" }],
+      appliedCount: 2,
+    });
+    expect(home?.checkIn).toMatchObject({ id: "ci-1", remaining: 2 });
+    expect(home?.fixes?.[0]).toMatchObject({ id: "fx-3", state: "readyToReview" });
+    expect(home?.appliedFixesCount).toBe(2);
+  });
+
   it("reads how an answer went", () => {
     expect(readAnswer({ item: { ...item, state: "inProgress" }, delivery: { sent: false, error: "the chat is stopped" } })).toEqual({ item: { ...item, state: "inProgress" }, delivery: { sent: false, error: "the chat is stopped" } });
     expect(readAnswer({ item: null })).toEqual({ item: null });

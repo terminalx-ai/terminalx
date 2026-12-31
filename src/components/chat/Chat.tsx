@@ -182,6 +182,7 @@ export const Chat = memo(function Chat({
   onAddToChat,
   emptyState,
   beforeTurns,
+  afterTurns,
   hideEmptyState = false,
 }: {
   sessionId: string;
@@ -314,6 +315,8 @@ export const Chat = memo(function Chat({
   emptyState?: ReactNode;
   /** What was said before this conversation, drawn above its turns in the same scroller (a switch of agent). */
   beforeTurns?: ReactNode;
+  /** Quiet inline content drawn directly after the last turn in the same scroller (such as a bot's pending check-in). */
+  afterTurns?: ReactNode;
   /** No "nothing here yet": the conversation so far is drawn above (a switch waiting for the next message). */
   hideEmptyState?: boolean;
 }) {
@@ -1036,7 +1039,7 @@ export const Chat = memo(function Chat({
               Loading earlier messages…
             </div>
           ) : olderLoadError ? (
-            <div role="alert" data-testid="chat-load-earlier-error" className="mb-4 flex items-center justify-between gap-2 rounded-md border border-warning/35 px-3 py-2 text-xs text-foreground">
+            <div role="alert" data-testid="chat-load-earlier-error" className="mb-4 flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs text-foreground bg-warning/8">
               <span className="flex min-w-0 items-center gap-1.5">
                 <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
                 <span className="truncate">Couldn't load earlier messages. Try again.</span>
@@ -1118,6 +1121,7 @@ export const Chat = memo(function Chat({
               <SignalLine signal={quietSignal} />
             </div>
           )}
+          {afterTurns}
           {firstMessage}
           {sending && <SendingMessage message={sending} cwd={remote ? undefined : cwd} onCancel={onCancelSending} />}
           {pending}
@@ -1356,7 +1360,7 @@ function ExpiredDecisionNotice({ note }: { note: string }) {
     <p
       role="status"
       data-testid="expired-decision-note"
-      className="mt-1.5 flex items-center gap-1.5 rounded-control border border-warning/30 px-3 py-2 text-xs text-foreground"
+      className="mt-1.5 flex items-center gap-1.5 rounded-control px-3 py-2 text-xs text-foreground bg-warning/8"
     >
       <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
       <span>{note}</span>
@@ -1422,7 +1426,7 @@ function ConversationLoadFailed({ error, onRetry }: { error?: string | null; onR
 /** Compact history-load error shown when the chat is already active or has turns on screen. */
 function InlineHistoryLoadFailed({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
   return (
-    <div role="alert" className="mb-3 flex items-center gap-2 rounded-md border border-warning/35 px-3 py-2 text-xs text-foreground" data-testid="chat-load-error-inline">
+    <div role="alert" className="mb-3 flex items-center gap-2 rounded-md px-3 py-2 text-xs text-foreground bg-warning/8" data-testid="chat-load-error-inline">
       <span aria-hidden className="flex shrink-0 text-warning"><TriangleAlert className="size-3.5" /></span>
       <div className="min-w-0 flex-1">
         <span>Couldn't load earlier messages.</span>

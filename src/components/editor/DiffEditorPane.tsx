@@ -283,7 +283,7 @@ function DiffEditorContent({
 
   return <div ref={diffRootRef} tabIndex={-1} onKeyDown={onDiffKeyDown} className="flex h-full min-h-0 flex-col outline-none" data-testid="diff-editor">
     {/* One row (design 05.04): the file, its +/−, the view, then one menu for the rest and Viewed. */}
-    <div className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b border-hairline px-3 text-xs scrollbar-none">
+    <div className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto px-3 text-xs scrollbar-none">
       <PathChip path={entry.rel} size={tooLarge ? pair?.size : undefined} />
       {changedFile && <DiffStats additions={changedFile.additions} deletions={changedFile.deletions} />}
       <Segmented aria-label="Diff view" value={mode} onChange={(next) => void setDiffMode(entry.id, next)} options={modes} className="ml-1" />

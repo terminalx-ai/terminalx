@@ -8,12 +8,12 @@ import { cn } from "@/lib/cn";
 export const SETTINGS_CARD_TITLE_CLASS = "mb-2 text-xs font-medium text-foreground";
 
 /**
- * Grouped settings card container, with automatic normalization for nested
- * RegisteredSetting rows so they sit inset with crisp hairline dividers and no
- * trailing double-border.
+ * A group of settings: rows on the page itself, with a hairline between two of them and no frame around them. The
+ * rows bring their own padding, which the negative margin gives back, so their words start where the heading does.
+ * Nested RegisteredSetting rows are normalized to the same padding, with no second line under them.
  */
 export const SETTINGS_CARD_CONTAINER_CLASS =
-  "divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40 "
+  "tx-setting-rows -mx-4 divide-y divide-hairline "
   + "[&_[data-setting-id]>.border-hairline-strong]:border-b-0 "
   + "[&_[data-setting-id]>.border-hairline-strong]:px-4 "
   + "[&_[data-setting-id]>.border-hairline-strong]:py-3.5";

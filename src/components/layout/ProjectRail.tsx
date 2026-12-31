@@ -202,7 +202,7 @@ export function useAutomationNavStatus(): { running: boolean; failures: number; 
 }
 
 /**
- * Top destinations in the left sidebar: New session (primary bordered pill), Overview,
+ * Top destinations in the left sidebar: New session (first, in full ink), Overview,
  * Bots (when experimental Bots is enabled), Automations, and Customizations by default. Home & Search live
  * in the compact 38px SidebarTitlebar. Issues stays wired and hidden behind
  * `SidebarVisibilityConfig` so every underlying feature remains intact and restorable.
@@ -342,7 +342,7 @@ type Destination = {
   badgeTone?: "error" | "add" | "warning" | "info";
 };
 
-/** The destinations as named rows: New session in the control material, then flat rows. */
+/** The destinations as named rows, all flat: New session is first and in full ink, not in a box of its own. */
 function DestinationList({ active, destinations, showKeycaps = false }: { active: string | null; destinations: Destination[]; showKeycaps?: boolean }) {
   const keycaps = useShortcutKeycaps();
   const keymap = useKeymap();
@@ -389,11 +389,7 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
               beside ? "flex-1" : "w-full",
               "min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
               destination.primary
-                ? cn(
-                    "tx-control h-8.5 justify-start rounded-[10px] font-medium text-foreground",
-                    destinations.length > 1 && !beside && "mb-1.5",
-                    pressed && "bg-selected text-foreground shadow-hairline",
-                  )
+                ? cn("h-8 rounded-[9px] border-transparent font-medium text-foreground hover:bg-surface-hover", pressed && "bg-selected")
                 : cn(
                     "h-8 rounded-[9px] border-transparent",
                     pressed
@@ -456,12 +452,12 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
         );
         if (!beside) return button;
         return (
-          <div key={destination.id} data-destination-pair className="@container/destination-pair mb-1.5 flex min-w-0 gap-1.5">
+          <div key={destination.id} data-destination-pair className="@container/destination-pair flex min-w-0 gap-0.5">
             {button}
             <WithTooltip label={beside.label}>
               <Button
                 variant="ghost"
-                className="h-8.5 shrink-0 gap-2 rounded-[10px] px-2.5 text-sm font-normal text-muted-foreground shadow-hairline transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
+                className="h-8 shrink-0 gap-2 rounded-[9px] border-transparent px-2.5 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
                 aria-label={beside.label}
                 onClick={(event) => {
                   if (event.detail > 0) event.currentTarget.blur();

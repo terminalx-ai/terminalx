@@ -177,7 +177,7 @@ export function TranscriptionTab() {
       <h3 className="text-xs font-medium text-foreground">What turns speech into text</h3>
       <p className="mb-2 mt-0.5 text-xs text-muted-foreground">It runs on {thisComputer}. What you say never leaves it.</p>
       {error && <p role="alert" className="mb-2 text-xs text-destructive">{error}</p>}
-      <RegisteredSetting setting="transcription.model"><div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40" role="radiogroup" aria-label="Transcription model">
+      <RegisteredSetting setting="transcription.model"><div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl" role="radiogroup" aria-label="Transcription model">
         <ModelCard
           selected={selected === APPLE}
           name="Built in"

@@ -164,7 +164,7 @@ export function GitHubSignInSheet({
           </div>
 
           {/* Method 2: TerminalX GitHub app · Install */}
-          <div className="rounded-lg border border-hairline bg-well/40 p-3 text-xs">
+          <div className="tx-quiet rounded-lg p-3 text-xs">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="font-medium text-foreground">TerminalX GitHub app</div>
@@ -219,7 +219,7 @@ export function GitHubSignInSheet({
             </div>
 
             {patActive && identity?.login && (
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-background/70 px-2.5 py-2" data-testid="github-pat-account">
+              <div className="tx-quiet mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-2" data-testid="github-pat-account">
                 <div className="flex min-w-0 items-center gap-1.5 text-xs">
                   <KeyRound className="size-3.5 shrink-0 text-add" />
                   <span className="truncate">

@@ -348,7 +348,7 @@ export function ModelSelectionDialog({
         data-testid={testId}
         onClick={() => setOpen(true)}
         className={cn(
-          "inline-flex min-w-0 items-center justify-between gap-2 rounded-md border border-hairline bg-background text-left text-xs transition-colors outline-none hover:border-foreground/25 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60",
+          "tx-control inline-flex min-w-0 items-center justify-between gap-2 rounded-md text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60",
           compact ? "h-7 w-full flex-1 px-2" : "h-7 min-w-[11rem] max-w-[20rem] px-2.5",
         )}
       >
@@ -471,7 +471,7 @@ export function ModelSelectionDialog({
                   })}
                 </div>
               ) : (
-                <div className="rounded-lg border border-dashed border-hairline bg-well/40 px-3 py-2 text-xs text-muted-foreground">
+                <div className="tx-quiet rounded-lg px-3 py-2 text-xs text-muted-foreground">
                   No providers detected yet. Refresh or enter a custom model ID below.
                 </div>
               )}
@@ -515,7 +515,7 @@ export function ModelSelectionDialog({
 
               <DialogScrollArea
                 aria-label="Available models"
-                className="max-h-52 rounded-lg border border-hairline bg-well/35 p-1"
+                className="tx-quiet max-h-52 rounded-lg p-1"
               >
                 {filteredModels.length > 0 ? (
                   <div role="listbox" aria-label="Models" className="flex flex-col gap-0.5">

@@ -98,6 +98,16 @@ describe("settings in the command palette", () => {
     expect(rows.map((row) => row.id)).toEqual(searchSettings(query).slice(0, rows.length).map((match) => `palette:setting:${match.id}`));
   });
 
+  it.each([["agent-switchboard-mcp", "command:connect-app"], ["mcp-server", "project"]])("puts connecting an app first for mcp, beside a project called %s", async (name, first) => {
+    const usual = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string) => (command === "list_projects" ? { projects: [{ path: `/${name}`, name }], lastSelected: `/${name}` } : usual(command)));
+    await act(async () => { await store.refreshEverything(); });
+    const { input } = palette();
+    fireEvent.change(input, { target: { value: "mcp" } });
+    await screen.findByRole("option", { name: /MCP: use TerminalX in another app/ });
+    expect(screen.getAllByRole("option")[0].id).toContain(first);
+  });
+
   it("puts a strong settings match ahead of the commands, and an exact command ahead of settings", async () => {
     const { input } = palette();
     fireEvent.change(input, { target: { value: "status bar" } });

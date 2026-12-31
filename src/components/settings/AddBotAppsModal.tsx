@@ -1906,7 +1906,7 @@ export function AddBotAppsModal({
                 )}
 
                 {item.mcpUrl && (
-                  <div className="rounded-xl p-3.5 hairline">
+                  <div className="tx-quiet rounded-xl p-3.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-muted-foreground">MCP server</span>
                       {row && (
@@ -1997,7 +1997,7 @@ export function AddBotAppsModal({
                 )}
 
                 {item.id === "google" && (
-                  <div className="rounded-xl p-3.5 hairline">
+                  <div className="tx-quiet rounded-xl p-3.5">
                     <p className="text-xs font-medium text-foreground">Google account</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       {googleAccounts.length > 0
@@ -2018,7 +2018,7 @@ export function AddBotAppsModal({
                 )}
 
                 {item.settingsRow && (
-                  <div className="flex items-center justify-between gap-3 rounded-xl p-3.5 hairline">
+                  <div className="tx-quiet flex items-center justify-between gap-3 rounded-xl p-3.5">
                     <div className="min-w-0">
                       <p className="text-xs font-medium text-foreground">{item.name} integration</p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
@@ -2039,7 +2039,7 @@ export function AddBotAppsModal({
                 )}
 
                 {!item.mcpUrl && !item.settingsRow && item.id !== "google" && item.section !== "composio" && (
-                  <div className="rounded-xl p-3.5 hairline">
+                  <div className="tx-quiet rounded-xl p-3.5">
                     <p className="text-xs font-medium text-foreground">{item.name} channel</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       Connect {item.name} from the bot&apos;s Apps tab or Settings → Bots.
@@ -2394,7 +2394,7 @@ export function AddBotAppsModal({
                         {/* Offered in the list only when that is what was asked for: Add by URL is beside the search already. */}
                         {category === "custom" && <div className="flex items-center justify-between gap-3 py-1">
                           <div className="flex min-w-0 items-center gap-3">
-                            <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-hairline bg-card text-muted-foreground">
+                            <span className="tx-quiet grid size-10 shrink-0 place-items-center rounded-xl text-muted-foreground">
                               <Link2 className="size-4" />
                             </span>
                             <div className="min-w-0">

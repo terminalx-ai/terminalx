@@ -278,7 +278,12 @@ export function useAttachmentDraft(protectWindow = true, tabId?: string) {
       if (takers.get(tabId) === take) takers.delete(tabId);
     };
   }, [setAttachments, tabId]);
-  return { attachments, current, setAttachments, queue, moveTo, pendingInput, reading, aside, notAdded, setNotAdded, notice, setNotice };
+  // Keep the draft handle referentially stable across unrelated parent renders so
+  // callbacks and Composer props do not churn when the attachment queue has not changed.
+  return useMemo(
+    () => ({ attachments, current, setAttachments, queue, moveTo, pendingInput, reading, aside, notAdded, setNotAdded, notice, setNotice }),
+    [attachments, setAttachments, moveTo, notAdded, notice],
+  );
 }
 
 export type AttachmentDraft = ReturnType<typeof useAttachmentDraft>;

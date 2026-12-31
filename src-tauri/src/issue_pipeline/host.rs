@@ -56,11 +56,14 @@ pub struct LocalHost {
     sink: Arc<dyn EventSink>,
     manager: SessionManager,
     place: Place,
+    /// Opt-in flag to publish commits via GitHub's GraphQL `createCommitOnBranch`
+    /// API for GitHub-verified commits without local GPG/SSH keys.
+    sign_via_github_api: bool,
 }
 
 impl LocalHost {
     pub fn new(sink: Arc<dyn EventSink>, manager: SessionManager) -> Self {
-        Self { sink, manager, place: Place::Desktop }
+        Self { sink, manager, place: Place::Desktop, sign_via_github_api: false }
     }
 
     /// A turn ended in a tab that owes a report (`worker_report`): it is asked
@@ -84,7 +87,20 @@ impl LocalHost {
 
     /// The host of a cloud workspace's runtime.
     pub fn cloud_workspace(sink: Arc<dyn EventSink>, manager: SessionManager, tab_added: TabAdded) -> Self {
-        Self { sink, manager, place: Place::CloudWorkspace { tab_added, ask_to_merge: None } }
+        Self { sink, manager, place: Place::CloudWorkspace { tab_added, ask_to_merge: None }, sign_via_github_api: false }
+    }
+
+    /// Opt in to publishing unattended/cloud commits via GitHub's GraphQL
+    /// `createCommitOnBranch` API so commits are GitHub-verified without local
+    /// GPG or SSH signing keys. Defaults to `false`.
+    pub fn with_github_api_signing(mut self, enabled: bool) -> Self {
+        self.sign_via_github_api = enabled;
+        self
+    }
+
+    /// Whether this host publishes commits via GitHub's GraphQL commit API.
+    pub fn signs_via_github_api(&self) -> bool {
+        self.sign_via_github_api
     }
 
     /// With a server that tickets come from and that merges for them.
@@ -265,9 +281,20 @@ pub(crate) fn privacy_resolution(cwd: &Path) -> Result<Option<super::Resolution>
 
 /// Push the checkout's branch, setting its upstream the first time. Never
 /// forced, and with a deadline: a push that hangs must not hold the pipeline.
+#[cfg(test)]
 fn push(cwd: &Path) -> Result<()> {
+    push_with_options(cwd, crate::github::api_commit::PushOptions::default())
+}
+
+/// Push the checkout's branch using standard `git push` by default, or GitHub's
+/// GraphQL `createCommitOnBranch` API when `options.sign_via_github_api` is set.
+pub fn push_with_options(cwd: &Path, options: crate::github::api_commit::PushOptions) -> Result<()> {
     let _request = crate::github_process::scope();
     let branch = crate::git::current_branch(cwd).context("the checkout is not on a branch")?;
+    if options.sign_via_github_api {
+        let head = crate::git::run(cwd, &["rev-parse", "HEAD"])?.trim().to_string();
+        return push_commit_with_options(cwd, &branch, &branch, &head, options);
+    }
     let has_upstream = crate::git::run(cwd, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_ok();
     let args: Vec<&str> = if has_upstream { vec!["push"] } else { vec!["push", "-u", "origin", &branch] };
     push_with(cwd, &args)
@@ -276,10 +303,37 @@ fn push(cwd: &Path) -> Result<()> {
 /// [`push`] for one commit that was read: an agent may leave a process behind
 /// that commits again, and the branch's name would send that too. To where
 /// `git push` sends the branch.
+#[cfg(test)]
 fn push_commit(cwd: &Path, branch: &str, to: &str, commit: &str) -> Result<()> {
+    push_commit_with_options(cwd, branch, to, commit, crate::github::api_commit::PushOptions::default())
+}
+
+/// Push a single commit using standard `git push` by default, or GitHub's
+/// GraphQL `createCommitOnBranch` API when `options.sign_via_github_api` is set.
+pub fn push_commit_with_options(
+    cwd: &Path,
+    branch: &str,
+    to: &str,
+    commit: &str,
+    options: crate::github::api_commit::PushOptions,
+) -> Result<()> {
     let _request = crate::github_process::scope();
     if commit.is_empty() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) { bail!("{commit:?} is no commit."); }
     let remote = crate::git::push_remote(cwd, branch).unwrap_or_else(|| "origin".into());
+    if options.sign_via_github_api {
+        let url = crate::git::configured_push_url(cwd, &remote)?;
+        let expected_head_oid = remote_head(cwd, &url, to)?
+            .with_context(|| format!("Branch {to:?} does not exist on the remote yet. Create the remote branch before publishing GitHub API-signed commits."))?;
+        let published = crate::github::api_commit::publish_local_commit(cwd, &url, to, commit, &expected_head_oid)?;
+        // Fetch the newly created GitHub-signed commit so local refs can see it.
+        let _ = crate::git::run_within(
+            cwd,
+            &["fetch", "--no-tags", "--no-write-fetch-head", "--", &url, &published.oid],
+            PUSH_TIMEOUT,
+            &|| false,
+        );
+        return Ok(());
+    }
     push_with(cwd, &["push", "--", &remote, &format!("{commit}:refs/heads/{to}")])
 }
 
@@ -771,11 +825,11 @@ impl Host for LocalHost {
     }
 
     fn push(&self, cwd: &Path) -> Result<()> {
-        push(cwd)
+        push_with_options(cwd, crate::github::api_commit::PushOptions { sign_via_github_api: self.sign_via_github_api })
     }
 
     fn push_commit(&self, cwd: &Path, branch: &str, to: &str, commit: &str) -> Result<()> {
-        push_commit(cwd, branch, to, commit)
+        push_commit_with_options(cwd, branch, to, commit, crate::github::api_commit::PushOptions { sign_via_github_api: self.sign_via_github_api })
     }
 
     fn push_resolution(&self, cwd: &Path, resolution: &super::Resolution, branch: &str, head: &str) -> Result<()> {

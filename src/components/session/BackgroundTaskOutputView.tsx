@@ -320,7 +320,7 @@ export function RightPanelBackgroundTaskTab({
       className="flex h-full min-h-0 flex-col bg-background"
     >
       {/* Header */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-2">
+      <div className="flex shrink-0 items-center gap-2 px-3 py-2">
         <span className="inline-flex shrink-0 items-center">
           {effectiveStatus === "running" ? (
             <StatusPinwheel state="working" decorative className="size-3.5" />
@@ -403,7 +403,7 @@ export function RightPanelBackgroundTaskTab({
       {(command || task.cwd || outputFile) && (
         <div
           data-testid="panel-task-command"
-          className="shrink-0 border-b border-hairline bg-surface-subtle/60 px-3 py-2 font-mono text-xs text-foreground/90 select-text"
+          className="shrink-0 px-3 py-2 font-mono text-xs text-foreground/90 select-text"
         >
           {command && (
             <div className="whitespace-pre-wrap break-words">
@@ -423,7 +423,7 @@ export function RightPanelBackgroundTaskTab({
       {/* Live Output viewport */}
       <div className="relative flex min-h-0 flex-1 flex-col bg-well/60">
         {truncated && (
-          <div className="shrink-0 border-b border-hairline bg-surface-subtle/50 px-3 py-1 text-2xs text-faint">
+          <div className="shrink-0 px-3 py-1 text-2xs text-faint">
             Showing latest output tail
           </div>
         )}
@@ -516,7 +516,7 @@ export function InlineBackgroundTaskOutput({
   return (
     <div
       data-testid={`chat-background-task-output-${task.id}`}
-      className="mt-1.5 mb-2 overflow-hidden rounded-xl border border-hairline bg-surface-subtle/75"
+      className="tx-quiet mt-1.5 mb-2 overflow-hidden rounded-xl"
     >
       <div
         data-testid={`chat-background-task-command-${task.id}`}

@@ -1709,4 +1709,24 @@ describe("Jira on the Issues page", () => {
     expect(req.issue).toMatchObject({ provider: "jira", identifier: "ENG-42" });
     expect(startPipeline).not.toHaveBeenCalled();
   });
+
+  it("offers Pipeline settings in the issue header menu and keeps Comment disabled while empty", async () => {
+    mockBackend();
+    render(<IssuesView />);
+    fireEvent.click(await screen.findByText("Fix login timeout"));
+    await screen.findByText("First issue body.");
+
+    // Comment button starts disabled while comment box is empty.
+    const commentButton = screen.getByRole("button", { name: "Comment" }) as HTMLButtonElement;
+    expect(commentButton.disabled).toBe(true);
+
+    // Issue header menu contains Pipeline settings, with no inline rule checkboxes on the pane.
+    expect(screen.queryByRole("switch", { name: "Reproduce bugs first" })).toBeNull();
+    const menuTrigger = screen.getByRole("button", { name: "Issue actions" });
+    fireEvent.pointerDown(menuTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(menuTrigger);
+    const settingsItem = await screen.findByRole("menuitem", { name: "Pipeline settings" });
+    fireEvent.click(settingsItem);
+    expect(await screen.findByRole("switch", { name: "Reproduce bugs first" })).toBeTruthy();
+  });
 });

@@ -370,14 +370,14 @@ function Thread({ chain, bots, list, step, folded, position, heading, onBack }: 
   return (
     <section aria-label={`Thread: ${chain.title}`} className="flex min-w-0 flex-1 flex-col" data-testid="bots-handoffs-thread" data-chain={chain.root}>
       {folded && (
-        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-2" data-testid="bots-handoffs-thread-bar">
+        <div className="flex h-9 shrink-0 items-center gap-2 px-2" data-testid="bots-handoffs-thread-bar">
           <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={onBack} data-testid="bots-handoffs-all">
             <ChevronLeft /> All hand-offs
           </Button>
           <span className="ml-auto pr-2 text-xs whitespace-nowrap text-faint" data-testid="bots-handoffs-position">{position}</span>
         </div>
       )}
-      <div className={cn("shrink-0 border-b border-hairline pb-3", folded ? "px-4 pt-3" : "px-6 pt-4")}>
+      <div className={cn("shrink-0 pb-3", folded ? "px-4 pt-3" : "px-6 pt-4")}>
         <h3 ref={heading} tabIndex={-1} className="text-base font-semibold leading-6 break-words text-foreground outline-none" data-testid="bots-handoffs-title">{chain.title}</h3>
         <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
           <BotPath ids={chain.bots} bots={bots} names />

@@ -23,16 +23,19 @@ export function CutOffTurnNotice({ busy, onContinue, automatic = null }: { busy:
   const stopped = automatic?.entry.cancelReason === "all_stopped";
   return (
     <section aria-label="Answer cut off" data-testid="turn-cut-off"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-pill-waiting-border px-4 py-2.5 text-xs">
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel px-4 py-2.5 text-xs bg-pill-waiting-bg">
       <p className="min-w-0 flex-1 basis-48 text-foreground"><span role="status">{stopped ? "You stopped all agents. Send a message to go on." : "A restart cut this answer off."}</span>{then}</p>
-      {pending && automatic?.onCancel && (
-        <Button type="button" size="sm" variant="ghost" disabled={busy || automatic.busy} onClick={() => void automatic.onCancel?.()}>
-          Don’t continue
+      {/* One item of the line, so a narrow chat moves both under the words and never one of them. */}
+      <div className="flex shrink-0 items-center gap-2" data-testid="turn-cut-off-actions">
+        {pending && automatic?.onCancel && (
+          <Button type="button" size="sm" variant="ghost" disabled={busy || automatic.busy} onClick={() => void automatic.onCancel?.()}>
+            Don’t continue
+          </Button>
+        )}
+        <Button type="button" size="sm" variant="outline" disabled={busy} title={'Send "continue" to the agent in this conversation'} onClick={onContinue}>
+          <Play aria-hidden /> {pending ? "Continue now" : "Continue"}
         </Button>
-      )}
-      <Button type="button" size="sm" variant="outline" disabled={busy} title={'Send "continue" to the agent in this conversation'} onClick={onContinue}>
-        <Play aria-hidden /> {pending ? "Continue now" : "Continue"}
-      </Button>
+      </div>
     </section>
   );
 }

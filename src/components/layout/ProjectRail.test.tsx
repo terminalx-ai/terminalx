@@ -138,7 +138,7 @@ it("keeps streamlined default destinations (New session, Overview, Cloud VMs, Au
   expect(labels).toEqual(["New session", "New team", OVERVIEW, "Cloud VMs", "Automations", "Plugins", "Issues"]);
   // Default top nav hides noisy boxed keycaps while keeping aria-keyshortcuts intact.
   expect(buttons.every((button) => button.querySelector("kbd") === null)).toBe(true);
-  expect(screen.getByRole("button", { name: "New session" }).className).toContain("tx-control");
+  expect(screen.getByRole("button", { name: "New session" }).className).not.toContain("tx-control");
   expect(screen.queryByRole("button", { name: /^Portfolio/ })).toBeNull();
   expect(screen.getByRole("button", { name: /^Issues/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /^Bots/ })).toBeNull();

@@ -171,6 +171,17 @@ fn session_parent_child() {
     let untold = create(json!({"noPipeline": false})).unwrap();
     assert_eq!(index::get(untold["sessionId"].as_str().unwrap()).unwrap().auto_pr.on, None);
 
+    // "Do not merge" is no wish for a run, which would push the branch and open a pull request: none starts, and the
+    // session keeps the answer for a run a person may start later. It goes with "no pipeline"; a switch turned on does not.
+    let off = json!({"autoMerge": false, "resolveConflicts": false});
+    let quiet = create(json!({"noPipeline": false, "autoMerge": false, "resolveConflicts": false})).unwrap();
+    assert_eq!((&quiet["pipeline"], &quiet["pipelineNote"]), (&Value::Null, &Value::Null));
+    assert!(crate::issue_pipeline::store::list().unwrap().is_empty());
+    let kept = |created: &Value| serde_json::to_value(index::get(created["sessionId"].as_str().unwrap()).unwrap().auto_pr).unwrap();
+    assert_eq!(kept(&quiet), off);
+    assert_eq!(kept(&create(off).unwrap()), json!({"on": false, "autoMerge": false, "resolveConflicts": false}));
+    assert_eq!(create(json!({"resolveConflicts": true})).unwrap_err().code, "invalid_arguments");
+
     // Started from inside the lead: the response and the index both say so.
     let worker = create(json!({"caller": caller})).unwrap();
     assert_eq!((&worker["parent"], &worker["session"]["parent"]), (&from_lead, &from_lead));

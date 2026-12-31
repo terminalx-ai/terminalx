@@ -12,6 +12,7 @@ import { AUTH_LABELS, RECOMMENDED, agentsLabel, checkedOnOpen, isUrlTarget, matc
 import { Notice } from "@/components/ui/page";
 import { RegisteredSetting } from "./settingsRegistry";
 import { ExternalMcpSettings } from "./ExternalMcpSettings";
+import { OutsideAppsSection } from "./OutsideAppsSection";
 import { McpGatewaySettings } from "./McpGatewaySettings";
 import { McpServerDialog, type McpDialogRequest } from "./McpServerDialog";
 
@@ -28,6 +29,7 @@ export function McpSettings() {
   const showManagedServers = mcpSettingsOffered(account);
   return (
     <div className="flex flex-col gap-6">
+      <OutsideAppsSection />
       <RegisteredSetting setting="mcp.servers">{showManagedServers
         ? <div><McpPage /></div>
         : <div><Notice title="Servers are kept in each agent’s own settings">
@@ -160,7 +162,7 @@ function Installed({ servers, statuses, busy, manages, orgName, onAdd, onImport,
       <Button size="sm" variant="outline" disabled={busy} onClick={onImport}><Download aria-hidden />Import from {thisComputer}</Button>
       <Button size="sm" disabled={busy} onClick={() => onAdd()}><Plus aria-hidden />Add MCP server</Button>
     </div>
-    <div className="@container overflow-x-auto rounded-lg border border-hairline">
+    <div className="tx-quiet @container overflow-x-auto rounded-lg">
       <table className="w-full table-fixed text-left text-xs" aria-label="Installed MCP servers">
         <colgroup><col className="w-[28%]" /><col className="w-[15%]" /><col className="w-[16%]" /><col /><col className="w-10" /></colgroup>
         <thead className="border-b border-hairline"><tr>
@@ -180,7 +182,7 @@ function Installed({ servers, statuses, busy, manages, orgName, onAdd, onImport,
         </tbody>
       </table>
     </div>
-    {shown.length === 0 && suggestion && <div className="flex items-center gap-3 rounded-lg border border-hairline px-3 py-2.5">
+    {shown.length === 0 && suggestion && <div className="tx-quiet flex items-center gap-3 rounded-lg px-3 py-2.5">
       <RecommendedIcon server={suggestion} />
       <div className="min-w-0 flex-1">
         <p className="text-xs font-medium">{suggestion.title} is in Recommended</p>
@@ -246,7 +248,7 @@ function ServerRow({ row, status, busy, canRemove, orgName, onCheck, onSignIn, o
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate font-medium">{row.name}</span>
-            {shared && <span className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1 text-xs text-accent" title={`Shared by ${orgName(row.sharedBy!)}`}><Users aria-hidden className="size-2.5" />Shared</span>}
+            {shared && <span className="inline-flex shrink-0 items-center gap-1 rounded bg-accent/10 px-1 text-xs text-accent" title={`Shared by ${orgName(row.sharedBy!)}`}><Users aria-hidden className="size-2.5" />Shared</span>}
           </div>
           <p className="truncate font-mono text-xs text-muted-foreground" title={row.target}>{row.target}</p>
         </div>
@@ -278,7 +280,7 @@ function RecommendedIcon({ server }: { server: RecommendedServer }) {
 }
 
 function Card({ icon, title, text, action }: { icon: ReactNode; title: string; text: ReactNode; action: ReactNode }) {
-  return <div role="group" aria-label={title} className="flex min-h-[4.5rem] items-center gap-3 rounded-lg border border-hairline px-3 py-2.5">
+  return <div role="group" aria-label={title} className="tx-quiet flex min-h-[4.5rem] items-center gap-3 rounded-lg px-3 py-2.5">
     {icon}
     <div className="min-w-0 flex-1">
       <p className="line-clamp-2 text-xs font-medium leading-[18px]">{title}</p>
@@ -312,7 +314,7 @@ function Recommended({ servers, busy, onAdd, onImported }: { servers: McpServerR
   };
   const allFiles = sources.flatMap(([, , source]) => source.files);
   return <>
-    {scan && found.length === 0 && <div className="flex items-start gap-3 rounded-lg border border-dashed border-hairline-strong p-4">
+    {scan && found.length === 0 && <div className="tx-quiet flex items-start gap-3 rounded-lg p-4">
       <span className="grid size-8 shrink-0 place-items-center rounded-md bg-veil-strong"><SearchX aria-hidden className="size-4 text-muted-foreground" /></span>
       <div className="min-w-0 flex-1">
         <p className="text-xs font-medium">No MCP servers found in {allFiles.filter((f) => !f.path.endsWith("settings.json")).map((f) => f.path).join(" or ")}</p>

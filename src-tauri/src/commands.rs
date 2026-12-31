@@ -3915,6 +3915,41 @@ pub async fn project_overview(project_path: String) -> CmdResult<crate::project_
         .map_err(err)
 }
 
+/// Inspect a repository's run/test readiness, missing test keys, and proposed `AGENTS.md` diff.
+#[tauri::command]
+pub async fn repo_setup_status(project_path: String) -> CmdResult<crate::repo_setup::RepoSetupReport> {
+    tauri::async_runtime::spawn_blocking(move || crate::repo_setup::inspect(Path::new(&project_path)))
+        .await
+        .map_err(err)
+}
+
+/// Save a missing test key to `<project>/.env.local` and return the refreshed setup report.
+#[tauri::command]
+pub async fn repo_setup_save_secret(
+    project_path: String,
+    key: String,
+    value: String,
+) -> CmdResult<crate::repo_setup::RepoSetupReport> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::repo_setup::save_env_secret(Path::new(&project_path), &key, &value).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Apply the synthesized `## How to run and verify` section to `AGENTS.md` (and optionally `.terminalx/verify.json`).
+#[tauri::command]
+pub async fn repo_setup_apply_agents_md(
+    project_path: String,
+    include_verify_json: bool,
+) -> CmdResult<crate::repo_setup::RepoSetupApplyResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::repo_setup::apply_setup_files(Path::new(&project_path), include_verify_json).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Take the agent's title for a conversation that still has a made-up one,
 /// and give its tabs the names made for them.
 #[tauri::command]
@@ -6982,9 +7017,9 @@ pub async fn issue_pipelines_list() -> CmdResult<Vec<crate::issue_pipeline::Pipe
 /// cannot serve: one on the default branch, or in a project that turned it off.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub async fn issue_pipeline_start(app: AppHandle, session_id: String, tab_id: String, auto_merge: Option<bool>, trial: Option<bool>, resolve_conflicts: Option<bool>, fix_checks: Option<bool>) -> CmdResult<StartedIssuePipeline> {
+pub async fn issue_pipeline_start(app: AppHandle, session_id: String, tab_id: String, auto_merge: Option<bool>, trial: Option<bool>, resolve_conflicts: Option<bool>, fix_checks: Option<bool>, issue_kind: Option<crate::issue_pipeline::IssueKind>) -> CmdResult<StartedIssuePipeline> {
     let sessions = app.state::<AppState>().sessions().map_err(err)?;
-    github_work(move || sessions.pipeline("start", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"autoMerge":auto_merge,"trial":trial,"resolveConflicts":resolve_conflicts,"fixChecks":fix_checks})).map_err(err)).await.map_err(err)?
+    github_work(move || sessions.pipeline("start", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"autoMerge":auto_merge,"trial":trial,"resolveConflicts":resolve_conflicts,"fixChecks":fix_checks,"issueKind":issue_kind})).map_err(err)).await.map_err(err)?
 }
 
 /// A message is about to go to a session's tab, which may start a run nobody
@@ -7026,11 +7061,12 @@ pub async fn issue_pipeline_set_fix_checks(app: AppHandle, id: String, value: bo
     github_work(move || sessions.pipeline("fixChecks", serde_json::json!({"id":id,"value":value})).map_err(err)).await.map_err(err)?
 }
 
-/// `commit` is the one the person saw, for an action that pushes it.
+/// `commit` is the one the person saw, for an action that pushes it; `feedback`
+/// carries plan-change feedback for `Action::RequestPlanChanges`.
 #[tauri::command]
-pub async fn issue_pipeline_act(app: AppHandle, id: String, action: crate::issue_pipeline::engine::Action, commit: Option<String>) -> CmdResult<crate::issue_pipeline::Pipeline> {
+pub async fn issue_pipeline_act(app: AppHandle, id: String, action: crate::issue_pipeline::engine::Action, commit: Option<String>, feedback: Option<String>) -> CmdResult<crate::issue_pipeline::Pipeline> {
     let sessions = app.state::<AppState>().sessions().map_err(err)?;
-    github_work(move || sessions.pipeline("act", serde_json::json!({"id":id,"action":action,"commit":commit})).map_err(err)).await.map_err(err)?
+    github_work(move || sessions.pipeline("act", serde_json::json!({"id":id,"action":action,"commit":commit,"feedback":feedback})).map_err(err)).await.map_err(err)?
 }
 
 /// Move a cloud workspace's Linear issue to its team's review state with the
@@ -9917,6 +9953,40 @@ pub async fn bot_suggestion_dismiss(state: State<'_, AppState>, id: String, numb
     bots_call(state, "suggestionDismiss", serde_json::json!({"id": id, "number": number})).await
 }
 
+// Recurring friction and suggested fixes logged by bots.
+
+/// Every fix logged by bots, newest first, with revision and unreadable count.
+#[tauri::command]
+pub async fn bot_fixes(state: State<'_, AppState>) -> CmdResult<serde_json::Value> {
+    bots_call(state, "fixes", serde_json::json!({})).await
+}
+
+/// Dismiss a bot-logged fix.
+#[tauri::command]
+pub async fn bot_fix_dismiss(state: State<'_, AppState>, id: String) -> CmdResult<serde_json::Value> {
+    bots_call(state, "fixDismiss", serde_json::json!({"id": id})).await
+}
+
+/// Move a bot-logged fix to in_review (opening a pull request) or mark it applied.
+#[tauri::command]
+pub async fn bot_fix_apply(
+    state: State<'_, AppState>,
+    id: String,
+    pr_url: Option<String>,
+    mark_applied: Option<bool>,
+) -> CmdResult<serde_json::Value> {
+    bots_call(
+        state,
+        "fixApply",
+        serde_json::json!({
+            "id": id,
+            "prUrl": pr_url,
+            "markApplied": mark_applied.unwrap_or(false),
+        }),
+    )
+    .await
+}
+
 /// A bot's newest mentions on GitHub and Linear, and what it posted there (PRO-480).
 #[tauri::command]
 pub async fn bot_channels(state: State<'_, AppState>, id: String) -> CmdResult<serde_json::Value> {
@@ -9961,6 +10031,86 @@ pub async fn bot_chat_app_unlink(state: State<'_, AppState>, id: String, service
 #[tauri::command]
 pub async fn bot_chat_app_also_sends(state: State<'_, AppState>, id: String, services: Vec<String>) -> CmdResult<serde_json::Value> {
     bots_call(state, "chatAppAlsoSends", serde_json::json!({"id": id, "services": services})).await
+}
+
+/// Per-bot Slack presence and lifecycle reaction settings.
+#[tauri::command]
+pub async fn bot_chat_app_slack_options(
+    state: State<'_, AppState>,
+    id: String,
+    show_status_in_thread: Option<bool>,
+    react_on_lifecycle: Option<bool>,
+) -> CmdResult<serde_json::Value> {
+    bots_call(
+        state,
+        "chatAppSlackOptions",
+        serde_json::json!({
+            "id": id,
+            "showStatusInThread": show_status_in_thread,
+            "reactOnLifecycle": react_on_lifecycle,
+        }),
+    )
+    .await
+}
+
+/// Bounded, self-scheduled bot check-ins.
+#[tauri::command]
+pub async fn bot_checkins_list(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    session_id: Option<String>,
+    include_closed: Option<bool>,
+) -> CmdResult<serde_json::Value> {
+    bots_call(
+        state,
+        "checkinsList",
+        serde_json::json!({
+            "id": id,
+            "sessionId": session_id,
+            "includeClosed": include_closed.unwrap_or(false),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn bot_checkin_add(
+    state: State<'_, AppState>,
+    id: String,
+    session_id: Option<String>,
+    tab_id: Option<String>,
+    title: String,
+    prompt: String,
+    every_seconds: u64,
+    times: u32,
+    silent_on_chat_apps: Option<bool>,
+) -> CmdResult<serde_json::Value> {
+    bots_call(
+        state,
+        "checkinAdd",
+        serde_json::json!({
+            "id": id,
+            "sessionId": session_id,
+            "tabId": tab_id,
+            "title": title,
+            "prompt": prompt,
+            "everySeconds": every_seconds,
+            "times": times,
+            "silentOnChatApps": silent_on_chat_apps.unwrap_or(true),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn bot_checkin_run_now(state: State<'_, AppState>, checkin_id: String) -> CmdResult<serde_json::Value> {
+    bots_call(state, "checkinRunNow", serde_json::json!({"checkinId": checkin_id})).await
+}
+
+#[tauri::command]
+pub async fn bot_checkin_cancel(state: State<'_, AppState>, checkin_id: String) -> CmdResult<serde_json::Value> {
+    bots_call(state, "checkinCancel", serde_json::json!({"checkinId": checkin_id})).await
 }
 
 // Hand-offs between bots and the team brief (PRO-475).

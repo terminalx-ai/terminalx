@@ -786,3 +786,58 @@ describe("checkoutReservation", () => {
     expect(checkoutReservation([checking], sessions, sessions[2], "t1")).toBeNull();
   });
 });
+
+describe("intake triage helpers", () => {
+  it("classifies issues by labels first, then title", async () => {
+    const { classifyIssueKind } = await load();
+    expect(classifyIssueKind({ title: "Any title", labels: [{ name: "Bug" }] })).toBe("bug");
+    expect(classifyIssueKind({ title: "Any title", labels: [{ name: "enhancement" }] })).toBe("feature");
+    expect(classifyIssueKind({ title: "Any title", labels: [{ name: "question" }] })).toBe("question");
+    expect(classifyIssueKind({ title: "fix: crash on close", labels: [] })).toBe("bug");
+    expect(classifyIssueKind({ title: "feat: add triage", labels: [] })).toBe("feature");
+    expect(classifyIssueKind({ title: "How does worktree sync work?", labels: [] })).toBe("question");
+    expect(classifyIssueKind({ title: "Update docs", labels: [] })).toBeNull();
+  });
+
+  it("derives quiet bug-repro and feature-plan stages, headlines, and actions", async () => {
+    const { pipelineActions, pipelineHeadline, pipelineSteps } = await load();
+    const bugFixing = pipeline({
+      issueKind: "bug",
+      stage: "work",
+      state: "working",
+      reproduction: { reproLocation: "src/a.test.ts:10", reproSummary: "Fails.", reproOutput: "ERR" },
+    });
+    expect(pipelineHeadline(bugFixing)).toEqual({ label: "Fixing", tone: "info" });
+    expect(pipelineSteps(bugFixing).map((step) => [step.label, step.status])).toEqual([
+      ["Reproduced", "done"],
+      ["Fixing", "current"],
+      ["Pull request", "pending"],
+      ["Review", "pending"],
+      ["Merge", "pending"],
+    ]);
+
+    const planPaused = pipeline({
+      issueKind: "feature",
+      stage: "plan",
+      state: "needsYou",
+      reason: { kind: "planApproval" },
+      plan: { planSteps: ["Step 1"], planFiles: ["src/a.ts"] },
+    });
+    expect(pipelineHeadline(planPaused)).toEqual({ label: "Plan needs you", tone: "warning" });
+    expect(pipelineSteps(planPaused).map((step) => [step.label, step.status])).toEqual([
+      ["Plan", "attention"],
+      ["Work", "pending"],
+      ["Pull request", "pending"],
+      ["Review", "pending"],
+      ["Merge", "pending"],
+    ]);
+    expect(pipelineActions(planPaused)).toEqual({
+      primary: { action: "approvePlan", label: "Approve plan" },
+      secondary: [{ action: "requestPlanChanges", label: "Ask for changes" }, { action: "stop", label: "Stop" }],
+    });
+
+    const answered = pipeline({ issueKind: "question", stage: "work", state: "answered", answerSummary: "Done." });
+    expect(pipelineHeadline(answered)).toEqual({ label: "Answered", tone: "faint" });
+    expect(pipelineActions(answered)).toEqual({ primary: null, secondary: [] });
+  });
+});

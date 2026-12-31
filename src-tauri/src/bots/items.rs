@@ -1036,7 +1036,7 @@ pub fn done(sink: &dyn EventSink, bot: &Bot, number: u64, note: Option<&str>) ->
     let note = note.map(|note| text("A note", note, TEXT_CHARS)).transpose()?.unwrap_or_default();
     let who = bot.id.clone();
     // Finishing makes room: it goes in up to the owner's limit.
-    change_within(Some(sink), &bot.id, OWNER_WRITE_BYTES, |items, _| {
+    let finished = change_within(Some(sink), &bot.id, OWNER_WRITE_BYTES, |items, _| {
         let item = find(items, number)?;
         refuse_closed(item)?;
         if item.question.is_some() {
@@ -1054,7 +1054,16 @@ pub fn done(sink: &dyn EventSink, bot: &Bot, number: u64, note: Option<&str>) ->
         item.closed = Some(index::now());
         item.snoozed_until = None;
         Ok(item.clone())
-    })
+    })?;
+    for link in &finished.links {
+        if link.kind == "session" && !link.target.is_empty() {
+            super::chat_apps::notify_session_lifecycle(
+                &link.target,
+                super::chat_apps::SlackLifecycleEvent::Merged,
+            );
+        }
+    }
+    Ok(finished)
 }
 
 // ---------------------------------------------------------------- what the owner does
@@ -1139,7 +1148,7 @@ pub fn stop(sink: &dyn EventSink, bot: &Bot, number: u64) -> Result<Item> {
 /// The owner reopens a done or dropped item: it is in progress again, and the bot is told. Only the owner reopens:
 /// a bot that thinks more is needed adds a new item.
 pub fn reopen(sink: &dyn EventSink, bot: &Bot, number: u64) -> Result<Item> {
-    change_as_owner(sink, &bot.id, |items, _| {
+    let reopened = change_as_owner(sink, &bot.id, |items, _| {
         let item = find(items, number)?;
         if !item.state.closed() {
             return Err(refused(format!("Item #{number} is open: there is nothing to reopen.")));
@@ -1149,7 +1158,16 @@ pub fn reopen(sink: &dyn EventSink, bot: &Bot, number: u64) -> Result<Item> {
         log(item, OWNER, "reopened", "You reopened this item".into(), String::new());
         queue(item, "work", format!("I reopened item #{number}: it is not done yet. Look at its done means again."))?;
         Ok(item.clone())
-    })
+    })?;
+    for link in &reopened.links {
+        if link.kind == "session" && !link.target.is_empty() {
+            super::chat_apps::notify_session_lifecycle(
+                &link.target,
+                super::chat_apps::SlackLifecycleEvent::Reopened,
+            );
+        }
+    }
+    Ok(reopened)
 }
 
 // ---------------------------------------------------------------- views

@@ -1,10 +1,11 @@
+import { useState } from "react";
 import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ save: vi.fn(), state: { custom: true, pending: false, error: null } }));
 vi.mock("@/lib/sidebarOrder", () => ({ useSidebarOrder: () => mocks.state, saveSidebarOrder: mocks.save }));
 import type { SessionEntry } from "@/types/session";
 import { setPrefs } from "@/lib/prefs";
-import { SidebarSortList, SortableStatusGroups, useSidebarSortable } from "./SidebarSort";
+import { SidebarDragScope, SidebarSortList, SortableStatusGroups, useSidebarSortable } from "./SidebarSort";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 // The app mounts one TooltipProvider at its root; the drag handles' tooltips need it here too.
@@ -136,4 +137,46 @@ it("keeps status collapse independent across sections while counts react to a st
   expect(screen.getByRole("button", { name: "Idle 2" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Reorder Alpha" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Reorder Bravo" })).toBeNull();
+});
+
+it("keeps child state mounted when custom sort toggles and honors moves={false} with sections present", () => {
+  let mounts = 0;
+  function Probe() {
+    useState(() => { mounts++; return 0; });
+    return <span>probe</span>;
+  }
+  setPrefs({
+    sidebarSections: {
+      release: { id: "release", name: "Release", order: 0, collapsed: false, sessionIds: [] },
+    } as any,
+    animations: false,
+  });
+  mocks.state.custom = false;
+  const view = render(
+    <SidebarDragScope moves={false}>
+      <Probe />
+      <ul>
+        <SidebarSortList items={[{ id: "Alpha", name: "Alpha" }]}>
+          <Row id="Alpha" />
+        </SidebarSortList>
+      </ul>
+    </SidebarDragScope>,
+  );
+  expect(mounts).toBe(1);
+  // moves={false} with custom=false must keep drag handles inactive even when sections exist.
+  expect(screen.queryByRole("button", { name: "Reorder Alpha" })).toBeNull();
+
+  mocks.state.custom = true;
+  view.rerender(
+    <SidebarDragScope moves={false}>
+      <Probe />
+      <ul>
+        <SidebarSortList items={[{ id: "Alpha", name: "Alpha" }]}>
+          <Row id="Alpha" />
+        </SidebarSortList>
+      </ul>
+    </SidebarDragScope>,
+  );
+  expect(mounts).toBe(1);
+  expect(screen.getByRole("button", { name: "Reorder Alpha" })).toBeTruthy();
 });

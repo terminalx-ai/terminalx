@@ -24,8 +24,8 @@ import { runningText } from "@/components/machines/useRunningSessions";
 /** An agent's login on the machine (PRO-350 adds it to `runtime.agents`); absent from a runtime that does not say. */
 export type MachineAgentSignIn = "signedIn" | "signedOut" | "unknown";
 
-/** `runtime.agents` as this form reads it: an older runtime sends no `signIn`. */
-export type MachineAgentReport = Pick<RuntimeAgent, "id" | "name"> & { signIn?: MachineAgentSignIn };
+/** `runtime.agents` as this form reads it: an older runtime sends no `signIn` or `vendorCloud`. */
+export type MachineAgentReport = Pick<RuntimeAgent, "id" | "name" | "vendorCloud"> & { signIn?: MachineAgentSignIn };
 
 /** What one machine's row in the "Where it runs" menu says, and whether it can be chosen. */
 export interface MachineWhereRow {

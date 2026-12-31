@@ -20,6 +20,7 @@ pub mod provider;
 pub mod relay_spool;
 pub mod runtime_request;
 pub mod sidekick;
+pub mod vendor_cloud;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -49,6 +50,7 @@ use crate::structured_chat::codex_pool::{
     SharedCodexServer, DEFAULT_CODEX_POOL_IDLE_TTL, DEFAULT_CODEX_POOL_MAX_SERVERS,
 };
 use crate::structured_chat::pi_rpc::{build_pi_command, PiRpcDriver};
+use crate::structured_chat::vendor_cloud::{ClaudeCloudDriver, CodexCloudDriver};
 use crate::structured_chat::provider::{
     PromptImage, ProviderCapabilities, ProviderKind, StructuredDecision, StructuredEvent,
     StructuredProvider, StructuredSessionConfig, StructuredTurnStatus,
@@ -80,6 +82,9 @@ pub fn claude_prewarm_key_for_config(config: &StructuredSessionConfig) -> Claude
 /// Default is `true` for all supported Chat providers whenever
 /// `Settings → Experimental → Legacy PTY agent mode` is `false` (default OFF).
 pub fn should_use_structured_default(harness: &str, experimental: &ExperimentalSettings) -> bool {
+    if vendor_cloud::is_vendor_cloud_harness(harness) {
+        return true;
+    }
     if experimental.experimental_legacy_pty_agent {
         return false;
     }
@@ -1054,6 +1059,16 @@ impl StructuredChatEngine {
                 )?;
                 Ok(Arc::new(driver))
             }
+            ProviderKind::ClaudeCloud => {
+                drop(on_exit);
+                let driver = ClaudeCloudDriver::new(config.clone(), on_event)?;
+                Ok(Arc::new(driver))
+            }
+            ProviderKind::CodexCloud => {
+                drop(on_exit);
+                let driver = CodexCloudDriver::new(config.clone(), on_event)?;
+                Ok(Arc::new(driver))
+            }
             ProviderKind::Pi => {
                 let cmd = build_pi_command(config);
                 let driver = PiRpcDriver::spawn_with_command(config, cmd, on_event, on_exit)?;
@@ -1785,7 +1800,7 @@ impl StructuredChatEngine {
             ProviderKind::Codex if use_dedicated_codex => {
                 Some(build_codex_app_server_command(config))
             }
-            ProviderKind::Codex => None,
+            ProviderKind::Codex | ProviderKind::ClaudeCloud | ProviderKind::CodexCloud => None,
             ProviderKind::Pi => Some(build_pi_command(config)),
             _ => Some(build_acp_command(config)),
         };
@@ -1925,6 +1940,16 @@ impl StructuredChatEngine {
                 if let Some(grant) = entry.lent_grant.clone() {
                     driver.set_lent_grant(Some(grant));
                 }
+                Ok(Arc::new(driver))
+            }
+            ProviderKind::ClaudeCloud => {
+                drop(on_exit);
+                let driver = ClaudeCloudDriver::new(config.clone(), dispatch_event)?;
+                Ok(Arc::new(driver))
+            }
+            ProviderKind::CodexCloud => {
+                drop(on_exit);
+                let driver = CodexCloudDriver::new(config.clone(), dispatch_event)?;
                 Ok(Arc::new(driver))
             }
             ProviderKind::Pi => {
@@ -2142,7 +2167,7 @@ impl StructuredChatEngine {
             match &ev {
                 StructuredEvent::CommandOutputDelta { call_id, chunk } => {
                     let cmd_key = CommandOutputHub::command_key(&sk_event, call_id);
-                    outputs.append(&cmd_key, chunk);
+                    outputs.append_quiet(&cmd_key, chunk);
                 }
                 StructuredEvent::ToolResult { call_id, .. } => {
                     let cmd_key = CommandOutputHub::command_key(&sk_event, call_id);
@@ -3843,6 +3868,8 @@ impl StructuredChatEngine {
             let cap = match kind {
                 ProviderKind::Claude => ClaudeStdioDriver::capabilities_static(),
                 ProviderKind::Codex => PooledCodexDriver::capabilities_static(),
+                ProviderKind::ClaudeCloud => ClaudeCloudDriver::capabilities_static(),
+                ProviderKind::CodexCloud => CodexCloudDriver::capabilities_static(),
                 ProviderKind::Pi => PiRpcDriver::capabilities_static(),
                 other => AcpStdioDriver::capabilities_static(&other),
             };

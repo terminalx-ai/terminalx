@@ -47,7 +47,7 @@ export const SETTINGS_SECTIONS = {
   prompts: { title: "Prompts", group: "Agents & environment", entry: "prompts.actions", subtitle: "Instructions TerminalX adds to the agent for each action." },
   swarm: { title: "Agent teams", group: "Agents & environment", entry: "swarm.enabledByDefault", subtitle: "How several agents share one task. A chat or a project can choose otherwise." },
   orchestrator: { title: "Runs", group: "Agents & environment", entry: "orchestrator.requireApproval", subtitle: "How a main agent splits a goal into pieces for other agents." },
-  environment: { title: "Secrets and variables", group: "Agents & environment", entry: "environment.variables", subtitle: "Given to new agent and shell tabs." },
+  environment: { title: "Secrets and variables", group: "Agents & environment", entry: "environment.variables", subtitle: "Keys and settings your agents and terminals can use." },
   securitySandbox: { title: "Limits and safety", group: "Agents & environment", entry: "securitySandbox.profile", subtitle: "What agents can reach on this computer, whatever they are asked to do." },
   // PRO-239, designs 10.09–10.18 + opt-in Executor MCP Gateway.
   mcp: { title: "MCP servers", group: "Agents & environment", entry: "mcp.servers", subtitle: "Outside tools your agents can use, beside the ones TerminalX has built in." },
@@ -714,7 +714,7 @@ export const SETTINGS_ROWS = [
   defineSetting({
     id: "environment.variables", section: "environment", title: "Environment variables",
     description: `Variables for new local agent and shell tabs. Repository values override user values. All values are stored in ${secretStoreShort} on ${thisComputer}.`,
-    searchTerms: ["environment", "variables", "env", "dotenv", "secrets", "keychain", "repository", "overrides", "import", "proxy", "api key", "token"], scope: "user",
+    searchTerms: ["environment", "variables", "env", "dotenv", "secrets", "keychain", "1password", "egress", "sites", "hosts", "repository", "overrides", "import", "proxy", "api key", "token"], scope: "user",
     storage: { kind: "system", location: `${secretStore} (values); $TERMINALX_HOME/environment.json (names and revisions)` }, layout: "content",
   }),
   defineSetting({
@@ -742,8 +742,14 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#securityProfiles.profiles" }, layout: "content", hideDescription: true,
   }),
   defineSetting({
-    id: "mcp.externalServer", section: "mcp", title: "Let other apps use TerminalX",
-    description: "ChatGPT, Cursor, Claude Desktop and others can connect to TerminalX on this computer, with a one-time code or a token from here.",
+    id: "mcp.connectApps", section: "mcp", title: "Use TerminalX in another app",
+    description: "Ask ChatGPT, Claude, Grok Bot or Cursor for something, and it starts and follows agents here.",
+    searchTerms: ["connect an app", "mcp", "external", "connector", "chatgpt", "codex", "claude", "claude desktop", "claude code", "grok", "bot", "dots", "cursor", "phone", "remote control"], scope: "user",
+    storage: { kind: "action", location: "The app's own list of MCP servers" },
+  }),
+  defineSetting({
+    id: "mcp.externalServer", section: "mcp", title: "Let apps connect at an address",
+    description: "Apps on the web need it, and “Connect an app” turns it on for them. Each one signs in, and you let it in here.",
     searchTerms: ["enable external mcp server", "connect chatgpt", "mcp", "external", "server", "http", "oauth", "chatgpt", "grok", "groq", "muse", "cursor", "claude", "tunnel", "pin"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#externalMcp.enabled" },
   }),

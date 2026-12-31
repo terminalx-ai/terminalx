@@ -6,13 +6,16 @@
  * each (Agents), and how they hang together (Map). The raw data behind it is in the header's menu.
  */
 import {
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type MutableRefObject,
 } from "react";
 import {
   Check,
@@ -77,6 +80,7 @@ import {
   parseDoneMarker,
   tokenizeMessageContent,
   workerStateWord,
+  type MessageSegment,
   type PublishedSwarmOverview,
   type SwarmBoardState,
   type SwarmHeldWake,
@@ -318,11 +322,28 @@ function isDecisionMessage(msg: SwarmMessage): boolean {
   return DECISION_RE.test(msg.text);
 }
 
-function summarizeSwarmMessage(text: string): {
+interface MessageSummaryInfo {
   summary: string;
   isVerbose: boolean;
   hiddenLines: number;
-} {
+}
+
+interface CachedMessageRenderData {
+  text: string;
+  sender: string;
+  createdAt: string;
+  senderHandle: string;
+  summaryInfo: MessageSummaryInfo;
+  collapsedSegments: MessageSegment[];
+  expandedSegments: MessageSegment[] | null;
+  formattedTime: string;
+}
+
+// WeakMap avoids retaining old messages while preventing redundant regex,
+// timestamp formatting, and tokenization work on settled rows.
+const messageRenderCache = new WeakMap<SwarmMessage, CachedMessageRenderData>();
+
+function summarizeSwarmMessage(text: string): MessageSummaryInfo {
   const lines = text.split("\n");
   const hasBoilerplate = BOILERPLATE_MARKER_RE.test(text);
   const isVerbose = (hasBoilerplate && text.length > 200) || lines.length > 6 || text.length > 360;
@@ -340,6 +361,893 @@ function summarizeSwarmMessage(text: string): {
   const hiddenLines = Math.max(1, lines.length - 3);
   return { summary, isVerbose: true, hiddenLines };
 }
+
+function getCachedMessageRenderData(msg: SwarmMessage): CachedMessageRenderData {
+  const cached = messageRenderCache.get(msg);
+  if (
+    cached &&
+    cached.text === msg.text &&
+    cached.sender === msg.sender &&
+    cached.createdAt === msg.createdAt
+  ) {
+    return cached;
+  }
+
+  const summaryInfo = summarizeSwarmMessage(msg.text);
+  const collapsedText = summaryInfo.isVerbose ? summaryInfo.summary : msg.text;
+  const entry: CachedMessageRenderData = {
+    text: msg.text,
+    sender: msg.sender,
+    createdAt: msg.createdAt,
+    senderHandle: normalizeHandle(msg.sender),
+    summaryInfo,
+    collapsedSegments: tokenizeMessageContent(collapsedText),
+    expandedSegments: null,
+    formattedTime: formatMessageTime(msg.createdAt),
+  };
+  messageRenderCache.set(msg, entry);
+  return entry;
+}
+
+function getMessageSegments(msg: SwarmMessage, isExpanded: boolean): MessageSegment[] {
+  const data = getCachedMessageRenderData(msg);
+  if (!data.summaryInfo.isVerbose || !isExpanded) {
+    return data.collapsedSegments;
+  }
+  if (data.expandedSegments === null) {
+    data.expandedSegments = tokenizeMessageContent(msg.text);
+  }
+  return data.expandedSegments;
+}
+
+/** How many newest messages render initially when the scroller has not been measured yet. */
+const INITIAL_TAIL_MESSAGES = 40;
+/** How many earlier messages load per click in the non-measured fallback mode. */
+const LOAD_EARLIER_STEP = 40;
+/** Estimated height of an unmeasured board message row in pixels. */
+const ESTIMATED_MESSAGE_PX = 84;
+/** Extra pixels rendered above and below the scroll viewport so scrolling feels seamless. */
+const OVERSCAN_PX = 800;
+/** Distance from the bottom edge that still counts as pinned to the newest message. */
+const NEAR_BOTTOM_PX = 40;
+const EMPTY_MESSAGES: SwarmMessage[] = [];
+const EMPTY_WORKER_MSG_MAP = new Map<string, SwarmMessage>();
+const EMPTY_POST_COUNTS = new Map<string, number>();
+const EMPTY_DONE_OWNERS = new Set<string>();
+
+function firstAfter(values: readonly number[], at: number): number {
+  let lo = 0;
+  let hi = values.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (values[mid] > at) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
+function computeMessageTops(
+  messages: readonly SwarmMessage[],
+  measured: ReadonlyMap<number, number>,
+  tops: number[] = [0],
+  from = 0,
+): number[] {
+  tops.length = messages.length + 1;
+  if (from === 0) tops[0] = 0;
+  for (let i = from; i < messages.length; i++) {
+    tops[i + 1] = tops[i] + (measured.get(messages[i].seq) ?? ESTIMATED_MESSAGE_PX);
+  }
+  return tops;
+}
+
+/** Compute the `[start, end)` message slice to mount for the current scroll viewport. */
+export function computeVisibleMessageWindow(
+  tops: readonly number[],
+  scrollTop: number,
+  viewportHeight: number,
+  pinnedToTail: boolean,
+  fallbackCount = INITIAL_TAIL_MESSAGES,
+): { start: number; end: number } {
+  const count = tops.length - 1;
+  if (count <= INITIAL_TAIL_MESSAGES) {
+    return { start: 0, end: count };
+  }
+  if (viewportHeight <= 0) {
+    const visible = Math.max(INITIAL_TAIL_MESSAGES, fallbackCount);
+    return { start: Math.max(0, count - visible), end: count };
+  }
+  const from = pinnedToTail ? Math.max(0, tops[count] - viewportHeight) : Math.max(0, scrollTop);
+  const start = Math.min(
+    Math.max(0, firstAfter(tops, from - OVERSCAN_PX) - 1),
+    Math.max(0, count - 1),
+  );
+  const end = pinnedToTail
+    ? count
+    : Math.min(count, Math.max(start + 1, firstAfter(tops, from + viewportHeight + OVERSCAN_PX)));
+  return { start, end: Math.max(start, end) };
+}
+
+interface SwarmComposerProps {
+  swarmId: string;
+  workers: readonly SwarmWorker[];
+  replyTo: SwarmMessage | null;
+  replyNonce: number;
+  appliedReplyNonceRef: MutableRefObject<number>;
+  selectedThreadId: string | null;
+  onSendMessage: (draft: SwarmMessageDraft) => unknown;
+  onSent?: () => void;
+  onCancelReply: () => void;
+  onClose: () => void;
+}
+
+/**
+ * Isolated reply/post composer holding its own `draftText` state in per-team memory
+ * so typing never re-renders the parent board view or any settled message rows,
+ * while drafts and send errors survive board remounts.
+ */
+const SwarmComposer = memo(function SwarmComposer({
+  swarmId,
+  workers,
+  replyTo,
+  replyNonce,
+  appliedReplyNonceRef,
+  selectedThreadId,
+  onSendMessage,
+  onSent,
+  onCancelReply,
+  onClose,
+}: SwarmComposerProps) {
+  const [draftText, setDraftText] = useTeamState(swarmId, "draft", "");
+  /** Why the last message was not sent. */
+  const [sendFailed, setSendFailed] = useTeamState<string | null>(swarmId, "sendFailed", null);
+  const [sending, setSending] = useTeamState(swarmId, "sending", false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (replyNonce === 0 || appliedReplyNonceRef.current === replyNonce) return;
+    appliedReplyNonceRef.current = replyNonce;
+    if (replyTo) {
+      const normalized = normalizeHandle(replyTo.sender);
+      const prefix = formatMentionReplyPrefix(normalized, replyTo.seq);
+      setDraftText((prev) => (prev.trim().startsWith(`@${normalized}`) ? prev : `${prefix}${prev}`));
+    }
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, [replyTo, replyNonce, appliedReplyNonceRef, setDraftText]);
+
+  const insertMention = (handle: string) => {
+    const normalized = normalizeHandle(handle);
+    if (!normalized) return;
+    setDraftText((prev) => {
+      const token = `@${normalized}`;
+      if (!prev.trim()) return `${token} `;
+      return prev.endsWith(" ") ? `${prev}${token} ` : `${prev} ${token} `;
+    });
+    window.setTimeout(() => inputRef.current?.focus(), 0);
+  };
+
+  const handleSubmitMessage = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const trimmed = draftText.trim();
+    if (!trimmed || sending) return;
+    setSendFailed(null);
+    setSending(true);
+    try {
+      const sent = onSendMessage({
+        text: trimmed,
+        threadId: selectedThreadId ?? replyTo?.threadId,
+        replyToSeq: replyTo?.seq,
+        mentions: extractMentions(trimmed),
+      });
+      onSent?.();
+      // The text stays in the field until it is sent: a refusal costs nobody what they wrote.
+      await sent;
+      setDraftText("");
+      onCancelReply();
+    } catch (e) {
+      const why = errorMessage(e).replace(/^internal: /, "");
+      setSendFailed(
+        MAY_HAVE_ARRIVED_RE.test(why)
+          ? "It may not have arrived. Look at the messages before you send it again."
+          : `Not sent. ${why}`,
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void handleSubmitMessage();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (replyTo) {
+        onCancelReply();
+      } else {
+        onClose();
+      }
+    }
+  };
+
+  return (
+    <form
+      onSubmit={(event) => void handleSubmitMessage(event)}
+      data-testid="swarm-composer-form"
+      className="tx-field tx-unfold mt-1 space-y-2 rounded-xl p-3"
+    >
+      {replyTo && (
+        <div
+          data-testid="swarm-replying-banner"
+          className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+        >
+          <span>
+            Replying to <strong className="font-mono text-foreground">#{replyTo.seq}</strong>{" "}
+            (@{normalizeHandle(replyTo.sender)})
+          </span>
+          <button
+            type="button"
+            onClick={onCancelReply}
+            aria-label="Cancel reply"
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <X aria-hidden className="size-3" />
+          </button>
+        </div>
+      )}
+
+      <textarea
+        ref={inputRef}
+        data-testid="swarm-composer-input"
+        rows={2}
+        value={draftText}
+        readOnly={sending}
+        onChange={(e) => setDraftText(e.target.value)}
+        onKeyDown={handleComposerKeyDown}
+        placeholder="Write to the team. Name an agent with @, or use @all"
+        className="w-full resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-faint"
+      />
+
+      {sendFailed && <p role="alert" className="text-xs text-destructive">{sendFailed}</p>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1">
+          {workers
+            .filter((w) => w.state !== "stopped" && w.state !== "killed")
+            .map((w) => {
+              const h = normalizeHandle(w.name);
+              return (
+                <button
+                  key={w.id}
+                  type="button"
+                  data-testid={`swarm-mention-pill-${h}`}
+                  onClick={() => insertMention(h)}
+                  className="rounded-[8px] bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  @{h}
+                </button>
+              );
+            })}
+          <button
+            type="button"
+            data-testid="swarm-mention-pill-all"
+            onClick={() => insertMention("all")}
+            className="rounded-[8px] bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
+          >
+            @all
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-6 rounded-md px-2 text-xs text-muted-foreground hover:bg-well hover:text-foreground"
+          >
+            Cancel
+          </button>
+          <Button
+            type="submit"
+            size="xs"
+            disabled={sending || !draftText.trim()}
+            data-testid="swarm-composer-send"
+          >
+            <Send aria-hidden className="size-3" />
+            Send
+          </Button>
+        </div>
+      </div>
+    </form>
+  );
+});
+
+export interface SwarmMessageRowProps {
+  msg: SwarmMessage;
+  senderState: SwarmWorkerState | undefined;
+  isExpanded: boolean;
+  canReply: boolean;
+  onToggleFrom: (senderHandle: string) => void;
+  onToggleMention: (handle: string) => void;
+  onSelectChannel: (channelToken: string) => void;
+  onReply: (msg: SwarmMessage) => void;
+  onToggleExpand: (seq: number) => void;
+}
+
+/** Memoized message row backed by per-message WeakMap caches for summary, tokens, and time. */
+export const SwarmMessageRow = memo(function SwarmMessageRow({
+  msg,
+  senderState,
+  isExpanded,
+  canReply,
+  onToggleFrom,
+  onToggleMention,
+  onSelectChannel,
+  onReply,
+  onToggleExpand,
+}: SwarmMessageRowProps) {
+  const cached = getCachedMessageRenderData(msg);
+  const { senderHandle, summaryInfo, formattedTime } = cached;
+  const isCoord = senderHandle === "coordinator";
+  const mentions = getMessageMentions(msg);
+  const segments = getMessageSegments(msg, isExpanded);
+
+  return (
+    <article
+      data-testid={`swarm-message-${msg.seq}`}
+      data-swarm-seq={msg.seq}
+      className="group flex items-start gap-2.5 py-2.5"
+    >
+      <SwarmMascotAvatar
+        name={msg.sender}
+        state={senderState}
+        isCoordinator={isCoord}
+        size={24}
+        className="mt-0.5 rounded-md"
+      />
+
+      <div className="min-w-0 flex-1">
+        {/* Header: @from -> @to   ...   #seq · 12:32 AM */}
+        <div className="flex items-baseline justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+            <button
+              type="button"
+              onClick={() => onToggleFrom(senderHandle)}
+              className="text-xs font-semibold text-foreground hover:underline"
+            >
+              @{senderHandle || msg.sender}
+            </button>
+
+            {mentions.length > 0 && (
+              <span
+                data-testid={`swarm-message-targets-${msg.seq}`}
+                className="inline-flex flex-wrap items-baseline gap-1 text-xs text-muted-foreground"
+              >
+                <span aria-hidden className="text-faint">
+                  →
+                </span>
+                {mentions.map((target, idx) => (
+                  <button
+                    key={target}
+                    type="button"
+                    onClick={() => onToggleMention(target)}
+                    className="hover:text-foreground hover:underline"
+                  >
+                    @{target}
+                    {idx < mentions.length - 1 ? "," : ""}
+                  </button>
+                ))}
+              </span>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {canReply && (
+              <button
+                type="button"
+                data-testid={`swarm-reply-btn-${msg.seq}`}
+                aria-label={`Reply to #${msg.seq}`}
+                title="Reply"
+                onClick={() => onReply(msg)}
+                className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-well hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+              >
+                <CornerUpLeft aria-hidden className="size-3" />
+              </button>
+            )}
+            <span className="font-mono text-xs whitespace-nowrap tabular-nums text-muted-foreground">
+              #{msg.seq} · {formattedTime}
+            </span>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="mt-1 text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground/90">
+          {segments.map((seg, idx) => {
+            if (seg.kind === "mention") {
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => onToggleMention(seg.handle)}
+                  className="mx-0.5 inline rounded bg-well px-1 py-0.5 font-medium text-foreground transition-colors hover:bg-well/70"
+                >
+                  {seg.value}
+                </button>
+              );
+            }
+            if (seg.kind === "channel") {
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => onSelectChannel(seg.value)}
+                  className="mx-0.5 inline rounded bg-accent/15 px-1 py-0.5 font-mono text-xs font-medium text-accent transition-colors hover:bg-accent/25"
+                >
+                  {seg.value}
+                </button>
+              );
+            }
+            if (seg.kind === "seqRef") {
+              return (
+                <code
+                  key={idx}
+                  className="mx-0.5 rounded bg-well px-1 py-0.5 font-mono text-xs text-foreground"
+                >
+                  {seg.value}
+                </code>
+              );
+            }
+            return <span key={idx}>{seg.value}</span>;
+          })}
+        </div>
+
+        {summaryInfo.isVerbose && (
+          <button
+            type="button"
+            data-testid={`swarm-message-details-toggle-${msg.seq}`}
+            aria-expanded={isExpanded}
+            onClick={() => onToggleExpand(msg.seq)}
+            className="mt-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          >
+            {isExpanded
+              ? "Show less"
+              : `Show more (${summaryInfo.hiddenLines} more lines)`}
+          </button>
+        )}
+      </div>
+    </article>
+  );
+});
+
+interface SwarmMessageFeedProps {
+  swarmId: string;
+  messages: readonly SwarmMessage[];
+  workerByHandle: ReadonlyMap<string, SwarmWorker>;
+  expandedMessages: Readonly<Record<number, boolean>>;
+  canReply: boolean;
+  autoFollow: boolean;
+  hasActiveFilters: boolean;
+  filterKey: string;
+  scrollToEndNonce: number;
+  onClearFilters: () => void;
+  onToggleFrom: (senderHandle: string) => void;
+  onToggleMention: (handle: string) => void;
+  onSelectChannel: (channelToken: string) => void;
+  onReply: (msg: SwarmMessage) => void;
+  onToggleExpand: (seq: number) => void;
+}
+
+/**
+ * Windowed board message scroller that mounts only the messages near the scroll
+ * viewport (with measured spacers for off-screen rows), keeping mount and search
+ * fast even on runs with thousands of messages.
+ */
+const SwarmMessageFeed = memo(function SwarmMessageFeed({
+  swarmId,
+  messages,
+  workerByHandle,
+  expandedMessages,
+  canReply,
+  autoFollow,
+  hasActiveFilters,
+  filterKey,
+  scrollToEndNonce,
+  onClearFilters,
+  onToggleFrom,
+  onToggleMention,
+  onSelectChannel,
+  onReply,
+  onToggleExpand,
+}: SwarmMessageFeedProps) {
+  const feedScrollRef = useRef<HTMLDivElement>(null);
+  const feedListRef = useRef<HTMLDivElement>(null);
+  const heightsRef = useRef<Map<number, number>>(new Map());
+  const topsRef = useRef<number[]>([0]);
+  const seqIndexRef = useRef<Map<number, number>>(new Map());
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const prevWidthRef = useRef(0);
+  const [fallbackCount, setFallbackCount] = useState(INITIAL_TAIL_MESSAGES);
+  const [pinnedToTail, setPinnedToTail] = useState(() => autoFollow && readingPlace(swarmId) === null);
+  const pinnedToTailRef = useRef(pinnedToTail);
+  pinnedToTailRef.current = pinnedToTail;
+  const [awayFromFeedEnd, setAwayFromFeedEnd] = useState(() => readingPlace(swarmId) !== null);
+  const [band, setBand] = useState({ start: 0, end: 0 });
+  const prevLengthRef = useRef(messages.length);
+  const prevAutoFollowRef = useRef(autoFollow);
+  const prevFilterKeyRef = useRef(filterKey);
+  const prevSwarmIdRef = useRef(swarmId);
+  const prevHeightsSwarmIdRef = useRef(swarmId);
+  const prevMeasuredWidthRef = useRef(0);
+  const prevExpandedRef = useRef(expandedMessages);
+  const prevScrollToEndNonceRef = useRef(scrollToEndNonce);
+
+  const messageTops = useMemo(() => {
+    if (prevHeightsSwarmIdRef.current !== swarmId) {
+      prevHeightsSwarmIdRef.current = swarmId;
+      heightsRef.current.clear();
+    }
+    if (viewportWidth > 0 && prevMeasuredWidthRef.current > 0 && prevMeasuredWidthRef.current !== viewportWidth) {
+      heightsRef.current.clear();
+    }
+    if (viewportWidth > 0) {
+      prevMeasuredWidthRef.current = viewportWidth;
+    }
+    const indices = new Map<number, number>();
+    for (let i = 0; i < messages.length; i++) {
+      indices.set(messages[i].seq, i);
+    }
+    seqIndexRef.current = indices;
+    return computeMessageTops(messages, heightsRef.current);
+  }, [swarmId, messages, viewportWidth]);
+  topsRef.current = messageTops;
+
+  // Someone who scrolled up is reading: new messages wait below until they come back to the end.
+  const goToFeedEnd = useCallback(() => {
+    pinnedToTailRef.current = autoFollow;
+    setPinnedToTail(autoFollow);
+    setAwayFromFeedEnd(false);
+    rememberReadingPlace(swarmId, null);
+    const el = feedScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [autoFollow, swarmId]);
+
+  useLayoutEffect(() => {
+    if (prevScrollToEndNonceRef.current === scrollToEndNonce) return;
+    prevScrollToEndNonceRef.current = scrollToEndNonce;
+    goToFeedEnd();
+  }, [scrollToEndNonce, goToFeedEnd]);
+
+  // Restore saved reading place on mount, and reset scroll window synchronously when switching swarm runs.
+  useLayoutEffect(() => {
+    const switched = prevSwarmIdRef.current !== swarmId;
+    if (switched) {
+      prevSwarmIdRef.current = swarmId;
+      setFallbackCount((prev) => (prev === INITIAL_TAIL_MESSAGES ? prev : INITIAL_TAIL_MESSAGES));
+    }
+    const el = feedScrollRef.current;
+    const place = readingPlace(swarmId);
+    if (place !== null) {
+      pinnedToTailRef.current = false;
+      setPinnedToTail((prev) => (prev ? false : prev));
+      setAwayFromFeedEnd(true);
+      if (el) el.scrollTop = place;
+      const height = el ? Math.round(el.clientHeight) || viewportHeight : viewportHeight;
+      if (height > 0) {
+        setBand(computeVisibleMessageWindow(topsRef.current, place, height, false, INITIAL_TAIL_MESSAGES));
+      }
+      return;
+    }
+    if (!switched) return;
+    setAwayFromFeedEnd(false);
+    if (autoFollow) {
+      pinnedToTailRef.current = true;
+      setPinnedToTail((prev) => (prev ? prev : true));
+      setBand((prev) => (prev.start === 0 && prev.end === 0 ? prev : { start: 0, end: 0 }));
+      if (el) el.scrollTop = el.scrollHeight;
+    } else {
+      if (el) el.scrollTop = 0;
+      pinnedToTailRef.current = false;
+      setPinnedToTail((prev) => (prev ? false : prev));
+      setBand(computeVisibleMessageWindow(topsRef.current, 0, el?.clientHeight ?? viewportHeight, false, INITIAL_TAIL_MESSAGES));
+    }
+  }, [swarmId, autoFollow, viewportHeight]);
+
+  // Reset window anchor synchronously before paint when search query or board filters change.
+  useLayoutEffect(() => {
+    if (prevFilterKeyRef.current === filterKey) return;
+    prevFilterKeyRef.current = filterKey;
+    setFallbackCount((prev) => (prev === INITIAL_TAIL_MESSAGES ? prev : INITIAL_TAIL_MESSAGES));
+    const el = feedScrollRef.current;
+    if (autoFollow) {
+      pinnedToTailRef.current = true;
+      setPinnedToTail((prev) => (prev ? prev : true));
+      setAwayFromFeedEnd(false);
+      rememberReadingPlace(swarmId, null);
+      setBand((prev) => (prev.start === 0 && prev.end === 0 ? prev : { start: 0, end: 0 }));
+      if (el) el.scrollTop = el.scrollHeight;
+    } else {
+      if (el) el.scrollTop = 0;
+      pinnedToTailRef.current = false;
+      setPinnedToTail((prev) => (prev ? false : prev));
+      setBand(computeVisibleMessageWindow(topsRef.current, 0, el?.clientHeight ?? viewportHeight, false, INITIAL_TAIL_MESSAGES));
+    }
+  }, [filterKey, autoFollow, viewportHeight, swarmId]);
+
+  // Keep following the newest message when already at the end or when Follow turns back on,
+  // leave someone who scrolled up where they are, and immediately unpin when Follow turns off.
+  useLayoutEffect(() => {
+    const lengthIncreased = messages.length > prevLengthRef.current;
+    const turnedOnFollow = autoFollow && !prevAutoFollowRef.current;
+    const turnedOffFollow = !autoFollow && prevAutoFollowRef.current;
+    prevLengthRef.current = messages.length;
+    prevAutoFollowRef.current = autoFollow;
+
+    if (autoFollow && ((lengthIncreased && pinnedToTailRef.current) || turnedOnFollow)) {
+      pinnedToTailRef.current = true;
+      setPinnedToTail((prev) => (prev ? prev : true));
+      if (turnedOnFollow) {
+        setAwayFromFeedEnd(false);
+        rememberReadingPlace(swarmId, null);
+      }
+      const el = feedScrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    } else if (turnedOffFollow) {
+      pinnedToTailRef.current = false;
+      setPinnedToTail((prev) => (prev ? false : prev));
+      const el = feedScrollRef.current;
+      const height = el ? Math.round(el.clientHeight) || viewportHeight : viewportHeight;
+      if (el && height > 0) {
+        const next = computeVisibleMessageWindow(
+          topsRef.current,
+          el.scrollTop,
+          height,
+          false,
+          fallbackCount,
+        );
+        setBand((was) => (was.start === next.start && was.end === next.end ? was : next));
+      }
+    }
+  }, [messages.length, autoFollow, viewportHeight, fallbackCount, swarmId]);
+
+  // Keep the scroll container pinned to the newest message on mount, viewport resize, and whenever pinnedToTail flips true.
+  useLayoutEffect(() => {
+    if (!autoFollow || !pinnedToTail) return;
+    const el = feedScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [autoFollow, pinnedToTail, messages, filterKey, swarmId, viewportHeight, viewportWidth]);
+
+  // Track both scroller height and width so windowing adapts to viewport resizes
+  // and width-driven line-wrapping invalidates stale cached row heights.
+  useLayoutEffect(() => {
+    const el = feedScrollRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const nextHeight = Math.round(el.clientHeight) || 0;
+      const nextWidth = Math.round(el.clientWidth) || 0;
+      const widthChanged = prevWidthRef.current > 0 && nextWidth > 0 && nextWidth !== prevWidthRef.current;
+      if (nextWidth > 0) prevWidthRef.current = nextWidth;
+      if (widthChanged) {
+        heightsRef.current.clear();
+        setViewportWidth(nextWidth);
+      }
+      setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+    };
+    syncSize();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const readScrollWindow = useCallback(() => {
+    const el = feedScrollRef.current;
+    if (!el) return;
+    const height = Math.round(el.clientHeight) || 0;
+    const distFromBottom = el.scrollHeight - el.scrollTop - height;
+    const atEnd = distFromBottom < 48;
+    setAwayFromFeedEnd(!atEnd);
+    rememberReadingPlace(swarmId, atEnd ? null : el.scrollTop);
+    if (height <= 0) return;
+    if (height !== viewportHeight) {
+      setViewportHeight(height);
+    }
+    const nearBottom = autoFollow && distFromBottom <= NEAR_BOTTOM_PX;
+    if (pinnedToTailRef.current !== nearBottom) {
+      pinnedToTailRef.current = nearBottom;
+      setPinnedToTail(nearBottom);
+    }
+    const next = computeVisibleMessageWindow(
+      topsRef.current,
+      el.scrollTop,
+      height,
+      nearBottom,
+      fallbackCount,
+    );
+    setBand((was) => (was.start === next.start && was.end === next.end ? was : next));
+  }, [autoFollow, viewportHeight, fallbackCount, swarmId]);
+
+  const effectivePinnedToTail = autoFollow && pinnedToTail;
+  const knownBand = band.end > band.start && band.end <= messages.length;
+  const { start, end } =
+    viewportHeight <= 0
+      ? computeVisibleMessageWindow(messageTops, 0, viewportHeight, true, fallbackCount)
+      : effectivePinnedToTail
+        ? computeVisibleMessageWindow(messageTops, 0, viewportHeight, true, fallbackCount)
+        : knownBand
+          ? band
+          : computeVisibleMessageWindow(
+              messageTops,
+              feedScrollRef.current?.scrollTop ?? 0,
+              viewportHeight,
+              false,
+              fallbackCount,
+            );
+
+  // Measure rendered message rows in real browsers and anchor scrollTop when
+  // above-viewport heights change so scrolling upward never jumps.
+  useLayoutEffect(() => {
+    if (messages.length <= INITIAL_TAIL_MESSAGES || viewportHeight <= 0) return;
+    const el = feedScrollRef.current;
+    const list = feedListRef.current;
+    if (!el || !list) return;
+    const containerTop = el.getBoundingClientRect().top;
+    let changed = false;
+    let firstChanged = messages.length;
+    let shift = 0;
+
+    for (const node of list.querySelectorAll<HTMLElement>(":scope > [data-swarm-seq]")) {
+      const seq = Number(node.dataset.swarmSeq);
+      if (!Number.isFinite(seq)) continue;
+      const rect = node.getBoundingClientRect();
+      const prevHeight = heightsRef.current.get(seq);
+      if (rect.height <= 0 || rect.height === prevHeight) continue;
+      heightsRef.current.set(seq, rect.height);
+      changed = true;
+      firstChanged = Math.min(firstChanged, seqIndexRef.current.get(seq) ?? messages.length);
+      if (rect.bottom <= containerTop) {
+        shift += rect.height - (prevHeight ?? ESTIMATED_MESSAGE_PX);
+      }
+    }
+
+    const expandedChanged = prevExpandedRef.current !== expandedMessages;
+    prevExpandedRef.current = expandedMessages;
+
+    if (changed) {
+      computeMessageTops(messagesRef.current, heightsRef.current, topsRef.current, firstChanged);
+      const pinned = pinnedToTailRef.current && autoFollow;
+      if (shift !== 0 && !pinned) {
+        el.scrollTop = Math.max(0, el.scrollTop + shift);
+      }
+      if (pinned && !expandedChanged) {
+        el.scrollTop = el.scrollHeight;
+      } else if (!pinned) {
+        const next = computeVisibleMessageWindow(
+          topsRef.current,
+          el.scrollTop,
+          el.clientHeight,
+          false,
+          fallbackCount,
+        );
+        setBand((was) => (was.start === next.start && was.end === next.end ? was : next));
+      }
+    }
+  }, [messages, start, end, expandedMessages, viewportHeight, viewportWidth, autoFollow, fallbackCount]);
+
+  const useSpacers = messages.length > INITIAL_TAIL_MESSAGES && viewportHeight > 0;
+  const topSpacerHeight = useSpacers ? (messageTops[start] ?? 0) : 0;
+  const bottomSpacerHeight = useSpacers
+    ? Math.max(0, (messageTops[messages.length] ?? 0) - (messageTops[end] ?? 0))
+    : 0;
+  const windowedMessages =
+    start === 0 && end === messages.length ? messages : messages.slice(start, end);
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={feedScrollRef}
+        data-testid="swarm-feed"
+        onScroll={readScrollWindow}
+        className="min-h-0 flex-1 overflow-y-auto scrollbar-thin"
+      >
+      <div ref={feedListRef} className="mx-auto flex max-w-[760px] flex-col px-4 pb-8">
+        {messages.length === 0 ? (
+          <div
+            data-testid="swarm-feed-empty"
+            className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground"
+          >
+            <p className="font-medium text-foreground">
+              {hasActiveFilters ? "No message matches" : "No messages yet"}
+            </p>
+            <p className="max-w-xs text-xs text-muted-foreground">
+              {hasActiveFilters
+                ? "Clear the search and the filters to see them all."
+                : "What the main agent and the agents tell each other shows up here."}
+            </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={onClearFilters}
+                className="mt-1 rounded-md bg-well px-2.5 py-1 text-xs font-medium text-foreground hover:bg-well/80"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
+            {topSpacerHeight > 0 && (
+              <div
+                aria-hidden
+                data-testid="swarm-feed-top-spacer"
+                style={{ height: topSpacerHeight }}
+              />
+            )}
+            {start > 0 && viewportHeight <= 0 && (
+              <div className="flex justify-center py-2">
+                <button
+                  type="button"
+                  data-testid="swarm-feed-show-earlier"
+                  onClick={() => setFallbackCount((prev) => prev + LOAD_EARLIER_STEP)}
+                  className="rounded-md bg-well px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-well/80 hover:text-foreground"
+                >
+                  Show earlier messages ({start} more)
+                </button>
+              </div>
+            )}
+            {windowedMessages.map((msg) => {
+              const senderHandle = getCachedMessageRenderData(msg).senderHandle;
+              const senderState = workerByHandle.get(senderHandle)?.state;
+              return (
+                <SwarmMessageRow
+                  key={msg.seq}
+                  msg={msg}
+                  senderState={senderState}
+                  isExpanded={Boolean(expandedMessages[msg.seq])}
+                  canReply={canReply}
+                  onToggleFrom={onToggleFrom}
+                  onToggleMention={onToggleMention}
+                  onSelectChannel={onSelectChannel}
+                  onReply={onReply}
+                  onToggleExpand={onToggleExpand}
+                />
+              );
+            })}
+            {bottomSpacerHeight > 0 && (
+              <div
+                aria-hidden
+                data-testid="swarm-feed-bottom-spacer"
+                style={{ height: bottomSpacerHeight }}
+              />
+            )}
+          </>
+        )}
+      </div>
+      </div>
+      {awayFromFeedEnd && (
+        <Button
+          type="button"
+          size="xs"
+          variant="secondary"
+          data-testid="swarm-feed-to-end"
+          onClick={goToFeedEnd}
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-elevated"
+        >
+          <ChevronDown aria-hidden />
+          Newest messages
+        </Button>
+      )}
+    </div>
+  );
+});
 
 function toDagMachineTarget(target: SwarmMachineTarget | undefined): DagMachineTarget {
   if (!target) return { kind: "local", hostId: "local" };
@@ -731,16 +1639,11 @@ export function SwarmBoardView({
   const [expandedMessages, setExpandedMessages] = useState<Record<number, boolean>>({});
   // What the person is writing outlives the board: it is drawn anew while a team runs.
   const [composerOpen, setComposerOpen] = useTeamState(state.swarmId, "composerOpen", false);
-  const [draftText, setDraftText] = useTeamState(state.swarmId, "draft", "");
   const [replyTo, setReplyTo] = useTeamState<SwarmMessage | null>(state.swarmId, "replyTo", null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const feedScrollRef = useRef<HTMLDivElement>(null);
+  const [replyNonce, setReplyNonce] = useState(0);
+  const appliedReplyNonceRef = useRef(0);
+  const [scrollToEndNonce, setScrollToEndNonce] = useState(0);
   const graphPanelRef = useRef<HTMLDivElement>(null);
-  const atFeedEnd = useRef(true);
-  const [awayFromFeedEnd, setAwayFromFeedEnd] = useState(false);
-  /** Why the last message was not sent. */
-  const [sendFailed, setSendFailed] = useTeamState<string | null>(state.swarmId, "sendFailed", null);
-  const [sending, setSending] = useTeamState(state.swarmId, "sending", false);
 
   // Members tab state
   const modelCatalog = useModels();
@@ -858,6 +1761,8 @@ export function SwarmBoardView({
   const effectiveStartNode = isReadOnly ? undefined : onStartNode;
 
   useEffect(() => {
+    appliedReplyNonceRef.current = 0;
+    setReplyNonce(0);
     setSwitchingWorker(null);
     setInspectedWorkerName(null);
     setSelectedTeamHandle(null);
@@ -870,7 +1775,11 @@ export function SwarmBoardView({
     [waitingHandles],
   );
   const counts = useMemo(() => getSwarmStatusCounts(state), [state]);
-  const threadGroups = useMemo(() => groupMessagesByThread(state), [state]);
+  const needsThreadGroups = activeTab === "board" && (filtersOpen || selectedThreadId !== null);
+  const threadGroups = useMemo(
+    () => (needsThreadGroups ? groupMessagesByThread(state) : []),
+    [needsThreadGroups, state],
+  );
 
   const workerByHandle = useMemo(() => {
     const map = new Map<string, SwarmWorker>();
@@ -880,7 +1789,9 @@ export function SwarmBoardView({
     return map;
   }, [state.workers]);
 
+  const needsLatestMessageByWorker = activeTab === "overview" || activeTab === "members";
   const latestMessageByWorker = useMemo(() => {
+    if (!needsLatestMessageByWorker) return EMPTY_WORKER_MSG_MAP;
     const map = new Map<string, SwarmMessage>();
     for (const msg of state.messages) {
       const h = normalizeHandle(msg.sender);
@@ -888,16 +1799,18 @@ export function SwarmBoardView({
       if (!prev || msg.seq >= prev.seq) map.set(h, msg);
     }
     return map;
-  }, [state.messages]);
+  }, [needsLatestMessageByWorker, state.messages]);
 
+  const needsPostsByWorker = activeTab === "board" && filtersOpen;
   const postsByWorker = useMemo(() => {
+    if (!needsPostsByWorker) return EMPTY_POST_COUNTS;
     const map = new Map<string, number>();
     for (const msg of state.messages) {
       const h = normalizeHandle(msg.sender);
       map.set(h, (map.get(h) ?? 0) + 1);
     }
     return map;
-  }, [state.messages]);
+  }, [needsPostsByWorker, state.messages]);
 
   const headSeq = useMemo(
     () => state.messages.reduce((max, msg) => Math.max(max, msg.seq), state.lastReadSeq),
@@ -1003,8 +1916,10 @@ export function SwarmBoardView({
     onToggleExpand?.(next);
   };
 
+  const needsOverviewTasks = activeTab === "overview" || activeTab === "graph";
   // Track owners that posted a [done] report after the overview was last published (S1/S2 live sync).
   const ownersDoneAfterOverview = useMemo(() => {
+    if (!needsOverviewTasks) return EMPTY_DONE_OWNERS;
     const done = new Set<string>();
     const cutoffMs = effectiveOverview?.updatedAt ? Date.parse(effectiveOverview.updatedAt) : Number.NaN;
     if (!Number.isFinite(cutoffMs)) return done;
@@ -1016,10 +1931,13 @@ export function SwarmBoardView({
       }
     }
     return done;
-  }, [effectiveOverview?.updatedAt, state.messages]);
+  }, [needsOverviewTasks, effectiveOverview?.updatedAt, state.messages]);
 
   // Unified tasks & threads for Overview (prefers published overview, falls back to plan tasks & threads)
   const { unifiedTasks, unifiedThreads } = useMemo(() => {
+    if (!needsOverviewTasks) {
+      return { unifiedTasks: [] as UnifiedTask[], unifiedThreads: [] as UnifiedThread[] };
+    }
     if (effectiveOverview) {
       const ov = effectiveOverview.overview;
       const taskList: UnifiedTask[] = ov.tasks.map((t: SwarmOverviewTask) => {
@@ -1084,7 +2002,7 @@ export function SwarmBoardView({
 
     const shownThreads = new Set(state.threads.map((th) => th.id));
     return { unifiedTasks: planList, unifiedThreads: withOtherTasks(threadsList, planList.filter((t) => !shownThreads.has(t.threadId ?? "general"))) };
-  }, [effectiveOverview, tasks, state.threads, workerByHandle, ownersDoneAfterOverview]);
+  }, [needsOverviewTasks, effectiveOverview, tasks, state.threads, workerByHandle, ownersDoneAfterOverview]);
 
   // Open tasks (active, review, blocked, needs-you, or non-done tasks owned by a working
   // worker), split into Running, Needs you and Blocked groups. Never include tasks whose
@@ -1140,8 +2058,9 @@ export function SwarmBoardView({
     [unifiedTasks],
   );
 
-  // Board filtered messages
+  // Board filtered messages (only computed when the Messages tab is visible).
   const baseFilteredMessages = useMemo(() => {
+    if (activeTab !== "board") return EMPTY_MESSAGES;
     const list = filterSwarmMessages(state, {
       query,
       mention: mentionFilter ?? undefined,
@@ -1151,52 +2070,29 @@ export function SwarmBoardView({
     if (!fromFilter) return list;
     const normFrom = normalizeHandle(fromFilter);
     return list.filter((m) => normalizeHandle(m.sender) === normFrom);
-  }, [state, query, fromFilter, mentionFilter, selectedThreadId, onlyUnread]);
+  }, [activeTab, state, query, fromFilter, mentionFilter, selectedThreadId, onlyUnread]);
 
   const visibleMessages = useMemo(() => {
+    if (activeTab !== "board") return EMPTY_MESSAGES;
     if (categoryFilter === "all") return baseFilteredMessages;
     if (categoryFilter === "done") return baseFilteredMessages.filter((m) => Boolean(m.isDone));
     if (categoryFilter === "decisions") return baseFilteredMessages.filter((m) => isDecisionMessage(m));
     return baseFilteredMessages.filter((m) => getMessageMentions(m).length > 0);
-  }, [baseFilteredMessages, categoryFilter]);
-
-  // Back to where the person was reading, when the messages are drawn anew. Before the list follows its end.
-  useEffect(() => {
-    if (activeTab !== "board") return;
-    const place = readingPlace(state.swarmId);
-    atFeedEnd.current = place === null;
-    setAwayFromFeedEnd(place !== null);
-    if (place !== null && feedScrollRef.current) feedScrollRef.current.scrollTop = place;
-  }, [activeTab, state.swarmId]);
-
-  // Auto-follow newest message on Board when Follow is enabled
-  useEffect(() => {
-    if (activeTab !== "board" || !autoFollow) return;
-    const el = feedScrollRef.current;
-    if (el && atFeedEnd.current) el.scrollTop = el.scrollHeight;
-  }, [activeTab, autoFollow, visibleMessages.length]);
-
-  // Someone who scrolled up is reading: new messages wait below until they come back to the end.
-  const goToFeedEnd = () => {
-    atFeedEnd.current = true;
-    setAwayFromFeedEnd(false);
-    rememberReadingPlace(state.swarmId, null);
-    const el = feedScrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  };
+  }, [activeTab, baseFilteredMessages, categoryFilter]);
 
   const hasActiveBoardFilters = Boolean(
     fromFilter || mentionFilter || selectedThreadId || onlyUnread || categoryFilter !== "all",
   );
+  const boardFilterKey = `${query}\0${fromFilter}\0${mentionFilter ?? ""}\0${selectedThreadId ?? ""}\0${categoryFilter}\0${onlyUnread ? "1" : "0"}`;
 
-  const clearBoardFilters = () => {
+  const clearBoardFilters = useCallback(() => {
     setQuery("");
     setFromFilter("");
     setMentionFilter(null);
     setSelectedThreadId(null);
     setCategoryFilter("all");
     setOnlyUnread(false);
-  };
+  }, []);
 
   // Members tab filtered & grouped lists
   const visibleMembers = useMemo(
@@ -1252,15 +2148,22 @@ export function SwarmBoardView({
   // Graph replay messages
   const effectiveReplayCount =
     replayIndex === null ? state.messages.length : Math.min(replayIndex, state.messages.length);
-  const replayMessages = useMemo(
-    () => state.messages.slice(0, effectiveReplayCount),
-    [state.messages, effectiveReplayCount],
+  const replayMessages = useMemo(() => {
+    if (activeTab !== "graph") return EMPTY_MESSAGES;
+    if (effectiveReplayCount >= state.messages.length) return state.messages;
+    return state.messages.slice(0, effectiveReplayCount);
+  }, [activeTab, state.messages, effectiveReplayCount]);
+  const replayDuration = useMemo(
+    () => (activeTab === "graph" ? formatDurationSpan(replayMessages) : ""),
+    [activeTab, replayMessages],
   );
-  const replayDuration = useMemo(() => formatDurationSpan(replayMessages), [replayMessages]);
 
   const effectiveDag = useMemo(
-    () => dag ?? buildSynthesizedTaskDag(state, tasks, overviewNow),
-    [dag, state, tasks, overviewNow],
+    () =>
+      activeTab === "graph" && graphMode === "dag"
+        ? (dag ?? buildSynthesizedTaskDag(state, tasks, overviewNow))
+        : null,
+    [activeTab, graphMode, dag, state, tasks, overviewNow],
   );
 
   const inspectedWorker = useMemo(() => {
@@ -1323,71 +2226,56 @@ export function SwarmBoardView({
   );
 
   // Actions
-  const openComposerWithReply = (targetReply?: SwarmMessage) => {
-    setComposerOpen(true);
-    setActiveTab("board");
-    if (targetReply) {
-      const normalized = normalizeHandle(targetReply.sender);
+  const effectiveSendMessageRef = useRef(effectiveSendMessage);
+  effectiveSendMessageRef.current = effectiveSendMessage;
+
+  const openComposerWithReply = useCallback(
+    (targetReply: SwarmMessage) => {
+      setComposerOpen(true);
+      setActiveTab("board");
       setReplyTo(targetReply);
-      const prefix = formatMentionReplyPrefix(normalized, targetReply.seq);
-      setDraftText((prev) => (prev.trim().startsWith(`@${normalized}`) ? prev : `${prefix}${prev}`));
-    }
-    window.setTimeout(() => inputRef.current?.focus(), 0);
-  };
+      setReplyNonce((n) => n + 1);
+    },
+    [setComposerOpen, setReplyTo],
+  );
 
-  const insertMention = (handle: string) => {
-    const normalized = normalizeHandle(handle);
-    if (!normalized) return;
-    setComposerOpen(true);
-    setDraftText((prev) => {
-      const token = `@${normalized}`;
-      if (!prev.trim()) return `${token} `;
-      return prev.endsWith(" ") ? `${prev}${token} ` : `${prev} ${token} `;
-    });
-    window.setTimeout(() => inputRef.current?.focus(), 0);
-  };
+  const handleComposerSend = useCallback(
+    (draft: SwarmMessageDraft) => effectiveSendMessageRef.current?.(draft),
+    [],
+  );
 
-  const handleSubmitMessage = async (event?: FormEvent) => {
-    event?.preventDefault();
-    const trimmed = draftText.trim();
-    if (!trimmed || sending) return;
-    setSendFailed(null);
-    setSending(true);
-    try {
-      const sent = effectiveSendMessage?.({
-        text: trimmed,
-        threadId: selectedThreadId ?? replyTo?.threadId,
-        replyToSeq: replyTo?.seq,
-        mentions: extractMentions(trimmed),
-      });
-      goToFeedEnd();
-      // The text stays in the field until it is sent: a refusal costs nobody what they wrote.
-      await sent;
-      setDraftText("");
-      setReplyTo(null);
-    } catch (e) {
-      const why = errorMessage(e).replace(/^internal: /, "");
-      setSendFailed(MAY_HAVE_ARRIVED_RE.test(why) ? "It may not have arrived. Look at the messages before you send it again." : `Not sent. ${why}`);
-    } finally {
-      setSending(false);
-    }
-  };
+  const handleComposerSent = useCallback(() => {
+    setScrollToEndNonce((n) => n + 1);
+  }, []);
 
-  const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      void handleSubmitMessage();
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      if (replyTo) {
-        setReplyTo(null);
-      } else {
-        setComposerOpen(false);
-      }
-    }
-  };
+  const handleCancelReply = useCallback(() => {
+    setReplyTo(null);
+    appliedReplyNonceRef.current = 0;
+  }, [setReplyTo]);
+
+  const handleCloseComposer = useCallback(() => {
+    setComposerOpen(false);
+    setReplyTo(null);
+  }, [setComposerOpen, setReplyTo]);
+
+  const handleToggleFromFilter = useCallback((senderHandle: string) => {
+    setFromFilter((prev) => (prev === senderHandle ? "" : senderHandle));
+  }, []);
+
+  const handleToggleMentionFilter = useCallback((handle: string) => {
+    setMentionFilter((prev) => (prev === handle ? null : handle));
+  }, []);
+
+  const handleSelectChannelQuery = useCallback((channelToken: string) => {
+    setQuery(channelToken);
+  }, []);
+
+  const handleToggleExpandMessage = useCallback((seq: number) => {
+    setExpandedMessages((prev) => ({
+      ...prev,
+      [seq]: !prev[seq],
+    }));
+  }, []);
 
   const handleAddWorkerSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -1629,7 +2517,7 @@ export function SwarmBoardView({
     }
 
     const snippet = latestMsg
-      ? summarizeSwarmMessage(latestMsg.text).summary
+      ? getCachedMessageRenderData(latestMsg).summaryInfo.summary
       : telemetry.brief || worker.ownedSlice || "";
 
     return (
@@ -2139,7 +3027,7 @@ export function SwarmBoardView({
                   <ul className="mt-1 flex flex-col">
                     {agentsAtWork.map((w) => {
                       const latest = latestMessageByWorker.get(normalizeHandle(w.name));
-                      return renderOverviewAgentRow(w, "active", latest ? summarizeSwarmMessage(latest.text).summary : undefined);
+                      return renderOverviewAgentRow(w, "active", latest ? getCachedMessageRenderData(latest).summaryInfo.summary : undefined);
                     })}
                   </ul>
                 )}
@@ -2368,7 +3256,7 @@ export function SwarmBoardView({
                           const latest = latestMessageByWorker.get(
                             normalizeHandle(featuredWorker.name),
                           );
-                          if (latest) return summarizeSwarmMessage(latest.text).summary;
+                          if (latest) return getCachedMessageRenderData(latest).summaryInfo.summary;
                           return (
                             featuredWorker.ownedSlice ||
                             featuredWorker.role ||
@@ -2538,10 +3426,11 @@ export function SwarmBoardView({
                     aria-label="Write to the team"
                     title="Write to the team"
                     onClick={() => {
-                      setComposerOpen((v) => !v);
-                      if (!composerOpen) {
-                        window.setTimeout(() => inputRef.current?.focus(), 0);
-                      }
+                      setComposerOpen((v) => {
+                        const next = !v;
+                        if (!next) setReplyTo(null);
+                        return next;
+                      });
                     }}
                     className={cn(
                       "inline-flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors",
@@ -2769,304 +3658,40 @@ export function SwarmBoardView({
 
               {/* On-Demand Compact Composer (ONLY shown when toggled or replying) */}
               {effectiveSendMessage && (composerOpen || replyTo) && (
-                <form
-                  onSubmit={(event) => void handleSubmitMessage(event)}
-                  data-testid="swarm-composer-form"
-                  className="tx-field tx-unfold mt-1 space-y-2 rounded-xl p-3"
-                >
-                  {replyTo && (
-                    <div
-                      data-testid="swarm-replying-banner"
-                      className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
-                    >
-                      <span>
-                        Replying to <strong className="font-mono text-foreground">#{replyTo.seq}</strong>{" "}
-                        (@{normalizeHandle(replyTo.sender)})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setReplyTo(null)}
-                        aria-label="Cancel reply"
-                        className="text-muted-foreground hover:text-foreground"
-                      >
-                        <X aria-hidden className="size-3" />
-                      </button>
-                    </div>
-                  )}
-
-                  <textarea
-                    ref={inputRef}
-                    data-testid="swarm-composer-input"
-                    rows={2}
-                    value={draftText}
-                    readOnly={sending}
-                    onChange={(e) => setDraftText(e.target.value)}
-                    onKeyDown={handleComposerKeyDown}
-                    placeholder="Write to the team. Name an agent with @, or use @all"
-                    className="w-full resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-faint"
-                  />
-
-                  {sendFailed && <p role="alert" className="text-xs text-destructive">{sendFailed}</p>}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1">
-                      {state.workers.filter((w) => w.state !== "stopped" && w.state !== "killed").map((w) => {
-                        const h = normalizeHandle(w.name);
-                        return (
-                          <button
-                            key={w.id}
-                            type="button"
-                            data-testid={`swarm-mention-pill-${h}`}
-                            onClick={() => insertMention(h)}
-                            className="rounded-[8px] bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
-                          >
-                            @{h}
-                          </button>
-                        );
-                      })}
-                      <button
-                        type="button"
-                        data-testid="swarm-mention-pill-all"
-                        onClick={() => insertMention("all")}
-                        className="rounded-[8px] bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
-                      >
-                        @all
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setComposerOpen(false);
-                          setReplyTo(null);
-                        }}
-                        className="h-6 rounded-md px-2 text-xs text-muted-foreground hover:bg-well hover:text-foreground"
-                      >
-                        Cancel
-                      </button>
-                      <Button
-                        type="submit"
-                        size="xs"
-                        disabled={sending || !draftText.trim()}
-                        data-testid="swarm-composer-send"
-                      >
-                        <Send aria-hidden className="size-3" />
-                        Send
-                      </Button>
-                    </div>
-                  </div>
-                </form>
+                <SwarmComposer
+                  swarmId={state.swarmId}
+                  workers={state.workers}
+                  replyTo={replyTo}
+                  replyNonce={replyNonce}
+                  appliedReplyNonceRef={appliedReplyNonceRef}
+                  selectedThreadId={selectedThreadId}
+                  onSendMessage={handleComposerSend}
+                  onSent={handleComposerSent}
+                  onCancelReply={handleCancelReply}
+                  onClose={handleCloseComposer}
+                />
               )}
             </div>
           </div>
 
           {/* Full-Width Single-Column Borderless Message Feed */}
-          <div className="relative flex min-h-0 flex-1 flex-col">
-          <div
-            ref={feedScrollRef}
-            data-testid="swarm-feed"
-            onScroll={(event) => {
-              const el = event.currentTarget;
-              atFeedEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-              setAwayFromFeedEnd(!atFeedEnd.current);
-              rememberReadingPlace(state.swarmId, atFeedEnd.current ? null : el.scrollTop);
-            }}
-            className="min-h-0 flex-1 overflow-y-auto scrollbar-thin"
-          >
-            <div className="mx-auto flex max-w-[760px] flex-col px-4 pb-8">
-              {visibleMessages.length === 0 ? (
-                <div
-                  data-testid="swarm-feed-empty"
-                  className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground"
-                >
-                  <p className="font-medium text-foreground">
-                    {hasActiveBoardFilters || query.trim()
-                      ? "No message matches"
-                      : "No messages yet"}
-                  </p>
-                  <p className="max-w-xs text-xs text-muted-foreground">
-                    {hasActiveBoardFilters || query.trim()
-                      ? "Clear the search and the filters to see them all."
-                      : "What the main agent and the agents tell each other shows up here."}
-                  </p>
-                  {(hasActiveBoardFilters || query.trim()) && (
-                    <button
-                      type="button"
-                      onClick={clearBoardFilters}
-                      className="mt-1 rounded-md bg-well px-2.5 py-1 text-xs font-medium text-foreground hover:bg-well/80"
-                    >
-                      Clear filters
-                    </button>
-                  )}
-                </div>
-              ) : (
-                visibleMessages.map((msg) => {
-                  const senderHandle = normalizeHandle(msg.sender);
-                  const senderWorker = workerByHandle.get(senderHandle);
-                  const isCoord = senderHandle === "coordinator";
-                  const mentions = getMessageMentions(msg);
-                  const summaryInfo = summarizeSwarmMessage(msg.text);
-                  const isExpandedMsg = Boolean(expandedMessages[msg.seq]);
-                  const bodyText =
-                    summaryInfo.isVerbose && !isExpandedMsg ? summaryInfo.summary : msg.text;
-                  const segments = tokenizeMessageContent(bodyText);
-
-                  return (
-                    <article
-                      key={msg.seq}
-                      data-testid={`swarm-message-${msg.seq}`}
-                      className="group flex items-start gap-2.5 py-2.5"
-                    >
-                      <SwarmMascotAvatar
-                        name={msg.sender}
-                        state={senderWorker?.state}
-                        isCoordinator={isCoord}
-                        size={24}
-                        className="mt-0.5 rounded-md"
-                      />
-
-                      <div className="min-w-0 flex-1">
-                        {/* Header: @from -> @to   ...   #seq · 12:32 AM */}
-                        <div className="flex items-baseline justify-between gap-2">
-                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFromFilter((prev) => (prev === senderHandle ? "" : senderHandle))
-                              }
-                              className="text-xs font-semibold text-foreground hover:underline"
-                            >
-                              @{senderHandle || msg.sender}
-                            </button>
-
-                            {mentions.length > 0 && (
-                              <span
-                                data-testid={`swarm-message-targets-${msg.seq}`}
-                                className="inline-flex flex-wrap items-baseline gap-1 text-xs text-muted-foreground"
-                              >
-                                <span aria-hidden className="text-faint">
-                                  →
-                                </span>
-                                {mentions.map((target, idx) => (
-                                  <button
-                                    key={target}
-                                    type="button"
-                                    onClick={() =>
-                                      setMentionFilter((prev) => (prev === target ? null : target))
-                                    }
-                                    className="hover:text-foreground hover:underline"
-                                  >
-                                    @{target}
-                                    {idx < mentions.length - 1 ? "," : ""}
-                                  </button>
-                                ))}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {effectiveSendMessage && (
-                              <button
-                                type="button"
-                                data-testid={`swarm-reply-btn-${msg.seq}`}
-                                aria-label={`Reply to #${msg.seq}`}
-                                title="Reply"
-                                onClick={() => openComposerWithReply(msg)}
-                                className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-well hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
-                              >
-                                <CornerUpLeft aria-hidden className="size-3" />
-                              </button>
-                            )}
-                            <span className="font-mono text-xs whitespace-nowrap tabular-nums text-muted-foreground">
-                              #{msg.seq} · {formatMessageTime(msg.createdAt)}
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Body */}
-                        <div className="mt-1 text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground/90">
-                          {segments.map((seg, idx) => {
-                            if (seg.kind === "mention") {
-                              return (
-                                <button
-                                  key={idx}
-                                  type="button"
-                                  onClick={() =>
-                                    setMentionFilter((prev) =>
-                                      prev === seg.handle ? null : seg.handle,
-                                    )
-                                  }
-                                  className="mx-0.5 inline rounded bg-well px-1 py-0.5 font-medium text-foreground transition-colors hover:bg-well/70"
-                                >
-                                  {seg.value}
-                                </button>
-                              );
-                            }
-                            if (seg.kind === "channel") {
-                              return (
-                                <button
-                                  key={idx}
-                                  type="button"
-                                  onClick={() => setQuery(seg.value)}
-                                  className="mx-0.5 inline rounded bg-accent/15 px-1 py-0.5 font-mono text-xs font-medium text-accent transition-colors hover:bg-accent/25"
-                                >
-                                  {seg.value}
-                                </button>
-                              );
-                            }
-                            if (seg.kind === "seqRef") {
-                              return (
-                                <code
-                                  key={idx}
-                                  className="mx-0.5 rounded bg-well px-1 py-0.5 font-mono text-xs text-foreground"
-                                >
-                                  {seg.value}
-                                </code>
-                              );
-                            }
-                            return <span key={idx}>{seg.value}</span>;
-                          })}
-                        </div>
-
-                        {summaryInfo.isVerbose && (
-                          <button
-                            type="button"
-                            data-testid={`swarm-message-details-toggle-${msg.seq}`}
-                            aria-expanded={isExpandedMsg}
-                            onClick={() =>
-                              setExpandedMessages((prev) => ({
-                                ...prev,
-                                [msg.seq]: !prev[msg.seq],
-                              }))
-                            }
-                            className="mt-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
-                          >
-                            {isExpandedMsg
-                              ? "Show less"
-                              : `Show more (${summaryInfo.hiddenLines} more lines)`}
-                          </button>
-                        )}
-                      </div>
-                    </article>
-                  );
-                })
-              )}
-            </div>
-          </div>
-          {awayFromFeedEnd && (
-            <Button
-              type="button"
-              size="xs"
-              variant="secondary"
-              data-testid="swarm-feed-to-end"
-              onClick={goToFeedEnd}
-              className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-elevated"
-            >
-              <ChevronDown aria-hidden />
-              Newest messages
-            </Button>
-          )}
-          </div>
+          <SwarmMessageFeed
+            swarmId={state.swarmId}
+            messages={visibleMessages}
+            workerByHandle={workerByHandle}
+            expandedMessages={expandedMessages}
+            canReply={Boolean(effectiveSendMessage)}
+            autoFollow={autoFollow}
+            hasActiveFilters={hasActiveBoardFilters || Boolean(query.trim())}
+            filterKey={boardFilterKey}
+            scrollToEndNonce={scrollToEndNonce}
+            onClearFilters={clearBoardFilters}
+            onToggleFrom={handleToggleFromFilter}
+            onToggleMention={handleToggleMentionFilter}
+            onSelectChannel={handleSelectChannelQuery}
+            onReply={openComposerWithReply}
+            onToggleExpand={handleToggleExpandMessage}
+          />
         </div>
       )}
 
@@ -3763,7 +4388,7 @@ export function SwarmBoardView({
                     {inspectedWorkerMessages.slice(-3).map((m) => (
                       <p key={m.seq} className="truncate text-xs text-muted-foreground">
                         <span className="font-mono text-foreground">#{m.seq}</span>{" "}
-                        {summarizeSwarmMessage(m.text).summary}
+                        {getCachedMessageRenderData(m).summaryInfo.summary}
                       </p>
                     ))}
                   </div>

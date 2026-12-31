@@ -14,7 +14,7 @@ import { legacyReviewerSessions, sessionPipelines, useIssuePipelines } from "@/l
 import type { SessionEntry } from "@/types/session";
 import { isLocalKey } from "@/types/target";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
-import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, asideRows, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useRevealSelected, useSidebarQuickJump, useSidebarScrollRestore, useStableSlots } from "./SessionSidebar";
+import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QUICK_JUMP_IDLE, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, asideRows, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useRevealSelected, useSidebarQuickJump, useSidebarScrollRestore, useStableSlots } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
 import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
@@ -63,26 +63,39 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const botsShown = visibility.showBots && showLocal;
   const underBots = useMemo(() => splitBotSessions(store.sessions, visibility.showBots ? bots : []).under, [store.sessions, bots, visibility.showBots]);
   const botGroups = useBotSidebarGroups(visibility.showWorkerSessions);
+  const hasViewFilter =
+    prefs.sidebarLastActivity !== "any" ||
+    !prefs.sidebarShowAutomations ||
+    !prefs.sidebarShowPlugins;
+  const viewFilterSelectedId = hasViewFilter ? store.selectedSessionId : null;
   const aside = useSetAside(store.sessions);
+  // Selection only affects what is set aside when the open chat is: then it stays in the list.
+  const asideSelectedId = store.selectedSessionId && aside.has(store.selectedSessionId) ? store.selectedSessionId : null;
   const rows = useMemo(
     () =>
       store.sessions.filter(
         (session) =>
           // Set aside, it has its place at the end of the list; the open one never leaves the list.
-          (!aside.has(session.id) || session.id === store.selectedSessionId) &&
+          (!aside.has(session.id) || session.id === asideSelectedId) &&
           !folded.has(session.id) &&
           !underBots.has(session.id) &&
           (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
-          passesSidebarViewFilters(session, prefs, store.selectedSessionId),
+          passesSidebarViewFilters(session, prefs, viewFilterSelectedId),
       ),
-    [aside, folded, underBots, store.sessions, store.selectedSessionId, visibility.showWorkerSessions, prefs],
+    [aside, asideSelectedId, folded, underBots, store.sessions, viewFilterSelectedId, visibility.showWorkerSessions, prefs],
   );
   const selectedRow = store.selectedSessionId ? (folded.get(store.selectedSessionId) ?? store.selectedSessionId) : null;
+  // Selection only affects live ordering when the selected session itself is archived.
+  const archivedSelectedRow = useMemo(() => {
+    if (!selectedRow) return null;
+    const selected = rows.find((session) => session.id === selectedRow);
+    return selected?.archived ? selected.id : null;
+  }, [rows, selectedRow]);
   const conversations = useMemo(
-    () => orderConversations(filter.active ? rows.filter((session) => filter.shows(session.id)) : rows, selectedRow, false, sidebarSort, order),
-    [filter, rows, selectedRow, sidebarSort, order],
+    () => orderConversations(filter.active ? rows.filter((session) => filter.shows(session.id)) : rows, archivedSelectedRow, false, sidebarSort, order),
+    [filter, rows, archivedSelectedRow, sidebarSort, order],
   );
-  const setAsideList = useMemo(() => orderConversations(asideRows(store.sessions, aside, store.selectedSessionId), null, false, sidebarSort, order), [store.sessions, aside, store.selectedSessionId, sidebarSort, order]);
+  const setAsideList = useMemo(() => orderConversations(asideRows(store.sessions, aside, asideSelectedId), null, false, sidebarSort, order), [store.sessions, aside, asideSelectedId, sidebarSort, order]);
   // Dedicated Archived sub-view: keeps archived sessions cleanly out of the active list.
   const archived = useMemo(
     () =>
@@ -96,25 +109,43 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;
   const activeNavView = onNavView ? store.view : null;
   // Grouped by sections, pinned sessions leave their section for the Pinned group (02.19); by status, they keep their status.
-  const pinned = byStatus ? [] : conversations.filter((session) => session.pinned);
-  const pinnedIds = new Set(pinned.map((session) => session.id));
-  const listed = conversations.filter((session) => !pinnedIds.has(session.id));
-  // A removed workspace's conversations are kept, but set apart from the live ones under a fold (#696).
   const { sections: localSections } = useLocalSections();
-  const sectioned = groupLocalSessions(listed, localSections);
-  const ungrouped = new Set(sectioned.ungrouped.map((session) => session.id));
-  const ungroupedConversations = conversations.filter((session) => ungrouped.has(session.id));
-  const live = ungroupedConversations.filter((session) => !session.worktreeRemoved);
-  const removed = ungroupedConversations.filter((session) => session.worktreeRemoved);
+  const { pinned, pinnedIds, sectioned, ungroupedConversations, live, removed } = useMemo(() => {
+    const nextPinned = byStatus ? [] : conversations.filter((session) => session.pinned);
+    const nextPinnedIds = new Set(nextPinned.map((session) => session.id));
+    const listed = conversations.filter((session) => !nextPinnedIds.has(session.id));
+    // A removed workspace's conversations are kept, but set apart from the live ones under a fold (#696).
+    const nextSectioned = groupLocalSessions(listed, localSections);
+    const ungrouped = new Set(nextSectioned.ungrouped.map((session) => session.id));
+    const nextUngrouped = conversations.filter((session) => ungrouped.has(session.id));
+    return {
+      pinned: nextPinned,
+      pinnedIds: nextPinnedIds,
+      sectioned: nextSectioned,
+      ungroupedConversations: nextUngrouped,
+      live: nextUngrouped.filter((session) => !session.worktreeRemoved),
+      removed: nextUngrouped.filter((session) => session.worktreeRemoved),
+    };
+  }, [byStatus, conversations, localSections]);
+  // Resolve project/branch labels once per session/project/workspace change so selection clicks stay O(1) per row.
+  const rowLinks = useMemo(() => {
+    const map = new Map<string, { branch: string | null; locationLabel: string | undefined }>();
+    for (const session of conversations) {
+      const link = conversationLink(session, store.projects, chatsPath, store.workspaces);
+      map.set(session.id, { branch: link?.branch ?? null, locationLabel: link ? locationOf(link) : undefined });
+    }
+    return map;
+  }, [conversations, store.projects, chatsPath, store.workspaces]);
   const row = (session: SessionEntry, inArchive = false, inPinned = false) => {
-    const link = conversationLink(session, store.projects, chatsPath, store.workspaces);
+    const resolved = rowLinks.get(session.id);
+    const link = resolved ? null : conversationLink(session, store.projects, chatsPath, store.workspaces);
     return (
       <ConversationRow
         key={session.id}
         session={session}
         selected={selectedRow === session.id}
-        branch={link?.branch ?? null}
-        locationLabel={link ? locationOf(link) : undefined}
+        branch={resolved ? resolved.branch : (link?.branch ?? null)}
+        locationLabel={resolved ? resolved.locationLabel : (link ? locationOf(link) : undefined)}
         linkTo={null}
         inArchive={inArchive}
         inPinned={inPinned}
@@ -203,7 +234,11 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
     store.selectedSessionId,
   ]);
   const shownSlots = useStableSlots(slots);
-  const quickJumpValue = useMemo(() => ({ held: metaHeld, slots: shownSlots }), [metaHeld, shownSlots]);
+  // Rows only read quick-jump slots while Meta/Ctrl is held, so keep context identity constant while idle.
+  const quickJumpValue = useMemo(
+    () => (metaHeld ? { held: true, slots: shownSlots } : QUICK_JUMP_IDLE),
+    [metaHeld, shownSlots],
+  );
   useSidebarQuickJump(shownSlots, sidebarList, folded);
   // A folded status group keeps the open session's row in view by itself; the other folds are opened for it.
   useRevealSelected(navRef, selectedRow, (id) => {

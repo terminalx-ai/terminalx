@@ -932,7 +932,7 @@ fn sync_claude_mcp_entries(homes: &Homes, enabled: &HashSet<&str>) -> Result<Vec
 fn codex_server_for(spec: &BuildWithGoogleMcpSpec) -> Managed {
     match spec.transport {
         McpTransport::Http { url } => Managed::Url { url: url.to_string(), bearer: None, headers: BTreeMap::new() },
-        McpTransport::Stdio { command, args } => Managed::Command { command: command.to_string(), args: args.iter().map(|arg| arg.to_string()).collect(), env: BTreeMap::new() },
+        McpTransport::Stdio { command, args } => Managed::Command { command: command.to_string(), args: args.iter().map(|arg| arg.to_string()).collect(), env: BTreeMap::new(), passed: Vec::new() },
     }
 }
 

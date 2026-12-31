@@ -77,12 +77,12 @@ export function DockShellTab({ label, selected, secondary = false, tabIndex, onS
   );
 }
 
-/** The dock's buttons, joined in one outlined group. Not clipped: a focus outline is drawn outside its button. */
+/** The dock's buttons, side by side. Not clipped: a focus outline is drawn outside its button. */
 export function DockActions({ children }: { children: ReactNode }) {
-  return <div role="group" aria-label="Terminal actions" className="flex shrink-0 items-center rounded-[6px] border border-hairline-strong">{children}</div>;
+  return <div role="group" aria-label="Terminal actions" className="flex shrink-0 items-center gap-0.5">{children}</div>;
 }
 
-/** One button of the group, with a hairline between it and the one before. */
+/** One button of the group. */
 export function DockAction({ label, tooltip = label, className, ...props }: { label: string; tooltip?: string } & Omit<ComponentProps<typeof Button>, "aria-label" | "size" | "variant">) {
   return (
     <WithTooltip label={tooltip}>
@@ -91,8 +91,7 @@ export function DockAction({ label, tooltip = label, className, ...props }: { la
         size="icon-xs"
         aria-label={label}
         className={cn(
-          "relative h-[22px] rounded-none border-0 first:rounded-l-[5px] last:rounded-r-[5px] focus-visible:z-10 focus-visible:ring-ring/50 focus-visible:ring-inset aria-pressed:bg-veil-strong aria-pressed:text-foreground [&_svg]:size-[13px]",
-          "before:absolute before:inset-y-[3px] before:left-0 before:w-px before:bg-hairline-strong first:before:hidden",
+          "relative rounded-[6px] border-0 focus-visible:z-10 focus-visible:ring-ring/50 focus-visible:ring-inset aria-pressed:bg-veil-strong aria-pressed:text-foreground [&_svg]:size-[13px]",
           className,
         )}
         {...props}

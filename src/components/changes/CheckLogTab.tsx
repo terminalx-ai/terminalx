@@ -140,7 +140,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     : steps.length ? `${steps.length} ${steps.length === 1 ? "step" : "steps"}` : "";
 
   return <div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown} data-testid="check-log-tab" aria-label={`Log for ${check.name}`}>
-    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-3">
+    <div className="flex h-11 shrink-0 items-center gap-2 px-3">
       {failed ? <CircleX className="size-3.5 shrink-0 text-destructive" aria-hidden /> : <CircleCheck className="size-3.5 shrink-0 text-add" aria-hidden />}
       <span className="min-w-0 truncate text-xs font-medium">{check.name}</span>
       <span className="min-w-0 truncate text-xs text-faint @max-[360px]:hidden" data-testid="check-log-details">{said}</span>
@@ -150,8 +150,8 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
         {runUrl && <WithTooltip label="Open on GitHub"><Button size="icon-sm" variant="ghost" aria-label="Open on GitHub" onClick={() => void openExternalWebUrl(runUrl).catch((e) => showError("Open check on GitHub", e))}><ExternalLink /></Button></WithTooltip>}
       </span>
     </div>
-    <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs text-muted-foreground">
-      <div role="radiogroup" aria-label="Log shown" className="flex shrink-0 items-center rounded-md border border-border p-0.5">
+    <div className="flex h-9 shrink-0 items-center gap-2 px-3 text-xs text-muted-foreground">
+      <div role="radiogroup" aria-label="Log shown" className="tx-quiet flex shrink-0 items-center rounded-md p-0.5">
         {failed && <Segment selected={mode === "failed"} onSelect={() => setMode("failed")}>Failed steps</Segment>}
         <Segment selected={mode === "full"} onSelect={() => setMode("full")}>Full log</Segment>
       </div>
@@ -168,7 +168,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
           : <kbd className="shrink-0 rounded border border-border px-1 font-mono text-xs leading-4">{bindingText("mod+f")}</kbd>}
       </label>
     </div>
-    {notice && <p role="status" className="shrink-0 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground">{notice}</p>}
+    {notice && <p role="status" className="shrink-0 px-3 py-1.5 text-xs text-muted-foreground">{notice}</p>}
     <div ref={body} className="min-h-0 flex-1 overflow-auto bg-terminal scrollbar-thin" data-testid="check-log-body">
       {running ? <p className="p-3 text-xs text-muted-foreground">This check is still running. Its log shows here once it finishes.</p>
         : error ? <div role="alert" className="flex items-center gap-2 p-3 text-xs text-destructive">{error}<Button size="sm" variant="outline" onClick={() => setTick((n) => n + 1)}>Retry</Button></div>
@@ -183,7 +183,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
           </pre>
         </>}
     </div>
-    {failed && <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline px-3 py-2" data-testid="check-log-handoff">
+    {failed && <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2" data-testid="check-log-handoff">
       <p className="min-w-0 flex-1 basis-40 text-xs text-muted-foreground">{handOffText(Math.max(1, entry.failures))}</p>
       <Button size="sm" onClick={() => requestFixErrors(entry.sessionId, check.prUrl)}>
         {fixChecksLabel(Math.max(1, entry.failures))}<kbd className="ml-1 font-mono text-xs opacity-70">{joinKeycaps(keycaps("session.fixErrors"))}</kbd>

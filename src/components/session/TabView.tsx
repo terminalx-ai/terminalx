@@ -14,7 +14,7 @@ import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { agent as agentApi, errorMessage, experimental, fs, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
-import { applyEvent, getTabLog, lastSeq, loadAllOlderTabEvents, loadOlderTabEvents, loadTab, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
+import { applyEvent, getTabLog, lastSeq, loadAllOlderTabEvents, loadOlderTabEvents, loadTab, respondPermissionOnce, retryLoadTab, useTabLogCommitted, useTabLogProgressPast, useTabLogStream, type PermissionAnswerOutcome } from "@/lib/agentEvents";
 import { trackSend } from "@/lib/trackSend";
 import { buildTranscript, cutOffByRestart, lateAnswer, type Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
@@ -57,6 +57,7 @@ import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
 import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
 import { sayNoFavourite, useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
+import { isLateQuestionPutAway, lateQuestionKey, putLateQuestionAway } from "@/lib/lateQuestions";
 import {
   buildUnifiedModelChoices,
   getModelLoadoutSlot,
@@ -67,6 +68,7 @@ import { CrossAgentSwitchDialog } from "./CrossAgentSwitchDialog";
 import { files as filesApi } from "@/lib/api";
 import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
+import { BotChatCheckinFooter } from "@/components/bots/BotCheckinLine";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { parseSwarmCommand } from "@/lib/swarmCommand";
 import { sentMessages } from "@/components/chat/useComposerHistory";
@@ -82,10 +84,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { openTerminal, selectSessionTab, useTerminals } from "@/lib/terminal";
 import { cn } from "@/lib/cn";
+import { claudeRootModeHint } from "@/lib/machineListen";
 import { MachineMessage } from "@/components/machines/MachineMessage";
 import { cancelTerminalView, clearTabViewError, enterTerminalView, forgetTabView, isPtyFirst, leaveTerminalView, startTabAgent, useTabViews } from "@/lib/tabViews";
 import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, type Resumable } from "@/lib/tabFront";
-import { addTab, removeTab, useSessionStore } from "@/lib/sessions";
+import { addTab, removeTab, useSessionSelector } from "@/lib/sessions";
 import { withAutoPr } from "@/lib/autoPr";
 import { SessionAutoPrMenu } from "@/components/chat/AutoPrMenu";
 import { SessionPipelineAttentionBanner } from "@/components/chat/PipelineAttentionBanner";
@@ -115,6 +118,14 @@ import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
 import { connectedCloudClient, retainCloudConnection, waitCloudConnected } from "@/lib/cloudConnections";
 import { getMachineConnections } from "@/lib/machineConnections";
 import { otherAgent, secondOpinionPrompt } from "@/lib/agentHandoff";
+import {
+  baseLocalHarness,
+  CLAUDE_CLOUD_HARNESS,
+  cloudHarnessForLocal,
+  isVendorCloudHarness,
+  runtimeSupportsVendorCloud,
+  vendorCloudSupportedOnHost,
+} from "@/lib/vendorCloud";
 import { EFFORT_LABEL, MODE_SET_IN_TERMINAL, modeLabel, modelLabel, pickerMode, useModels } from "@/lib/models";
 import { openAgentHandoff, openLinkIssue, openWorkspaceDelete } from "@/lib/dialogs";
 import { offersWorkspaceDelete, turnLive, useWorkspaceDisposition, type RemovableWorkspace } from "@/lib/workspaceRemoval";
@@ -154,6 +165,21 @@ const HELD_NOT_YOURS = "Only whoever sent this message, or a workspace manager, 
 /** A manager deletes or sends anyone's held message, but its words stay its sender's (#1328). */
 const HELD_EDIT_NOT_YOURS = "Only whoever sent this message can edit it.";
 const STOP_REFUSED = "Only the person driving this tab or an admin can stop the agent.";
+
+/** Generic allowlisted recovery copy for an unexpected local error. */
+function safeError(e: unknown): string {
+  return RECOVERY_MESSAGES[classifyRecovery(String(e))];
+}
+
+/**
+ * Local UI action failures (interrupt, model/effort/mode/fast-mode, etc.) keep known
+ * transport/account recovery text, but use an action-specific allowlisted sentence instead of
+ * generic `RECOVERY_MESSAGES.failed` ("The agent encountered an error...").
+ */
+function actionFailure(e: unknown, fallback: string): string {
+  const kind = classifyRecovery(String(e));
+  return otherCodeNotice(e) ?? (kind === "failed" ? fallback : RECOVERY_MESSAGES[kind]);
+}
 
 /**
  * A view-change refusal describes that request, not an agent failure.
@@ -276,9 +302,11 @@ export function TabView({
   const isGit = useSessionIsGit(session, local && !optimistic);
   const forge = useProjectForge(local && isGit && !optimistic ? session.projectPath || session.cwd : null);
   const autoPrPlace = useMemo(() => ({ isGit, forge }), [isGit, forge]);
-  const log = useTabLog(backend.logSessionId, tab.id);
+  // Subscribe only to committed events and metadata here; high-frequency streaming
+  // deltas are isolated inside StreamingChat so TabView and Composer stay idle at 60fps.
+  const log = useTabLogCommitted(backend.logSessionId, tab.id);
   const attachmentDraft = useAttachmentDraft(true, tab.id);
-  const { moveTo: moveAttachments } = attachmentDraft;
+  const { moveTo: moveAttachments, current: attachmentsRef, setAttachments } = attachmentDraft;
   /** What is typed and attached here but not sent goes on in `to`: the chat the reader is in after a switch. */
   const moveComposer = useCallback((to: string) => {
     const text = getDraft(tab.id);
@@ -288,20 +316,12 @@ export function TabView({
     }
     moveAttachments(to);
   }, [moveAttachments, tab.id]);
-  const safeError = (e: unknown) => RECOVERY_MESSAGES[classifyRecovery(String(e))];
-  // Local UI action failures (interrupt, model/effort/mode/fast-mode, etc.) keep known
-  // transport/account recovery text, but use an action-specific allowlisted sentence instead of
-  // generic `RECOVERY_MESSAGES.failed` ("The agent encountered an error...").
-  const actionFailure = (e: unknown, fallback: string) => {
-    const kind = classifyRecovery(String(e));
-    return otherCodeNotice(e) ?? (kind === "failed" ? fallback : RECOVERY_MESSAGES[kind]);
-  };
   // A cloud command's refusal says what happened to it (queued, view only, no key yet).
-  const commandError = (e: unknown) => {
+  const commandError = useCallback((e: unknown) => {
     const message = e instanceof Error ? e.message : null;
     if (message && message === backend.readOnlyReason) return message;
     return cloudCommandError(e);
-  };
+  }, [backend.readOnlyReason]);
   const sendScope = composerSendScope(backend, tab.id);
   const sendState = useComposerSend(sendScope);
   // Native Codex still on its turn refused a send (#815): a refusal of the request, not a failure of the turn.
@@ -320,13 +340,17 @@ export function TabView({
   } | null>(null);
   const [snippetPrompt, setSnippetPrompt] = useState<string | null>(null);
   const [editingHeldIndex, setEditingHeldIndex] = useState<number | null>(null);
-  const progressSeq = local ? log.lastProgressSeq ?? 0 : 0;
   const sentAfter = useCallback(() => Math.max(lastSeq(backend.logSessionId, tab.id),
     local ? getTabLog(backend.logSessionId, tab.id).lastProgressSeq ?? 0 : 0), [backend.logSessionId, tab.id, local]);
   const [localError, setLocalError] = useState<{ message: string; afterSeq: number; recovery: RecoveryKind | null } | null>(null);
   const setError = useCallback((message: string | null, recovery: RecoveryKind | null = null) =>
     setLocalError(message ? { message, recovery, afterSeq: sentAfter() } : null), [sentAfter]);
-  const currentLocalError = localError && localError.afterSeq >= progressSeq ? localError : null;
+  const localErrorSuperseded = useTabLogProgressPast(
+    backend.logSessionId,
+    tab.id,
+    local && localError ? localError.afterSeq : null,
+  );
+  const currentLocalError = localError && !localErrorSuperseded ? localError : null;
   const error = currentLocalError?.message
     ?? (sendState.error != null && !sendBusy
       ? (local ? safeError(sendState.error) : commandError(sendState.error)) : null);
@@ -359,8 +383,14 @@ export function TabView({
   // was started in the terminal by hand, and the chat is that CLI's conversation, followed.
   const terminalTab = local && isTerminalTab(tab);
   const byHand = local && isByHand(tab);
-  const { harnesses, projects } = useSessionStore();
-  const autoPrProject = useMemo(() => projects.find((candidate) => candidate.path === session.projectPath), [projects, session.projectPath]);
+  // Narrow selectors keep hidden mounted tabs from re-rendering when unrelated sessions update.
+  const harnesses = useSessionSelector((store) => store.harnesses);
+  const selectAutoPrProject = useCallback(
+    (store: { projects: import("@/types/session").Project[] }) =>
+      store.projects.find((candidate) => candidate.path === session.projectPath),
+    [session.projectPath],
+  );
+  const autoPrProject = useSessionSelector(selectAutoPrProject);
   const agentName = useCallback((harness: string) => harnesses.find((candidate) => candidate.id === harness)?.name ?? harness, [harnesses]);
   const agentLabel = agentName(tab.harness);
   // An earlier conversation of this tab that is being read, in place of the one it holds now.
@@ -421,7 +451,7 @@ export function TabView({
   const runtimeModels = runtimeModelsState.reading ?? runtimeModelsState.remembered;
   const runtimeAgents = runtimeModels?.agents ?? null;
   const antigravityStatus = useCloudAntigravityStatus(local ? null : backend.modelClient);
-  const sessionHarnesses = useMemo(() => session.tabs.map((candidate) => candidate.harness), [session.tabs]);
+  const sessionHarnesses = useMemo(() => session.tabs.map((candidate) => baseLocalHarness(candidate.harness)), [session.tabs]);
   const unifiedModels = useMemo(() => {
     const availableHarnesses = local
       ? harnesses.filter((h) => h.available).map((h) => h.id)
@@ -677,7 +707,9 @@ export function TabView({
     && backend.caps.write && !gate?.blocked && cutOffByRestart(lastTurn);
   // The agent went on without this answer. A person who comes back can still give it: it goes as a message.
   const [putAway, setPutAway] = useState<string | null>(null);
-  const lateQuestion = !readOnly && backend.caps.write && !gate?.blocked && !transcript.pendingAsks.length && transcript.lateQuestion?.requestId !== putAway ? transcript.lateQuestion : undefined;
+  const lateKey = transcript.lateQuestion ? lateQuestionKey(tab.id, transcript.lateQuestion.requestId) : null;
+  const wasPutAway = useMemo(() => lateKey !== null && isLateQuestionPutAway(lateKey), [lateKey]);
+  const lateQuestion = !readOnly && backend.caps.write && !gate?.blocked && !transcript.pendingAsks.length && !wasPutAway && lateKey !== putAway ? transcript.lateQuestion : undefined;
   const warningUp = !failureCardHandlesRecovery && (!!recovery || (waitingShown && !transcript.pendingAsks.length));
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
   const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);
@@ -1285,16 +1317,17 @@ export function TabView({
   // A model or effort picked in a local chat is remembered for new chats.
   const rememberLocalLaunch = useCallback((agent: string, patch: { model?: string; effort?: string | null }) => {
     if (!local) return;
+    const savedAgent = baseLocalHarness(agent);
     const currentPrefs = getPrefs();
     const nextEffort = { ...currentPrefs.lastEffort };
     if ("effort" in patch) {
-      if (patch.effort) nextEffort[agent] = patch.effort;
-      else delete nextEffort[agent];
+      if (patch.effort) nextEffort[savedAgent] = patch.effort;
+      else delete nextEffort[savedAgent];
     }
     setPrefs({
-      lastAgent: agent,
+      lastAgent: savedAgent,
       lastAgentChosen: true,
-      ...(patch.model !== undefined ? { lastModel: { ...currentPrefs.lastModel, [agent]: patch.model } } : {}),
+      ...(patch.model !== undefined ? { lastModel: { ...currentPrefs.lastModel, [savedAgent]: patch.model } } : {}),
       ...("effort" in patch ? { lastEffort: nextEffort } : {}),
     });
   }, [local]);
@@ -1343,7 +1376,8 @@ export function TabView({
           const ctx = await agentApi.prepareContinuation(session.id, tab.id);
           // Full wherever the history can be read in full; a session's history is read in full either way.
           const effectiveMode: ContextMode = ctx.transcriptPath || ctx.conversation?.trim() ? "full" : "focused";
-          prompt = continuationPrompt(ctx, effectiveMode);
+          const crossesVendorCloud = isVendorCloudHarness(tab.harness) || isVendorCloudHarness(target.provider);
+          prompt = continuationPrompt(ctx, effectiveMode, undefined, crossesVendorCloud ? { vendorCloud: true } : undefined);
         }
         // The switch opens the new agent's tab and waits: the history goes with the reader's next message,
         // in one turn, so nothing runs (or is spent) before they ask.
@@ -1364,7 +1398,8 @@ export function TabView({
           const ctx = await handoff.context(tab.id);
           // Full wherever the history can be read in full; a session's history is read in full either way.
           const effectiveMode: ContextMode = ctx.transcriptPath || ctx.conversation?.trim() ? "full" : "focused";
-          prompt = continuationPrompt(ctx, effectiveMode);
+          const crossesVendorCloud = isVendorCloudHarness(tab.harness) || isVendorCloudHarness(target.provider);
+          prompt = continuationPrompt(ctx, effectiveMode, undefined, crossesVendorCloud ? { vendorCloud: true } : undefined);
         }
         const addedTabId = await openRemoteAgentTab({
           agent: target.provider,
@@ -1398,7 +1433,7 @@ export function TabView({
     } catch (e) {
       return errorMessage(e);
     }
-  }, [backend, handoff, handoffTurnPrompt, local, moveComposer, openRemoteAgentTab, rememberLocalLaunch, session.id, setError, tab.id, tab.permissionMode]);
+  }, [backend, handoff, handoffTurnPrompt, local, moveComposer, openRemoteAgentTab, rememberLocalLaunch, session.id, setError, tab.harness, tab.id, tab.permissionMode]);
 
   /** The switch dialog's Continue: shown only when a switch could not start, so this is its retry. */
   const continueCrossAgentDirect = useCallback(async () => {
@@ -1548,13 +1583,26 @@ export function TabView({
       }
 
       if (local) {
-        if (!harnesses.some((h) => h.id.trim().toLowerCase() === provider && h.available)) {
-          setError(`${providerDisplayName(provider)} is not installed or available on this computer.`);
+        const lookupProvider = baseLocalHarness(provider);
+        if (isVendorCloudHarness(provider) && !vendorCloudSupportedOnHost()) {
+          setError("Cloud chats are currently available on macOS and Linux.");
+          return;
+        }
+        if (!harnesses.some((h) => h.id.trim().toLowerCase() === lookupProvider && h.available)) {
+          setError(`${providerDisplayName(lookupProvider)} is not installed or available on this computer.`);
           return;
         }
       } else if (runtimeAgents !== null && runtimeAgents.length > 0) {
-        if (!runtimeAgents.some((a) => a.id.trim().toLowerCase() === provider)) {
-          const why = `${providerDisplayName(provider)} is not installed or available on this workspace.`;
+        const lookupProvider = baseLocalHarness(provider);
+        const agentEntry = runtimeAgents.find((a) => a.id.trim().toLowerCase() === lookupProvider);
+        if (!agentEntry) {
+          const why = `${providerDisplayName(lookupProvider)} is not installed or available on this workspace.`;
+          setError(why);
+          refuseSwitch(req, why);
+          return;
+        }
+        if (isVendorCloudHarness(provider) && !agentEntry.vendorCloud) {
+          const why = "Cloud chats require an updated macOS or Linux runtime on this host.";
           setError(why);
           refuseSwitch(req, why);
           return;
@@ -1562,13 +1610,18 @@ export function TabView({
       }
 
       const catalog = local ? allLocalModels : (runtimeModels?.models ?? []);
-      const providerModels = catalog.filter((m) => m.harness?.trim().toLowerCase() === provider);
+      const modelLookupProvider = provider === CLAUDE_CLOUD_HARNESS ? "" : baseLocalHarness(provider);
+      const providerModels = modelLookupProvider
+        ? catalog.filter((m) => m.harness?.trim().toLowerCase() === modelLookupProvider)
+        : [];
       const targetModelInfo = req.model
         ? providerModels.find((m) => m.id === req.model)
         : (providerModels.find((m) => m.isDefault) ?? providerModels[0]);
-      const targetModel = req.model || targetModelInfo?.id || "";
+      const targetModel = provider === CLAUDE_CLOUD_HARNESS ? "" : (req.model || targetModelInfo?.id || "");
       const targetEffort =
-        targetModelInfo && targetModelInfo.efforts.length === 0 ? null : (req.effort ?? null);
+        provider === CLAUDE_CLOUD_HARNESS || (targetModelInfo && targetModelInfo.efforts.length === 0)
+          ? null
+          : (req.effort ?? null);
 
       const target = {
         provider,
@@ -1810,7 +1863,7 @@ export function TabView({
       setDraft(tab.id, promptText);
       notifyDraftInjected(tab.id);
       focusDraftEnd();
-      attachmentDraft.setAttachments((list) => {
+      setAttachments((list) => {
         for (const item of list) {
           if (item.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(item.previewUrl);
           if (item.mediaToken) void Promise.resolve().then(() => fs.closeMedia(item.mediaToken!)).catch(() => {});
@@ -1850,12 +1903,12 @@ export function TabView({
         }
         if (editPromptGenRef.current !== gen) return;
         if (restored.length) {
-          attachmentDraft.setAttachments(() => restored);
+          setAttachments(() => restored);
         }
       })();
     };
     const current = getDraft(tab.id).trim();
-    const hasCurrentAttachments = attachmentDraft.current.current.length > 0;
+    const hasCurrentAttachments = attachmentsRef.current.length > 0;
     if ((!current && !hasCurrentAttachments) || (current === promptText.trim() && !hasCurrentAttachments)) return put();
     showError("Edit & resend puts that prompt in the composer, which holds a message you haven't sent", undefined, {
       title: "Replace your current draft?",
@@ -1864,7 +1917,7 @@ export function TabView({
       copy: false,
       actions: [{ label: "Replace the draft", primary: true, run: put }],
     });
-  }, [tab.id, focusDraftEnd, local, attachmentDraft]);
+  }, [tab.id, focusDraftEnd, local, attachmentsRef, setAttachments]);
   const chatAgent = useMemo(() => ({ id: tab.harness, name: agentLabel }), [tab.harness, agentLabel]);
   // A switch waiting for the reader's next message holds the history that message will carry.
   const waitingHandoff = usePendingHandoff(tab.id);
@@ -2127,6 +2180,11 @@ export function TabView({
   } : null;
   // Continue in new session: this computer's dialog for a local tab, the runtime's handoff for a cloud one.
   const continueElsewhere = local ? continueInNewSession : handOffTab(tab.harness);
+  const continueElsewhereRef = useRef(continueElsewhere);
+  continueElsewhereRef.current = continueElsewhere;
+  const handleContinueElsewhere = useCallback(() => {
+    continueElsewhereRef.current?.();
+  }, []);
   const failureInChat = useMemo(() => {
     if (!lastTurn || !recovery) return;
     const message = RECOVERY_MESSAGES[recovery];
@@ -2281,22 +2339,13 @@ export function TabView({
       onBack: () => selectSessionTab(backend.key, { kind: "agent", id: origTab.id }),
     };
   }, [handoffOriginMeta, session.tabs, tab.id, backend.key]);
-  const banner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
+  const recoveryBanner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
         busy={recovering || answering || !backend.caps.write} blockedReason={backend.approveBlockedReason ?? null}
         onAnswer={backend.answerTerminalPrompt ? (choice) => void answerTerminalPrompt(terminalPrompt.id, choice) : undefined}
         onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
-    </div>
-  ) : placement === "composer" && lateQuestion ? (
-    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
-      <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
-        expiredNote="The agent went on without an answer. You can still give one: it is sent as a message."
-        onAnswer={async (answers) => {
-          if (Object.keys(answers).length) await send(lateAnswer(answers), []);
-          setPutAway(lateQuestion.requestId);
-        }} />
     </div>
   ) : placement === "composer" && (mayContinueCutOff || restartedTurn) ? (
     <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
@@ -2316,6 +2365,26 @@ export function TabView({
         onSignIn={signInAgent ? () => void requestSignIn() : undefined}
         autoResume={autoResumeControl}
         onContinue={continueElsewhere} orgLimit={orgLimit} />
+  );
+  // Above the composer, what stopped the turn comes first and a late question under it: the question can wait, and must
+  // not take the place of Sign in, Stop or "Don't continue". Where the window is low the question gives way, and scrolls.
+  // Each has its own place, so neither starts anew when the other comes or goes: a sign-in goes on, a choice stays.
+  const composerBanners = (
+    <>
+      {recoveryBanner("composer")}
+      {lateQuestion && !terminalPrompt && (
+        <div data-testid="late-question" className="mx-auto max-h-[60vh] min-h-24 w-full max-w-[var(--conversation-max-width,780px)] shrink overflow-y-auto bg-chat px-6 pb-2 @max-[520px]:px-3.5">
+          <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
+            expiredNote="The agent went on without an answer. You can still give one: it is sent as a message."
+            onAnswer={async (answers) => {
+              if (Object.keys(answers).length) await send(lateAnswer(answers), []);
+              const key = lateQuestionKey(tab.id, lateQuestion.requestId);
+              putLateQuestionAway(key);
+              setPutAway(key);
+            }} />
+        </div>
+      )}
+    </>
   );
 
   // Memoize derived transcript and TurnBlock/Chat callbacks so memo(TurnBlock) hits on streaming frames.
@@ -2337,7 +2406,7 @@ export function TabView({
     };
   }, [asksInChat, firstTurnStartedAt, transcript]);
   const restorePromptToComposer = useCallback(async (prompt: { text: string; images?: ImageRef[]; files?: FileRef[] }) => {
-    if (getDraft(tab.id).trim() || attachmentDraft.current.current.length > 0) return;
+    if (getDraft(tab.id).trim() || attachmentsRef.current.length > 0) return;
     if (prompt.text) {
       setDraft(tab.id, prompt.text);
       notifyDraftInjected(tab.id);
@@ -2374,10 +2443,12 @@ export function TabView({
       }
     }
     if (restored.length) {
-      attachmentDraft.setAttachments((list) => (list.length === 0 ? restored : list));
+      setAttachments((list) => (list.length === 0 ? restored : list));
     }
-  }, [local, tab.id, attachmentDraft, focusDraftEnd]);
-  const sendEditedMessage = useCallback(async (request: EditMessageRequest) => {
+  }, [local, tab.id, attachmentsRef, setAttachments, focusDraftEnd]);
+  const turnsRef = useRef(transcript.turns);
+  turnsRef.current = transcript.turns;
+  const sendEditedMessage = useCallback(async (request: EditMessageRequest, originalPromptText?: string) => {
     if (blockedRef.current) throw new Error(blockedRef.current);
     setError(null);
     setBusyRefused(null);
@@ -2404,7 +2475,9 @@ export function TabView({
           .map((file) => ({ name: file.name, path: file.path, ...(file.mediaType ? { mediaType: file.mediaType } : {}) }))
       : undefined;
     // Editing the first message after a switch rewinds to before it: the history it carried goes again.
-    const original = transcript.turns.find((turn) => turn.prompt?.seq === request.seq)?.prompt?.text;
+    // Prefer the pre-reset prompt snapshot from handleEditMessage because resetting reloads the tab log
+    // and removes the edited turn from turnsRef.current before sendEditedMessage runs.
+    const original = originalPromptText ?? turnsRef.current.find((turn) => turn.prompt?.seq === request.seq)?.prompt?.text;
     const text = original && parseContinuationPrompt(original)?.message != null
       ? replaceUserMessage(original, request.text.trim() ? request.text : ATTACHMENT_ONLY_MESSAGE)
       : request.text;
@@ -2414,9 +2487,11 @@ export function TabView({
       ? await backend.send(tab.id, text, images, { pressedAt, files: fileInputs })
       : await backend.send(tab.id, text, images, { pressedAt });
     settle(out);
-  }, [backend, local, tab.id, setError, transcript.turns]);
+  }, [backend, local, tab.id, setError]);
   const handleEditMessage = useCallback(async (request: EditMessageRequest): Promise<boolean> => {
     if (!turnActions?.reset) return false;
+    // Snapshot the original prompt before resetting rewinds the tab log and clears turnsRef.current.
+    const originalPromptText = turnsRef.current.find((turn) => turn.prompt?.seq === request.seq)?.prompt?.text;
     let preview: ResetChatPreview | null = null;
     let previewFailed = false;
     if (turnActions.previewReset) {
@@ -2447,7 +2522,7 @@ export function TabView({
           initialPreview: previewFailed ? undefined : preview,
           onConfirmed: async () => {
             try {
-              await sendEditedMessage(request);
+              await sendEditedMessage(request, originalPromptText);
             } catch (e) {
               setError(local ? actionFailure(e, "Couldn’t edit the message. Try again.") : commandError(e));
               if (!getDraft(tab.id).trim() && request.text) {
@@ -2463,9 +2538,9 @@ export function TabView({
     }
     const warning = await turnActions.reset(tab.id, request.seq, false, null, "beforeTurn");
     if (warning) setError(warning);
-    await sendEditedMessage(request);
+    await sendEditedMessage(request, originalPromptText);
     return true;
-  }, [turnActions, tab.id, sendEditedMessage, setError, local, safeError, commandError]);
+  }, [turnActions, tab.id, sendEditedMessage, setError, local, commandError]);
   const handleReset = useCallback((endSeq: number, target: ResetTarget) => {
     const boundary = target.boundary ?? "afterTurn";
     setResetTarget({
@@ -2513,10 +2588,21 @@ export function TabView({
     }
     return null;
   }, [backend, local]);
+  const mayConfigureGate = gate?.mayConfigure;
+  const handleRemoteHandOffPlan = useCallback((plan: string) => {
+    if (handoff) setRemoteHandoff({ agent: tab.harness, purpose: { kind: "retry", prompt: plan }, actions: handoff });
+  }, [tab.harness, handoff]);
+  const handleCompact = useCallback(() => {
+    void send("/compact", []);
+  }, [send]);
+  const handleRetryLoad = useCallback(() => {
+    if (local) void retryLoadTab(backend.logSessionId, tab.id);
+    else void backend.retryLoad?.(tab.id);
+  }, [local, backend, tab.id]);
   const handleLeavePlanMode = useCallback(() => {
-    if (gate && !gate.mayConfigure) return;
+    if (mayConfigureGate === false) return;
     void backend.setPermissionMode(tab.id, "manual").catch((e) => setError(local ? actionFailure(e, "Couldn’t change the permission mode. Try again.") : commandError(e)));
-  }, [backend, gate, local, tab.id]);
+  }, [backend, mayConfigureGate, local, tab.id, setError, commandError]);
   const handleFork = useCallback((endSeq: number, into: "tab" | "session") => {
     if (!turnActions) return;
     void turnActions.fork(tab.id, endSeq, into).then(
@@ -2546,7 +2632,7 @@ export function TabView({
   // It says to stop the agent first. Its turn can be over while helpers or commands it started still run, and nothing
   // else here offers a Stop then: this one stands beside the words, and asks, since what it ends is not in sight.
   const stopFirst = local && !readOnly && !recovering && !fencedForHandoff && !gate?.blocked && (!gate || gate.mayStop) && !!notice && !!otherCodeNotice(notice);
-  const askToStop = async () => {
+  const askToStop = useCallback(async () => {
     const yes = await confirmInApp({
       title: "Stop this session?",
       body: "The agent stops, and so does anything it still has running. The conversation stays.",
@@ -2554,7 +2640,60 @@ export function TabView({
       destructive: true,
     });
     if (yes) stop("composer_notice");
-  };
+  }, [stop]);
+  const handleStopFirst = useCallback(() => {
+    void askToStop();
+  }, [askToStop]);
+  const handleComposerStop = useCallback(() => {
+    if (interrupts && !unanswered) interrupt();
+    else stop("chat");
+  }, [interrupts, unanswered, interrupt, stop]);
+  const handleSetModel = useCallback((m: string) => {
+    if (mayConfigureGate === false || optimistic) return;
+    rememberLocalLaunch(tab.harness, { model: m });
+    if (recoveryRef.current) { void retryRef.current(m, "chat"); return; }
+    // Not patched in here: the tab's model is what the agent is running, and the
+    // session's own update says when that has changed or is still on its way (#404).
+    void backend.setModel(tab.id, m).catch((e) => setError(local ? actionFailure(e, "Couldn’t change the model. Try again.") : commandError(e)));
+  }, [mayConfigureGate, optimistic, rememberLocalLaunch, tab.harness, tab.id, backend, local, setError, commandError]);
+  const handleSetEffort = useCallback((e: string | null) => {
+    if (mayConfigureGate === false || optimistic) return;
+    rememberLocalLaunch(tab.harness, { effort: e });
+    void backend.setEffort(tab.id, e).catch((err) => setError(local ? actionFailure(err, "Couldn’t change the reasoning effort. Try again.") : commandError(err)));
+  }, [mayConfigureGate, optimistic, rememberLocalLaunch, tab.harness, tab.id, backend, local, setError, commandError]);
+  const handleSetMode = useCallback((m: string) => {
+    if (mayConfigureGate === false || optimistic) return;
+    // Not patched in here either: the tab's mode is the one the agent is in (#417).
+    void backend.setPermissionMode(tab.id, m).catch((e) => setError(local ? actionFailure(e, "Couldn’t change the permission mode. Try again.") : commandError(e)));
+  }, [mayConfigureGate, optimistic, tab.id, backend, local, setError, commandError]);
+  const handleLocalCycleMode = useCallback(() => {
+    if (mayConfigureGate === false || optimistic) return;
+    void backend.cyclePermissionMode?.(tab.id).catch((e) => setError(actionFailure(e, "Couldn’t change the permission mode. Try again.")));
+  }, [mayConfigureGate, optimistic, backend, tab.id, setError]);
+  const handleRemoteCycleMode = useCallback(() => {
+    if (mayConfigureGate === false || optimistic) return;
+    const cycle = ["manual", "acceptEdits", "auto", "plan"] as const;
+    const current = pickerMode(tab.permissionMode)?.id ?? tab.permissionMode;
+    const idx = cycle.indexOf(current as (typeof cycle)[number]);
+    const next = cycle[(idx + 1) % cycle.length];
+    void backend.setPermissionMode(tab.id, next).catch((e) => setError(commandError(e)));
+  }, [mayConfigureGate, optimistic, tab.permissionMode, tab.id, backend, setError, commandError]);
+  const handleSetFastMode = useCallback((enabled: boolean) => {
+    if (mayConfigureGate === false || optimistic) return;
+    void backend.setFastMode?.(tab.id, enabled).catch((e) => setError(local ? actionFailure(e, "Couldn’t change Fast mode. Try again.") : commandError(e)));
+  }, [mayConfigureGate, optimistic, backend, tab.id, local, setError, commandError]);
+  const handleDismissFastModeNotice = useCallback(() => {
+    void backend.dismissFastModeNotice?.(tab.id).catch((e) => setError(local ? actionFailure(e, "Couldn’t dismiss the Fast mode notice. Try again.") : commandError(e)));
+  }, [backend, tab.id, local, setError, commandError]);
+  const handleSwitchModel = useCallback((req: ModelSwitchRequest) => {
+    void switchModel(req);
+  }, [switchModel]);
+  const handleLinkIssue = useCallback(() => {
+    openLinkIssue(session.id);
+  }, [session.id]);
+  const handleContinueOnDevice = useCallback(() => {
+    setDeviceHandoffOpen(true);
+  }, []);
   const onDraftChange = useCallback((v: string) => {
     if (viewError) clearTabViewError(tab.id);
     setDraft(tab.id, v);
@@ -2749,7 +2888,9 @@ export function TabView({
 
   const chat = (
     <RecoveryReports.Provider value={reporter}>
-    <Chat
+    <StreamingChat
+      streamSessionId={backend.logSessionId}
+      streamTabId={tab.id}
       sessionId={backend.logSessionId}
       linkSessionId={session.id}
       fileSourceKey={fileSourceKey}
@@ -2765,14 +2906,13 @@ export function TabView({
       askMeta={askMeta}
       answerBlockedReason={backend.approveBlockedReason ?? null}
       expiredDecisionIds={expiredDecisionIds}
-      stream={log.stream}
       cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
       remote={!local}
       live={live}
       loading={stillLoading}
       // A local or cloud tab whose conversation could not be read says so, and can read it again.
       loadError={!readOnly ? (local ? (log.loadError ?? null) : (backend.historyError?.(tab.id) ?? null)) : null}
-      onRetryLoad={!readOnly ? (local ? () => void retryLoadTab(backend.logSessionId, tab.id) : backend.retryLoad ? () => void backend.retryLoad!(tab.id) : undefined) : undefined}
+      onRetryLoad={!readOnly && (local || backend.retryLoad) ? handleRetryLoad : undefined}
       hasMoreOlder={local && !terminalTab && Boolean(log.hasMoreOlder)}
       loadingOlder={local && !terminalTab && Boolean(log.loadingOlder)}
       olderLoadError={local && !terminalTab ? (log.olderLoadError ?? null) : null}
@@ -2788,7 +2928,7 @@ export function TabView({
         local && mayHandOff
           ? handleHandOffPlan
           : !local && handoff
-            ? (plan) => setRemoteHandoff({ agent: tab.harness, purpose: { kind: "retry", prompt: plan }, actions: handoff })
+            ? handleRemoteHandOffPlan
             : undefined
       }
       onSavePlan={backend.storeFiles || (!local && remoteClient?.hasCapability("fs/1") && !backend.readOnlyReason) ? handleSavePlan : undefined}
@@ -2812,11 +2952,11 @@ export function TabView({
       firstMessage={local && !readOnly && log.firstMessage && <FirstMessage message={log.firstMessage} session={session} agent={agentLabel} setup={setup} />}
       onReset={canReset ? handleReset : undefined}
       onRetryInNewChat={onRetryInNewChat}
-      onContinueInNewChat={!readOnly && !viewing && !gate?.blocked && (local ? mayHandOff : Boolean(handoff)) ? continueElsewhere : undefined}
+      onContinueInNewChat={!readOnly && !viewing && !gate?.blocked && (local ? mayHandOff : Boolean(handoff)) && continueElsewhere ? handleContinueElsewhere : undefined}
       signIn={failureSignIn}
       autoResume={autoResumeControl}
       backToOriginalAgent={backToOriginalAgent}
-      onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
+      onCompact={!readOnly && backend.caps.write && !gate?.blocked ? handleCompact : undefined}
       onSendAgain={backend.resendMessage && !gate?.blocked ? sendAgain : undefined}
       heldReplacedSeqs={heldReplacedSeqs}
       onRetry={backend.resendMessage && !gate?.blocked && !readOnly ? sendAgain : undefined}
@@ -2846,6 +2986,7 @@ export function TabView({
           waitingFor={waitingHandoff && !handoffTurnPrompt ? { agent: tab.harness, model: tab.model } : undefined}
         />
       }
+      afterTurns={local && typeof session.bot?.id === "string" ? <BotChatCheckinFooter botId={session.bot.id} sessionId={session.id} /> : undefined}
       hideEmptyState={!!waitingHandoff && !transcript.turns.length}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}
@@ -2880,7 +3021,7 @@ export function TabView({
         <>
         <AccountSwitchNote tabId={tab.id} reportedModel={transcript.model} modelName={(id) => modelLabel(tab.harness, id)} />
         {recovery !== "signed_out" && <AccountGoneNotice gone={accountSwitch.gone} targets={tab.providerSessionId ? accountSwitch.targets : []} switching={accountSwitch.switching} error={accountSwitch.error} onSwitch={(account) => void accountSwitch.switchTo(account)} />}
-        {banner("composer")}
+        {composerBanners}
         {local && !readOnly && tab.harness === "codex" && (
           <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 empty:hidden @max-[520px]:px-3.5">
             <CodexProjectNotice sessionId={session.id} tabId={tab.id} moved={tab.status} />
@@ -2912,7 +3053,7 @@ export function TabView({
             planOpen: transcript.pendingAsks.some((ask) => ask.kind === "permission" && ask.toolName === "ExitPlanMode"),
             editingHeldIndex,
             waking: outbox?.workspaceStatus === "resuming",
-            onLinkIssue: (local && session.kind !== "quick") || (!local && (cloudParsed?.sessionId || parseMachineKey(session.id)?.sessionId) && remoteClient?.hasCapability("session/7") && !backend.readOnlyReason) ? () => openLinkIssue(session.id) : undefined,
+            onLinkIssue: (local && session.kind !== "quick") || (!local && (cloudParsed?.sessionId || parseMachineKey(session.id)?.sessionId) && remoteClient?.hasCapability("session/7") && !backend.readOnlyReason) ? handleLinkIssue : undefined,
             autoPr: local && !optimistic && !readOnly && session.kind !== "quick" ? (narrow, home) => <SessionAutoPrMenu session={session} project={autoPrProject} place={autoPrPlace} narrow={narrow} home={home} /> : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
             aiEditor: local
@@ -2955,51 +3096,38 @@ export function TabView({
               // Off on this remote session, with why, where a local one offers it (#1289).
               : remoteOther && !handoff && backend.unavailable?.agentHandoff ? { id: remoteOther.id, name: remoteOther.name, unavailable: backend.unavailable.agentHandoff } : undefined,
             // Stop is Escape first; once that went unanswered, the same control ends the process.
-            onStop: interrupts && !unanswered ? () => interrupt() : () => stop("chat"),
+            onStop: handleComposerStop,
             stopMode: !interrupts ? "stop" : unanswered ? "force" : "interrupt",
-            onSetModel: (m) => {
-              if ((gate && !gate.mayConfigure) || optimistic) return;
-              rememberLocalLaunch(tab.harness, { model: m });
-              if (recovery) { void retry(m, "chat"); return; }
-              // Not patched in here: the tab's model is what the agent is running, and the
-              // session's own update says when that has changed or is still on its way (#404).
-              void backend.setModel(tab.id, m).catch((e) => setError(local ? actionFailure(e, "Couldn’t change the model. Try again.") : commandError(e)));
-            },
-            onSetEffort: (e) => {
-              if ((gate && !gate.mayConfigure) || optimistic) return;
-              rememberLocalLaunch(tab.harness, { effort: e });
-              void backend.setEffort(tab.id, e).catch((err) => setError(local ? actionFailure(err, "Couldn’t change the reasoning effort. Try again.") : commandError(err)));
-            },
-            onSetMode: (m) => {
-              if ((gate && !gate.mayConfigure) || optimistic) return;
-              // Not patched in here either: the tab's mode is the one the agent is in (#417).
-              void backend.setPermissionMode(tab.id, m).catch((e) => setError(local ? actionFailure(e, "Couldn’t change the permission mode. Try again.") : commandError(e)));
-            },
+            onSetModel: handleSetModel,
+            onSetEffort: handleSetEffort,
+            onSetMode: handleSetMode,
             onCycleMode: local && tab.harness === "claude" && backend.cyclePermissionMode
-              ? () => {
-                  if ((gate && !gate.mayConfigure) || optimistic) return;
-                  void backend.cyclePermissionMode!(tab.id).catch((e) => setError(actionFailure(e, "Couldn’t change the permission mode. Try again.")));
-                }
+              ? handleLocalCycleMode
               : !local
-                ? () => {
-                    if ((gate && !gate.mayConfigure) || optimistic) return;
-                    const cycle = ["manual", "acceptEdits", "auto", "plan"] as const;
-                    const current = pickerMode(tab.permissionMode)?.id ?? tab.permissionMode;
-                    const idx = cycle.indexOf(current as (typeof cycle)[number]);
-                    const next = cycle[(idx + 1) % cycle.length];
-                    void backend.setPermissionMode(tab.id, next).catch((e) => setError(commandError(e)));
+                ? handleRemoteCycleMode
+                : undefined,
+            onSetFastMode: tab.harness === "claude" && backend.setFastMode ? handleSetFastMode : undefined,
+            onDismissFastModeNotice: backend.dismissFastModeNotice ? handleDismissFastModeNotice : undefined,
+            // Only an agent that takes permission modes enforces Plan (G23).
+            planMode: !isVendorCloudHarness(tab.harness) && harnesses.find((h) => h.id === tab.harness)?.caps?.permissionModes !== false,
+            onSwitchModel: local || canConfigureTab ? handleSwitchModel : undefined,
+            onSwitchRunLocation:
+              cloudHarnessForLocal(baseLocalHarness(tab.harness)) &&
+              (local
+                ? vendorCloudSupportedOnHost() &&
+                  harnesses.some((h) => h.id === baseLocalHarness(tab.harness) && h.available)
+                : canConfigureTab &&
+                  (isVendorCloudHarness(tab.harness) || runtimeSupportsVendorCloud(runtimeAgents, tab.harness)))
+                ? (targetHarness) => {
+                    void switchModel({
+                      provider: targetHarness,
+                      model: targetHarness === CLAUDE_CLOUD_HARNESS ? "" : (tab.model ?? ""),
+                      effort: targetHarness === CLAUDE_CLOUD_HARNESS ? null : (tab.effort ?? null),
+                      source: "agent",
+                    });
                   }
                 : undefined,
-            onSetFastMode: tab.harness === "claude" && backend.setFastMode ? (enabled) => {
-              if ((gate && !gate.mayConfigure) || optimistic) return;
-              void backend.setFastMode!(tab.id, enabled).catch((e) => setError(local ? actionFailure(e, "Couldn’t change Fast mode. Try again.") : commandError(e)));
-            } : undefined,
-            onDismissFastModeNotice: backend.dismissFastModeNotice ? () => {
-              void backend.dismissFastModeNotice!(tab.id).catch((e) => setError(local ? actionFailure(e, "Couldn’t dismiss the Fast mode notice. Try again.") : commandError(e)));
-            } : undefined,
-            // Only an agent that takes permission modes enforces Plan (G23).
-            planMode: harnesses.find((h) => h.id === tab.harness)?.caps?.permissionModes !== false,
-            onSwitchModel: local || canConfigureTab ? (req) => { void switchModel(req); } : undefined,
+            runLocationLock: crossAgentBusy ? "Switching where this chat runs…" : null,
             unifiedModels,
             reportedModel: transcript.model,
             turns: transcript.turns,
@@ -3029,19 +3157,20 @@ export function TabView({
             settingsLockedReason: gate && !gate.mayConfigure ? SETTINGS_LOCKED_REASON : optimistic ? SESSION_STARTING_REASON : null,
             modelLockedReason: handLock.model,
             modeLockedReason: handLock.mode,
+            bypassHint: claudeRootModeHint(backend.machineRunsAs, tab.harness),
             settingsNote: settingsNotice === "ignored" ? SETTINGS_IGNORED_REASON : settingsNotice === "pending" ? SETTINGS_WITH_NEXT_MESSAGE : byHandNote,
             settingsNoteWarning: settingsNotice === "ignored",
             canStop: !gate || gate.mayStop,
             disabledReason: composerDisabledReason,
             onDismissDisabledReason: onDismissComposerNotice,
-            onStopFirst: stopFirst ? () => void askToStop() : undefined,
+            onStopFirst: stopFirst ? handleStopFirst : undefined,
             heldReason: backend.sendHeldReason ?? null,
             autoFocus: active && focused,
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")
               : remoteCounterpart?.id === "codex" && handOffTo ? () => handOffTo({ kind: "continue" }) : undefined,
             onAppSlashCommand: canAppSlashCommands ? handleAppSlashCommand : undefined,
             availableAppCommands,
-            onContinueOnDevice: deviceHandoffSource && !readOnly && !viewing && !gate?.blocked && (!gate || (gate.mayConfigure && gate.mayStop)) && handoffLock !== "moving" ? () => setDeviceHandoffOpen(true) : undefined,
+            onContinueOnDevice: deviceHandoffSource && !readOnly && !viewing && !gate?.blocked && (!gate || (gate.mayConfigure && gate.mayStop)) && handoffLock !== "moving" ? handleContinueOnDevice : undefined,
             allowSwarm: local,
             mentionExtras,
           }}
@@ -3068,7 +3197,7 @@ export function TabView({
         </div>
       )}
       {terminalCommand && !terminalTab && !pane?.exited && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-veil/60 px-3 py-1.5 text-xs text-muted-foreground" data-testid="terminal-command-bar">
+        <div className="flex shrink-0 items-center gap-2 bg-veil/60 px-3 py-1.5 text-xs text-muted-foreground" data-testid="terminal-command-bar">
           <span className="min-w-0 truncate">
             Running <span className="font-mono text-foreground">/{terminalCommand}</span> in terminal view
           </span>
@@ -3125,7 +3254,7 @@ export function TabView({
   const cloudTerminal = remoteTerminal && (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-chat">
       {/* Like the local view: a row only when there is something wrong to say. */}
-      <div className={remoteTerminal.client ? "sr-only" : "flex min-h-8 shrink-0 items-center border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground"}>
+      <div className={remoteTerminal.client ? "sr-only" : "flex min-h-8 shrink-0 items-center px-3 py-1.5 text-xs text-muted-foreground"}>
         <span className="shrink-0 text-foreground" data-testid="cloud-terminal-view-title">
           Terminal view · {remoteTerminal.client ? TAB_STATUS_LABEL[tab.status] : remoteTerminal.comingUp ? "Starting" : remoteTerminal.asleep ? "Stopped" : "Not connected"}
         </span>
@@ -3169,7 +3298,7 @@ export function TabView({
       />
     )}
     {views.waiting[tab.id] && (
-      <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-1.5 text-xs" data-testid="terminal-view-pending">
+      <div role="status" className="flex shrink-0 items-center gap-2 px-4 py-1.5 text-xs" data-testid="terminal-view-pending">
         <span className="min-w-0 flex-1">Terminal view will open when Codex finishes this turn. You can interrupt the turn to open it sooner.</span>
         <Button variant="ghost" size="xs" onClick={() => cancelTerminalView(tab.id)}>Stay in chat</Button>
       </div>
@@ -3184,7 +3313,7 @@ export function TabView({
     )}
     {signIn && (signIn.machine ? (
       // A machine's agent signs in there, from its page (21.09), not through an organization's logins.
-      <div className="shrink-0 border-b border-hairline px-3 py-2" data-testid="machine-agent-sign-in">
+      <div className="shrink-0 px-3 py-2" data-testid="machine-agent-sign-in">
         <MachineMessage kind="signIn" name={signIn.machine} agent={cloudAgentLabel(tab.harness)} />
       </div>
     ) : (
@@ -3193,7 +3322,7 @@ export function TabView({
     {outbox && <CloudOutbox entries={outbox.entries(tab.id)} nameOf={nameOf} onSendAgain={resendCommand} onDismiss={!readOnly && outbox.dismiss ? dismissCommand : undefined} />}
     {earlier.length > 0 && (
       // The tab held other conversations before this one: another agent was run in its terminal, or the same one on something else.
-      <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-1.5 text-xs text-muted-foreground" data-testid="tab-conversations">
+      <div className="flex shrink-0 items-center gap-2 px-4 py-1.5 text-xs text-muted-foreground" data-testid="tab-conversations">
         <History className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">
           {viewing ? `Reading an earlier conversation with ${agentName(viewing.harness)}` : `${earlier.length} earlier conversation${earlier.length === 1 ? "" : "s"} in this tab`}
@@ -3233,8 +3362,8 @@ export function TabView({
       <Button size="sm" disabled={recovering} onClick={(e) => { actions.pressedWith(inputOf(e)); void retry(undefined, "chat"); }}>Resume safely</Button>
       <Button size="sm" variant="outline" disabled={recovering} title={'Send "continue" to the agent in this conversation'} onClick={(e) => { actions.pressedWith(inputOf(e)); void sendContinue("chat"); }}>Continue here</Button>
     </div>}
-    {permissionNotice && <p role="status" className="shrink-0 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">{permissionNotice}</p>}
-    {terminalMode && banner("top")}
+    {permissionNotice && <p role="status" className="shrink-0 px-4 py-2 text-xs text-muted-foreground">{permissionNotice}</p>}
+    {terminalMode && recoveryBanner("top")}
     {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
       <span>{resetNotice(tab)}</span>
       <Button size="xs" variant="ghost" onClick={() => setResetTarget({ endSeq: null })}>Undo reset</Button>
@@ -3243,9 +3372,9 @@ export function TabView({
       <ForkedFromLine title={tab.forkedFromTitle!.trim()} detail={typeof tab.forkedFromTurn === "number" ? `· turn ${tab.forkedFromTurn}` : undefined} onOpen={openForkParent} />
     </div>}
     {snippetPrompt !== null && <SaveSnippetDialog prompt={snippetPrompt} onClose={() => setSnippetPrompt(null)} />}
-    {local && (
+    {local && linkDirOpen && (
       <LinkDirectoryDialog
-        open={linkDirOpen}
+        open
         currentCwd={session.cwd}
         linkedDirs={tab.addedDirs ?? []}
         onClose={() => setLinkDirOpen(false)}
@@ -3415,6 +3544,23 @@ export function TabView({
   if (terminalMode && cloudTerminal) return wrap(cloudTerminal);
   if (terminalMode) return wrap(terminal);
   return wrap(chat);
+}
+
+/**
+ * Isolates the 60fps `log.stream` subscription right above `Chat` so text deltas
+ * only re-render `Chat` (and the active live `TurnBlock`), leaving `TabView`
+ * and its floating `Composer` footer untouched.
+ */
+function StreamingChat({
+  streamSessionId,
+  streamTabId,
+  ...chatProps
+}: Omit<ComponentProps<typeof Chat>, "stream"> & {
+  streamSessionId: string;
+  streamTabId: string;
+}) {
+  const stream = useTabLogStream(streamSessionId, streamTabId);
+  return <Chat {...chatProps} stream={stream} />;
 }
 
 /** Isolates `useDraft(tab.id)` for LocalVmTasks so composer typing never re-renders TabView or Chat. */

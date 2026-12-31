@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   buildCombinedDiffModel,
   buildDiffHunks,
@@ -22,8 +23,11 @@ import {
   reconcileReviewedFiles,
   stableFileAnchor,
   toggleFileReviewed,
+  useReviewedFiles,
 } from "./diffReview";
 import { getDraft, setDraft } from "@/lib/drafts";
+
+afterEach(cleanup);
 
 describe("diffReview hashing & anchors", () => {
   it("produces deterministic content hashes and stable file anchors", () => {
@@ -145,6 +149,178 @@ describe("unified / split hunk parser & combined diff model", () => {
     expect(model.files[2].isBinary).toBe(true);
     expect(model.modelHash).toHaveLength(16);
   });
+
+  it("diffs a 5,000-line file with 10 scattered edits into 10 clean hunks without falling back", () => {
+    const lineCount = 5000;
+    const editCount = 10;
+    const editIndices = new Set<number>();
+    const span = lineCount - 10;
+    for (let e = 0; e < editCount; e++) {
+      editIndices.add(5 + Math.floor((e * span) / (editCount - 1)));
+    }
+    const beforeLines: string[] = [];
+    const afterLines: string[] = [];
+    for (let i = 0; i < lineCount; i++) {
+      const base = `export const item_${i} = compute(${i});`;
+      beforeLines.push(base);
+      afterLines.push(editIndices.has(i) ? `export const item_${i} = computeUpdated(${i});` : base);
+    }
+
+    const hunks = buildDiffHunks(`${beforeLines.join("\n")}\n`, `${afterLines.join("\n")}\n`);
+    const deletions = hunks.reduce((sum, h) => sum + h.lines.filter((l) => l.type === "delete").length, 0);
+    const additions = hunks.reduce((sum, h) => sum + h.lines.filter((l) => l.type === "add").length, 0);
+
+    expect(hunks).toHaveLength(10);
+    expect(deletions).toBe(10);
+    expect(additions).toBe(10);
+    for (const hunk of hunks) {
+      const changed = hunk.lines.filter((l) => l.type !== "context");
+      expect(changed.map((l) => l.type)).toEqual(["delete", "add"]);
+    }
+  });
+
+  it("diffs 30 files of 1,200 lines with 20 scattered edits each in well under 500ms", () => {
+    const pairs = Array.from({ length: 30 }, (_, seed) => {
+      const beforeLines: string[] = [];
+      const afterLines: string[] = [];
+      const editIndices = new Set<number>();
+      for (let e = 0; e < 20; e++) {
+        editIndices.add(5 + Math.floor((e * 1190) / 19));
+      }
+      for (let i = 0; i < 1200; i++) {
+        const base = `const row_${seed}_${i} = ${i};`;
+        beforeLines.push(base);
+        afterLines.push(editIndices.has(i) ? `const row_${seed}_${i} = ${i + 1};` : base);
+      }
+      return { before: `${beforeLines.join("\n")}\n`, after: `${afterLines.join("\n")}\n` };
+    });
+
+    const start = performance.now();
+    let totalHunks = 0;
+    let totalAdds = 0;
+    let totalDeletes = 0;
+    for (const pair of pairs) {
+      const hunks = buildDiffHunks(pair.before, pair.after);
+      totalHunks += hunks.length;
+      for (const hunk of hunks) {
+        for (const line of hunk.lines) {
+          if (line.type === "add") totalAdds++;
+          else if (line.type === "delete") totalDeletes++;
+        }
+      }
+    }
+    const elapsedMs = performance.now() - start;
+
+    expect(totalHunks).toBe(600);
+    expect(totalAdds).toBe(600);
+    expect(totalDeletes).toBe(600);
+    expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it("matches exact optimal edit distance, reconstructs target lines, and orders deletes before adds across random inputs", () => {
+    // Deterministic LCG for reproducible fuzz coverage across small and asymmetric pairs.
+    let seed = 0x51a7c3;
+    const nextInt = (bound: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % bound;
+    };
+
+    const exactLcsEditDistance = (a: readonly string[], b: readonly string[]): number => {
+      const rows = a.length;
+      const cols = b.length;
+      const width = cols + 1;
+      const dp = new Uint32Array((rows + 1) * width);
+      for (let i = rows - 1; i >= 0; i--) {
+        for (let j = cols - 1; j >= 0; j--) {
+          dp[i * width + j] =
+            a[i] === b[j]
+              ? dp[(i + 1) * width + j + 1] + 1
+              : Math.max(dp[(i + 1) * width + j], dp[i * width + j + 1]);
+        }
+      }
+      return rows + cols - 2 * dp[0];
+    };
+
+    const alphabet = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+    const cases: Array<[string[], string[]]> = [
+      [[], []],
+      [[], ["a", "b"]],
+      [["a", "b"], []],
+      [["a"], ["b"]],
+      [["a"], ["b", "c", "d", "e"]],
+      [["a", "b", "c", "d"], ["e"]],
+      [["a", "b", "a", "b"], ["b", "a", "b", "a"]],
+    ];
+
+    for (let trial = 0; trial < 120; trial++) {
+      const lenA = nextInt(22);
+      const lenB = nextInt(22);
+      const poolSize = 2 + nextInt(alphabet.length - 1);
+      const a = Array.from({ length: lenA }, () => alphabet[nextInt(poolSize)]);
+      const b = Array.from({ length: lenB }, () => alphabet[nextInt(poolSize)]);
+      cases.push([a, b]);
+    }
+
+    for (const [beforeLines, afterLines] of cases) {
+      const before = beforeLines.length ? `${beforeLines.join("\n")}\n` : "";
+      const after = afterLines.length ? `${afterLines.join("\n")}\n` : "";
+      // Request full context so a single hunk (when changes exist) exposes every line op.
+      const hunks = buildDiffHunks(before, after, {
+        contextLines: Math.max(beforeLines.length, afterLines.length) + 1,
+      });
+
+      const expectedDist = exactLcsEditDistance(beforeLines, afterLines);
+      if (expectedDist === 0) {
+        expect(hunks).toHaveLength(0);
+        continue;
+      }
+
+      expect(hunks).toHaveLength(1);
+      const lines = hunks[0].lines;
+      const reconstructedBefore: string[] = [];
+      const reconstructedAfter: string[] = [];
+      let editCount = 0;
+      let prevType: string = "context";
+
+      for (const line of lines) {
+        if (line.type === "context") {
+          reconstructedBefore.push(line.content);
+          reconstructedAfter.push(line.content);
+        } else if (line.type === "delete") {
+          // Within any contiguous changed block, deletions must never follow additions.
+          expect(prevType).not.toBe("add");
+          reconstructedBefore.push(line.content);
+          editCount++;
+        } else {
+          reconstructedAfter.push(line.content);
+          editCount++;
+        }
+        prevType = line.type;
+      }
+
+      expect(editCount).toBe(expectedDist);
+      expect(reconstructedBefore).toEqual(beforeLines);
+      expect(reconstructedAfter).toEqual(afterLines);
+      expect(hunks[0].oldLines).toBe(beforeLines.length);
+      expect(hunks[0].newLines).toBe(afterLines.length);
+    }
+  });
+
+  it("falls back cleanly without stalling when a full-file rewrite exceeds the Myers edit cap", () => {
+    const lineCount = 2200;
+    const before = Array.from({ length: lineCount }, (_, i) => `old_line_${i}`).join("\n") + "\n";
+    const after = Array.from({ length: lineCount }, (_, i) => `new_line_${i}`).join("\n") + "\n";
+
+    const hunks = buildDiffHunks(before, after);
+    expect(hunks).toHaveLength(1);
+    const deletes = hunks[0].lines.filter((l) => l.type === "delete");
+    const adds = hunks[0].lines.filter((l) => l.type === "add");
+    expect(deletes).toHaveLength(lineCount);
+    expect(adds).toHaveLength(lineCount);
+    expect(hunks[0].lines[0].type).toBe("delete");
+    expect(hunks[0].lines[lineCount - 1].type).toBe("delete");
+    expect(hunks[0].lines[lineCount].type).toBe("add");
+  });
 });
 
 describe("ReviewedFilesState with content-hash invalidation", () => {
@@ -227,6 +403,24 @@ describe("ReviewedFilesState with content-hash invalidation", () => {
     const store2 = createReviewedFilesStore("ws-persist", storage, () => 6000);
     expect(store2.getStatus("src/index.ts", "h1").reviewed).toBe(true);
     expect(store2.getStatus("src/index.ts", "h2").stale).toBe(true);
+  });
+
+  it("keeps the useReviewedFiles return reference stable across unrelated re-renders", () => {
+    const store = createReviewedFilesStore("ws-memo");
+    const files = [{ path: "src/a.ts", contentHash: "hash-a" }];
+    const { result, rerender } = renderHook(
+      ({ tick }: { tick: number }) => {
+        void tick;
+        return useReviewedFiles("ws-memo", files, store);
+      },
+      { initialProps: { tick: 0 } },
+    );
+
+    const first = result.current;
+    rerender({ tick: 1 });
+    expect(result.current).toBe(first);
+    expect(result.current.getStatus).toBe(first.getStatus);
+    expect(result.current.markAll).toBe(first.markAll);
   });
 });
 

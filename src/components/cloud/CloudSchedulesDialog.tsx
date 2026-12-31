@@ -567,11 +567,11 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onL
   return (
     <>
     {actionError && <p role="alert" className="text-xs text-destructive">{actionError}</p>}
-    {branchNote && <p data-testid="branch-protection-note" className="rounded-lg border border-warning/30 px-2.5 py-2 text-xs text-foreground">{branchNote}</p>}
+    {branchNote && <p data-testid="branch-protection-note" className="rounded-lg px-2.5 py-2 text-xs text-foreground bg-warning/8">{branchNote}</p>}
     {withheld && <p className="px-1 text-xs leading-relaxed text-muted-foreground wrap-anywhere">{withheld}</p>}
     <ul aria-label={ofTickets ? "Tickets" : "Runs"} className="flex flex-col gap-1.5">
       {detail.runs.length === 0 && (
-        <li className="rounded-lg border border-dashed border-hairline px-3 py-2 text-xs text-muted-foreground">{ofTickets ? "No ticket has started yet." : "No runs yet."}</li>
+        <li className="tx-quiet rounded-lg px-3 py-2 text-xs text-muted-foreground">{ofTickets ? "No ticket has started yet." : "No runs yet."}</li>
       )}
       {(ofTickets ? waitingFirst(detail.runs, ticketRun) : detail.runs).map((run) => {
         const workspaceId = allocatedRunWorkspaceId(detail.schedule, run);

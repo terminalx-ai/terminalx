@@ -366,7 +366,7 @@ function CloudPanelPlaceholder({
       </div>
       <div
         data-tauri-drag-region="deep"
-        className="flex h-(--titlebar-h) shrink-0 items-center justify-end gap-0.5 border-b border-hairline bg-background pl-1.5 pr-2"
+        className="flex h-(--titlebar-h) shrink-0 items-center justify-end gap-0.5 bg-background pl-1.5 pr-2"
       >
         {/* The panel's own toggle, last at the corner spot, where a session's panel header has Hide panel too. */}
         <WithTooltip label="Hide panel" shortcut="app.togglePanel">
@@ -527,13 +527,13 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
         </div>
         {/* A machine's Ports stay while it reconnects: its forwards wait, and return with it (PRO-355). */}
         {ports && cloud.machine && (
-          <section className="flex max-h-[60%] min-h-0 shrink-0 flex-col border-t border-hairline" aria-label="Ports" data-testid="cloud-panel-offline-ports">
+          <section className="flex max-h-[60%] min-h-0 shrink-0 border-t border-hairline flex-col" aria-label="Ports" data-testid="cloud-panel-offline-ports">
             {ports(true)}
           </section>
         )}
         {/* Where previews stand while there is no connection: restarting, stopped, or closed with it. */}
         {ports && !cloud.machine && (
-          <section className="shrink-0 border-t border-hairline" aria-label="Ports" data-testid="cloud-panel-offline-ports">
+          <section className="shrink-0" aria-label="Ports" data-testid="cloud-panel-offline-ports">
             {ports(false)}
           </section>
         )}
@@ -840,7 +840,7 @@ function CloudLocation({
     : undefined;
   const [error, run] = useLifecycleRun();
   const title = `Runs in the cloud VM ${cloud.workspaceName} (${location.provider}, ${location.org}), not on this computer.`;
-  const chipClass = cn("ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
+  const chipClass = cn("tx-quiet ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md px-1.5 text-2xs text-muted-foreground", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
   const chip = (
     <>
       <Cloud className={HEADER_CHIP_ICON} />
@@ -915,7 +915,7 @@ function CloudLocation({
       {!cloud.locked && (
         <span
           className={cn(
-            "ml-1 flex shrink-0 items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-2xs hairline",
+            "tx-quiet ml-1 flex shrink-0 items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-2xs",
             connection.tone === "live" ? "text-foreground" : "text-muted-foreground",
           )}
           data-testid="session-connection"
@@ -1373,7 +1373,6 @@ export const SessionView = memo(function SessionView({
           data-tauri-drag-region="deep"
           className={cn(
             "@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 pl-2 pr-2",
-            calmHeader ? "bg-transparent" : "border-b border-hairline bg-card/80",
           )}
           style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
         >
@@ -1563,7 +1562,7 @@ export const SessionView = memo(function SessionView({
             )}
             {quick && !chrome?.bot && (
               // Where a quick chat runs: it has no project to say so.
-              <span className="ml-1 flex h-6 min-w-6 max-w-[35%] shrink-[1000] items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline" title={session.cwd} data-testid="session-quick-place">
+              <span className="tx-quiet ml-1 flex h-6 min-w-6 max-w-[35%] shrink-[1000] items-center gap-1 overflow-hidden rounded-md px-1.5 text-2xs text-muted-foreground" title={session.cwd} data-testid="session-quick-place">
                 <FolderOpen className="size-3 shrink-0" />
                 <span className="truncate">{quickChatPlace(session)}</span>
               </span>
@@ -1572,7 +1571,7 @@ export const SessionView = memo(function SessionView({
             {!calmHeader && !local && workspaceLabel && (
               <span
                 className={cn(
-                  "ml-1 flex max-w-[35%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline",
+                  "tx-quiet ml-1 flex max-w-[35%] items-center overflow-hidden rounded-md px-1.5 text-2xs text-muted-foreground",
                   cloud ? cn(HEADER_CHIP_YIELDS, HEADER_TIGHT) : "h-6 min-w-0 gap-1",
                 )}
                 title={workspaceTitle}
@@ -1607,7 +1606,7 @@ export const SessionView = memo(function SessionView({
                 <span
                   role="status"
                   className={cn(
-                    "ml-1 flex max-w-48 items-center overflow-hidden rounded-md bg-pill-waiting-bg px-1.5 text-2xs font-medium text-pill-waiting-fg ring-1 ring-inset ring-pill-waiting-border",
+                    "ml-1 flex max-w-48 items-center overflow-hidden gap-1 px-1 text-xs text-pill-waiting-fg",
                     HEADER_CHIP_YIELDS,
                     "shrink-[2000]",
                     HEADER_TIGHT,
@@ -1709,7 +1708,6 @@ export const SessionView = memo(function SessionView({
                 }
               />
             )}
-            {((calmLocalHeader && !session.worktreeRemoved) || (calmHeader && cloud && !start && !cloud.locked && !session.worktreeRemoved)) && <span aria-hidden data-testid="session-header-actions-divider" className={cn("mx-1 h-4 w-px shrink-0 bg-hairline", calmLocalHeader && prefs.panelOpen && HEADER_NARROWEST_YIELDS)} />}
             {/* PRO-355: ports forwarded to this Mac (subtle icon chip that also drives live auto-forward detection and toasts). */}
             {cloud && cloud.ports.offered && !cloud.locked && !compact && (
               <PortForwardChip
@@ -2013,7 +2011,7 @@ export const SessionView = memo(function SessionView({
                 />
               ) : <>
               {backToChat && (
-                <div className="flex h-9 shrink-0 items-center border-b border-hairline bg-card px-2">
+                <div className="flex h-9 shrink-0 items-center px-2">
                   <Button variant="ghost" size="xs" onClick={() => void setActiveTab(session.id, backToChat)}>
                     <ArrowLeft /> Back to chat
                   </Button>
@@ -2211,7 +2209,7 @@ function CloudChatTabMenu({
         <button
           type="button"
           data-testid="chat-tab-menu-trigger"
-          className="ml-1 inline-flex h-6 max-w-44 shrink-0 items-center gap-1.5 rounded-md border border-hairline-strong bg-raised/70 px-2 text-xs text-muted-foreground transition-colors hover:bg-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="tx-control ml-1 inline-flex h-6 max-w-44 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {(otherNeedsYou || otherWorking) && (
             <span

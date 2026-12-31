@@ -205,7 +205,7 @@ export function CloudAgentTerminal({
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-agent-terminal">
       {status && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-1 text-xs text-muted-foreground" data-testid="cloud-agent-terminal-status" role="status">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1 text-xs text-muted-foreground" data-testid="cloud-agent-terminal-status" role="status">
           <span>{status.text}</span>
           {status.action && (
             <Button size="sm" variant="outline" disabled={busy || !live} onClick={() => void control(status.action!.start)}>

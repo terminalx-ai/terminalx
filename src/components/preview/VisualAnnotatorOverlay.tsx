@@ -466,8 +466,8 @@ export function VisualAnnotatorOverlay({
         className,
       )}
     >
-      {/* Toolbar */}
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline bg-raised/95 px-2.5 backdrop-blur-sm">
+      {/* Toolbar. It lies on the live page, whose colours are not the app's: it needs a ground of its own. */}
+      <div data-testid="visual-annotator-toolbar" className="flex h-9 shrink-0 items-center gap-2 bg-background/95 px-2.5 backdrop-blur-sm">
         <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
           <span className="flex size-5 items-center justify-center rounded-md bg-accent/15 text-accent">
             <Crosshair aria-hidden className="size-3.5" />
@@ -479,7 +479,7 @@ export function VisualAnnotatorOverlay({
           <div className="flex min-w-0 items-center gap-1.5">
             <span
               data-testid="visual-annotator-hovered-badge"
-              className="max-w-72 truncate rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs font-medium text-foreground"
+              className="tx-quiet max-w-72 truncate rounded-md px-1.5 py-0.5 font-mono text-2xs font-medium text-foreground"
               title={activeHeading}
             >
               {activeHeading}
@@ -697,7 +697,7 @@ export function VisualAnnotatorOverlay({
               {onReadStyles && onPreviewStyle && (
                 <div
                   data-testid="visual-annotator-style-tweaks"
-                  className="mt-2 rounded-lg border border-hairline bg-well/60 p-2"
+                  className="tx-quiet mt-2 rounded-lg p-2"
                 >
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <span className="flex items-center gap-1 text-2xs font-medium text-foreground">
@@ -775,7 +775,7 @@ export function VisualAnnotatorOverlay({
             compact ? "max-h-56 border-t" : "w-76 border-l",
           )}
         >
-          <div className="flex h-9 shrink-0 items-center justify-between border-b border-hairline px-3">
+          <div className="flex h-9 shrink-0 items-center justify-between px-3">
             <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               <span>Annotations</span>
               <span className="rounded-[8px] bg-well px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
@@ -800,7 +800,7 @@ export function VisualAnnotatorOverlay({
 
           <div className="min-h-0 flex-1 overflow-y-auto p-2 scrollbar-thin">
             {annotations.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-hairline px-3 py-5 text-center">
+              <div className="tx-quiet flex flex-col items-center justify-center gap-1.5 rounded-lg px-3 py-5 text-center">
                 <Crosshair aria-hidden className="size-4 text-faint" />
                 <p className="text-2xs leading-relaxed text-muted-foreground">
                   Click an element in the preview to pin a React source annotation.
@@ -882,7 +882,7 @@ export function VisualAnnotatorOverlay({
             )}
           </div>
 
-          <div className="shrink-0 space-y-1.5 border-t border-hairline bg-background/60 p-2">
+          <div className="shrink-0 space-y-1.5 bg-background/60 p-2">
             {pageUrl && (
               <div className="truncate font-mono text-3xs text-faint" title={pageUrl}>
                 Target: {pageUrl}

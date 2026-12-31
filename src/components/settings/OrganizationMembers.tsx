@@ -146,7 +146,7 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
   const shownError = error ?? (rosterError ? membersErrorMessage(rosterError) : null);
   if (!roster) {
     return (
-      <div className="rounded-lg border border-hairline p-3">
+      <div className="tx-quiet rounded-lg p-3">
         <div className="text-sm font-medium">Members</div>
         {loading || rosterLoading ? (
           <div role="status" className="mt-2">
@@ -172,7 +172,7 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
     invite.status === "pending" && (invite.expiresAt === undefined || invite.expiresAt > now),
   ).length;
   return (
-    <div className="rounded-lg border border-hairline p-3">
+    <div className="tx-quiet rounded-lg p-3">
       <div className="flex items-center justify-between">
         <div className="text-sm font-medium">Members</div>
         <Button variant="ghost" size="icon-xs" aria-label="Refresh members" disabled={loading || rosterLoading} onClick={() => void load()}>
@@ -391,7 +391,7 @@ function MemberRow({
       </div>
       {copyNotice && <div role="status" className="fixed bottom-4 right-4 z-(--z-menu) rounded-lg bg-popover px-4 py-3 text-xs shadow-surface hairline">{copyNotice}</div>}
       {confirming && (
-        <div className="mt-2 rounded-md border border-destructive/25 bg-destructive/5 p-2">
+        <div className="mt-2 rounded-md bg-destructive/5 p-2">
           <p className="text-xs leading-relaxed text-muted-foreground">
             {name} loses access to this organization immediately, including any open cloud VM connections.
           </p>

@@ -243,7 +243,7 @@ pub fn stand_by(manager: &SessionManager, session_id: &str, tab_id: &str, new: s
         let next = launch(&session, &settings);
         anyhow::ensure!(next.on, "Auto PR is off for this session.");
         let trial = next.trial && new.trial != Some(false);
-        switches = super::Switches { auto_merge: Some(next.auto_merge), resolve_conflicts: Some(next.resolve_conflicts), trial: next.trial.then_some(trial), fix_checks: new.fix_checks, standby: true };
+        switches = super::Switches { auto_merge: Some(next.auto_merge), resolve_conflicts: Some(next.resolve_conflicts), trial: next.trial.then_some(trial), fix_checks: new.fix_checks, standby: true, issue_kind: None };
     }
     let told = |pipeline: &Pipeline| pipeline.told.iter().any(|told| told == tab_id);
     let knew = run.as_ref().is_some_and(told);

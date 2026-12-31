@@ -88,7 +88,7 @@ function OnTheServer({ pairing, thisMac }: { pairing: MachinePairing; thisMac: s
   const machine = inspected?.machine ?? null;
   const ttl = minutesSeconds(MACHINE_CODE_TTL_MS / 1000);
   return (
-    <section aria-label="On the server" data-terminal className="min-w-0 overflow-hidden rounded-xl bg-terminal hairline">
+    <section aria-label="On the server" data-terminal className="min-w-0 overflow-hidden rounded-xl bg-terminal">
       <div className="grid px-3 py-2.5 font-mono text-xs leading-[19px] text-foreground" data-testid="server-transcript">
         <div className="whitespace-pre"><span className="text-info">{SERVER_PROMPT}</span> ~ $ {PAIR_COMMAND}</div>
         <div className="truncate text-muted-foreground">
@@ -147,6 +147,7 @@ export function HeadlessServerTab({ pairing, onClose, onDone }: { pairing: Machi
               <StepRow n={1} title="Install TerminalX on the server">
                 <CommandBox command={INSTALL_COMMAND} label="install command" />
                 <p className="text-xs text-muted-foreground">Linux x64 and arm64, and macOS. Installs a user service that starts at boot.</p>
+                <p className="text-xs text-muted-foreground">Run as a non-root user so Claude Code can use Full access.</p>
               </StepRow>
               <StepRow n={2} title="Sign in and create a pairing code there">
                 <CommandBox command={LOGIN_COMMAND} label="login command" />

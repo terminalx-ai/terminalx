@@ -10,6 +10,8 @@ export interface ExternalMcpSettings {
   readOnly: boolean;
   allowPairedMachines: boolean;
   allowCloud: boolean;
+  /** What of that the fixed token may use; TerminalX keeps it. */
+  token?: OutsideAccess;
   publicUrl?: string | null;
 }
 
@@ -26,7 +28,39 @@ export interface AuthorizedClientView {
   createdAt: number;
   lastUsedAt?: number | null;
   accessExpiresAt: number;
+  /** The address it signed in at; a temporary one changes when it is turned on again. */
+  address?: string | null;
+  goesTo?: GoesTo | null;
 }
+
+/** Where a sign-in sends the person, and so where the access goes. */
+export type GoesTo =
+  | { kind: "website"; name: string }
+  | { kind: "thisComputer" }
+  /** The page was opened over the internet, so “this computer” is that of whoever has it open. */
+  | { kind: "anotherComputer" }
+  | { kind: "app"; name: string };
+
+/** An app that waits for this person's answer. Which number is right stays in Rust. */
+export interface SignInRequest {
+  id: string;
+  clientName: string;
+  goesTo: GoesTo;
+  /** Its page was opened through the public address. */
+  outside: boolean;
+  numbers: number[];
+  expiresAt: number;
+}
+
+/** What an outside app may do. Looking at this computer's projects, sessions, changes and terminals is always part of it. */
+export interface OutsideAccess {
+  work: boolean;
+  machines: boolean;
+  cloud: boolean;
+}
+
+/** Sent when a sign-in asks or was answered, an app connected, or the address changed. */
+export const EXTERNAL_MCP_CHANGED = "external_mcp_changed";
 
 export interface McpAuditEntry {
   timestamp: string;
@@ -45,11 +79,14 @@ export interface ExternalMcpStatusView {
   oauthMetadataUrl?: string | null;
   tunnelRunning: boolean;
   tunnelUrl?: string | null;
+  /** The public address was reached from here the way an app on the web reaches it. */
+  addressAnswers?: boolean;
   cloudflaredAvailable: boolean;
   tokenFilePath?: string | null;
   lastError?: string | null;
   settings: ExternalMcpSettings;
   activePin?: ConsentPinView | null;
+  signInRequests?: SignInRequest[];
   authorizedClients: AuthorizedClientView[];
   recentAudit: McpAuditEntry[];
 }
@@ -98,6 +135,11 @@ export const externalMcp = {
   status: () => invoke<ExternalMcpStatusView>("external_mcp_status"),
   updateSettings: (settings: ExternalMcpSettings) =>
     invoke<ExternalMcpStatusView>("external_mcp_update_settings", { settingsInput: settings }),
+  /** `number` is the one the person pressed; null refuses. */
+  answerSignIn: (id: string, number: number | null, access: OutsideAccess) =>
+    invoke<ExternalMcpStatusView>("external_mcp_answer_sign_in", { id, number, access }),
+  /** On, with a public address that answers. Takes up to a few minutes for a new address. */
+  goOnline: () => invoke<ExternalMcpStatusView>("external_mcp_go_online"),
   generateConsentPin: () => invoke<ExternalMcpStatusView>("external_mcp_generate_consent_pin"),
   rotateToken: () => invoke<ExternalMcpStatusView>("external_mcp_rotate_token"),
   revokeClient: (clientId: string) =>

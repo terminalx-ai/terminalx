@@ -395,7 +395,7 @@ export function BotPicturePopover({
                   aria-label="Custom color"
                   onClick={() => colorInputRef.current?.click()}
                   data-testid="new-bot-color-custom"
-                  className="inline-flex size-4 cursor-pointer items-center justify-center rounded-full border border-hairline-strong bg-well text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                  className="tx-control inline-flex size-4 cursor-pointer items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   <Plus className="size-3" />
                 </button>
@@ -417,7 +417,7 @@ export function BotPicturePopover({
                 onClick={() => fileInputRef.current?.click()}
                 title={`Paste an image with ${isMac ? "⌘V" : "Ctrl+V"} or drop here`}
                 data-testid="new-bot-avatar-upload"
-                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-hairline-strong bg-well/60 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover"
+                className="tx-control inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-foreground transition-colors"
               >
                 <ImageUp className="size-3.5 text-muted-foreground" />
                 <span>Upload</span>

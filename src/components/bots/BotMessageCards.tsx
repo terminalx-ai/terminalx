@@ -145,7 +145,7 @@ function Received({ text, className }: { text: string; className?: string }) {
 function TerminalLine({ children, right, below, testId = "bot-terminalx-line", className }: { children: ReactNode; right?: ReactNode; below?: ReactNode; testId?: string; className?: string }) {
   return (
     <div className={cn("@container/botcard", className)} data-testid={testId}>
-      <div className="ml-10 rounded-lg border border-hairline bg-card text-xs @max-[28rem]/botcard:ml-0">
+      <div className="tx-quiet ml-10 rounded-lg text-xs @max-[28rem]/botcard:ml-0">
         <div className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
           <AppWindow className="size-3.5 shrink-0 text-faint" />
           <span className="min-w-0 flex-1 basis-[10rem] break-words text-foreground"><span className="text-faint">TerminalX · </span>{children}</span>
@@ -167,6 +167,16 @@ export function BotMessageCard({ message, queued = false, className }: { message
   const card = message.bot;
   const ts = message.messageTs ?? message.ts;
   if (!card) return <LegacyCard message={message} ts={ts} className={className} />;
+  if (card.kind === "checkin") {
+    return (
+      <div className={cn("flex min-w-0 items-center gap-2 py-1 text-xs text-muted-foreground", className)} data-testid="bot-checkin-message">
+        <span className="min-w-0 flex-1 truncate">
+          Checked in{card.title ? ` · ${card.title}` : ""}
+        </span>
+        <At ts={ts} />
+      </div>
+    );
+  }
   if (card.kind === "mention" && card.mention) return <MentionCard card={card} source={card.mention} text={message.text} seq={message.seq} ts={ts} queued={queued} className={className} />;
   if (card.kind === "handoff" && card.from === OWNER) return <OwnerHandedCard card={card} text={message.text} seq={message.seq} ts={ts} queued={queued} className={className} />;
   if ((card.kind === "handoff" || card.kind === "tell" || card.kind === "answer") && card.from !== OWNER && card.from !== TERMINALX) {
@@ -214,14 +224,14 @@ function IncomingCard({ card, text, seq, ts, queued, className }: { card: BotMes
                 <span className="hidden @max-[28rem]/botcard:inline">{from?.roleTitle && messageTime(ts) ? " · " : ""}<At ts={ts} /></span>
               </span>
             </span>
-            <span className="inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-border px-1.5 text-xs text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
+            <span className="tx-quiet inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] px-1.5 text-xs text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
               <CornerDownRight className="size-3 shrink-0 @max-[28rem]/botcard:mt-0.5" />
               <span className="min-w-0 break-words">{kindWords(card, toName)} · {BOT_WORDS}</span>
             </span>
             {queued && <Chip className="shrink-0 text-muted-foreground" data-testid="bot-card-queued">Queued</Chip>}
             <At ts={ts} className="ml-auto @max-[28rem]/botcard:hidden" />
           </header>
-          <div className="mt-1.5 rounded-xl border border-hairline bg-card">
+          <div className="tx-quiet mt-1.5 rounded-xl">
             <div className="px-4 pt-3 pb-3 @max-[28rem]/botcard:px-3">
               {(card.title || live || (card.kind === "answer" && card.failed)) && (
                 <div className="flex flex-wrap items-start gap-x-2 gap-y-1">
@@ -302,7 +312,7 @@ function OwnerHandedCard({ card, text, seq, ts, queued, className }: { card: Bot
     <div className={cn("flex flex-col gap-1.5", className)} data-testid="bot-message-card" data-kind="handoff" data-from={OWNER}>
       <TerminalLine right={<>{queued && <Chip className="shrink-0 text-muted-foreground">Queued</Chip>}<At ts={ts} /></>}>You handed {toName} this item</TerminalLine>
       <div className="@container/botcard">
-        <div className="ml-10 rounded-xl border border-hairline bg-card @max-[28rem]/botcard:ml-0">
+        <div className="tx-quiet ml-10 rounded-xl @max-[28rem]/botcard:ml-0">
           <div className="px-4 py-3 @max-[28rem]/botcard:px-3">
             {card.note && (
               <>
@@ -346,7 +356,7 @@ function MentionCard({ card, source, text, seq, ts, queued, className }: { card:
   const [open, setOpen] = useDisclosure(`received:${seq ?? ""}`);
   const [failed, setFailed] = useState<string | null>(null);
   const mark = (extra: string) => (
-    <span aria-hidden className={cn("inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-hairline bg-card text-muted-foreground", extra)} data-testid="bot-card-service" data-service={source.service}><Icon className="size-3.5" /></span>
+    <span aria-hidden className={cn("tx-quiet inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground", extra)} data-testid="bot-card-service" data-service={source.service}><Icon className="size-3.5" /></span>
   );
   return (
     <article className={cn("@container/botcard", className)} aria-label={`${source.by} mentioned ${toName} ${service.on}`} data-testid="bot-message-card" data-kind="mention" data-service={source.service}>
@@ -362,14 +372,14 @@ function MentionCard({ card, source, text, seq, ts, queued, className }: { card:
                 <span className="hidden @max-[28rem]/botcard:inline">{messageTime(ts) ? " · " : ""}<At ts={ts} /></span>
               </span>
             </span>
-            <span className="inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-border px-1.5 text-xs text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
+            <span className="tx-quiet inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] px-1.5 text-xs text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
               <CornerDownRight className="size-3 shrink-0 @max-[28rem]/botcard:mt-0.5" />
               <span className="min-w-0 break-words">mentioned {toName}{where ? ` (${where})` : ""} · {REQUEST_WORDS}</span>
             </span>
             {queued && <Chip className="shrink-0 text-muted-foreground" data-testid="bot-card-queued">Queued</Chip>}
             <At ts={ts} className="ml-auto @max-[28rem]/botcard:hidden" />
           </header>
-          <div className="mt-1.5 rounded-xl border border-hairline bg-card">
+          <div className="tx-quiet mt-1.5 rounded-xl">
             <div className="px-4 py-3 @max-[28rem]/botcard:px-3">
               {source.title && <h3 className="mb-1 break-words text-xs text-faint" data-testid="bot-card-thread-title">{source.title}</h3>}
               <p className="select-text whitespace-pre-wrap break-words text-sm leading-[21px] text-foreground" data-testid="bot-card-body">{card.body}</p>
@@ -437,19 +447,19 @@ function LegacyCard({ message, ts, className }: { message: CardMessage; ts?: str
     <article className={cn("@container/botcard", className)} data-testid="bot-message-card" data-kind="legacy">
       <div className="flex gap-3 @max-[28rem]/botcard:block">
         {fromApp ? (
-          <span aria-hidden className="inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-hairline bg-card text-muted-foreground @max-[28rem]/botcard:mb-1"><AppWindow className="size-3.5" /></span>
+          <span aria-hidden className="tx-quiet inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground @max-[28rem]/botcard:mb-1"><AppWindow className="size-3.5" /></span>
         ) : (
           <Mark bot={bot} className="@max-[28rem]/botcard:mb-1" />
         )}
         <div className="min-w-0 flex-1">
           <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-            <span className="inline-flex min-h-5 min-w-0 items-start gap-1 rounded-[5px] border border-border px-1.5 py-0.5 text-xs text-faint" data-testid="bot-card-label">
+            <span className="tx-quiet inline-flex min-h-5 min-w-0 items-start gap-1 rounded-[5px] px-1.5 py-0.5 text-xs text-faint" data-testid="bot-card-label">
               <CornerDownRight className="mt-0.5 size-3 shrink-0" />
               <span className="min-w-0 break-words">{message.author?.displayName}</span>
             </span>
             <At ts={ts} className="ml-auto" />
           </header>
-          <div className="mt-1.5 rounded-xl border border-hairline bg-card">
+          <div className="tx-quiet mt-1.5 rounded-xl">
             <div className="flex px-4 py-2 @max-[28rem]/botcard:px-3">
               <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="flex min-h-6 items-center gap-1 rounded-md px-1 text-left text-xs text-faint hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-accent" data-testid="bot-card-received-toggle">
                 {open ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
@@ -509,7 +519,7 @@ function HandedCard({ note, ts, className }: { note: HandoffNote; ts?: string; c
   const depth = handoff?.depth;
   return (
     <div className={cn("@container/botcard", className)}>
-      <article className="ml-10 rounded-xl border border-hairline bg-card @max-[28rem]/botcard:ml-0" aria-label={`Handed to ${toName}: hand-off ${note.number}`} data-testid="bot-handed-card" data-state={handoff?.state ?? ""}>
+      <article className="tx-quiet ml-10 rounded-xl @max-[28rem]/botcard:ml-0" aria-label={`Handed to ${toName}: hand-off ${note.number}`} data-testid="bot-handed-card" data-state={handoff?.state ?? ""}>
         <header className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-hairline px-4 py-1.5 @max-[28rem]/botcard:px-3">
           <span className="flex shrink-0 items-center gap-1" aria-label={`${fromName} to ${toName}`}>
             <Mark bot={from} size="xs" />
@@ -607,7 +617,7 @@ function AnsweredLine({ note, text, ts, name, className }: { note: HandoffNote; 
   const answer = handoff?.answer;
   return (
     <div className={cn("@container/botcard", className)} data-testid="bot-answered-line" data-event={note.event}>
-      <div className="ml-10 rounded-lg border border-hairline bg-card text-xs @max-[28rem]/botcard:ml-0">
+      <div className="tx-quiet ml-10 rounded-lg text-xs @max-[28rem]/botcard:ml-0">
         <div className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
           <span className="flex shrink-0 items-center gap-1" aria-label={`${toName} to ${fromName}`}>
             <Mark bot={to} size="xs" />

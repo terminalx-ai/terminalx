@@ -42,6 +42,8 @@ pub const STDERR_TAIL_BYTES: usize = 16 * 1024;
 pub enum ProviderKind {
     Claude,
     Codex,
+    ClaudeCloud,
+    CodexCloud,
     Antigravity,
     OpenCode,
     Pi,
@@ -73,6 +75,8 @@ impl ProviderKind {
         vec![
             Self::Claude,
             Self::Codex,
+            Self::ClaudeCloud,
+            Self::CodexCloud,
             Self::Antigravity,
             Self::OpenCode,
             Self::Pi,
@@ -103,6 +107,8 @@ impl ProviderKind {
         match harness.trim().to_ascii_lowercase().as_str() {
             "claude" | "claude-code" => Self::Claude,
             "codex" => Self::Codex,
+            "claude-cloud" | "claude_cloud" => Self::ClaudeCloud,
+            "codex-cloud" | "codex_cloud" => Self::CodexCloud,
             "antigravity" | "agy" => Self::Antigravity,
             "opencode" | "open-code" | "opencode2" => Self::OpenCode,
             "pi" | "pi-coding-agent" => Self::Pi,
@@ -134,6 +140,8 @@ impl ProviderKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::ClaudeCloud => "claude-cloud",
+            Self::CodexCloud => "codex-cloud",
             Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
             Self::Pi => "pi",
@@ -165,6 +173,8 @@ impl ProviderKind {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
+            Self::ClaudeCloud => "Claude Code (Cloud)",
+            Self::CodexCloud => "Codex (Cloud)",
             Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::Pi => "Pi",
@@ -194,8 +204,8 @@ impl ProviderKind {
     /// Default executable name for this provider.
     pub fn default_binary(&self) -> &str {
         match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
+            Self::Claude | Self::ClaudeCloud => "claude",
+            Self::Codex | Self::CodexCloud => "codex",
             Self::Antigravity => "agy",
             Self::OpenCode => "opencode",
             Self::Pi => "pi",
@@ -224,7 +234,10 @@ impl ProviderKind {
 
     /// Whether this provider runs on the shared dialect-driven ACP engine.
     pub fn is_acp(&self) -> bool {
-        !matches!(self, Self::Claude | Self::Codex | Self::Pi)
+        !matches!(
+            self,
+            Self::Claude | Self::Codex | Self::ClaudeCloud | Self::CodexCloud | Self::Pi
+        )
     }
 }
 
@@ -2567,16 +2580,33 @@ impl StdioChild {
             thread::Builder::new()
                 .name(format!("tx-structured-stdout-{pid}"))
                 .spawn(move || {
-                    let drain_complete_lines = |pending: &mut Vec<u8>| -> Vec<String> {
+                    // Scan only newly appended bytes for newlines and shift `pending`
+                    // once per read batch to avoid O(L^2) rescans on multi-MiB frames.
+                    let drain_complete_lines = |pending: &mut Vec<u8>, scan_from: usize| -> Vec<String> {
                         let mut lines = Vec::new();
-                        while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
-                            let raw: Vec<u8> = pending.drain(..=pos).collect();
-                            let line = String::from_utf8_lossy(&raw)
-                                .trim_end_matches(['\r', '\n'])
-                                .to_string();
-                            if !line.is_empty() {
-                                lines.push(line);
+                        let mut line_start = 0usize;
+                        let mut search_from = scan_from.min(pending.len());
+                        while let Some(rel) = pending[search_from..].iter().position(|&b| b == b'\n') {
+                            let nl = search_from + rel;
+                            let slice = &pending[line_start..nl];
+                            let trimmed_end = if slice.last() == Some(&b'\r') {
+                                slice.len() - 1
+                            } else {
+                                slice.len()
+                            };
+                            if trimmed_end > 0 {
+                                let line = String::from_utf8_lossy(&slice[..trimmed_end])
+                                    .trim_end_matches(['\r', '\n'])
+                                    .to_string();
+                                if !line.is_empty() {
+                                    lines.push(line);
+                                }
                             }
+                            line_start = nl + 1;
+                            search_from = line_start;
+                        }
+                        if line_start > 0 {
+                            pending.drain(..line_start);
                         }
                         lines
                     };
@@ -2592,7 +2622,7 @@ impl StdioChild {
                         let initial_lines = {
                             let mut pending =
                                 pending_for_reader.lock().unwrap_or_else(|e| e.into_inner());
-                            drain_complete_lines(&mut pending)
+                            drain_complete_lines(&mut pending, 0)
                         };
                         for line in initial_lines {
                             on_line(line);
@@ -2644,8 +2674,9 @@ impl StdioChild {
                                     let mut pending = pending_for_reader
                                         .lock()
                                         .unwrap_or_else(|e| e.into_inner());
+                                    let scan_from = pending.len();
                                     pending.extend_from_slice(&buf[..n]);
-                                    drain_complete_lines(&mut pending)
+                                    drain_complete_lines(&mut pending, scan_from)
                                 };
                                 for line in lines {
                                     on_line(line);

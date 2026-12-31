@@ -179,7 +179,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
 
   if (!view || !secrets) {
     return (
-      <div className="rounded-lg border border-hairline p-3">
+      <div className="tx-quiet rounded-lg p-3">
         <div className="text-sm font-medium">VM configuration</div>
         {error ? (
           <div className="mt-1 flex items-center gap-2">
@@ -243,7 +243,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
     });
 
   return (
-    <div className="rounded-lg border border-hairline p-3">
+    <div className="tx-quiet rounded-lg p-3">
       <div className="flex items-center justify-between">
         <div className="text-sm font-medium">VM configuration</div>
         <Button variant="ghost" size="icon-xs" aria-label="Refresh VM configuration" disabled={loading} onClick={() => (dirty ? setConfirmAction({ kind: "discard-refresh" }) : void load(true))}>
@@ -354,7 +354,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
         </p>
         <ul className="flex flex-col gap-2 text-xs" aria-label="Stored secrets">
           {secrets.secrets.map((secret) => (
-            <li key={secret.id} aria-label={secret.name} className="rounded-md border border-hairline p-2">
+            <li key={secret.id} aria-label={secret.name} className="tx-quiet rounded-md p-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono">
                   {secret.name} = {secret.value}

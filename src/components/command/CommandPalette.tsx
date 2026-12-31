@@ -117,6 +117,7 @@ import { HighlightedText } from "@/components/ui/HighlightedText";
 import { SETTINGS_SECTIONS as SETTINGS_PAGES, settingsSectionOffered } from "@/lib/settingsSections";
 import { searchSettings } from "@/lib/settingsSearch";
 import { openQuickSetup } from "@/lib/quickSetup";
+import { openConnectDialog } from "@/lib/outsideApps";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { requestProjectSettings } from "@/lib/projectAdded";
 import type { SettingsSection } from "@/components/settings/settingsRegistry";
@@ -1019,6 +1020,16 @@ export function CommandPalette({
         run: () => onOpenSettings("about.changelog"),
       }, ["changelog", "what's new", "release notes", "releases"]),
       indexPaletteItem({
+        id: "command:connect-app",
+        group: "commands" as const,
+        // It starts with the word people type, so it is the first result for it.
+        primary: "MCP: use TerminalX in another app",
+        secondary: "ChatGPT, Claude, Grok Bot, Cursor and others",
+        recentAt: 13,
+        icon: Plug,
+        run: () => openConnectDialog(),
+      }, ["mcp", "mcp server", "external mcp", "connector", "chatgpt", "codex", "claude", "claude desktop", "grok", "bot", "dots", "cursor", "connect an app", "remote control", "outside agent"]),
+      indexPaletteItem({
         id: "command:view-archived",
         group: "commands" as const,
         primary: "View archived sessions",
@@ -1816,14 +1827,20 @@ export function CommandPalette({
       { id: "session-actions", label: "This session", labelDetail: sessionTitle ?? undefined, rows: sessionMatches.map(commandRow) },
       { id: "commands", label: "App", rows: appMatches.map(commandRow) },
     ];
+    // “mcp” is how people look for connecting an app, and a project or its folder often has the word somewhere in its
+    // name. Only a title that starts with it is more likely meant.
+    const mcp = deferredQuery.trim().toLowerCase() === "mcp";
+    const connectFirst = mcp && ![...entityMatches.sessions, ...entityMatches.workspaces, ...entityMatches.projects].some(({ item }) => item.primary.toLowerCase().startsWith("mcp"));
     const settingsFirst = searched && (settingsMatches[0]?.score ?? Infinity) < Math.min(sessionMatches[0]?.score ?? Infinity, appMatches[0]?.score ?? Infinity);
+    const actionGroups = mcp ? [...commandGroups.reverse(), settingsGroup] : settingsFirst ? [settingsGroup, ...commandGroups] : [...commandGroups, settingsGroup];
     return [
       { id: "smart", label: "Smart input", rows: smartRows },
+      ...(connectFirst ? actionGroups : []),
       { id: "sessions", label: searched ? "Sessions" : "Recent sessions", rows: allSessionRows },
       { id: "workspaces", label: searched ? "Workspaces" : "Recent workspaces", rows: workspaceRows },
       { id: "projects", label: searched ? "Projects" : "Recent projects", rows: projectRows },
       { id: "files", label: activeProject ? `Files · ${activeProject.name}` : "Files", rows: fileRows },
-      ...(settingsFirst ? [settingsGroup, ...commandGroups] : [...commandGroups, settingsGroup]),
+      ...(connectFirst ? [] : actionGroups),
     ].filter((group) => paletteScopeShows(scope, group.id));
   }, [confirmRemoveId, confirmRemoveSession, runConfirmedRemoval, leaveSubview, moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, localSessionById, projectByPath, statusForSession, unreadForSession, openSessionTab, activeSessionChipId, filterState.saved, organizationMode, switchTargets, switchQuery, rosterCounts, account, currentOrganization, keymap]);
 
@@ -2016,7 +2033,7 @@ export function CommandPalette({
       >
         <DialogTitle className="sr-only">Command palette</DialogTitle>
         <DialogDescription className="sr-only">Search sessions, workspaces, projects, files, settings, views and commands</DialogDescription>
-        <div className="flex h-13 shrink-0 items-center gap-3 border-b border-hairline px-4">
+        <div className="flex h-13 shrink-0 items-center gap-3 px-4">
           <Search className="size-4 shrink-0 text-muted-foreground" />
           <input
             ref={inputRef}
@@ -2039,7 +2056,7 @@ export function CommandPalette({
         </div>
 
         {subview ? (
-          <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3.5 text-xs">
+          <div className="flex h-10 shrink-0 items-center gap-2 px-3.5 text-xs">
             <button
               type="button"
               className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-veil-strong px-2.5 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -2176,7 +2193,7 @@ export function CommandPalette({
                     setScope("settings");
                     inputRef.current?.focus();
                   }}
-                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted-foreground outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                  className="tx-control mt-2 inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                 >
                   Search settings instead
                 </button>
@@ -2189,7 +2206,7 @@ export function CommandPalette({
                     setFilterState(setActivePaletteFilter(filterOwner, "all"));
                     inputRef.current?.focus();
                   }}
-                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted-foreground outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                  className="tx-control mt-2 inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                 >
                   Show all sessions
                 </button>
@@ -2204,7 +2221,7 @@ export function CommandPalette({
         />
         </div>
 
-        <div className={cn("flex shrink-0 items-center border-t border-hairline bg-chrome/40 px-4 text-xs text-faint",
+        <div className={cn("flex shrink-0 items-center px-4 text-xs text-faint",
           orgFooter ? "min-h-10 flex-wrap gap-x-4 gap-y-1 py-2" : "min-h-10 flex-wrap gap-x-3 gap-y-1 py-1.5")}>
           {subview === "move" ? (
             // Design 07.13 and 07.14: what Enter does to the row under the cursor, and the way back.

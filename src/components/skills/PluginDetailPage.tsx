@@ -54,7 +54,7 @@ function PluginCommandModal({ item, detail, cmd, onClose }: { item: CatalogItem;
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent layout="pinned" width="max-w-[44rem]" data-testid="plugin-command-modal" className="flex max-h-[82vh] flex-col overflow-hidden p-0">
-        <header className="shrink-0 border-b border-hairline px-6 pt-5 pb-4 pe-14">
+        <header className="shrink-0 px-6 pt-5 pb-4 pe-14">
           <DialogTitle className="font-mono text-base font-semibold">{cmd.command}</DialogTitle>
           <DialogDescription className="mt-1 text-sm text-muted-foreground">{doc.description ?? cmd.description}</DialogDescription>
         </header>

@@ -278,8 +278,8 @@ export function BrowserAnnotationOverlay({
       className="absolute inset-0 z-20 flex flex-col bg-background/95 backdrop-blur-xs"
     >
       {/* Annotation toolbar */}
-      <div className="flex shrink-0 flex-nowrap items-center gap-1.5 border-b border-hairline bg-card px-2.5 py-2">
-        <div role="radiogroup" aria-label="Annotation tool" className="scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-full bg-well p-0.5 shadow-hairline">
+      <div data-testid="annotation-toolbar" className="flex shrink-0 flex-nowrap items-center gap-1.5 px-2.5 py-2">
+        <div role="radiogroup" aria-label="Annotation tool" className="tx-quiet scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-full p-0.5">
           {TOOLS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
@@ -337,7 +337,7 @@ export function BrowserAnnotationOverlay({
             onPointerMove={onStagePointerMove}
             onPointerUp={onStagePointerUp}
             onPointerCancel={() => setDragging(null)}
-            className="relative max-h-full max-w-full cursor-crosshair select-none overflow-hidden rounded border border-hairline shadow-sm"
+            className="tx-quiet relative max-h-full max-w-full cursor-crosshair select-none overflow-hidden rounded shadow-sm"
           >
             {frozenSrc ? (
               <img
@@ -505,7 +505,7 @@ export function BrowserAnnotationOverlay({
             compact ? "max-h-[42%] border-t" : "w-72 border-l",
           )}
         >
-          <div className="flex h-9 shrink-0 items-center justify-between border-b border-hairline px-3">
+          <div className="flex h-9 shrink-0 items-center justify-between px-3">
             <span className="text-xs font-medium text-foreground" data-testid="annotation-notes-heading">
               Notes {notes.length > 0 ? notes.length : ""}
             </span>
@@ -582,7 +582,7 @@ export function BrowserAnnotationOverlay({
               </ul>
             )}
           </div>
-          {notes.length > 0 && <div className="shrink-0 border-t border-hairline p-2">
+          {notes.length > 0 && <div className="shrink-0 p-2">
             <Button
               type="button"
               size="sm"

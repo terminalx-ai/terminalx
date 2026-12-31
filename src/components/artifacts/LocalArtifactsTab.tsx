@@ -305,7 +305,7 @@ export function LocalArtifactsTab({
           {[0, 1].map((slot) => (
             <div
               key={slot}
-              className="overflow-hidden rounded-xl border border-hairline bg-card"
+              className="tx-quiet overflow-hidden rounded-xl"
             >
               <div className="h-28 w-full animate-pulse border-b border-hairline bg-well" />
               <div className="space-y-1.5 p-2.5">
@@ -326,7 +326,7 @@ export function LocalArtifactsTab({
             Pages, images and PDFs an agent publishes for this session appear here, ready to open. Ask it for one, or have it run:
           </p>
           <pre
-            className="mt-3 max-w-full overflow-x-auto rounded-lg border border-hairline bg-well px-3 py-2 text-left font-mono text-xs leading-relaxed text-muted-foreground"
+            className="tx-quiet mt-3 max-w-full overflow-x-auto rounded-lg px-3 py-2 text-left font-mono text-xs leading-relaxed text-muted-foreground"
             data-testid="artifacts-publish-hint"
           >
             {PUBLISH_HINT}
@@ -353,7 +353,7 @@ export function LocalArtifactsTab({
               type="button"
               onClick={() => openCard(artifact)}
               data-testid={`artifact-card-${artifact.slug}`}
-              className="group flex flex-col overflow-hidden rounded-xl border border-hairline text-left outline-none transition-colors hover:bg-veil focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+              className="tx-control group flex flex-col overflow-hidden rounded-xl text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             >
               <ArtifactThumbnail sessionId={sessionId} artifact={artifact} />
               <div className="flex flex-col gap-1 p-2.5">

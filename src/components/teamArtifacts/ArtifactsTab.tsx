@@ -73,7 +73,7 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
           <EmptyMark />
           <p className="text-xs font-medium text-foreground">No team templates yet</p>
           <p className="text-xs leading-5 text-muted-foreground">Publish any artifact as a template and everyone in {org.name} can start from it.</p>
-          <div className="relative mt-1 w-full rounded-lg border border-hairline px-3 py-2 text-left">
+          <div className="tx-quiet relative mt-1 w-full rounded-lg px-3 py-2 text-left">
             <pre className="whitespace-pre-wrap font-mono text-xs leading-5 text-muted-foreground">{TEMPLATE_COMMAND}</pre>
             <WithTooltip label="Copy">
               <Button variant="ghost" size="icon-xs" aria-label="Copy command" className="absolute top-1.5 right-1.5" onClick={() => void copyText(TEMPLATE_COMMAND.replace("\\\n  ", ""))}><Copy /></Button>
@@ -139,7 +139,7 @@ export function ArtifactsTab({ orgId, tabId }: { orgId: string; tabId: string | 
       <EmptyMark />
       <p className="mt-4 text-base font-medium text-foreground">Nothing published yet</p>
       <p className="mt-1 max-w-[46ch] text-sm text-muted-foreground">Pages an agent publishes for the team appear on the overview.</p>
-      <pre className="mt-3 rounded-xl border border-hairline bg-well px-3 py-2 text-left font-mono text-xs leading-5 text-muted-foreground">{"terminalx artifact publish plan.html \\\n  --title \"Seat migration plan\""}</pre>
+      <pre className="tx-quiet mt-3 rounded-xl px-3 py-2 text-left font-mono text-xs leading-5 text-muted-foreground">{"terminalx artifact publish plan.html \\\n  --title \"Seat migration plan\""}</pre>
       <Button variant="secondary" size="sm" className={cn("mt-4", picking && "ring-2 ring-ring/40")} aria-expanded={picking} onClick={() => setPicking((open) => !open)}>
         <LayoutTemplate />Start from a template
       </Button>

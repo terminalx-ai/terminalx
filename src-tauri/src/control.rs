@@ -90,7 +90,7 @@ impl ControlError {
         )
     }
 
-    fn not_found(message: impl Into<String>) -> Self {
+    pub(crate) fn not_found(message: impl Into<String>) -> Self {
         Self::new(
             "not_found",
             message,
@@ -463,9 +463,14 @@ impl ControlService {
         }
     }
 
-    pub fn handle(&self, request: ControlRequest) -> ControlResponse {
+    pub fn handle(&self, mut request: ControlRequest) -> ControlResponse {
         let _github_request = crate::github_process::scope();
         let id = request.id.clone();
+        if request.params.as_object_mut().is_some_and(|params| params.remove(FULL_CONTROL).is_some()) {
+            if let Err(error) = self.refuse_full_control_in_a_tab() {
+                return ControlResponse::failure(id, error);
+            }
+        }
         let _request = match self.local_lifetime.as_ref().map(|lifetime| lifetime.enter_command(request.command == "runtime.stopAll")).transpose() {
             Ok(guard) => guard,
             Err(error) => return ControlResponse::failure(id, error),
@@ -496,6 +501,31 @@ impl ControlService {
             }));
         }
         None
+    }
+
+    /// A server with full control works for an app outside TerminalX. One
+    /// started in a tab refuses to run as far as it can tell, but an agent
+    /// may give it nothing that says so, and Codex may start one before a tab
+    /// has taken that Codex. So whose process asks is settled here, for every
+    /// request, by what the system keeps of it.
+    ///
+    /// This holds back this program's own server, which marks its requests.
+    /// It is no wall around an agent that means harm: that one runs as the
+    /// person, and what it may do is the business of its session's limits.
+    fn refuse_full_control_in_a_tab(&self) -> Result<(), ControlError> {
+        let inside = crate::hooks::caller_capability().is_some() || match crate::hooks::caller() {
+            crate::hooks::Peer::InProcess => false,
+            crate::hooks::Peer::Unreadable => true,
+            crate::hooks::Peer::Pid(pid) => runs_below_this_app(pid) || !process_runs(pid),
+        };
+        if !inside {
+            return Ok(());
+        }
+        Err(ControlError::new(
+            "forbidden",
+            "This server controls all of TerminalX for an app outside it, and it was started from a TerminalX tab, so it does nothing here. In a tab, use the tab's own TerminalX tools or the terminalx command. An app opened from TerminalX counts too: open it from the Dock, the Start menu or your own terminal.",
+            None::<String>,
+        ))
     }
 
     /// A request as the control socket hands it on, for tests outside this module.
@@ -1034,6 +1064,37 @@ impl ControlService {
                 let resolved = crate::store::configuration::view(project.as_ref().map(|p| p.path.as_str())).map_err(ControlError::internal)?;
                 serde_json::to_value(resolved).map_err(ControlError::internal)
             }
+            "setup.status" => {
+                let project_path = if let Some(selector) = optional_string(&params, "project") {
+                    if let Ok(project) = resolve_project(&selector) {
+                        std::path::PathBuf::from(project.path)
+                    } else {
+                        let candidate = std::path::PathBuf::from(&selector);
+                        if candidate.is_dir() {
+                            candidate.canonicalize().unwrap_or(candidate)
+                        } else {
+                            return Err(ControlError::not_found(format!("No project or directory found for `{selector}`.")));
+                        }
+                    }
+                } else {
+                    let (list, last_selected) = projects::list().map_err(ControlError::internal)?;
+                    if let Some(path) = last_selected.filter(|p| std::path::Path::new(p).is_dir()) {
+                        std::path::PathBuf::from(path)
+                    } else if let Some(first) = list.first() {
+                        std::path::PathBuf::from(&first.path)
+                    } else {
+                        std::env::current_dir().map_err(ControlError::internal)?
+                    }
+                };
+                let report = crate::repo_setup::inspect(&project_path);
+                let format = optional_string(&params, "format");
+                if format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("md") || f.eq_ignore_ascii_case("markdown")) {
+                    let markdown = crate::repo_setup::format_markdown(&report);
+                    Ok(json!({ "markdown": markdown, "report": report }))
+                } else {
+                    serde_json::to_value(report).map_err(ControlError::internal)
+                }
+            }
             "quota.pace" => crate::quota_pace_control::handle(&self.manager, params),
             "projects.list" => {
                 let (projects, last_selected) = projects::list().map_err(ControlError::internal)?;
@@ -1230,9 +1291,11 @@ impl ControlService {
             "bots.items.list" | "bots.items.show" | "bots.items.add" | "bots.items.set" | "bots.items.ask" | "bots.items.plan" | "bots.items.ask-merge" | "bots.items.check" | "bots.items.comment" | "bots.items.done" => self.bot_items(command, params),
             "bots.handoff" | "bots.tell" | "bots.handoffs" => self.bot_handoffs(command, params),
             "bots.suggest" => self.bot_suggest(params),
+            "bots.fixes.log" | "bots.fixes.list" | "bots.fixes.dismiss" | "bots.fixes.apply" => self.bot_fixes(command, params),
             "bots.post" | "bots.reply" => self.bot_channels(command, params),
             "bots.message" => self.bot_message(params),
             "bots.dutyOff" => self.bot_duty_off(params),
+            "bots.checkins.add" | "bots.checkins.list" | "bots.checkins.run" | "bots.checkins.cancel" => self.bot_checkins(command, params),
             "automations.list"
             | "automations.show"
             | "automations.runs"
@@ -2196,6 +2259,137 @@ impl ControlService {
         crate::bots::items::cli(self.sink.as_ref(), &bot, caller.session.clone(), place.as_ref(), action, &params).map_err(failed)
     }
 
+    /// Bounded, self-scheduled bot check-ins (`terminalx bots checkins …`).
+    /// From one of a bot's sessions, every operation is scoped to that bot; from
+    /// the owner's terminal, `--bot` selects a bot (or `list`/`run`/`cancel`
+    /// act across bots by session or check-in id).
+    fn bot_checkins(&self, command: &str, params: Value) -> Result<Value, ControlError> {
+        use crate::bots::{self, checkins, BotError, Named};
+        if !bots::enabled() {
+            return Err(ControlError::new(
+                "bots_off",
+                bots::off_message(),
+                Some("Ask the person to turn Bots on; do not edit settings.json for them.".into()),
+            ));
+        }
+        let failed = |error: anyhow::Error| match bots::refusal(&error) {
+            Some(BotError::Refused(message)) => ControlError::invalid(message.clone()),
+            Some(BotError::NotFound(_)) => ControlError::not_found(format!("{error}")),
+            Some(BotError::Off) => ControlError::new("bots_off", bots::off_message(), None::<String>),
+            None => ControlError::internal(error),
+        };
+        let action = command.trim_start_matches("bots.checkins.");
+        let caller = Caller::of(&self.manager, &params);
+        caller.refuse_gone()?;
+        let named = match optional_string(&params, "bot") {
+            Some(selector) => Some(match bots::named(&selector).map_err(failed)? {
+                Named::One(bot) => *bot,
+                Named::Several => {
+                    return Err(ControlError::new(
+                        "ambiguous_selector",
+                        bots::several_named(&selector),
+                        Some("Use the id from `terminalx bots list --json`.".into()),
+                    ))
+                }
+                Named::Nobody => return Err(ControlError::not_found(bots::nobody_named(&selector))),
+            }),
+            None => None,
+        };
+        let verified_bot = match (caller.verified_bot(), caller.bot.as_deref()) {
+            (Some(own), _) => {
+                if let Some(ref asked) = named {
+                    if asked.id != own {
+                        return Err(caller.forbidden("read or change another bot's check-ins"));
+                    }
+                }
+                Some(bots::get(&own).map_err(failed)?)
+            }
+            (None, Some(_)) => {
+                return Err(ControlError::new(
+                    "unauthorized",
+                    "This command says it runs in a bot's session, but its tab could not prove it.",
+                    Some("Run it from the bot's own session as TerminalX started it.".into()),
+                ));
+            }
+            (None, None) => None,
+        };
+        let scoped_bot_id = verified_bot.as_ref().map(|b| b.id.as_str());
+        let now = chrono::Utc::now();
+        match action {
+            "list" => {
+                let bot_filter = verified_bot.as_ref().or(named.as_ref()).map(|b| b.id.as_str());
+                let session_filter = optional_string(&params, "session");
+                let include_closed = params["all"].as_bool().unwrap_or(false);
+                let rows = checkins::list(bot_filter, session_filter.as_deref(), include_closed).map_err(failed)?;
+                Ok(json!({ "checkins": rows }))
+            }
+            "add" => {
+                if verified_bot.is_some() {
+                    caller.refuse_while_paused("schedule a check-in")?;
+                }
+                let bot = verified_bot
+                    .or(named)
+                    .ok_or_else(|| ControlError::invalid("Name the bot with --bot BOT, or run this from one of the bot's sessions."))?;
+                let title = optional_string(&params, "title").unwrap_or_default();
+                let prompt = optional_string(&params, "prompt").unwrap_or_default();
+                let every_seconds = if let Some(secs) = params["everySeconds"].as_u64() {
+                    secs
+                } else if let Some(raw) = params["every"].as_str() {
+                    checkins::parse_every(raw).map_err(failed)?
+                } else {
+                    return Err(ControlError::invalid("bots checkins add needs --every DURATION (such as 5m)."));
+                };
+                let max_times = params["times"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| ControlError::invalid("bots checkins add needs --times N."))?;
+                let silent_on_chat_apps = params["silentOnChatApps"].as_bool().unwrap_or(true);
+                let caller_tab = params["caller"]["tab"].as_str().map(str::to_owned);
+                let session_arg = optional_string(&params, "session").or_else(|| caller.session.clone());
+                let tab_arg = optional_string(&params, "tab").or(caller_tab);
+                let (session_id, tab_id) = checkins::resolve_target(
+                    self.sink.as_ref(),
+                    &bot,
+                    session_arg.as_deref(),
+                    tab_arg.as_deref(),
+                )
+                .map_err(failed)?;
+                let created = checkins::add(
+                    self.sink.as_ref(),
+                    checkins::NewCheckin {
+                        bot_id: bot.id,
+                        session_id,
+                        tab_id,
+                        title,
+                        prompt,
+                        every_seconds,
+                        max_times,
+                        silent_on_chat_apps,
+                    },
+                    now,
+                )
+                .map_err(failed)?;
+                Ok(json!({ "checkin": created }))
+            }
+            "run" => {
+                if verified_bot.is_some() {
+                    caller.refuse_while_paused("run a check-in")?;
+                }
+                let id = optional_string(&params, "id")
+                    .ok_or_else(|| ControlError::invalid("bots checkins run needs the check-in's id."))?;
+                let updated = checkins::run_now(&self.manager, &id, scoped_bot_id, now).map_err(failed)?;
+                Ok(json!({ "checkin": updated }))
+            }
+            "cancel" => {
+                let id = optional_string(&params, "id")
+                    .ok_or_else(|| ControlError::invalid("bots checkins cancel needs the check-in's id."))?;
+                let updated = checkins::cancel(self.sink.as_ref(), &id, scoped_bot_id, now).map_err(failed)?;
+                Ok(json!({ "checkin": updated }))
+            }
+            other => Err(ControlError::invalid(format!("Unknown bots checkins action {other}."))),
+        }
+    }
+
     /// Switch one of a bot's duties off (`terminalx bots duty-off`, PRO-492).
     /// Switching a duty off gives its bot nothing (`duties::needs_person`), so
     /// a session that works for a bot may do it, for that bot's duties only:
@@ -2751,6 +2945,8 @@ impl ControlService {
             /// A folder for a quick chat to run in instead of its scratch directory.
             #[serde(default)]
             cwd: Option<String>,
+            /// Absent: the agent this person last chose, or else the first that is installed.
+            #[serde(default)]
             agent: String,
             #[serde(default)]
             experimental_codex_stdio: bool,
@@ -2803,7 +2999,14 @@ impl ControlService {
         }
         let mut p: Params = serde_json::from_value(params)
             .map_err(|e| ControlError::invalid(format!("Invalid session request: {e}")))?;
-        if p.report && (p.issue.is_some() || p.auto_merge.is_some() || p.resolve_conflicts.is_some()) {
+        if p.agent.trim().is_empty() {
+            p.agent = usual_agent(&crate::store::settings::load_arc().preferences, &crate::harness::offered())
+                .ok_or_else(|| ControlError::new("agent_unavailable", "No agent is installed on this computer.", Some("Set one up in TerminalX first, then start the session again.".into())))?;
+        }
+        // Only a switch turned on asks for a run. One turned off is how an app says "do not merge", and a run
+        // started for that would push the branch and open a pull request nobody wanted.
+        let asks_for_run = p.auto_merge == Some(true) || p.resolve_conflicts == Some(true);
+        if p.report && (p.issue.is_some() || asks_for_run) {
             return Err(ControlError::invalid("--report is for a worker that answers the session that started it; a session with a pipeline (--issue, --auto-merge, --resolve-conflicts) reports to its pipeline instead."));
         }
         // A worker is reminded of its report where a turn's end is heard: the terminal engine, as for a pipeline's sessions.
@@ -2818,7 +3021,7 @@ impl ControlService {
         if p.issue.is_none() && p.provider.is_some() {
             return Err(ControlError::invalid("--provider applies to a session started with --issue."));
         }
-        if (p.auto_merge.is_some() || p.resolve_conflicts.is_some()) && (p.no_pipeline || p.on_main || p.quick) {
+        if asks_for_run && (p.no_pipeline || p.on_main || p.quick) {
             return Err(ControlError::invalid("Pipeline switches need a project pipeline and a worktree: they cannot be combined with --no-pipeline, --on-main or --quick."));
         }
         if p.quick {
@@ -2910,7 +3113,7 @@ impl ControlService {
                         return Err(ControlError::new("unsupported", "This runtime cannot start a local issue session.", Some("Start it from the Issues page, or update TerminalX.".into())));
                     }
                     issue = Some(issue_for_session(&project.path, reference, p.provider.as_deref())?);
-                    if issue.as_ref().is_some_and(|issue| issue.reference.provider == "jira") && (p.auto_merge.is_some() || p.resolve_conflicts.is_some()) {
+                    if issue.as_ref().is_some_and(|issue| issue.reference.provider == "jira") && asks_for_run {
                         return Err(ControlError::invalid(format!("{JIRA_NO_PIPELINE} Drop the pipeline switches.")));
                     }
                 }
@@ -2954,10 +3157,16 @@ impl ControlService {
             })
             .map_err(ControlError::internal)?;
         }
-        // Kept with the session: a later message starts none by default either.
-        if p.no_pipeline {
+        // What was turned off is kept with the session: a later message starts no run by default,
+        // and a run a person starts later does not merge or resolve either.
+        let turned_off = crate::issue_pipeline::auto_pr::Choice {
+            on: p.no_pipeline.then_some(false),
+            auto_merge: p.auto_merge.filter(|on| !on),
+            resolve_conflicts: p.resolve_conflicts.filter(|on| !on),
+        };
+        if !turned_off.is_empty() {
             entry = index::update_session(&entry.id, |session| {
-                session.auto_pr.on = Some(false);
+                session.auto_pr = session.auto_pr.with(turned_off);
                 Ok(session.clone())
             })
             .map_err(ControlError::internal)?;
@@ -2986,9 +3195,9 @@ impl ControlService {
         let pipeline_default = settings.as_ref().is_some_and(|settings| settings.enabled && (settings.auto_merge == Some(true) || settings.resolve_conflicts == Some(true) || settings.trial_at_start(false)));
         // The project says which new sessions start in Trial.
         let trial = settings.as_ref().filter(|settings| settings.in_trial()).map(|settings| settings.trial_at_start(issue.is_some()));
-        let switches = crate::issue_pipeline::Switches { auto_merge: p.auto_merge, resolve_conflicts: p.resolve_conflicts, trial, fix_checks: None, standby: false };
+        let switches = crate::issue_pipeline::Switches { auto_merge: p.auto_merge, resolve_conflicts: p.resolve_conflicts, trial, fix_checks: None, standby: false, issue_kind: None };
         // A worker hands its result to its lead, not to a pipeline of its own.
-        if (issue.is_some() || p.auto_merge.is_some() || p.resolve_conflicts.is_some() || pipeline_default) && !p.no_pipeline && !p.report && !jira_issue {
+        if (issue.is_some() || asks_for_run || pipeline_default) && !p.no_pipeline && !p.report && !jira_issue {
             match self.start_pipeline(&entry.id, &tab.id, switches, issue.as_ref().and_then(|issue| issue.body.as_deref()), &pipeline_actor(&caller_params["caller"])) {
                 Ok((started, brief)) => {
                     prompt = format!("{prompt}\n\n{brief}");
@@ -3150,6 +3359,22 @@ impl ControlService {
         Ok(json!({"sessionId": target.session.id, "tabId": target.tab.id, "events": events}))
     }
 
+    /// For a wait that asked for it (`withReply`): what the agent said when its turn ended, so that the one who waited
+    /// need not ask again. `share` tabs answer the same call.
+    fn add_reply(&self, answer: &mut Value, end: WaitEnd, params: &Value, target: &Target, share: usize) {
+        const LIMIT: usize = 12_000;
+        if params["withReply"] != true || !matches!(end, WaitEnd::Stop | WaitEnd::Stopped) {
+            return;
+        }
+        let Ok(events) = self.manager.load_events(&target.session.id, &target.tab.id) else { return };
+        if let Some((reply, more)) = crate::worker_report::last_reply(&events, LIMIT / share.max(1)) {
+            answer["reply"] = json!(reply);
+            if more {
+                answer["replyShortened"] = json!(true);
+            }
+        }
+    }
+
     fn wait(&self, params: Value) -> Result<Value, ControlError> {
         if params.get("childrenOf").is_some() {
             return self.wait_children(params);
@@ -3178,6 +3403,7 @@ impl ControlService {
                 if let WaitEnd::Recovery(kind) = end {
                     result["recovery"] = json!(kind);
                 }
+                self.add_reply(&mut result, end, &params, &target, 1);
                 return Ok(result);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -3317,6 +3543,7 @@ impl ControlService {
                             if let WaitEnd::Recovery(kind) = end {
                                 entry["recovery"] = json!(kind);
                             }
+                            self.add_reply(&mut entry, end, &params, &targets[i], targets.len());
                         }
                         entry
                     })
@@ -4403,7 +4630,7 @@ fn runtime_read(command: &str, params: &Value) -> bool {
     if let Some(method) = command.strip_prefix("runtime.session.") {
         return match method {
             // `memoryView` and `memoryLook` record edits found outside the app: not reads.
-            "bots" => matches!(params["operation"].as_str(), Some("list" | "get" | "templates" | "roleRead" | "spentToday" | "memoryText" | "roleDiff" | "items" | "item" | "needsYou")),
+            "bots" => matches!(params["operation"].as_str(), Some("list" | "get" | "templates" | "roleRead" | "spentToday" | "memoryText" | "roleDiff" | "items" | "item" | "needsYou" | "checkinsList" | "fixes")),
             "list" | "log" | "automations" | "automationRuns" | "automationIssues" | "paneAgents" | "resourceOverview" | "resourceSample" | "usage" | "quotaPace"
             | "activity" | "events" | "eventsTail" | "eventsOpen" | "eventsChunk" | "eventsClose" | "status" | "pane" | "queued" | "rowStatuses" | "accountSupport" => true,
             // `questions` answers pending requests and `heldQueue` sends to an idle tab: neither is a read.
@@ -4613,6 +4840,7 @@ struct Caller {
 const READ_ONLY_COMMANDS: &[&str] = &[
     "status",
     "config.show",
+    "setup.status",
     "quota.pace",
     "projects.list",
     "sessions.list",
@@ -4648,6 +4876,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "runs.show",
     "bots.list",
     "bots.show",
+    "bots.fixes.list",
     "automations.list",
     "automations.show",
     "automations.runs",
@@ -4703,10 +4932,16 @@ const BOT_SELF_SERVICE_COMMANDS: &[&str] = &[
     "bots.tell",
     "bots.handoffs",
     "bots.suggest",
+    "bots.fixes.log",
+    "bots.fixes.list",
     "bots.post",
     "bots.reply",
     "bots.message",
     "bots.dutyOff",
+    "bots.checkins.add",
+    "bots.checkins.list",
+    "bots.checkins.run",
+    "bots.checkins.cancel",
     "bots.pause",
     "bots.pauseAll",
 ];
@@ -5773,6 +6008,34 @@ impl Caller {
     }
 }
 
+/// The parameter with which a server with full control (`terminalx mcp --full`) marks each request it sends.
+pub(crate) const FULL_CONTROL: &str = "fullControl";
+
+/// Whether this runtime started process `pid` or what it came from: a
+/// terminal, an agent of a chat, or anything of theirs. What a terminal let go
+/// is told too, on every system. What a chat's agent let go is told on macOS,
+/// and on Linux where TerminalX runs in a systemd unit of its own; elsewhere
+/// nothing the system keeps leads back to the agent.
+fn runs_below_this_app(pid: i32) -> bool {
+    use crate::serve_cli::consent;
+    #[cfg(windows)]
+    let Ok(pid) = u32::try_from(pid) else { return true };
+    #[cfg(windows)]
+    let runtime = std::process::id();
+    // SAFETY: getpid has no preconditions.
+    #[cfg(unix)]
+    let runtime = unsafe { libc::getpid() };
+    consent::judge(pid, runtime, &consent::runtime_terminals(runtime)).is_some() || consent::left_behind_by(runtime, pid)
+}
+
+/// Whether process `pid` still runs. One that has gone can no longer be placed.
+fn process_runs(pid: i32) -> bool {
+    #[cfg(unix)]
+    return crate::serve_cli::consent::alive(pid);
+    #[cfg(windows)]
+    return u32::try_from(pid).is_ok_and(crate::win::process::is_running);
+}
+
 /// A command whose sender had exited, or could no longer be read, when it was looked at.
 fn gone() -> ControlError {
     ControlError::new(
@@ -6199,6 +6462,18 @@ fn target_from_session(session: SessionEntry) -> Result<Target, ControlError> {
     Ok(Target { session, tab })
 }
 
+/// The agent for a session nobody named one for: the one this person last chose in TerminalX if it can run, or else
+/// the first that can.
+fn usual_agent(preferences: &std::collections::BTreeMap<String, Value>, offered: &[crate::harness::HarnessInfo]) -> Option<String> {
+    let runs = |id: &str| offered.iter().any(|harness| harness.available && harness.id == id);
+    preferences
+        .get("lastAgent")
+        .and_then(Value::as_str)
+        .filter(|id| preferences.get("lastAgentChosen").and_then(Value::as_bool) == Some(true) && runs(id))
+        .or_else(|| offered.iter().find(|harness| harness.available).map(|harness| harness.id.as_str()))
+        .map(str::to_owned)
+}
+
 /// Why `wait` returns before its timeout (#668).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WaitEnd {
@@ -6466,6 +6741,40 @@ mod tests {
         (ControlService::headless(sink.clone(), manager, endpoint, "test".into()), sink)
     }
 
+    /// A process this one has nothing to do with.
+    fn an_app_outside() -> i32 {
+        #[cfg(target_os = "macos")]
+        return crate::serve_cli::consent::tests::started_by_the_system()[0];
+        #[cfg(windows)]
+        return crate::win::process::processes().unwrap().into_iter().find(|entry| entry.pid == std::process::id()).unwrap().parent as i32;
+        // The tests themselves may run in a TerminalX tab: not their own parent, then, but the first process.
+        #[cfg(not(any(target_os = "macos", windows)))]
+        return 1;
+    }
+
+    #[test]
+    fn a_server_with_full_control_gets_nothing_below_this_app_and_its_answer_outside_it() {
+        let _home = crate::store::temp_home();
+        let (service, _sink) = headless_service();
+        let ask = |pid: i32, params: Value| {
+            crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(pid)));
+            let response = service.handle(ControlRequest { id: "r".into(), token: String::new(), command: "projects.list".into(), params });
+            crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+            response.error.map(|error| error.code)
+        };
+        let marked = || json!({ FULL_CONTROL: true });
+        assert_eq!(ask(an_app_outside(), marked()), None);
+        // Started as the agent of a chat is: by the runtime itself, in no terminal, and listed nowhere.
+        let (program, args): (_, &[&str]) = if cfg!(windows) { ("ping", &["-n", "60", "127.0.0.1"]) } else { ("sleep", &["60"]) };
+        let mut process = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = process.id() as i32;
+        assert_eq!(ask(pid, marked()).as_deref(), Some("forbidden"));
+        assert_eq!(ask(pid, json!({})), None, "what is not such a server is held to its own limits, as before");
+        process.kill().unwrap();
+        process.wait().unwrap();
+        assert_eq!(ask(pid, marked()).as_deref(), Some("forbidden"), "one that is gone cannot be placed");
+    }
+
     #[cfg(unix)]
     #[test]
     fn computer_selection_routes_require_owner_exact_conversation_and_supported_target() {
@@ -6610,7 +6919,7 @@ mod tests {
         crate::worker_report::expect(&session.id, "another-tab").unwrap();
         assert!(!crate::worker_report::expected("a-session-that-is-gone", "t"), "a deleted session's tabs are dropped");
         // Nor an agent or engine whose turn ends nobody hears, which could never be reminded.
-        for switch in [json!({"issue": "433"}), json!({"autoMerge": true}), json!({"resolveConflicts": false}), json!({"experimentalCodexStdio": true}), json!({"agent": "opencode"}), json!({"agent": "cursor"})] {
+        for switch in [json!({"issue": "433"}), json!({"autoMerge": true}), json!({"resolveConflicts": true}), json!({"experimentalCodexStdio": true}), json!({"agent": "opencode"}), json!({"agent": "cursor"})] {
             let mut params = json!({"project": project.path, "agent": "codex", "prompt": "go", "useWorktree": true, "report": true});
             params.as_object_mut().unwrap().extend(switch.as_object().unwrap().clone());
             let refused = service.execute("sessions.create", params, "r6").unwrap_err();
@@ -7413,6 +7722,33 @@ mod tests {
         assert_eq!(ask("bots.memory.list", json!({"bot": "argus"})).unwrap_err().code, "forbidden");
         assert_eq!(ask("bots.memory.list", json!({"caller": claim})).unwrap()["bot"], id.as_str());
         crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+        service.manager.terminals().kill(&chat.tabs[0].pane_id());
+        let _ = std::process::Command::new("pkill").args(["-f", &format!("^sleep {marker}$")]).status();
+    }
+
+    /// What a terminal's program let go for good, in a session of its own and
+    /// as another program, is in no tab any more, and still gets nothing as a
+    /// server with full control: its coalition tells on macOS, and on Linux
+    /// the terminal's supervisor, to which it comes.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn what_a_terminal_let_go_gets_nothing_as_a_server_with_full_control() {
+        let marker = format!("84.{}", std::process::id());
+        let script = format!("/bin/sh -c '/usr/bin/perl -e \"use POSIX; exit if fork; POSIX::setsid(); exit if fork; exec q(sleep), q({marker})\"; sleep 60'");
+        let (_home, service, _sink, _id, chat, _owners, pid) = bot_with_a_process(&script, &marker);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !matches!(service.manager.session_of_process(pid), Ok(None)) {
+            assert!(std::time::Instant::now() < deadline, "it did not let go");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let ask = |params: Value| {
+            crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(pid)));
+            let response = service.handle(ControlRequest { id: "r".into(), token: String::new(), command: "projects.list".into(), params });
+            crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+            response.error.map(|error| error.code)
+        };
+        assert_eq!(ask(json!({ FULL_CONTROL: true })).as_deref(), Some("forbidden"));
+        assert_eq!(ask(json!({})), None);
         service.manager.terminals().kill(&chat.tabs[0].pane_id());
         let _ = std::process::Command::new("pkill").args(["-f", &format!("^sleep {marker}$")]).status();
     }
@@ -10148,6 +10484,20 @@ mod tests {
     }
 
     #[test]
+    fn a_session_nobody_named_an_agent_for_gets_the_last_chosen_one_that_can_run() {
+        let agent = |id: &str, available: bool| -> crate::harness::HarnessInfo {
+            serde_json::from_value(json!({"id": id, "name": id, "binary": id, "available": available, "installHint": "", "installUrl": "",
+                "caps": serde_json::to_value(crate::harness::Capabilities::default()).unwrap()})).unwrap()
+        };
+        let offered = [agent("gemini", false), agent("claude", true), agent("codex", true)];
+        let prefs = |last: &str, chosen: bool| std::collections::BTreeMap::from([("lastAgent".to_string(), json!(last)), ("lastAgentChosen".to_string(), json!(chosen))]);
+        for (last, chosen, expected) in [("codex", true, "codex"), ("codex", false, "claude"), ("gemini", true, "claude"), ("", true, "claude")] {
+            assert_eq!(usual_agent(&prefs(last, chosen), &offered).as_deref(), Some(expected), "{last} {chosen}");
+        }
+        assert_eq!(usual_agent(&prefs("codex", true), &offered[..1]), None);
+    }
+
+    #[test]
     fn wait_says_permission_only_for_a_request_someone_can_answer() {
         let view = |status, asks, recovery, queued, running| WaitView { status, asks, recovery, queued, running };
         let failed = Some(RecoveryKind::Failed);
@@ -10972,6 +11322,8 @@ mod bot_handoffs;
 // A bot's suggestions from the command line (PRO-477).
 #[path = "control_bot_suggestions.rs"]
 mod bot_suggestions;
+#[path = "control_bot_fixes.rs"]
+mod bot_fixes;
 
 // Bots' posts on GitHub and Linear from the command line (PRO-480).
 #[path = "control_bot_channels.rs"]

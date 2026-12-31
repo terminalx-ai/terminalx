@@ -28,7 +28,7 @@
   "experimental.worktreeFromRemoteMain": "New workspaces start from the newest main on the remote, so they meet fewer merge conflicts.",
   "externalMcp.allowCloud": "Connected apps can also work in your cloud VMs.",
   "externalMcp.allowPairedMachines": "Connected apps can also work on the machines paired with this one.",
-  "externalMcp.enabled": "ChatGPT, Cursor, Claude Desktop and others can connect to TerminalX on this computer, with a one-time code or a token from here.",
+  "externalMcp.enabled": "Apps on the web need it, and “Connect an app” turns it on for them. Each one signs in, and you let it in here.",
   "externalMcp.port": "From 1024 to 65535; 7742 unless you change it.",
   "externalMcp.publicUrl": "Only for an app that runs elsewhere: the https:// address of your own tunnel.",
   "externalMcp.readOnly": "Connected apps can read projects, sessions, changes and terminals, and nothing more.",

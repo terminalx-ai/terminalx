@@ -98,7 +98,7 @@ try {
     });
     checks["a one-line subtitle"] = await settings.locator("#settings-section-subtitle").evaluate((node) => node.textContent.length > 10 && getComputedStyle(node).fontSize === "13px" && node.getBoundingClientRect().height <= 22);
 
-    // Rows: titled cards with hairline dividers between non-last rows, ~ path, one “…” shown on hover only.
+    // Rows: titled groups with no frame, hairlines between non-last rows, ~ path, one “…” shown on hover only.
     const rows = settings.locator('[data-setting-id^="general."]');
     checks["no row shows two “…” menus"] = (await rows.evaluateAll((nodes) => nodes.every((node) => node.querySelectorAll('button[aria-label^="Actions for"]').length <= 1)));
     await shoot("09.02-general");
@@ -112,8 +112,8 @@ try {
       const hasDivider = getComputedStyle(node).borderBottomWidth === "1px" || getComputedStyle(node).borderTopWidth === "1px";
       const lastHasNoBottomDivider = !!last && getComputedStyle(last).borderBottomWidth === "0px";
       return !!card
-        && getComputedStyle(card).borderTopWidth === "1px"
-        && parseFloat(getComputedStyle(card).borderTopLeftRadius) >= 12
+        && getComputedStyle(card).borderTopWidth === "0px"
+        && getComputedStyle(card).backgroundColor === "rgba(0, 0, 0, 0)"
         && hasDivider
         && lastHasNoBottomDivider
         && parseFloat(getComputedStyle(inner).paddingTop) >= 12;
@@ -165,7 +165,7 @@ try {
       const boxes = items.map((item) => item.getBoundingClientRect());
       return boxes.length === 2 && boxes.every((box) => box.width > 0 && box.height > 0) && Math.abs(boxes[0].top - boxes[1].top) <= 2;
     });
-    checks["Reset is outlined"] = await reset.evaluate((node) => getComputedStyle(node).boxShadow !== "none" || getComputedStyle(node).borderTopWidth !== "0px");
+    checks["Reset is filled, as what can be pressed is"] = await reset.evaluate((node) => getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)");
     await shoot("09.32-where-this-value-comes-from");
     await page.keyboard.press("Escape");
     checks["no badge legend beside Layered configuration"] = await editor.getByRole("region", { name: "Badges" }).count() === 0;

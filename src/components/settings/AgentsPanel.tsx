@@ -229,7 +229,7 @@ function AgentTab({ harness, checkRun, readiness, onLogin }: {
   if (takesApiKey(harness.id)) return <KeyedAgent harness={harness} checkRun={checkRun} readiness={value} checking={checking} refresh={readiness?.refresh} recheck={recheck} onLogin={onLogin} />;
   const custom = isCustomAgent(harness.id);
   return <div className="mt-2 flex flex-col gap-5">
-    <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+    <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl">
       <StatusLine dot={value?.state === "ready" ? "ok" : checking ? "busy" : "off"} onRefresh={recheck} refreshing={checking}>
         {checking ? "Checking…" : custom ? CUSTOM_BADGES[value?.state ?? "unknown"] : BADGES[value?.state ?? "unknown"]}
       </StatusLine>
@@ -257,7 +257,7 @@ function AgentFiles({ harness, onChanged }: { harness: HarnessInfo; onChanged: (
   return (
     <section aria-label="Program and settings file" data-testid="agent-files">
       <h4 className="mb-2 text-xs font-medium text-foreground">Program and settings file</h4>
-      <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+      <div className="tx-quiet overflow-hidden rounded-xl">
         <RegisteredSetting setting="agents.executable" instance={harness.id}>
           <div><AgentExecutableRow harness={harness.id} agentName={harness.name} onChanged={onChanged} inCard /></div>
         </RegisteredSetting>
@@ -429,7 +429,7 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
             <ChoiceCard selected={chosen === "subscription"} icon={<SquareTerminal />} title={subscription.title} hint={subscription.hint} disabled={!!busy} onSelect={() => void choose("subscription")} />
             <ChoiceCard selected={chosen === "api_key"} icon={<KeyRound />} title="API key" hint={status?.variable ?? "ANTHROPIC_API_KEY"} disabled={!!busy} onSelect={() => void choose("api_key")} />
           </div>
-          {chosen === "api_key" && <div className="mt-3 rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5">
+          {chosen === "api_key" && <div className="tx-quiet mt-3 rounded-xl px-4 py-3.5">
             <div className="mb-1.5 flex items-center text-xs font-medium text-foreground">
               {KEY_LABEL[harness.id]}
               <GetKey harness={harness.id} label="Get a key" />
@@ -444,7 +444,7 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
     </section>
 
     <div>
-      <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+      <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl">
         <StatusLine dot={dot} onRefresh={() => { recheck(); if (usingKey) void verify(); }} refreshing={checking || busy === "verify"}>{statusLine}</StatusLine>
         <Details rows={[
           ["Version", readiness?.version ? <VersionLine harness={harness.id} version={readiness.version} /> : null],
@@ -495,7 +495,7 @@ function KeyField({ harness, status, busy, onSave, onRemove }: {
   useSettingsLeaveGuard(!saved && Boolean(draft.trim()));
   if (saved) {
     return <div className="flex gap-2">
-      <div aria-label={`Saved ${KEY_LABEL[harness.id]}`} className="flex h-8 min-w-0 flex-1 items-center rounded-md border border-hairline bg-card px-2.5">
+      <div aria-label={`Saved ${KEY_LABEL[harness.id]}`} className="tx-quiet flex h-8 min-w-0 flex-1 items-center rounded-md px-2.5">
         <span className="truncate font-mono text-xs">{saved.masked}</span>
       </div>
       <span className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-muted px-3 text-xs text-add"><Check className="size-3.5" />Saved</span>
@@ -572,7 +572,7 @@ function CodexChoice({ harness, status, readiness, chosen, usingKey, onChoose, b
   const verified = status?.mode === "api_key" && status.saved && status.verified?.ok;
   return <>
     <h4 className="mb-2 text-xs font-medium text-foreground">Sign-in</h4>
-    <div role="radiogroup" aria-label={`${harness.name} sign-in`} className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+    <div role="radiogroup" aria-label={`${harness.name} sign-in`} className="tx-quiet overflow-hidden rounded-xl">
       <button type="button" role="radio" aria-checked={chosen === "subscription"} disabled={!!busy} onClick={() => onChoose("subscription")}
         className="flex h-11 w-full items-center gap-2.5 border-b border-hairline px-4 text-left text-xs transition-colors outline-none hover:bg-veil-raised/40 focus-visible:bg-veil-card">
         <Radio on={chosen === "subscription"} /><span className="font-medium text-foreground">ChatGPT</span>{account && <span className="truncate text-xs text-muted-foreground">{account}</span>}

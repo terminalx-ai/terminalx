@@ -37,6 +37,11 @@ describe("page system", () => {
     expect(screen.getByRole("button", { name: "Reset" })).toBeTruthy();
   });
 
+  it("puts the search on the ground that draws its edge under strong contrast", () => {
+    render(<Toolbar search="" onSearch={() => {}} />);
+    expect(screen.getByRole("searchbox").closest("label")?.className).toContain("tx-search");
+  });
+
   it("clears a search with Escape and takes a filter off from its chip", () => {
     const search = vi.fn();
     const remove = vi.fn();

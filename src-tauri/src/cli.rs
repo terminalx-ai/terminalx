@@ -69,6 +69,7 @@ Usage:
   terminalx projects add FOLDER [--json]
   terminalx projects remove PROJECT [--json]
   terminalx config show [--project PROJECT] [--json]
+  terminalx setup status [--project PATH] [--md|--json]
   terminalx sessions list [--project PROJECT|--quick] [--archived] [--json]
   terminalx sessions list --worktree WORKTREE [--project PROJECT] [--json]
   terminalx sessions list --children-of SESSION [--json]
@@ -193,6 +194,10 @@ Usage:
   terminalx bots memory list [--bot BOT] [--place PLACE] [--json]
   terminalx bots memory tidy --plan JSON [--bot BOT] [--json]
   terminalx bots suggest --title TITLE --why TEXT [--json]
+  terminalx bots fix log --title TITLE --summary TEXT [--project PROJECT] [--minutes N] [--diff-file PATH] [--file PATH]... [--pr-url URL] [--bot BOT] [--json]
+  terminalx bots fixes list [--state STATE] [--project PROJECT] [--all] [--json]
+  terminalx bots fixes dismiss ID [--json]
+  terminalx bots fixes apply ID [--pr-url URL] [--mark-applied] [--json]
   terminalx bots items list [--all] [--bot BOT] [--json]
   terminalx bots items show ITEM [--bot BOT] [--json]
   terminalx bots items add --title TITLE [--summary TEXT] [--done "TEXT | HOW"]... [--start] [--asked-by WHO] [--json]
@@ -212,6 +217,10 @@ Usage:
   terminalx bots reply --text TEXT [--json]
   terminalx bots message BOT TEXT [--kind handoff|question|status] [--json]
   terminalx bots duty-off DUTY [--bot BOT] [--json]
+  terminalx bots checkins add --title TITLE --prompt PROMPT --every DURATION --times N [--session SESSION] [--bot BOT] [--json]
+  terminalx bots checkins list [--bot BOT] [--session SESSION] [--all] [--json]
+  terminalx bots checkins run ID [--bot BOT] [--json]
+  terminalx bots checkins cancel ID [--bot BOT] [--json]
   terminalx automations list [--project PROJECT] [--include-duties] [--json]
   terminalx automations show AUTOMATION [--json]
   terminalx automations runs AUTOMATION [--limit N] [--json]
@@ -274,6 +283,11 @@ pub(crate) enum Action {
     },
     /// Runs here, with or without the app.
     Prove(crate::prove::Asked),
+    /// Inspects repository setup status as Markdown or JSON.
+    SetupStatus {
+        project: Option<String>,
+        markdown: bool,
+    },
     VmRecipeDoctor {
         recipe_id: String,
         repo_path: Option<String>,
@@ -417,6 +431,7 @@ fn execute(args: &[String], out: &mut Output) -> (i32, io::Result<()>) {
             (0, written)
         }
         Action::Prove(asked) => prove(out, parsed.json, asked),
+        Action::SetupStatus { project, markdown } => setup_status(out, parsed.json, markdown, project),
         Action::VmRecipeDoctor {
             recipe_id,
             repo_path,
@@ -534,6 +549,89 @@ fn prove(out: &mut Output, json_output: bool, asked: crate::prove::Asked) -> (i3
         Ok(proof) => emit(out.stdout, &proof.text()),
     };
     (code, written)
+}
+
+fn setup_status(
+    out: &mut Output,
+    json_output: bool,
+    markdown: bool,
+    project: Option<String>,
+) -> (i32, io::Result<()>) {
+    let want_md = markdown || !json_output;
+    let project_param = project.as_ref().map(|raw| {
+        let candidate = Path::new(raw);
+        if candidate.is_dir() {
+            std::path::absolute(candidate)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| raw.clone())
+        } else {
+            raw.clone()
+        }
+    });
+    let format = if want_md { "md" } else { "json" };
+    if let Ok(response) = control::call(
+        "setup.status",
+        json!({"project": project_param, "format": format}),
+        Duration::from_secs(30),
+    ) {
+        if response.ok {
+            let written = if json_output {
+                print_response(out, &response, true)
+            } else if let Some(md) = response
+                .result
+                .as_ref()
+                .and_then(|value| value.get("markdown"))
+                .and_then(Value::as_str)
+            {
+                emit(out.stdout, md.strip_suffix('\n').unwrap_or(md))
+            } else {
+                print_response(out, &response, false)
+            };
+            return (0, written);
+        }
+        return (1, print_response(out, &response, json_output));
+    }
+
+    // Standalone fallback when the desktop app is not running.
+    let dir = match project {
+        Some(raw) => match std::path::absolute(&raw) {
+            Ok(abs) => abs,
+            Err(error) => {
+                return (
+                    1,
+                    print_error(out, invalid(format!("Cannot resolve {raw}: {error}")), json_output),
+                );
+            }
+        },
+        None => match std::env::current_dir() {
+            Ok(cwd) => cwd,
+            Err(error) => {
+                return (
+                    1,
+                    print_error(out, ControlError::invalid(format!("Could not determine current directory: {error}")), json_output),
+                );
+            }
+        },
+    };
+    if !dir.is_dir() {
+        return (
+            1,
+            print_error(
+                out,
+                ControlError::not_found(format!("No project directory found at {}.", dir.display())),
+                json_output,
+            ),
+        );
+    }
+    let report = crate::repo_setup::inspect(&dir);
+    let written = if json_output {
+        let payload = serde_json::to_value(&report).unwrap_or(Value::Null);
+        print_response(out, &ControlResponse::success("local", payload), true)
+    } else {
+        let md = crate::repo_setup::format_markdown(&report);
+        emit(out.stdout, md.strip_suffix('\n').unwrap_or(&md))
+    };
+    (0, written)
 }
 
 /// `wait` on several local sessions or tabs: one call the runtime answers
@@ -716,6 +814,16 @@ fn parse_with_stdin(
             expect_word(&mut tokens, "show", "config")?;
             let project = tokens.option("--project")?;
             rpc("config.show", json!({"project": project}), &mut tokens)
+        }
+        "setup" => {
+            expect_word(&mut tokens, "status", "setup")?;
+            let project = tokens.option("--project")?;
+            let markdown = tokens.flag("--md")?;
+            if markdown && json {
+                return Err(invalid("Choose --md or --json, not both."));
+            }
+            tokens.finish()?;
+            Ok(Action::SetupStatus { project, markdown })
         }
         #[cfg(all(feature = "desktop", unix))]
         "ssh-proxy" => {
@@ -1879,7 +1987,7 @@ fn parse_pipelines(tokens: &mut Tokens) -> Result<Action, ControlError> {
 /// slug, id or name. The app answers `bots_off` while Settings → Experimental
 /// → Bots is off.
 fn parse_bots(tokens: &mut Tokens) -> Result<Action, ControlError> {
-    const COMMANDS: &str = "list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, handoff, tell, handoffs, suggest, post, reply, message or duty-off";
+    const COMMANDS: &str = "list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, checkins, handoff, tell, handoffs, suggest, fix, fixes, post, reply, message or duty-off";
     let command = tokens.required_front(&format!("bots command ({COMMANDS})"))?;
     let said = |tokens: &mut Tokens, option: &str, what: &str| -> Result<String, ControlError> {
         match tokens.option(option)? {
@@ -1921,8 +2029,10 @@ fn parse_bots(tokens: &mut Tokens) -> Result<Action, ControlError> {
         }
         "memory" => parse_bot_memory(tokens),
         "items" => parse_bot_items(tokens),
+        "checkins" => parse_bot_checkins(tokens),
         "handoff" | "tell" | "handoffs" => parse_bot_handoffs(&command, tokens),
         "suggest" => parse_bot_suggest(tokens),
+        "fix" | "fixes" => parse_bot_fixes(tokens),
         "post" | "reply" => parse_bot_channels(&command, tokens),
         // From a bot's own chat or duty run (PRO-472): a hand-off, a question or a status for another bot.
         "message" => {
@@ -2167,6 +2277,80 @@ fn parse_bot_items(tokens: &mut Tokens) -> Result<Action, ControlError> {
     rpc(&format!("bots.items.{action}"), params, tokens)
 }
 
+/// Bounded, self-scheduled bot check-ins (`terminalx bots checkins …`).
+fn parse_bot_checkins(tokens: &mut Tokens) -> Result<Action, ControlError> {
+    const CHECKIN_COMMANDS: &str = "add, list, run or cancel";
+    let action = tokens.required_front(&format!("bots checkins command ({CHECKIN_COMMANDS})"))?;
+    let mut params = json!({});
+    if let Some(bot) = tokens.option("--bot")? {
+        params["bot"] = json!(bot);
+    }
+    if let Some(caller) = calling_session() {
+        params["caller"] = caller;
+    }
+    match action.as_str() {
+        "add" => {
+            match tokens.option("--title")? {
+                Some(title) if !title.trim().is_empty() => params["title"] = json!(title),
+                _ => return Err(invalid("bots checkins add needs --title TITLE.")),
+            }
+            match tokens.option("--prompt")? {
+                Some(prompt) if !prompt.trim().is_empty() => params["prompt"] = json!(prompt),
+                _ => return Err(invalid("bots checkins add needs --prompt PROMPT.")),
+            }
+            match tokens.option("--every")? {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let secs = crate::bots::checkins::parse_every(&raw).map_err(|error| invalid(error.to_string()))?;
+                    params["every"] = json!(raw);
+                    params["everySeconds"] = json!(secs);
+                }
+                _ => return Err(invalid("bots checkins add needs --every DURATION (such as 5m or 1h).")),
+            }
+            match tokens.option("--times")? {
+                Some(raw) => {
+                    let times: u32 = raw
+                        .trim()
+                        .parse()
+                        .ok()
+                        .filter(|n| (crate::bots::checkins::MIN_TIMES..=crate::bots::checkins::MAX_TIMES).contains(n))
+                        .ok_or_else(|| {
+                            invalid(format!(
+                                "--times must be a whole number between {} and {}.",
+                                crate::bots::checkins::MIN_TIMES,
+                                crate::bots::checkins::MAX_TIMES
+                            ))
+                        })?;
+                    params["times"] = json!(times);
+                }
+                None => return Err(invalid("bots checkins add needs --times N.")),
+            }
+            if let Some(session) = tokens.option("--session")? {
+                params["session"] = json!(session);
+            }
+            if tokens.flag("--notify-chat-apps")? {
+                params["silentOnChatApps"] = json!(false);
+            }
+        }
+        "list" => {
+            if let Some(session) = tokens.option("--session")? {
+                params["session"] = json!(session);
+            }
+            if tokens.flag("--all")? {
+                params["all"] = json!(true);
+            }
+        }
+        "run" | "cancel" => {
+            let id = tokens.required_front("check-in id")?;
+            if id.trim().is_empty() {
+                return Err(invalid(format!("bots checkins {action} needs a check-in id.")));
+            }
+            params["id"] = json!(id);
+        }
+        other => return Err(invalid(format!("Unknown bots checkins command {other}. Use {CHECKIN_COMMANDS}."))),
+    }
+    rpc(&format!("bots.checkins.{action}"), params, tokens)
+}
+
 
 /// A bot's suggestion (PRO-477): work it proposes, which changes nothing
 /// until its owner presses Start on its Home tab. Only from one of the bot's
@@ -2183,6 +2367,94 @@ fn parse_bot_suggest(tokens: &mut Tokens) -> Result<Action, ControlError> {
         }
     }
     rpc("bots.suggest", params, tokens)
+}
+
+/// Recurring friction and suggested fixes logged by bots:
+/// `bots fix log`, `bots fixes list`, `bots fixes dismiss`, `bots fixes apply`.
+fn parse_bot_fixes(tokens: &mut Tokens) -> Result<Action, ControlError> {
+    const FIX_COMMANDS: &str = "log, list, dismiss or apply";
+    let action = tokens.required_front(&format!("bots fixes command ({FIX_COMMANDS})"))?;
+    let mut params = json!({});
+    if let Some(caller) = calling_session() {
+        params["caller"] = caller;
+    }
+    match action.as_str() {
+        "log" => {
+            for (option, key, what) in [
+                ("--title", "title", "what to fix, in one line"),
+                ("--summary", "summary", "one-sentence summary"),
+            ] {
+                match tokens.option(option)? {
+                    Some(value) if !value.trim().is_empty() => params[key] = json!(value),
+                    _ => return Err(invalid(format!("bots fix log needs {option} TEXT: {what}."))),
+                }
+            }
+            for (option, key) in [
+                ("--project", "project"),
+                ("--pr-url", "prUrl"),
+                ("--bot", "bot"),
+                ("--state", "state"),
+            ] {
+                if let Some(value) = tokens.option(option)? {
+                    params[key] = json!(value);
+                }
+            }
+            if let Some(minutes) = tokens.option("--minutes")? {
+                let value: u64 = minutes
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| invalid("--minutes is a positive whole number of minutes."))?;
+                params["minutes"] = json!(value);
+            }
+            if let Some(diff_file) = tokens.option("--diff-file")? {
+                let diff = std::fs::read_to_string(&diff_file)
+                    .map_err(|error| invalid(format!("Could not read --diff-file {diff_file}: {error}")))?;
+                params["diff"] = json!(diff);
+            }
+            let files = tokens.options("--file")?;
+            if !files.is_empty() {
+                params["files"] = json!(files);
+            }
+            rpc("bots.fixes.log", params, tokens)
+        }
+        "list" => {
+            if let Some(state) = tokens.option("--state")? {
+                params["state"] = json!(state);
+            }
+            if let Some(project) = tokens.option("--project")? {
+                params["project"] = json!(project);
+            }
+            if tokens.flag("--all")? {
+                params["all"] = json!(true);
+            }
+            rpc("bots.fixes.list", params, tokens)
+        }
+        "dismiss" => {
+            let id = tokens.required_front("fix id")?;
+            if id.trim().is_empty() {
+                return Err(invalid("bots fixes dismiss needs the fix id."));
+            }
+            params["id"] = json!(id);
+            rpc("bots.fixes.dismiss", params, tokens)
+        }
+        "apply" => {
+            if let Some(pr_url) = tokens.option("--pr-url")? {
+                params["prUrl"] = json!(pr_url);
+            }
+            if tokens.flag("--mark-applied")? {
+                params["markApplied"] = json!(true);
+            }
+            let id = tokens.required_front("fix id")?;
+            if id.trim().is_empty() {
+                return Err(invalid("bots fixes apply needs the fix id."));
+            }
+            params["id"] = json!(id);
+            rpc("bots.fixes.apply", params, tokens)
+        }
+        other => Err(invalid(format!("Unknown bots fixes command {other}. Use {FIX_COMMANDS}."))),
+    }
 }
 
 /// A bot's memory (PRO-470): one dated note per line. From a bot's own chat
@@ -3128,7 +3400,43 @@ mod tests {
         assert_eq!(inside[4], json!({"bot": "atlas", "caller": caller}));
         assert_eq!(inside[5], json!({"bot": "atlas", "caller": caller}));
         assert_eq!(inside[6], json!({"role": "cto", "name": "Echo", "caller": caller}));
-        assert!(parse(&args(&["bots", "hire"])).unwrap_err().message.contains("Use list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, handoff, tell, handoffs, suggest, post, reply, message or duty-off"));
+        assert!(parse(&args(&["bots", "hire"])).unwrap_err().message.contains("Use list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, checkins, handoff, tell, handoffs, suggest, fix, fixes, post, reply, message or duty-off"));
+        assert_eq!(
+            rpc_of(&["bots", "fix", "log", "--title", "Cache cargo target", "--summary", "Fresh worktrees rebuild everything.", "--project", "terminalx", "--minutes", "12", "--json"]),
+            ("bots.fixes.log".into(), json!({"title": "Cache cargo target", "summary": "Fresh worktrees rebuild everything.", "project": "terminalx", "minutes": 12}), short)
+        );
+        assert_eq!(
+            rpc_of(&["bots", "fixes", "list", "--state", "needs_you", "--json"]),
+            ("bots.fixes.list".into(), json!({"state": "needs_you"}), short)
+        );
+        assert_eq!(
+            rpc_of(&["bots", "fixes", "dismiss", "fix-123"]),
+            ("bots.fixes.dismiss".into(), json!({"id": "fix-123"}), short)
+        );
+        assert_eq!(
+            rpc_of(&["bots", "fixes", "apply", "fix-123", "--pr-url", "https://github.com/acme/repo/pull/1", "--mark-applied"]),
+            ("bots.fixes.apply".into(), json!({"id": "fix-123", "prUrl": "https://github.com/acme/repo/pull/1", "markApplied": true}), short)
+        );
+        assert_eq!(
+            rpc_of(&["bots", "checkins", "add", "--title", "Check CI", "--prompt", "Check PR #12", "--every", "5m", "--times", "3", "--session", "s1", "--json"]),
+            ("bots.checkins.add".into(), json!({"title": "Check CI", "prompt": "Check PR #12", "every": "5m", "everySeconds": 300, "times": 3, "session": "s1"}), short)
+        );
+        assert_eq!(
+            rpc_of(&["bots", "checkins", "list", "--bot", "atlas", "--session", "s1", "--json"]),
+            ("bots.checkins.list".into(), json!({"bot": "atlas", "session": "s1"}), short)
+        );
+        assert_eq!(rpc_of(&["bots", "checkins", "run", "chk_123"]), ("bots.checkins.run".into(), json!({"id": "chk_123"}), short));
+        assert_eq!(rpc_of(&["bots", "checkins", "cancel", "chk_123"]), ("bots.checkins.cancel".into(), json!({"id": "chk_123"}), short));
+        for refused in [
+            &["bots", "checkins"][..],
+            &["bots", "checkins", "add", "--title", "Check CI", "--prompt", "x", "--every", "5s", "--times", "3"],
+            &["bots", "checkins", "add", "--title", "Check CI", "--prompt", "x", "--every", "5m", "--times", "0"],
+            &["bots", "checkins", "add", "--title", "Check CI", "--prompt", "x", "--every", "5m", "--times", "99"],
+            &["bots", "checkins", "run"],
+            &["bots", "checkins", "cancel"],
+        ] {
+            assert_eq!(parse(&args(refused)).unwrap_err().code, "invalid_arguments", "{refused:?}");
+        }
         // PRO-470: a bot's memory, from its own chat (the caller is sent for the app to check) or naming the bot.
         assert_eq!(rpc_of(&["bots", "memory", "add", "Status updates go in a table.", "--bot", "atlas"]), ("bots.memory.add".into(), json!({"bot": "atlas", "text": "Status updates go in a table."}), short));
         assert_eq!(rpc_of(&["bots", "memory", "forget", "--line", "3", "Twice", "--bot", "atlas"]), ("bots.memory.forget".into(), json!({"bot": "atlas", "line": "Twice", "number": 3}), short));
@@ -4634,5 +4942,22 @@ mod prove_tests {
         assert!(parsed.json);
         assert_eq!(parsed.action, Action::Prove(crate::prove::Asked { check: "npm test".into(), setup: None, breaks: "rules.json".into(), minutes: crate::prove::DEFAULT_MINUTES }));
         assert!(words(&["prove"]).is_err() && words(&["prove", "--check", "make", "--breaks", "r", "more"]).is_err());
+    }
+
+    #[test]
+    fn setup_status_parses_project_and_output_flags() {
+        let words = |args: &[&str]| parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        let md = words(&["setup", "status", "--project", "/repos/web", "--md"]).unwrap();
+        assert!(!md.json);
+        assert_eq!(md.action, Action::SetupStatus { project: Some("/repos/web".into()), markdown: true });
+
+        let js = words(&["setup", "status", "--json"]).unwrap();
+        assert!(js.json);
+        assert_eq!(js.action, Action::SetupStatus { project: None, markdown: false });
+
+        assert!(words(&["setup", "status", "--md", "--json"]).is_err());
+        assert!(words(&["setup", "other"]).is_err());
+        assert!(help_text().contains("terminalx setup status [--project PATH] [--md|--json]"));
+        assert!(GUIDE.contains("terminalx setup status"));
     }
 }

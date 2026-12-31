@@ -482,7 +482,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
           </label>
         ) : <p className="mt-4 text-xs text-muted-foreground">In the folder · no Git</p>)}
         {reservation && (
-          <div role="status" data-testid="continuation-checkout-reserved" className="mt-4 rounded-lg border border-warning/30 px-3 py-2.5 text-xs text-foreground">
+          <div role="status" data-testid="continuation-checkout-reserved" className="mt-4 rounded-lg px-3 py-2.5 text-xs text-foreground bg-warning/8">
             <p className="font-medium">
               {reservation.kind === "conflict" ? "This checkout is reserved for conflict resolution." : "TerminalX is running checks on this checkout."}
             </p>

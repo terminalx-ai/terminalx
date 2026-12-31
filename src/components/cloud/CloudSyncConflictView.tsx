@@ -284,7 +284,7 @@ export function CloudSyncConflictView({
                   <span className="w-full truncate font-mono text-xs text-foreground">{conflict.path}</span>
                   <span className="text-xs text-muted-foreground">{conflictKindLabel(conflict.kind)}</span>
                   {chosen && (
-                    <span className="rounded bg-well px-1.5 py-0.5 text-xs text-foreground hairline">
+                    <span className="tx-quiet rounded px-1.5 py-0.5 text-xs text-foreground">
                       {choiceLabel(conflict.kind, chosen)}
                     </span>
                   )}
@@ -325,7 +325,7 @@ export function CloudSyncConflictView({
                   </p>
                 )}
 
-                <div className="flex min-h-0 flex-1 flex-col overflow-auto rounded-md border border-hairline bg-well/30" data-testid="conflict-diff-pane">
+                <div className="tx-quiet flex min-h-0 flex-1 flex-col overflow-auto rounded-md" data-testid="conflict-diff-pane">
                   {loading && !activePreview ? (
                     <div className="tx-late flex h-32 items-center justify-center gap-2 text-xs text-muted-foreground">
                       <ProcessingMark tone="current" decorative className="size-3.5" /> Loading diff…

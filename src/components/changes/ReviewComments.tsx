@@ -309,10 +309,10 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
   const inventory = chrome && comments.length > 0;
   return <Context.Provider value={value}>
     <div ref={container} className="flex h-full min-h-0 flex-col">
-      {top && <div className="shrink-0 border-b border-hairline px-3 py-2 text-xs"><ReviewDraftCard /></div>}
+      {top && <div className="shrink-0 px-3 py-2 text-xs"><ReviewDraftCard /></div>}
       <div className="min-h-0 flex-1">{children}</div>
       {/* The notes gather under the files they are about. Nothing is here until there is one, or something to say. */}
-      {(inventory || error || notice) && <section aria-label="Review comments" data-testid="review-comments-bar" className="shrink-0 border-t border-hairline text-xs">
+      {(inventory || error || notice) && <section aria-label="Review comments" data-testid="review-comments-bar" className="shrink-0 text-xs">
         {inventory && showAll && <div className="max-h-64 overflow-auto border-b border-hairline py-1 scrollbar-thin">{comments.map((c) => <ReviewCommentCard key={c.id} comment={c} />)}</div>}
         {inventory && <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1.5 px-3 py-2">
           <button type="button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)} className="me-auto flex items-center gap-1.5 rounded-md py-1 pe-2 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
@@ -414,7 +414,7 @@ export function ReviewCommentCard({ comment: c, workspace }: { comment: ReviewCo
   const reply = answers.length ? review.reply(c) : null;
   // Written again since it was sent, it is a draft once more, whatever was answered before.
   const state = !c.sent ? "Draft" : c.resolved ? "Resolved" : answers.length ? "Answered" : "Sent";
-  return <article tabIndex={-1} data-review-comment={c.id} className="mx-2 my-1.5 min-w-0 max-w-3xl rounded-lg border border-hairline bg-card font-sans text-xs whitespace-normal outline-none focus-visible:ring-1 focus-visible:ring-ring [overflow-wrap:anywhere]" aria-label={`Comment on ${reviewLocation(c)}`}>
+  return <article tabIndex={-1} data-review-comment={c.id} className="tx-quiet mx-2 my-1.5 min-w-0 max-w-3xl rounded-lg font-sans text-xs whitespace-normal outline-none focus-visible:ring-1 focus-visible:ring-ring [overflow-wrap:anywhere]" aria-label={`Comment on ${reviewLocation(c)}`}>
     <div className="flex h-8 min-w-0 items-center gap-2 border-b border-hairline px-3">
       <Avatar name={name} tone={c.author?.kind === "agent" ? "info" : "accent"} />
       <span className="shrink-0 font-medium text-foreground">{name}</span>

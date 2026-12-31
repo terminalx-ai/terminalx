@@ -454,8 +454,8 @@ describe("a settled turn's header and footer", () => {
     // Footer keeps timestamp/Turn details chip without repeating Worked or 14s when the top header is shown.
     expect(footer.textContent).not.toContain("Worked");
     expect(footer.textContent).not.toContain("14s ·");
-    expect(footer.textContent).toMatch(/^\d{1,2}:\d{2}/);
-    expect(within(footer).getByRole("button", { name: /^Turn details: \d{1,2}:\d{2}/ })).toBeDefined();
+    expect(footer.textContent).toMatch(/^Oct 3(, 2026)?, \d{1,2}:\d{2}/);
+    expect(within(footer).getByRole("button", { name: /^Turn details: Oct 3(, 2026)?, \d{1,2}:\d{2}/ })).toBeDefined();
     // What the turn cost is in its details, not beside every answer.
     expect(footer.textContent).not.toContain("cache hit");
     expect(footer.textContent).not.toContain("tok/s");
@@ -479,13 +479,28 @@ describe("a settled turn's header and footer", () => {
     expect(screen.getByTestId("turn-fold").textContent).toBe("Thought for 9s");
   });
 
+  it("says the day in the footer of a turn from before today, as the messages above it do", () => {
+    const footerOf = (at: Date) => {
+      const ts = at.toISOString();
+      const value = { ...turn([]), completed: { status: "ok", ts }, work: [{ kind: "text", key: "w1", text: "Done.", messageTs: ts }] } as unknown as Turn;
+      const drawn = render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
+      const text = screen.getByTestId("turn-footer").textContent;
+      drawn.unmount();
+      return text;
+    };
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    expect(footerOf(yesterday)).toMatch(/^Yesterday, \d{1,2}:\d{2}/);
+    expect(footerOf(new Date())).toMatch(/^\d{1,2}:\d{2}/);
+  });
+
   it.each([["aborted", "Stopped after 14s"], ["failed", "Failed after 14s"]] as const)("says once, in the head, that a turn %s, and leaves the time in the footer", (status, words) => {
     setPrefs({ foldToolCalls: true });
     const { container } = render(<TurnBlock turn={worked(status)} sessionId="s" stream={[]} working={false} />);
     expect(screen.getByTestId("turn-fold").textContent).toContain(words);
     expect(container.textContent!.split(words)).toHaveLength(2);
     const footer = screen.getByTestId("turn-footer");
-    expect(within(footer).getByRole("button", { name: /^Turn details: \d{1,2}:\d{2}/ })).toBeDefined();
+    expect(within(footer).getByRole("button", { name: /^Turn details: Oct 3(, 2026)?, \d{1,2}:\d{2}/ })).toBeDefined();
     expect(footer.querySelector("[data-status-pinwheel]")).toBeNull();
   });
 
@@ -505,7 +520,7 @@ describe("a settled turn's header and footer", () => {
     value.prompt!.text = "/clear";
     render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
     const footer = screen.getByTestId("turn-footer").textContent ?? "";
-    expect(footer).toMatch(/^Conversation cleared · \d{1,2}:\d{2}/);
+    expect(footer).toMatch(/^Conversation cleared · [A-Z][a-z]{2} \d{1,2}(, \d{4})?, \d{1,2}:\d{2}/);
     expect(footer).not.toMatch(/Stopped|Worked|0s/);
   });
 

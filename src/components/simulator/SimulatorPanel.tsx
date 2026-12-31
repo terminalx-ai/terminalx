@@ -67,7 +67,7 @@ export function SimulatorPanel({ active }: { active: boolean }) {
   if (panelTarget) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-background" data-testid="simulator-panel-active">
-        <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-2 text-xs">
+        <div className="flex shrink-0 items-center gap-2 px-3 py-2 text-xs">
           <Smartphone className="size-3.5 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate font-medium text-foreground">{panelTarget.name}</span>
           <Button
@@ -106,7 +106,7 @@ export function SimulatorPanel({ active }: { active: boolean }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background" data-testid="simulator-panel">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline px-3 py-2">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2">
         <h2 className="text-sm font-medium text-foreground">Simulators</h2>
         <WithTooltip label="Refresh simulators"><Button
           size="icon-xs"

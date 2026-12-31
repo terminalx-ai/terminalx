@@ -57,8 +57,8 @@ export function projectPageForRow(row: string | null | undefined): ProjectPage {
 }
 
 const CARD_HEADING = "mb-2 text-xs font-medium text-foreground";
-const CARD_CLASS = "divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40";
-const DANGER_CARD_CLASS = "divide-y divide-hairline overflow-hidden rounded-xl border border-destructive/30 bg-veil-card/40";
+const CARD_CLASS = "tx-setting-rows -mx-4 divide-y divide-hairline";
+const DANGER_CARD_CLASS = "tx-setting-rows -mx-4 divide-y divide-hairline";
 const PROJECT_ACCOUNTS_CARD_CLASS = cn(
   CARD_CLASS,
   "[&>[aria-labelledby='project-agent-accounts']]:border-b-0 [&>[aria-labelledby='project-agent-accounts']]:px-4 [&>[aria-labelledby='project-agent-accounts']]:py-3.5",
@@ -353,7 +353,7 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
               <p role="status" className="text-[color-mix(in_oklab,var(--color-warning)_60%,var(--color-foreground))]">No ignored files match these patterns</p>
               <button type="button" onClick={recheck} className="ml-auto flex items-center gap-1 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"><RefreshCw aria-hidden className="size-3" />Check again</button>
             </div>
-            <p aria-label="Why each pattern matched nothing" className="mt-2 break-words rounded-md bg-well px-3 py-2 text-xs leading-[18px] text-muted-foreground hairline">
+            <p aria-label="Why each pattern matched nothing" className="tx-quiet mt-2 break-words rounded-md px-3 py-2 text-xs leading-[18px] text-muted-foreground">
               {preview!.ignoredChecked != null && <>Checked {preview!.ignoredChecked.toLocaleString("en-US")} ignored {preview!.ignoredChecked === 1 ? "file" : "files"} in <span className="font-mono text-xs">{shortPath(preview!.rootPath)}</span>. </>}
               {patterns.map((item, index) => <span key={`${index}:${item.pattern}`}><span className="font-mono text-xs text-foreground">{item.pattern}</span>: {patternReason(item)} </span>)}
               Patterns are globs from the project root: <span className="font-mono text-xs">.env</span> matches only the root, <span className="font-mono text-xs">**/.env</span> any folder.

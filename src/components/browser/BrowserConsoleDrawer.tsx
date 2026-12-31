@@ -132,7 +132,7 @@ function HeaderEntries({ title, headers }: { title: string; headers?: Record<str
   return (
     <div className="space-y-0.5">
       <div className="font-sans text-xs font-semibold text-muted-foreground">{title}</div>
-      <div className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-2 gap-y-0.5 rounded border border-hairline bg-card/70 px-2 py-1 text-xs">
+      <div className="tx-quiet grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-2 gap-y-0.5 rounded px-2 py-1 text-xs">
         {rows.map(([key, value]) => (
           <div key={key} className="contents">
             <span className="font-medium text-muted-foreground">{key}:</span>
@@ -370,7 +370,7 @@ export function BrowserConsoleDrawer({
       aria-label="Console and network"
       data-testid="browser-console-drawer"
       style={{ height }}
-      className="flex shrink-0 flex-col border-t border-hairline bg-card"
+      className="flex shrink-0 border-t border-hairline flex-col"
     >
       {/* Top resize handle */}
       <div
@@ -390,7 +390,7 @@ export function BrowserConsoleDrawer({
       />
 
       {/* Drawer header — responsive container query keeps 320px panes free of horizontal overflow */}
-      <div className="@container/console-header flex h-8 shrink-0 items-center gap-1 border-b border-hairline px-2 @[420px]/console-header:gap-1.5 @[420px]/console-header:px-2.5">
+      <div className="@container/console-header flex h-8 shrink-0 items-center gap-1 px-2 @[420px]/console-header:gap-1.5 @[420px]/console-header:px-2.5">
         <div className="hidden items-center gap-1.5 text-xs font-medium text-foreground @[520px]/console-header:flex">
           <Terminal className="size-3.5 text-muted-foreground" aria-hidden />
           <span>Console</span>
@@ -399,7 +399,7 @@ export function BrowserConsoleDrawer({
         <div
           role="tablist"
           aria-label="Console filters"
-          className="flex min-w-0 shrink items-center gap-0.5 rounded-full bg-well p-0.5 shadow-hairline"
+          className="tx-quiet flex min-w-0 shrink items-center gap-0.5 rounded-full p-0.5"
         >
           {filters.map((item) => (
             <button
@@ -514,7 +514,7 @@ export function BrowserConsoleDrawer({
           role="group"
           aria-label="Network resource types"
           data-testid="browser-network-type-filters"
-          className="flex shrink-0 items-center gap-1 border-b border-hairline bg-well/60 px-2.5 py-1"
+          className="flex shrink-0 items-center gap-1 px-2.5 py-1"
         >
           {(
             [
@@ -574,7 +574,7 @@ export function BrowserConsoleDrawer({
             </div>
 
             {snapshotError && (
-              <div role="alert" className="mb-2 rounded border border-destructive/40 px-2.5 py-1.5 text-xs text-destructive">
+              <div role="alert" className="mb-2 rounded px-2.5 py-1.5 text-xs text-destructive bg-destructive/8">
                 {snapshotError}
               </div>
             )}
@@ -591,11 +591,11 @@ export function BrowserConsoleDrawer({
                     </span>
                   </div>
                   {snapshot.storageItems.length === 0 ? (
-                    <div className="rounded border border-hairline bg-card/60 px-2 py-1.5 text-xs text-muted-foreground">
+                    <div className="tx-quiet rounded px-2 py-1.5 text-xs text-muted-foreground">
                       No storage items recorded.
                     </div>
                   ) : (
-                    <div className="divide-y divide-hairline rounded border border-hairline bg-card/60 font-mono text-xs">
+                    <div className="tx-quiet divide-y divide-hairline rounded font-mono text-xs">
                       {snapshot.storageItems.map((item, i) => (
                         <div key={`${item.store}-${item.key}-${i}`} className="flex items-start gap-2 px-2 py-1">
                           <span className="shrink-0 rounded bg-well px-1 py-0.5 text-muted-foreground">{item.store}</span>
@@ -612,11 +612,11 @@ export function BrowserConsoleDrawer({
                     Meta tags ({snapshot.metaTags.length})
                   </div>
                   {snapshot.metaTags.length === 0 ? (
-                    <div className="rounded border border-hairline bg-card/60 px-2 py-1.5 text-xs text-muted-foreground">
+                    <div className="tx-quiet rounded px-2 py-1.5 text-xs text-muted-foreground">
                       No meta tags found.
                     </div>
                   ) : (
-                    <div className="divide-y divide-hairline rounded border border-hairline bg-card/60 font-mono text-xs">
+                    <div className="tx-quiet divide-y divide-hairline rounded font-mono text-xs">
                       {snapshot.metaTags.map((tag, i) => (
                         <div key={`${tag.name}-${i}`} className="flex items-start gap-2 px-2 py-1">
                           <span className="shrink-0 font-medium text-foreground">{tag.name}</span>
@@ -760,7 +760,7 @@ export function BrowserConsoleDrawer({
                       {isNetwork && expanded && (
                         <div
                           data-testid="browser-network-details"
-                          className="mt-1.5 space-y-1.5 rounded border border-hairline bg-well/80 p-2 text-xs"
+                          className="tx-quiet mt-1.5 space-y-1.5 rounded p-2 text-xs"
                         >
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             <span>

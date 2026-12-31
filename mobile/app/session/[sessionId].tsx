@@ -16,6 +16,7 @@ import { useResumableUploader, type ResumableUploadItem } from "@mobile/data/res
 import { draftContent, draftIdFor, readDraftId, type DraftId } from "@mobile/data/draft-id";
 import { isSealedLocalEnvelope, openLocalString, sealLocalString } from "@mobile/data/local-crypto";
 import { retryHaltedTranscript, TranscriptHaltedError, watchTranscript } from "@mobile/data/transcript-sync";
+import { useLateQuestionPutAway } from "@mobile/data/late-questions";
 import { useSessionLifecycle } from "@mobile/data/use-session-lifecycle";
 import { useIssuePipeline } from "@mobile/data/use-issues-pipeline";
 import {
@@ -69,9 +70,13 @@ import { ChatTabs, NewChatSheet, SessionHeader } from "@mobile/ui/SessionChrome"
 import { MenuSheet, type MenuGroup, type MenuItem } from "@mobile/ui/page";
 import { hostWorkspaceRpcClient, SessionChangesModal } from "@mobile/components/SessionChangesModal";
 import { SessionNotesDrawer } from "@mobile/components/SessionNotesDrawer";
+import { BotCheckInLine } from "@mobile/components/bots/BotCheckInLine";
+import { FeaturePlanApprovalCard } from "@mobile/components/issues/FeaturePlanApprovalCard";
 import { IssuePipelineDrawer } from "@mobile/components/issues/IssuePipelineDrawer";
 import { LinkedIssueChip } from "@mobile/components/issues/LinkedIssueChip";
 import { PipelineAttentionBanner, selectMobileAttentionPipeline } from "@mobile/components/issues/PipelineAttentionBanner";
+import { readBotCheckIn } from "@mobile/data/bot-checkins";
+import { readFeaturePlanApproval } from "@mobile/data/plan-approval";
 import { SessionSwarmRunPills } from "@mobile/components/swarm/SessionSwarmRunPills";
 import { RunActionsSetupSheet } from "@mobile/components/host-admin/RunActionsSetupSheet";
 import { PreviewsSnapshotsSheet } from "@mobile/components/stats-previews/PreviewsSnapshotsSheet";
@@ -751,21 +756,90 @@ export function SessionDetailView({
       />
     ) : null}
     {!available && !activeShellTab ? <Text style={{ color: palette.warning, paddingHorizontal: 16 }}>This conversation is no longer available on {words.the}.</Text> : null}
-    {!activeShellTab && !terminal ? (
-      <PipelineAttentionBanner
-        pipeline={selectMobileAttentionPipeline(summary?.pipeline, issuePipeline.pipeline)}
-        scopeKey={sessionId}
-        authorWorking={Boolean(
-          issuePipeline.pipeline?.author?.sessionId === sessionId
-          && summary?.tabs.find((t) => t.id === issuePipeline.pipeline!.author.tabId)?.status === "in_progress",
-        )}
-        onOpenDetails={hasIssuesPipeline && (summary?.issueRef || issuePipeline.pipeline || summary?.pipeline) ? () => {
-          issuePipeline.clearError();
-          void issuePipeline.refresh();
-          setPipelineDrawerOpen(true);
-        } : undefined}
-      />
-    ) : null}
+    {!activeShellTab && !terminal ? (() => {
+      const attentionPipeline = selectMobileAttentionPipeline(summary?.pipeline, issuePipeline.pipeline);
+      const planApproval = readFeaturePlanApproval({
+        pipeline: attentionPipeline ?? issuePipeline.pipeline,
+      });
+      const targetPipelineId = planApproval?.pipelineId ?? issuePipeline.pipeline?.id;
+      const sessionCheckIn = !embedded ? readBotCheckIn(summary?.checkIn) : null;
+      return (
+        <>
+          {planApproval ? (
+            <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+              <FeaturePlanApprovalCard
+                plan={planApproval}
+                canDrive={issuePipeline.canMutate}
+                busy={issuePipeline.busy}
+                onApprovePlan={
+                  targetPipelineId
+                    ? async () => {
+                        const res = await issuePipeline.approvePlan(targetPipelineId);
+                        return res.ok ? { ok: true } : { ok: false, message: res.message };
+                      }
+                    : undefined
+                }
+                onAskForChanges={
+                  targetPipelineId
+                    ? async (feedback) => {
+                        const res = await issuePipeline.requestPlanChanges(feedback, targetPipelineId);
+                        return res.ok ? { ok: true } : { ok: false, message: res.message };
+                      }
+                    : undefined
+                }
+              />
+            </View>
+          ) : (
+            <PipelineAttentionBanner
+              pipeline={attentionPipeline}
+              scopeKey={sessionId}
+              authorWorking={Boolean(
+                issuePipeline.pipeline?.author?.sessionId === sessionId
+                && summary?.tabs.find((t) => t.id === issuePipeline.pipeline!.author.tabId)?.status === "in_progress",
+              )}
+              onOpenDetails={hasIssuesPipeline && (summary?.issueRef || issuePipeline.pipeline || summary?.pipeline) ? () => {
+                issuePipeline.clearError();
+                void issuePipeline.refresh();
+                setPipelineDrawerOpen(true);
+              } : undefined}
+            />
+          )}
+          {sessionCheckIn ? (
+            <View style={{ paddingHorizontal: 16, paddingBottom: 6 }}>
+              <BotCheckInLine
+                checkIn={sessionCheckIn}
+                canDrive={canDrive}
+                connected={linked}
+                onCheckNow={
+                  summary?.botId && typeof app.api?.botsCheckInNow === "function"
+                    ? async () => {
+                        const res = await app.api.botsCheckInNow({
+                          id: summary.botId!,
+                          ...(sessionCheckIn.id ? { checkInId: sessionCheckIn.id } : {}),
+                          sessionId,
+                        });
+                        return res.ok ? { ok: true } : { ok: false, message: res.message };
+                      }
+                    : undefined
+                }
+                onCancel={
+                  summary?.botId && typeof app.api?.botsCheckInCancel === "function"
+                    ? async () => {
+                        const res = await app.api.botsCheckInCancel({
+                          id: summary.botId!,
+                          ...(sessionCheckIn.id ? { checkInId: sessionCheckIn.id } : {}),
+                          sessionId,
+                        });
+                        return res.ok ? { ok: true } : { ok: false, message: res.message };
+                      }
+                    : undefined
+                }
+              />
+            </View>
+          ) : null}
+        </>
+      );
+    })() : null}
     {activeShellTab ? (
       <TerminalPane
         key={`shell:${hostId}:${sessionId}:${activeShellTab.tabId}`}
@@ -1330,13 +1404,14 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     [app.api],
   );
   const readAloud = useReadAloud({ api: readAloudApi });
+  const { activeMessageId: readAloudMessageId, isPlaying: readAloudPlaying, isPaused: readAloudPaused, play: playReadAloud, togglePause: toggleReadAloudPause } = readAloud;
   const handleReadAloud = useCallback((itemId: string, text: string) => {
-    if (readAloud.activeMessageId === itemId && (readAloud.isPlaying || readAloud.isPaused)) {
-      void readAloud.togglePause();
+    if (readAloudMessageId === itemId && (readAloudPlaying || readAloudPaused)) {
+      void toggleReadAloudPause();
       return;
     }
-    void readAloud.play(itemId, text);
-  }, [readAloud]);
+    void playReadAloud(itemId, text);
+  }, [playReadAloud, readAloudMessageId, readAloudPaused, readAloudPlaying, toggleReadAloudPause]);
 
   const promoteNote = useCallback(async (note: ChatNote) => {
     if (!canDrive || !connected || promotingNoteId !== null || typeof app.api?.promoteNotes !== "function") return;
@@ -1436,16 +1511,17 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const answerQuestions = (ask: PendingAsk, answers: Record<string, string>) => answerAsk(ask, () => app.api.answerQuestions(sessionId, tabId, ask.requestId, answers), "The answer could not be sent.");
 
   // The agent stopped waiting for this one: an answer goes as a message, and Skip only puts the card away.
-  const [putAway, setPutAway] = useState<string | null>(null);
-  const lateQuestion = canDrive && !transcript.pendingAsks.length && transcript.lateQuestion?.requestId !== putAway ? transcript.lateQuestion : undefined;
+  const lateKey = (ask: PendingAsk) => `${stateKey}:${ask.requestId}`;
+  const [putAway, setPutAway] = useLateQuestionPutAway(transcript.lateQuestion ? lateKey(transcript.lateQuestion) : null);
+  const lateQuestion = canDrive && !transcript.pendingAsks.length && putAway === false ? transcript.lateQuestion : undefined;
   const answerLate = (ask: PendingAsk, answers: Record<string, string>) => {
-    if (!Object.keys(answers).length) return setPutAway(ask.requestId);
+    if (!Object.keys(answers).length) return setPutAway(lateKey(ask));
     return answerAsk(ask, async () => {
       // Named after the question, so a second press after a lost reply is the same message.
       // An id takes letters, digits, "-" and "_" only, and a request's can have more in it.
       const sent = await app.api.sendSession(tabId, lateAnswer(answers), [], `answer-${ask.requestId.replace(/[^A-Za-z0-9_-]/g, "-")}`.slice(0, 128));
       if (!sent.sent) return { answered: false, message: sent.message };
-      setPutAway(ask.requestId);
+      setPutAway(lateKey(ask));
       return { answered: true };
     }, "The answer could not be sent.");
   };

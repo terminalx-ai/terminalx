@@ -124,7 +124,7 @@ function RouteRow({ route, organizationName, canManage, busy, onRemove }: {
 }) {
   const agent = AGENT_NAMES[route.provider] ?? route.provider;
   return (
-    <li className="rounded-lg border border-hairline px-3 py-2.5 text-xs" data-testid="organization-route" data-route={route.id}>
+    <li className="tx-quiet rounded-lg px-3 py-2.5 text-xs" data-testid="organization-route" data-route={route.id}>
       <div className="flex min-w-0 items-center gap-2">
         <Waypoints className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="shrink-0 font-medium">Custom provider for {agent}</span>
@@ -167,7 +167,7 @@ export function RemoveRouteDialog({ route, busy, onClose, onConfirm }: {
           <DialogTitle>Disconnect custom provider?</DialogTitle>
           <DialogDescription>Remove the custom route? {agent} goes back to each member’s own login.</DialogDescription>
         </DialogHeader>
-        <p className="break-words rounded-md border border-hairline px-3 py-2 text-xs">
+        <p className="tx-quiet break-words rounded-md px-3 py-2 text-xs">
           Route <code className="font-mono">{route.settings.baseUrl}</code> for VMs on {route.repository}. Members without their own {LOGIN_NAMES[route.provider] ?? agent} login can’t start {agent} there until they connect one. Running VMs keep this route until they restart.
         </p>
         <DialogFooter>

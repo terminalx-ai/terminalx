@@ -85,6 +85,10 @@ impl CliKind {
 pub enum HarnessId {
     Claude,
     Codex,
+    /// Vendor-hosted Claude Cloud chat (`claude-cloud`), driven via the official `claude` CLI.
+    ClaudeCloud,
+    /// Vendor-hosted Codex Cloud chat (`codex-cloud`), driven via the official `codex` CLI.
+    CodexCloud,
     /// An ACP speaker, by the binary that speaks it.
     Acp(String),
     OpenCode,
@@ -99,6 +103,8 @@ impl HarnessId {
         match s {
             "claude" => Self::Claude,
             "codex" => Self::Codex,
+            "claude-cloud" => Self::ClaudeCloud,
+            "codex-cloud" => Self::CodexCloud,
             "antigravity" | "agy" => Self::Acp("agy".into()),
             "cursor" => Self::Acp("cursor-agent".into()),
             "opencode" | "opencode2" => Self::OpenCode,

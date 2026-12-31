@@ -2382,8 +2382,8 @@ enum Nudged {
 /// What an agent is called in a sentence the reader is shown.
 fn agent_name(harness: &str) -> &'static str {
     match HarnessId::parse(harness) {
-        HarnessId::Claude => "Claude Code",
-        HarnessId::Codex => "Codex",
+        HarnessId::Claude | HarnessId::ClaudeCloud => "Claude Code",
+        HarnessId::Codex | HarnessId::CodexCloud => "Codex",
         HarnessId::Acp(_) => "Cursor",
         HarnessId::OpenCode => "OpenCode",
         HarnessId::Custom(_) | HarnessId::Other(_) => "The agent",
@@ -4907,23 +4907,23 @@ impl SessionManager {
             self.structured_event_callback_for_token(rt_arc, &session_id, &tab_id, Some(cb_token));
 
         let resolved_binary = match &provider {
-            ProviderKind::Claude => Self::resolve_claude_binary(),
-            ProviderKind::Codex | ProviderKind::Pi => {
+            ProviderKind::Claude | ProviderKind::ClaudeCloud => Self::resolve_claude_binary(),
+            ProviderKind::Codex | ProviderKind::CodexCloud | ProviderKind::Pi => {
                 crate::binpath::resolve(provider.default_binary())
             }
             _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None),
         };
         let tab_cwd = tab.effective_cwd(&entry.cwd);
-        if provider == ProviderKind::Claude {
+        if matches!(provider, ProviderKind::Claude | ProviderKind::ClaudeCloud) {
             if let Err(err) = crate::harness::claude::trust::prepare(tab_cwd) {
                 log::warn!("prepare the Claude Code config for {}: {err:#}", tab_cwd);
             }
         }
         let mut permission_mode = index::permission_mode_or_default(Some(&tab.permission_mode));
-        if provider == ProviderKind::Claude
-            && claude::root::instead_of(&permission_mode, Path::new(tab_cwd), claude::root::Start::Pipes).is_some()
-        {
-            permission_mode = self.leave_bypass_as_root(&mut rt_arc.lock().unwrap())?;
+        if provider == ProviderKind::Claude {
+            if let Some(fallback) = claude::root::instead_of(&permission_mode, Path::new(tab_cwd), claude::root::Start::Pipes) {
+                permission_mode = self.leave_bypass_as_root(&mut rt_arc.lock().unwrap(), fallback)?;
+            }
         }
         let StructuredLaunchInputs {
             mut env,
@@ -4941,8 +4941,10 @@ impl SessionManager {
         // and `session_codex_stdio`.
         let launch_key = format!("{session_id}/{tab_id}");
         let asked = crate::session_ops::tab_account(tab);
+        let grant_provider = crate::structured_chat::vendor_cloud::local_harness_for_cloud(provider.as_str())
+            .unwrap_or_else(|| provider.as_str());
         let grant = crate::agent_keys::launch_grant_on(
-            provider.as_str(),
+            grant_provider,
             Path::new(tab_cwd),
             crate::agent_keys::Choice {
                 account: asked,
@@ -5072,7 +5074,7 @@ impl SessionManager {
                         }
                     }
                 }
-                ProviderKind::Pi => {}
+                ProviderKind::Pi | ProviderKind::ClaudeCloud | ProviderKind::CodexCloud => {}
                 _ => {
                     match crate::mcp_gateway::prepare_acp_for_launch(
                         &loaded_settings.mcp_gateway,
@@ -6585,7 +6587,8 @@ impl SessionManager {
         if tab.transport == index::AgentTransport::Pty
             && matches!(rt.engine, Engine::None)
             && rt.child.is_none()
-            && crate::session_ops::should_upgrade_legacy_antigravity_tab(&tab.harness)
+            && (crate::session_ops::should_upgrade_legacy_antigravity_tab(&tab.harness)
+                || crate::structured_chat::vendor_cloud::is_vendor_cloud_harness(&tab.harness))
         {
             tab.transport = index::AgentTransport::StructuredStdio;
             let _ = index::update_tab(session_id, tab_id, |t| {
@@ -7701,7 +7704,7 @@ impl SessionManager {
                 let (pipeline, brief) = crate::issue_pipeline::auto_pr::stand_by(self, string("sessionId")?, string("tabId")?, new)?;
                 serde_json::json!({"pipeline":pipeline,"authorBrief":brief})
             }
-            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: params["resolveConflicts"].as_bool(), trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), standby: false },None,&crate::issue_pipeline::SwitchActor::Person)?),
+            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: params["resolveConflicts"].as_bool(), trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), standby: false, issue_kind: serde_json::from_value(params["issueKind"].clone()).ok().flatten() },None,&crate::issue_pipeline::SwitchActor::Person)?),
             "continue" => engine::continue_launch(&host,string("sessionId")?,string("tabId")?,&serde_json::from_value(params["options"].clone())?)?.map(started).unwrap_or(serde_json::Value::Null),
             "autoMerge" => {
                 let value = params["value"].as_bool().context("value is required")?;
@@ -7717,7 +7720,7 @@ impl SessionManager {
                     let run = crate::issue_pipeline::store::get(string("id")?)?;
                     crate::issue_pipeline::auto_pr::asked_by_a_person(self, &run.author.session_id)?;
                 }
-                let acted = engine::act_on(&host,string("id")?,serde_json::from_value(params["action"].clone())?,params["commit"].as_str())?;
+                let acted = engine::act_with_options(&host,string("id")?,serde_json::from_value(params["action"].clone())?,params["commit"].as_str(),params["feedback"].as_str())?;
                 let on = match params["action"].as_str() { Some("stop") => Some(false), Some("resume") => Some(true), _ => None };
                 kept(acted, Choice { on, ..Default::default() })?
             }
@@ -9137,6 +9140,12 @@ impl SessionManager {
     #[cfg(test)]
     pub(crate) fn pretend_running_for_tests(&self, session_id: &str, tab_id: &str) {
         PRETEND_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(key_of(session_id, tab_id));
+    }
+
+    /// Work a tab's agent left running when its turn ended, for tests of what waits for it.
+    #[cfg(test)]
+    pub(crate) fn leave_running_for_tests(&self, session_id: &str, tab_id: &str) {
+        self.runtime(session_id, tab_id).unwrap().lock().unwrap().structured_active_subagents.insert("left".into());
     }
 
     /// An agent's question card open on a tab, as its agent's `tool` would raise one.
@@ -11241,6 +11250,7 @@ impl SessionManager {
         if rt.child.is_none() {
             match HarnessId::parse(&tab.harness) {
                 HarnessId::Claude | HarnessId::Codex => bail!("that agent runs its own CLI"),
+                HarnessId::ClaudeCloud | HarnessId::CodexCloud => bail!("cloud chats run on structured stdio"),
                 HarnessId::Acp(_) | HarnessId::Custom(_) => self.start_acp(&mut rt, &rt_arc, &entry, &tab, tab_cwd)?,
                 HarnessId::OpenCode => self.start_opencode(&mut rt, &rt_arc, &entry, &tab, tab_cwd)?,
                 HarnessId::Other(name) => bail!("The {name} agent is not wired up yet."),
@@ -12881,6 +12891,13 @@ impl SessionManager {
         Arc::clone(&self.auto_resume)
     }
 
+    /// Whether a tab with nothing running in it is to go on by itself
+    /// ([`crate::session_recovery::AutoResumeWorker::goes_on`]). Never where
+    /// automatic resumes are off: nothing would send them there.
+    pub(crate) fn will_go_on(&self, session_id: &str, tab_id: &str) -> bool {
+        self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed) && self.auto_resume.goes_on(session_id, tab_id)
+    }
+
     /// Enable automatic usage-limit recovery for local desktop runtimes (`RuntimeKind::Local`)
     /// where the user has direct countdown, snooze, and cancel controls. Remote/headless
     /// servers never call this and keep automatic arming/dispatch disabled.
@@ -13005,12 +13022,15 @@ impl SessionManager {
         let turns = self.auto_resume.take_cut_off_turns(|session, tab| kept.contains(&(session.to_string(), tab.to_string())));
         let mut place = 0;
         for (session_id, tab_id, seq) in turns {
-            if taken_up.contains(&session_id) { continue; }
-            match self.continue_cut_off_turn(&session_id, &tab_id, seq, place) {
-                Ok(true) => place += 1,
-                Ok(false) => {}
-                Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
+            if !taken_up.contains(&session_id) {
+                match self.continue_cut_off_turn(&session_id, &tab_id, seq, place) {
+                    Ok(true) => place += 1,
+                    Ok(false) => {}
+                    Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
+                }
             }
+            // Its timer is set by now, or it gets none.
+            self.auto_resume.settled(&session_id, &tab_id);
         }
     }
 
@@ -14443,16 +14463,16 @@ impl SessionManager {
 
     /// Take the tab out of Bypass, which Claude Code refuses as root
     /// (`claude::root`), and tell its reader. The mode it is in then.
-    fn leave_bypass_as_root(&self, rt: &mut TabRuntime) -> Result<String> {
+    fn leave_bypass_as_root(&self, rt: &mut TabRuntime, fallback: &str) -> Result<String> {
         let (before, after) = self.update_settings(rt, |s| {
             for mode in std::iter::once(&mut s.permission_mode).chain(s.requested_permission_mode.as_mut()) {
                 if claude::normalize_mode(mode) == settings::BYPASS_MODE {
-                    *mode = claude::root::MODE_INSTEAD.into();
+                    *mode = fallback.into();
                 }
             }
         })?;
         if before != after {
-            self.publish(rt, Payload::Status { text: claude::root::NOTICE.into(), handoff: None }, None);
+            self.publish(rt, Payload::Status { text: claude::root::notice(fallback).into(), handoff: None }, None);
         }
         Ok(after.permission_mode)
     }
@@ -14864,8 +14884,8 @@ impl SessionManager {
         let instead = entry.tab(tab_id)
             .filter(|tab| rt.harness == "claude" && (tab.transport == index::AgentTransport::StructuredStdio || matches!(rt.engine, Engine::StructuredStdio(_))))
             .and_then(|tab| claude::root::instead_of(mode, Path::new(tab.effective_cwd(&entry.cwd)), claude::root::Start::Pipes));
-        if instead.is_some() {
-            self.publish(&mut rt, Payload::Status { text: claude::root::NOTICE.into(), handoff: None }, None);
+        if let Some(fallback) = instead {
+            self.publish(&mut rt, Payload::Status { text: claude::root::notice(fallback).into(), handoff: None }, None);
         }
         let mode = instead.unwrap_or(mode);
         let turn_open = rt.turn_open;
@@ -15573,9 +15593,11 @@ impl SessionManager {
         self.hold_to_bot(rt, entry)?;
         let mut tab = index::get(&rt.session_id)?.tab(&rt.tab_id).cloned().unwrap_or_else(|| tab.clone());
         let next = tab.requested_permission_mode.as_deref().unwrap_or(&tab.permission_mode);
-        if kind == CliKind::Claude && claude::root::instead_of(next, Path::new(tab.effective_cwd(&entry.cwd)), claude::root::Start::Terminal).is_some() {
-            self.leave_bypass_as_root(rt)?;
-            tab = index::get(&rt.session_id)?.tab(&rt.tab_id).cloned().unwrap_or(tab);
+        if kind == CliKind::Claude {
+            if let Some(fallback) = claude::root::instead_of(next, Path::new(tab.effective_cwd(&entry.cwd)), claude::root::Start::Terminal) {
+                self.leave_bypass_as_root(rt, fallback)?;
+                tab = index::get(&rt.session_id)?.tab(&rt.tab_id).cloned().unwrap_or(tab);
+            }
         }
         let tab = &tab;
         // A model, effort or mode that was waiting for the process to be
@@ -19825,6 +19847,7 @@ impl SessionManager {
         }
         let command = match HarnessId::parse(&tab.harness) {
             HarnessId::Claude | HarnessId::Codex => bail!("That agent already runs its own CLI; use the terminal view."),
+            HarnessId::ClaudeCloud | HarnessId::CodexCloud => bail!("Cloud chats have no local terminal view. Switch to Local to open a terminal."),
             HarnessId::Acp(binary) => binary,
             HarnessId::OpenCode => "opencode".into(),
             HarnessId::Custom(_) => bail!("This agent has no terminal form."),

@@ -190,7 +190,8 @@ pub struct AlacrittyEmulator {
     osc_esc_pending: bool,
     saved_normal_scrollback_ansi: String,
     saved_normal_scrollback_lines: usize,
-    alt_scan_tail: Vec<u8>,
+    alt_scan_tail: [u8; 24],
+    alt_scan_tail_len: usize,
 }
 
 impl AlacrittyEmulator {
@@ -231,7 +232,8 @@ impl AlacrittyEmulator {
             osc_esc_pending: false,
             saved_normal_scrollback_ansi: String::new(),
             saved_normal_scrollback_lines: 0,
-            alt_scan_tail: Vec::new(),
+            alt_scan_tail: [0u8; 24],
+            alt_scan_tail_len: 0,
         }
     }
 
@@ -281,7 +283,18 @@ impl AlacrittyEmulator {
     }
 
     fn scan_osc_cwd(&mut self, bytes: &[u8]) {
-        for &b in bytes {
+        let mut i = 0;
+        while i < bytes.len() {
+            if !self.in_osc && !self.osc_esc_pending {
+                let Some(rel) = bytes[i..].iter().position(|&b| b == 0x1b) else {
+                    return;
+                };
+                self.osc_esc_pending = true;
+                i += rel + 1;
+                continue;
+            }
+            let b = bytes[i];
+            i += 1;
             if self.in_osc {
                 if self.osc_esc_pending {
                     self.osc_esc_pending = false;
@@ -319,9 +332,27 @@ impl AlacrittyEmulator {
                 } else if b != 0x1b {
                     self.osc_esc_pending = false;
                 }
-            } else if b == 0x1b {
-                self.osc_esc_pending = true;
             }
+        }
+    }
+
+    fn update_alt_scan_tail(&mut self, bytes: &[u8]) {
+        let keep_max = self.alt_scan_tail.len();
+        if bytes.len() >= keep_max {
+            self.alt_scan_tail
+                .copy_from_slice(&bytes[bytes.len() - keep_max..]);
+            self.alt_scan_tail_len = keep_max;
+        } else if !bytes.is_empty() {
+            let total = self.alt_scan_tail_len + bytes.len();
+            if total > keep_max {
+                let drop_len = total - keep_max;
+                self.alt_scan_tail
+                    .copy_within(drop_len..self.alt_scan_tail_len, 0);
+                self.alt_scan_tail_len -= drop_len;
+            }
+            self.alt_scan_tail[self.alt_scan_tail_len..self.alt_scan_tail_len + bytes.len()]
+                .copy_from_slice(bytes);
+            self.alt_scan_tail_len += bytes.len();
         }
     }
 
@@ -342,20 +373,23 @@ impl TerminalGridEmulator for AlacrittyEmulator {
         self.scan_osc_cwd(bytes);
         let was_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
         if !was_alt {
-            // Carry a small overlap tail so DECSET sequences like `\x1b[?1049h` or `\x1b[?1;1049h`
-            // straddling two read chunks still trigger normal-screen scrollback capture.
-            let tail_len = self.alt_scan_tail.len();
+            // Check only a small stack seam across the previous chunk's tail and the
+            // start of `bytes`, then scan `bytes` directly so chunk feeding avoids
+            // allocating and copying the full payload on every read.
+            let tail_len = self.alt_scan_tail_len;
             let mut split_at = None;
-            if tail_len == 0 {
+            if tail_len > 0 {
+                let prefix_len = bytes.len().min(40);
+                let mut seam = [0u8; 64];
+                seam[..tail_len].copy_from_slice(&self.alt_scan_tail[..tail_len]);
+                seam[tail_len..tail_len + prefix_len].copy_from_slice(&bytes[..prefix_len]);
+                if let Some(pos) = find_alt_screen_enter(&seam[..tail_len + prefix_len]) {
+                    split_at = Some(pos.saturating_sub(tail_len));
+                }
+            }
+            if split_at.is_none() {
                 if let Some(pos) = find_alt_screen_enter(bytes) {
                     split_at = Some(pos);
-                }
-            } else {
-                let mut combined = Vec::with_capacity(tail_len + bytes.len());
-                combined.extend_from_slice(&self.alt_scan_tail);
-                combined.extend_from_slice(bytes);
-                if let Some(pos) = find_alt_screen_enter(&combined) {
-                    split_at = Some(pos.saturating_sub(tail_len));
                 }
             }
 
@@ -381,12 +415,9 @@ impl TerminalGridEmulator for AlacrittyEmulator {
                 self.processor.advance(&mut self.term, bytes);
             }
 
-            self.alt_scan_tail.clear();
-            let keep = bytes.len().min(24);
-            self.alt_scan_tail
-                .extend_from_slice(&bytes[bytes.len() - keep..]);
+            self.update_alt_scan_tail(bytes);
         } else {
-            self.alt_scan_tail.clear();
+            self.alt_scan_tail_len = 0;
             self.processor.advance(&mut self.term, bytes);
         }
 
@@ -635,7 +666,9 @@ fn extract_plain_row(grid: &Grid<Cell>, line_idx: i32, cols: usize) -> (String, 
 fn find_alt_screen_enter(bytes: &[u8]) -> Option<usize> {
     let mut i = 0;
     while i + 3 < bytes.len() {
-        if bytes[i] == 0x1b && bytes[i + 1] == b'[' && bytes[i + 2] == b'?' {
+        let rel = bytes[i..bytes.len() - 3].iter().position(|&b| b == 0x1b)?;
+        i += rel;
+        if bytes[i + 1] == b'[' && bytes[i + 2] == b'?' {
             let mut j = i + 3;
             while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b';') {
                 j += 1;
@@ -1187,5 +1220,18 @@ mod tests {
         assert_eq!(parse_osc7_file_uri("file://localhost/tmp/bad%00path"), None);
         assert_eq!(parse_osc7_file_uri("éééé/not-a-file-uri"), None);
         assert_eq!(parse_osc7_file_uri("abc🐳def"), None);
+    }
+
+    #[test]
+    fn alt_screen_entry_split_across_three_small_chunks_preserves_normal_scrollback() {
+        let mut emu = AlacrittyEmulator::new(40, 6, None);
+        emu.feed(b"normal-line-1\r\nnormal-line-2\r\n");
+        emu.feed(b"\x1b[?1;");
+        emu.feed(b"10");
+        emu.feed(b"49hALT-3-CHUNK");
+        let snap = emu.snapshot(7, None);
+        assert!(snap.modes.alternate_screen);
+        assert!(snap.snapshot_ansi.contains("ALT-3-CHUNK"));
+        assert!(snap.scrollback_ansi.contains("normal-line-1"));
     }
 }

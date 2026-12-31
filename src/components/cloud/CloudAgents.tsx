@@ -218,7 +218,7 @@ export function CloudAgentSessions({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-agents" data-unified-bridge={unifiedClient ? "active" : undefined}>
-      <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-background px-3 py-1.5">
+      <div className="flex shrink-0 items-center gap-2 bg-background px-3 py-1.5">
         <span className="text-xs font-medium text-muted-foreground">
           {machine ? `Agent sessions on ${machine.name}` : "Agent sessions in this VM"}
         </span>
@@ -311,7 +311,7 @@ export function CloudAgentSessions({
                 <Bot className="size-3.5 shrink-0 text-faint" aria-hidden />
                 <span className="min-w-0 flex-1 truncate font-medium text-foreground">{session.title}</span>
                 {replicaStale && (
-                  <span className="shrink-0 rounded-[8px] border border-hairline bg-well px-1.5 py-0.5 text-xs text-muted-foreground">
+                  <span className="tx-quiet shrink-0 rounded-[8px] px-1.5 py-0.5 text-xs text-muted-foreground">
                     Cached
                   </span>
                 )}
@@ -541,7 +541,7 @@ function NewAgentForm({
   const signInReason = machine ? machineAgentSignInReason(runtime?.agents, harness?.id, machine.name) : null;
   return (
     <form
-      className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-well/40 px-3 py-2 text-xs"
+      className="flex shrink-0 flex-wrap items-center gap-1.5 px-3 py-2 text-xs"
       data-testid="cloud-agent-new"
       data-project={chosen?.projectId}
       onSubmit={(event) => {

@@ -120,7 +120,7 @@ export function CloudStartFailure({ item, failure, resuming, canInspect, onInspe
       <div
         role="status"
         data-testid="cloud-resume-progress"
-        className="flex shrink-0 items-center gap-2.5 border-b border-hairline bg-well/60 px-4 py-3 text-xs text-muted-foreground"
+        className="flex shrink-0 items-center gap-2.5 px-4 py-3 text-xs text-muted-foreground"
       >
         <ProcessingMark size={14} tone="info" decorative />
         <div className="min-w-0">

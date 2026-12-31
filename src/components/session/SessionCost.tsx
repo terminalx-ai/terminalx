@@ -164,7 +164,7 @@ function UsagePopover({ session, models, total, onClose, machine }: { session: S
         <span className="block text-2xs text-faint">{billing === "subscription" ? "API-equivalent" : "estimate"}</span>
       </span>
     </div>
-    <div className="mx-3 rounded-lg border border-hairline bg-(--surface-raised)" role="table" aria-label="Tokens by model">
+    <div className="mx-3 rounded-lg bg-(--surface-raised)" role="table" aria-label="Tokens by model">
       <div role="row" className="grid h-7 items-center gap-x-3 border-b border-hairline px-3 text-2xs font-medium text-faint" style={COLUMNS}>
         <span role="columnheader">Model</span><span role="columnheader" className="text-right">In</span><span role="columnheader" className="text-right">Out</span><span role="columnheader" className="text-right">Cache</span><span role="columnheader" className="text-right">Cost</span>
       </div>
@@ -332,7 +332,7 @@ export function SessionCost({ session, className, machine }: { session: SessionE
         type="button"
         aria-label={total.costUsd == null ? "Session usage: no price for its models" : `Session usage: estimated ${formatCost(total.costUsd)}${partial ? ` and more: ${unpricedNote}` : ""}`}
         title={partial ? `Estimated session cost, without the models that have no price (${total.unpricedModels.join(", ")})` : "Estimated session cost"}
-        className={cn("flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-veil-raised px-2 font-mono text-xs text-foreground hover:bg-veil-strong focus-visible:outline focus-visible:outline-ring", className)}
+        className={cn("flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline focus-visible:outline-ring", className)}
         data-testid="session-cost"
       >
         <Gauge className="size-3 text-muted-foreground" />

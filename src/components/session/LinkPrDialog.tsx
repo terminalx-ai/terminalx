@@ -199,7 +199,7 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
             </div>
           )}
           {selected && onAnotherBranch(selected, session.branch) && (
-            <div role="note" className="mt-3 flex gap-2.5 rounded-lg border border-warning/30 px-3 py-2.5 text-xs" data-testid="link-pr-different-branch">
+            <div role="note" className="mt-3 flex gap-2.5 rounded-lg px-3 py-2.5 text-xs bg-warning/8" data-testid="link-pr-different-branch">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
               <div>
                 <div className="font-medium text-foreground">Different branch</div>

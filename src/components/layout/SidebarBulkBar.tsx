@@ -100,7 +100,7 @@ export function SidebarBulkBar({ sessions, listRef }: { sessions: SessionEntry[]
   };
 
   return (
-    <div role="toolbar" aria-label={`${count} selected`} className="shrink-0 border-t border-hairline px-2 py-1.5" data-testid="sidebar-bulk-bar">
+    <div role="toolbar" aria-label={`${count} selected`} className="shrink-0 px-2 py-1.5" data-testid="sidebar-bulk-bar">
       <div className="flex items-center gap-1">
         <span className="min-w-0 flex-1 truncate px-1 text-xs text-muted-foreground" aria-live="polite">{count} selected</span>
         <WithTooltip label="Clear selection (Esc)">

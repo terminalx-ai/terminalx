@@ -190,7 +190,7 @@ export function LocalDiagnosticsPage({ onBack }: { onBack?: () => void }) {
 
       {report && (
         <>
-          <section aria-label="Local facts" className="rounded-lg border border-hairline bg-well/50 p-3">
+          <section aria-label="Local facts" className="tx-quiet rounded-lg p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
               <h4 className="text-xs font-medium text-faint">Local facts</h4>
               <span className="text-xs tabular-nums text-faint">Loaded in {report.elapsedMs} ms</span>
@@ -220,7 +220,7 @@ export function LocalDiagnosticsPage({ onBack }: { onBack?: () => void }) {
             </dl>
           </section>
 
-          <section aria-label="Agent binaries" className="rounded-lg border border-hairline bg-well/50 p-3">
+          <section aria-label="Agent binaries" className="tx-quiet rounded-lg p-3">
             <h4 className="mb-2 text-xs font-medium text-faint">Agent binaries</h4>
             {report.agents.length > 0 ? (
               <ul className="flex flex-col divide-y divide-hairline text-xs">
@@ -247,7 +247,7 @@ export function LocalDiagnosticsPage({ onBack }: { onBack?: () => void }) {
             <h4 className="text-xs font-medium text-faint">Health checks</h4>
             <div className="grid gap-3 md:grid-cols-2">
               {report.healthChecks.map((group) => (
-                <div key={group.id} data-testid={`health-group-${group.id}`} className="rounded-lg border border-hairline bg-well/50 p-3">
+                <div key={group.id} data-testid={`health-group-${group.id}`} className="tx-quiet rounded-lg p-3">
                   <h5 className="mb-2 text-xs font-medium text-foreground">{group.title}</h5>
                   <ul className="flex flex-col gap-2 text-xs">
                     {group.checks.map((check: HealthCheckItem) => (
@@ -284,7 +284,7 @@ export function LocalDiagnosticsPage({ onBack }: { onBack?: () => void }) {
             </div>
           </section>
 
-          <section aria-label="Recent app log errors" className="rounded-lg border border-hairline bg-well/50 p-3">
+          <section aria-label="Recent app log errors" className="tx-quiet rounded-lg p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
               <h4 className="text-xs font-medium text-faint">
                 Recent app log errors ({report.recentErrors.length} / 50)

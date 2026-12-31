@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import * as ExpoCrypto from "expo-crypto";
 import type { AgentEvent } from "@terminalx/portable/events";
+import { keepPrefetched } from "./prefetch";
 import {
   createExpoSqliteDriver,
   createSqliteOfflineCache,
@@ -8,6 +10,7 @@ import {
   putSealedCachedJson,
   registerOfflineSqliteDriver,
   type ExpoSqliteDatabaseLike,
+  type OfflineCacheStore,
   type OfflineSqliteDriver,
   type SqliteValue,
 } from "../storage/offlineCache";
@@ -368,5 +371,91 @@ describe("offlineCache encrypted SQLite bridge in transcript-cache", () => {
       upserts: [{ hostId: "h1", kind: "workspace", id: "ws-plain", payload: '{"secret":"plain"}' }],
     });
     expect(await getSealedCachedJson(store, { hostId: "h1", kind: "workspace", id: "ws-plain" })).toBeNull();
+  });
+
+  it("verifies and decrypts multi-chunk SQLite transcripts concurrently and skips chunk reads on keepPrefetched reset", async () => {
+    const { driver } = createFakeExpoSqlite();
+    const store = createSqliteOfflineCache(driver);
+    const readKinds: string[][] = [];
+    const trackedStore: OfflineCacheStore = {
+      ...store,
+      read: async (hostId, kinds, ids) => {
+        readKinds.push([...kinds]);
+        return store.read(hostId, kinds, ids);
+      },
+    };
+    configureTranscriptOfflineCache(trackedStore);
+
+    // Write 500 events (10 chunks of 50 events).
+    await writeCache("host-par", "s1", "t1", { events: range(1, 500, "s1", "t1"), cursor: cursor(500), hasEarlier: false });
+
+    // Measure peak concurrent chunk checksum operations during readCache.
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const origDigest = ExpoCrypto.digestStringAsync;
+    const digestSpy = vi.spyOn(ExpoCrypto, "digestStringAsync").mockImplementation(async (...args) => {
+      inFlight++;
+      if (inFlight > peakInFlight) peakInFlight = inFlight;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      try {
+        return await origDigest(...args);
+      } finally {
+        inFlight--;
+      }
+    });
+    try {
+      const read = await readCache("host-par", "s1", "t1");
+      expect(read.events).toHaveLength(500);
+      // All 10 chunks run concurrently instead of serially (10 > 1).
+      expect(peakInFlight).toBe(10);
+    } finally {
+      digestSpy.mockRestore();
+    }
+
+    // Unnamed keepPrefetched with page.reset reads only the checkpoint index and zero transcript chunk rows.
+    readKinds.length = 0;
+    await keepPrefetched("host-par", {
+      sessionId: "s1",
+      tabId: "t1",
+      page: { events: range(501, 520, "s1", "t1"), cursor: cursor(520), reset: true, hasMore: false, hasEarlier: true },
+    });
+    expect(readKinds.some((kinds) => kinds.includes("transcript"))).toBe(false);
+    expect((await readCache("host-par", "s1", "t1")).cursor).toEqual(cursor(500));
+  });
+
+  it("rejects unencrypted plaintext SQLite chunk rows even when their checksum matches the index", async () => {
+    const fake = createFakeExpoSqlite();
+    registerOfflineSqliteDriver(fake.driver);
+
+    const events = range(1, 5, "s-sec", "t-sec");
+    await writeCache("host-sec", "s-sec", "t-sec", {
+      events,
+      cursor: cursor(5),
+      hasEarlier: false,
+    });
+
+    // Replace the sealed SQLite chunk row with raw plaintext JSON AND update the sealed index checksum to match it.
+    const plaintextPayload = JSON.stringify(events);
+    const plaintextChecksum = sha256Hex(plaintextPayload);
+    const chunkEntry = [...fake.rows.entries()].find(([k]) => k.startsWith("host-sec:transcript:"));
+    const idxEntry = [...fake.rows.entries()].find(([k]) => k.startsWith("host-sec:checkpoint:"));
+    expect(chunkEntry).toBeTruthy();
+    expect(idxEntry).toBeTruthy();
+
+    const chunkId = chunkEntry![1].id.split(":").at(-1)!;
+    fake.rows.set(chunkEntry![0], { ...chunkEntry![1], payload: plaintextPayload });
+
+    const rewrittenIndex = JSON.stringify({
+      schema: 3,
+      cursor: cursor(5),
+      hasEarlier: false,
+      chunks: [{ id: chunkId, count: 5, checksum: plaintextChecksum }],
+    });
+    const sealedIndex = await sealLocalString(rewrittenIndex, 'terminalx:transcript:v3:["host-sec","s-sec","t-sec"]');
+    fake.rows.set(idxEntry![0], { ...idxEntry![1], payload: sealedIndex });
+
+    // SQLite readCache must fail closed and reject the downgraded plaintext chunk row.
+    const read = await readCache("host-sec", "s-sec", "t-sec");
+    expect(read.events).toEqual([]);
   });
 });

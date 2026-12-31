@@ -151,57 +151,89 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
   const [awayFromLatest, setAwayFromLatest] = useState(false);
   const chronological = useMemo(() => Array.from(data ?? []), [data]);
   const newestFirst = useMemo(() => [...chronological].reverse(), [chronological]);
+  const hasReadAloud = Boolean(onReadAloud);
   const readAloudTargets = useMemo(
-    () => (onReadAloud ? resolveReadAloudTargets(chronological, keyExtractor) : null),
-    [onReadAloud, chronological, keyExtractor],
+    () => (hasReadAloud ? resolveReadAloudTargets(chronological, keyExtractor) : null),
+    [hasReadAloud, chronological, keyExtractor],
   );
   const infoSoft = "transparent";
   const infoBorder = paletteTint(palette.info, "57") ?? palette.border;
-  const wrappedRenderItem = useCallback(
-    (info: ListRenderItemInfo<Item>) => {
-      const rendered = renderItem ? renderItem(info) : null;
-      if (!onReadAloud || !readAloudTargets) return rendered;
-      const chronologicalIndex =
-        typeof info.index === "number"
-          ? Math.max(0, chronological.length - 1 - info.index)
-          : Math.max(0, chronological.indexOf(info.item));
-      const rowKey = keyExtractor ? keyExtractor(info.item, chronologicalIndex) : String(chronologicalIndex);
-      const target = readAloudTargets.get(rowKey);
-      if (!target) return rendered;
-      const isReading = Boolean(readingItemId && readingItemId === target.id);
-      return (
-        <View
-          style={[
-            isReading && styles.readingRow,
-            isReading && { borderColor: infoBorder, backgroundColor: infoSoft },
-          ]}
-        >
-          {rendered}
-          <View style={styles.readAloudRow}>
-            <Pressable
-              testID={`read-aloud-action-${target.id}`}
-              accessibilityRole="button"
-              accessibilityLabel={isReading ? (readingPaused ? "Resume reading aloud" : "Reading aloud") : "Read aloud"}
-              accessibilityState={{ selected: isReading }}
-              hitSlop={6}
-              onPress={() => onReadAloud(target.id, target.text)}
-              style={styles.readAloudBtn}
-            >
-              {isReading && !readingPaused ? (
-                <Pause size={12} color={palette.info} />
-              ) : (
-                <Volume2 size={15} color={isReading ? palette.info : palette.faint} />
-              )}
-              <Text style={[styles.readAloudText, { color: isReading ? palette.info : palette.faint }]}>
-                {isReading ? (readingPaused ? "Paused" : "Reading aloud") : "Read aloud"}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-      );
-    },
-    [renderItem, onReadAloud, readAloudTargets, chronological.length, keyExtractor, readingItemId, readingPaused, infoBorder, infoSoft, palette.info, palette.faint],
+  // Keep `wrappedRenderItem` referentially stable across streaming ticks so FlatList does not
+  // invalidate every mounted cell when `data` or `readAloudTargets` updates; active TTS state
+  // and theme changes propagate through `extraData` instead.
+  const renderStateRef = useRef({
+    renderItem,
+    onReadAloud,
+    readAloudTargets,
+    chronological,
+    keyExtractor,
+    readingItemId,
+    readingPaused,
+    infoBorder,
+    infoSoft,
+    paletteInfo: palette.info,
+    paletteFaint: palette.faint,
+  });
+  renderStateRef.current = {
+    renderItem,
+    onReadAloud,
+    readAloudTargets,
+    chronological,
+    keyExtractor,
+    readingItemId,
+    readingPaused,
+    infoBorder,
+    infoSoft,
+    paletteInfo: palette.info,
+    paletteFaint: palette.faint,
+  };
+  const readAloudExtraData = useMemo(
+    () => (hasReadAloud ? { readingItemId, readingPaused, infoBorder, info: palette.info, faint: palette.faint, renderItem } : undefined),
+    [hasReadAloud, readingItemId, readingPaused, infoBorder, palette.info, palette.faint, renderItem],
   );
+  const wrappedRenderItem = useCallback((info: ListRenderItemInfo<Item>) => {
+    const current = renderStateRef.current;
+    const rendered = current.renderItem ? current.renderItem(info) : null;
+    if (!current.onReadAloud || !current.readAloudTargets) return rendered;
+    const chronologicalIndex =
+      typeof info.index === "number"
+        ? Math.max(0, current.chronological.length - 1 - info.index)
+        : Math.max(0, current.chronological.indexOf(info.item));
+    const rowKey = current.keyExtractor ? current.keyExtractor(info.item, chronologicalIndex) : String(chronologicalIndex);
+    const target = current.readAloudTargets.get(rowKey);
+    if (!target) return rendered;
+    const isReading = Boolean(current.readingItemId && current.readingItemId === target.id);
+    return (
+      <View
+        style={[
+          isReading && styles.readingRow,
+          isReading && { borderColor: current.infoBorder, backgroundColor: current.infoSoft },
+        ]}
+      >
+        {rendered}
+        <View style={styles.readAloudRow}>
+          <Pressable
+            testID={`read-aloud-action-${target.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={isReading ? (current.readingPaused ? "Resume reading aloud" : "Reading aloud") : "Read aloud"}
+            accessibilityState={{ selected: isReading }}
+            hitSlop={6}
+            onPress={() => renderStateRef.current.onReadAloud?.(target.id, target.text)}
+            style={styles.readAloudBtn}
+          >
+            {isReading && !current.readingPaused ? (
+              <Pause size={12} color={current.paletteInfo} />
+            ) : (
+              <Volume2 size={15} color={isReading ? current.paletteInfo : current.paletteFaint} />
+            )}
+            <Text style={[styles.readAloudText, { color: isReading ? current.paletteInfo : current.paletteFaint }]}>
+              {isReading ? (current.readingPaused ? "Paused" : "Reading aloud") : "Read aloud"}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }, []);
   // An inverted list counter-flips its empty state through a `style` prop on the
   // element. Host it on a View so components that ignore `style` stay upright.
   const empty = ListEmptyComponent ? <View>{isValidElement(ListEmptyComponent) ? ListEmptyComponent : createElement(ListEmptyComponent as ComponentType)}</View> : undefined;
@@ -233,7 +265,8 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
   return <RevealContext.Provider value={reveal}><View ref={container} style={styles.container}>
     <FlatList
       {...props}
-      renderItem={onReadAloud ? wrappedRenderItem : renderItem}
+      renderItem={hasReadAloud ? wrappedRenderItem : renderItem}
+      extraData={readAloudExtraData}
       keyExtractor={keyExtractor}
       ref={list}
       testID="conversation-transcript"

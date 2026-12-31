@@ -298,8 +298,8 @@ it("keeps inset focus rings, narrow-width truncation, and zero native form contr
   );
 
   const cardEl = screen.getByTestId("turn-changes");
-  expect(cardEl.className).toContain("rounded-xl");
-  expect(cardEl.className).toContain("hairline");
+  // A line of the conversation, not a card in it.
+  expect(cardEl.className).not.toMatch(/border|hairline|rounded|bg-/);
   expect(container.querySelectorAll("select")).toHaveLength(0);
   expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
 

@@ -1526,6 +1526,10 @@ pub struct ControlExecutor {
     tab_id: Option<String>,
     cwd: Option<String>,
     full_mode: bool,
+    /// The longest a wait may take, where the connection would not outlast a longer one.
+    longest_wait: Option<u64>,
+    /// Whether an app outside started this server, so that TerminalX checks with each request that it was not a tab.
+    started_by_an_app: bool,
 }
 
 impl ControlExecutor {
@@ -1534,7 +1538,12 @@ impl ControlExecutor {
     }
 
     pub fn full_from_env() -> Self {
-        Self::from_env_with_mode(true)
+        Self { started_by_an_app: true, ..Self::from_env_with_mode(true) }
+    }
+
+    /// For apps that connect over HTTP to the server TerminalX itself runs.
+    pub fn full_over_http() -> Self {
+        Self { longest_wait: Some(crate::mcp_full::MAX_HTTP_WAIT_SECONDS), ..Self::from_env_with_mode(true) }
     }
 
     fn from_env_with_mode(full_mode: bool) -> Self {
@@ -1552,8 +1561,18 @@ impl ControlExecutor {
             tab_id: env_non_empty("RACCOON_TAB_ID"),
             cwd,
             full_mode,
+            longest_wait: None,
+            started_by_an_app: false,
         }
     }
+}
+
+/// `arguments` of a wait that ends in time: `longest` at most.
+fn shorter_wait(mut arguments: Value, longest: Option<u64>) -> Value {
+    if let (Some(longest), Some(asked)) = (longest, arguments.get("timeoutSeconds").and_then(Value::as_u64)) {
+        arguments["timeoutSeconds"] = json!(asked.min(longest));
+    }
+    arguments
 }
 
 fn call_control_chunked_wait(
@@ -1583,6 +1602,14 @@ fn call_control_chunked_wait(
 }
 
 impl ControlExecutor {
+    /// A request as it is sent: from a server an app started, TerminalX looks whose process that is.
+    fn marked(&self, (command, mut params, timeout): (String, Value, Duration)) -> (String, Value, Duration) {
+        if self.started_by_an_app {
+            params[crate::control::FULL_CONTROL] = json!(true);
+        }
+        (command, params, timeout)
+    }
+
     fn tab_token_eligible_for_live_bot_session_tools(token: Option<&str>) -> bool {
         token.is_some_and(crate::hooks::is_tab_token) && crate::bots::enabled()
     }
@@ -1622,7 +1649,8 @@ impl ToolExecutor for ControlExecutor {
             "cwd": self.cwd,
         });
         let (command, params, timeout) = if self.full_mode {
-            crate::mcp_full::full_control_request(name, arguments, caller)?
+            let arguments = if name == "wait_session" { shorter_wait(arguments, self.longest_wait) } else { arguments };
+            self.marked(crate::mcp_full::full_control_request(name, arguments, caller)?)
         } else {
             let timeout = match name {
                 "ask_user_question" => QUESTION_CALL_TIMEOUT,
@@ -1734,17 +1762,19 @@ pub fn handle_json_value_with_mode(
                     "listChanged": false
                 });
             }
-            jsonrpc_result(
-                id,
-                json!({
-                    "protocolVersion": protocol_version,
-                    "capabilities": capabilities,
-                    "serverInfo": {
-                        "name": SERVER_NAME,
-                        "version": env!("CARGO_PKG_VERSION"),
-                    }
-                }),
-            )
+            let mut result = json!({
+                "protocolVersion": protocol_version,
+                "capabilities": capabilities,
+                "serverInfo": {
+                    "name": SERVER_NAME,
+                    "version": env!("CARGO_PKG_VERSION"),
+                }
+            });
+            if let McpExposureMode::Full(policy) = mode {
+                result["serverInfo"]["title"] = json!("TerminalX");
+                result["instructions"] = json!(crate::mcp_full::instructions(policy));
+            }
+            jsonrpc_result(id, result)
         }
         "ping" => jsonrpc_result(id, json!({})),
         "tools/list" => {
@@ -1889,14 +1919,70 @@ pub fn serve_stdio_with_mode<R: BufRead, W: Write>(
     Ok(())
 }
 
+/// How many tool calls of one app run at the same time.
+const CALLS_AT_ONCE: usize = 16;
+
+/// As [`serve_stdio_with_mode`], but tool calls run side by side: an app that waits for one session can start or steer
+/// another meanwhile. Each answer names its request, so their order does not matter.
+pub fn serve_stdio_side_by_side<R: BufRead, W: Write + Send>(mut reader: R, writer: W, executor: &dyn ToolExecutor, mode: McpExposureMode) -> io::Result<()> {
+    use std::sync::{Condvar, Mutex, PoisonError};
+    let writer = Mutex::new(writer);
+    let running = (Mutex::new(0usize), Condvar::new());
+    let failed: Mutex<Option<io::Error>> = Mutex::new(None);
+    let answer = |line: &str| -> io::Result<()> {
+        let Some(response) = handle_message_with_mode(executor, line, mode) else { return Ok(()) };
+        let encoded = serde_json::to_string(&response).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writeln!(writer, "{encoded}")?;
+        writer.flush()
+    };
+    std::thread::scope(|scope| -> io::Result<()> {
+        let mut line = String::new();
+        loop {
+            if let Some(err) = failed.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                return Err(err);
+            }
+            line.clear();
+            if reader.read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            let calls_tool = serde_json::from_str::<Value>(&line).is_ok_and(|message| message["method"] == "tools/call");
+            if !calls_tool {
+                answer(&line)?;
+                continue;
+            }
+            let mut count = running.0.lock().unwrap_or_else(PoisonError::into_inner);
+            while *count >= CALLS_AT_ONCE {
+                count = running.1.wait(count).unwrap_or_else(PoisonError::into_inner);
+            }
+            *count += 1;
+            drop(count);
+            let (line, answer, running, failed) = (line.clone(), &answer, &running, &failed);
+            scope.spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&line)));
+                *running.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+                running.1.notify_one();
+                if let Ok(Err(err)) = result {
+                    failed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(err);
+                }
+            });
+        }
+    })?;
+    let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
+    failed.map_or(Ok(()), Err)
+}
+
 const MCP_HELP: &str = r#"terminalx mcp — expose TerminalX over the Model Context Protocol (MCP)
 
 Usage:
   terminalx mcp                                            Tab-scoped stdio MCP server (internal to TerminalX tabs)
-  terminalx mcp --full [--read-only] [--allow-machines] [--allow-cloud]
+  terminalx mcp --full [--read-only] [--allow-machines] [--allow-cloud] [--data-dir DIR]
                                                            Full TerminalX parity stdio MCP server for external agents
   terminalx mcp http [OPTIONS]                             Streamable HTTP + OAuth 2.1 MCP server (ChatGPT, Grok, Muse)
   terminalx mcp config [--http] [OPTIONS]                  Print ready-to-paste MCP client configuration JSON
+
+--full Options:
+  --data-dir DIR         Use the TerminalX that keeps its files in DIR (default: $TERMINALX_HOME, else ~/.raccoon)
 
 HTTP Options:
   --host IP              Bind address (default: 127.0.0.1; loopback-only unless --allow-remote)
@@ -1928,6 +2014,21 @@ pub fn running_inside_tab_env(
         || non_empty(control_socket)
 }
 
+impl McpCliCommand {
+    /// Whether this starts a server for apps outside, with full control and none of a tab's limits.
+    fn has_full_control(&self) -> bool {
+        matches!(self, McpCliCommand::FullStdio { .. } | McpCliCommand::Http { .. })
+    }
+}
+
+/// Whether these arguments start a server with full control, under whatever name it is listed. Read as this program
+/// reads its own, so that no spelling of an option is known there and missed here. Arguments it would not start with
+/// start nothing.
+pub(crate) fn starts_full_server<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
+    let after: Vec<String> = args.into_iter().skip_while(|arg| *arg != "mcp").skip(1).map(str::to_string).collect();
+    parse_mcp_cli_args(&after).is_ok_and(|command| command.has_full_control())
+}
+
 /// Extract the arguments following `mcp` if invoked as `raccoon mcp ...`,
 /// `terminalx mcp ...`, `tnx mcp ...`, or `raccoon terminalx mcp ...`
 /// (the Windows `terminalx.cmd` shim invokes `"{target}" terminalx %*`).
@@ -1948,6 +2049,7 @@ pub enum McpCliCommand {
     TabScopedStdio,
     FullStdio {
         policy: crate::mcp_policy::ExternalMcpPolicy,
+        data_dir: Option<std::path::PathBuf>,
     },
     Http {
         host: std::net::IpAddr,
@@ -2062,9 +2164,15 @@ pub fn parse_mcp_cli_args(rest: &[String]) -> Result<McpCliCommand, String> {
     let mut read_only = false;
     let mut allow_machines = false;
     let mut allow_cloud = false;
-    for arg in rest {
+    let mut data_dir = None;
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--full" | "--external" => full = true,
+            "--data-dir" => {
+                let dir = args.next().filter(|dir| !dir.trim().is_empty()).ok_or("--data-dir requires a folder")?;
+                data_dir = Some(std::path::PathBuf::from(dir));
+            }
             "--read-only" => read_only = true,
             "--allow-machines" => allow_machines = true,
             "--allow-cloud" => allow_cloud = true,
@@ -2075,9 +2183,13 @@ pub fn parse_mcp_cli_args(rest: &[String]) -> Result<McpCliCommand, String> {
     if !full && (read_only || allow_machines || allow_cloud) {
         return Err("--read-only, --allow-machines, and --allow-cloud apply to `terminalx mcp --full` or `terminalx mcp http`.".into());
     }
+    if !full && data_dir.is_some() {
+        return Err("--data-dir applies to `terminalx mcp --full`.".into());
+    }
     if full {
         Ok(McpCliCommand::FullStdio {
             policy: crate::mcp_policy::ExternalMcpPolicy::cli_full(read_only, allow_machines, allow_cloud),
+            data_dir,
         })
     } else {
         Ok(McpCliCommand::TabScopedStdio)
@@ -2110,7 +2222,7 @@ pub fn run_mcp_cli() -> Option<i32> {
         hook_token.as_deref(),
         hook_socket.as_deref(),
         control_socket.as_deref(),
-    );
+    ) || (cmd.has_full_control() && crate::stray_processes::below_a_tab());
     match cmd {
         McpCliCommand::Help => {
             let _ = write!(io::stdout(), "{MCP_HELP}");
@@ -2160,23 +2272,27 @@ pub fn run_mcp_cli() -> Option<i32> {
                 }
             }
         }
-        McpCliCommand::FullStdio { policy } => {
+        McpCliCommand::FullStdio { policy, data_dir } => {
             if inside_tab {
                 let _ = writeln!(
                     io::stderr(),
-                    "terminalx mcp --full cannot be started from inside a TerminalX agent tab; use the tab's built-in MCP server."
+                    "terminalx mcp --full cannot be started from inside a TerminalX agent tab; use the tab's built-in MCP server. An app opened from a tab counts too: open it from the Dock or your own terminal."
                 );
                 return Some(1);
+            }
+            if let Some(dir) = data_dir {
+                // Every path resolves from this variable, and no thread has started yet. A folder that is gone is
+                // said here: made anew, it would be a TerminalX with no projects.
+                if !dir.is_dir() {
+                    let _ = writeln!(io::stderr(), "terminalx mcp --full: there is no folder {}. Connect this app again in TerminalX.", dir.display());
+                    return Some(1);
+                }
+                std::env::set_var("TERMINALX_HOME", &dir);
             }
             let executor = ControlExecutor::full_from_env();
             let stdin = io::stdin();
             let stdout = io::stdout();
-            match serve_stdio_with_mode(
-                stdin.lock(),
-                stdout.lock(),
-                &executor,
-                McpExposureMode::Full(policy),
-            ) {
+            match serve_stdio_side_by_side(stdin.lock(), stdout, &executor, McpExposureMode::Full(policy)) {
                 Ok(()) => Some(0),
                 Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Some(0),
                 Err(err) => {
@@ -2214,9 +2330,10 @@ pub fn run_mcp_cli() -> Option<i32> {
                 policy,
                 public_url,
                 token,
+                token_access: crate::mcp_policy::McpScopes::all(),
                 token_file,
             };
-            let executor = std::sync::Arc::new(ControlExecutor::full_from_env());
+            let executor = std::sync::Arc::new(ControlExecutor { started_by_an_app: true, ..ControlExecutor::full_over_http() });
             match crate::mcp_http::serve_http_blocking(executor, config) {
                 Ok(()) => Some(0),
                 Err(err) => {
@@ -2276,6 +2393,40 @@ mod tests {
                 "ok": true
             }))
         }
+    }
+
+    #[test]
+    fn an_outside_app_can_start_a_session_while_it_waits_for_another() {
+        /// `wait_session` ends only when `sessions_create` was called: with one call at a time it never would.
+        struct Waits(std::sync::Mutex<std::sync::mpsc::Receiver<()>>, std::sync::mpsc::Sender<()>);
+        impl ToolExecutor for Waits {
+            fn call_tool(&self, name: &str, _arguments: Value) -> Result<Value, ToolError> {
+                if name == "wait_session" {
+                    self.0.lock().unwrap().recv_timeout(Duration::from_secs(10)).map_err(|_| ToolError::new("stuck", "nothing else ran"))?;
+                } else {
+                    self.1.send(()).unwrap();
+                }
+                Ok(json!({ "tool": name }))
+            }
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        let call = |id: u64, name: &str, arguments: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}}).to_string();
+        let input = [call(1, "wait_session", json!({"target": "s1"})), call(2, "sessions_create", json!({"project": "api", "prompt": "hi"}))].join("\n");
+        let mut out = Vec::new();
+        let policy = crate::mcp_policy::ExternalMcpPolicy::cli_full(false, false, false);
+        serve_stdio_side_by_side(Cursor::new(input.as_bytes()), &mut out, &Waits(std::sync::Mutex::new(receive), send), McpExposureMode::Full(policy)).unwrap();
+        let mut answers: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        answers.sort_by_key(|answer| answer["id"].as_u64());
+        assert_eq!(answers.len(), 2);
+        assert!(answers.iter().all(|answer| answer["result"]["isError"] != true), "{answers:?}");
+    }
+
+    #[test]
+    fn a_wait_over_http_ends_before_the_connection_does() {
+        assert_eq!(shorter_wait(json!({"timeoutSeconds": 600}), Some(50))["timeoutSeconds"], 50);
+        assert_eq!(shorter_wait(json!({"timeoutSeconds": 20}), Some(50))["timeoutSeconds"], 20);
+        assert_eq!(shorter_wait(json!({"timeoutSeconds": 600}), None)["timeoutSeconds"], 600);
+        assert_eq!(shorter_wait(json!({"target": "s"}), Some(50)), json!({"target": "s"}));
     }
 
     #[test]
@@ -2381,12 +2532,21 @@ mod tests {
 
     #[test]
     fn update_steps_validates_snapshots_without_contacting_the_control_socket() {
-        let exec = ControlExecutor { session_id: None, tab_id: None, cwd: None, full_mode: false };
+        let exec = ControlExecutor { session_id: None, tab_id: None, cwd: None, full_mode: false, longest_wait: None, started_by_an_app: false };
         for input in [json!({}), json!({"steps":[]}), json!({"steps":[{"title":" ", "status":"done"}]}),
             json!({"steps":[{"title":"Test","status":"unknown"}]})] {
             assert!(exec.call_tool("update_steps", input).is_err());
         }
         assert!(exec.call_tool("update_steps", json!({"steps":[{"title":"Test","status":"in_progress"}]})).is_ok());
+    }
+
+    #[test]
+    fn only_a_server_an_app_started_marks_what_it_sends() {
+        let sent = |executor: ControlExecutor| executor.marked(("send".into(), json!({"text": "go"}), Duration::from_secs(1))).1;
+        assert_eq!(sent(ControlExecutor::full_from_env()), json!({"text": "go", crate::control::FULL_CONTROL: true}));
+        // TerminalX's own server for apps on the web, and a tab's server.
+        assert_eq!(sent(ControlExecutor::full_over_http()), json!({"text": "go"}));
+        assert_eq!(sent(ControlExecutor::from_env()), json!({"text": "go"}));
     }
 
     #[test]

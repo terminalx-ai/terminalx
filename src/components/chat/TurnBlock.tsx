@@ -22,8 +22,7 @@ import { compactionStatus, lastActivityTs, latestSwarmLink, streamedSwarmId, swa
 import { basename } from "@/lib/paths";
 import { isShell, SHELL_TOOL_NAMES } from "@/lib/shellCommand";
 import type { StreamBlock } from "@/lib/agentEvents";
-import { MessageTime } from "./MessageTime";
-import { dividerLabel } from "@/lib/turnDivider";
+import { MessageTime, shownTime } from "./MessageTime";
 import { messageTime } from "@terminalx/portable/transcript";
 import { Markdown } from "./Markdown";
 import { usePacedTextReveal } from "@/lib/textReveal";
@@ -1322,7 +1321,7 @@ function FailureCard({
     <div
       ref={ref}
       role="alert"
-      className="mb-3.5 rounded-xl border border-destructive/40 px-4 py-3.5 text-sm"
+      className="mb-3.5 rounded-xl px-4 py-3.5 text-sm bg-destructive/8"
       data-testid="turn-failure"
       data-context-limit={contextLimit || undefined}
       data-invalid-request={invalidRequest || undefined}
@@ -1358,7 +1357,7 @@ function FailureCard({
           )}
           {repeatedInvalidRequest && (
             <div
-              className="mt-2 flex items-start gap-1.5 rounded-control border border-warning/35 px-2.5 py-1.5 text-xs text-warning"
+              className="mt-2 flex items-start gap-1.5 rounded-control px-2.5 py-1.5 text-xs text-warning bg-warning/8"
               data-testid="invalid-request-repeat-notice"
             >
               <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
@@ -1388,7 +1387,7 @@ function FailureCard({
                       <div className="space-y-1.5">
                         <p>{remoteAuthResult.message ?? "Finish signing in in your browser to resume this remote turn."}</p>
                         {remoteAuthResult.userCode && (
-                          <code className="inline-block rounded-control border border-border-control bg-well px-2 py-0.5 font-mono text-xs">
+                          <code className="tx-quiet inline-block rounded-control px-2 py-0.5 font-mono text-xs">
                             {remoteAuthResult.userCode}
                           </code>
                         )}
@@ -1478,7 +1477,7 @@ function FailureCard({
             </div>
           )}
         </div>
-        {time && <time dateTime={time.iso} title={time.full} className="shrink-0 text-xs tabular-nums text-faint">{time.short}</time>}
+        {time && <time dateTime={time.iso} title={time.full} className="shrink-0 text-xs tabular-nums text-faint">{shownTime(time)}</time>}
       </div>
       {hasActions && (
         <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-6">
@@ -1682,7 +1681,7 @@ function TurnFooter({ showSecondOpinionButton, headLine, turn, sessionId, tabId,
     : null;
   // The card above has said that it failed, when and why; here it is only the way to the details.
   const saidAbove = outcome?.tone === "failed" && failureOf(turn) !== null;
-  const label = saidAbove ? "Details" : [outcomePart, ended ? ended.short : null].filter(Boolean).join(" · ") || (settled ? "Details" : "");
+  const label = saidAbove ? "Details" : [outcomePart, ended ? shownTime(ended) : null].filter(Boolean).join(" · ") || (settled ? "Details" : "");
   const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
   return (
@@ -1965,7 +1964,7 @@ function ErrorRow({ item, linkContext }: { item: Extract<WorkItem, { kind: "erro
   const inView = useInView(ref, !!reporter?.active);
   useExposure({ reporter, surface: "error_row", present: true, reason: classifyRecovery(item.text), eventSeq: item.seq, inView });
   return (
-    <div ref={ref} className="my-1.5 flex items-start gap-2 rounded-control border border-pill-error-border px-3.5 py-2.5 text-xs text-destructive">
+    <div ref={ref} className="my-1.5 flex items-start gap-2 rounded-control px-3.5 py-2.5 text-xs text-destructive bg-pill-error-bg">
       <CircleAlert className="mt-0.5 size-4 shrink-0" />
       <div className="min-w-0 flex-1 select-text">
         <span {...section} className="whitespace-pre-wrap wrap-anywhere"><LinkedText text={item.text} context={linkContext} /></span>
@@ -2071,7 +2070,7 @@ export function QueuedCard({
   [key: `data-${string}`]: string | undefined;
 }) {
   return (
-    <div className="my-3 rounded-panel border border-dashed border-border-control bg-surface-subtle px-3.5 py-2.5 text-xs text-muted-foreground" data-testid="queued-message" {...data}>
+    <div className="tx-quiet my-3 rounded-panel px-3.5 py-2.5 text-xs text-muted-foreground" data-testid="queued-message" {...data}>
       <div className="flex flex-wrap items-center gap-2">
         <Clock className="size-3.5 shrink-0" />
         {label && <span className="text-xs font-medium text-foreground/85">{label}</span>}
@@ -2651,12 +2650,9 @@ function repliesWithTime(turn: Turn, shown: (item: Extract<WorkItem, { kind: "te
 function BubbleTime({ ts, inline = false, side = "end" }: { ts?: string; inline?: boolean; side?: "start" | "end" }) {
   const time = messageTime(ts);
   if (!time) return null;
-  const at = new Date(time.iso);
-  const now = new Date();
-  const today = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
   const el = (
     <time dateTime={time.iso} title={time.full} aria-label={`Message time: ${time.full}`} className="text-xs leading-4 tabular-nums text-faint" data-testid="message-time">
-      {today ? time.short : dividerLabel(at, now)}
+      {shownTime(time)}
     </time>
   );
   if (inline) return el;

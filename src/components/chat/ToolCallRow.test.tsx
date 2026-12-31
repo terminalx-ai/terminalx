@@ -506,12 +506,13 @@ it("renders an expanded shell leaf card with prompt header, full command, and sc
   expect(exits[1].className).not.toContain("opacity-0");
   expect(exits[1].textContent).toBe("· Exited with code 101");
 
-  // Expanding the success row renders the bordered leaf card with prompt header + scrollable output.
+  // Expanding the success row renders the quiet leaf card with prompt header + scrollable output.
   expect(screen.queryByTestId("shell-leaf-card")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /^Expand Ran fetch origin and list PRs/ }));
   const card = screen.getByTestId("shell-leaf-card");
   expect(card.className).toContain("rounded-xl");
-  expect(card.className).toContain("border-hairline");
+  expect(card.className).toContain("tx-quiet");
+  expect(card.className).not.toMatch(/border|hairline/);
   expect(screen.getByTestId("shell-leaf-command").textContent).toContain("~/.../terminalx $");
   expect(screen.getByTestId("shell-leaf-command").textContent).toContain(fullCmd);
   expect(screen.getByTestId("shell-leaf-exit").textContent).toBe("exit 0 · 1.2s");

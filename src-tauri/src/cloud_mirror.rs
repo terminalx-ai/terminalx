@@ -113,11 +113,11 @@ pub struct Revision {
 
 /// Size and modification time of a file as the mirror left it: a cheap way
 /// to tell an untouched file without hashing it on every scan.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-struct Signature {
-    size: u64,
-    modified_ns: u128,
+pub(crate) struct Signature {
+    pub(crate) size: u64,
+    pub(crate) modified_ns: u128,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -353,7 +353,7 @@ fn etag_of_file(path: &Path) -> Result<String> {
     Ok(hasher.finalize()[..16].iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn signature(meta: &std::fs::Metadata) -> Signature {
+pub(crate) fn signature(meta: &std::fs::Metadata) -> Signature {
     let modified_ns = meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|elapsed| elapsed.as_nanos()).unwrap_or(0);
     Signature { size: meta.len(), modified_ns }
 }
@@ -453,10 +453,11 @@ impl Mirror {
         Ok(self.record()?.is_some_and(|record| record.enabled))
     }
 
-    /// Snapshot of every owned path's last-synced content etag.
-    pub fn owned_etags(&self) -> Result<BTreeMap<String, String>> {
+    /// Snapshot of every owned path's last-synced etag and local `(size, mtime)`
+    /// signature so steady-state scans can skip hashing untouched files.
+    pub(crate) fn owned_signatures(&self) -> Result<BTreeMap<String, (String, Signature)>> {
         let record = self.working_record()?;
-        Ok(record.owned.into_iter().map(|(path, owned)| (path, owned.etag)).collect())
+        Ok(record.owned.into_iter().map(|(path, owned)| (path, (owned.etag, owned.local))).collect())
     }
 
     /// Paths currently paused due to unresolved conflicts (PRO-143).

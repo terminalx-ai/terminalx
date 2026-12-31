@@ -39,6 +39,7 @@ import { AddMachineDialog } from "./AddMachineDialog";
 import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
 import { INSTALL_COMMAND } from "./HeadlessServerTab";
 import { OldServerCopy, asksAtConnect } from "./MachineOldCopy";
+import { RootClaudeNotice } from "./RootClaudeNotice";
 import { startMachineSession } from "./machineNewSession";
 import { soft } from "./machineText";
 import {
@@ -360,7 +361,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
   return (
     <section className="mt-6" aria-labelledby="ssh-fleet-hosts-heading" data-testid="ssh-fleet-section">
       <div className="flex flex-wrap items-start gap-3">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 grow basis-64">
           <h3 id="ssh-fleet-hosts-heading" className="text-sm font-semibold">
             SSH hosts{" "}
             <span className="font-mono text-xs font-normal text-muted-foreground">(~/.ssh/config)</span>
@@ -721,7 +722,7 @@ function DeployStatusLine({
             <p className="mt-0.5 text-muted-foreground">{needUploadDetail(result.message)}</p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5 rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
+        <div className="tx-quiet flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-mono text-xs text-foreground">
           <code className="min-w-0 flex-1 truncate" title={INSTALL_COMMAND}>{INSTALL_COMMAND}</code>
           <Button
             type="button"
@@ -780,7 +781,7 @@ function DeployStatusLine({
         />
       )}
       {machine && asksOldCopy && (
-        <div className="rounded-md border border-hairline bg-well px-2.5 py-2">
+        <div className="tx-quiet rounded-md px-2.5 py-2">
           <OldServerCopy
             machine={machine}
             client={() => resolveMachineClient(machine.machineId)}
@@ -811,7 +812,7 @@ function DeployStatusLine({
       {fallbackToManualPair && (
         <div
           data-testid="ssh-fleet-manual-pair-fallback"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-well px-2.5 py-1.5 text-xs text-foreground"
+          className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground"
         >
           <span className="min-w-0 flex-1 text-muted-foreground">
             {fallbackReason?.trim() || "Legacy terminalx-serve detected — paste a pairing code to finish pairing."}
@@ -845,6 +846,14 @@ function DeployStatusLine({
             </Button>
           )}
         </div>
+      )}
+      {isOk && (result.remoteIsRoot || machine?.runsAs?.root) && (
+        <RootClaudeNotice
+          fallback={machine?.runsAs?.claudeRootFallback}
+          host={result.target || host || machine?.name}
+          compact
+          testId="ssh-deploy-root-notice"
+        />
       )}
     </div>
   );

@@ -23,6 +23,8 @@ import {
   type ExternalMcpSettings as ExternalMcpSettingsData,
   type ExternalMcpStatusView,
 } from "@/lib/externalMcp";
+import { setExternalMcpStatus } from "@/lib/externalMcpStatus";
+import { accessWords, narrowerToken } from "@/lib/outsideApps";
 import { useSettingsFile } from "@/lib/settingsFile";
 import { StateWord } from "@/components/ui/page";
 import { SETTINGS_CARD_CONTAINER_CLASS, SettingsFold } from "./SettingsCard";
@@ -92,6 +94,8 @@ export function ExternalMcpSettings() {
 
   const syncStatus = useCallback((next: ExternalMcpStatusView) => {
     setStatus(next);
+    // The list of connected apps above shows the same.
+    setExternalMcpStatus(next);
     setPortDraft(String(next.settings.port));
     setPublicUrlDraft(next.settings.publicUrl ?? "");
   }, []);
@@ -189,6 +193,7 @@ export function ExternalMcpSettings() {
   };
 
   const cfg = status?.settings ?? null;
+  const tokenAccess = cfg && narrowerToken(cfg);
   const parsedPort = Number(portDraft.trim());
   const portError = validateExternalMcpPort(parsedPort);
   const publicUrlError = validateExternalMcpPublicUrl(publicUrlDraft);
@@ -249,21 +254,6 @@ export function ExternalMcpSettings() {
     }
   };
 
-  const handleRevokeClient = async (clientId: string, clientName: string) => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const updated = await externalMcp.revokeClient(clientId);
-      syncStatus(updated);
-      setNotice(`“${clientName}” can no longer connect.`);
-    } catch (e: unknown) {
-      setError(formatError(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleRevokeAll = async () => {
     setBusy(true);
     setError(null);
@@ -303,7 +293,7 @@ export function ExternalMcpSettings() {
         const refreshedSnippets = await externalMcp.clientConfig(false);
         setSnippets(refreshedSnippets);
       }
-      setNotice("The public address is on. Give it to ChatGPT or Grok, with a one-time code.");
+      setNotice("The public address is on. It can take a minute or two until it works everywhere.");
     } catch (e: unknown) {
       setError(formatError(e));
     } finally {
@@ -367,13 +357,13 @@ export function ExternalMcpSettings() {
   const isPublic = !!status?.tunnelRunning || !!cfg?.publicUrl || isHttps;
 
   return (
-    <SettingsFold title="Let other apps use TerminalX" note={status?.running ? "On" : "Off · for ChatGPT, Cursor, Claude Desktop and others"} data-testid="external-mcp">
+    <SettingsFold title="Address, codes and log" note={status?.running ? "On" : "Off · for apps you set up by hand"} data-testid="external-mcp">
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <StateWord tone={status?.running ? "done" : "neutral"}>{status?.running ? `On at 127.0.0.1:${cfg?.port ?? DEFAULT_EXTERNAL_MCP_PORT}` : "Off"}</StateWord>
           {status?.tunnelRunning && <StateWord tone="done">Public address on</StateWord>}
-          <span>{isPublic ? "Anyone who has the public address can try to connect while this is on." : "Only this computer can reach it, until it has a public address."} At the address, an app needs a one-time code from this window the first time, or the token.</span>
+          <span>{isPublic ? "Anyone who has the public address can try to connect while this is on." : "Only this computer can reach it, until it has a public address."} An app that signs in there waits until you let it in here, or needs a one-time code or the token.</span>
         </p>
         <Button size="xs" variant="ghost" busy={busy} disabled={tunnelBusy} onClick={() => void refresh()}><RefreshCw aria-hidden />Refresh</Button>
       </div>
@@ -542,7 +532,7 @@ export function ExternalMcpSettings() {
           </div>
 
           {/* Effective MCP Endpoint + One-Time 6-Digit Consent PIN */}
-          <div className="flex flex-col gap-2 rounded-xl border border-hairline p-4">
+          <div className="tx-quiet flex flex-col gap-2 rounded-xl p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-xs font-medium text-foreground">Address to give the app</p>
@@ -571,7 +561,7 @@ export function ExternalMcpSettings() {
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     <span
                       data-testid="external-mcp-consent-pin"
-                      className="rounded bg-background px-2.5 py-1 font-mono text-base font-semibold tracking-widest text-foreground border border-hairline"
+                      className="tx-quiet rounded px-2.5 py-1 font-mono text-base font-semibold tracking-widest text-foreground"
                     >
                       {formatPin(activePin.pin)}
                     </span>
@@ -581,7 +571,7 @@ export function ExternalMcpSettings() {
                   </div>
                 ) : (
                   <p className="text-xs text-muted-foreground">
-                    The app’s sign-in page asks for it, once.
+                    Only for a sign-in page that asks for it. Most let you press a number here instead.
                   </p>
                 )}
               </div>
@@ -596,6 +586,10 @@ export function ExternalMcpSettings() {
               </Button>
             </div>
           </div>
+
+          {tokenAccess && (
+            <p className="text-xs text-muted-foreground">The token does not get what you let an app do: it {accessWords(tokenAccess).replace(/^./, (first) => first.toLowerCase())}. To give it more, switch that off and on again above.</p>
+          )}
 
           {/* Static Bearer Token & Client Config Snippets */}
           <div className="flex flex-wrap items-center gap-2">
@@ -644,7 +638,7 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-xs text-foreground border border-hairline">
+                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-xs text-foreground">
                   {snippets.stdioJson}
                 </pre>
               </div>
@@ -660,7 +654,7 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-xs text-foreground border border-hairline">
+                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-xs text-foreground">
                   {snippets.httpJson}
                 </pre>
               </div>
@@ -676,71 +670,19 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-xs text-foreground border border-hairline">
+                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-xs text-foreground">
                   {snippets.responsesApiJson}
                 </pre>
               </div>
             </div>
           )}
 
-          {/* Authorized OAuth Clients */}
-          <div className="flex flex-col gap-2 border-t border-hairline pt-3">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-medium text-foreground">
-                Apps that can connect
-              </p>
-              {(status?.authorizedClients.length ?? 0) > 0 && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void handleRevokeAll()}
-                >
-                  <Trash2 aria-hidden className="size-3.5" />
-                  Remove all
-                </Button>
-              )}
+          {(status?.authorizedClients.length ?? 0) > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
+              <p className="text-xs text-muted-foreground">{status!.authorizedClients.length} apps can connect at the address. They are listed above.</p>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleRevokeAll()}><Trash2 aria-hidden className="size-3.5" />Disconnect all</Button>
             </div>
-            {(status?.authorizedClients.length ?? 0) === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                None yet.
-              </p>
-            ) : (
-              <div className="flex flex-col divide-y divide-hairline rounded-md border border-hairline">
-                {status!.authorizedClients.map((client) => (
-                  <div
-                    key={client.clientId}
-                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-medium text-foreground">{client.clientName}</p>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                        {client.scopes.map((scope) => (
-                          <span
-                            key={scope}
-                            className="rounded bg-veil-strong px-1.5 py-0.5 font-mono text-foreground"
-                          >
-                            {scope}
-                          </span>
-                        ))}
-                        {client.lastUsedAt && (
-                          <span>Last used {formatTimestamp(client.lastUsedAt)}</span>
-                        )}
-                      </div>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => void handleRevokeClient(client.clientId, client.clientName)}
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          )}
 
           {/* Redacted Audit Log */}
           <div className="flex flex-col gap-2 border-t border-hairline pt-3">
@@ -773,7 +715,7 @@ export function ExternalMcpSettings() {
                   Nothing yet. Your messages, passwords and files are never written down here.
                 </p>
               ) : (
-                <div className="max-h-56 overflow-auto rounded-md border border-hairline">
+                <div className="tx-quiet max-h-56 overflow-auto rounded-md">
                   <table className="w-full text-left text-xs" aria-label="External MCP audit log">
                     <thead className="border-b border-hairline bg-veil-raised text-muted-foreground">
                       <tr>

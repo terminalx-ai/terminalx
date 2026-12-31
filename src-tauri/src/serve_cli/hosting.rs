@@ -324,7 +324,7 @@ mod tests {
     }
 
     fn sam(sudo: bool) -> RunsAs {
-        RunsAs { user: "sam".into(), root: false, passwordless_sudo: Some(sudo) }
+        RunsAs { user: "sam".into(), root: false, passwordless_sudo: Some(sudo), claude_root_fallback: None }
     }
 
     #[test]
@@ -375,7 +375,7 @@ mod tests {
         assert!(said.contains("Public     callers from public addresses are refused"), "{said}");
         assert!(said.contains("Sudo       sam has passwordless sudo: paired computers and agents can become root"), "{said}");
 
-        let root = view(MachinesSettings { allow_operating: true, listen: Some(Listen::All), allow_public: Some(true), keep_up_to_date: None }, &["203.0.113.7"], RunsAs { user: "root".into(), root: true, passwordless_sudo: None });
+        let root = view(MachinesSettings { allow_operating: true, listen: Some(Listen::All), allow_public: Some(true), keep_up_to_date: None }, &["203.0.113.7"], RunsAs { user: "root".into(), root: true, passwordless_sudo: None, claude_root_fallback: Some("auto".into()) });
         let said = lines(&root).join("\n");
         assert!(said.contains("Listening  All interfaces: every interface, TCP 6768"), "{said}");
         assert!(said.contains("Public     callers from public addresses are answered (--allow-public)"), "{said}");

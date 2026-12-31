@@ -129,7 +129,8 @@ export function watchTranscript(
           if (incremental) invalidate();
           else {
             legacyDuringRead?.push(event);
-            state = { events: mergeEvents(state.events, [event]).slice(-500), hasEarlier: state.hasEarlier };
+            const mergedLive = mergeEvents(state.events, [event]);
+            state = { events: mergedLive.length > 500 ? mergedLive.slice(-500) : mergedLive, hasEarlier: state.hasEarlier };
             update(state, false, "live");
             void save();
           }
@@ -172,7 +173,7 @@ export function watchTranscript(
         const appended = page.reset ? undefined : appendedCount(state.events, page.events);
         const merged = page.reset ? page.events : mergeEvents(state.events, page.events);
         state = {
-          events: merged.slice(-500), cursor: page.cursor,
+          events: merged.length > 500 ? merged.slice(-500) : merged, cursor: page.cursor,
           hasEarlier: page.reset ? page.hasEarlier : state.hasEarlier || merged.length > 500,
         };
         update(state, page.reset, "page");

@@ -72,9 +72,16 @@ pub struct Me<'a> {
     pub relay_user: Option<&'a str>,
 }
 
+/// What `machine.describe` reported after pairing: identity plus sanitized metadata.
+pub struct Described {
+    pub identity: MachineIdentity,
+    pub has_window: Option<bool>,
+    pub runs_as: Option<Value>,
+}
+
 /// Paired: what the machine said about itself after Allow, if it answered.
 pub struct Paired {
-    pub described: Option<MachineIdentity>,
+    pub described: Option<Described>,
     /// This computer's relay credential for the machine, when it paired
     /// through the relay.
     pub relay: Option<crate::remote::machine_client::RelayCredential>,
@@ -199,7 +206,7 @@ async fn through_relay(code: &MachineCode, invite: &crate::machine_wire::Machine
     };
     let pairer = RelayPairer { public_key_b64: &code.public_key_b64, device_token: &code.device_token, client_secret: *me.client_secret, label: me.label, platform: me.platform, user_id };
     match pair_through_relay(invite, pairer, approval_wait).await {
-        RelayPairing::Paired { credential, described } => Ok(Paired { described: described.as_ref().and_then(identity_of), relay: Some(credential) }),
+        RelayPairing::Paired { credential, described } => Ok(Paired { described: described.as_ref().and_then(described_of), relay: Some(credential) }),
         RelayPairing::Refused(reason) => Err(Failure::refused(&reason)),
         RelayPairing::CodeInactive => Err(Failure::code_inactive()),
         RelayPairing::NotAnswered => Err(Failure::refused("not-approved")),
@@ -212,7 +219,7 @@ async fn through_relay(code: &MachineCode, invite: &crate::machine_wire::Machine
 
 /// `rpc.hello` and `machine.describe`, step 7. A machine that does not
 /// answer keeps the name its code gave.
-async fn describe(connection: &mut Connection) -> Option<MachineIdentity> {
+async fn describe(connection: &mut Connection) -> Option<Described> {
     let hello = json!({ "protocol": crate::remote::protocol::PROTOCOL, "want": ["machine/1"], "client": { "app": "terminalx-desktop" } });
     if let Err(error) = connection.call("pair-hello", "rpc.hello", hello).await {
         log::debug!("machines: rpc.hello after pairing: {error:#}");
@@ -230,15 +237,55 @@ async fn describe(connection: &mut Connection) -> Option<MachineIdentity> {
     if let Err(error) = connection.call("pair-projects", "machine.projects", json!({})).await {
         log::debug!("machines: machine.projects after pairing: {error:#}");
     }
-    identity_of(&described)
+    described_of(&described)
 }
 
-/// What `machine.describe` said, as the record keeps it.
-fn identity_of(described: &Value) -> Option<MachineIdentity> {
-    Some(MachineIdentity {
+/// What `machine.describe` said, sanitized as the record keeps it.
+fn described_of(described: &Value) -> Option<Described> {
+    let identity = MachineIdentity {
         machine_id: described["machineId"].as_str()?.into(),
-        name: described["name"].as_str()?.into(),
+        name: described["name"].as_str()?.chars().take(80).collect(),
         os: MachineOs { family: described["os"]["family"].as_str()?.into(), version: described["os"]["version"].as_str().map(str::to_string) },
         version: described["version"].as_str()?.into(),
+    };
+    Some(Described {
+        identity,
+        has_window: described["hasWindow"].as_bool(),
+        runs_as: crate::listen::RunsAs::sanitize_json(&described["runsAs"]),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn described_of_preserves_sanitized_runs_as_and_has_window() {
+        let raw = json!({
+            "machineId": "m-root-1",
+            "name": "gpu-box",
+            "os": { "family": "linux", "version": "24.04" },
+            "version": "0.2.88",
+            "hasWindow": false,
+            "runsAs": {
+                "user": "root",
+                "root": true,
+                "passwordlessSudo": null,
+                "claudeRootFallback": "allowed",
+                "injected": { "nested": "drop-me" }
+            }
+        });
+        let parsed = described_of(&raw).expect("valid describe payload");
+        assert_eq!(parsed.identity.machine_id, "m-root-1");
+        assert_eq!(parsed.has_window, Some(false));
+        assert_eq!(
+            parsed.runs_as,
+            Some(json!({
+                "user": "root",
+                "root": true,
+                "passwordlessSudo": null,
+                "claudeRootFallback": "allowed"
+            }))
+        );
+    }
 }

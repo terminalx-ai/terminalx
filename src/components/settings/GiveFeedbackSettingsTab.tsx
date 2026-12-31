@@ -322,7 +322,7 @@ export function GiveFeedbackSettingsTab() {
             {attachments.map((item, index) => (
               <li
                 key={`${item.name}:${index}`}
-                className="inline-flex max-w-full items-center gap-1 rounded-md border border-hairline bg-well px-2 py-1 text-xs"
+                className="tx-quiet inline-flex max-w-full items-center gap-1 rounded-md px-2 py-1 text-xs"
               >
                 <span className="max-w-44 truncate">{item.name}</span>
                 <button

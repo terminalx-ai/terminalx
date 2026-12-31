@@ -328,6 +328,72 @@ pub struct ClaudeParseOutput {
     pub should_abort_turn: bool,
 }
 
+/// Incremental JSON object depth tracker so `input_json_delta` chunks only
+/// invoke `serde_json::from_str` when a complete top-level object closes.
+#[derive(Debug, Clone, Default)]
+struct StreamingToolJson {
+    call_id: String,
+    name: String,
+    partial: String,
+    depth: i32,
+    in_string: bool,
+    escaped: bool,
+    saw_open: bool,
+}
+
+impl StreamingToolJson {
+    fn new(call_id: String, name: String) -> Self {
+        Self {
+            call_id,
+            name,
+            partial: String::new(),
+            depth: 0,
+            in_string: false,
+            escaped: false,
+            saw_open: false,
+        }
+    }
+
+    fn from_partial(call_id: String, name: String, partial: String) -> Self {
+        let mut tracker = Self::new(call_id, name);
+        tracker.push_delta(&partial);
+        tracker
+    }
+
+    /// Append `delta` and return true when the accumulated JSON buffer could
+    /// now be a complete top-level object (avoiding O(N^2) partial re-parses).
+    fn push_delta(&mut self, delta: &str) -> bool {
+        if delta.is_empty() {
+            return self.saw_open && self.depth == 0 && !self.in_string;
+        }
+        self.partial.push_str(delta);
+        for &b in delta.as_bytes() {
+            if self.in_string {
+                if self.escaped {
+                    self.escaped = false;
+                } else if b == b'\\' {
+                    self.escaped = true;
+                } else if b == b'"' {
+                    self.in_string = false;
+                }
+                continue;
+            }
+            match b {
+                b'"' => self.in_string = true,
+                b'{' | b'[' => {
+                    self.saw_open = true;
+                    self.depth += 1;
+                }
+                b'}' | b']' => {
+                    self.depth -= 1;
+                }
+                _ => {}
+            }
+        }
+        self.saw_open && self.depth == 0 && !self.in_string
+    }
+}
+
 /// Pure, unit-testable state machine for Claude Code's `stream-json` NDJSON
 /// stdout protocol.
 pub struct ClaudeStreamParser {
@@ -336,7 +402,7 @@ pub struct ClaudeStreamParser {
     permission_mode: Option<String>,
     message_index: usize,
     emitted_text: HashMap<String, String>,
-    streaming_tools: HashMap<u64, (String, String, String)>,
+    streaming_tools: HashMap<u64, StreamingToolJson>,
     pending_controls: HashMap<String, PendingClaudeControl>,
     auth_retry_attempts: u32,
     begun_current_turn: bool,
@@ -406,6 +472,8 @@ impl ClaudeStreamParser {
         self.interrupt_requested = false;
         self.failure_reported = false;
         self.streaming_tools.clear();
+        // Prior turns are already committed; retaining their text would grow unboundedly across long sessions.
+        self.emitted_text.clear();
     }
 
     /// Record that the host asked the provider to interrupt the current turn.
@@ -472,7 +540,11 @@ impl ClaudeStreamParser {
             permission_mode: self.permission_mode.clone(),
             message_index: self.message_index,
             emitted_text: self.emitted_text.clone(),
-            streaming_tools: self.streaming_tools.clone(),
+            streaming_tools: self
+                .streaming_tools
+                .iter()
+                .map(|(&idx, tool)| (idx, (tool.call_id.clone(), tool.name.clone(), tool.partial.clone())))
+                .collect(),
             pending_controls: self.pending_controls.clone(),
             auth_retry_attempts: self.auth_retry_attempts,
             begun_current_turn: self.begun_current_turn,
@@ -490,7 +562,11 @@ impl ClaudeStreamParser {
             permission_mode: snap.permission_mode,
             message_index: snap.message_index,
             emitted_text: snap.emitted_text,
-            streaming_tools: snap.streaming_tools,
+            streaming_tools: snap
+                .streaming_tools
+                .into_iter()
+                .map(|(idx, (call_id, name, partial))| (idx, StreamingToolJson::from_partial(call_id, name, partial)))
+                .collect(),
             pending_controls: snap.pending_controls,
             auth_retry_attempts: snap.auth_retry_attempts,
             begun_current_turn: snap.begun_current_turn,
@@ -615,7 +691,7 @@ impl ClaudeStreamParser {
                             let call_id = block["id"].as_str().unwrap_or("").to_string();
                             let name = block["name"].as_str().unwrap_or("Tool").to_string();
                             self.streaming_tools
-                                .insert(idx, (call_id.clone(), name.clone(), String::new()));
+                                .insert(idx, StreamingToolJson::new(call_id.clone(), name.clone()));
                             out.events.push(StructuredEvent::ToolUse {
                                 call_id,
                                 name,
@@ -651,18 +727,18 @@ impl ClaudeStreamParser {
                             }
                             "input_json_delta" => {
                                 let idx = ev["index"].as_u64().unwrap_or(0);
-                                if let Some((call_id, name, partial)) =
-                                    self.streaming_tools.get_mut(&idx)
-                                {
-                                    partial.push_str(delta["partial_json"].as_str().unwrap_or(""));
-                                    if let Ok(parsed) = serde_json::from_str::<Value>(partial) {
-                                        if parsed.is_object() {
-                                            out.events.push(StructuredEvent::ToolUse {
-                                                call_id: call_id.clone(),
-                                                name: name.clone(),
-                                                input: parsed,
-                                                status: ToolCallStatus::Running,
-                                            });
+                                if let Some(tool) = self.streaming_tools.get_mut(&idx) {
+                                    let chunk = delta["partial_json"].as_str().unwrap_or("");
+                                    if tool.push_delta(chunk) {
+                                        if let Ok(parsed) = serde_json::from_str::<Value>(&tool.partial) {
+                                            if parsed.is_object() {
+                                                out.events.push(StructuredEvent::ToolUse {
+                                                    call_id: tool.call_id.clone(),
+                                                    name: tool.name.clone(),
+                                                    input: parsed,
+                                                    status: ToolCallStatus::Running,
+                                                });
+                                            }
                                         }
                                     }
                                 }
@@ -2456,5 +2532,55 @@ mod tests {
             next.events
         );
         assert_eq!(parser.snapshot().prompts_in_flight, 0);
+    }
+
+    #[test]
+    fn streaming_tool_json_tracks_escaped_braces_and_emits_on_top_level_close() {
+        let mut parser = ClaudeStreamParser::new("test-stream-tool-json");
+        parser.begin_prompt();
+        let start = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-json-1","name":"Write"}}}"#,
+            1,
+        );
+        assert_eq!(start.events.len(), 1);
+
+        // Braces and escaped quotes inside string values must not prematurely trigger a parse.
+        let chunks = [
+            r#"{"content":"line } \"escaped\" {"#,
+            r#" still inside string }","path":"#,
+            r#""demo.txt"}"#,
+        ];
+        let mut emitted = Vec::new();
+        for (i, chunk) in chunks.iter().enumerate() {
+            let delta = serde_json::json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": { "type": "input_json_delta", "partial_json": chunk }
+                }
+            })
+            .to_string();
+            let parsed = parser.parse_line(&delta, (i + 2) as u64);
+            emitted.extend(parsed.events);
+        }
+        assert_eq!(emitted.len(), 1, "should emit parsed ToolUse only once complete");
+        match &emitted[0] {
+            StructuredEvent::ToolUse { call_id, name, input, .. } => {
+                assert_eq!(call_id, "call-json-1");
+                assert_eq!(name, "Write");
+                assert_eq!(input["path"], "demo.txt");
+            }
+            other => panic!("expected ToolUse, got {other:?}"),
+        }
+
+        // Emitted text buffer is cleared on turn reset so long sessions do not leak memory.
+        parser.parse_line(
+            r#"{"type":"assistant","message":{"id":"msg-1","content":[{"type":"text","text":"hi"}]}}"#,
+            10,
+        );
+        assert!(!parser.snapshot().emitted_text.is_empty());
+        parser.reset_for_new_turn();
+        assert!(parser.snapshot().emitted_text.is_empty());
     }
 }

@@ -310,6 +310,27 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
             control={<Switch aria-label="Open a pull request and review it" checked={settings.enabled} onCheckedChange={(enabled) => void save({ enabled })} />}
           />
 
+          <Section title="Intake triage">
+            <SettingRow
+              disabled={off}
+              label="Reproduce bugs first"
+              description="Require a failing test or verified reproduction before editing production code."
+              control={<Switch aria-label="Reproduce bugs first" disabled={off} checked={settings.reproduceBugsFirst ?? false} onCheckedChange={(reproduceBugsFirst) => void save({ reproduceBugsFirst })} />}
+            />
+            <SettingRow
+              disabled={off}
+              label="Approve feature plans"
+              description="Pause feature issues for your approval on a short plan before branching or editing code."
+              control={<Switch aria-label="Approve feature plans" disabled={off} checked={settings.approveFeaturePlans ?? false} onCheckedChange={(approveFeaturePlans) => void save({ approveFeaturePlans })} />}
+            />
+            <SettingRow
+              disabled={off}
+              label="Answer questions without a branch"
+              description="Reply to question issues directly without starting a branch or pull request."
+              control={<Switch aria-label="Answer questions without a branch" disabled={off} checked={settings.answerQuestionsWithoutBranch ?? false} onCheckedChange={(answerQuestionsWithoutBranch) => void save({ answerQuestionsWithoutBranch })} />}
+            />
+          </Section>
+
           <Section title="Merging">
             <SettingRow
               disabled={off || settings.requirePerson}
@@ -393,7 +414,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
               control={<SwitchDefaultControl aria-label="Resolve conflicts automatically" disabled={off} choice={settings.resolveConflicts} onChange={(resolveConflicts) => void save({ resolveConflicts })} />} />
           </Section>
 
-          <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)} data-testid="autopilot-more-options" className="mt-5 rounded-xl border border-hairline px-3.5 py-2.5">
+          <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)} data-testid="autopilot-more-options" className="tx-quiet mt-5 rounded-xl px-3.5 py-2.5">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
               <span className="inline-flex shrink-0 items-center gap-1.5">
                 {moreOpen ? <ChevronDown aria-hidden className="size-3.5" /> : <ChevronRight aria-hidden className="size-3.5" />}

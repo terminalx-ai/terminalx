@@ -8,7 +8,7 @@ import { getSessionStore, openBot, openBots, openWelcome, selectSession, useSess
  * the duties of every bot, the hand-offs between them, the team brief, or one bot's settings or role and memory (23.06). Kept apart from the session store so the view union stays one value.
  * `focus` asks the team page to take the keyboard focus when it shows (after a hire, whose page is gone).
  */
-export type BotsPage = { page: "team"; focus?: boolean } | { page: "settings"; botId: string } | { page: "roleMemory"; botId: string } | { page: "duties" } | { page: "brief" } | { page: "handoffs"; number?: number };
+export type BotsPage = { page: "team"; focus?: boolean } | { page: "settings"; botId: string } | { page: "roleMemory"; botId: string } | { page: "duties" } | { page: "brief" } | { page: "handoffs"; number?: number } | { page: "fixes" };
 
 /** The pages of the right panel's Bot tab (four, and the names older callers use for them). */
 export type BotInspectorTab = "home" | "connectors" | "chats" | "files" | "work" | "duties" | "setup";
@@ -150,6 +150,12 @@ export function showBotsDuties() {
 /** What every bot reads at the start of each conversation. */
 export function showTeamBrief() {
   set({ page: "brief" });
+  openBots();
+}
+
+/** Recurring friction and suggested fixes logged by bots. */
+export function showBotsFixes() {
+  set({ page: "fixes" });
   openBots();
 }
 

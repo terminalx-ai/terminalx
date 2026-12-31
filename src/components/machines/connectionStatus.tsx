@@ -312,7 +312,7 @@ export function MachineChip({ machine, name, state }: { machine: PairedMachine |
       <span className={cn("shrink-0", TONE_TEXT[tone])}>{label}</span>
     </>
   );
-  const chip = "inline-flex h-6 min-w-0 shrink-0 items-center gap-1.5 rounded-md border border-hairline px-2 text-xs";
+  const chip = "tx-quiet inline-flex h-6 min-w-0 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs";
   // A machine no longer paired has nothing to open.
   if (!machine) {
     return (
@@ -461,7 +461,7 @@ function MachineConnectionDetails({ machine, state, onDone }: { machine: PairedM
 export function MachineLocation({ machine, name, state }: { machine: PairedMachine | null; name: string; state: MachineConnectionState }) {
   const path = machinePathText(state, machine);
   return (
-    <div className="flex h-9 min-w-0 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs" data-testid="machine-location" title={`Commands run on ${name}, not on ${thisComputer}.`}>
+    <div className="flex h-9 min-w-0 shrink-0 items-center gap-2 px-3 text-xs" data-testid="machine-location" title={`Commands run on ${name}, not on ${thisComputer}.`}>
       <MachineIcon machine={machine} className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="shrink-0 font-medium text-foreground">Runs on {name}</span>
       <span className="min-w-0 truncate text-faint">· its files, terminals and git; {thisComputer} can sleep</span>

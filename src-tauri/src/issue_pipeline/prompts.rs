@@ -122,7 +122,106 @@ pub fn author_brief_for_pipeline(
     session: Option<&crate::store::index::SessionEntry>,
     require_person: bool,
 ) -> String {
-    author_brief_with(allow_direct_merge_for_pipeline(pipeline, session, require_person))
+    let allow_merge = allow_direct_merge_for_pipeline(pipeline, session, require_person);
+    match pipeline.stage {
+        super::Stage::Reproduce => reproduce_brief(allow_merge),
+        super::Stage::Plan => plan_brief(),
+        _ if pipeline.no_branch => question_brief(),
+        _ => author_brief_with(allow_merge),
+    }
+}
+
+/// Author brief for the Reproduce-first bug gate: require reproducing the bug
+/// with a failing test or verified repro before editing production code.
+pub fn reproduce_brief(allow_session_merge: bool) -> String {
+    let policy = review_policy(allow_session_merge);
+    format!(
+        "---\n\nTerminalX runs a reproduce-first bug gate on this issue. Before editing any production code, reproduce the bug on the default branch (write a failing test or capture a verified reproduction).\n\n\
+- Do not edit production code until you have reported a structured reproduction and TerminalX moves you to the fix step.\n\
+- {policy}\n\
+- When the bug is reproduced, end your reply with a status block in exactly this form:\n\n\
+```{STATUS_FENCE}\n{{\"status\": \"reproduced\", \"reproLocation\": \"path/to/test:42\", \"reproSummary\": \"One sentence describing the failing test or reproduction.\", \"reproOutput\": \"Short failing output or assertion message.\"}}\n```\n\n\
+- If the bug cannot be reproduced, do not guess a fix. End your reply with:\n\n\
+```{STATUS_FENCE}\n{{\"status\": \"not_reproducible\", \"reason\": \"Why the bug could not be reproduced.\"}}\n```"
+    )
+}
+
+/// Sent to the author once its reproduction record is accepted so it proceeds to fix the bug.
+pub fn reproduced_continue(repro: &super::ReproductionRecord, allow_session_merge: bool) -> String {
+    let policy = review_policy(allow_session_merge);
+    format!(
+        "Reproduction recorded at `{}` ({}). Now fix the production code so the failing reproduction passes.\n\n\
+- Commit your work on this branch. Do not push and do not open a pull request: TerminalX does both.\n\
+- {policy}\n\
+- Run the project's own checks (tests, type checks, linters) for what you changed.\n\
+- End your reply with:\n\n\
+```{STATUS_FENCE}\n{{\"status\": \"done\", \"checks\": \"passed\", \"summary\": \"One or two sentences on what changed and why.\"}}\n```",
+        repro.repro_location, repro.repro_summary
+    )
+}
+
+pub fn reproduce_reminder() -> String {
+    format!(
+        "Your last reply did not include a `{STATUS_FENCE}` reproduction block. Reply with `status: \"reproduced\"` (with `reproLocation`, `reproSummary`, and `reproOutput`), or `status: \"not_reproducible\"` with a `reason`:\n\n\
+```{STATUS_FENCE}\n{{\"status\": \"reproduced\", \"reproLocation\": \"path/to/test:42\", \"reproSummary\": \"...\", \"reproOutput\": \"...\"}}\n```"
+    )
+}
+
+/// Author brief for the feature plan approval gate: read code and submit a short
+/// structured plan without creating a branch or editing code.
+pub fn plan_brief() -> String {
+    format!(
+        "---\n\nTerminalX requires plan approval before coding on this feature issue.\n\n\
+- Read the relevant code and propose a concise, concrete implementation plan.\n\
+- Do not create a branch, edit files, or commit yet: no branch or code edits are made before a person approves the plan.\n\
+- End your reply with a status block in exactly this form:\n\n\
+```{STATUS_FENCE}\n{{\"status\": \"plan\", \"planSteps\": [\"First step\", \"Second step\"], \"planFiles\": [\"path/to/file.ts\"], \"planNote\": \"Optional brief note on scope or tradeoffs.\"}}\n```"
+    )
+}
+
+/// Sent to the author after a person approves the feature plan.
+pub fn plan_approved(plan: &super::FeaturePlan, allow_session_merge: bool) -> String {
+    let policy = review_policy(allow_session_merge);
+    let steps = plan
+        .plan_steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| format!("{}. {step}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "Your plan was approved. Proceed with implementing it:\n\n{steps}\n\n\
+- Commit your work on the feature branch. Do not push and do not open a pull request: TerminalX does both.\n\
+- {policy}\n\
+- Run the project's own checks (tests, type checks, linters) for what you changed.\n\
+- End your reply with:\n\n\
+```{STATUS_FENCE}\n{{\"status\": \"done\", \"checks\": \"passed\", \"summary\": \"One or two sentences on what changed and why.\"}}\n```"
+    )
+}
+
+/// Sent to the author when a person requests changes to the proposed feature plan.
+pub fn plan_changes_requested(feedback: &str) -> String {
+    format!(
+        "A person asked for changes to your plan before approving it:\n\n{}\n\n\
+Do not create a branch or edit production code yet. Revise the plan and end your reply with an updated `{STATUS_FENCE}` block with `\"status\": \"plan\"`, `\"planSteps\"`, `\"planFiles\"`, and optional `\"planNote\"`.",
+        quoted(feedback.trim())
+    )
+}
+
+pub fn plan_reminder() -> String {
+    format!(
+        "Your last reply did not include a `{STATUS_FENCE}` plan block. Do not edit code yet; reply with your short structured plan:\n\n\
+```{STATUS_FENCE}\n{{\"status\": \"plan\", \"planSteps\": [\"...\"], \"planFiles\": [\"...\"], \"planNote\": \"...\"}}\n```"
+    )
+}
+
+/// Author brief for question issues answered directly without creating a branch.
+pub fn question_brief() -> String {
+    format!(
+        "---\n\nThis issue is a question. Answer it clearly by reading the codebase without creating a branch, editing files, or opening a pull request.\n\n\
+End your reply with a status block in exactly this form:\n\n\
+```{STATUS_FENCE}\n{{\"status\": \"answered\", \"summary\": \"One-sentence summary of the answer.\"}}\n```"
+    )
 }
 
 pub fn author_brief_with(allow_session_merge: bool) -> String {
@@ -772,6 +871,11 @@ mod tests {
             ticket_run: None,
             continued: 0,
             issue_body: None,
+            issue_kind: None,
+            reproduction: None,
+            plan: None,
+            answer_summary: None,
+            no_branch: false,
             task: None,
             stopped: false,
             stage: super::super::Stage::Work,

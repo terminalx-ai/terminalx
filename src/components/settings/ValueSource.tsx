@@ -50,9 +50,9 @@ export function ValueSource({ value, label, repository, files, onReset }: {
         })}
       </ol>
       {(reset || source) && <DropdownMenuSeparator />}
-      {/* Design 09.32: an outlined Reset button and the file as a link, on one line. */}
+      {/* Design 09.32: a filled Reset button and the file as a link, on one line. */}
       <div className="flex items-center gap-2 px-1 pt-1 pb-0.5">
-        {reset && <DropdownMenuItem disabled={busy} className="h-7 shrink-0 rounded-md px-2.5 hairline" onSelect={() => {
+        {reset && <DropdownMenuItem disabled={busy} className="tx-control h-7 shrink-0 rounded-md px-2.5" onSelect={() => {
           setBusy(true);
           void onReset(reset.layer).finally(() => setBusy(false));
         }}><RotateCcw />{reset.label}</DropdownMenuItem>}

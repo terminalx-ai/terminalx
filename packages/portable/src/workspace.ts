@@ -1399,6 +1399,8 @@ export interface RuntimeAgent {
   signIn?: RuntimeAgentSignIn;
   /** When `signIn` was read, ms since the epoch (PRO-350). */
   signInCheckedAt?: number;
+  /** Whether this runtime can delegate chats of this agent to the vendor's hosted cloud. */
+  vendorCloud?: boolean;
 }
 
 /** An agent the runtime knows and has no CLI for (`runtime.agents`, PRO-350). */
@@ -2862,8 +2864,8 @@ export class WorkspaceRpcClient {
     return result.pipeline;
   }
 
-  async actOnPipeline(pipeline: string, action: "stop" | "resume" | "advance" | "review" | "refresh"): Promise<RuntimeIssuePipeline> {
-    const result = await this.mutate<{ pipeline: RuntimeIssuePipeline }>("pipeline.act", { pipeline, action });
+  async actOnPipeline(pipeline: string, action: "stop" | "resume" | "advance" | "review" | "refresh" | "approvePlan" | "requestPlanChanges", feedback?: string): Promise<RuntimeIssuePipeline> {
+    const result = await this.mutate<{ pipeline: RuntimeIssuePipeline }>("pipeline.act", { pipeline, action, ...(feedback === undefined ? {} : { feedback }) });
     return result.pipeline;
   }
 

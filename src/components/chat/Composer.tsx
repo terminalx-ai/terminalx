@@ -78,7 +78,9 @@ import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor, type AiEditorRangeEdit, type AiEditorSelection } from "./ComposerAiEditor";
 import { ComposerHistorySearch } from "./ComposerHistorySearch";
 import { ComposerPermissionMenu } from "./ComposerPermissionMenu";
+import { RunLocationPicker } from "./RunLocationPicker";
 import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
+import { CLAUDE_CLOUD_HARNESS, isVendorCloudHarness, localHarnessForCloud } from "@/lib/vendorCloud";
 import { composerPlaceholder } from "./composerPlaceholder";
 import { nextEffortChoice } from "./ModelPickerSearch";
 import { ReviewChips } from "./ReviewChips";
@@ -244,6 +246,8 @@ export function Composer({
   onDismissFastModeNotice,
   onApplyFavouriteSlot,
   onSwitchModel,
+  onSwitchRunLocation,
+  runLocationLock,
   planMode = true,
   agentHandoff,
   hasConversation = false,
@@ -306,6 +310,7 @@ export function Composer({
   onAntigravitySignIn,
   onAskSideQuestion,
   onCancelSideQuestion,
+  bypassHint = null,
 }: {
   attachmentDraft?: AttachmentDraft;
   /** Optional MCP status popover trigger rendered in the toolbar (PRO-224). */
@@ -421,6 +426,10 @@ export function Composer({
   onApplyFavouriteSlot?: (slot: FavouriteModelSlot) => void;
   /** Unified model switch request from the shared AgentModelMenu (P6/P8). */
   onSwitchModel?: (req: ModelSwitchRequest) => void;
+  /** Switch between local execution and vendor cloud (`claude` ↔ `claude-cloud`, `codex` ↔ `codex-cloud`). */
+  onSwitchRunLocation?: (targetHarness: string) => void;
+  /** Tooltip reason when the Local / Cloud picker is disabled. */
+  runLocationLock?: string | null;
   /** This agent has a Plan mode it enforces: off, Shift+Tab offers no Plan and nothing is called read-only. */
   planMode?: boolean;
   /**
@@ -462,6 +471,8 @@ export function Composer({
   modelLockedReason?: string | null;
   /** The same for the permission mode. */
   modeLockedReason?: string | null;
+  /** Optional hint shown beside Full access in the permission menu (e.g. Claude Code running as root). */
+  bypassHint?: string | null;
   /** Said under the pickers when a chosen model, effort or mode has not reached the agent yet (a cloud tab: it rides with the next message). */
   settingsNote?: string | null;
   /** The note reports a change that was not applied, rather than one on its way. */
@@ -499,7 +510,11 @@ export function Composer({
   /** The Auto PR menu, told whether the box is too narrow for its words. */
   autoPr?: (narrow: boolean, home?: "bar" | "menu") => ReactNode;
 }) {
-  const { models: listed, refresh: refreshPickerModels, loaded: modelsLoaded } = usePickerModels(useModels(tab.harness), !modelsAreLocal, modelClient, tab.harness);
+  const inVendorCloud = isVendorCloudHarness(tab.harness);
+  const modelCatalogHarness = inVendorCloud
+    ? (localHarnessForCloud(tab.harness) ?? tab.harness)
+    : tab.harness;
+  const { models: listed, refresh: refreshPickerModels, loaded: modelsLoaded } = usePickerModels(useModels(modelCatalogHarness), !modelsAreLocal, modelClient, modelCatalogHarness);
   const model = modelForTab(listed, tab.model);
   // What may be chosen here, plus what the tab is already on if that is not among them.
   const models = useMemo(() => model && !listed.some((m) => m.id === model.id) ? [...listed, model] : listed, [listed, model?.id]);
@@ -1038,8 +1053,27 @@ export function Composer({
   const currentSwarmProblem = swarmError ? swarmCommandProblem(draft, !!sendable.length) : null;
   const swarmAllowed = !remote || allowSwarm || !!onSwarmCreated || !!remoteSwarmClient;
   const orchestratorSettings = useCachedOrchestratorSettings(!remote && swarmAllowed);
-  const swarmSession = getSessionStore().sessions.find((s) => s.tabs.some((t) => t.id === tab.id));
-  const rawSwarmSessionId = swarmSession?.id ?? getSessionStore().selectedSessionId ?? undefined;
+  const sessionStore = getSessionStore();
+  // Cache the session lookup by sessions array reference and tab id so typing and
+  // frequent composer renders do not linearly scan every session and tab each time.
+  const swarmSessionCacheRef = useRef<{
+    sessions: typeof sessionStore.sessions;
+    tabId: string;
+    session: (typeof sessionStore.sessions)[number] | undefined;
+  } | null>(null);
+  if (
+    !swarmSessionCacheRef.current ||
+    swarmSessionCacheRef.current.sessions !== sessionStore.sessions ||
+    swarmSessionCacheRef.current.tabId !== tab.id
+  ) {
+    swarmSessionCacheRef.current = {
+      sessions: sessionStore.sessions,
+      tabId: tab.id,
+      session: sessionStore.sessions.find((s) => s.tabs.some((t) => t.id === tab.id)),
+    };
+  }
+  const swarmSession = swarmSessionCacheRef.current.session;
+  const rawSwarmSessionId = swarmSession?.id ?? sessionStore.selectedSessionId ?? undefined;
   const parsedCloudSwarmSession = rawSwarmSessionId ? parseCloudWorkspaceKey(rawSwarmSessionId) : null;
   const parsedMachineSwarmSession = rawSwarmSessionId ? parseMachineKey(rawSwarmSessionId) : null;
   const runtimeSwarmSessionId =
@@ -1865,18 +1899,23 @@ export function Composer({
   // The model picker's label, and its tooltip: the whole of it when the button has to truncate.
   // An alias reads as the version it is running, once someone has said which.
   const noModelsFound = noModels && modelsLoaded && !retryingModels;
+  const isClaudeCloud = tab.harness.trim().toLowerCase() === CLAUDE_CLOUD_HARNESS;
   // It keeps the session's own model when the agent lists none: "None found" is said in the menu, not here.
-  const modelName = model ? runningModelName(model, reportedModel) : tab.model ? prettyModelId(tab.model) : "Model";
+  const modelName = isClaudeCloud
+    ? "Claude Cloud"
+    : model ? runningModelName(model, reportedModel) : tab.model ? prettyModelId(tab.model) : "Model";
   const runs = model ? aliasRuns(model, reportedModel) : null;
-  const effortName = tab.effort && (noModels || model?.efforts.length) ? (EFFORT_LABEL[tab.effort] ?? tab.effort) : null;
+  const effortName = !isClaudeCloud && tab.effort && (noModels || model?.efforts.length) ? (EFFORT_LABEL[tab.effort] ?? tab.effort) : null;
   // A level the agent reported that this model's list does not carry is still the one in use.
   const efforts = effortChoices(model, tab.effort);
   // The pickers show what the agent is running. A choice it has not confirmed yet is said beside them, not shown as made.
   // A switch said with its Undo below is not said twice.
   const pendingNote = pendingSettingsNote(switched && tab.requestedModel === switched.to ? { ...tab, requestedModel: null } : tab, models, busy);
-  const modelTitle = `Model: ${model?.alias ? `${model.label} (latest${runs ? `, running ${prettyModelId(runs)}` : ""})` : modelName}${effortName ? ` · ${effortName}` : ""}`;
+  const modelTitle = isClaudeCloud
+    ? "Claude Cloud chooses its own model."
+    : `Model: ${model?.alias ? `${model.label} (latest${runs ? `, running ${prettyModelId(runs)}` : ""})` : modelName}${effortName ? ` · ${effortName}` : ""}`;
   const permissionLabel = modeLabel(tab.permissionMode);
-  const modelLock = settingsLockedReason ?? modelLockedReason;
+  const modelLock = settingsLockedReason ?? modelLockedReason ?? (isClaudeCloud ? "Claude Cloud chooses its own model." : null);
   const modeLock = settingsLockedReason ?? modeLockedReason;
   // The picker's own id for the tab's mode; none when the agent reported one the picker does not offer (#417).
   const pickedMode = pickerMode(tab.permissionMode)?.id;
@@ -1967,7 +2006,7 @@ export function Composer({
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
     <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 @max-[520px]:px-3.5" data-tab-composer={tab.id}>
       {disabledReason && (
-        <div className="mb-2 flex items-start gap-2 rounded-md border border-warning/35 px-3 py-2 text-xs text-warning">
+        <div className="mb-2 flex items-start gap-2 rounded-md px-3 py-2 text-xs text-warning bg-warning/8">
           <span className="min-w-0 flex-1">{disabledReason}</span>
           {onStopFirst && <Button size="xs" variant="outline" className="shrink-0" onClick={onStopFirst}>Stop session</Button>}
           {onDismissDisabledReason && (
@@ -2064,7 +2103,7 @@ export function Composer({
       )}
       <div
         className={cn(
-          "relative rounded-composer border-[0.5px] border-hairline-strong bg-composer px-3 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
+          "relative rounded-composer border border-hairline-strong bg-composer px-3 pt-3 pb-2.5 shadow-(--shadow-composer) transition-[border-color,box-shadow] focus-within:border-foreground/20",
           isPlanMode && "border-info/45 bg-[color-mix(in_oklab,var(--color-composer)_96%,var(--color-info)_4%)] focus-within:border-info/60",
           (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
           attach.dragging && "border-accent/60 ring-2 ring-inset ring-accent/35",
@@ -2078,7 +2117,7 @@ export function Composer({
         {isPlanMode && canPlanMode && (
           <div
             data-testid="composer-plan-mode-banner"
-            className="mb-2 flex items-center justify-between gap-2 border-b border-info/20 pb-2 text-xs text-info"
+            className="mb-2 flex items-center justify-between gap-2 text-xs text-info"
           >
             <span className="flex min-w-0 items-center gap-1.5 font-medium">
               <Eye aria-hidden className="size-3.5 shrink-0 text-info" />
@@ -2090,7 +2129,7 @@ export function Composer({
               disabled={!canExitPlanMode}
               title={modeLock ?? undefined}
               onClick={exitPlanMode}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-info/30 bg-info/10 px-2 py-0.5 text-2xs font-medium text-info transition-colors outline-none hover:bg-info/18 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-info/10 px-2 py-0.5 text-2xs font-medium text-info transition-colors outline-none hover:bg-info/18 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
             >
               <span>Exit plan mode</span>
               {planShortcutHint && <span className="font-mono text-2xs text-info/75">{planShortcutHint}</span>}
@@ -2212,7 +2251,7 @@ export function Composer({
             {expandedPasteId && pasteChips.some((chip) => chip.id === expandedPasteId) && (
               <pre
                 data-testid="paste-chip-preview"
-                className="max-h-32 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-surface-subtle/75 p-2 font-mono text-2xs text-muted-foreground whitespace-pre-wrap break-words"
+                className="tx-quiet max-h-32 overflow-auto scrollbar-thin rounded-control p-2 font-mono text-2xs text-muted-foreground whitespace-pre-wrap break-words"
               >
                 {pasteChips.find((chip) => chip.id === expandedPasteId)?.preview}
               </pre>
@@ -2278,7 +2317,7 @@ export function Composer({
         )}
         {oversizedText !== null && (
           <div
-            className="mb-1 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-pill-warning-fg ring-1 ring-inset ring-pill-warning-border"
+            className="mb-1 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-pill-waiting-fg bg-pill-waiting-bg"
             role="alert"
             data-testid="composer-oversized-notice"
           >
@@ -2556,6 +2595,15 @@ export function Composer({
             </ComposerModelMenuContent>
           </DropdownMenu>
 
+          {onSwitchRunLocation && (
+            <RunLocationPicker
+              harness={tab.harness}
+              disabled={disabled || busy}
+              lockReason={runLocationLock ?? settingsLockedReason}
+              onChange={onSwitchRunLocation}
+            />
+          )}
+
           {(sidekickSettings.enabled || sidekickLoadoutOpen) && (
             <Popover.Root open={sidekickLoadoutOpen} onOpenChange={setSidekickLoadoutOpen}>
               <Popover.Trigger asChild>
@@ -2649,19 +2697,22 @@ export function Composer({
                 showQuota
               />
             )}
-            <ComposerPermissionMenu
-              picked={pickedMode ?? null}
-              reported={tab.permissionMode}
-              label={permissionLabel}
-              requested={tab.requestedPermissionMode ?? null}
-              lockReason={modeLock}
-              disabled={disabled}
-              heading="What it may do without asking"
-              settingsMode={getPrefs().lastMode}
-              planShortcut={planShortcut}
-              onOpenChange={setModeMenuOpen}
-              onChoose={(mode) => chooseMode(tab.harness, mode, onSetMode)}
-            />
+            {!inVendorCloud && (
+              <ComposerPermissionMenu
+                picked={pickedMode ?? null}
+                reported={tab.permissionMode}
+                label={permissionLabel}
+                requested={tab.requestedPermissionMode ?? null}
+                lockReason={modeLock}
+                disabled={disabled}
+                heading="What it may do without asking"
+                settingsMode={getPrefs().lastMode}
+                bypassHint={bypassHint}
+                planShortcut={planShortcut}
+                onOpenChange={setModeMenuOpen}
+                onChoose={(mode) => chooseMode(tab.harness, mode, onSetMode)}
+              />
+            )}
             {showAiEditor && (
               <ComposerAiEditor
                 draft={draft}

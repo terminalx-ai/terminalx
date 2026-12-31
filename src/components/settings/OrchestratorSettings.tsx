@@ -222,7 +222,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div role="group" aria-label={title} className="min-w-0">
       <div className="mb-2 text-xs font-medium text-foreground">{title}</div>
-      <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40">{children}</div>
+      <div className="tx-quiet overflow-hidden rounded-xl">{children}</div>
     </div>
   );
 }

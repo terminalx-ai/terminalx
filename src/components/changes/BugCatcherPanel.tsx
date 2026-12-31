@@ -311,7 +311,7 @@ export function BugCatcherPanel({
 
   return (
     <aside aria-label="Findings" data-testid="bug-catcher-panel" className={cn("flex h-full min-h-0 flex-col border-s border-hairline bg-background text-foreground", className)}>
-      <header className="flex shrink-0 flex-col gap-2 border-b border-hairline px-4 py-3">
+      <header className="flex shrink-0 flex-col gap-2 px-4 py-3">
         <div className="flex min-h-6 items-center gap-2">
           <h2 className="text-sm font-medium">Findings</h2>
           {counts.total > 0 && !loading && !error && (
@@ -393,7 +393,7 @@ export function BugCatcherPanel({
         )}
       </div>
       {!loading && !error && remainingCount > 1 && (
-        <footer className="flex shrink-0 items-center gap-2 border-t border-hairline px-4 py-2.5">
+        <footer className="flex shrink-0 items-center gap-2 px-4 py-2.5">
           {canAutofix
             ? <Button size="sm" variant="secondary" className="w-full" data-testid="bug-catcher-autofix-all" busy={dispatchingIds.size > 0} onClick={() => void handleDispatch(pending)}>Ask agent to fix all {remainingCount}</Button>
             : <p className="text-xs text-muted-foreground">Open an agent tab in this session to have these fixed.</p>}

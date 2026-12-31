@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   respondPermission: vi.fn(async () => undefined),
   confirm: vi.fn(async () => true),
   selectSession: vi.fn(),
+  openTarget: vi.fn(),
   openBot: vi.fn(),
   sessions: [] as unknown[],
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
@@ -33,6 +34,7 @@ vi.mock("@/lib/confirm", () => ({ confirmInApp: mocks.confirm }));
 vi.mock("@/lib/sessions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/sessions")>()),
   selectSession: mocks.selectSession,
+  openTarget: mocks.openTarget,
   openBot: mocks.openBot,
   useSessionStore: () => ({ sessions: mocks.sessions, view: "bots", selectedBotId: null, selectedSessionId: null }),
 }));
@@ -62,7 +64,7 @@ function laidOut(cut: (element: HTMLElement) => boolean) {
 const { BotHome } = await import("./BotHome");
 const { BotItemPage, mayDoHere } = await import("./BotItemPage");
 const { NeedsYouQueue, needsYouNote } = await import("./NeedsYouQueue");
-const { waited, undeliveredNote, ItemQuestionCard } = await import("./NeedsYou");
+const { waited, undeliveredNote, ItemQuestionCard, UndeliveredNotes } = await import("./NeedsYou");
 
 const atlas: Bot = {
   id: "b1", slug: "atlas", name: "Atlas", roleTitle: "CTO", roleTemplateId: "cto", harness: "claude", model: "", access: "full", runsOn: "thisMac",
@@ -173,6 +175,19 @@ describe("a bot's Home tab (PRO-469, 23.01)", () => {
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_item_answer", { id: "b1", number: 14, answer: null, text: "Only the Mac mini", question: "q14" }));
     // Answering reads what needs you again.
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "bots_needs_you").length).toBeGreaterThan(1);
+  });
+
+  it("puts Send again under the notice where there is no room beside it, so the words keep their line", async () => {
+    const before = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((command: string, args?: Record<string, unknown>) => command === "bots_needs_you"
+      ? Promise.resolve({ ...needs, undelivered: [{ botId: "b1", number: 14, kind: "answer", count: 1, error: null, at: now }] }) : before(command, args));
+    act(() => items.refreshNeedsYou());
+    render(<UndeliveredNotes bots={[atlas]} botId="b1" />);
+    const words = await screen.findByText(/recorded but not delivered yet/);
+    // jsdom lays nothing out: the row wraps, and the words ask for a width of their own before the button may stand beside them.
+    expect(words.parentElement!.className).toMatch(/\bflex-wrap\b/);
+    expect(words.parentElement!.contains(screen.getByRole("button", { name: "Send again" }))).toBe(true);
+    expect(words.className).toMatch(/\bbasis-40\b/);
   });
 
   it("keeps saying an answer has not reached the bot after its card is gone, and sends it again", async () => {
@@ -376,7 +391,7 @@ describe("Needs you across the bots", () => {
     const card = within(queue).getByTestId("needs-you-agent-question");
     expect(card.textContent).toContain("Which database?");
     fireEvent.click(within(card).getByRole("button", { name: "Open" }));
-    expect(mocks.selectSession).toHaveBeenCalledWith("s2");
+    expect(mocks.openTarget).toHaveBeenCalledWith({ sessionId: "s2", tabId: "t2" });
   });
 
   const permission = (extra: object = {}) => ({
@@ -398,7 +413,7 @@ describe("Needs you across the bots", () => {
     const { rerender } = render(<NeedsYouQueue bots={[atlas, iris]} needs={{ entries: [permission()], counts: [] }} />);
     expect(screen.queryByTestId("needs-you-allow")).toBeNull();
     fireEvent.click(screen.getByTestId("needs-you-open"));
-    expect(mocks.selectSession).toHaveBeenCalledWith("s3");
+    expect(mocks.openTarget).toHaveBeenCalledWith({ sessionId: "s3", tabId: "t3" });
     for (const restore of layouts.splice(0)) restore();
     laidOut(() => false);
     rerender(<NeedsYouQueue bots={[atlas, iris]} needs={{ entries: [permission({ requestId: "p4", detail: "git push", cut: true })], counts: [] }} />);

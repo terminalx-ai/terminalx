@@ -161,6 +161,16 @@
   --scrollbar-thumb: rgb(0 0 0 / 0.32);
 }
 
+/* A quiet ground has no line around it (craft.css); who asks for strong contrast gets one, and one around what can be
+   pressed. Not while it has the focus: the ring is a shadow too, and this file outranks it. */
+[data-contrast="strong"] :is(.tx-quiet, .tx-notice, .tx-needs-you, .tx-status-pill):not(:focus-visible),
+[data-contrast="strong"] .tx-search:not(:focus-within) {
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+[data-mode][data-contrast="strong"] {
+  --control-edge: inset 0 0 0 1px var(--hairline-strong);
+}
+
 /* Den — Onyx Dark. */
 [data-theme="den"][data-mode="dark"][data-contrast="strong"] {
   --ink-strong: oklch(1 0 0);
@@ -283,6 +293,9 @@
   }
 
   .hairline,
+  .tx-quiet,
+  .tx-notice,
+  .tx-needs-you,
   [role="dialog"],
   [role="alertdialog"],
   [role="menu"],

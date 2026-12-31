@@ -609,7 +609,7 @@ fn usable(state: &State, row: &Installed) -> bool {
 /// secret, a Bearer or Custom headers server is written without them.
 fn managed(server: &Installed, usable: bool) -> Result<Managed> {
     Ok(match parse_target(&server.target)? {
-        Target::Command { command, args } => Managed::Command { command, args, env: server.env.clone() },
+        Target::Command { command, args } => Managed::Command { command, args, env: server.env.clone(), passed: Vec::new() },
         Target::Url(url) => Managed::Url {
             bearer: (usable && matches!(server.auth, Auth::Bearer | Auth::Oauth)).then(|| token_var(&server.key, &server.target)),
             headers: if usable && server.auth == Auth::Headers {

@@ -308,7 +308,7 @@ export function SwarmConfigControl({
         {remote && !remoteSwarmSupported && (
           <div
             data-testid="swarm-config-remote-fallback-notice"
-            className="rounded-md border border-hairline bg-well px-2.5 py-1.5 text-2xs text-muted-foreground"
+            className="tx-quiet rounded-md px-2.5 py-1.5 text-2xs text-muted-foreground"
           >
             TerminalX on this machine is too old for teams. Your choices are kept here until it is updated.
           </div>

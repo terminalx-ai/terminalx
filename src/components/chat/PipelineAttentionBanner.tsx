@@ -198,7 +198,7 @@ export function PipelineAttentionBanner({
       data-testid="pipeline-attention-banner"
       className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-xs @max-[520px]:px-3.5"
     >
-      <div className={cn("rounded-xl border px-3 py-2.5", TONE_BOX[attention.tone])}>
+      <div className={cn("tx-quiet rounded-xl px-3 py-2.5", TONE_BOX[attention.tone])}>
         <div className="flex items-start gap-2">
           <Icon className={cn("mt-0.5 size-3.5 shrink-0", TONE_ICON[attention.tone])} aria-hidden />
           <div className="min-w-0 flex-1">
@@ -275,15 +275,7 @@ export function PipelineAttentionBanner({
 }
 
 /** Subscribes to the session's pipeline so `TabView` only re-renders this banner on pipeline changes. */
-export function SessionPipelineAttentionBanner({
-  sessionId,
-  sessionKey,
-  sessionCwd,
-  tabId,
-  working = false,
-  canAct = false,
-  canSend = false,
-}: {
+export function SessionPipelineAttentionBanner(props: {
   sessionId: string;
   sessionKey?: string;
   sessionCwd?: string;
@@ -293,6 +285,31 @@ export function SessionPipelineAttentionBanner({
   canSend?: boolean;
 }) {
   const pipelines = useIssuePipelines();
+  // Skip subscribing to the session store and cloud catalog when no pipelines exist,
+  // keeping mounted tabs idle during unrelated session updates.
+  if (pipelines.length === 0) return null;
+  return <ActiveSessionPipelineAttentionBanner {...props} pipelines={pipelines} />;
+}
+
+function ActiveSessionPipelineAttentionBanner({
+  pipelines,
+  sessionId,
+  sessionKey,
+  sessionCwd,
+  tabId,
+  working = false,
+  canAct = false,
+  canSend = false,
+}: {
+  pipelines: ReturnType<typeof useIssuePipelines>;
+  sessionId: string;
+  sessionKey?: string;
+  sessionCwd?: string;
+  tabId?: string;
+  working?: boolean;
+  canAct?: boolean;
+  canSend?: boolean;
+}) {
   const { sessions } = useSessionStore();
   const pipeline = pipelineForSession(pipelines, sessionId)?.pipeline;
   const catalog = useCloudCatalog();
@@ -349,7 +366,7 @@ export function SessionPipelineAttentionBanner({
       data-testid="checkout-reservation-banner"
       className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-xs @max-[520px]:px-3.5"
     >
-      <div className={cn("rounded-xl border px-3 py-2.5", TONE_BOX.warning)}>
+      <div className={cn("tx-quiet rounded-xl px-3 py-2.5", TONE_BOX.warning)}>
         <div className="flex items-start gap-2">
           <CircleAlert className={cn("mt-0.5 size-3.5 shrink-0", TONE_ICON.warning)} aria-hidden />
           <div className="min-w-0 flex-1">

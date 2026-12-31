@@ -312,10 +312,28 @@ pub struct ExternalMcpSettings {
     pub allow_paired_machines: bool,
     /// Allow external clients to access Cloud workspaces (default `false`).
     pub allow_cloud: bool,
+    /// What of that the fixed token may use.
+    pub token: ExternalMcpTokenAccess,
     /// Optional custom HTTPS public URL (e.g. Cloudflare Tunnel or Tailscale Funnel)
     /// advertised in OAuth 2.1 discovery metadata for remote agents like ChatGPT or Grok.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_trimmed_string")]
     pub public_url: Option<String>,
+}
+
+/// The fixed token's own share of what is allowed. An app that is let in with more than was allowed until then raises
+/// the limit for itself only, so the token is held here at what it had. It is saved together with that limit.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExternalMcpTokenAccess {
+    pub work: bool,
+    pub machines: bool,
+    pub cloud: bool,
+}
+
+impl Default for ExternalMcpTokenAccess {
+    fn default() -> Self {
+        Self { work: true, machines: true, cloud: true }
+    }
 }
 
 fn external_mcp_port<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u16, D::Error> {
@@ -335,6 +353,7 @@ impl Default for ExternalMcpSettings {
             read_only: true,
             allow_paired_machines: false,
             allow_cloud: false,
+            token: ExternalMcpTokenAccess::default(),
             public_url: None,
         }
     }

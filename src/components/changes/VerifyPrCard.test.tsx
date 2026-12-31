@@ -1,5 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import type {
   PrCommentPublication,
   SuggestedVerifyPlan,
@@ -33,6 +34,8 @@ vi.mock("@/lib/verifyPr", async (importOriginal) => {
     },
   };
 });
+
+const render = (ui: Parameters<typeof rtlRender>[0]) => rtlRender(ui, { wrapper: TooltipProvider });
 
 vi.mock("@/lib/externalUrl", () => ({
   openExternalWebUrl: mocks.openExternalWebUrl,
@@ -362,31 +365,27 @@ describe("VerifyPrCard", () => {
       }),
     );
 
-    // Live running state shows progress bar, isolation badge, and step statuses
+    // Live running state shows progress bar, fresh copy indicator, and step statuses
     expect(await screen.findByTestId("verify-progress-bar")).toBeTruthy();
-    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("This computer");
+    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("fresh copy");
     expect(screen.getByTestId("verify-step-typecheck").getAttribute("data-step-status")).toBe("passed");
     expect(screen.getByTestId("verify-step-unit-tests").getAttribute("data-step-status")).toBe("running");
-    expect(screen.getByTestId("verify-step-typecheck").textContent).toContain("4.2s");
 
-    // Polling finishes and displays walkthrough storyboard preview
+    // Polling finishes and displays captioned demo player
     await waitFor(() =>
       expect(screen.getByTestId("verify-run-state").textContent).toBe("Passed"),
     );
-    expect(screen.getByTestId("verify-total-duration").textContent).toBe("28.0s total");
-    expect(screen.getByTestId("verify-walkthrough-panel")).toBeTruthy();
-    expect(screen.getByTestId("verify-video-path").textContent).toContain("/tmp/vpr-418/walkthrough.mp4");
-    expect(screen.getByTestId("verify-frame-counter").textContent).toBe("Frame 1 of 2");
-    expect(screen.getByTestId("verify-active-frame-label").textContent).toBe("Cold boot branch");
+    expect(screen.getByTestId("verify-demo-player")).toBeTruthy();
+    expect(screen.getByTestId("verify-demo-caption").textContent).toBe("Cold boot branch");
 
-    // Select second storyboard keyframe thumbnail
-    fireEvent.click(screen.getByTestId("verify-frame-thumb-1"));
-    expect(screen.getByTestId("verify-frame-counter").textContent).toBe("Frame 2 of 2");
-    expect(screen.getByTestId("verify-active-frame-label").textContent).toBe("MCP policy enforcement block");
+    // Scrub timeline to second frame caption
+    fireEvent.change(screen.getByTestId("verify-demo-scrubber"), { target: { value: "2500" } });
+    expect(screen.getByTestId("verify-demo-caption").textContent).toBe("MCP policy enforcement block");
 
     // Publish report to GitHub PR
     const publishBtn = screen.getByTestId("verify-publish-button") as HTMLButtonElement;
     expect(publishBtn.disabled).toBe(false);
+    expect(publishBtn.textContent).toBe("Post to pull request");
     fireEvent.click(publishBtn);
 
     await waitFor(() => expect(mocks.publishComment).toHaveBeenCalledWith("vpr-418"));
@@ -397,7 +396,7 @@ describe("VerifyPrCard", () => {
       }),
     );
     expect(screen.getByTestId("verify-footer-status").textContent).toContain(
-      "Report posted on #418",
+      "Posted to pull request #418",
     );
     // Posted once: the button that did it gives way to the way to it.
     expect(screen.queryByTestId("verify-publish-button")).toBeNull();
@@ -499,12 +498,13 @@ describe("VerifyPrCard", () => {
     const failedStep = screen.getByTestId("verify-step-unit-tests");
     expect(failedStep.getAttribute("data-step-status")).toBe("failed");
     expect(failedStep.textContent).toContain("AssertionError: expected 403 to equal 200");
-    expect(screen.getByTestId("verify-walkthrough-fallback").textContent).toContain(
-      "ffmpeg not found on host",
-    );
+    // Storyboard fallback plays seamlessly inside the clean demo player without exposing ffmpeg jargon
+    expect(screen.getByTestId("verify-demo-player")).toBeTruthy();
+    expect(screen.getByTestId("verify-demo-caption").textContent).toBe("Cold boot branch");
+    expect(screen.getByTestId("verify-pr-card").textContent).not.toContain("ffmpeg not found");
   });
 
-  it("copies rendered markdown report and surfaces preflight validation errors", async () => {
+  it("copies rendered markdown report from overflow menu and surfaces preflight validation errors", async () => {
     mocks.suggestPlan.mockResolvedValue(samplePlan("localHost"));
     const runWithoutMarkdown = { ...passedRunRecord(), markdownReport: null };
     mocks.start.mockResolvedValue(runWithoutMarkdown);
@@ -514,12 +514,16 @@ describe("VerifyPrCard", () => {
     await screen.findByTestId("verify-suggested-step-typecheck");
 
     fireEvent.click(screen.getByTestId("verify-start-button"));
-    await screen.findByTestId("verify-copy-markdown-button");
+    const overflowBtn = await screen.findByTestId("verify-overflow-menu-button");
 
-    fireEvent.click(screen.getByTestId("verify-copy-markdown-button"));
+    // Open overflow menu and click "Copy markdown"
+    fireEvent.pointerDown(overflowBtn, { button: 0, ctrlKey: false });
+    const copyItem = await screen.findByTestId("verify-copy-markdown-item");
+    expect(copyItem.textContent).toBe("Copy markdown");
+    fireEvent.click(copyItem);
     await waitFor(() => expect(mocks.renderReport).toHaveBeenCalledWith("vpr-418"));
     await waitFor(() => expect(mocks.copyText).toHaveBeenCalledWith("## Rendered Verify Report"));
-    expect(screen.getByTestId("verify-copy-markdown-button").textContent).toContain("Copied");
+    expect(await screen.findByTestId("verify-copied-indicator")).toBeTruthy();
 
     // Preflight validation rejects invalid headSha before invoking verifyPr.start
     mocks.start.mockClear();
@@ -675,5 +679,166 @@ describe("VerifyPrCard", () => {
     fireEvent.click(screen.getByTestId("verify-start-button"));
     await screen.findByTestId("verify-error-banner");
     expect(screen.queryByTestId("verify-isolation-badge")).toBeNull();
+  });
+
+  it("renders results-first Opus 5.6 layout order: header, proven checks, captioned demo player, and actions with privacy line", async () => {
+    mocks.suggestPlan.mockResolvedValue(samplePlan("localHost"));
+    const resultsRun: VerifyPrRunRecord = {
+      ...passedRunRecord(),
+      redactionClean: true,
+      privateStringsFound: 0,
+      steps: [
+        {
+          stepId: "expired-code",
+          label: "Expired code browser check",
+          kind: "browserFlow",
+          status: "passed",
+          durationMs: 3200,
+          httpStatus: 200,
+          stdoutTail: "",
+          stderrTail: "",
+          outputTruncated: false,
+          framePaths: ["/tmp/vpr-418/frames/01-expired.png"],
+          passedChecks: ["An expired code shows an error and keeps focus in the field"],
+        },
+        {
+          stepId: "valid-code",
+          label: "Valid code browser check",
+          kind: "browserFlow",
+          status: "passed",
+          durationMs: 2800,
+          httpStatus: 200,
+          stdoutTail: "",
+          stderrTail: "",
+          outputTruncated: false,
+          framePaths: ["/tmp/vpr-418/frames/02-valid.png"],
+          passedChecks: ["A valid code signs in and opens the dashboard"],
+        },
+      ],
+      walkthrough: {
+        mode: "video",
+        artifactDir: "/tmp/vpr-418",
+        videoPath: "/tmp/vpr-418/walkthrough.mp4",
+        videoMime: "video/mp4",
+        captionsPath: "/tmp/vpr-418/captions.vtt",
+        hasAudioTrack: true,
+        narrationMode: "captionsAndSpeech",
+        durationMs: 5000,
+        trimmedIdleMs: 42000,
+        frames: [
+          {
+            index: 1,
+            milestone: "Expired code",
+            label: "expired-code",
+            stepId: "expired-code",
+            capturedAt: "2026-12-21T08:00:04Z",
+            format: "png",
+            fileName: "0001-expired-code.png",
+            relativePath: "frames/0001-expired-code.png",
+            absolutePath: "/tmp/vpr-418/frames/0001-expired-code.png",
+            byteSize: 48120,
+            sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            caption: "An expired code shows an error and keeps focus in the field",
+            offsetMs: 0,
+            durationMs: 2500,
+          },
+          {
+            index: 2,
+            milestone: "Valid code",
+            label: "valid-code",
+            stepId: "valid-code",
+            capturedAt: "2026-12-21T08:00:48Z",
+            format: "png",
+            fileName: "0002-valid-code.png",
+            relativePath: "frames/0002-valid-code.png",
+            absolutePath: "/tmp/vpr-418/frames/0002-valid-code.png",
+            byteSize: 64512,
+            sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            caption: "A valid code signs in and opens the dashboard",
+            offsetMs: 2500,
+            durationMs: 2500,
+          },
+        ],
+      },
+    };
+    mocks.start.mockResolvedValue(resultsRun);
+    mocks.renderReport.mockResolvedValue("## Verification report");
+
+    render(<VerifyPrCard {...DEFAULT_PROPS} />);
+    await screen.findByTestId("verify-suggested-step-typecheck");
+    fireEvent.click(screen.getByTestId("verify-start-button"));
+
+    const header = await screen.findByTestId("verify-result-header");
+    const checks = screen.getByTestId("verify-checks-section");
+    const player = screen.getByTestId("verify-demo-player");
+    const actions = screen.getByTestId("verify-actions-section");
+
+    // 1. Exact top-to-bottom DOM order: Header -> Checks -> Demo player -> Actions
+    expect(header.compareDocumentPosition(checks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(checks.compareDocumentPosition(player) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(player.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Result header: Pull request #418, Passed StateWord, checks in a fresh copy with SHA tooltip
+    expect(header.textContent).toContain("Pull request #418");
+    expect(screen.getByTestId("verify-run-state").textContent).toBe("Passed");
+    const meta = screen.getByTestId("verify-result-meta");
+    expect(meta.textContent).toContain("2 checks in a fresh copy");
+    expect(meta.getAttribute("title")).toContain(DEFAULT_PROPS.headSha);
+
+    // Checks section shows plain-word proven outcomes (not internal jargon)
+    expect(checks.textContent).toContain("An expired code shows an error and keeps focus in the field");
+    expect(checks.textContent).toContain("A valid code signs in and opens the dashboard");
+    const cardText = screen.getByTestId("verify-pr-card").textContent ?? "";
+    expect(cardText).not.toContain("42s thinking cut");
+    expect(cardText).not.toContain("On-device voice");
+    expect(cardText).not.toContain("idempotent PR comment");
+    expect(cardText).not.toContain("Step 1 of 2");
+    expect(cardText).not.toContain("Frame 1 of 2");
+
+    // Demo player: captions overlaid, single play bar with play/pause, scrubber, time, captions, mute
+    expect(screen.getByTestId("verify-demo-caption").textContent).toBe(
+      "An expired code shows an error and keeps focus in the field",
+    );
+    expect(screen.getByTestId("verify-demo-time").textContent).toBe("0:00 / 0:05");
+    expect(screen.getByTestId("verify-demo-play-toggle")).toBeTruthy();
+    const scrubber = screen.getByTestId("verify-demo-scrubber") as HTMLInputElement;
+    fireEvent.change(scrubber, { target: { value: "3000" } });
+    expect(screen.getByTestId("verify-demo-caption").textContent).toBe(
+      "A valid code signs in and opens the dashboard",
+    );
+    expect(screen.getByTestId("verify-demo-time").textContent).toBe("0:03 / 0:05");
+
+    // Captions toggle hides and restores overlay
+    const captionsBtn = screen.getByTestId("verify-demo-captions-toggle");
+    fireEvent.click(captionsBtn);
+    expect(screen.queryByTestId("verify-demo-caption")).toBeNull();
+    fireEvent.click(captionsBtn);
+    expect(screen.getByTestId("verify-demo-caption")).toBeTruthy();
+
+    // Mute toggle is hidden when there is no video with an audio track
+    expect(screen.queryByTestId("verify-demo-mute-toggle")).toBeNull();
+
+    // Actions: Run again + Post to pull request (single solid button) + quiet privacy line
+    expect(screen.getByTestId("verify-start-button").textContent).toBe("Run again");
+    expect(screen.getByTestId("verify-publish-button").textContent).toBe("Post to pull request");
+    expect(screen.getByTestId("verify-privacy-line").textContent).toBe(
+      "No secrets or private paths found",
+    );
+  });
+
+  it("shows exact redaction warning when secrets or private paths were scrubbed", async () => {
+    mocks.suggestPlan.mockResolvedValue(samplePlan("localHost"));
+    mocks.start.mockResolvedValue({
+      ...passedRunRecord(),
+      redactionClean: false,
+      privateStringsFound: 2,
+    });
+
+    render(<VerifyPrCard {...DEFAULT_PROPS} />);
+    await screen.findByTestId("verify-suggested-step-typecheck");
+    fireEvent.click(screen.getByTestId("verify-start-button"));
+
+    const privacy = await screen.findByTestId("verify-privacy-line");
+    expect(privacy.textContent).toBe("2 secrets or private paths were removed from this report");
   });
 });

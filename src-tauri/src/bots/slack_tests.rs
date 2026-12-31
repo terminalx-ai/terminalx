@@ -186,3 +186,75 @@ fn errors_say_what_slack_answered_and_never_carry_a_token() {
     let label = blocks("q", &[Button { label: "x".repeat(100), data: "d".into(), primary: false }]);
     assert_eq!(label[1]["elements"][0]["text"]["text"].as_str().unwrap().chars().count(), LABEL_CHARS);
 }
+
+#[test]
+fn thread_status_clips_to_fifty_chars_and_posts_expected_payload() {
+    let api = server::serve(|request| match request.path.trim_start_matches('/') {
+        "assistant.threads.setStatus" => (200, Vec::new(), json!({"ok": true}).to_string()),
+        _ => (200, Vec::new(), json!({"ok": false, "error": "unknown_method"}).to_string()),
+    });
+    let client = Client::new(&api.base, BOT_TOKEN, APP_TOKEN);
+
+    assert_eq!(clip_status("  Running\ntests  "), "Running tests");
+    assert_eq!(clip_status(""), "");
+    let long = "Investigating flaky integration test failures across all Linux build runners right now";
+    let clipped = clip_status(long);
+    assert!(clipped.chars().count() <= STATUS_CHARS, "{clipped} must be <= {STATUS_CHARS} chars");
+    assert!(clipped.ends_with('…'));
+
+    client.set_thread_status("C1", "1763715600.000100", long).unwrap();
+    client.set_thread_status("C1", "1763715600.000100", "").unwrap();
+
+    let requests = api.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].path, "/assistant.threads.setStatus");
+    assert_eq!(requests[0].header("authorization"), Some(format!("Bearer {BOT_TOKEN}").as_str()));
+    assert_eq!(
+        requests[0].json(),
+        json!({"channel_id": "C1", "thread_ts": "1763715600.000100", "status": clipped})
+    );
+    assert_eq!(
+        requests[1].json(),
+        json!({"channel_id": "C1", "thread_ts": "1763715600.000100", "status": ""})
+    );
+}
+
+#[test]
+fn lifecycle_reactions_send_eyes_checkmark_and_remove_and_handle_errors() {
+    let api = server::serve(|request| {
+        let method = request.path.trim_start_matches('/');
+        let body = request.json();
+        match (method, body["channel"].as_str(), body["name"].as_str()) {
+            ("reactions.add", Some("C1"), Some("eyes")) => (200, Vec::new(), json!({"ok": true}).to_string()),
+            ("reactions.add", Some("C_DUP"), Some("eyes")) => (200, Vec::new(), json!({"ok": false, "error": "already_reacted"}).to_string()),
+            ("reactions.add", Some("C1"), Some("white_check_mark")) => (200, Vec::new(), json!({"ok": true}).to_string()),
+            ("reactions.remove", Some("C1"), Some("white_check_mark")) => (200, Vec::new(), json!({"ok": true}).to_string()),
+            ("reactions.remove", Some("C_NONE"), Some("white_check_mark")) => (200, Vec::new(), json!({"ok": false, "error": "no_reaction"}).to_string()),
+            ("reactions.add", Some("C_ERR"), _) => (200, Vec::new(), json!({"ok": false, "error": "missing_scope"}).to_string()),
+            ("assistant.threads.setStatus", _, _) => (429, vec![("Retry-After".into(), "7".into())], String::new()),
+            _ => (200, Vec::new(), json!({"ok": false, "error": "invalid_auth"}).to_string()),
+        }
+    });
+    let client = Client::new(&api.base, BOT_TOKEN, APP_TOKEN);
+
+    client.react_pickup("C1", "1763715600.000100").unwrap();
+    client.react_pickup("C_DUP", "1763715600.000100").unwrap();
+    client.react_merged("C1", "1763715600.000100").unwrap();
+    client.react_reopened("C1", "1763715600.000100").unwrap();
+    client.react_reopened("C_NONE", "1763715600.000100").unwrap();
+
+    let scope_err = client.react_pickup("C_ERR", "1763715600.000100").unwrap_err();
+    assert!(scope_err.to_string().contains("missing_scope"));
+    assert!(!scope_err.to_string().contains("secret"));
+
+    let rate_err = client.set_thread_status("C1", "1763715600.000100", "Checking").unwrap_err();
+    assert_eq!(rate_err, Error::Api { error: "ratelimited".into(), retry_after: Some(7) });
+
+    let requests = api.requests();
+    let add_eyes = requests.iter().find(|r| r.path == "/reactions.add" && r.json()["channel"] == "C1" && r.json()["name"] == "eyes").unwrap();
+    assert_eq!(add_eyes.json(), json!({"channel": "C1", "timestamp": "1763715600.000100", "name": "eyes"}));
+    let add_check = requests.iter().find(|r| r.path == "/reactions.add" && r.json()["name"] == "white_check_mark").unwrap();
+    assert_eq!(add_check.json(), json!({"channel": "C1", "timestamp": "1763715600.000100", "name": "white_check_mark"}));
+    let rem_check = requests.iter().find(|r| r.path == "/reactions.remove" && r.json()["channel"] == "C1").unwrap();
+    assert_eq!(rem_check.json(), json!({"channel": "C1", "timestamp": "1763715600.000100", "name": "white_check_mark"}));
+}

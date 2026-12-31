@@ -127,7 +127,7 @@ export function CrossAgentSwitchDialog({
 
         {canContinue && onContextModeChange && (
           <div
-            className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-hairline bg-veil/60 px-2.5 py-1.5"
+            className="tx-quiet mt-3 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
             data-testid="cross-agent-context-mode"
           >
             <span className="text-xs text-muted-foreground">Context to carry over</span>

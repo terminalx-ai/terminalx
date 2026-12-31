@@ -67,7 +67,7 @@ function IdentityHeader({
 }
 
 const CARD_HEADING = "mb-2 text-xs font-medium text-foreground";
-const CARD_CLASS = "divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40";
+const CARD_CLASS = "tx-setting-rows -mx-4 divide-y divide-hairline";
 
 /**
  * Whether this computer is on the account's machine list, where the account's other computers find it in
@@ -181,7 +181,7 @@ export function AccountTab() {
           <div
             role="alert"
             data-testid="account-session-warning"
-            className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-3 text-xs"
+            className="mb-4 flex items-start justify-between gap-3 rounded-lg bg-warning/10 px-3.5 py-3 text-xs"
           >
             <div className="flex min-w-0 items-start gap-2">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
@@ -300,7 +300,7 @@ export function AccountTab() {
           <div
             role="alert"
             data-testid="account-session-unreadable"
-            className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-3 text-xs"
+            className="rounded-lg bg-warning/10 px-3.5 py-3 text-xs"
           >
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
@@ -330,7 +330,7 @@ export function AccountTab() {
             <div
               role="alert"
               data-testid="account-access-revoked"
-              className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-3 text-xs"
+              className="rounded-lg bg-warning/10 px-3.5 py-3 text-xs"
             >
               <p className="font-medium text-foreground">{accessRevokedTitle}</p>
               <p className="mt-1 leading-relaxed text-muted-foreground">

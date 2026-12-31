@@ -126,7 +126,7 @@ export function SidebarDragScope({ children, main = true, mainTarget = false, mo
   const dragRows = useRef<SidebarSortItem[]>([]);
   const outcome = useRef<"reorder" | "move" | "section" | null>(null);
   const announced = useRef<string | number | null>(null);
-  const rowsOf = (data: RowData | undefined) => (data ? lists.get(data.list)?.current.items : undefined) ?? [];
+  const rowsOf = useCallback((data: RowData | undefined) => (data ? lists.get(data.list)?.current.items : undefined) ?? [], [lists]);
   const sectionName = (id: string | null) => id === null ? MAIN_LIST : latestSections.current.find((section) => section.id === id)?.name ?? "section";
   // Where a session dropped on `over` would go, when that is another section than its own.
   const moveTarget = (from: DragData | undefined, over: Over | null): string | null | undefined => {
@@ -331,19 +331,41 @@ export function SidebarSortList(props: ListProps) {
   return <SortableList {...props} custom={custom} />;
 }
 
+function sameSortItems(a: readonly SidebarSortItem[], b: readonly SidebarSortItem[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x.id !== y.id || x.name !== y.name || x.pinned !== y.pinned || x.section !== y.section) return false;
+    const xm = x.members;
+    const ym = y.members;
+    if (xm !== ym) {
+      if (!xm || !ym || xm.length !== ym.length) return false;
+      for (let j = 0; j < xm.length; j++) if (xm[j] !== ym[j]) return false;
+    }
+  }
+  return true;
+}
+
 function SortableList({ items, kind = "sessions", custom, children }: ListProps & { custom: boolean }) {
   const scope = useContext(ScopeContext)!;
   const section = useContext(SectionContext);
   const list = useId();
-  const entry = useRef<ListEntry>({ items, kind, section: section?.id ?? null, custom });
-  entry.current = { items, kind, section: section?.id ?? null, custom };
+  // Stabilize items by value so selection clicks do not invalidate the Items context for every row when drag/custom sort is on.
+  const stableItemsRef = useRef<SidebarSortItem[]>(items);
+  if (!sameSortItems(stableItemsRef.current, items)) stableItemsRef.current = items;
+  const stableItems = stableItemsRef.current;
+  const entry = useRef<ListEntry>({ items: stableItems, kind, section: section?.id ?? null, custom });
+  entry.current = { items: stableItems, kind, section: section?.id ?? null, custom };
   scope.lists.set(list, entry);
   useLayoutEffect(() => { scope.lists.set(list, entry); return () => { scope.lists.delete(list); }; }, [scope, list]);
   const rowDrag = scope.moves && kind === "sessions";
-  const value = useMemo<ListContext>(() => ({ byId: new Map(items.map((item) => [item.id, item])), list, kind, section: section?.id ?? null, custom, rowDrag }), [items, list, kind, section, custom, rowDrag]);
+  const value = useMemo<ListContext>(() => ({ byId: new Map(stableItems.map((item) => [item.id, item])), list, kind, section: section?.id ?? null, custom, rowDrag }), [stableItems, list, kind, section, custom, rowDrag]);
+  const sortIds = useMemo(() => stableItems.map((item) => item.id), [stableItems]);
   return (
     <Items.Provider value={value}>
-      <SortableContext id={list} items={items.map((item) => item.id)} strategy={custom ? verticalListSortingStrategy : noSorting}>{children}</SortableContext>
+      <SortableContext id={list} items={sortIds} strategy={custom ? verticalListSortingStrategy : noSorting}>{children}</SortableContext>
     </Items.Provider>
   );
 }

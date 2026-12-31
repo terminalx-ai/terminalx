@@ -178,7 +178,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
         }}
         className="absolute -left-1 top-0 z-10 h-full w-2 cursor-col-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
       />}
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-hairline bg-background px-2" role="tablist" aria-label="Open files">
+      <div className="flex h-10 shrink-0 items-center gap-1 bg-background px-2" role="tablist" aria-label="Open files">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-thin">
           {editors.map((e) => {
             const isActive = e.id === activeId;

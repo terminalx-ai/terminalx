@@ -1,6 +1,6 @@
 import { basename, trimTrailingSeparators } from "@/lib/paths";
 import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
-import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } from "./SessionRowExtras";
+import { ArchiveRowButton, DraftPreview, SessionRowExtras, rowDiffTotals, useSessionDraft } from "./SessionRowExtras";
 import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
 import { BotOriginMark, StartedByBotMark, botOriginLabel, useStartedByBot } from "@/components/bots/BotRowMarks";
@@ -12,7 +12,7 @@ import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems, sectionRows } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject, useSyncExternalStore } from "react";
-import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Monitor, Moon, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, Undo2, X, PanelsTopLeft } from "@/icons";
+import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, CheckCircle2, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Monitor, Moon, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, Undo2, X, PanelsTopLeft } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { confirmInApp } from "@/lib/confirm";
@@ -73,7 +73,7 @@ import { branchMerged, checkoutLabel, conversationBranch } from "@/lib/checkout"
 import { showDetachedRename } from "@/lib/branchToasts";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
 import { isLocalKey } from "@/types/target";
-import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionSelector, useSessionStore } from "@/lib/sessions";
+import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, getSessionStore, openProjectOverview, openProjectSetup, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionSelector, useSessionStore } from "@/lib/sessions";
 import { ProviderIconStack, uniqueProviderStack } from "./SidebarRows";
 import { useVisibleSessionTab } from "@/lib/visibleTab";
 import { requestProjectSettings } from "@/lib/projectAdded";
@@ -354,46 +354,29 @@ export function mixesAgents(sessions: SessionEntry[]): boolean {
   return new Set(sessions.map(conversationAgent).filter(Boolean)).size > 1;
 }
 
+const EMPTY_WORKERS: Record<string, SessionEntry[]> = {};
+const EMPTY_RUN_FAMILIES: RunFamilies = { workersOf: EMPTY_WORKERS, runs: {} };
+
 /**
  * Whether a sidebar row displays git diff stats (`+N -M`) in its trailing meta slot.
- * Mirrors SessionRowExtras so rows with diff stats suppress redundant text status pills
- * and keep session titles legible on 268px sidebars.
+ * Mirrors SessionRowExtras and shares its WeakMap workspace index so per-row checks stay O(1).
  */
-function hasRowDiffStats(
+export function hasRowDiffStats(
   peers: readonly SessionEntry[],
   workspaces: Record<string, Workspace[]>,
   status: StatusDescription,
 ): boolean {
-  let additions = 0;
-  let deletions = 0;
-  const seen = new Set<string>();
-  const byPath = new Map<string, Workspace>();
-  for (const list of Object.values(workspaces)) {
-    for (const workspace of list) {
-      const key = canon(workspace.path);
-      if (!byPath.has(key)) byPath.set(key, workspace);
-    }
-  }
-  for (const peer of peers) {
-    if (peer.worktreeRemoved) continue;
-    const key = canon(peer.cwd);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const workspace = byPath.get(key);
-    if (!workspace) continue;
-    additions += workspace.branchAdditions ?? workspace.additions;
-    deletions += workspace.branchDeletions ?? workspace.deletions;
-  }
-  return rowMeta(status, { additions, deletions }).kind === "lines";
+  return rowMeta(status, rowDiffTotals(peers, workspaces)).kind === "lines";
 }
 
 const ShowAgents = createContext(false);
 
 /** Quick-jump badge context: while holding Meta (⌘ on macOS, Ctrl elsewhere), rows 1–9 show keycap badges. */
-export const QuickJumpContext = createContext<{ held: boolean; slots: ReadonlyMap<string, number> }>({
+export const QUICK_JUMP_IDLE: { held: boolean; slots: ReadonlyMap<string, number> } = {
   held: false,
   slots: new Map(),
-});
+};
+export const QuickJumpContext = createContext<{ held: boolean; slots: ReadonlyMap<string, number> }>(QUICK_JUMP_IDLE);
 
 const sameItems = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 
@@ -748,22 +731,32 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     prefs.sidebarLastActivity !== "any" ||
     !prefs.sidebarShowAutomations ||
     !prefs.sidebarShowPlugins;
+  // Selection only affects view filtering when an active view filter could otherwise hide the selected row.
+  const viewFilterSelectedId = hasViewFilter ? store.selectedSessionId : null;
   const aside = useSetAside(store.sessions);
+  // Selection only affects what is set aside when the open chat is: then it stays in the list.
+  const asideSelectedId = store.selectedSessionId && aside.has(store.selectedSessionId) ? store.selectedSessionId : null;
   const listed = useMemo(
     () =>
       store.sessions.filter(
         (session) =>
           // Set aside, it has its place at the end of the list; the open one never leaves the list.
-          (!aside.has(session.id) || session.id === store.selectedSessionId) &&
+          (!aside.has(session.id) || session.id === asideSelectedId) &&
           !reviewers.has(session.id) &&
           !underBots.has(session.id) &&
           (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
           (!filter.active || filter.shows(session.id)) &&
-          passesSidebarViewFilters(session, prefs, store.selectedSessionId),
+          passesSidebarViewFilters(session, prefs, viewFilterSelectedId),
       ),
-    [aside, filter, store.sessions, store.selectedSessionId, reviewers, underBots, visibility.showWorkerSessions, prefs],
+    [aside, asideSelectedId, filter, store.sessions, viewFilterSelectedId, reviewers, underBots, visibility.showWorkerSessions, prefs],
   );
-  const setAsideList = useMemo(() => orderConversations(asideRows(store.sessions, aside, store.selectedSessionId), null, false, sidebarSort, order), [store.sessions, aside, store.selectedSessionId, sidebarSort, order]);
+  const setAsideList = useMemo(() => orderConversations(asideRows(store.sessions, aside, asideSelectedId), null, false, sidebarSort, order), [store.sessions, aside, asideSelectedId, sidebarSort, order]);
+  // Selection only affects live list membership when the open session itself is archived.
+  const archivedSelectedId = useMemo(() => {
+    if (!store.selectedSessionId) return null;
+    const selected = store.sessions.find((session) => session.id === store.selectedSessionId);
+    return selected?.archived ? selected.id : null;
+  }, [store.sessions, store.selectedSessionId]);
   const archivedList = useMemo(
     () =>
       archivedConversations(
@@ -791,8 +784,8 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const nestChildren = experimental?.orchestratorRuns === true;
   const portfolioOn = experimental?.portfolio === true;
   const { groups: rawGroups, chats } = useMemo(
-    () => groupConversations(sectionedSessions.ungrouped, store.projects, chatsPath, store.workspaces, store.selectedSessionId, !filter.active && !hasViewFilter, false, sidebarSort, order, nestChildren),
-    [sectionedSessions, store.projects, chatsPath, store.workspaces, store.selectedSessionId, filter.active, hasViewFilter, sidebarSort, order, nestChildren],
+    () => groupConversations(sectionedSessions.ungrouped, store.projects, chatsPath, store.workspaces, archivedSelectedId, !filter.active && !hasViewFilter, false, sidebarSort, order, nestChildren),
+    [sectionedSessions, store.projects, chatsPath, store.workspaces, archivedSelectedId, filter.active, hasViewFilter, sidebarSort, order, nestChildren],
   );
 
   // Repo grouping merges checkouts sharing the same repository name when Group By → Repo is chosen.
@@ -812,15 +805,26 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     }
     const merged = [...byRepo.values()].map((group) => ({
       ...group,
-      sessions: orderConversations(group.sessions, store.selectedSessionId, false, sidebarSort, order),
+      sessions: orderConversations(group.sessions, archivedSelectedId, false, sidebarSort, order),
       archived: archivedConversations(group.archived, sidebarSort, order),
     }));
     return order.custom ? merged : sortConversationGroups(merged, sidebarSort);
-  }, [rawGroups, groupBy, store.selectedSessionId, sidebarSort, order]);
+  }, [rawGroups, groupBy, archivedSelectedId, sidebarSort, order]);
 
   // Hide project (02.14): out of the sidebar, its sessions still running. A filter that a hidden project's session
   // passes still shows it, and the open session keeps its project there.
-  const groups = useStableGroups(useMemo(() => allGroups.filter((group) => !group.project?.hidden || filter.active || group.sessions.some((session) => session.id === store.selectedSessionId)), [allGroups, filter.active, store.selectedSessionId]));
+  const hiddenSelectedId = useMemo(() => {
+    if (!store.selectedSessionId) return null;
+    return allGroups.some((group) => group.project?.hidden && group.sessions.some((session) => session.id === store.selectedSessionId))
+      ? store.selectedSessionId
+      : null;
+  }, [allGroups, store.selectedSessionId]);
+  const groups = useStableGroups(
+    useMemo(
+      () => allGroups.filter((group) => !group.project?.hidden || filter.active || (hiddenSelectedId !== null && group.sessions.some((session) => session.id === hiddenSelectedId))),
+      [allGroups, filter.active, hiddenSelectedId],
+    ),
+  );
   const hiddenProjects = useMemo(() => projects.filter((project) => project.hidden && !groups.some((group) => canon(group.path) === canon(project.path))), [projects, groups]);
   const showLocal = envFilter !== "remote";
   const showRemote = envFilter !== "local";
@@ -834,9 +838,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const sectionedGroups = useMemo(
     () => sectionedSessions.sections.map(({ section, items }) => ({
       section,
-      items: orderConversations(items, store.selectedSessionId, false, sidebarSort, order),
+      items: orderConversations(items, archivedSelectedId, false, sidebarSort, order),
     })),
-    [sectionedSessions.sections, store.selectedSessionId, sidebarSort, order],
+    [sectionedSessions.sections, archivedSelectedId, sidebarSort, order],
   );
   const { slots: quickJumpSlots, list: sidebarList } = useMemo(() => {
     const slots = new Map<string, number>();
@@ -939,7 +943,11 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     expandedRowsVersion,
   ]);
   const shownSlots = useStableSlots(quickJumpSlots);
-  const quickJumpValue = useMemo(() => ({ held: metaHeld, slots: shownSlots }), [metaHeld, shownSlots]);
+  // Rows only read quick-jump slots while Meta/Ctrl is held, so keep context identity constant while idle.
+  const quickJumpValue = useMemo(
+    () => (metaHeld ? { held: true, slots: shownSlots } : QUICK_JUMP_IDLE),
+    [metaHeld, shownSlots],
+  );
   useSidebarQuickJump(shownSlots, sidebarList, reviewers);
   const run = (action: () => Promise<unknown>) => () => {
     action().then(() => setError(null), (cause) => setError(errorMessage(cause)));
@@ -1049,7 +1057,8 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         )}
         {showArchived ? null : (
         <>
-        <NeedsYouLine />
+        {/* Overview carries the same news as a dot; the line is for a sidebar without it. */}
+        {!visibility.showOverview && <NeedsYouLine />}
         {/* Bots (SuperDesign 45.01): expandable per-bot session tree when experimental Bots is enabled. */}
         {botsShown && <BotsSidebarSection groups={botGroups} />}
         <ListHeading
@@ -1071,7 +1080,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
               <button
                 type="button"
                 onClick={newChat}
-                className="mt-1 flex w-full flex-col items-center gap-1.5 rounded-panel border border-dashed border-border-control bg-surface-subtle/60 px-3.5 py-6 text-center text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                className="tx-control mt-1 flex w-full flex-col items-center gap-1.5 rounded-panel px-3.5 py-6 text-center text-xs text-faint outline-none transition-colors hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
               >
                 <SquarePen className="size-4" />
                 Start a chat. It joins a project as soon as it works in one.
@@ -1089,18 +1098,24 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
                     actions={sectioned ? addProjectMenu : undefined}
                   >
                     <SidebarSortList kind="projects" items={groups.map((group) => ({ id: canon(group.path), name: group.name }))}>
-                    {groups.map((group) => (
-                      <ProjectGroup
-                        key={group.path}
-                        group={group}
-                        hasSections={hasSections}
-                        filtered={filter.active || hasViewFilter}
-                        selectedId={store.selectedSessionId}
-                        workspaces={store.workspaces[group.path] ?? NO_WORKSPACES}
-                        openOverviewOnClick={visibility.projectHeaderOpensOverview}
-                        onNewSession={startInProject}
-                      />
-                    ))}
+                    {groups.map((group) => {
+                      // Scope selection to the group that actually holds it so untouched ProjectGroups keep memoization intact.
+                      const groupSelectedId = store.selectedSessionId && group.sessions.some((session) => session.id === store.selectedSessionId)
+                        ? store.selectedSessionId
+                        : null;
+                      return (
+                        <ProjectGroup
+                          key={group.path}
+                          group={group}
+                          hasSections={hasSections}
+                          filtered={filter.active || hasViewFilter}
+                          selectedId={groupSelectedId}
+                          workspaces={store.workspaces[group.path] ?? NO_WORKSPACES}
+                          openOverviewOnClick={visibility.projectHeaderOpensOverview}
+                          onNewSession={startInProject}
+                        />
+                      );
+                    })}
                     </SidebarSortList>
                     <CleanupLine />
                     <HiddenProjects projects={hiddenProjects} />
@@ -1459,7 +1474,7 @@ export function SidebarFooter({
   if (showAccountFooter) {
     return (
       // The same container name as the icon row, so the buttons tighten the same way in either.
-      <div className="@container/sidebar-footer shrink-0 border-t border-hairline">
+      <div className="@container/sidebar-footer shrink-0">
       <div className="flex items-center gap-1 overflow-hidden px-2.5 py-2 @max-[260px]/sidebar-footer:gap-0.5 @max-[260px]/sidebar-footer:px-1.5" data-testid="sidebar-account-row">
         {/* The account; Settings keeps the far end. */}
         <div className="min-w-8 flex-1">
@@ -1499,7 +1514,7 @@ function SidebarIconFooter({
   };
   return (
     // The frame is the container, so the row inside it can tighten its own padding and gap at narrow widths.
-    <div className="@container/sidebar-footer shrink-0 border-t border-hairline" data-sidebar-footer-frame>
+    <div className="@container/sidebar-footer shrink-0" data-sidebar-footer-frame>
     <div
       className="flex flex-nowrap items-center gap-1 overflow-hidden px-2 pb-2 pt-1.5 @max-[260px]/sidebar-footer:gap-0.5 @max-[260px]/sidebar-footer:px-1.5"
       data-testid="sidebar-footer"
@@ -1685,7 +1700,7 @@ export function PinnedGroup({ sessions, selectedId, showArchived, children }: { 
   return (
     <section
       aria-label="Pinned"
-      className={showPinnedHeader ? "mb-2" : "mb-2 border-b border-border-subtle/70 pb-1.5"}
+      className={showPinnedHeader ? "mb-2" : "mb-3"}
       data-testid="pinned-group"
     >
       {showPinnedHeader && (
@@ -1722,18 +1737,11 @@ const ProjectGroup = memo(function ProjectGroup({
   /** Start a session in a checkout (`cwd`), or in a new workspace branched from `fromBranch`. */
   onNewSession: (projectPath: string, place: { cwd: string } | { fromBranch: string }) => void;
 }) {
-  // Another session on a branch runs where that branch is checked out: the
-  // project's checkout on it, else the worktree a conversation on it has
-  // (the checkout list is not always loaded; a shared checkout may have
-  // moved on since). One checked out nowhere (its worktree gone, the
-  // checkout moved on) gets a new workspace branched from it instead.
-  const newSessionOn = (branch: string, sessions: SessionEntry[]): NewSessionAction | null => {
-    if (sessions.every((session) => session.worktreeRemoved)) return null;
-    const checkout = workspaces.find((workspace) => workspace.branch === branch)?.path ?? sessions.find((session) => session.worktreeName && !session.worktreeRemoved)?.cwd;
-    if (checkout) return { label: `New session on ${branch || "this branch"}`, run: () => onNewSession(group.path, { cwd: checkout }) };
-    if (!branch) return null;
-    return { label: `New workspace from ${branch}`, run: () => onNewSession(group.path, { fromBranch: branch }) };
-  };
+  // Keep latest selection and workspaces in refs so stabilized branch callbacks stay referentially equal across clicks.
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const workspacesRef = useRef(workspaces);
+  workspacesRef.current = workspaces;
   // Branches whose checkout has its commits in the default branch, as git knows it here without a fetch.
   const merged = useMemo(() => new Set(workspaces.flatMap((workspace) => (branchMerged(workspace, group.sessions) ? [workspace.branch!] : []))), [workspaces, group.sessions]);
   // Branches still on the name drawn for their worktree: nobody named them, so their row goes by its conversation's title.
@@ -1750,29 +1758,13 @@ const ProjectGroup = memo(function ProjectGroup({
   );
   // The branch whose Rename dialog is open. The project's own checkout keeps its branch; its label can still change.
   const [renaming, setRenaming] = useState<string | null>(null);
-  // On a detached HEAD there is no branch to rename: Rename branch… says so, and offers to make one at the commit (PRO-295).
-  // The row's branch reads "detached at 1a2b3c4" then (or nothing): it is the checkout that says there is no branch.
-  const detachedCheckout = (session: SessionEntry, branch: string) => detachedCheckoutIn(workspaces, session, branch);
-  // A detached row is one checkout's (see `branches` below), so any live session in it names that checkout: the open
-  // one first, else the next that still is, not just the first, which may be gone (PRO-367).
-  const detachedAt = (branch: string, sessions: SessionEntry[]) => {
-    const selected = sessions.find((entry) => entry.id === selectedId);
-    for (const session of selected ? [selected, ...sessions.filter((entry) => entry !== selected)] : sessions) {
-      const checkout = detachedCheckout(session, branch);
-      if (checkout) return { cwd: checkout.path, head: checkout.head, title: conversationTitle(session) || null };
-    }
-    return null;
-  };
-  const renameBranch = (branch: string, sessions: SessionEntry[]) => {
-    if (!group.project || group.project.kind === "folder") return null;
-    const detached = detachedAt(branch, sessions);
-    if (detached) return () => void showDetachedRename({ projectPath: group.path, ...detached });
-    return branch ? () => setRenaming(branch) : null;
-  };
-  const sort = useSidebarSortable(canon(group.path));
-  const overviewOpen = useSessionSelector((nav) => nav.view === "project" && !!nav.selectedProject && canon(nav.selectedProject) === canon(group.path));
+  const projectKey = canon(group.path);
+  const overviewOpen = useSessionSelector(
+    (store) => store.view === "project" && !!store.selectedProject && canon(store.selectedProject) === projectKey,
+  );
+  const sort = useSidebarSortable(projectKey);
   // The project folds its branches away by the chevron at its row's end, shown on hover and always while folded.
-  const [expanded, toggle] = useFold(`project:${canon(group.path)}`, true);
+  const [expanded, toggle] = useFold(`project:${projectKey}`, true);
   const open = expanded || filtered;
   const [pipelineOpen, setPipelineOpen] = useState(false);
   const [sharedMemoryOpen, setSharedMemoryOpen] = useState(false);
@@ -1787,14 +1779,121 @@ const ProjectGroup = memo(function ProjectGroup({
   // they run in, instead of each taking a branch row of its own. Off, every session is listed as before.
   const orchestrating = useExperimentalSettings()?.orchestratorRuns === true;
   const runs = useRunsByLead(orchestrating);
-  const nested = useMemo(() => (orchestrating ? nestWorkers(group.sessions, runs) : { top: group.sessions, workersOf: {} }), [orchestrating, group.sessions, runs]);
-  const families = useMemo<RunFamilies>(() => ({ workersOf: nested.workersOf, runs }), [nested.workersOf, runs]);
-  // One row per branch, newest work first; the conversations come in that order already.
-  const branches = useMemo(() => projectBranchRows(group, nested.top, workspaces), [group, nested.top, workspaces]);
+  const nested = useMemo(
+    () => (orchestrating ? nestWorkers(group.sessions, runs) : { top: group.sessions, workersOf: EMPTY_WORKERS }),
+    [orchestrating, group.sessions, runs],
+  );
+  const families = useMemo<RunFamilies>(
+    () => (orchestrating ? { workersOf: nested.workersOf, runs } : EMPTY_RUN_FAMILIES),
+    [orchestrating, nested.workersOf, runs],
+  );
+  // One row per branch, newest work first; preserve unchanged branch entries so memoized rows survive updates to sibling branches.
+  const prevBranchesRef = useRef<{ key: string; branch: string; sessions: SessionEntry[] }[]>([]);
+  const branches = useMemo(() => {
+    const next = projectBranchRows(group, nested.top, workspaces);
+    const prevByKey = new Map(prevBranchesRef.current.map((entry) => [entry.key, entry]));
+    const stabilized = next.map((entry) => {
+      const old = prevByKey.get(entry.key);
+      return old && old.branch === entry.branch && sameItems(old.sessions, entry.sessions) ? old : entry;
+    });
+    prevBranchesRef.current = stabilized;
+    return stabilized;
+  }, [group, nested.top, workspaces]);
+  // Stabilize per-branch action callbacks independent of selectedId so memo(ConversationRow) holds when this group re-renders.
+  const prevBranchActionsRef = useRef(
+    new Map<
+      string,
+      {
+        branch: string;
+        sessions: SessionEntry[];
+        checkoutPath: string | null;
+        allRemoved: boolean;
+        canRenameProject: boolean;
+        hasDetached: boolean;
+        projectPath: string;
+        onNewSessionFn: typeof onNewSession;
+        onNewSession: NewSessionAction | null;
+        onRenameBranch: (() => void) | null;
+      }
+    >(),
+  );
+  const branchActions = useMemo(() => {
+    const canRenameProject = Boolean(group.project && group.project.kind !== "folder");
+    const nextMap = new Map<string, { onNewSession: NewSessionAction | null; onRenameBranch: (() => void) | null }>();
+    const nextCache: typeof prevBranchActionsRef.current = new Map();
+    for (const { key, branch, sessions } of branches) {
+      const allRemoved = sessions.every((session) => session.worktreeRemoved);
+      const checkoutPath = allRemoved
+        ? null
+        : (workspaces.find((workspace) => workspace.branch === branch)?.path ??
+          sessions.find((session) => session.worktreeName && !session.worktreeRemoved)?.cwd ??
+          null);
+      const hasDetached =
+        canRenameProject &&
+        sessions.some((session) => detachedCheckoutIn(workspaces, session, branch) !== null);
+      const prev = prevBranchActionsRef.current.get(key);
+      if (
+        prev &&
+        prev.branch === branch &&
+        prev.sessions === sessions &&
+        prev.checkoutPath === checkoutPath &&
+        prev.allRemoved === allRemoved &&
+        prev.canRenameProject === canRenameProject &&
+        prev.hasDetached === hasDetached &&
+        prev.projectPath === group.path &&
+        prev.onNewSessionFn === onNewSession
+      ) {
+        nextCache.set(key, prev);
+        nextMap.set(key, { onNewSession: prev.onNewSession, onRenameBranch: prev.onRenameBranch });
+        continue;
+      }
+      // Another session on a branch runs where that branch is checked out, else in a new workspace branched from it.
+      const newSessionAction: NewSessionAction | null = allRemoved
+        ? null
+        : checkoutPath
+          ? { label: `New session on ${branch || "this branch"}`, run: () => onNewSession(group.path, { cwd: checkoutPath }) }
+          : branch
+            ? { label: `New workspace from ${branch}`, run: () => onNewSession(group.path, { fromBranch: branch }) }
+            : null;
+      // On a detached HEAD there is no branch to rename: Rename branch… offers to create one at the commit (PRO-295).
+      const renameAction: (() => void) | null = !canRenameProject
+        ? null
+        : hasDetached
+          ? () => {
+              const currentSelected = sessions.find((entry) => entry.id === selectedIdRef.current);
+              const ordered = currentSelected ? [currentSelected, ...sessions.filter((entry) => entry !== currentSelected)] : sessions;
+              for (const session of ordered) {
+                const checkout = detachedCheckoutIn(workspacesRef.current, session, branch);
+                if (checkout) {
+                  void showDetachedRename({ projectPath: group.path, cwd: checkout.path, head: checkout.head, title: conversationTitle(session) || null });
+                  return;
+                }
+              }
+            }
+          : branch
+            ? () => setRenaming(branch)
+            : null;
+      const entry = {
+        branch,
+        sessions,
+        checkoutPath,
+        allRemoved,
+        canRenameProject,
+        hasDetached,
+        projectPath: group.path,
+        onNewSessionFn: onNewSession,
+        onNewSession: newSessionAction,
+        onRenameBranch: renameAction,
+      };
+      nextCache.set(key, entry);
+      nextMap.set(key, { onNewSession: newSessionAction, onRenameBranch: renameAction });
+    }
+    prevBranchActionsRef.current = nextCache;
+    return nextMap;
+  }, [branches, workspaces, group.path, group.project, onNewSession]);
   // Conversations whose workspace was removed stay out of the project's live list (#696)
   // and are hidden from the project sidebar.
   const live = branches.filter((entry) => !entry.key.startsWith("removed:"));
-  const projectKey = canon(group.path);
   const [showAllRows, setShowAllRows] = useState(() => expandedProjectRows.has(projectKey));
   const expandAllRows = () => {
     markProjectRowsExpanded(projectKey);
@@ -1810,23 +1909,26 @@ const ProjectGroup = memo(function ProjectGroup({
     const byTitle = (sessions.length === 1 || asTabs) && !current.worktreeRemoved && placeholders.has(branch);
     return { id: `branch:${key}`, name: byTitle ? conversationTitle(current) : labels[branch] ?? (branch || "No branch"), members: sessions.map((session) => session.id) };
   };
-  const branchRow = (key: string, branch: string, sessions: SessionEntry[], sortId = `branch:${key}`) => (
-    <ConversationRow
-      key={key}
-      sortId={sortId}
-      // The branch's row opens the session that is open on it, else its latest.
-      session={sessions.find((session) => session.id === selectedId) ?? sessions[0]}
-      peers={sessions}
-      selected={sessions.some((session) => session.id === selectedId)}
-      branch={!sessions[0].worktreeRemoved && placeholders.has(branch) ? null : branch || null}
-      named={!sessions[0].worktreeRemoved && placeholders.has(branch) ? "title" : "branch"}
-      merged={!sessions[0].worktreeRemoved && merged.has(branch)}
-      onNewSession={newSessionOn(branch, sessions)}
-      label={labels[branch]}
-      onRenameBranch={renameBranch(branch, sessions)}
-      linkTo={null}
-    />
-  );
+  const branchRow = (key: string, branch: string, sessions: SessionEntry[], sortId = `branch:${key}`) => {
+    const actions = branchActions.get(key);
+    return (
+      <ConversationRow
+        key={key}
+        sortId={sortId}
+        // The branch's row opens the session that is open on it, else its latest.
+        session={sessions.find((session) => session.id === selectedId) ?? sessions[0]}
+        peers={sessions}
+        selected={sessions.some((session) => session.id === selectedId)}
+        branch={!sessions[0].worktreeRemoved && placeholders.has(branch) ? null : branch || null}
+        named={!sessions[0].worktreeRemoved && placeholders.has(branch) ? "title" : "branch"}
+        merged={!sessions[0].worktreeRemoved && merged.has(branch)}
+        onNewSession={actions?.onNewSession ?? null}
+        label={labels[branch]}
+        onRenameBranch={actions?.onRenameBranch ?? null}
+        linkTo={null}
+      />
+    );
+  };
   // As tabs, a branch's row stands for the sessions whose tabs are in its row of tabs. A session with no tab open has
   // nothing there to click, so it keeps a row of its own under the branch's, named by its title: that row opens it,
   // with its own page, closed tabs and history (#721). Once it has a tab again it is one of the branch's tabs.
@@ -1852,12 +1954,14 @@ const ProjectGroup = memo(function ProjectGroup({
       </SidebarSortGroup>
     );
   };
-  const row = ({ key, branch, sessions }: { key: string; branch: string; sessions: SessionEntry[] }) =>
-    key.startsWith("quick:") ? (
-      <ConversationRow key={key} sortId={`branch:${key}`} session={sessions[0]} selected={sessions[0].id === selectedId} branch={branch || null} label={labels[branch]} linkTo={null} />
-    ) : sessions.length === 1 || asTabs ? (
-      tabsRows(key, branch, sessions)
-    ) : (
+  const row = ({ key, branch, sessions }: { key: string; branch: string; sessions: SessionEntry[] }) => {
+    if (key.startsWith("quick:")) {
+      return <ConversationRow key={key} sortId={`branch:${key}`} session={sessions[0]} selected={sessions[0].id === selectedId} branch={branch || null} label={labels[branch]} linkTo={null} />;
+    }
+    if (sessions.length === 1 || asTabs) return tabsRows(key, branch, sessions);
+    const actions = branchActions.get(key);
+    const branchSelectedId = selectedId && sessions.some((session) => session.id === selectedId || familyHolds(nested.workersOf, session.id, selectedId)) ? selectedId : null;
+    return (
       <BranchRow
         key={key}
         sortId={`branch:${key}`}
@@ -1866,13 +1970,14 @@ const ProjectGroup = memo(function ProjectGroup({
         foldKey={key.startsWith("branch:") ? branch : key}
         label={labels[branch]}
         sessions={sessions}
-        selectedId={selectedId}
+        selectedId={branchSelectedId}
         opened={filtered || (tabbedBranch && picking)}
         merged={!sessions[0].worktreeRemoved && merged.has(branch)}
-        onNewSession={newSessionOn(branch, sessions)}
-        onRename={renameBranch(branch, sessions)}
+        onNewSession={actions?.onNewSession ?? null}
+        onRename={actions?.onRenameBranch ?? null}
       />
     );
+  };
   return (
     <div ref={sort.ref} style={sort.style} role="group" aria-label={group.name} className="mb-2.5 last:mb-0">
       <DropdownMenu {...menu.root}>
@@ -1945,6 +2050,9 @@ const ProjectGroup = memo(function ProjectGroup({
             <>
               <DropdownMenuItem onSelect={() => openProjectOverview(group.path)}>
                 <PanelsTopLeft /> Project page
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openProjectSetup(group.path)}>
+                <CheckCircle2 /> Set up repository
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => requestProjectSettings(group.path, "general")}>
                 <Settings /> Project settings
@@ -2155,7 +2263,7 @@ function DeleteArchivedButton({ session, title }: { session: SessionEntry; title
 const WANTS_IN_CARD = 4;
 
 /** A branch more than one conversation works on: the branch, how many, and the conversations under it. */
-function BranchRow({
+const BranchRow = memo(function BranchRow({
   sortId,
   path,
   branch,
@@ -2259,7 +2367,7 @@ function BranchRow({
       )}
     </li>
   );
-}
+});
 
 /**
  * A branch row's icon; a merged branch has a tick drawn into its empty corner, in the icon's own stroke. A merged
@@ -2667,7 +2775,7 @@ export function RowContextMenu(props: ConversationMenuProps) {
 export const ConversationRow = memo(function ConversationRow({
   session,
   sortId = session.id,
-  peers = [session],
+  peers: peersProp,
   selected,
   branch,
   named = "title",
@@ -2715,17 +2823,13 @@ export const ConversationRow = memo(function ConversationRow({
   /** A duty's run that failed: its mark says so. */
   runFailed?: boolean;
 }) {
+  const singlePeer = useMemo(() => [session], [session]);
+  const peers = peersProp ?? singlePeer;
   const sort = useSidebarSortable(sortId);
   const visibility = useSidebarVisibility();
   const prefs = usePrefs();
   const quickJump = useContext(QuickJumpContext);
   const inSetAside = useContext(InSetAside);
-  // Each read on its own: a change to another session leaves this row as it is.
-  const selectedSessionId = useSessionSelector((store) => store.selectedSessionId);
-  const workspaces = useSessionSelector((store) => store.workspaces);
-  const projects = useSessionSelector((store) => store.projects);
-  const chatsPath = useSessionSelector((store) => store.chatsPath);
-  const harnesses = useSessionSelector((store) => store.harnesses);
   // A lead (PRO-281): its workers nest under it and fold with it; folded, their marks come up to its row. A lead
   // its coordinator started is one of its coordinator's rows and a lead too, with its own workers (PRO-364).
   const { workersOf } = useContext(RunFamiliesContext);
@@ -2734,7 +2838,14 @@ export const ConversationRow = memo(function ConversationRow({
   // Only a run's lead has the run's glyph and summary; a session that only started the ones under it has a quieter mark (PRO-337).
   const runLead = leadsRun(family);
   const [leadOpen, toggleLead] = useFold(`lead:${session.id}`, true);
-  const leadExpanded = !!family && (leadOpen || peers.some((peer) => familyHolds(workersOf, peer.id, selectedSessionId)));
+  // Narrow selector returns null immediately for non-lead rows so clicking another session never invalidates memoization.
+  const selectedInFamily = useSessionSelector((store) => {
+    if (!family) return null;
+    return peers.some((peer) => familyHolds(workersOf, peer.id, store.selectedSessionId))
+      ? store.selectedSessionId
+      : null;
+  });
+  const leadExpanded = !!family && (leadOpen || selectedInFamily !== null);
   // Its rows are its workers and, before their workers start, its queued pieces (18.03): either folds with it.
   const folded = !!family && family.rows.length > 0 && !leadExpanded;
   const { piece, found } = useWorkerPiece(session);
@@ -2776,7 +2887,9 @@ export const ConversationRow = memo(function ConversationRow({
   // Without the second line a row is one line in every layout.
   const shape = worker ? null : rowShape === "two" && !prefs.sidebarSecondLine ? "one" : rowShape;
   const repeatsGroup = inStatusGroup !== null && statusGroupOfMark(rowStatus.icon) === inStatusGroup;
-  const showingDiffStats = visibility.showRowExtras && hasRowDiffStats(peers, workspaces, rowStatus);
+  const showingDiffStats = useSessionSelector((store) =>
+    visibility.showRowExtras ? hasRowDiffStats(peers, store.workspaces, rowStatus) : false,
+  );
   const pill = !worker && !runLead && !removed && !session.archived ? rowStatusPill(rowStatus, { hasDiffStats: visibility.showStatusPills && showingDiffStats }) : null;
   // What it wants from the person is always said in a word, also under a "Needs attention" header, which does not say
   // which kind it is. That it works stays a small moving mark, or a word where pills are on.
@@ -2806,10 +2919,15 @@ export const ConversationRow = memo(function ConversationRow({
   // The second line: what the chat asks or said last, else where its work is. The status and list layouts keep an idle
   // row to one line; a worker, an archived chat and one whose workspace is gone have none.
   const speaker = peers.find((peer) => peer.tabs.some((tab) => tab.status === "waiting")) ?? peers.find(isUnread) ?? session;
-  const place = shape === "two" ? conversationLink(session, projects, chatsPath ? canon(chatsPath) : null, workspaces) : null;
+  // Where a two-line row's work is, its project and branch, read as one text: a change elsewhere leaves this row as it is.
+  const place = useSessionSelector((store) => {
+    if (shape !== "two") return "";
+    const link = conversationLink(session, store.projects, store.chatsPath ? canon(store.chatsPath) : null, store.workspaces);
+    return [link?.name, link?.branch ?? session.branch].filter(Boolean).join(" · ");
+  });
   const workBranch = session.worktreeName || branch || (session.cwd !== session.projectPath && !isQuickChat(session) ? session.branch : null) || null;
   const ownBranch = shape === "two"
-    ? [place?.name, place?.branch ?? session.branch].filter(Boolean).join(" · ") || null
+    ? place || null
     : workBranch === "main" || workBranch === "master" ? null : workBranch;
   const { line, ref: lineRef } = useSecondLine({
     session: speaker,
@@ -2840,7 +2958,7 @@ export const ConversationRow = memo(function ConversationRow({
   const trailing = showJumpBadge ? (
     <kbd
       data-testid="quick-jump-badge"
-      className="inline-flex h-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-sans text-xs font-medium text-muted-foreground tabular-nums hairline"
+      className="inline-flex h-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-sans text-xs font-medium text-muted-foreground tabular-nums"
     >
       {isMac ? "⌘" : "Ctrl+"}{jumpSlot}
     </kbd>
@@ -3016,7 +3134,7 @@ export const ConversationRow = memo(function ConversationRow({
       {family && leadExpanded && family.rows.length > 0 && (
         <ul aria-label={`Agents of ${title}`} data-testid="lead-workers" className="flex flex-col [--lead-indent:var(--own-indent,0px)] [--indent:calc(var(--own-indent,0px)+16px)]">
           {family.rows.map((row) => row.kind === "worker"
-            ? <ConversationRow key={row.session.id} session={row.session} selected={row.session.id === selectedSessionId} branch={null} linkTo={null} worker />
+            ? <ConversationRow key={row.session.id} session={row.session} selected={row.session.id === selectedInFamily} branch={null} linkTo={null} worker />
             : <QueuedPieceRow key={`queued:${row.piece.id}`} piece={row.piece} run={family.run!} />)}
         </ul>
       )}
@@ -3025,13 +3143,16 @@ export const ConversationRow = memo(function ConversationRow({
 
   function withLeadHover(button: ReactElement) {
     if (folded && runLead && summary) return <LeadHoverCard family={family} summary={summary} title={title}>{button}</LeadHoverCard>;
-    // Every other row's card: its full title, project, where it runs, branch, agent and status (read when it opens).
-    const facts = () => sessionCardFacts(session, {
-      link: conversationLink(session, projects, chatsPath ? canon(chatsPath) : null, workspaces),
-      harnesses,
-      status: rowStatusText({ ...rowStatus, pr: null }),
-      unread,
-    });
+    // Every other row's card: its full title, project, where it runs, branch, agent and status (read lazily when it opens).
+    const facts = () => {
+      const current = getSessionStore();
+      return sessionCardFacts(session, {
+        link: conversationLink(session, current.projects, current.chatsPath ? canon(current.chatsPath) : null, current.workspaces),
+        harnesses: current.harnesses,
+        status: rowStatusText({ ...rowStatus, pr: null }),
+        unread,
+      });
+    };
     return <SessionHoverCard title={title} facts={facts} notes={[origin, botMark?.label, location, helper].filter((note): note is string => !!note)}>{button}</SessionHoverCard>;
   }
 });

@@ -169,7 +169,7 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       .catch(() => setCopyStatus("Could not copy file. Try again."));
   } : undefined;
   return <div className="flex h-full min-h-0 min-w-0 flex-col">
-    {chrome && <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs">
+    {chrome && <div className="flex h-10 shrink-0 items-center gap-2 px-3 text-xs">
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <PathChip path={path} size={pair?.kind === "large" ? pair.size ?? size : undefined} />
         {stats && <DiffStats {...stats} />}
@@ -187,9 +187,9 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
         <DiffViewOptionsMenu fileKey={fileKey} layout={textView} openExternal={openExternal} onCopy={copy} onDiscard={onDiscard} discardLabel={`Discard changes to ${path}`} />
       </div>
     </div>}
-    {!chrome && kind === "svg" && pair?.kind === "text" && <div className="flex shrink-0 justify-end border-b border-hairline bg-card/60 px-3 py-1"><Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button></div>}
+    {!chrome && kind === "svg" && pair?.kind === "text" && <div className="flex shrink-0 justify-end px-3 py-1"><Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button></div>}
     {!chrome && safeAfterImageSrc && (
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-card/60 px-3 py-1.5 text-xs text-muted-foreground">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-1.5 text-xs text-muted-foreground">
         <span className="truncate font-mono">{annotatingImage ? "Region annotation mode" : "Side-by-side image diff"}</span>
         <Button data-testid="file-diff-annotate-toggle" size="xs" variant="secondary" aria-pressed={annotatingImage} onClick={() => setAnnotatingImage((v) => !v)}>
           <Crosshair />
@@ -217,7 +217,7 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       )
       : <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-hairline">
         {(["before", "after"] as const).map((side) => <section key={side} aria-label={side === "before" ? "Before" : "After"} className="flex min-h-0 min-w-0 flex-col">
-          <h4 className={cn("shrink-0 border-b border-hairline bg-card/70 px-2.5 py-1.5 text-xs font-medium", side === "before" ? "text-muted-foreground" : "text-foreground")}>
+          <h4 className={cn("shrink-0 px-2.5 py-1.5 text-xs font-medium", side === "before" ? "text-muted-foreground" : "text-foreground")}>
             {side === "before" ? "Before" : "After"}
           </h4>
           {pair.kind === "media" ? pair[side] ? <MediaPreview data={pair[side].data} mime={pair[side].mime} name={`${side}: ${path}`} /> : <p className="p-3 text-xs text-faint">File does not exist in this revision.</p>

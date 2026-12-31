@@ -687,6 +687,14 @@ pub fn launch(cwd: &str) -> Result<Launch> {
     let repository = super::configuration::repository(Path::new(cwd)).ok();
     let resolution = super::configuration::Store::current()?.resolve(repository.as_ref())?;
     apply_configuration(&mut launch, resolution, local_names.as_ref())?;
+    let proxy_project = repository
+        .as_ref()
+        .map(|repo| repo.root.to_string_lossy().into_owned())
+        .unwrap_or_else(|| cwd.to_string());
+    let proxied = crate::secret_proxy::prepare_session_env(Some(&proxy_project));
+    for (name, value) in proxied {
+        launch.values.insert(name, value);
+    }
     Ok(launch)
 }
 
