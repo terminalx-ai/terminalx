@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::api::{CallError, Checkpoint, PutOutcome};
-use super::{crypto, now_ms, CloudAgents, Signal};
+use super::{crypto, now_ms, CheckpointEvent, CheckpointEvents, CloudAgents, Signal};
 
 /// Projection JSON budget before compression.
 pub const PROJECTION_BUDGET: usize = 1024 * 1024;
@@ -130,26 +130,41 @@ impl Checkpoints {
 /// whole committed events within `budget` bytes of JSON.
 pub fn projection(agents: &CloudAgents, tab_id: &str, budget: usize) -> Result<Value> {
     let tab = agents.tab(tab_id).ok_or_else(|| anyhow!("no such tab"))?;
-    let events = agents.ops.events(&tab.session_id, tab_id)?;
+    let events = agents.ops.events_for_checkpoint(&tab.session_id, tab_id, budget)?;
     let session = agents.ops.session(&tab.session_id);
-    Ok(project(&tab, session.as_ref(), &events, budget))
+    let bytes = serialize_projection_bytes(&tab, session.as_ref(), &events, budget)?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
-/// `session` (title and branch) is additive within schema 1: a reader that
-/// does not know it ignores it.
-fn project(tab: &super::AgentTabInfo, session: Option<&super::SessionSummary>, events: &[Value], budget: usize) -> Value {
-    let mut kept = Vec::new();
-    let mut size = 0;
-    for event in events.iter().rev() {
-        let len = event.to_string().len() + 1;
+/// Select the newest suffix of `events` whose serialized JSON bytes plus comma
+/// separators fit within `budget`, returning `(slice, truncated, bytes)`.
+fn slice_for_budget(events: &CheckpointEvents, budget: usize) -> (&[CheckpointEvent], bool, usize) {
+    let mut size = 0usize;
+    let mut start = events.events.len();
+    for event in events.events.iter().rev() {
+        let len = event.json.len() + 1;
         if size + len > budget {
             break;
         }
         size += len;
-        kept.push(event.clone());
+        start -= 1;
     }
-    let truncated = kept.len() < events.len();
-    kept.reverse();
+    let truncated = events.truncated_before || start > 0;
+    (&events.events[start..], truncated, size)
+}
+
+/// `session` (title and branch) is additive within schema 1: a reader that
+/// does not know it ignores it.
+///
+/// Serializes directly into JSON bytes using the pre-serialized event JSON so
+/// checkpoint uploads never deep-clone or re-serialize every event `Value`.
+fn serialize_projection_bytes(
+    tab: &super::AgentTabInfo,
+    session: Option<&super::SessionSummary>,
+    events: &CheckpointEvents,
+    budget: usize,
+) -> Result<Vec<u8>> {
+    let (kept, truncated, kept_bytes) = slice_for_budget(events, budget);
     let mut projection = json!({
         "v": 1,
         "sessionId": tab.session_id,
@@ -164,7 +179,7 @@ fn project(tab: &super::AgentTabInfo, session: Option<&super::SessionSummary>, e
         "pendingPermissions": tab.pending_permissions,
         "followUps": tab.follow_ups,
         "lastSeq": tab.last_seq,
-        "events": kept,
+        "events": Value::Null,
         "truncated": truncated,
         "updatedAt": now_ms(),
         "created": tab.created,
@@ -207,7 +222,32 @@ fn project(tab: &super::AgentTabInfo, session: Option<&super::SessionSummary>, e
     if let Some(reset) = &tab.reset {
         projection["reset"] = json!(reset);
     }
-    projection
+    let map = projection.as_object().expect("projection root is an object");
+    let mut out = Vec::with_capacity(kept_bytes + 1024);
+    out.push(b'{');
+    let mut first = true;
+    for (key, value) in map {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        serde_json::to_writer(&mut out, key)?;
+        out.push(b':');
+        if key == "events" {
+            out.push(b'[');
+            for (idx, event) in kept.iter().enumerate() {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                out.extend_from_slice(event.json.as_bytes());
+            }
+            out.push(b']');
+        } else {
+            serde_json::to_writer(&mut out, value)?;
+        }
+    }
+    out.push(b'}');
+    Ok(out)
 }
 
 /// Build, seal and upload one tab's checkpoint.
@@ -220,13 +260,13 @@ pub fn upload(agents: &CloudAgents, tab_id: &str) -> Result<(), CallError> {
     let (key_id, key) = agents.keys.current().ok_or_else(|| transient(anyhow!("no workspace content key")))?;
     // Removed meanwhile: nothing to upload.
     let Some(tab) = agents.tab(tab_id) else { return Ok(()) };
-    let events = agents.ops.events(&tab.session_id, tab_id).map_err(transient)?;
+    let events = agents.ops.events_for_checkpoint(&tab.session_id, tab_id, PROJECTION_BUDGET).map_err(transient)?;
     let session = agents.ops.session(&tab.session_id);
     // Halve the event budget until the compressed ciphertext fits.
     let mut budget = PROJECTION_BUDGET;
     let packed = loop {
-        let projection = project(&tab, session.as_ref(), &events, budget);
-        let packed = crypto::gzip(projection.to_string().as_bytes()).map_err(transient)?;
+        let bytes = serialize_projection_bytes(&tab, session.as_ref(), &events, budget).map_err(transient)?;
+        let packed = crypto::gzip(&bytes).map_err(transient)?;
         if packed.len() + 16 <= crypto::MAX_CHECKPOINT_CIPHERTEXT || budget < 4096 {
             break packed;
         }
@@ -276,7 +316,7 @@ pub fn final_checkpoint(agents: &CloudAgents, deadline: Instant) -> bool {
         std::thread::sleep(Duration::from_millis(50));
     }
     super::ticket::flush_disk();
-    let mut pending: Vec<String> = agents.tabs().into_iter().map(|tab| tab.tab_id).collect();
+    let mut pending: Vec<String> = agents.ops.tab_ids();
     loop {
         pending.retain(|tab_id| {
             // Taken before the upload, as `due` does: an event marked while

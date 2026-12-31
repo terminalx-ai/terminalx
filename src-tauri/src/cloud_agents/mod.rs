@@ -20,7 +20,8 @@ pub mod scheduled;
 pub mod slash;
 pub mod ticket;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -191,6 +192,38 @@ pub enum DecisionError {
     Failed(anyhow::Error),
 }
 
+/// One serialized event ready for a checkpoint projection.
+#[derive(Clone)]
+pub struct CheckpointEvent {
+    /// Compact JSON matching `serde_json::to_value(&event).to_string()` in byte
+    /// length and value semantics.
+    pub json: Arc<str>,
+    /// Event sequence number when present, used to deduplicate an in-memory
+    /// fallback held-queue event.
+    pub seq: Option<u64>,
+}
+
+/// Newest committed events sufficient for a checkpoint projection, oldest first,
+/// plus whether valid older events exist before `events[0]`.
+pub struct CheckpointEvents {
+    pub events: Vec<CheckpointEvent>,
+    pub truncated_before: bool,
+}
+
+impl CheckpointEvents {
+    pub fn from_values(events: Vec<Value>) -> Self {
+        let events = events
+            .into_iter()
+            .map(|value| {
+                let seq = value.get("seq").and_then(Value::as_u64);
+                let json: Arc<str> = Arc::from(value.to_string());
+                CheckpointEvent { json, seq }
+            })
+            .collect();
+        Self { events, truncated_before: false }
+    }
+}
+
 /// What the mailbox and checkpoints need from the agents. The real one is
 /// [`ManagerOps`]; tests stand in for it.
 pub trait AgentOps: Send + Sync {
@@ -203,6 +236,24 @@ pub trait AgentOps: Send + Sync {
     }
     /// Agent tabs of this workspace, without follow-ups.
     fn tabs(&self) -> Vec<AgentTabInfo>;
+    /// One agent tab of this workspace by id, without follow-ups.
+    fn tab(&self, tab_id: &str) -> Option<AgentTabInfo> {
+        self.tabs().into_iter().find(|tab| tab.tab_id == tab_id)
+    }
+    /// Owning session id for `tab_id`, without reading transcripts or runtime state.
+    fn tab_session_id(&self, tab_id: &str) -> Option<String> {
+        self.tab(tab_id).map(|tab| tab.session_id)
+    }
+    /// Map of `tab_id -> session_id` for every agent tab of this workspace,
+    /// without reading transcripts or runtime state.
+    fn tab_sessions(&self) -> HashMap<String, String> {
+        self.tabs().into_iter().map(|tab| (tab.tab_id, tab.session_id)).collect()
+    }
+    /// Ordered list of agent tab ids in this workspace, without reading
+    /// transcripts or runtime state.
+    fn tab_ids(&self) -> Vec<String> {
+        self.tabs().into_iter().map(|tab| tab.tab_id).collect()
+    }
     fn busy(&self, session_id: &str, tab_id: &str) -> bool;
     /// [`Self::busy`] for a list, which waits for no tab.
     fn busy_now(&self, session_id: &str, tab_id: &str) -> bool {
@@ -250,6 +301,11 @@ pub trait AgentOps: Send + Sync {
     fn note(&self, session_id: &str, tab_id: &str, text: &str);
     /// Committed events, oldest first (checkpoint projection).
     fn events(&self, session_id: &str, tab_id: &str) -> Result<Vec<Value>>;
+    /// Newest committed events sufficient for a checkpoint projection of at
+    /// most `budget` bytes of JSON, oldest first.
+    fn events_for_checkpoint(&self, session_id: &str, tab_id: &str, _budget: usize) -> Result<CheckpointEvents> {
+        Ok(CheckpointEvents::from_values(self.events(session_id, tab_id)?))
+    }
     /// The session a tab belongs to, for the checkpoint projection.
     fn session(&self, _session_id: &str) -> Option<SessionSummary> {
         None
@@ -318,6 +374,409 @@ pub struct ManagerOps {
     pub root: Option<String>,
 }
 
+const LAST_SEQ_TAIL_BYTES: u64 = 64 * 1024;
+const LAST_SEQ_CACHE_MAX_ENTRIES: usize = 4096;
+const CHECKPOINT_CACHE_MAX_ENTRIES: usize = 256;
+const TAIL_ANCHOR_BYTES: usize = 64;
+
+#[derive(Clone, Copy)]
+struct LastSeqEntry {
+    stamp: crate::store::FileStamp,
+    #[cfg(unix)]
+    ino: u64,
+    last_seq: u64,
+    ends_with_newline: bool,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct LastSeqCache {
+    entries: HashMap<PathBuf, LastSeqEntry>,
+    tick: u64,
+}
+
+impl LastSeqCache {
+    fn touch(&mut self, path: &Path, stamp: crate::store::FileStamp) -> Option<u64> {
+        let entry = self.entries.get_mut(path)?;
+        if entry.stamp != stamp {
+            return None;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        entry.last_used = self.tick;
+        Some(entry.last_seq)
+    }
+
+    fn insert(&mut self, path: PathBuf, mut entry: LastSeqEntry) {
+        if !self.entries.contains_key(&path) && self.entries.len() >= LAST_SEQ_CACHE_MAX_ENTRIES {
+            if let Some(oldest) = self.entries.iter().min_by_key(|(_, e)| e.last_used).map(|(k, _)| k.clone()) {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        entry.last_used = self.tick;
+        self.entries.insert(path, entry);
+    }
+}
+
+static LAST_SEQ_CACHE: OnceLock<Mutex<LastSeqCache>> = OnceLock::new();
+
+fn last_seq_cache() -> &'static Mutex<LastSeqCache> {
+    LAST_SEQ_CACHE.get_or_init(Default::default)
+}
+
+#[derive(serde::Deserialize)]
+struct SeqOnly {
+    seq: Option<u64>,
+}
+
+fn parse_seq_from_line(line: &str) -> Option<u64> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<SeqOnly>(trimmed).ok().and_then(|v| v.seq)
+}
+
+fn scan_last_seq_bytes(bytes: &[u8]) -> Option<u64> {
+    let text = String::from_utf8_lossy(bytes);
+    for line in text.lines().rev() {
+        if let Some(seq) = parse_seq_from_line(line) {
+            return Some(seq);
+        }
+    }
+    None
+}
+
+/// Read a tab log's last `seq`, reusing an in-memory `(path, FileStamp)` cache
+/// so unchanged logs incur zero disk reads and appended logs read only their
+/// newly appended tail bytes.
+fn cached_last_seq(path: &Path) -> u64 {
+    let stamp = match crate::store::file_stamp(path) {
+        Ok(Some(stamp)) => stamp,
+        Ok(None) => {
+            last_seq_cache().lock().unwrap_or_else(|e| e.into_inner()).entries.remove(path);
+            return 0;
+        }
+        Err(_) => return 0,
+    };
+    if stamp.len() == 0 {
+        last_seq_cache().lock().unwrap_or_else(|e| e.into_inner()).entries.remove(path);
+        return 0;
+    }
+    let prev = {
+        let mut cache = last_seq_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(seq) = cache.touch(path, stamp) {
+            return seq;
+        }
+        cache.entries.get(path).copied()
+    };
+
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            last_seq_cache().lock().unwrap_or_else(|e| e.into_inner()).entries.remove(path);
+            return 0;
+        }
+        Err(_) => return 0,
+    };
+    let Ok(meta) = file.metadata() else { return 0 };
+    let len = meta.len();
+    if len == 0 {
+        last_seq_cache().lock().unwrap_or_else(|e| e.into_inner()).entries.remove(path);
+        return 0;
+    }
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+
+    let mut resolved: Option<(u64, bool)> = None;
+    if let Some(prev) = prev {
+        #[cfg(unix)]
+        let same_file = ino == prev.ino;
+        #[cfg(not(unix))]
+        let same_file = true;
+        let prev_len = prev.stamp.len();
+        if same_file && prev.ends_with_newline && len > prev_len && len - prev_len <= LAST_SEQ_TAIL_BYTES {
+            let start = prev_len.saturating_sub(1);
+            if file.seek(SeekFrom::Start(start)).is_ok() {
+                let mut buf = Vec::with_capacity((len - start) as usize);
+                if file.read_to_end(&mut buf).is_ok() && (prev_len == 0 || buf.first() == Some(&b'\n')) {
+                    let appended = if prev_len > 0 { &buf[1..] } else { &buf[..] };
+                    if let Some(seq) = scan_last_seq_bytes(appended) {
+                        resolved = Some((seq, appended.last() == Some(&b'\n')));
+                    }
+                }
+            }
+        }
+    }
+
+    let (last_seq, ends_with_newline) = match resolved {
+        Some(hit) => hit,
+        None => {
+            let window = len.min(LAST_SEQ_TAIL_BYTES);
+            if file.seek(SeekFrom::Start(len - window)).is_err() {
+                return 0;
+            }
+            let mut buf = Vec::with_capacity(window as usize);
+            if file.read_to_end(&mut buf).is_err() {
+                return 0;
+            }
+            let ends_with_newline = buf.last() == Some(&b'\n');
+            let seq = scan_last_seq_bytes(&buf).unwrap_or(0);
+            (seq, ends_with_newline)
+        }
+    };
+
+    // Only cache if the file did not change while we read it so a concurrent
+    // append can never pin a stale `last_seq` under a newer stamp.
+    if crate::store::file_stamp(path).ok().flatten() == Some(stamp) {
+        last_seq_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(
+            path.to_path_buf(),
+            LastSeqEntry {
+                stamp,
+                #[cfg(unix)]
+                ino,
+                last_seq,
+                ends_with_newline,
+                last_used: 0,
+            },
+        );
+    }
+    last_seq
+}
+
+struct CachedCheckpointLog {
+    stamp: crate::store::FileStamp,
+    #[cfg(unix)]
+    ino: u64,
+    offset: u64,
+    /// Last up to `TAIL_ANCHOR_BYTES` bytes ending at `offset`, verified on
+    /// incremental reads so an in-place rewrite with the same inode is caught.
+    anchor: Vec<u8>,
+    ends_with_newline: bool,
+    events: VecDeque<CheckpointEvent>,
+    total_bytes: usize,
+    budget: usize,
+    truncated_before: bool,
+    /// Unresolved permission/question asks `(seq, request_id)` inside `events`.
+    open_asks: Vec<(u64, String)>,
+    unsaved_held: Option<CheckpointEvent>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct CheckpointLogCache {
+    entries: HashMap<PathBuf, CachedCheckpointLog>,
+    tick: u64,
+}
+
+impl CheckpointLogCache {
+    fn insert(&mut self, path: PathBuf, mut entry: CachedCheckpointLog) {
+        if !self.entries.contains_key(&path) && self.entries.len() >= CHECKPOINT_CACHE_MAX_ENTRIES {
+            if let Some(oldest) = self.entries.iter().min_by_key(|(_, e)| e.last_used).map(|(k, _)| k.clone()) {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        entry.last_used = self.tick;
+        self.entries.insert(path, entry);
+    }
+}
+
+static CHECKPOINT_LOG_CACHE: OnceLock<Mutex<CheckpointLogCache>> = OnceLock::new();
+
+fn checkpoint_log_cache() -> &'static Mutex<CheckpointLogCache> {
+    CHECKPOINT_LOG_CACHE.get_or_init(Default::default)
+}
+
+fn update_open_asks(open_asks: &mut Vec<(u64, String)>, event: &crate::events::AgentEvent) {
+    match &event.payload {
+        Payload::PermissionRequested { request_id, .. } | Payload::QuestionsAsked { request_id, .. } => {
+            open_asks.push((event.seq, request_id.clone()));
+        }
+        Payload::PermissionDecided { request_id, .. } => {
+            open_asks.retain(|(_, id)| id != request_id);
+        }
+        _ => {}
+    }
+}
+
+fn encode_checkpoint_event(mut event: crate::events::AgentEvent) -> Option<CheckpointEvent> {
+    crate::recovery::sanitize(&mut event.payload);
+    let seq = Some(event.seq);
+    let json = serde_json::to_string(&event).ok()?;
+    Some(CheckpointEvent { json: Arc::from(json), seq })
+}
+
+fn materialize_checkpoint_events(cached: &CachedCheckpointLog) -> CheckpointEvents {
+    let mut events: Vec<CheckpointEvent> = Vec::with_capacity(cached.events.len() + usize::from(cached.unsaved_held.is_some()));
+    events.extend(cached.events.iter().cloned());
+    if let Some(held) = &cached.unsaved_held {
+        if held.seq.is_none_or(|seq| !events.iter().any(|ev| ev.seq == Some(seq))) {
+            events.push(held.clone());
+        }
+    }
+    CheckpointEvents { events, truncated_before: cached.truncated_before }
+}
+
+fn read_tail_anchor(path: &Path) -> Result<(u64, u64, Vec<u8>, bool)> {
+    let mut file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    let len = meta.len();
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let ino = 0u64;
+    let take = (len as usize).min(TAIL_ANCHOR_BYTES);
+    let mut anchor = vec![0u8; take];
+    if take > 0 {
+        file.seek(SeekFrom::Start(len - take as u64))?;
+        file.read_exact(&mut anchor)?;
+    }
+    let ends_with_newline = anchor.last() == Some(&b'\n');
+    Ok((len, ino, anchor, ends_with_newline))
+}
+
+fn read_checkpoint_tail_cold(
+    path: &Path,
+    stamp: crate::store::FileStamp,
+    cache_budget: usize,
+    unsaved_held: Option<CheckpointEvent>,
+) -> Result<CachedCheckpointLog> {
+    let (len, ino, anchor, ends_with_newline) = read_tail_anchor(path)?;
+    let mut lines = crate::summaries::TailLines::open_unbounded(path)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log");
+    let mut kept_rev: Vec<(crate::events::AgentEvent, CheckpointEvent)> = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut truncated_before = false;
+    while let Some(line) = lines.next_line()? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut event = match serde_json::from_str::<crate::events::AgentEvent>(&line) {
+            Ok(event) => event,
+            Err(error) => {
+                log::warn!("skipping unreadable log line in {name}: {error}");
+                continue;
+            }
+        };
+        crate::recovery::sanitize(&mut event.payload);
+        let Ok(json) = serde_json::to_string(&event) else { continue };
+        let item_len = json.len() + 1;
+        if total_bytes + item_len > cache_budget {
+            truncated_before = true;
+            break;
+        }
+        total_bytes += item_len;
+        let encoded = CheckpointEvent { json: Arc::from(json), seq: Some(event.seq) };
+        kept_rev.push((event, encoded));
+    }
+    let mut events = VecDeque::with_capacity(kept_rev.len());
+    let mut open_asks = Vec::new();
+    for (event, encoded) in kept_rev.into_iter().rev() {
+        update_open_asks(&mut open_asks, &event);
+        events.push_back(encoded);
+    }
+    #[cfg(not(unix))]
+    let _ = ino;
+    Ok(CachedCheckpointLog {
+        stamp,
+        #[cfg(unix)]
+        ino,
+        offset: len,
+        anchor,
+        ends_with_newline,
+        events,
+        total_bytes,
+        budget: cache_budget,
+        truncated_before,
+        open_asks,
+        unsaved_held,
+        last_used: 0,
+    })
+}
+
+fn try_incremental_checkpoint_update(
+    path: &Path,
+    stamp: crate::store::FileStamp,
+    cached: &mut CachedCheckpointLog,
+) -> Result<bool> {
+    if !cached.ends_with_newline || stamp.len() <= cached.offset {
+        return Ok(false);
+    }
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let meta = file.metadata()?;
+    let new_len = meta.len();
+    if new_len <= cached.offset {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.ino() != cached.ino {
+            return Ok(false);
+        }
+    }
+    let anchor_len = cached.anchor.len();
+    let anchor_start = cached.offset.saturating_sub(anchor_len as u64);
+    if cached.offset - anchor_start != anchor_len as u64 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(anchor_start))?;
+    let mut buf = Vec::with_capacity((new_len - anchor_start) as usize);
+    file.read_to_end(&mut buf)?;
+    if buf.len() < anchor_len || buf[..anchor_len] != cached.anchor[..] {
+        return Ok(false);
+    }
+    let appended = &buf[anchor_len..];
+    let text = String::from_utf8_lossy(appended);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log");
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut event = match serde_json::from_str::<crate::events::AgentEvent>(line) {
+            Ok(event) => event,
+            Err(error) => {
+                log::warn!("skipping unreadable log line in {name}: {error}");
+                continue;
+            }
+        };
+        crate::recovery::sanitize(&mut event.payload);
+        update_open_asks(&mut cached.open_asks, &event);
+        if cached.unsaved_held.as_ref().and_then(|ev| ev.seq).is_some_and(|held_seq| event.seq >= held_seq) {
+            cached.unsaved_held = None;
+        }
+        let Ok(json) = serde_json::to_string(&event) else { continue };
+        let item_len = json.len() + 1;
+        cached.total_bytes += item_len;
+        cached.events.push_back(CheckpointEvent { json: Arc::from(json), seq: Some(event.seq) });
+        while cached.total_bytes > cached.budget {
+            let Some(dropped) = cached.events.pop_front() else { break };
+            cached.total_bytes = cached.total_bytes.saturating_sub(dropped.json.len() + 1);
+            cached.truncated_before = true;
+            if let Some(dropped_seq) = dropped.seq {
+                cached.open_asks.retain(|(seq, _)| *seq != dropped_seq);
+            }
+        }
+    }
+    let new_anchor_start = buf.len().saturating_sub(TAIL_ANCHOR_BYTES);
+    cached.anchor = buf[new_anchor_start..].to_vec();
+    cached.ends_with_newline = appended.last() == Some(&b'\n');
+    cached.offset = anchor_start + buf.len() as u64;
+    cached.stamp = stamp;
+    Ok(true)
+}
+
 impl ManagerOps {
     fn owns(&self, project_path: &str, machine: Option<&std::collections::HashMap<String, String>>) -> bool {
         match (&self.root, machine) {
@@ -330,6 +789,98 @@ impl ManagerOps {
     fn entries(&self) -> Vec<index::SessionEntry> {
         let machine = self.root.is_none().then(crate::remote::machine::ids_by_path);
         index::load().unwrap_or_default().into_iter().filter(|entry| self.owns(&entry.project_path, machine.as_ref())).collect()
+    }
+
+    fn find_session_id_for_tab(&self, tab_id: &str) -> Option<String> {
+        let machine = self.root.is_none().then(crate::remote::machine::ids_by_path);
+        index::with_cached_sessions(|_, _, _, sessions| {
+            Ok(sessions
+                .iter()
+                .find(|entry| {
+                    self.owns(&entry.project_path, machine.as_ref())
+                        && entry.tabs.iter().any(|tab| tab.id == tab_id)
+                })
+                .map(|entry| entry.id.clone()))
+        })
+        .ok()
+        .flatten()
+    }
+
+    fn build_tab_info(
+        &self,
+        entry: &index::SessionEntry,
+        tab: &index::TabEntry,
+        first_in_session: bool,
+        pending: &[crate::session::PendingPermission],
+        root: Option<&Path>,
+    ) -> AgentTabInfo {
+        let running = self.manager.is_running_now(&entry.id, &tab.id);
+        let (sign_in, login) = self.manager.sign_in_now(&entry.id, tab);
+        let last_seq = root
+            .and_then(|root| crate::store::log_path_for_tab(root, &entry.id, tab).ok())
+            .map(|path| cached_last_seq(&path))
+            .unwrap_or(0);
+        AgentTabInfo {
+            session_id: entry.id.clone(),
+            tab_id: tab.id.clone(),
+            title: tab_title(first_in_session, tab.title.as_deref(), &entry.title),
+            harness: tab.harness.clone(),
+            transport: tab.transport,
+            model: tab.model.clone(),
+            effort: tab.effort.clone(),
+            requested_model: tab.requested_model.clone(),
+            requested_effort: tab.requested_effort.clone(),
+            permission_mode: tab.permission_mode.clone(),
+            requested_permission_mode: tab.requested_permission_mode.clone(),
+            fast_mode: tab.fast_mode(),
+            requested_fast_mode: tab.requested_fast_mode(),
+            fast_mode_notice: tab.fast_mode_notice(),
+            status: tab.status,
+            process: if running {
+                "running"
+            } else if tab.provider_session_id.is_some() || last_seq > 0 {
+                "exited"
+            } else {
+                "not-started"
+            },
+            pending_permissions: pending
+                .iter()
+                .filter(|request| request.session_id == entry.id && request.tab_id == tab.id)
+                .map(|request| PendingRequest {
+                    request_id: request.request_id.clone(),
+                    tool_name: request.tool_name.clone(),
+                    input: request.input.clone(),
+                    options: request.options.clone(),
+                })
+                .collect(),
+            follow_ups: Vec::new(),
+            follow_ups_paused: false,
+            lease: None,
+            sign_in,
+            login,
+            last_seq,
+            created: tab.created.clone(),
+            modified: tab.modified.clone(),
+            last_message_at: tab.unknown.get("lastMessageAt").and_then(|value| value.as_str()).map(str::to_owned),
+            has_messages: tab.unknown.get("hasMessages").and_then(|value| value.as_bool()).unwrap_or(false),
+            session_created: Some(entry.created.clone()),
+            session_last_message_at: entry.unknown.get("lastMessageAt").and_then(|value| value.as_str()).map(str::to_owned),
+            session_has_messages: entry.unknown.get("hasMessages").and_then(|value| value.as_bool()).unwrap_or(false),
+            history: tab.unknown.get("resetLogId").and_then(|value| value.as_str()).map(str::to_owned),
+            reset: ResetNotice::of(tab),
+        }
+    }
+
+    fn has_lapsed_open_ask(&self, session_id: &str, tab_id: &str, open_asks: &[(u64, String)]) -> bool {
+        if open_asks.is_empty() {
+            return false;
+        }
+        let pending = self.manager.pending_permissions_now();
+        open_asks.iter().any(|(_, request_id)| {
+            !pending
+                .iter()
+                .any(|p| p.session_id == session_id && p.tab_id == tab_id && p.request_id == *request_id)
+        })
     }
 }
 
@@ -355,64 +906,62 @@ impl AgentOps for ManagerOps {
         // Never waits for a tab: a launch holds its lock for seconds, and this
         // answers in order on a connection that carries everything else too.
         let pending = self.manager.pending_permissions_now();
+        let root = crate::store::root().ok();
         let mut out = Vec::new();
         for entry in self.entries() {
-            for tab in &entry.tabs {
-                let running = self.manager.is_running_now(&entry.id, &tab.id);
-                let (sign_in, login) = self.manager.sign_in_now(&entry.id, tab);
-                let last_seq = crate::store::log_path(&entry.id, &tab.id).and_then(|path| crate::store::last_seq(&path)).unwrap_or(0);
-                out.push(AgentTabInfo {
-                    session_id: entry.id.clone(),
-                    tab_id: tab.id.clone(),
-                    title: tab_title(entry.tabs.first().is_some_and(|first| first.id == tab.id), tab.title.as_deref(), &entry.title),
-                    harness: tab.harness.clone(),
-                    transport: tab.transport,
-                    model: tab.model.clone(),
-                    effort: tab.effort.clone(),
-                    requested_model: tab.requested_model.clone(),
-                    requested_effort: tab.requested_effort.clone(),
-                    permission_mode: tab.permission_mode.clone(),
-                    requested_permission_mode: tab.requested_permission_mode.clone(),
-                    fast_mode: tab.fast_mode(),
-                    requested_fast_mode: tab.requested_fast_mode(),
-                    fast_mode_notice: tab.fast_mode_notice(),
-                    status: tab.status,
-                    process: if running {
-                        "running"
-                    } else if tab.provider_session_id.is_some() || last_seq > 0 {
-                        "exited"
-                    } else {
-                        "not-started"
-                    },
-                    pending_permissions: pending
-                        .iter()
-                        .filter(|request| request.session_id == entry.id && request.tab_id == tab.id)
-                        .map(|request| PendingRequest {
-                            request_id: request.request_id.clone(),
-                            tool_name: request.tool_name.clone(),
-                            input: request.input.clone(),
-                            options: request.options.clone(),
-                        })
-                        .collect(),
-                    follow_ups: Vec::new(),
-                    follow_ups_paused: false,
-                    lease: None,
-                    sign_in,
-                    login,
-                    last_seq,
-                    created: tab.created.clone(),
-                    modified: tab.modified.clone(),
-                    last_message_at: tab.unknown.get("lastMessageAt").and_then(|value| value.as_str()).map(str::to_owned),
-                    has_messages: tab.unknown.get("hasMessages").and_then(|value| value.as_bool()).unwrap_or(false),
-                    session_created: Some(entry.created.clone()),
-                    session_last_message_at: entry.unknown.get("lastMessageAt").and_then(|value| value.as_str()).map(str::to_owned),
-                    session_has_messages: entry.unknown.get("hasMessages").and_then(|value| value.as_bool()).unwrap_or(false),
-                    history: tab.unknown.get("resetLogId").and_then(|value| value.as_str()).map(str::to_owned),
-                    reset: ResetNotice::of(tab),
-                });
+            for (idx, tab) in entry.tabs.iter().enumerate() {
+                out.push(self.build_tab_info(&entry, tab, idx == 0, &pending, root.as_deref()));
             }
         }
         out
+    }
+
+    fn tab(&self, tab_id: &str) -> Option<AgentTabInfo> {
+        let session_id = self.find_session_id_for_tab(tab_id)?;
+        let entry = index::get(&session_id).ok()?;
+        if !self.owns(&entry.project_path, None) {
+            return None;
+        }
+        let (idx, tab) = entry.tabs.iter().enumerate().find(|(_, tab)| tab.id == tab_id)?;
+        let pending = self.manager.pending_permissions_now();
+        let root = crate::store::root().ok();
+        Some(self.build_tab_info(&entry, tab, idx == 0, &pending, root.as_deref()))
+    }
+
+    fn tab_session_id(&self, tab_id: &str) -> Option<String> {
+        self.find_session_id_for_tab(tab_id)
+    }
+
+    fn tab_sessions(&self) -> HashMap<String, String> {
+        let machine = self.root.is_none().then(crate::remote::machine::ids_by_path);
+        index::with_cached_sessions(|_, _, _, sessions| {
+            let mut map = HashMap::new();
+            for entry in sessions {
+                if self.owns(&entry.project_path, machine.as_ref()) {
+                    for tab in &entry.tabs {
+                        map.insert(tab.id.clone(), entry.id.clone());
+                    }
+                }
+            }
+            Ok(map)
+        })
+        .unwrap_or_default()
+    }
+
+    fn tab_ids(&self) -> Vec<String> {
+        let machine = self.root.is_none().then(crate::remote::machine::ids_by_path);
+        index::with_cached_sessions(|_, _, _, sessions| {
+            let mut ids = Vec::new();
+            for entry in sessions {
+                if self.owns(&entry.project_path, machine.as_ref()) {
+                    for tab in &entry.tabs {
+                        ids.push(tab.id.clone());
+                    }
+                }
+            }
+            Ok(ids)
+        })
+        .unwrap_or_default()
     }
 
     fn session(&self, session_id: &str) -> Option<SessionSummary> {
@@ -521,6 +1070,78 @@ impl AgentOps for ManagerOps {
     fn events(&self, session_id: &str, tab_id: &str) -> Result<Vec<Value>> {
         let events = self.manager.load_events(session_id, tab_id)?;
         Ok(events.into_iter().filter_map(|event| serde_json::to_value(event).ok()).collect())
+    }
+
+    fn events_for_checkpoint(&self, session_id: &str, tab_id: &str, budget: usize) -> Result<CheckpointEvents> {
+        let path = match (crate::store::root(), index::get(session_id)) {
+            (Ok(root), Ok(entry)) => match entry.tab(tab_id) {
+                Some(tab) => crate::store::log_path_for_tab(&root, session_id, tab)?,
+                None => return Ok(CheckpointEvents::from_values(self.events(session_id, tab_id)?)),
+            },
+            _ => crate::store::log_path(session_id, tab_id)?,
+        };
+        let cache_budget = budget.max(checkpoints::PROJECTION_BUDGET);
+
+        // Take ownership of any existing entry while doing disk I/O outside the lock.
+        let mut entry = checkpoint_log_cache().lock().unwrap_or_else(|e| e.into_inner()).entries.remove(&path);
+
+        for attempt in 0..2 {
+            let stamp = crate::store::file_stamp(&path)?;
+            let Some(stamp) = stamp else {
+                // Missing log file: reconcile once so any cold held-queue event is observed.
+                let fallback = match self.manager.reconcile_history(session_id, tab_id) {
+                    Ok(ev) => ev.and_then(encode_checkpoint_event),
+                    Err(_) => return Ok(CheckpointEvents::from_values(self.events(session_id, tab_id)?)),
+                };
+                let events = fallback.into_iter().collect();
+                return Ok(CheckpointEvents { events, truncated_before: false });
+            };
+
+            let updated = match entry.take() {
+                Some(mut cached) if cached.budget >= budget || !cached.truncated_before => {
+                    if cached.stamp == stamp || try_incremental_checkpoint_update(&path, stamp, &mut cached)? {
+                        Some(cached)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+
+            let cached = match updated {
+                Some(cached) => cached,
+                None => {
+                    // Cold load, truncation, rotation, or larger requested budget:
+                    // reconcile history and read only the tail window backwards.
+                    let fallback = match self.manager.reconcile_history(session_id, tab_id) {
+                        Ok(ev) => ev.and_then(encode_checkpoint_event),
+                        Err(_) => return Ok(CheckpointEvents::from_values(self.events(session_id, tab_id)?)),
+                    };
+                    let Some(fresh_stamp) = crate::store::file_stamp(&path)? else {
+                        return Ok(CheckpointEvents { events: fallback.into_iter().collect(), truncated_before: false });
+                    };
+                    read_checkpoint_tail_cold(&path, fresh_stamp, cache_budget, fallback)?
+                }
+            };
+
+            // If any permission/question ask in our tail window is no longer live
+            // on the runtime, retire it via `reconcile_history` and absorb the
+            // newly appended `PermissionDecided` event once.
+            if attempt == 0 && self.has_lapsed_open_ask(session_id, tab_id, &cached.open_asks) {
+                let _ = self.manager.reconcile_history(session_id, tab_id);
+                entry = Some(cached);
+                continue;
+            }
+
+            let out = materialize_checkpoint_events(&cached);
+            if crate::store::file_stamp(&path).ok().flatten() == Some(cached.stamp) {
+                checkpoint_log_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(path, cached);
+            }
+            return Ok(out);
+        }
+
+        // Unreachable in practice; fall back to full scan if loop exited unexpectedly.
+        Ok(CheckpointEvents::from_values(self.events(session_id, tab_id)?))
     }
 }
 
@@ -749,8 +1370,8 @@ impl CloudAgents {
             return None;
         }
         // A tab that is gone has no CLI to name: nothing but prose passes.
-        // (`ops.tabs`, not `self.tab`: this runs while the queue is locked.)
-        let harness = self.ops.tabs().into_iter().find(|tab| tab.tab_id == tab_id).map(|tab| tab.harness).unwrap_or_default();
+        // (`ops.tab`, not `self.tab`: this runs while the queue is locked.)
+        let harness = self.ops.tab(tab_id).map(|tab| tab.harness).unwrap_or_default();
         self.slash_refusal(access, &follow_up.session_id, &harness, &follow_up.text)
             .map(|_| "Dropped a queued command from a person who can no longer approve permissions.")
     }
@@ -839,34 +1460,42 @@ impl CloudAgents {
         self.attached.load(Ordering::SeqCst)
     }
 
+    fn enrich_tab(&self, tab: &mut AgentTabInfo, now: u64) {
+        tab.follow_ups = self
+            .follow_ups
+            .list(&tab.tab_id)
+            .into_iter()
+            .map(|follow_up| FollowUpView {
+                images: follow_up.images.len(),
+                files: follow_up.files.iter().map(|file| file.name.clone()).collect(),
+                client_command_id: follow_up.client_command_id,
+                text: follow_up.text,
+                actor_id: follow_up.actor_id,
+            })
+            .collect();
+        tab.follow_ups_paused = self.follow_ups.is_paused(&tab.tab_id);
+        if let Some(collab) = self.collab.get() {
+            // Busy as the mailbox and the workspace RPC judge a lease.
+            let busy = self.ops.busy_now(&tab.session_id, &tab.tab_id);
+            tab.lease = collab.lease(&tab.tab_id, now, busy);
+        }
+    }
+
     /// Tabs with their queued follow-ups.
     pub fn tabs(&self) -> Vec<AgentTabInfo> {
         let mut tabs = self.ops.tabs();
+        let now = if self.collab.get().is_some() { now_ms() } else { 0 };
         for tab in &mut tabs {
-            tab.follow_ups = self
-                .follow_ups
-                .list(&tab.tab_id)
-                .into_iter()
-                .map(|follow_up| FollowUpView {
-                    images: follow_up.images.len(),
-                    files: follow_up.files.iter().map(|file| file.name.clone()).collect(),
-                    client_command_id: follow_up.client_command_id,
-                    text: follow_up.text,
-                    actor_id: follow_up.actor_id,
-                })
-                .collect();
-            tab.follow_ups_paused = self.follow_ups.is_paused(&tab.tab_id);
-            if let Some(collab) = self.collab.get() {
-                // Busy as the mailbox and the workspace RPC judge a lease.
-                let busy = self.ops.busy_now(&tab.session_id, &tab.tab_id);
-                tab.lease = collab.lease(&tab.tab_id, now_ms(), busy);
-            }
+            self.enrich_tab(tab, now);
         }
         tabs
     }
 
     pub fn tab(&self, tab_id: &str) -> Option<AgentTabInfo> {
-        self.tabs().into_iter().find(|tab| tab.tab_id == tab_id)
+        let mut tab = self.ops.tab(tab_id)?;
+        let now = if self.collab.get().is_some() { now_ms() } else { 0 };
+        self.enrich_tab(&mut tab, now);
+        Some(tab)
     }
 
     /// Something about the tabs changed: tell clients, refresh checkpoints.
@@ -887,8 +1516,8 @@ impl CloudAgents {
         if let Some(sink) = &self.sink {
             sink.emit(KEYS_CHANGED, &serde_json::json!({ "currentKeyId": key_id }));
         }
-        for tab in self.tabs() {
-            self.checkpoints.mark(&tab.tab_id, true);
+        for tab_id in self.ops.tab_ids() {
+            self.checkpoints.mark(&tab_id, true);
         }
         Ok(key_id)
     }
@@ -1131,5 +1760,578 @@ mod tab_title_tests {
         assert_eq!(tab_title(false, Some("Fix the build"), "echo:hello from alice").as_deref(), Some("Fix the build"));
         assert_eq!(tab_title(true, Some("Echo:hello from alice"), "echo:hello from alice").as_deref(), Some("Echo:hello from alice"));
         assert_eq!(tab_title(true, None, ""), None);
+    }
+}
+
+#[cfg(test)]
+mod tabs_and_checkpoints_tests {
+    use super::*;
+    use crate::cloud_agents::api::{Ack, AckOutcome, CallError, Checkpoint, Leased, MailboxApi, PutOutcome};
+    use crate::events::{AgentEvent, Payload};
+    use crate::harness::host::Host;
+    use crate::pty;
+    use crate::session::SessionManager;
+    use crate::sink::{BroadcastSink, NoObserver};
+    use crate::store::{self, index};
+    use serde_json::json;
+    use std::io::Write;
+    use std::time::Instant;
+
+    #[derive(Default)]
+    struct CapturingApi {
+        stored: Mutex<Vec<(String, Checkpoint)>>,
+    }
+
+    impl MailboxApi for CapturingApi {
+        fn lease(&self, _: &str, _: u32) -> std::result::Result<Leased, CallError> {
+            Ok(Leased { leases: Vec::new(), outcome_unknown: Vec::new() })
+        }
+        fn ack(&self, _: &str, _: &str, _: &Ack) -> std::result::Result<AckOutcome, CallError> {
+            Ok(AckOutcome::Settled)
+        }
+        fn put_checkpoint(&self, tab_id: &str, checkpoint: &Checkpoint) -> std::result::Result<PutOutcome, CallError> {
+            self.stored.lock().unwrap().push((tab_id.to_string(), checkpoint.clone()));
+            Ok(PutOutcome::Stored)
+        }
+        fn delete_checkpoint(&self, _: &str) -> std::result::Result<(), CallError> {
+            Ok(())
+        }
+    }
+
+    fn make_manager() -> SessionManager {
+        SessionManager::new(
+            Arc::new(BroadcastSink::new(64)),
+            Arc::new(NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(pty::Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            crate::hooks::prepare_control().unwrap(),
+        )
+    }
+
+    fn make_event(session_id: &str, tab_id: &str, seq: u64, payload: Payload) -> AgentEvent {
+        AgentEvent {
+            id: format!("ev-{seq}"),
+            session_id: session_id.to_string(),
+            tab_id: tab_id.to_string(),
+            harness: "claude".into(),
+            seq,
+            ts: "2026-12-31T12:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            payload,
+            subagent: None,
+        }
+    }
+
+    fn write_events(path: &Path, events: &[AgentEvent]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+        for ev in events {
+            serde_json::to_writer(&mut f, ev).unwrap();
+            f.write_all(b"\n").unwrap();
+        }
+        f.flush().unwrap();
+    }
+
+    fn append_events(path: &Path, events: &[AgentEvent]) {
+        let mut f = std::io::BufWriter::new(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap());
+        for ev in events {
+            serde_json::to_writer(&mut f, ev).unwrap();
+            f.write_all(b"\n").unwrap();
+        }
+        f.flush().unwrap();
+    }
+
+    /// Reference full-scan projection matching the pre-optimization `project()` semantics.
+    fn full_scan_projection(agents: &CloudAgents, tab_id: &str, budget: usize) -> Value {
+        let tab = agents.tabs().into_iter().find(|t| t.tab_id == tab_id).unwrap();
+        let events = agents.ops.events(&tab.session_id, tab_id).unwrap();
+        let session = agents.ops.session(&tab.session_id);
+        let mut kept = Vec::new();
+        let mut size = 0;
+        for event in events.iter().rev() {
+            let len = event.to_string().len() + 1;
+            if size + len > budget {
+                break;
+            }
+            size += len;
+            kept.push(event.clone());
+        }
+        let truncated = kept.len() < events.len();
+        kept.reverse();
+        let mut projection = json!({
+            "v": 1,
+            "sessionId": tab.session_id,
+            "tabId": tab.tab_id,
+            "title": tab.title,
+            "harness": tab.harness,
+            "model": tab.model,
+            "effort": tab.effort,
+            "permissionMode": tab.permission_mode,
+            "status": tab.status,
+            "process": tab.process,
+            "pendingPermissions": tab.pending_permissions,
+            "followUps": tab.follow_ups,
+            "lastSeq": tab.last_seq,
+            "events": kept,
+            "truncated": truncated,
+            "updatedAt": 0,
+            "created": tab.created,
+            "lastMessageAt": tab.last_message_at,
+            "hasMessages": tab.has_messages,
+            "sessionCreated": tab.session_created,
+            "sessionLastMessageAt": tab.session_last_message_at,
+            "sessionHasMessages": tab.session_has_messages,
+        });
+        if let Some(session) = session {
+            projection["session"] = json!({ "title": session.title, "branch": session.branch });
+        }
+        if let Some(model) = &tab.requested_model {
+            projection["requestedModel"] = json!(model);
+        }
+        if let Some(effort) = &tab.requested_effort {
+            projection["requestedEffort"] = json!(effort);
+        }
+        if let Some(mode) = &tab.requested_permission_mode {
+            projection["requestedPermissionMode"] = json!(mode);
+        }
+        if let Some(fast_mode) = tab.fast_mode {
+            projection["fastMode"] = json!(fast_mode);
+        }
+        if let Some(requested_fast_mode) = tab.requested_fast_mode {
+            projection["requestedFastMode"] = json!(requested_fast_mode);
+        }
+        if let Some(notice) = &tab.fast_mode_notice {
+            projection["fastModeNotice"] = json!(notice);
+        }
+        if tab.follow_ups_paused {
+            projection["followUpsPaused"] = json!(true);
+        }
+        if let Some(history) = &tab.history {
+            projection["history"] = json!(history);
+        }
+        if let Some(reset) = &tab.reset {
+            projection["reset"] = json!(reset);
+        }
+        projection
+    }
+
+    fn strip_updated_at(mut value: Value) -> Value {
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("updatedAt".into(), json!(0));
+        }
+        value
+    }
+
+    fn decrypt_checkpoint(agents: &CloudAgents, tab_id: &str, cp: &Checkpoint) -> Value {
+        let identity = agents.identity.as_ref().unwrap();
+        let key = agents.keys.get(&cp.key_id).unwrap();
+        let ciphertext = crypto::unb64(&cp.ciphertext).unwrap();
+        assert_eq!(crypto::sha256_hex(&ciphertext), cp.sha256);
+        let aad = crypto::checkpoint_aad(
+            &identity.organization_id,
+            &identity.workspace_id,
+            tab_id,
+            cp.epoch,
+            cp.version,
+            cp.schema_version,
+            &cp.key_id,
+        );
+        let packed = crypto::open_raw(&key, &crypto::unb64(&cp.iv).unwrap(), &ciphertext, &aad).unwrap();
+        serde_json::from_slice(&crypto::gunzip(&packed, 4 << 20).unwrap()).unwrap()
+    }
+
+    fn setup_agents(sessions: &[index::SessionEntry], root: &Path) -> (Arc<CloudAgents>, Arc<CapturingApi>) {
+        index::save(sessions).unwrap();
+        let manager = make_manager();
+        let ops = Arc::new(ManagerOps { manager, root: Some(root.to_string_lossy().into_owned()) });
+        let api = Arc::new(CapturingApi::default());
+        let state_dir = root.join("cloud-state");
+        let agents = CloudAgents::open(
+            &state_dir,
+            ops,
+            None,
+            Some((api.clone(), Identity { organization_id: "org_t".into(), workspace_id: "ws_t".into() })),
+            1,
+        )
+        .unwrap();
+        (agents, api)
+    }
+
+    #[test]
+    fn single_tab_lookup_matches_tabs_on_every_field_and_fast_accessors_agree() {
+        let _home = store::temp_home();
+        let ws = tempfile::tempdir().unwrap();
+        let other_ws = tempfile::tempdir().unwrap();
+        let now = index::now();
+        let reset_id = uuid::Uuid::new_v4().to_string();
+        let sessions: Vec<index::SessionEntry> = vec![
+            serde_json::from_value(json!({
+                "id": "s-1",
+                "projectPath": ws.path(),
+                "cwd": ws.path(),
+                "title": "Alpha session",
+                "branch": "feat/alpha",
+                "created": now,
+                "modified": now,
+                "tabs": [
+                    {
+                        "id": "tab-a1",
+                        "harness": "claude",
+                        "model": "claude-sonnet-4-6",
+                        "effort": "high",
+                        "requestedModel": "claude-opus-4-6",
+                        "permissionMode": "manual",
+                        "created": now,
+                        "modified": now,
+                    },
+                    {
+                        "id": "tab-a2",
+                        "title": "Second tab title",
+                        "harness": "codex",
+                        "model": "gpt-5",
+                        "permissionMode": "auto",
+                        "created": now,
+                        "modified": now,
+                        "resetLogId": reset_id,
+                        "resetTurn": 2,
+                        "resetFilesRestored": 3,
+                        "resetBackupId": "bk-1",
+                    }
+                ]
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "s-outside",
+                "projectPath": other_ws.path(),
+                "cwd": other_ws.path(),
+                "title": "Outside session",
+                "created": now,
+                "modified": now,
+                "tabs": [{
+                    "id": "tab-out",
+                    "harness": "claude",
+                    "model": "claude-sonnet-4-6",
+                    "permissionMode": "manual",
+                    "created": now,
+                    "modified": now,
+                }]
+            }))
+            .unwrap(),
+        ];
+
+        let p1 = store::log_path("s-1", "tab-a1").unwrap();
+        write_events(&p1, &[make_event("s-1", "tab-a1", 7, Payload::AssistantText { text: "hello".into(), block: None })]);
+        let p2 = store::root().unwrap().join("sessions/s-1").join(format!("tab-a2.reset-{reset_id}.jsonl"));
+        write_events(&p2, &[make_event("s-1", "tab-a2", 19, Payload::AssistantText { text: "reset history".into(), block: None })]);
+
+        let (agents, _) = setup_agents(&sessions, ws.path());
+        let all = agents.tabs();
+        assert_eq!(all.len(), 2);
+
+        for expected in &all {
+            let direct = agents.tab(&expected.tab_id).expect("direct tab lookup must find tab");
+            assert_eq!(&direct, expected, "tab({}) must match tabs() on every field", expected.tab_id);
+            assert_eq!(agents.ops.tab_session_id(&expected.tab_id).as_deref(), Some(expected.session_id.as_str()));
+        }
+        assert!(agents.tab("tab-out").is_none(), "tabs outside workspace root are hidden");
+        assert!(agents.tab("missing-tab").is_none());
+        assert_eq!(agents.ops.tab_ids(), vec!["tab-a1".to_string(), "tab-a2".to_string()]);
+        let map = agents.ops.tab_sessions();
+        assert_eq!(map.get("tab-a1").map(String::as_str), Some("s-1"));
+        assert_eq!(map.get("tab-a2").map(String::as_str), Some("s-1"));
+        assert!(!map.contains_key("tab-out"));
+    }
+
+    #[test]
+    fn cached_last_seq_tracks_append_truncation_replacement_corrupt_tail_and_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tab.jsonl");
+
+        // Missing file -> 0.
+        assert_eq!(cached_last_seq(&path), 0);
+
+        // Initial write.
+        let initial: Vec<AgentEvent> = (1..=10)
+            .map(|seq| make_event("s1", "t1", seq, Payload::AssistantText { text: format!("m-{seq}"), block: None }))
+            .collect();
+        write_events(&path, &initial);
+        assert_eq!(cached_last_seq(&path), 10);
+        // Warm cache hit.
+        assert_eq!(cached_last_seq(&path), 10);
+
+        // External append (incremental fast path).
+        append_events(&path, &[make_event("s1", "t1", 11, Payload::AssistantText { text: "m-11".into(), block: None })]);
+        assert_eq!(cached_last_seq(&path), 11);
+
+        // Corrupted trailing line falls back cleanly to previous valid seq.
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(b"{\"seq\":999,\"truncated_json\":\n").unwrap();
+        }
+        assert_eq!(cached_last_seq(&path), 11);
+
+        // Incomplete line (no newline) followed by completion.
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(br#"{"seq":12,"#).unwrap();
+        }
+        assert_eq!(cached_last_seq(&path), 11);
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(b"\"ok\":true}\n").unwrap();
+        }
+        assert_eq!(cached_last_seq(&path), 12);
+
+        // Truncation to a shorter log.
+        write_events(&path, &[make_event("s1", "t1", 3, Payload::AssistantText { text: "short".into(), block: None })]);
+        assert_eq!(cached_last_seq(&path), 3);
+
+        // Atomic replacement (new inode) with a larger file.
+        let tmp = dir.path().join("tab.jsonl.new");
+        let replacement: Vec<AgentEvent> = (1..=25)
+            .map(|seq| make_event("s1", "t1", seq, Payload::AssistantText { text: format!("replaced-{seq}"), block: None }))
+            .collect();
+        write_events(&tmp, &replacement);
+        std::fs::rename(&tmp, &path).unwrap();
+        assert_eq!(cached_last_seq(&path), 25);
+
+        // Empty file -> 0.
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(cached_last_seq(&path), 0);
+
+        // Removed file -> 0.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(cached_last_seq(&path), 0);
+    }
+
+    #[test]
+    fn checkpoint_projection_and_upload_match_full_scan_across_small_large_appended_and_truncated_logs() {
+        let _home = store::temp_home();
+        let ws = tempfile::tempdir().unwrap();
+        let now = index::now();
+        let sessions: Vec<index::SessionEntry> = vec![
+            serde_json::from_value(json!({
+                "id": "s-cp",
+                "projectPath": ws.path(),
+                "cwd": ws.path(),
+                "title": "Checkpoint parity",
+                "branch": "main",
+                "created": now,
+                "modified": now,
+                "tabs": [
+                    {
+                        "id": "tab-small",
+                        "harness": "claude",
+                        "model": "claude-sonnet-4-6",
+                        "permissionMode": "manual",
+                        "created": now,
+                        "modified": now,
+                    },
+                    {
+                        "id": "tab-large",
+                        "harness": "claude",
+                        "model": "claude-sonnet-4-6",
+                        "permissionMode": "manual",
+                        "created": now,
+                        "modified": now,
+                    }
+                ]
+            }))
+            .unwrap(),
+        ];
+
+        let p_small = store::log_path("s-cp", "tab-small").unwrap();
+        write_events(
+            &p_small,
+            &[
+                make_event("s-cp", "tab-small", 1, serde_json::from_value(json!({ "type": "user_message", "text": "hi", "queued": false })).unwrap()),
+                make_event("s-cp", "tab-small", 2, Payload::AssistantText { text: "hello".into(), block: None }),
+                make_event("s-cp", "tab-small", 3, serde_json::from_value(json!({ "type": "turn_completed", "status": "ok" })).unwrap()),
+            ],
+        );
+
+        // Large log exceeding PROJECTION_BUDGET (1 MiB): ~3500 events * ~450 bytes ≈ 1.5 MiB.
+        let p_large = store::log_path("s-cp", "tab-large").unwrap();
+        let pad = "a".repeat(320);
+        let large_events: Vec<AgentEvent> = (1..=3500)
+            .map(|seq| make_event("s-cp", "tab-large", seq, Payload::AssistantText { text: format!("ev-{seq} {pad}"), block: None }))
+            .collect();
+        write_events(&p_large, &large_events);
+
+        let (agents, api) = setup_agents(&sessions, ws.path());
+
+        // 1. Small log: projection matches full scan (both full budget and tight budget and 0 budget).
+        for budget in [checkpoints::PROJECTION_BUDGET, 200, 0] {
+            let actual = strip_updated_at(checkpoints::projection(&agents, "tab-small", budget).unwrap());
+            let expected = full_scan_projection(&agents, "tab-small", budget);
+            assert_eq!(actual, expected, "small log mismatch at budget={budget}");
+        }
+
+        // 2. Large log cold: projection & upload match full scan with exact truncation boundary.
+        let actual_large = strip_updated_at(checkpoints::projection(&agents, "tab-large", checkpoints::PROJECTION_BUDGET).unwrap());
+        let expected_large = full_scan_projection(&agents, "tab-large", checkpoints::PROJECTION_BUDGET);
+        assert_eq!(actual_large["truncated"], json!(true));
+        assert_eq!(actual_large, expected_large, "large log cold projection must match full scan");
+
+        // 3. Large log incremental append (+15 events, popping old events from front of window).
+        let extra: Vec<AgentEvent> = (3501..=3515)
+            .map(|seq| make_event("s-cp", "tab-large", seq, Payload::AssistantText { text: format!("appended-{seq} {pad}"), block: None }))
+            .collect();
+        append_events(&p_large, &extra);
+        let actual_appended = strip_updated_at(checkpoints::projection(&agents, "tab-large", checkpoints::PROJECTION_BUDGET).unwrap());
+        let expected_appended = full_scan_projection(&agents, "tab-large", checkpoints::PROJECTION_BUDGET);
+        assert_eq!(actual_appended, expected_appended, "appended large log must match full scan");
+        assert_eq!(actual_appended["events"].as_array().unwrap().last().unwrap()["seq"], json!(3515));
+
+        // 4. Upload decrypted payload matches full scan.
+        checkpoints::upload(&agents, "tab-large").unwrap();
+        let (_, cp) = api.stored.lock().unwrap().last().unwrap().clone();
+        let decrypted = strip_updated_at(decrypt_checkpoint(&agents, "tab-large", &cp));
+        assert_eq!(decrypted, expected_appended, "uploaded checkpoint payload must match full scan");
+
+        // 5. Truncation of large log to 3 events resets `truncated` back to false and matches full scan.
+        write_events(
+            &p_large,
+            &[
+                make_event("s-cp", "tab-large", 1, Payload::AssistantText { text: "after trunc 1".into(), block: None }),
+                make_event("s-cp", "tab-large", 2, Payload::AssistantText { text: "after trunc 2".into(), block: None }),
+                make_event("s-cp", "tab-large", 3, Payload::AssistantText { text: "after trunc 3".into(), block: None }),
+            ],
+        );
+        let actual_trunc = strip_updated_at(checkpoints::projection(&agents, "tab-large", checkpoints::PROJECTION_BUDGET).unwrap());
+        let expected_trunc = full_scan_projection(&agents, "tab-large", checkpoints::PROJECTION_BUDGET);
+        assert_eq!(actual_trunc["truncated"], json!(false));
+        assert_eq!(actual_trunc, expected_trunc, "truncated log must match full scan");
+
+        // 6. final_checkpoint uploads every tab with payloads matching full scan.
+        api.stored.lock().unwrap().clear();
+        assert!(checkpoints::final_checkpoint(&agents, Instant::now() + Duration::from_secs(30)));
+        let stored = api.stored.lock().unwrap().clone();
+        assert_eq!(stored.len(), 2);
+        for (tab_id, cp) in stored {
+            let decrypted = strip_updated_at(decrypt_checkpoint(&agents, &tab_id, &cp));
+            let expected = full_scan_projection(&agents, &tab_id, checkpoints::PROJECTION_BUDGET);
+            assert_eq!(decrypted, expected, "final_checkpoint payload for {tab_id} must match full scan");
+        }
+    }
+
+    #[test]
+    fn checkpoint_retires_lapsed_open_ask_even_on_warm_cached_log() {
+        let _home = store::temp_home();
+        let ws = tempfile::tempdir().unwrap();
+        let now = index::now();
+        let sessions: Vec<index::SessionEntry> = vec![
+            serde_json::from_value(json!({
+                "id": "s-ask",
+                "projectPath": ws.path(),
+                "cwd": ws.path(),
+                "title": "Ask lapse test",
+                "created": now,
+                "modified": now,
+                "tabs": [{
+                    "id": "tab-ask",
+                    "harness": "claude",
+                    "model": "claude-sonnet-4-6",
+                    "permissionMode": "manual",
+                    "created": now,
+                    "modified": now,
+                }]
+            }))
+            .unwrap(),
+        ];
+
+        let p = store::log_path("s-ask", "tab-ask").unwrap();
+        write_events(&p, &[make_event("s-ask", "tab-ask", 1, Payload::AssistantText { text: "starting".into(), block: None })]);
+        let (agents, _) = setup_agents(&sessions, ws.path());
+
+        // Populate warm cache.
+        let warm = checkpoints::projection(&agents, "tab-ask", checkpoints::PROJECTION_BUDGET).unwrap();
+        assert_eq!(warm["events"].as_array().unwrap().len(), 1);
+
+        // Append an open permission request whose live runtime has no pending ask -> must retire as Lapsed.
+        append_events(
+            &p,
+            &[make_event(
+                "s-ask",
+                "tab-ask",
+                2,
+                serde_json::from_value(json!({
+                    "type": "permission_requested",
+                    "requestId": "req-lapsed",
+                    "toolUseId": "tu-1",
+                    "toolName": "Bash",
+                    "input": { "command": "echo hi" },
+                    "options": []
+                }))
+                .unwrap(),
+            )],
+        );
+        let after = strip_updated_at(checkpoints::projection(&agents, "tab-ask", checkpoints::PROJECTION_BUDGET).unwrap());
+        let events = after["events"].as_array().unwrap();
+        assert!(
+            events.iter().any(|ev| ev["payload"]["type"] == "permission_decided" && ev["payload"]["requestId"] == "req-lapsed"),
+            "warm checkpoint must retire lapsed open asks: {events:?}"
+        );
+        let expected = full_scan_projection(&agents, "tab-ask", checkpoints::PROJECTION_BUDGET);
+        assert_eq!(after, expected);
+    }
+
+    #[test]
+    fn concurrent_append_and_tabs_broadcast_stays_monotonic() {
+        let _home = store::temp_home();
+        let ws = tempfile::tempdir().unwrap();
+        let now = index::now();
+        let sessions: Vec<index::SessionEntry> = (0..5)
+            .map(|i| {
+                serde_json::from_value(json!({
+                    "id": format!("s-conc-{i}"),
+                    "projectPath": ws.path(),
+                    "cwd": ws.path(),
+                    "title": format!("Conc {i}"),
+                    "created": now,
+                    "modified": now,
+                    "tabs": [{
+                        "id": format!("tab-conc-{i}"),
+                        "harness": "claude",
+                        "model": "claude-sonnet-4-6",
+                        "permissionMode": "manual",
+                        "created": now,
+                        "modified": now,
+                    }]
+                }))
+                .unwrap()
+            })
+            .collect();
+        let p0 = store::log_path("s-conc-0", "tab-conc-0").unwrap();
+        write_events(&p0, &[make_event("s-conc-0", "tab-conc-0", 1, Payload::AssistantText { text: "init".into(), block: None })]);
+        let (agents, _) = setup_agents(&sessions, ws.path());
+
+        let done = Arc::new(AtomicBool::new(false));
+        let done_w = done.clone();
+        let p_w = p0.clone();
+        let writer = std::thread::spawn(move || {
+            for seq in 2..=60u64 {
+                append_events(&p_w, &[make_event("s-conc-0", "tab-conc-0", seq, Payload::AssistantText { text: format!("tick {seq}"), block: None })]);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            done_w.store(true, Ordering::Release);
+        });
+
+        let mut last = 1u64;
+        while !done.load(Ordering::Acquire) {
+            let tabs = agents.tabs();
+            let seq = tabs.iter().find(|t| t.tab_id == "tab-conc-0").unwrap().last_seq;
+            assert!(seq >= last, "tabs() last_seq regressed: {seq} < {last}");
+            let single = agents.tab("tab-conc-0").unwrap().last_seq;
+            assert!(single >= seq, "tab() last_seq regressed: {single} < {seq}");
+            last = single;
+        }
+        writer.join().unwrap();
+        assert_eq!(agents.tab("tab-conc-0").unwrap().last_seq, 60);
     }
 }
