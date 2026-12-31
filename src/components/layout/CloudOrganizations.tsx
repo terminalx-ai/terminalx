@@ -5,7 +5,7 @@ import { OrgMark } from "./OrgMark";
 import { cloudPresence } from "@/lib/cloudPresence";
 import { OrganizationPresenceCount } from "./WorkspaceFollowingSection";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
-import { PrivacyEmptyState } from "@/components/settings/DataPrivacySettings";
+import { PrivacyEmptyState } from "@/components/settings/PrivacyEmptyState";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeftRight, Check, EllipsisVertical, EyeOff, Folder, FolderGit2, FolderPlus, Plus, RefreshCw, Settings } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";

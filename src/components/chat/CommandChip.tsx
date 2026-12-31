@@ -12,7 +12,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import { PluginGlyph } from "@/components/skills/PluginLogo";
-import { findCatalogPluginForCommand } from "@/lib/pluginCatalog";
+import { findPluginCommandMeta } from "@/lib/pluginCommandMeta";
 import { leadingCommandChip, slashCommandIcon, type SlashIconSource } from "./slashCommands";
 
 /**
@@ -53,7 +53,7 @@ export function useCommandChip({
 
   const source = chip ? (sourceOf?.(chip.name) ?? "builtin") : "builtin";
   const plugin = chip && source !== "app" && source !== "builtin"
-    ? findCatalogPluginForCommand(chip.name)
+    ? findPluginCommandMeta(chip.name)
     : null;
 
   useLayoutEffect(() => {

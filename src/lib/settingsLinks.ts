@@ -6,7 +6,7 @@
  * into view when it takes the request, which may be after it has mounted.
  */
 import type { AgentLoginProvider } from "@/lib/api";
-import { settingById, type SettingId } from "@/components/settings/settingsRegistry";
+import type { SettingId } from "@/components/settings/settingsRegistry";
 
 const OPEN_ORGANIZATION_SETTINGS = "terminalx:open-organization-settings";
 const AGENT_LOGIN_CHANGED = "terminalx:agent-login-changed";
@@ -136,7 +136,9 @@ export type EnableSettingResult = "enabled" | "not-linkable" | "unknown";
  * changes nothing. The allowlist is the boundary for links from other apps.
  */
 export async function enableSetting(id: string): Promise<EnableSettingResult> {
-  const row = typeof id === "string" ? settingById(id) : undefined;
+  if (typeof id !== "string") return "unknown";
+  const { settingById } = await import("@/components/settings/settingsRegistry");
+  const row = settingById(id);
   if (!row) return "unknown";
   if (!row.linkable) return "not-linkable";
   await row.linkable.enable();

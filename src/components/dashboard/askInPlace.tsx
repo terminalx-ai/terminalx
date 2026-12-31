@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { askDetail, askQuestion, isSecretQuestion, verbFor } from "@/components/chat/AskCards";
+import { askDetail, askQuestion, isSecretQuestion, verbFor } from "@/components/chat/askCardHelpers";
 import { Button } from "@/components/ui/button";
 import { loadTab, respondPermissionOnce, useTabLogEvents, type PermissionAnswerOutcome } from "@/lib/agentEvents";
 import { agent, errorMessage } from "@/lib/api";

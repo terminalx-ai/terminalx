@@ -52,3 +52,47 @@ it("keeps one native board action with the last related update and hides old lau
   expect(JSON.stringify(rows)).not.toContain("terminalx://swarm/");
   expect(launch.prompt?.text).toContain(link);
 });
+
+describe("streaming fast path and cache isolation", () => {
+  it("preserves exact item order and object identity for committed turns during streaming with notes = []", () => {
+    const t1: Turn = { ...turn("First prompt"), key: "t1", seq: 1, ts: "2026-10-20T10:00:00.000Z", work: [{ kind: "text", key: "a1", seq: 2, text: "First answer" }] };
+    const t2: Turn = { ...turn("Second prompt"), key: "t2", seq: 3, ts: "2026-10-20T10:01:00.000Z", work: [{ kind: "text", key: "a2", seq: 4, text: "Second answer" }] };
+    const t3Tick1: Turn = { ...turn("Third prompt"), key: "t3", seq: 5, ts: "2026-10-20T10:02:00.000Z", live: true, work: [{ kind: "text", key: "a3", seq: 6, text: "Streaming..." }] };
+    const t3Tick2: Turn = { ...t3Tick1, work: [{ kind: "text", key: "a3", seq: 6, text: "Streaming... more tokens" }] };
+    const t4: Turn = { ...turn("Fourth prompt"), key: "t4", seq: 7, ts: "2026-10-20T10:03:00.000Z", live: true, work: [] };
+
+    const first = conversationItems([t1, t2, t3Tick1], [], "claude");
+    // Caller mutating the returned array must never corrupt the internal prefix cache.
+    first.push({ key: "mutated", kind: "swarm", swarmId: "bad" });
+
+    const second = conversationItems([t1, t2, t3Tick2], [], "claude");
+    expect(second.some((item) => item.key === "mutated")).toBe(false);
+    // Committed turns keep identical ConversationItem references for FlatList cell bailout.
+    expect(second[0]).toBe(first[0]);
+    expect(second[1]).toBe(first[1]);
+    expect(second[2]).toBe(first[2]);
+    expect(second[3]).toBe(first[3]);
+    expect(second.at(-1)).toMatchObject({ kind: "turn", row: { kind: "markdown", token: { raw: "Streaming... more tokens" } } });
+
+    // Appending a new turn advances the finalized prefix cleanly.
+    const third = conversationItems([t1, t2, t3Tick2, t4], [], "claude");
+    expect(third.slice(0, second.length)).toEqual(second);
+    expect(third.at(-1)).toMatchObject({ kind: "turn", row: { kind: "prompt", text: "Fourth prompt" } });
+  });
+
+  it("interleaves worktree notes in chronological order identically to the no-notes fast path for turns", () => {
+    const t1: Turn = { ...turn("First"), key: "t1", seq: 1, ts: "2026-10-20T10:00:00.000Z" };
+    const t2: Turn = { ...turn("Second"), key: "t2", seq: 2, ts: "2026-10-20T10:02:00.000Z" };
+    const middleNote = note("Midway note", Date.parse("2026-10-20T10:01:00.000Z"), { id: "mid" });
+    const promotedNote = note("First", Date.parse("2026-10-20T09:59:55.000Z"), { id: "promo", promotedTo: [{ tabId: "claude", seq: 1 }] });
+
+    const withoutNotes = conversationItems([t1, t2], [], "claude");
+    const withPromotedOnly = conversationItems([t1, t2], [promotedNote], "claude");
+    expect(withPromotedOnly).toEqual(withoutNotes);
+
+    const interleaved = conversationItems([t1, t2], [middleNote], "claude");
+    expect(interleaved.map((item) => item.kind)).toEqual(["turn", "note", "turn"]);
+    expect(interleaved[0]).toEqual(withoutNotes[0]);
+    expect(interleaved[2]).toEqual(withoutNotes[1]);
+  });
+});

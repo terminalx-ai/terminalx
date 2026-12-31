@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { CornerNotice } from "@/components/ui/CornerNotice";
-import { freedText } from "@/components/cleanup/CleanupRunView";
+import { freedText } from "@/components/cleanup/cleanupText";
 import { archiveFailureTitle, useArchiveTerminal } from "@/lib/archiveScript";
 import { clearCleanupRun, summarize, useCleanupRun, type CleanupRun } from "@/lib/cleanupRun";
 import { openWorkspaceRemove, openWorktreeCleanup, useDialogs } from "@/lib/dialogs";

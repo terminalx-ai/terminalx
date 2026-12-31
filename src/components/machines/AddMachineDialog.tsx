@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SquareTerminal } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { cn } from "@/lib/cn";
 import { MACHINE_CODE_PREFIX, type PairedMachine } from "@/types/machines";
 import { AccountTab } from "./AccountTab";
 import { HeadlessServerTab } from "./HeadlessServerTab";
-import { OpenSshHostDialog } from "./OpenSshHostDialog";
+const OpenSshHostDialog = lazy(() => import("./OpenSshHostDialog").then((m) => ({ default: m.OpenSshHostDialog })));
 import { PairingCheck, routeHint } from "./PairingCheck";
 import { failureCopy, useMachinePairing, type MachinePairing } from "./useMachinePairing";
 
@@ -25,12 +25,14 @@ export function AddMachineDialog({ open, onOpenChange, onPaired }: { open: boole
   if (!open) return null;
   if (sshOpen) {
     return (
-      <OpenSshHostDialog
-        open
-        onOpenChange={(next) => {
-          if (!next) setSshOpen(false);
-        }}
-      />
+      <Suspense fallback={null}>
+        <OpenSshHostDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setSshOpen(false);
+          }}
+        />
+      </Suspense>
     );
   }
   return <AddMachine onClose={() => onOpenChange(false)} onPaired={onPaired} onOpenSshHost={() => setSshOpen(true)} />;
