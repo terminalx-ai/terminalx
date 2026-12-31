@@ -115,6 +115,12 @@ describe("finished work", () => {
     ])], now: NOW });
     expect(desk.ready.map((thing) => thing.id)).toEqual(["open", "unread"]);
   });
+
+  it("leaves out what an automation finished, but not what one asks", () => {
+    const automation = { automation: { id: "nightly" } };
+    const desk = buildDesk({ hosts: [host([session("chore", "completed", 5, undefined, automation), withPr(session("chorePr", "idle", 5, undefined, automation)), session("asks", "waiting", 5, "needs_answer", automation)])], now: NOW });
+    expect([desk.ready.map((thing) => thing.id), desk.things.map((thing) => thing.id)]).toEqual([[], ["asks"]]);
+  });
 });
 
 describe("what may be said when a place was not read", () => {

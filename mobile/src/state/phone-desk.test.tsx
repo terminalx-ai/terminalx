@@ -17,7 +17,7 @@ const apis: Record<string, HostApi> = {};
 const apiOf = (id: string) => apis[id] ?? null;
 let desk!: PhoneDesk;
 function Probe({ pool = NOTHING, unified = false, paired }: { pool?: HostPoolSnapshot; unified?: boolean; paired: { id: string; name: string; offline: boolean }[] }) {
-  desk = usePhoneDesk({ on: true, unified, foreground: here, pool, apiOf, paired, cloud: null, cloudApi: null });
+  desk = usePhoneDesk({ on: true, inSight: true, unified, foreground: here, pool, apiOf, paired, cloud: null, cloudApi: null });
   return null;
 }
 const settle = () => act(async () => { await Promise.resolve(); });

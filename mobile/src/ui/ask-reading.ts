@@ -13,6 +13,7 @@ const LATIN = "A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F";
 const DOUBLES = "\\u0370-\\u03FF\\u0400-\\u052F\\u1F00-\\u1FFF";
 /** A word that mixes Latin letters with their Greek or Cyrillic doubles: "pаypal" with one letter that is not an a. */
 const MIXED = new RegExp(`[${LATIN}][\\u0300-\\u036F]*[${DOUBLES}]|[${DOUBLES}][\\u0300-\\u036F]*[${LATIN}]`);
+/** The line ends of Windows are not let through here: a shell takes the return for a part of the last word of the line. */
 export const readsAsItIs = (said: string) => !UNSEEN.test(said) && !MIXED.test(said);
 
 /**
@@ -51,8 +52,9 @@ const ORDINARY: readonly (readonly [RegExp, string])[] = [
 /** Cyrillic and Greek letters that are drawn as Latin ones are. */
 const TWINS = "\\u0391\\u0392\\u0395-\\u0397\\u0399\\u039A\\u039C\\u039D\\u039F\\u03A1\\u03A4\\u03A5\\u03A7\\u03BF\\u0405\\u0406\\u0408\\u0410\\u0412\\u0415\\u041A\\u041C-\\u041E\\u0420-\\u0422\\u0425\\u0430\\u0435\\u043E\\u0440\\u0441\\u0443\\u0445\\u0455\\u0456\\u0458\\u0501\\u051B\\u051D";
 const WORD = new RegExp(`[${LATIN}${DOUBLES}]+`, "g");
+const HAS_LATIN = new RegExp(`[${LATIN}]`), HAS_TWIN = new RegExp(`[${TWINS}]`), HAS_OTHER = new RegExp(`[^${LATIN}${TWINS}]`);
 /** Latin with letters that pass for Latin, and with none that shows what they are: "p\u0430ypal", but not "\u0394t" or "HTML-\u0444\u0430\u0439\u043B". */
-const posesAsLatin = (word: string) => new RegExp(`[${LATIN}]`).test(word) && new RegExp(`[${TWINS}]`).test(word) && !new RegExp(`[^${LATIN}${TWINS}]`).test(word);
+const posesAsLatin = (word: string) => HAS_LATIN.test(word) && HAS_TWIN.test(word) && !HAS_OTHER.test(word);
 
 /**
  * The same for text that is written down and does not itself run: the body of a file, a plan. What is

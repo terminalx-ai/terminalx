@@ -348,6 +348,8 @@ export interface SessionSummary {
   issueRef?: string;
   /** Pinned on the Mac (#1403): listed in the phone's Pinned section. Absent from older Macs: not pinned. */
   pinned?: boolean;
+  /** An automation started it. Absent for any other, and from older Macs. */
+  automation?: { id: string } | null;
   /** Archived on the Mac (PRO-629). Only present when `includeArchived: true` is requested; absent from older Macs. */
   archived?: boolean;
   /** Put aside by the person until a time, or until it wants them. Absent when it is not, and from older computers. */

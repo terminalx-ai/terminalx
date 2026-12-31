@@ -60,6 +60,10 @@ describe("the body of a file", () => {
 });
 
 describe("what runs, or says where something goes", () => {
+  it("has no return in it, also not in the line ends of Windows: a shell would take it for a part of the name", () => {
+    expect([unreadable(runs("rm -rf build\r\nls")), unreadable(runs("rm all\rls it"))]).toEqual(["characters", "characters"]);
+  });
+
   it.each([...ORDINARY, ...HIDDEN])("is read strictly: a command with %s", (_what, text) => {
     expect(readsAsItIs(text)).toBe(false);
     expect(unreadable(runs(text))).toBe("characters");

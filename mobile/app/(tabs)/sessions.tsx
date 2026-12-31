@@ -412,7 +412,9 @@ function SessionsScreen() {
   const listed = app.sessionsRead ?? !app.loadingSessions;
   const foreground = useMemo<DeskForeground | null>(() => (activeHostId ? { id: activeHostId, name: foregroundName, api: app.api, state, epoch: app.connectionEpoch, listed, sessions: app.sessions } : null), [activeHostId, app.api, app.connectionEpoch, app.sessions, foregroundName, listed, state]);
   const apiOf = useCallback((id: string) => app.hostPool?.getApi?.(id) ?? null, [app.hostPool]);
-  const desk = usePhoneDesk({ on: deskOn, unified: isUnified, foreground, pool: poolSnapshot, apiOf, paired, cloud: !app.session ? null : catalog ? snapshot : "asking", cloudApi: catalog?.api ?? null });
+  const [inSight, setInSight] = useState(true);
+  useFocusEffect(useCallback(() => { setInSight(true); return () => setInSight(false); }, []));
+  const desk = usePhoneDesk({ on: deskOn, inSight, unified: isUnified, foreground, pool: poolSnapshot, apiOf, paired, cloud: !app.session ? null : catalog ? snapshot : "asking", cloudApi: catalog?.api ?? null });
   const [readyShown, setReadyShown] = useState(READY_SHOWN);
   // A button over the list would cover part of a command, or the answer to it, on a row where somebody decides.
   const decides = deskOn ? desk.things.length > 0 : !isUnified && rows.some((row) => row.needsYou && !row.archived);
