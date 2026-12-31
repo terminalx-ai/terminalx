@@ -31,8 +31,15 @@ const LOCK_WAIT: Duration = Duration::from_secs(10);
 pub struct DeviceRegistry;
 
 /// An approved phone can keep its Mac's runtime available after the window closes.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub(crate) fn has_paired_phone() -> Result<bool> {
-    Ok(DeviceRegistry.list()?.iter().any(|device| {
+    has_paired_phone_in(&root()?)
+}
+
+/// Same as [`has_paired_phone`], scoped to an explicit data directory.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub(crate) fn has_paired_phone_in(root: &Path) -> Result<bool> {
+    Ok(list_in(root)?.iter().any(|device| {
         device.scope != DeviceScope::Session
             && (device.approved_at.is_some() || device.last_seen_at.is_some())
     }))

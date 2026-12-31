@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { withAndroidManifest, withDangerousMod, withInfoPlist } from "expo/config-plugins";
+import { CodeGenerator, withAndroidManifest, withAppBuildGradle, withDangerousMod, withInfoPlist } from "expo/config-plugins";
 
 /** TerminalX's own servers, with their subdomains: never reached without TLS. */
 export const CLEARTEXT_DENIED_DOMAINS = ["terminalx.ai"];
@@ -44,9 +44,33 @@ export function stripDevUrlSchemes(infoPlist) {
   return { ...infoPlist, CFBundleURLTypes: filtered };
 }
 
+// The publisher sets APP_VARIANT at prebuild. Gradle can run later in a different shell.
+function withApkSigningCheck(config) {
+  const variant = process.env.APP_VARIANT ?? process.env.EAS_BUILD_PROFILE;
+  const tag = "terminalx-production-apk";
+  return withAppBuildGradle(config, (mod) => {
+    const { contents: src, language } = mod.modResults;
+    if (variant === "development" || variant === "preview") {
+      mod.modResults.contents = CodeGenerator.removeContents({ src, tag }).contents;
+    } else {
+      if (language !== "groovy") throw new Error("The production APK check needs app/build.gradle in Groovy.");
+      const file = path.join(mod.modRequest.projectRoot, "plugins", "production-apk.gradle");
+      mod.modResults.contents = CodeGenerator.mergeContents({
+        tag,
+        src,
+        newSrc: fs.readFileSync(file, "utf8").trim(),
+        anchor: /^\s*apply plugin:\s*["']com\.android\.application["']/,
+        offset: 1,
+        comment: "//",
+      }).contents;
+    }
+    return mod;
+  });
+}
+
 /**
- * Applies Android's `network_security_config.xml` (S-46) and strips dev URL
- * schemes from production iOS `Info.plist` builds (S-57).
+ * Applies Android network security (S-46), checks production APKs and strips
+ * dev URL schemes from the production iOS Info.plist (S-57).
  */
 export function withSecurityHardening(config, { isDevelopment = false } = {}) {
   let next = withAndroidManifest(config, (mod) => {
@@ -76,5 +100,5 @@ export function withSecurityHardening(config, { isDevelopment = false } = {}) {
     });
   }
 
-  return next;
+  return withApkSigningCheck(next);
 }

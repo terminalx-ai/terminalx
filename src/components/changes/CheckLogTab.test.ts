@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { handOffText, logSteps, parseRunLog } from "./CheckLogTab";
+import { plainLog } from "./AnsiLog";
+import { handOffText, logSteps, parseRunLog, plainLineLower } from "./CheckLogTab";
 
 it("reads gh's job, step and timestamp columns off each line, keeping the step", () => {
   const lines = parseRunLog("test\tSet up job\t2026-11-16T10:00:00.1234567Z Runner 2.320\ntest\tRun bun test\t2026-11-16T10:00:01Z ##[error]Process completed with exit code 1.\nplain line\n");
@@ -27,4 +28,17 @@ it("D6: resolves cloud check log summary without requiring local git commands", 
     text: "",
     truncated: false,
   });
+});
+
+it("strips ANSI, gh-escaped SGR, OSC links, and control chars identically to plainLog for Find", () => {
+  const samples = [
+    "plain ASCII line with Mixed Case 123",
+    "\x1b[31;1mERROR\x1b[0m ^[[32mPASSED^[[0m ordinary text",
+    "\x1b]52;c;YWJj\x07\x1b]8;;https://example.test\x1b\\LinkText\x1b]8;;\x1b\\\x1b[2J\x1b[38;5;196mRED\x1b[0m",
+    "control\x00chars\x07here\x7f and tabs\tkept",
+    "^[not-sgr stays literally",
+  ];
+  for (const sample of samples) {
+    expect(plainLineLower(sample)).toBe(plainLog(sample).toLowerCase());
+  }
 });

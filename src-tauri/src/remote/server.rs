@@ -3314,10 +3314,8 @@ impl WorkspaceRpc {
         let tab_id = required_str(params, "tabId")?;
         self.agents()?
             .ops
-            .tabs()
-            .into_iter()
-            .find(|tab| tab.tab_id == tab_id)
-            .map(|tab| (tab.session_id, tab.tab_id))
+            .tab_session_id(tab_id)
+            .map(|session_id| (session_id, tab_id.to_string()))
             .ok_or_else(|| RpcError::not_found("no such tab"))
     }
 
@@ -3326,7 +3324,7 @@ impl WorkspaceRpc {
         // One read of the tabs for every lease; a running turn keeps its
         // lease past the idle expiry.
         let sessions: HashMap<String, String> =
-            self.agents.get().map(|agents| agents.ops.tabs().into_iter().map(|tab| (tab.tab_id, tab.session_id)).collect()).unwrap_or_default();
+            self.agents.get().map(|agents| agents.ops.tab_sessions()).unwrap_or_default();
         let leases = self.collab.leases(now, &|tab_id| sessions.get(tab_id).is_some_and(|session| agents_busy(&self.agents, session, tab_id)));
         Ok(json!({ "you": self.you(peer), "participants": self.participants(), "leases": leases }))
     }
@@ -3494,9 +3492,7 @@ impl WorkspaceRpc {
                 let tab = self
                     .agents()?
                     .ops
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| tab.tab_id == tab_id)
+                    .tab(tab_id)
                     .ok_or_else(|| RpcError::not_found("no such terminal"))?;
                 if crate::session::pty_first(&tab.harness).is_none() {
                     return Err(RpcError::new("unavailable", "this agent does not run in a terminal"));

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { CircleCheck, CircleX, Copy, ExternalLink, Search } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,32 @@ import { bindingText, joinKeycaps } from "@/lib/shortcuts";
 import { useTheme } from "@/lib/theme";
 import { ansiSpans, plainLog } from "./AnsiLog";
 import { webUrl } from "./PrChecks";
+
+/** Fixed line height (px) matching `leading-[19px]` on `<pre>` for row virtualization. */
+export const CHECK_LOG_ROW_HEIGHT = 19;
+/** Logs above this line count render only the visible viewport slice plus overscan. */
+export const CHECK_LOG_VIRTUALIZE_THRESHOLD = 120;
+const CHECK_LOG_OVERSCAN = 20;
+const CHECK_LOG_PADDING_TOP = 12;
+const CHECK_LOG_TRUNCATED_BANNER_HEIGHT = 28;
+const FALLBACK_VIEWPORT_HEIGHT = 600;
+const EMPTY_MATCHES: number[] = [];
+const EMPTY_MATCH_SET = new Set<number>();
+
+const ESC_NOTATION = /\^\[(?=\[[\d;]*m)/g;
+const ANSI_CONTROLS = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)|\x1b[@-_]/g;
+const CTRL_CHARS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+const HAS_ESCAPE_OR_CTRL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\^\[/;
+
+/** Strips ANSI and control escapes to lowercase plain text matching `plainLog`, without allocating style spans. */
+export function plainLineLower(text: string): string {
+  if (!HAS_ESCAPE_OR_CTRL.test(text)) return text.toLowerCase();
+  return text
+    .replace(ESC_NOTATION, "\x1b")
+    .replace(ANSI_CONTROLS, "")
+    .replace(CTRL_CHARS, "")
+    .toLowerCase();
+}
 
 /** One line of `gh run view --log`: the step it belongs to and its text, without the job and timestamp columns. */
 export interface LogLine { step: string | null; text: string }
@@ -72,14 +98,25 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [query, setQuery] = useState("");
-  const [match, setMatch] = useState(0);
+  const [matchState, setMatchState] = useState<{ needle: string; mode: "failed" | "full"; index: number }>({
+    needle: "",
+    mode: failed ? "failed" : "full",
+    index: 0,
+  });
+  const [jumpNonce, setJumpNonce] = useState(0);
+  const [viewport, setViewport] = useState({ scrollRow: 0, height: FALLBACK_VIEWPORT_HEIGHT });
   const [notice, setNotice] = useState<string | null>(null);
   const [rerunning, setRerunning] = useState(false);
   const find = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  const searchIndexCache = useRef<{ lines: LogLine[]; lower: string[] } | null>(null);
   const keycaps = useShortcutKeycaps();
+  const { resolvedMode } = useTheme();
   const running = checkBucket(check.state) === "running";
-  const log = isCloud ? cloudCheckLogContent(check) : logs[mode];
+  const log = useMemo(
+    () => (isCloud ? cloudCheckLogContent(check) : logs[mode]),
+    [isCloud, check.summary, logs, mode],
+  );
 
   useEffect(() => {
     if (isCloud || !source || !visible || running || logs[mode]) return;
@@ -93,15 +130,100 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isCloud, source, check.prUrl, check.url, mode, visible, running, tick]);
 
-  const lines = useMemo(() => log ? parseRunLog(log.text) : [], [log]);
+  const lines = useMemo(() => (log?.text ? parseRunLog(log.text) : []), [log?.text]);
   const steps = useMemo(() => logSteps(lines), [lines]);
+  const spanCache = useMemo(
+    () => new Map<number, ReturnType<typeof ansiSpans>>(),
+    [lines, resolvedMode],
+  );
   const needle = query.trim().toLowerCase();
-  const matches = useMemo(() => needle ? lines.flatMap((line, index) => plainLog(line.text).toLowerCase().includes(needle) ? [index] : []) : [], [lines, needle]);
-  useEffect(() => { setMatch(0); }, [needle, mode]);
+  const matches = useMemo(() => {
+    if (!needle) return EMPTY_MATCHES;
+    let lower: string[];
+    if (searchIndexCache.current?.lines === lines) {
+      lower = searchIndexCache.current.lower;
+    } else {
+      lower = lines.map((line) => plainLineLower(line.text));
+      searchIndexCache.current = { lines, lower };
+    }
+    const found: number[] = [];
+    for (let index = 0; index < lower.length; index++) {
+      if (lower[index].includes(needle)) found.push(index);
+    }
+    return found;
+  }, [lines, needle]);
+  const matchSet = useMemo(() => (matches.length ? new Set(matches) : EMPTY_MATCH_SET), [matches]);
+  const match = matchState.needle === needle && matchState.mode === mode ? matchState.index : 0;
+  const activeMatchIndex = matches.length ? Math.min(match, matches.length - 1) : -1;
+  const activeMatchLine = activeMatchIndex >= 0 ? matches[activeMatchIndex] : -1;
+
+  const virtual = lines.length > CHECK_LOG_VIRTUALIZE_THRESHOLD;
+  const start = virtual
+    ? Math.max(0, Math.min(lines.length - 1, viewport.scrollRow - CHECK_LOG_OVERSCAN))
+    : 0;
+  const end = virtual
+    ? Math.min(lines.length, start + Math.ceil(viewport.height / CHECK_LOG_ROW_HEIGHT) + CHECK_LOG_OVERSCAN * 2)
+    : lines.length;
+  const topSpacerHeight = virtual ? start * CHECK_LOG_ROW_HEIGHT : 0;
+  const bottomSpacerHeight = virtual ? (lines.length - end) * CHECK_LOG_ROW_HEIGHT : 0;
+
+  const measureViewport = () => {
+    const scroller = body.current;
+    if (!scroller) return;
+    const bannerHeight = log?.truncated ? CHECK_LOG_TRUNCATED_BANNER_HEIGHT : 0;
+    const scrollRow = Math.floor(Math.max(0, scroller.scrollTop - bannerHeight - CHECK_LOG_PADDING_TOP) / CHECK_LOG_ROW_HEIGHT);
+    const height = scroller.clientHeight || FALLBACK_VIEWPORT_HEIGHT;
+    setViewport((previous) =>
+      previous.scrollRow === scrollRow && previous.height === height
+        ? previous
+        : { scrollRow, height },
+    );
+  };
+
   useEffect(() => {
-    if (!matches.length) return;
-    body.current?.querySelector(`[data-line="${matches[Math.min(match, matches.length - 1)]}"]`)?.scrollIntoView({ block: "center" });
-  }, [match, matches]);
+    const scroller = body.current;
+    if (!scroller || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measureViewport);
+    observer.observe(scroller);
+    measureViewport();
+    return () => observer.disconnect();
+    // Re-sync viewport offset if the truncated banner mounts or unmounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [log?.truncated]);
+
+  useLayoutEffect(() => {
+    const scroller = body.current;
+    if (scroller) scroller.scrollTop = 0;
+    setViewport((previous) => (previous.scrollRow === 0 ? previous : { ...previous, scrollRow: 0 }));
+  }, [lines]);
+
+  useLayoutEffect(() => {
+    if (activeMatchLine < 0) return;
+    const scroller = body.current;
+    if (!scroller) return;
+    if (virtual) {
+      const height = scroller.clientHeight || FALLBACK_VIEWPORT_HEIGHT;
+      const bannerHeight = log?.truncated ? CHECK_LOG_TRUNCATED_BANNER_HEIGHT : 0;
+      const totalHeight = bannerHeight + CHECK_LOG_PADDING_TOP * 2 + lines.length * CHECK_LOG_ROW_HEIGHT;
+      const maxScrollTop = Math.max(0, totalHeight - height);
+      const lineTop = bannerHeight + CHECK_LOG_PADDING_TOP + activeMatchLine * CHECK_LOG_ROW_HEIGHT;
+      const targetTop = Math.min(
+        maxScrollTop,
+        Math.max(0, Math.round(lineTop - height / 2 + CHECK_LOG_ROW_HEIGHT / 2)),
+      );
+      scroller.scrollTop = targetTop;
+      const scrollRow = Math.floor(Math.max(0, targetTop - bannerHeight - CHECK_LOG_PADDING_TOP) / CHECK_LOG_ROW_HEIGHT);
+      setViewport((previous) =>
+        previous.scrollRow === scrollRow && previous.height === height
+          ? previous
+          : { scrollRow, height },
+      );
+    }
+    const row = scroller.querySelector(`[data-line="${activeMatchLine}"]`);
+    if (row && typeof row.scrollIntoView === "function") {
+      row.scrollIntoView({ block: "center" });
+    }
+  }, [activeMatchLine, jumpNonce, lines.length, log?.truncated, virtual]);
 
   const ms = checkDurationMs(check, Date.now());
   const said = [
@@ -160,26 +282,56 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
         <Search className="size-3 shrink-0" aria-hidden />
         <input ref={find} value={query} onChange={(event) => setQuery(event.target.value)} spellCheck={false} placeholder="Find in log" aria-label="Find in log"
           onKeyDown={(event) => {
-            if (event.key === "Enter" && matches.length) { event.preventDefault(); setMatch((n) => (n + (event.shiftKey ? matches.length - 1 : 1)) % matches.length); }
+            if (event.key === "Enter" && matches.length) {
+              event.preventDefault();
+              setMatchState((previous) => {
+                const current = previous.needle === needle && previous.mode === mode ? previous.index : 0;
+                return {
+                  needle,
+                  mode,
+                  index: (current + (event.shiftKey ? matches.length - 1 : 1)) % matches.length,
+                };
+              });
+              setJumpNonce((n) => n + 1);
+            }
             if (event.key === "Escape") setQuery("");
           }}
           className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint" />
-        {needle ? <span className="shrink-0 tabular-nums" aria-live="polite">{matches.length ? `${Math.min(match, matches.length - 1) + 1}/${matches.length}` : "0"}</span>
+        {needle ? <span className="shrink-0 tabular-nums" aria-live="polite">{matches.length ? `${activeMatchIndex + 1}/${matches.length}` : "0"}</span>
           : <kbd className="shrink-0 rounded border border-border px-1 font-mono text-xs leading-4">{bindingText("mod+f")}</kbd>}
       </label>
     </div>
     {notice && <p role="status" className="shrink-0 px-3 py-1.5 text-xs text-muted-foreground">{notice}</p>}
-    <div ref={body} className="min-h-0 flex-1 overflow-auto bg-terminal scrollbar-thin" data-testid="check-log-body">
+    <div ref={body} onScroll={virtual ? measureViewport : undefined} className="min-h-0 flex-1 overflow-auto bg-terminal scrollbar-thin" data-testid="check-log-body">
       {running ? <p className="p-3 text-xs text-muted-foreground">This check is still running. Its log shows here once it finishes.</p>
         : error ? <div role="alert" className="flex items-center gap-2 p-3 text-xs text-destructive">{error}<Button size="sm" variant="outline" onClick={() => setTick((n) => n + 1)}>Retry</Button></div>
         : !log ? <p role="status" className="tx-late p-3 text-xs text-muted-foreground">Loading the log…</p>
         : !log.text ? <p className="p-3 text-xs text-muted-foreground">{isCloud ? "Full run logs for cloud VMs open on GitHub." : "GitHub has no log output for this check. Open it on GitHub for details."}</p>
         : <>
           {log.truncated && <p className="px-3 pt-2 text-xs text-muted-foreground">Showing the last 256 KB. Open on GitHub for the whole log.</p>}
-          <pre tabIndex={0} aria-label="Check log" className="p-3 font-mono text-xs leading-[19px] whitespace-pre text-foreground select-text">
-            {lines.map((line, index) => <div key={index} data-line={index} className={cn(matches[Math.min(match, matches.length - 1)] === index && "bg-warning/15")}>
-              <LogText text={line.text} needle={needle} />{"\n"}
-            </div>)}
+          <pre tabIndex={0} aria-label="Check log" className="min-w-fit p-3 font-mono text-xs leading-[19px] whitespace-pre text-foreground select-text">
+            {topSpacerHeight > 0 && <div aria-hidden="true" style={{ height: topSpacerHeight }} />}
+            {Array.from({ length: end - start }, (_, offset) => {
+              const index = start + offset;
+              const text = lines[index].text;
+              let spans = spanCache.get(index);
+              if (!spans) {
+                spans = ansiSpans(text, resolvedMode);
+                spanCache.set(index, spans);
+              }
+              return (
+                <LogLineRow
+                  key={index}
+                  index={index}
+                  text={text}
+                  spans={spans}
+                  needle={matchSet.has(index) ? needle : ""}
+                  active={activeMatchLine === index}
+                  fixedHeight={virtual}
+                />
+              );
+            })}
+            {bottomSpacerHeight > 0 && <div aria-hidden="true" style={{ height: bottomSpacerHeight }} />}
           </pre>
         </>}
     </div>
@@ -197,14 +349,45 @@ function Segment({ selected, onSelect, children }: { selected: boolean; onSelect
     className={cn("flex h-6 items-center rounded-[5px] px-2 text-xs whitespace-nowrap", selected ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:text-foreground")}>{children}</button>;
 }
 
-/** A log line in its terminal colours, with what Find in log looks for marked. */
-function LogText({ text, needle }: { text: string; needle: string }) {
-  const { resolvedMode } = useTheme();
-  const spans = useMemo(() => ansiSpans(text, resolvedMode), [text, resolvedMode]);
+/** A memoized log line in its terminal colours, with what Find in log looks for marked. */
+const LogLineRow = memo(function LogLineRow({
+  index,
+  text,
+  spans,
+  needle,
+  active,
+  fixedHeight,
+}: {
+  index: number;
+  text: string;
+  spans: readonly { text: string; style: CSSProperties }[];
+  needle: string;
+  active: boolean;
+  fixedHeight: boolean;
+}) {
   // GitHub's own markers: a group's title faint, an error red.
-  const marker: CSSProperties | undefined = /^##\[error\]/.test(text) ? { color: "var(--color-destructive, #fa686a)" } : /^##\[(group|endgroup)\]/.test(text) ? { opacity: 0.6 } : undefined;
-  return <span style={marker}>{spans.map((span, i) => <span key={i} style={span.style}>{needle ? highlight(span.text, needle) : span.text}</span>)}</span>;
-}
+  const marker: CSSProperties | undefined = /^##\[error\]/.test(text)
+    ? { color: "var(--color-destructive, #fa686a)" }
+    : /^##\[(group|endgroup)\]/.test(text)
+      ? { opacity: 0.6 }
+      : undefined;
+  return (
+    <div
+      data-line={index}
+      style={fixedHeight ? { height: CHECK_LOG_ROW_HEIGHT } : undefined}
+      className={cn(active && "bg-warning/15")}
+    >
+      <span style={marker}>
+        {spans.map((span, i) => (
+          <span key={i} style={span.style}>
+            {needle ? highlight(span.text, needle) : span.text}
+          </span>
+        ))}
+      </span>
+      {"\n"}
+    </div>
+  );
+});
 
 function highlight(text: string, needle: string): ReactNode {
   const lower = text.toLowerCase();

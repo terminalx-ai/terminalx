@@ -1,8 +1,9 @@
 //! Session PR identities, independent of the session index and checkout lifetime.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, Result};
@@ -64,6 +65,79 @@ fn merge_request_identity(url: &url::Url, parts: &[&str]) -> Option<String> {
 type Associations = BTreeMap<String, BTreeMap<String, Association>>;
 type Withdrawals = BTreeMap<String, BTreeSet<String>>;
 
+const MAX_CACHED_PATHS: usize = 64;
+
+/// `FileStamp`-validated in-process cache for small JSON stores so repeated
+/// refreshes avoid re-reading and re-parsing unchanged files on disk while
+/// immediately invalidating on external edits, replacements, or deletions.
+struct JsonFileCache<T> {
+    entries: Mutex<HashMap<PathBuf, (crate::store::FileStamp, Arc<T>)>>,
+}
+
+impl<T> JsonFileCache<T> {
+    fn new() -> Self {
+        Self { entries: Mutex::new(HashMap::new()) }
+    }
+
+    fn read_cached(&self, path: &Path) -> Result<Option<Arc<T>>>
+    where
+        T: serde::de::DeserializeOwned,
+    {
+        let Some(stamp) = crate::store::file_stamp(path)? else {
+            self.invalidate(path);
+            return Ok(None);
+        };
+        {
+            let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_stamp, cached)) = entries.get(path) {
+                if *cached_stamp == stamp {
+                    return Ok(Some(Arc::clone(cached)));
+                }
+            }
+        }
+        let parsed: Option<T> = match crate::store::read_json(path) {
+            Ok(value) => value,
+            Err(error) => {
+                self.invalidate(path);
+                return Err(error);
+            }
+        };
+        let Some(value) = parsed else {
+            self.invalidate(path);
+            return Ok(None);
+        };
+        let arc = Arc::new(value);
+        if crate::store::file_stamp(path).ok().flatten() == Some(stamp) {
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if entries.len() >= MAX_CACHED_PATHS && !entries.contains_key(path) {
+                entries.clear();
+            }
+            entries.insert(path.to_path_buf(), (stamp, Arc::clone(&arc)));
+        }
+        Ok(Some(arc))
+    }
+
+    fn store_written(&self, path: &Path, value: Arc<T>) {
+        match crate::store::file_stamp(path) {
+            Ok(Some(stamp)) => {
+                let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                if entries.len() >= MAX_CACHED_PATHS && !entries.contains_key(path) {
+                    entries.clear();
+                }
+                entries.insert(path.to_path_buf(), (stamp, value));
+            }
+            Ok(None) | Err(_) => self.invalidate(path),
+        }
+    }
+
+    fn invalidate(&self, path: &Path) {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+    }
+}
+
+static ASSOCIATIONS_CACHE: LazyLock<JsonFileCache<Associations>> = LazyLock::new(JsonFileCache::new);
+static JOURNAL_INDEX_CACHE: LazyLock<JsonFileCache<JournalIndex>> = LazyLock::new(JsonFileCache::new);
+
 fn withdrawals_path(path: &Path) -> std::path::PathBuf {
     path.with_file_name("session-pr-withdrawals.json")
 }
@@ -102,11 +176,38 @@ fn update(path: &Path, session: &str, additions: Vec<Association>) -> Result<Vec
 fn update_with(path: &Path, session: &str, additions: Vec<Association>, canonical: fn(&str) -> Result<String>) -> Result<Vec<Association>> {
     if session.is_empty() { bail!("A session is required to associate a pull request"); }
     transaction(path, || {
-        let mut all: Associations = crate::store::read_json(path)?.unwrap_or_default();
-        let changed = merge(&mut all, session, additions, canonical)?;
-        if changed { crate::store::write_json(path, &all)?; }
+        let mut all = ASSOCIATIONS_CACHE.read_cached(path)?.unwrap_or_else(|| Arc::new(Associations::new()));
+        if !additions.is_empty() && needs_merge(&all, session, &additions, canonical)? {
+            let changed = merge(Arc::make_mut(&mut all), session, additions, canonical)?;
+            if changed {
+                crate::store::write_json(path, &*all)?;
+                ASSOCIATIONS_CACHE.store_written(path, Arc::clone(&all));
+            }
+        }
         Ok(all.get(session).into_iter().flat_map(|entries| entries.values().cloned()).collect())
     })
+}
+
+fn needs_merge(all: &Associations, session: &str, additions: &[Association], canonical: fn(&str) -> Result<String>) -> Result<bool> {
+    let saved = all.get(session);
+    for entry in additions {
+        let url = canonical(&entry.url)?;
+        if url.rsplit('/').next().and_then(|n| n.parse::<u64>().ok()) != Some(entry.number) {
+            bail!("Pull request number does not match its URL");
+        }
+        match saved.and_then(|rows| rows.get(&url)) {
+            None => return Ok(true),
+            Some(existing) => {
+                if matches!((&existing.scope, &entry.scope),
+                    (Scope::Cloud { workspace: old, repo: old_repo }, Scope::Cloud { workspace, repo })
+                    if old == workspace && !repo.is_empty() && old_repo != repo)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn merge(all: &mut Associations, session: &str, additions: Vec<Association>, canonical: fn(&str) -> Result<String>) -> Result<bool> {
@@ -160,7 +261,7 @@ pub fn reconcile_existing(session: &str, cwd: &Path, url: &str, head: &str) -> R
     entry.linked = true;
     let path = registry()?;
     transaction(&path, || {
-        let mut all: Associations = crate::store::read_json(&path)?.unwrap_or_default();
+        let mut all = ASSOCIATIONS_CACHE.read_cached(&path)?.unwrap_or_else(|| Arc::new(Associations::new()));
         if all.get(session).is_some_and(|rows| rows.contains_key(&entry.url)) {
             return Ok(true);
         }
@@ -172,8 +273,9 @@ pub fn reconcile_existing(session: &str, cwd: &Path, url: &str, head: &str) -> R
         if withdrawals.get(session).is_some_and(|urls| urls.contains(&entry.url)) {
             return Ok(false);
         }
-        if merge(&mut all, session, vec![entry], identity)? {
-            crate::store::write_json(&path, &all)?;
+        if merge(Arc::make_mut(&mut all), session, vec![entry], identity)? {
+            crate::store::write_json(&path, &*all)?;
+            ASSOCIATIONS_CACHE.store_written(&path, all);
         }
         Ok(true)
     })
@@ -268,7 +370,7 @@ fn creates_pr(command: &str) -> bool {
 /// Persist scan positions and in-flight creation calls, including across restarts.
 /// Journals are append-only. A replacement/truncation starts a new stream while
 /// previously recorded ownership survives journal pruning.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 struct JournalCursor {
     offset: u64,
     #[serde(default)]
@@ -286,6 +388,15 @@ fn file_id(metadata: &std::fs::Metadata) -> String {
     }
     #[cfg(not(unix))]
     { format!("{:?}", metadata.created().ok()) }
+}
+
+fn journal_unchanged(path: &Path, cursor: &JournalCursor) -> Result<bool> {
+    let metadata = std::fs::metadata(path)?;
+    let id = file_id(&metadata);
+    Ok(cursor.file_id == id
+        && cursor.offset <= metadata.len()
+        && cursor.observed_len <= metadata.len()
+        && (cursor.offset == metadata.len() || cursor.observed_len == metadata.len()))
 }
 
 fn read_new_events(path: &Path, cursor: &mut JournalCursor, session: &str, cwd: &str, found: &mut Vec<Association>) -> Result<(u64, bool)> {
@@ -343,8 +454,15 @@ fn refresh(
             for session in sessions {
                 if session.is_empty() { bail!("A session is required to associate a pull request"); }
             }
-            let all: Associations = crate::store::read_json(&path)?.unwrap_or_default();
-            let rows = sessions.iter().map(|id| (id.clone(), all.get(id).into_iter().flat_map(|entries| entries.values().cloned()).collect())).collect();
+            let all = ASSOCIATIONS_CACHE.read_cached(&path)?;
+            let rows = sessions.iter().map(|id| {
+                let entries = all.as_deref()
+                    .and_then(|map| map.get(id))
+                    .into_iter()
+                    .flat_map(|entries| entries.values().cloned())
+                    .collect();
+                (id.clone(), entries)
+            }).collect();
             Ok((rows, 0))
         });
     }
@@ -366,9 +484,13 @@ fn refresh_locked(
 ) -> Result<(BTreeMap<String, Vec<Association>>, u64)> {
     let path = root.join("session-pr-associations.json");
     let index_path = root.join("session-pr-journal-index-v1.json");
-    let mut all: Associations = crate::store::read_json(&path)?.unwrap_or_default();
+    let mut all = ASSOCIATIONS_CACHE.read_cached(&path)?.unwrap_or_else(|| Arc::new(Associations::new()));
     let local = sessions.iter().any(|session| !remote_session(session));
-    let mut index: JournalIndex = if local { crate::store::read_json(&index_path)?.unwrap_or_default() } else { BTreeMap::new() };
+    let mut index = if local {
+        JOURNAL_INDEX_CACHE.read_cached(&index_path)?.unwrap_or_else(|| Arc::new(JournalIndex::new()))
+    } else {
+        Arc::new(JournalIndex::new())
+    };
     let mut index_dirty = false;
     // As before, missing/unreadable session metadata only prevents journal
     // discovery. It must not hide ownership retained in the separate cache.
@@ -407,23 +529,39 @@ fn refresh_locked(
                         let path = entry.path();
                         if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") { continue; }
                         let file_name = entry.file_name().to_string_lossy().into_owned();
-                        let session_cursors = index.entry(session.clone()).or_default();
-                        let existed = session_cursors.contains_key(&file_name);
-                        let cursor = session_cursors.entry(file_name).or_default();
-                        let (read_bytes, cursor_dirty) = read_new_events(&path, cursor, session, cwd, &mut found)?;
-                        bytes += read_bytes;
-                        index_dirty |= !existed || cursor_dirty;
+                        let unchanged = index
+                            .get(session)
+                            .and_then(|cursors| cursors.get(&file_name))
+                            .map(|cursor| journal_unchanged(&path, cursor))
+                            .transpose()?
+                            .unwrap_or(false);
+                        if !unchanged {
+                            let session_cursors = Arc::make_mut(&mut index).entry(session.clone()).or_default();
+                            let existed = session_cursors.contains_key(&file_name);
+                            let cursor = session_cursors.entry(file_name).or_default();
+                            let (read_bytes, cursor_dirty) = read_new_events(&path, cursor, session, cwd, &mut found)?;
+                            bytes += read_bytes;
+                            index_dirty |= !existed || cursor_dirty;
+                        }
                     }
                 }
             }
             found.extend(pipeline_rows.remove(session).unwrap_or_default());
         }
-        changed |= merge(&mut all, session, found, identity)?;
+        if !found.is_empty() && needs_merge(&all, session, &found, identity)? {
+            changed |= merge(Arc::make_mut(&mut all), session, found, identity)?;
+        }
     }
     // Write identities before advancing checkpoints: a crash can repeat evidence,
     // but can never skip a creation that has not yet been saved.
-    if changed { crate::store::write_json(&path, &all)?; }
-    if index_dirty { crate::store::write_json(&index_path, &index)?; }
+    if changed {
+        crate::store::write_json(&path, &*all)?;
+        ASSOCIATIONS_CACHE.store_written(&path, Arc::clone(&all));
+    }
+    if index_dirty {
+        crate::store::write_json(&index_path, &*index)?;
+        JOURNAL_INDEX_CACHE.store_written(&index_path, index);
+    }
     let rows = sessions.iter().map(|id| (id.clone(), all.get(id).into_iter().flat_map(|entries| entries.values().cloned()).collect())).collect();
     Ok((rows, bytes))
 }
@@ -440,17 +578,33 @@ pub(crate) fn prune_sessions(deleted: &[String]) -> Result<usize> {
     if drop_set.is_empty() { return Ok(0); }
     transaction(&path, || {
         let mut pruned = 0usize;
-        if let Some(mut all) = crate::store::read_json::<Associations>(&path)? {
-            let before = all.len();
-            all.retain(|id, _| !drop_set.contains(id.as_str()));
-            let removed = before - all.len();
-            if removed > 0 { crate::store::write_json(&path, &all)?; pruned += removed; }
+        if let Some(all) = ASSOCIATIONS_CACHE.read_cached(&path)? {
+            if all.keys().any(|id| drop_set.contains(id.as_str())) {
+                let mut next = (*all).clone();
+                let before = next.len();
+                next.retain(|id, _| !drop_set.contains(id.as_str()));
+                let removed = before - next.len();
+                if removed > 0 {
+                    let next = Arc::new(next);
+                    crate::store::write_json(&path, &*next)?;
+                    ASSOCIATIONS_CACHE.store_written(&path, next);
+                    pruned += removed;
+                }
+            }
         }
-        if let Some(mut index) = crate::store::read_json::<JournalIndex>(&index_path)? {
-            let before = index.len();
-            index.retain(|id, _| !drop_set.contains(id.as_str()));
-            let removed = before - index.len();
-            if removed > 0 { crate::store::write_json(&index_path, &index)?; pruned += removed; }
+        if let Some(index) = JOURNAL_INDEX_CACHE.read_cached(&index_path)? {
+            if index.keys().any(|id| drop_set.contains(id.as_str())) {
+                let mut next = (*index).clone();
+                let before = next.len();
+                next.retain(|id, _| !drop_set.contains(id.as_str()));
+                let removed = before - next.len();
+                if removed > 0 {
+                    let next = Arc::new(next);
+                    crate::store::write_json(&index_path, &*next)?;
+                    JOURNAL_INDEX_CACHE.store_written(&index_path, next);
+                    pruned += removed;
+                }
+            }
         }
         if let Some(mut withdrawals) = crate::store::read_json::<Withdrawals>(&w_path)? {
             let before = withdrawals.len();
@@ -479,22 +633,32 @@ fn prune_deleted_in(root: &Path, live: &BTreeSet<String>) -> Result<usize> {
         let mut pruned = 0usize;
         let keep = |id: &String| remote_session(id) || live.contains(id);
 
-        if let Some(mut all) = crate::store::read_json::<Associations>(&path)? {
-            let before = all.len();
-            all.retain(|id, _| keep(id));
-            let removed = before - all.len();
-            if removed > 0 {
-                crate::store::write_json(&path, &all)?;
-                pruned += removed;
+        if let Some(all) = ASSOCIATIONS_CACHE.read_cached(&path)? {
+            if all.keys().any(|id| !keep(id)) {
+                let mut next = (*all).clone();
+                let before = next.len();
+                next.retain(|id, _| keep(id));
+                let removed = before - next.len();
+                if removed > 0 {
+                    let next = Arc::new(next);
+                    crate::store::write_json(&path, &*next)?;
+                    ASSOCIATIONS_CACHE.store_written(&path, next);
+                    pruned += removed;
+                }
             }
         }
-        if let Some(mut index) = crate::store::read_json::<JournalIndex>(&index_path)? {
-            let before = index.len();
-            index.retain(|id, _| keep(id));
-            let removed = before - index.len();
-            if removed > 0 {
-                crate::store::write_json(&index_path, &index)?;
-                pruned += removed;
+        if let Some(index) = JOURNAL_INDEX_CACHE.read_cached(&index_path)? {
+            if index.keys().any(|id| !keep(id)) {
+                let mut next = (*index).clone();
+                let before = next.len();
+                next.retain(|id, _| keep(id));
+                let removed = before - next.len();
+                if removed > 0 {
+                    let next = Arc::new(next);
+                    crate::store::write_json(&index_path, &*next)?;
+                    JOURNAL_INDEX_CACHE.store_written(&index_path, next);
+                    pruned += removed;
+                }
             }
         }
         if let Some(mut withdrawals) = crate::store::read_json::<Withdrawals>(&w_path)? {
@@ -511,7 +675,9 @@ fn prune_deleted_in(root: &Path, live: &BTreeSet<String>) -> Result<usize> {
 }
 
 fn load_cwds() -> Result<BTreeMap<String, String>> {
-    Ok(crate::store::index::load()?.into_iter().map(|session| (session.id, session.cwd)).collect())
+    crate::store::index::with_cached_sessions(|_, _, _, sessions| {
+        Ok(sessions.iter().map(|session| (session.id.clone(), session.cwd.clone())).collect())
+    })
 }
 
 pub fn for_sessions(sessions: &[String]) -> Result<BTreeMap<String, Vec<Association>>> {
@@ -550,17 +716,18 @@ fn link_in<F: Fn(&str) -> bool>(path: &Path, session: &str, mut entry: Associati
     if !matches!(entry.scope, Scope::Local { .. }) { bail!("{}", crate::platform_profile::localize("Only a session on this Mac can link a pull request")); }
     entry.linked = true;
     transaction(path, || {
-        let mut all: Associations = crate::store::read_json(path)?.unwrap_or_default();
+        let mut all = ASSOCIATIONS_CACHE.read_cached(path)?.unwrap_or_else(|| Arc::new(Associations::new()));
         // One session shows a pull request at a time; the dialog says which
         // rows are taken, and this refuses a race between two windows.
         if assigned_elsewhere(&all, session, &entry.url, &load_live()?) {
             bail!("#{} is linked to another session", entry.number);
         }
-        let saved = all.entry(session.to_string()).or_default();
         // Already this session's own (it opened it): nothing to add.
-        if !saved.contains_key(&entry.url) {
+        if !all.get(session).is_some_and(|saved| saved.contains_key(&entry.url)) {
+            let saved = Arc::make_mut(&mut all).entry(session.to_string()).or_default();
             saved.insert(entry.url.clone(), entry);
-            crate::store::write_json(path, &all)?;
+            crate::store::write_json(path, &*all)?;
+            ASSOCIATIONS_CACHE.store_written(path, Arc::clone(&all));
         }
         Ok(all.get(session).into_iter().flat_map(|entries| entries.values().cloned()).collect())
     })
@@ -569,9 +736,9 @@ fn link_in<F: Fn(&str) -> bool>(path: &Path, session: &str, mut entry: Associati
 fn unlink_in(path: &Path, session: &str, url: &str) -> Result<Vec<Association>> {
     let url = identity(url)?;
     transaction(path, || {
-        let mut all: Associations = crate::store::read_json(path)?.unwrap_or_default();
-        let Some(entries) = all.get_mut(session) else { return Ok(vec![]) };
-        match entries.get(&url) {
+        let mut all = ASSOCIATIONS_CACHE.read_cached(path)?.unwrap_or_else(|| Arc::new(Associations::new()));
+        let Some(existing) = all.get(session) else { return Ok(vec![]) };
+        match existing.get(&url) {
             None => {}
             Some(entry) if !entry.linked => bail!("This session opened #{}; only a linked pull request can be unlinked", entry.number),
             Some(_) => {
@@ -582,9 +749,13 @@ fn unlink_in(path: &Path, session: &str, url: &str) -> Result<Vec<Association>> 
                 if withdrawn.entry(session.into()).or_default().insert(url.clone()) {
                     crate::store::write_json(&withdrawals, &withdrawn)?;
                 }
-                entries.remove(&url);
-                if entries.is_empty() { all.remove(session); }
-                crate::store::write_json(path, &all)?;
+                let map = Arc::make_mut(&mut all);
+                if let Some(entries) = map.get_mut(session) {
+                    entries.remove(&url);
+                    if entries.is_empty() { map.remove(session); }
+                }
+                crate::store::write_json(path, &*all)?;
+                ASSOCIATIONS_CACHE.store_written(path, Arc::clone(&all));
             }
         }
         Ok(all.get(session).into_iter().flat_map(|entries| entries.values().cloned()).collect())
@@ -592,7 +763,9 @@ fn unlink_in(path: &Path, session: &str, url: &str) -> Result<Vec<Association>> 
 }
 
 fn live_sessions() -> Result<BTreeSet<String>> {
-    Ok(crate::store::index::load()?.into_iter().map(|session| session.id).collect())
+    crate::store::index::with_cached_sessions(|_, _, _, sessions| {
+        Ok(sessions.iter().map(|session| session.id.clone()).collect())
+    })
 }
 
 fn registry() -> Result<std::path::PathBuf> {
@@ -618,7 +791,7 @@ pub fn linked_elsewhere(session: &str, urls: &[String]) -> Result<BTreeMap<Strin
     let urls: BTreeSet<String> = urls.iter().filter_map(|url| identity(url).ok()).collect();
     let live = live_sessions()?;
     read_transaction(&path, || {
-        let all: Associations = crate::store::read_json(&path)?.unwrap_or_default();
+        let all = ASSOCIATIONS_CACHE.read_cached(&path)?.unwrap_or_else(|| Arc::new(Associations::new()));
         Ok(others_with(&all, session, &urls, &|id| live.contains(id)))
     })
 }
@@ -1032,5 +1205,80 @@ mod tests {
         assert!(idx.contains_key("alive") && !idx.contains_key("deleted"));
         let withdrawals: Withdrawals = crate::store::read_json(&w_path).unwrap().unwrap();
         assert!(!withdrawals.contains_key("deleted"));
+    }
+
+    #[test]
+    fn batched_refresh_matches_per_session_across_missing_multiple_linked_and_remote_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session-pr-associations.json");
+        update(&path, "multi", vec![entry("api", 1, "b1"), entry("api", 2, "b1")]).unwrap();
+        link_in(&path, "multi", linked(3, "other"), || Ok(|_: &str| true)).unwrap();
+        update(&path, "cloud:org:ws:remote", vec![entry("api", 4, "b4")]).unwrap();
+        let journal_dir = dir.path().join("sessions/from-journal");
+        std::fs::create_dir_all(&journal_dir).unwrap();
+        crate::store::append_line(&journal_dir.join("tab.jsonl"), &start("from-journal")).unwrap();
+        crate::store::append_line(&journal_dir.join("tab.jsonl"), &completed("from-journal", 5)).unwrap();
+
+        let ids: Vec<String> = vec![
+            "multi".into(),
+            "missing".into(),
+            "from-journal".into(),
+            "cloud:org:ws:remote".into(),
+        ];
+        let cwds = BTreeMap::from([
+            ("multi".into(), "/wt/multi".into()),
+            ("from-journal".into(), "/wt/journal".into()),
+        ]);
+
+        let (batched, _) = refresh(dir.path(), &ids, || Ok(cwds.clone()), || Ok(vec![]), BTreeMap::new()).unwrap();
+        for id in &ids {
+            let (single, _) = refresh(dir.path(), std::slice::from_ref(id), || Ok(cwds.clone()), || Ok(vec![]), BTreeMap::new()).unwrap();
+            let batch_urls: Vec<(&str, bool)> = batched[id].iter().map(|a| (a.url.as_str(), a.linked)).collect();
+            let single_urls: Vec<(&str, bool)> = single[id].iter().map(|a| (a.url.as_str(), a.linked)).collect();
+            assert_eq!(batch_urls, single_urls, "session {id} mismatch");
+        }
+        assert_eq!(batched["multi"].len(), 3);
+        assert!(batched["missing"].is_empty());
+        assert_eq!(batched["from-journal"].len(), 1);
+        assert_eq!(batched["from-journal"][0].number, 5);
+        assert_eq!(batched["cloud:org:ws:remote"].len(), 1);
+    }
+
+    #[test]
+    fn file_stamp_cache_invalidates_on_external_edit_truncation_corruption_and_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session-pr-associations.json");
+        update(&path, "one", vec![entry("api", 1, "b1")]).unwrap();
+
+        // Warm the cache.
+        let (rows, _) = refresh(dir.path(), &["one".into()], || Ok(BTreeMap::new()), || Ok(vec![]), BTreeMap::new()).unwrap();
+        assert_eq!(rows["one"].iter().map(|a| a.number).collect::<Vec<_>>(), vec![1]);
+
+        // External atomic replacement adding a second PR must invalidate the cache immediately.
+        let mut external: Associations = crate::store::read_json(&path).unwrap().unwrap();
+        let added = entry("api", 2, "b1");
+        external.entry("one".into()).or_default().insert(added.url.clone(), added);
+        crate::store::write_json(&path, &external).unwrap();
+        let (rows, _) = refresh(dir.path(), &["one".into()], || Ok(BTreeMap::new()), || Ok(vec![]), BTreeMap::new()).unwrap();
+        assert_eq!(rows["one"].iter().map(|a| a.number).collect::<Vec<_>>(), vec![1, 2]);
+
+        // External truncation to empty JSON object clears cached results.
+        crate::store::write_atomic(&path, b"{}").unwrap();
+        let (rows, _) = refresh(dir.path(), &["one".into()], || Ok(BTreeMap::new()), || Ok(vec![]), BTreeMap::new()).unwrap();
+        assert!(rows["one"].is_empty());
+
+        // External corruption returns an error instead of stale cache data.
+        crate::store::write_atomic(&path, b"{not-valid-json").unwrap();
+        assert!(refresh(dir.path(), &["one".into()], || Ok(BTreeMap::new()), || Ok(vec![]), BTreeMap::new()).is_err());
+
+        // Repairing the file recovers cleanly.
+        crate::store::write_json(&path, &external).unwrap();
+        let (rows, _) = refresh(dir.path(), &["one".into()], || Ok(BTreeMap::new()), || Ok(vec![]), BTreeMap::new()).unwrap();
+        assert_eq!(rows["one"].len(), 2);
+
+        // External deletion returns empty associations rather than stale cache data.
+        std::fs::remove_file(&path).unwrap();
+        let (rows, _) = refresh(dir.path(), &["one".into()], || Ok(BTreeMap::new()), || Ok(vec![]), BTreeMap::new()).unwrap();
+        assert!(rows["one"].is_empty());
     }
 }

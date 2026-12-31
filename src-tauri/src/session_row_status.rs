@@ -19,8 +19,12 @@ struct Cache {
     wanted: BTreeMap<String, BTreeMap<String, (String, Instant)>>,
     /// Project -> workspace folders whose work state is wanted, and when last asked for.
     wanted_work: BTreeMap<String, BTreeMap<String, Instant>>,
-    /// Tabs last observed in-progress, so turn completion triggers an immediate refresh.
-    active_tabs: HashSet<String>,
+    /// Tabs last observed in-progress -> optional (project_key, cwd) to scope turn-end refresh.
+    active_tabs: HashMap<String, Option<(String, String)>>,
+    /// Project -> workspace folders whose owning tab just finished a turn.
+    dirty_work: BTreeMap<String, BTreeSet<String>>,
+    /// A tab finished a turn and needs an immediate background-process scan.
+    dirty_background: bool,
     background: HashSet<String>,
     background_at: Option<Instant>,
     busy: bool,
@@ -36,9 +40,11 @@ struct ProjectStatus {
     local: Option<LocalRefs>,
     local_at: Instant,
     associations: HashMap<String, Vec<String>>,
+    /// Pre-computed branch -> serialized `branchStatus` JSON across observed sessions.
+    branch_status: HashMap<String, Value>,
     prs: Option<HashMap<String, RowPr>>,
-    /// Workspace folder -> "uncommitted", "committed" or "none", read with `local`.
-    work: HashMap<String, &'static str>,
+    /// Workspace folder -> ("uncommitted" | "committed" | "none", checked_at), read with `local`.
+    work: HashMap<String, (&'static str, Instant)>,
 }
 #[derive(Clone, Default)]
 struct LocalRefs { heads: HashMap<String, String>, default: Option<String> }
@@ -49,7 +55,7 @@ impl LocalRefs {
 trait Source: Clone + Send + 'static {
     fn background(&self) -> HashSet<String>;
     fn refs(&self, path: &Path) -> anyhow::Result<LocalRefs>;
-    fn associations(&self, session: &str) -> anyhow::Result<Vec<String>>;
+    fn associations_batch(&self, sessions: &[String]) -> anyhow::Result<HashMap<String, Vec<String>>>;
     fn poll(&self, path: &Path, urls: &[String]) -> Poll;
     /// What a workspace holds: uncommitted changes, commits `default` lacks, or neither. None when unreadable.
     fn work(&self, cwd: &Path, default: Option<&str>) -> Option<&'static str>;
@@ -82,8 +88,12 @@ impl Source for LiveSource {
         let text = crate::git::run_bounded(path, &["for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)", "refs/heads/", "refs/remotes/origin/HEAD"], Duration::from_secs(10)).map_err(|error| anyhow::anyhow!("read local branch tips: {error:?}"))?;
         Ok(parse_refs(&text))
     }
-    fn associations(&self, session: &str) -> anyhow::Result<Vec<String>> {
-        Ok(crate::pr_associations::for_session(session, vec![])?.into_iter().map(|a| a.url).collect())
+    fn associations_batch(&self, sessions: &[String]) -> anyhow::Result<HashMap<String, Vec<String>>> {
+        if sessions.is_empty() { return Ok(HashMap::new()); }
+        Ok(crate::pr_associations::for_sessions(sessions)?
+            .into_iter()
+            .map(|(id, list)| (id, list.into_iter().map(|a| a.url).collect()))
+            .collect())
     }
     fn poll(&self, path: &Path, urls: &[String]) -> Poll { crate::github::rows::poll(path, urls) }
     fn work(&self, cwd: &Path, default: Option<&str>) -> Option<&'static str> { workspace_work(cwd, default) }
@@ -147,23 +157,33 @@ impl SessionManager {
             if let Some(branch) = &session.branch { projects.entry(key.clone()).or_default().insert(session.id.clone(), branch.clone()); }
             if !shared.contains(&session.id) { folders.entry(key.clone()).or_default().insert(session.cwd.clone()); }
         }
-        let mut now_active = HashSet::new();
-        for (session, _) in &mine {
-            for tab in &session.tabs {
-                let tab_key = key_of(&session.id, &tab.id);
-                let status = self.tabs.lock().unwrap().get(&tab_key).map(|rt| rt.lock().unwrap().status).unwrap_or(tab.status);
-                if matches!(status, TabStatus::InProgress | TabStatus::Waiting) {
-                    now_active.insert(tab_key);
+        // Snapshot all referenced live runtimes under a single map lock so we do
+        // not re-lock `self.tabs` twice per tab across large session lists.
+        let tab_runtimes: HashMap<String, Arc<Mutex<TabRuntime>>> = {
+            let tabs = self.tabs.lock().unwrap();
+            let mut map = HashMap::new();
+            for (session, _) in &mine {
+                for tab in &session.tabs {
+                    let tab_key = key_of(&session.id, &tab.id);
+                    if let Some(rt) = tabs.get(&tab_key) {
+                        map.insert(tab_key, rt.clone());
+                    }
                 }
             }
+            map
+        };
+        struct TabSnapshot {
+            key: String,
+            status: TabStatus,
+            asked: Option<&'static str>,
+            listed: bool,
         }
-        self.row_prs.observe_turn_activity(&now_active);
-        self.row_prs.refresh_with(projects, folders, LiveSource(self.clone()));
-        mine.iter().map(|(session, key)| {
-            let tabs: Vec<_> = session.tabs.iter().map(|tab| {
-                let key = key_of(&session.id, &tab.id);
-                let runtime = self.tabs.lock().unwrap().get(&key).cloned();
-                let (status, activity, listed) = runtime.as_ref().map(|rt| {
+        let mut now_active: HashMap<String, Option<(String, String)>> = HashMap::new();
+        let tab_snapshots: Vec<Vec<TabSnapshot>> = mine.iter().map(|(session, key)| {
+            let scope = eligible(session, key).then(|| (key.clone(), session.cwd.clone()));
+            session.tabs.iter().map(|tab| {
+                let tab_key = key_of(&session.id, &tab.id);
+                let (status, asked, listed) = tab_runtimes.get(&tab_key).map(|rt| {
                     let rt = rt.lock().unwrap();
                     (
                         rt.status,
@@ -171,12 +191,27 @@ impl SessionManager {
                         !rt.last_background_tasks.is_empty() || !rt.structured_active_subagents.is_empty(),
                     )
                 }).unwrap_or((tab.status, None, false));
+                if matches!(status, TabStatus::InProgress | TabStatus::Waiting) {
+                    now_active.insert(tab_key.clone(), scope.clone());
+                }
                 let listed = listed || self.has_active_swarm_work(&session.id, &tab.id);
-                let activity = tab_activity(status, activity, listed, || self.row_prs.background(&key));
-                json!({"status":status,"activity":activity})
+                TabSnapshot { key: tab_key, status, asked, listed }
+            }).collect()
+        }).collect();
+        self.row_prs.observe_turn_activity_scoped(&now_active);
+        self.row_prs.refresh_with(projects, folders, LiveSource(self.clone()));
+        let pr_cache = self.row_prs.0.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        mine.iter().zip(tab_snapshots).map(|((session, key), snapshots)| {
+            let tabs: Vec<_> = snapshots.into_iter().map(|snap| {
+                let activity = tab_activity(snap.status, snap.asked, snap.listed, || PrCache::background_locked(&pr_cache, now, &snap.key));
+                json!({"status":snap.status,"activity":activity})
             }).collect();
             let carries = eligible(session, key) && !shared.contains(&session.id);
-            let read = || (session.branch.as_ref().map(|branch| self.row_prs.read(key, &session.id, branch)).unwrap_or(Value::Null), self.row_prs.read_work(key, &session.cwd));
+            let read = || (
+                session.branch.as_ref().map(|branch| PrCache::read_locked(&pr_cache, now, key, &session.id, branch)).unwrap_or(Value::Null),
+                PrCache::read_work_locked(&pr_cache, now, key, &session.cwd),
+            );
             (session.id.clone(), row_input(session, tabs, shared.contains(&session.id), carries.then(read)))
         }).collect()
     }
@@ -218,19 +253,31 @@ impl PrCache {
         cache.next = None;
     }
 
-    /// Detect when any previously active tab completes a turn and clear the idle throttle.
-    fn observe_turn_activity(&self, now_active: &HashSet<String>) {
-        let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let completed = cache.active_tabs.iter().any(|tab| !now_active.contains(tab));
-        cache.active_tabs.clone_from(now_active);
-        if completed {
-            cache.next = None;
+    /// Detect when any previously active tab completes a turn and queue a scoped
+    /// refresh for that tab's project and worktree instead of re-scanning all
+    /// unrelated idle worktrees.
+    fn observe_turn_activity_scoped(&self, now_active: &HashMap<String, Option<(String, String)>>) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = &mut *guard;
+        for (tab, scope) in &cache.active_tabs {
+            if !now_active.contains_key(tab) {
+                cache.dirty_background = true;
+                if let Some((project, cwd)) = scope {
+                    cache.dirty_work.entry(project.clone()).or_default().insert(cwd.clone());
+                }
+            }
         }
+        cache.active_tabs.clone_from(now_active);
     }
 
-    fn background(&self, key: &str) -> bool {
-        let cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        cache.background_at.is_some_and(|at| at.elapsed() < LOCAL_FRESH) && cache.background.contains(key)
+    #[cfg(test)]
+    fn observe_turn_activity(&self, now_active: &HashSet<String>) {
+        let mapped = now_active.iter().map(|tab| (tab.clone(), None)).collect();
+        self.observe_turn_activity_scoped(&mapped);
+    }
+
+    fn background_locked(cache: &Cache, now: Instant, key: &str) -> bool {
+        cache.background_at.is_some_and(|at| now.saturating_duration_since(at) < LOCAL_FRESH) && cache.background.contains(key)
     }
 
     /// Drop a tab's cached background-work mark as soon as its tasks clear so the
@@ -241,26 +288,34 @@ impl PrCache {
             cache.next = None;
         }
     }
-    fn read(&self, project: &str, session: &str, branch: &str) -> Value {
-        let cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(p) = cache.projects.get(project).filter(|p| p.local_at.elapsed() < LOCAL_FRESH && p.observed.get(session).is_some_and(|b| b == branch)) else { return Value::Null; };
-        let Some(local) = p.local.as_ref().filter(|local| local.eligible(branch)) else { return Value::Null; };
-        // The branch's PR, whichever session on it found the association: the
-        // carrier rule in `row_statuses` decides which one session shows it.
-        let found: Vec<_> = p.observed.iter().filter(|(_, b)| *b == branch).filter_map(|(id, _)| p.associations.get(id)).collect();
-        if found.is_empty() { return Value::Null; }
-        let urls: Vec<&String> = found.into_iter().flatten().collect::<BTreeSet<_>>().into_iter().collect();
-        if !p.checked_at.is_some_and(|at| at.elapsed() < FRESH_FOR) { return Value::Null; }
-        // A missing association response is unknown, never evidence of no PR.
-        let Some(prs) = p.prs.as_ref().filter(|prs| urls.iter().all(|url| prs.contains_key(*url))) else { return Value::Null; };
-        let pr = urls.iter().filter_map(|url| prs.get(*url)).filter(|row| row.branch == branch)
-            .max_by_key(|row| (row.pr.state == "OPEN", row.pr.number)).map(|row| &row.pr);
-        json!({"branch":branch,"checked":true,"headMatches":pr.map(|pr| local.heads.get(branch) == Some(&pr.head)),"pr":pr})
+
+    fn read_locked(cache: &Cache, now: Instant, project: &str, session: &str, branch: &str) -> Value {
+        let Some(p) = cache.projects.get(project).filter(|p| {
+            now.saturating_duration_since(p.local_at) < LOCAL_FRESH
+                && p.checked_at.is_some_and(|at| now.saturating_duration_since(at) < FRESH_FOR)
+                && p.observed.get(session).is_some_and(|b| b == branch)
+        }) else { return Value::Null; };
+        p.branch_status.get(branch).cloned().unwrap_or(Value::Null)
     }
 
+    #[cfg(test)]
+    fn read(&self, project: &str, session: &str, branch: &str) -> Value {
+        let cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Self::read_locked(&cache, Instant::now(), project, session, branch)
+    }
+
+    fn read_work_locked(cache: &Cache, now: Instant, project: &str, cwd: &str) -> Value {
+        cache.projects.get(project)
+            .filter(|p| now.saturating_duration_since(p.local_at) < LOCAL_FRESH)
+            .and_then(|p| p.work.get(cwd))
+            .filter(|(_, checked_at)| now.saturating_duration_since(*checked_at) < LOCAL_FRESH)
+            .map_or(Value::Null, |(work, _)| json!(work))
+    }
+
+    #[cfg(test)]
     fn read_work(&self, project: &str, cwd: &str) -> Value {
         let cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        cache.projects.get(project).filter(|p| p.local_at.elapsed() < LOCAL_FRESH).and_then(|p| p.work.get(cwd)).map_or(Value::Null, |work| json!(work))
+        Self::read_work_locked(&cache, Instant::now(), project, cwd)
     }
 
     fn refresh_with(self: &Arc<Self>, projects: BTreeMap<String, Rows>, folders: BTreeMap<String, BTreeSet<String>>, source: impl Source) {
@@ -276,11 +331,37 @@ impl PrCache {
         }
         cache.wanted.retain(|_, rows| { rows.retain(|_, (_, seen)| now.duration_since(*seen) < WANTED_TTL); !rows.is_empty() });
         cache.wanted_work.retain(|_, cwds| { cwds.retain(|_, seen| now.duration_since(*seen) < WANTED_TTL); !cwds.is_empty() });
-        if cache.busy || cache.next.is_some_and(|next| next > now) { return; }
-        let mut wanted: BTreeMap<String, (Rows, Vec<String>)> = cache.wanted.iter().map(|(path, rows)| (path.clone(), (rows.iter().map(|(id, (branch, _))| (id.clone(), branch.clone())).collect::<Rows>(), Vec::new()))).collect();
-        for (path, cwds) in &cache.wanted_work { wanted.entry(path.clone()).or_default().1 = cwds.keys().cloned().collect(); }
+        if cache.busy { return; }
+        let full_due = cache.next.is_none_or(|next| next <= now);
+        let scoped = !full_due;
+        if scoped && !cache.dirty_background && cache.dirty_work.is_empty() { return; }
+        let wanted: BTreeMap<String, (Rows, Vec<String>)> = if full_due {
+            cache.dirty_work.clear();
+            cache.dirty_background = false;
+            cache.next = Some(now + LOCAL_INTERVAL);
+            let mut all: BTreeMap<String, (Rows, Vec<String>)> = cache.wanted.iter().map(|(path, rows)| (path.clone(), (rows.iter().map(|(id, (branch, _))| (id.clone(), branch.clone())).collect::<Rows>(), Vec::new()))).collect();
+            for (path, cwds) in &cache.wanted_work { all.entry(path.clone()).or_default().1 = cwds.keys().cloned().collect(); }
+            all
+        } else {
+            // Keep `cache.next` unchanged so the periodic full refresh still runs on schedule.
+            let dirty_work = std::mem::take(&mut cache.dirty_work);
+            cache.dirty_background = false;
+            let mut targeted = BTreeMap::new();
+            for (path, dirty_cwds) in dirty_work {
+                let wanted_rows = cache.wanted.get(&path);
+                let wanted_cwds = cache.wanted_work.get(&path);
+                if wanted_rows.is_none() && wanted_cwds.is_none() { continue; }
+                let rows = wanted_rows
+                    .map(|rows| rows.iter().map(|(id, (branch, _))| (id.clone(), branch.clone())).collect::<Rows>())
+                    .unwrap_or_default();
+                let cwds = wanted_cwds
+                    .map(|cwds| dirty_cwds.into_iter().filter(|cwd| cwds.contains_key(cwd)).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                targeted.insert(path, (rows, cwds));
+            }
+            targeted
+        };
         cache.busy = true;
-        cache.next = Some(now + LOCAL_INTERVAL);
         let owner = self.clone();
         let running = Running(owner.clone());
         drop(cache);
@@ -298,15 +379,38 @@ impl PrCache {
                     let cache = owner.0.lock().unwrap_or_else(|e| e.into_inner());
                     (cache.projects.get(&path).cloned(), cache.paused.is_some_and(|until| until > now))
                 };
-                let mut project = previous.unwrap_or_else(|| ProjectStatus { failures:0, due:now, checked_at:None, observed:Rows::new(), local:None, local_at:now, associations:HashMap::new(), prs:None, work:HashMap::new() });
+                let mut project = previous.unwrap_or_else(|| ProjectStatus {
+                    failures: 0, due: now, checked_at: None, observed: Rows::new(), local: None,
+                    local_at: now, associations: HashMap::new(), branch_status: HashMap::new(),
+                    prs: None, work: HashMap::new(),
+                });
                 project.local = source.refs(Path::new(&path)).ok();
                 let default = project.local.as_ref().and_then(|local| local.default.clone());
-                project.work = inspect_work_parallel(&cwds, default.as_deref(), &source);
-                project.local_at = Instant::now();
+                let fresh_work = inspect_work_parallel(&cwds, default.as_deref(), &source);
+                let work_now = Instant::now();
+                if scoped {
+                    for cwd in &cwds {
+                        if let Some(work) = fresh_work.get(cwd) {
+                            project.work.insert(cwd.clone(), (*work, work_now));
+                        } else {
+                            project.work.remove(cwd);
+                        }
+                    }
+                } else {
+                    project.work = fresh_work.into_iter().map(|(cwd, work)| (cwd, (work, work_now))).collect();
+                }
+                project.local_at = work_now;
                 project.observed = rows;
                 if !paused && project.due <= now {
-                    project.associations = project.observed.iter().filter(|(_, branch)| project.local.as_ref().is_some_and(|local| local.eligible(branch)))
-                        .filter_map(|(id, _)| source.associations(id).ok().map(|urls| (id.clone(), urls))).collect();
+                    let eligible_ids: Vec<String> = project.observed.iter()
+                        .filter(|(_, branch)| project.local.as_ref().is_some_and(|local| local.eligible(branch)))
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    project.associations = if eligible_ids.is_empty() {
+                        HashMap::new()
+                    } else {
+                        source.associations_batch(&eligible_ids).unwrap_or_default()
+                    };
                     let urls: Vec<_> = project.associations.values().flatten().cloned().collect::<BTreeSet<_>>().into_iter().collect();
                     let poll = if urls.is_empty() { Poll { prs:Ok(HashMap::new()), retry_after:POLL_INTERVAL, limited:false } } else { source.poll(Path::new(&path), &urls) };
                     project.failures = if poll.prs.is_err() { project.failures.saturating_add(1) } else { 0 };
@@ -316,11 +420,44 @@ impl PrCache {
                     project.checked_at = poll.prs.as_ref().ok().map(|_| Instant::now());
                     project.prs = poll.prs.ok();
                 }
+                project.branch_status = index_branch_status(&project.observed, &project.associations, project.local.as_ref(), project.prs.as_ref());
                 owner.0.lock().unwrap_or_else(|e| e.into_inner()).projects.insert(path, project);
             }
         }));
         if let Err(error) = spawned { log::warn!("start session row status poll: {error}"); }
     }
+}
+
+/// Pre-compute an O(1) lookup table from branch name to its serialized
+/// `branchStatus` JSON across all observed sessions on that branch.
+/// A branch is omitted when local refs are unavailable/ineligible, no session
+/// on it has an association entry, or any associated PR response is missing.
+fn index_branch_status(
+    observed: &Rows,
+    associations: &HashMap<String, Vec<String>>,
+    local: Option<&LocalRefs>,
+    prs: Option<&HashMap<String, RowPr>>,
+) -> HashMap<String, Value> {
+    let (Some(local), Some(prs)) = (local, prs) else { return HashMap::new(); };
+    let mut by_branch: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for (id, branch) in observed {
+        if !local.eligible(branch) { continue; }
+        if let Some(urls) = associations.get(id) {
+            by_branch.entry(branch.as_str()).or_default().extend(urls.iter().map(String::as_str));
+        }
+    }
+    let mut statuses = HashMap::with_capacity(by_branch.len());
+    for (branch, urls) in by_branch {
+        // A missing association response is unknown, never evidence of no PR.
+        if !urls.iter().all(|url| prs.contains_key(*url)) { continue; }
+        let pr = urls.iter().filter_map(|url| prs.get(*url)).filter(|row| row.branch == branch)
+            .max_by_key(|row| (row.pr.state == "OPEN", row.pr.number)).map(|row| &row.pr);
+        statuses.insert(
+            branch.to_string(),
+            json!({"branch":branch,"checked":true,"headMatches":pr.map(|pr| local.heads.get(branch) == Some(&pr.head)),"pr":pr}),
+        );
+    }
+    statuses
 }
 
 /// Inspect workspace working-tree states with a bounded worker pool so many
@@ -507,7 +644,9 @@ mod tests {
         fn refs(&self, _: &Path) -> anyhow::Result<LocalRefs> {
             Ok(LocalRefs { default:Some("main".into()), heads:(0..100).map(|n| (format!("branch-{n}"), self.head.into())).chain([("main".into(), self.head.into())]).collect() })
         }
-        fn associations(&self, id: &str) -> anyhow::Result<Vec<String>> { Ok(id.parse::<usize>().ok().map(url).into_iter().collect()) }
+        fn associations_batch(&self, sessions: &[String]) -> anyhow::Result<HashMap<String, Vec<String>>> {
+            Ok(sessions.iter().map(|id| (id.clone(), id.parse::<usize>().ok().map(url).into_iter().collect())).collect())
+        }
         fn work(&self, cwd: &Path, default: Option<&str>) -> Option<&'static str> {
             assert_eq!(default, Some("main"));
             match cwd.file_name()?.to_str()? { "dirty" => Some("uncommitted"), "ahead" => Some("committed"), "gone" => None, _ => Some("none") }
@@ -790,5 +929,243 @@ mod tests {
         cache.refresh_rows(rows(&["0"]), fake.clone());
         await_poll(&cache);
         assert_eq!(fake.scans.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn refresh_batches_associations_once_per_project_for_eligible_sessions_only() {
+        #[derive(Clone, Default)]
+        struct BatchCountingSource {
+            batch_calls: Arc<AtomicUsize>,
+            seen_ids: Arc<Mutex<Vec<String>>>,
+        }
+        impl Source for BatchCountingSource {
+            fn background(&self) -> HashSet<String> { HashSet::new() }
+            fn refs(&self, _: &Path) -> anyhow::Result<LocalRefs> {
+                Ok(LocalRefs {
+                    default: Some("main".into()),
+                    heads: (0..40).map(|i| (format!("branch-{i}"), "head".into())).chain([("main".into(), "head".into())]).collect(),
+                })
+            }
+            fn associations_batch(&self, sessions: &[String]) -> anyhow::Result<HashMap<String, Vec<String>>> {
+                self.batch_calls.fetch_add(1, Ordering::SeqCst);
+                *self.seen_ids.lock().unwrap() = sessions.to_vec();
+                Ok(sessions.iter().map(|id| (id.clone(), id.parse::<usize>().ok().map(url).into_iter().collect())).collect())
+            }
+            fn work(&self, _: &Path, _: Option<&str>) -> Option<&'static str> { Some("none") }
+            fn poll(&self, _: &Path, urls: &[String]) -> Poll {
+                Poll {
+                    prs: Ok(urls.iter().map(|u| {
+                        let number: u64 = u.rsplit('/').next().unwrap().parse().unwrap();
+                        (u.clone(), RowPr {
+                            branch: format!("branch-{}", number - 1),
+                            pr: crate::github::BranchPr {
+                                number, url: u.clone(), head: "head".into(), state: "OPEN".into(),
+                                mergeable: "MERGEABLE".into(), merge_state_status: "CLEAN".into(),
+                                checks: Some("SUCCESS".into()), ..Default::default()
+                            },
+                        })
+                    }).collect()),
+                    retry_after: POLL_INTERVAL,
+                    limited: false,
+                }
+            }
+        }
+
+        let cache = Arc::new(PrCache::default());
+        let source = BatchCountingSource::default();
+        let mut proj_rows: Rows = (0..40).map(|i| (i.to_string(), format!("branch-{i}"))).collect();
+        proj_rows.insert("on-main".into(), "main".into());
+        proj_rows.insert("detached".into(), "HEAD".into());
+        cache.refresh_rows([("repo".into(), proj_rows)].into(), source.clone());
+        await_poll(&cache);
+
+        assert_eq!(source.batch_calls.load(Ordering::SeqCst), 1, "all eligible sessions must be queried in one batch");
+        let seen = source.seen_ids.lock().unwrap().clone();
+        assert_eq!(seen.len(), 40);
+        assert!(!seen.contains(&"on-main".to_string()));
+        assert!(!seen.contains(&"detached".to_string()));
+        assert_eq!(selected(&cache, "0"), "ready_to_merge");
+        assert_eq!(selected(&cache, "39"), "ready_to_merge");
+        assert_eq!(cache.read("repo", "on-main", "main"), Value::Null);
+    }
+
+    #[test]
+    fn branch_url_index_matches_linear_lookup_for_shared_empty_missing_and_multi_pr_branches() {
+        #[derive(Clone)]
+        struct EdgeSource;
+        impl Source for EdgeSource {
+            fn background(&self) -> HashSet<String> { HashSet::new() }
+            fn refs(&self, _: &Path) -> anyhow::Result<LocalRefs> {
+                Ok(LocalRefs {
+                    default: Some("main".into()),
+                    heads: [
+                        ("main", "h"), ("shared", "h"), ("empty-assoc", "h"),
+                        ("no-assoc", "h"), ("multi-pr", "h"), ("missing-pr", "h"),
+                    ].into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+                })
+            }
+            fn associations_batch(&self, _sessions: &[String]) -> anyhow::Result<HashMap<String, Vec<String>>> {
+                Ok([
+                    ("s-shared-a".into(), vec![url(0)]),
+                    ("s-shared-b".into(), vec![]),
+                    ("s-empty".into(), vec![]),
+                    // s-none deliberately omitted (association lookup absent)
+                    ("s-multi".into(), vec![url(1), url(2), url(3)]),
+                    ("s-missing".into(), vec![url(9)]),
+                ].into())
+            }
+            fn work(&self, _: &Path, _: Option<&str>) -> Option<&'static str> { Some("none") }
+            fn poll(&self, _: &Path, _urls: &[String]) -> Poll {
+                let mk = |n: u64, branch: &str, state: &str| {
+                    (url((n - 1) as usize), RowPr {
+                        branch: branch.into(),
+                        pr: crate::github::BranchPr {
+                            number: n, url: url((n - 1) as usize), head: "h".into(), state: state.into(),
+                            mergeable: "MERGEABLE".into(), merge_state_status: "CLEAN".into(),
+                            checks: Some("SUCCESS".into()), ..Default::default()
+                        },
+                    })
+                };
+                // url(9) intentionally absent to test unknown handling.
+                Poll {
+                    prs: Ok([
+                        mk(1, "shared", "OPEN"),
+                        mk(2, "multi-pr", "MERGED"),
+                        mk(3, "multi-pr", "OPEN"),
+                        mk(4, "multi-pr", "OPEN"),
+                    ].into()),
+                    retry_after: POLL_INTERVAL,
+                    limited: false,
+                }
+            }
+        }
+
+        let cache = Arc::new(PrCache::default());
+        let proj_rows: Rows = [
+            ("s-shared-a", "shared"), ("s-shared-b", "shared"),
+            ("s-empty", "empty-assoc"), ("s-none", "no-assoc"),
+            ("s-multi", "multi-pr"), ("s-missing", "missing-pr"),
+        ].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+        cache.refresh_rows([("repo".into(), proj_rows)].into(), EdgeSource);
+        await_poll(&cache);
+
+        // Shared branch: both sessions resolve PR #1 via the branch index.
+        assert_eq!(cache.read("repo", "s-shared-a", "shared")["pr"]["number"], 1);
+        assert_eq!(cache.read("repo", "s-shared-b", "shared")["pr"]["number"], 1);
+        // Checked session with empty association list is checked=true with pr=null.
+        let empty = cache.read("repo", "s-empty", "empty-assoc");
+        assert_eq!(empty["checked"], true);
+        assert_eq!(empty["pr"], Value::Null);
+        // Session with no association entry at all is unknown (Null).
+        assert_eq!(cache.read("repo", "s-none", "no-assoc"), Value::Null);
+        // Multiple PRs on one branch prefer highest open PR (#4 over #3 and merged #2).
+        assert_eq!(cache.read("repo", "s-multi", "multi-pr")["pr"]["number"], 4);
+        // Missing PR in poll response is unknown (Null).
+        assert_eq!(cache.read("repo", "s-missing", "missing-pr"), Value::Null);
+    }
+
+    #[test]
+    fn turn_completion_scopes_refresh_to_completed_worktree_without_scanning_idle_siblings() {
+        #[derive(Clone, Default)]
+        struct TrackingSource {
+            scans: Arc<AtomicUsize>,
+            refs_paths: Arc<Mutex<Vec<String>>>,
+            work_paths: Arc<Mutex<Vec<String>>>,
+            states: Arc<Mutex<HashMap<String, Option<&'static str>>>>,
+        }
+        impl Source for TrackingSource {
+            fn background(&self) -> HashSet<String> {
+                self.scans.fetch_add(1, Ordering::SeqCst);
+                HashSet::new()
+            }
+            fn refs(&self, path: &Path) -> anyhow::Result<LocalRefs> {
+                self.refs_paths.lock().unwrap().push(path.to_string_lossy().into_owned());
+                Ok(LocalRefs { default: Some("main".into()), heads: [("main".into(), "h".into()), ("f".into(), "h".into())].into() })
+            }
+            fn associations_batch(&self, _: &[String]) -> anyhow::Result<HashMap<String, Vec<String>>> { Ok(HashMap::new()) }
+            fn poll(&self, _: &Path, _: &[String]) -> Poll {
+                Poll { prs: Ok(HashMap::new()), retry_after: POLL_INTERVAL, limited: false }
+            }
+            fn work(&self, cwd: &Path, _: Option<&str>) -> Option<&'static str> {
+                let key = cwd.to_string_lossy().into_owned();
+                self.work_paths.lock().unwrap().push(key.clone());
+                self.states.lock().unwrap().get(&key).copied().unwrap_or(Some("none"))
+            }
+        }
+
+        let cache = Arc::new(PrCache::default());
+        let source = TrackingSource::default();
+        let projects: BTreeMap<String, Rows> = [
+            ("repo-a".into(), (0..6).map(|i| (format!("a-{i}"), "f".into())).collect()),
+            ("repo-b".into(), (0..4).map(|i| (format!("b-{i}"), "f".into())).collect()),
+        ].into();
+        let folders: BTreeMap<String, BTreeSet<String>> = [
+            ("repo-a".into(), (0..6).map(|i| format!("/wt/a-{i}")).collect()),
+            ("repo-b".into(), (0..4).map(|i| format!("/wt/b-{i}")).collect()),
+        ].into();
+
+        // Initial full poll scans both repos and all 10 worktrees.
+        cache.refresh_with(projects.clone(), folders.clone(), source.clone());
+        await_poll(&cache);
+        assert_eq!(source.refs_paths.lock().unwrap().len(), 2);
+        assert_eq!(source.work_paths.lock().unwrap().len(), 10);
+        let scheduled_next = cache.0.lock().unwrap().next;
+        assert!(scheduled_next.is_some());
+
+        source.refs_paths.lock().unwrap().clear();
+        source.work_paths.lock().unwrap().clear();
+
+        // Complete a turn on a-2 after its worktree becomes uncommitted.
+        source.states.lock().unwrap().insert("/wt/a-2".into(), Some("uncommitted"));
+        cache.observe_turn_activity_scoped(&HashMap::from([("a-2:t1".into(), Some(("repo-a".into(), "/wt/a-2".into())))]));
+        cache.observe_turn_activity_scoped(&HashMap::new());
+        cache.refresh_with(projects.clone(), folders.clone(), source.clone());
+        await_poll(&cache);
+
+        assert_eq!(*source.refs_paths.lock().unwrap(), vec!["repo-a".to_string()]);
+        assert_eq!(*source.work_paths.lock().unwrap(), vec!["/wt/a-2".to_string()]);
+        assert_eq!(cache.read_work("repo-a", "/wt/a-2"), "uncommitted");
+        assert_eq!(cache.read_work("repo-a", "/wt/a-0"), "none");
+        assert_eq!(cache.read_work("repo-b", "/wt/b-0"), "none");
+        assert_eq!(cache.0.lock().unwrap().next, scheduled_next, "scoped turn-end refresh must not postpone periodic full refresh");
+
+        // Deleting/breaking the worktree during a turn clears only that cwd's work status.
+        source.refs_paths.lock().unwrap().clear();
+        source.work_paths.lock().unwrap().clear();
+        source.states.lock().unwrap().insert("/wt/a-2".into(), None);
+        cache.observe_turn_activity_scoped(&HashMap::from([("a-2:t1".into(), Some(("repo-a".into(), "/wt/a-2".into())))]));
+        cache.observe_turn_activity_scoped(&HashMap::new());
+        cache.refresh_with(projects.clone(), folders.clone(), source.clone());
+        await_poll(&cache);
+        assert_eq!(cache.read_work("repo-a", "/wt/a-2"), Value::Null);
+        assert_eq!(cache.read_work("repo-a", "/wt/a-0"), "none");
+
+        // Completing a quick/non-git session tab refreshes background only, with zero git calls.
+        source.refs_paths.lock().unwrap().clear();
+        source.work_paths.lock().unwrap().clear();
+        let scans_before = source.scans.load(Ordering::SeqCst);
+        cache.observe_turn_activity_scoped(&HashMap::from([("quick:t1".into(), None)]));
+        cache.observe_turn_activity_scoped(&HashMap::new());
+        cache.refresh_with(projects.clone(), folders.clone(), source.clone());
+        await_poll(&cache);
+        assert_eq!(source.scans.load(Ordering::SeqCst), scans_before + 1);
+        assert!(source.refs_paths.lock().unwrap().is_empty());
+        assert!(source.work_paths.lock().unwrap().is_empty());
+
+        // Turn completion while a poll is in flight is retained and runs on the next refresh.
+        source.refs_paths.lock().unwrap().clear();
+        source.work_paths.lock().unwrap().clear();
+        source.states.lock().unwrap().insert("/wt/b-1".into(), Some("committed"));
+        cache.0.lock().unwrap().busy = true;
+        cache.observe_turn_activity_scoped(&HashMap::from([("b-1:t1".into(), Some(("repo-b".into(), "/wt/b-1".into())))]));
+        cache.observe_turn_activity_scoped(&HashMap::new());
+        cache.refresh_with(projects.clone(), folders.clone(), source.clone());
+        assert!(source.work_paths.lock().unwrap().is_empty(), "skipped while busy");
+        cache.0.lock().unwrap().busy = false;
+        cache.refresh_with(projects, folders, source.clone());
+        await_poll(&cache);
+        assert_eq!(*source.refs_paths.lock().unwrap(), vec!["repo-b".to_string()]);
+        assert_eq!(*source.work_paths.lock().unwrap(), vec!["/wt/b-1".to_string()]);
+        assert_eq!(cache.read_work("repo-b", "/wt/b-1"), "committed");
     }
 }
