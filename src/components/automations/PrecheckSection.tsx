@@ -152,7 +152,7 @@ export function PrecheckSection({ input, onChange, onTry, where, elsewhere }: {
           {/* A duty's Try it is guarded (PRO-471): its error can offer a restart, after which it is tried again. */}
           {error && (onTry
             ? <MachineHostError error={error} onRestarted={() => { setError(null); void tryIt(); }} onFailed={setError} />
-            : <div role="alert" className="rounded-xl border border-destructive/30 px-3 py-2 text-xs text-destructive">{error}</div>)}
+            : <div role="alert" className="rounded-xl px-3 py-2 text-xs text-destructive bg-destructive/8">{error}</div>)}
           {trial && <PrecheckTrialResult trial={trial} />}
         </div>
       )}

@@ -100,7 +100,7 @@ export function RunningStepsBox({
       role="region"
       aria-label="Running steps"
       className={cn(
-        "mb-2.5 min-w-0 rounded-xl px-4 py-3 hairline",
+        "tx-quiet mb-2.5 min-w-0 rounded-xl px-4 py-3",
         className,
       )}
       data-testid="running-steps-box"

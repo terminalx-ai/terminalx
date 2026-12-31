@@ -787,7 +787,7 @@ export function CombinedDiffView({
       {!turnReviewMode && (
       <div
         data-testid="combined-sticky-header"
-        className="shrink-0 border-b border-hairline bg-popover text-xs"
+        className="shrink-0 bg-popover text-xs"
       >
         <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
           <span data-testid="reviewed-files-bar" className="shrink-0 font-medium tabular-nums text-foreground">
@@ -866,7 +866,7 @@ export function CombinedDiffView({
           <nav
             aria-label="Changed files"
             data-testid="combined-diff-file-list"
-            className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-hairline bg-well/25 px-3 py-1.5 scrollbar-thin"
+            className="flex shrink-0 items-center gap-1.5 overflow-x-auto px-3 py-1.5 scrollbar-thin"
           >
             {visibleFiles.map((file, idx) => {
               const isActive = idx === activeIndex;
@@ -915,7 +915,7 @@ export function CombinedDiffView({
       {sendNotice && (
         <div
           role="status"
-          className="flex shrink-0 items-center gap-1.5 border-b border-hairline px-3 py-1.5 text-xs text-foreground"
+          className="flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground"
         >
           <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-add" />
           <span className="min-w-0 flex-1 truncate">{sendNotice}</span>
@@ -1685,7 +1685,7 @@ const CombinedFileSection = memo(function CombinedFileSection({
           >
             +{remaining} more {remaining === 1 ? "line" : "lines"}
           </button>
-          <div className="inline-flex flex-col overflow-hidden rounded border border-hairline bg-card/85 font-mono text-xs leading-none">
+          <div className="tx-quiet inline-flex flex-col overflow-hidden rounded font-mono text-xs leading-none">
             {options.allowTop && (
               <button
                 type="button"

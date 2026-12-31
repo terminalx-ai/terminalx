@@ -50,7 +50,7 @@ export function TodoCard({ call, todoUpdateCount }: ToolCardProps) {
   const history = [updates > 1 ? `Updated ${updates} times` : null, lastAt ? `Last updated at ${lastAt}` : null].filter(Boolean).join(". ");
 
   return (
-    <div className="my-2.5 min-w-0 rounded-xl px-4 py-3 hairline" data-testid="todo-card">
+    <div className="tx-quiet my-2.5 min-w-0 rounded-xl px-4 py-3" data-testid="todo-card">
       <div className="flex items-baseline justify-between gap-2 text-xs" title={history || undefined}>
         <span className="font-medium text-foreground">Todo list</span>
         <span className="tabular-nums text-muted-foreground" data-testid="todo-progress">{done} of {todos.length} done</span>

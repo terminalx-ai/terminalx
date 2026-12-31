@@ -392,7 +392,7 @@ export function ChatTabMenu({
                 return (
                   <li
                     key={tab.key}
-                    className="flex items-center gap-1.5 rounded-lg border border-accent/50 bg-selected px-2 py-1.5"
+                    className="flex items-center gap-1.5 rounded-lg bg-selected px-2 py-1.5"
                     data-testid={`chat-tab-row-editing-${tab.id}`}
                   >
                     <input

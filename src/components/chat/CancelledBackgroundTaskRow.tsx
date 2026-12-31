@@ -77,7 +77,7 @@ export function CancelledBackgroundTaskRow({
       {open && (
         <div
           data-testid={`cancelled-background-task-card-${item.taskId}`}
-          className="mt-1.5 overflow-hidden rounded-xl hairline tx-unfold"
+          className="tx-quiet mt-1.5 overflow-hidden rounded-xl tx-unfold"
         >
           <div
             data-testid={`cancelled-background-task-command-${item.taskId}`}

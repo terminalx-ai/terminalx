@@ -131,7 +131,7 @@ export function BaseBranchMenu({
           data-testid="base-branch-menu"
           className="z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),24rem,calc(100dvh-24px))] w-[330px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg bg-popover text-xs text-popover-foreground shadow-surface hairline animate-fade-in"
         >
-          <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-2.5">
+          <div className="flex h-9 shrink-0 items-center gap-2 px-2.5">
             <Search className="size-[13px] shrink-0 text-faint" aria-hidden />
             <input
               ref={input}

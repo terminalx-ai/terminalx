@@ -22,7 +22,7 @@ export function CutOffTurnNotice({ busy, onContinue, automatic = null }: { busy:
     : automatic?.entry.status === "exhausted" ? ` It went on by itself ${automatic.entry.attemptsUsed} times and was cut off again, so it waits for you.` : "";
   return (
     <section aria-label="Answer cut off" data-testid="turn-cut-off"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-pill-waiting-border px-4 py-2.5 text-xs">
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel px-4 py-2.5 text-xs bg-pill-waiting-bg">
       <p className="min-w-0 flex-1 basis-48 text-foreground"><span role="status">{automatic?.entry.cutOff?.cause === "disconnected" ? "The connection was lost during this answer." : "A restart cut this answer off."}</span>{then}</p>
       {/* One item of the line, so a narrow chat moves both under the words and never one of them. */}
       <div className="flex shrink-0 items-center gap-2" data-testid="turn-cut-off-actions">

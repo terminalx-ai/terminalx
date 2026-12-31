@@ -246,7 +246,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
     <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip" data-testid="cloud-workspace-main">
       <header
         data-tauri-drag-region="deep"
-        className="@container/cloud-header flex h-(--titlebar-h) shrink-0 items-center gap-1.5 border-b border-hairline bg-transparent px-2"
+        className="@container/cloud-header flex h-(--titlebar-h) shrink-0 items-center gap-1.5 bg-transparent px-2"
         style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
       >
         {!sidebarOpen && (
@@ -292,7 +292,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
         canInspect={(row) => openable(row) || inspectable(row)} onInspect={inspect}
         onDiagnostics={startDiagnostics ? () => health("start-diagnostics") : undefined} />}
       {item && legacyAttention && canOpen && !locked && !restarting && <CloudWorkspaceAttention item={item} input={{ agentRan, connection: state.state }} onOpenSession={inspect} />}
-      {unresponsive && <section aria-label="VM health" className="shrink-0 border-b border-hairline bg-well px-4 py-3 text-xs">
+      {unresponsive && <section aria-label="VM health" className="shrink-0 px-4 py-3 text-xs">
         <p className="font-medium">Cloud VM unresponsive</p>
         <p className="mt-1 text-muted-foreground">TerminalX is trying to reconnect to the runtime.</p>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -304,7 +304,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
       {item && diagnosticsOffered && (activeHealthAction === "diagnostics" || activeHealthAction === "start-diagnostics") &&
         <CloudDiagnosticsDialog request={{ orgId: item.workspace.orgId, workspaceId: item.workspace.id }} onClose={() => setHealthAction(null)} />}
       {stopped && !startResuming && (
-        <div className="shrink-0 border-b border-hairline bg-well/80 px-4 py-1.5 text-xs text-muted-foreground" role="status" data-testid="cloud-stopped-banner">
+        <div className="shrink-0 px-4 py-1.5 text-xs text-muted-foreground" role="status" data-testid="cloud-stopped-banner">
           Stopped. Saved agent conversations are shown; nothing runs until you wake it.
           {saved && <span data-testid="cloud-last-saved"> {saved}</span>}
         </div>

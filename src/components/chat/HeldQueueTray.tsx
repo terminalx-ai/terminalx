@@ -238,7 +238,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
         };
         if (editing?.id === item.id) {
           const empty = !editing.text.trim() && !attachments.length;
-          return <li key={item.id} {...drop} className="grid gap-2 rounded-control border border-border-control bg-surface-subtle p-2.5" data-testid="held-editor" data-owns-escape="">
+          return <li key={item.id} {...drop} className="tx-quiet grid gap-2 rounded-control p-2.5" data-testid="held-editor" data-owns-escape="">
             <div className="flex items-center gap-1.5 text-2xs font-medium text-accent"><Pencil aria-hidden className="size-3" />Editing held message {index + 1}</div>
             <textarea {...textProps} ref={editor} aria-label="Edit held follow-up" value={editing.text} rows={Math.min(6, editing.text.split("\n").length)}
               onChange={e => setEditing({ ...editing, text: e.target.value })}

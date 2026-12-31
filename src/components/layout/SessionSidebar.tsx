@@ -1070,7 +1070,8 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         )}
         {showArchived ? null : (
         <>
-        <NeedsYouLine />
+        {/* Overview carries the same news as a dot; the line is for a sidebar without it. */}
+        {!visibility.showOverview && <NeedsYouLine />}
         {/* Bots (SuperDesign 45.01): expandable per-bot session tree when experimental Bots is enabled. */}
         {botsShown && <BotsSidebarSection groups={botGroups} />}
         <ListHeading
@@ -1092,7 +1093,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
               <button
                 type="button"
                 onClick={newChat}
-                className="mt-1 flex w-full flex-col items-center gap-1.5 rounded-panel border border-dashed border-border-control bg-surface-subtle/60 px-3.5 py-6 text-center text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                className="tx-control mt-1 flex w-full flex-col items-center gap-1.5 rounded-panel px-3.5 py-6 text-center text-xs text-faint outline-none transition-colors hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
               >
                 <SquarePen className="size-4" />
                 Start a chat. It joins a project as soon as it works in one.
@@ -1485,7 +1486,7 @@ export function SidebarFooter({
   if (showAccountFooter) {
     return (
       // The same container name as the icon row, so the buttons tighten the same way in either.
-      <div className="@container/sidebar-footer shrink-0 border-t border-hairline">
+      <div className="@container/sidebar-footer shrink-0">
       <div className="flex items-center gap-1 overflow-hidden px-2.5 py-2 @max-[260px]/sidebar-footer:gap-0.5 @max-[260px]/sidebar-footer:px-1.5" data-testid="sidebar-account-row">
         {/* The account; Settings keeps the far end. */}
         <div className="min-w-8 flex-1">
@@ -1525,7 +1526,7 @@ function SidebarIconFooter({
   };
   return (
     // The frame is the container, so the row inside it can tighten its own padding and gap at narrow widths.
-    <div className="@container/sidebar-footer shrink-0 border-t border-hairline" data-sidebar-footer-frame>
+    <div className="@container/sidebar-footer shrink-0" data-sidebar-footer-frame>
     <div
       className="flex flex-nowrap items-center gap-1 overflow-hidden px-2 pb-2 pt-1.5 @max-[260px]/sidebar-footer:gap-0.5 @max-[260px]/sidebar-footer:px-1.5"
       data-testid="sidebar-footer"
@@ -1711,7 +1712,7 @@ export function PinnedGroup({ sessions, selectedId, showArchived, children }: { 
   return (
     <section
       aria-label="Pinned"
-      className={showPinnedHeader ? "mb-2" : "mb-2 border-b border-border-subtle/70 pb-1.5"}
+      className={showPinnedHeader ? "mb-2" : "mb-3"}
       data-testid="pinned-group"
     >
       {showPinnedHeader && (
@@ -2903,7 +2904,7 @@ export const ConversationRow = memo(function ConversationRow({
   const trailing = showJumpBadge ? (
     <kbd
       data-testid="quick-jump-badge"
-      className="inline-flex h-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-sans text-xs font-medium text-muted-foreground tabular-nums hairline"
+      className="inline-flex h-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-sans text-xs font-medium text-muted-foreground tabular-nums"
     >
       {isMac ? "⌘" : "Ctrl+"}{jumpSlot}
     </kbd>

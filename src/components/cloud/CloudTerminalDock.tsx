@@ -104,7 +104,7 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
     <section
       aria-label="Terminal"
       data-testid="cloud-terminal-dock"
-      className="@container relative flex shrink-0 flex-col border-t border-hairline-strong bg-chat"
+      className="@container relative flex shrink-0 border-t border-hairline flex-col bg-chat"
       style={open ? { height, maxHeight: "75%" } : undefined}
     >
       {open && (

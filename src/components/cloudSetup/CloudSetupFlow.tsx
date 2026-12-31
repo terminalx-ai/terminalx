@@ -149,7 +149,7 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
       <main ref={root} className="relative flex h-full min-w-0 flex-1 flex-col bg-background" aria-label="Cloud setup" data-testid="cloud-setup-flow" data-step={step}>
         <header
           data-tauri-drag-region="deep"
-          className="flex h-(--titlebar-h) shrink-0 items-center gap-2 border-b border-hairline pr-2"
+          className="flex h-(--titlebar-h) shrink-0 items-center gap-2 pr-2"
           style={{ paddingLeft: unscaledTitlebarInset(isMac ? 78 : 14) }}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -173,7 +173,7 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
         </header>
 
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-4 py-2.5 md:hidden">
+          <div className="flex shrink-0 items-center justify-between gap-3 px-4 py-2.5 md:hidden">
             <span className="text-xs font-medium text-foreground">
               Step {stepIndex + 1} of {FLOW_STEPS.length} · {FLOW_LABELS[step]}
             </span>

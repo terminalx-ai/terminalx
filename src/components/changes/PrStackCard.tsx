@@ -73,7 +73,7 @@ export function PrStackCard({
       {currentMerged && remainingOpen > 0 && (
         <div
           data-testid="stack-session-kept"
-          className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-background/70 px-2.5 py-1.5 text-xs"
+          className="tx-quiet flex flex-wrap items-center gap-2 rounded-md px-2.5 py-1.5 text-xs"
         >
           <span className="min-w-0 flex-1 text-muted-foreground">
             Session kept: {remainingOpen} {remainingOpen === 1 ? "PR" : "PRs"} in the stack still build on this branch.

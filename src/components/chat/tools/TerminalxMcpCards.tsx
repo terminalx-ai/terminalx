@@ -114,7 +114,7 @@ export function ProgressCard({ call, progressUpdateCount }: ToolCardProps) {
   const updatedAt = formatClock(call.endedTs ?? call.startedTs);
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="progress-card">
+    <div className="tx-quiet my-2.5 overflow-hidden rounded-panel" data-testid="progress-card">
       <div className="flex items-center gap-2 border-b border-border-subtle px-3.5 py-2">
         {isError ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-label="Error" />
@@ -199,7 +199,7 @@ export function WorkspaceDiffCard({ call, defaultOpen = false }: ToolCardProps) 
   const expandable = !pending && !!diffText;
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="terminalx-workspace-diff-card">
+    <div className="tx-quiet my-1.5 overflow-hidden rounded-control" data-testid="terminalx-workspace-diff-card">
       <button
         type="button"
         disabled={!expandable}
@@ -251,7 +251,7 @@ export function TerminalOutputCard({ call, defaultOpen = false }: ToolCardProps)
   const expandable = !pending && !!output;
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="terminalx-terminal-output-card">
+    <div className="tx-quiet my-1.5 overflow-hidden rounded-control" data-testid="terminalx-terminal-output-card">
       <button
         type="button"
         disabled={!expandable}
@@ -299,7 +299,7 @@ export function DiffCommentsCard({ call, defaultOpen = false }: ToolCardProps) {
   const expandable = !pending && (comments.length > 0 || (failed && !!call.result?.text));
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="terminalx-diff-comments-card">
+    <div className="tx-quiet my-1.5 overflow-hidden rounded-control" data-testid="terminalx-diff-comments-card">
       <button
         type="button"
         disabled={!expandable}
@@ -362,7 +362,7 @@ export function OpenBrowserTabCard({ call, sessionId }: ToolCardProps) {
   const title = readString(input, "title") ?? (result ? readString(result, "title") : null);
 
   return (
-    <div className="my-1.5 flex items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 text-xs" data-testid="terminalx-open-browser-card">
+    <div className="tx-quiet my-1.5 flex items-center gap-2 rounded-control px-3 py-2 text-xs" data-testid="terminalx-open-browser-card">
       <McpServerBadge name="terminalx" builtIn className="size-4" />
       {pending ? (
         <StatusPinwheel state="working" decorative />
@@ -409,7 +409,7 @@ export function AskUserQuestionCard({ call }: ToolCardProps) {
     : [];
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="terminalx-ask-question-card">
+    <div className="tx-quiet my-1.5 overflow-hidden rounded-control" data-testid="terminalx-ask-question-card">
       <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2 text-xs">
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (

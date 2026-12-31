@@ -66,7 +66,7 @@ export function HostCommandCard({ request, state, onIntent }: HostCommandCardPro
   }
   const status = state && Object.hasOwn(labels, state) ? labels[state] : "Unavailable";
   return (
-    <section aria-labelledby={`${id}-title`} aria-describedby={`${id}-disclosure ${id}-escaping`} className="overflow-hidden rounded-xl border border-hairline-strong bg-card">
+    <section aria-labelledby={`${id}-title`} aria-describedby={`${id}-disclosure ${id}-escaping`} className="tx-quiet overflow-hidden rounded-xl">
       <div className="px-4 pb-3.5 pt-3">
         <p className="text-2xs font-medium text-warning">On {yourComputer}</p>
         <h3 id={`${id}-title`} className="mt-1 text-sm font-medium text-foreground">Run this command on {yourComputer}?</h3>

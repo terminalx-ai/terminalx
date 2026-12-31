@@ -384,7 +384,7 @@ export function AntigravityAgent({
         </span>
       </div>
 
-      <dl className="mt-2 rounded-lg border border-hairline">
+      <dl className="tx-quiet mt-2 rounded-lg">
         {([
           ["Protocol", "ACP v1/v2 stdio (`agy acp` · requires agy 1.5.1+)"],
           ["Executable", harness.path ? <span className="font-mono text-xs">{shortPath(harness.path)}</span> : null],
@@ -408,7 +408,7 @@ export function AntigravityAgent({
         </div>
       )}
 
-      <div className="mt-4 rounded-lg border border-hairline p-3">
+      <div className="tx-quiet mt-4 rounded-lg p-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1 basis-64">
             <p className="text-xs font-medium">Sign-in</p>
@@ -518,7 +518,7 @@ export function AntigravityAgent({
         )}
 
         {usesApiKey && (
-          <div className="mt-3 rounded-md border border-hairline bg-muted/30 p-2.5 text-xs">
+          <div className="tx-quiet mt-3 rounded-md p-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 font-medium">
                 <KeyRound className="size-3.5 text-muted-foreground" />
@@ -533,7 +533,7 @@ export function AntigravityAgent({
               </button>
             </div>
             {authCfg?.hasApiKey && (
-              <div className="mt-2 flex items-center justify-between gap-2 rounded border border-hairline bg-background px-2.5 py-1.5">
+              <div className="tx-quiet mt-2 flex items-center justify-between gap-2 rounded px-2.5 py-1.5">
                 <span className="font-mono text-xs text-foreground">
                   Saved: {authCfg.apiKeyMasked ?? "••••••••"}
                 </span>
@@ -582,7 +582,7 @@ export function AntigravityAgent({
         )}
 
         {usesWebsiteOAuth && flow && flow.phase !== "idle" && (
-          <div className="mt-3 rounded-md border border-hairline bg-muted/40 p-2.5 text-xs">
+          <div className="tx-quiet mt-3 rounded-md p-2.5 text-xs">
             {flow.phase === "starting" && (
               <div className="flex items-center gap-2 text-muted-foreground">
                 <ProcessingMark tone="current" decorative className="size-3.5" /> Starting <span className="font-mono">agy acp --login</span>…
@@ -653,11 +653,11 @@ export function AntigravityAgent({
       </div>
 
       {models.length > 0 && (
-        <div className="mt-3 rounded-lg border border-hairline p-3 text-xs">
+        <div className="tx-quiet mt-3 rounded-lg p-3 text-xs">
           <p className="font-medium">Discovered models ({models.length})</p>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {models.map((m) => (
-              <span key={m.id} className="rounded border border-hairline bg-muted/40 px-2 py-0.5 text-xs">
+              <span key={m.id} className="tx-quiet rounded px-2 py-0.5 text-xs">
                 {m.label}
                 {m.efforts.length > 0 ? ` (${m.efforts.join("/")})` : ""}
               </span>
@@ -667,7 +667,7 @@ export function AntigravityAgent({
       )}
 
       {usage && (
-        <div className="mt-3 rounded-lg border border-hairline bg-surface-subtle p-3 text-xs">
+        <div className="tx-quiet mt-3 rounded-lg p-3 text-xs">
           <div className="flex items-center justify-between gap-2">
             <p className="font-medium text-foreground">Antigravity usage</p>
             {installed && (

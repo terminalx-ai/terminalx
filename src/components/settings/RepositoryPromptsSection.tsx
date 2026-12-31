@@ -58,7 +58,7 @@ export function RepositoryPromptsSection({ project }: { project: Project }) {
           Instructions for agents in {project.name}. General instructions apply to every new Claude Code and Codex tab; action prompts guide Git actions.
         </p>
       </div>
-      <ol aria-label="Action prompts" className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline-strong">
+      <ol aria-label="Action prompts" className="tx-quiet divide-y divide-hairline overflow-hidden rounded-lg">
         {REPOSITORY_PROMPT_SPECS.map((spec) => {
           const edited = hasCustomPrompt(prompts, spec.key);
           const previewOpen = previewKey === spec.key;
@@ -112,7 +112,7 @@ export function RepositoryPromptsSection({ project }: { project: Project }) {
                 </div>
               </div>
               {previewOpen && composed && (
-                <div className="mt-2.5 rounded-md border border-hairline bg-well p-3 text-xs" data-testid={`prompt-preview-${spec.key}`}>
+                <div className="tx-quiet mt-2.5 rounded-md p-3 text-xs" data-testid={`prompt-preview-${spec.key}`}>
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <span className="font-medium text-foreground">What the agent receives</span>
                     {composed.layers.length > 0 && (
@@ -220,7 +220,7 @@ function PromptEditorDialog({
                 Preview final prompt
               </button>
               {showPreview && (
-                <div className="mt-2 rounded-md border border-hairline bg-well p-3 text-xs" data-testid="dialog-prompt-preview">
+                <div className="tx-quiet mt-2 rounded-md p-3 text-xs" data-testid="dialog-prompt-preview">
                   <div className="mb-1 font-medium text-foreground">What the agent receives</div>
                   <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-muted-foreground">
                     {composed.finalText}

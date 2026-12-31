@@ -153,7 +153,7 @@ export function BotHostPicker({
               handleReconnect(item.machineId!);
             }}
             data-testid={`new-bot-host-reconnect-${item.machineId}`}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-hairline-strong bg-well px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-60"
+            className="tx-control inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-foreground transition-colors disabled:opacity-60"
           >
             {isReconnecting && <ProcessingMark size={12} tone="current" decorative />}
             <span>{isReconnecting ? "Reconnecting" : "Reconnect"}</span>
@@ -218,7 +218,7 @@ export function BotHostPicker({
             </div>
 
             {onManageHosts && (
-              <div className="shrink-0 border-t border-hairline p-1.5">
+              <div className="shrink-0 p-1.5">
                 <button
                   type="button"
                   onClick={() => {

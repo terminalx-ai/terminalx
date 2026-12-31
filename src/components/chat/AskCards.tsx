@@ -443,7 +443,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
       </>}
     >
       <div className="space-y-2 px-4 py-2.5 text-xs" data-testid="cloud-browser-ask">
-        <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 rounded-md border border-hairline px-2.5 py-1.5 text-muted-foreground">
+        <p className="tx-quiet flex min-w-0 flex-wrap items-center gap-x-1.5 rounded-md px-2.5 py-1.5 text-muted-foreground">
           <Globe className="size-3.5 shrink-0" aria-hidden />
           <span className="text-foreground">Chrome on the cloud desktop</span>
           {url && <><span>· starts at</span><code className="min-w-0 max-w-full truncate font-mono text-foreground">{url}</code></>}
@@ -538,7 +538,7 @@ export function AnsweredAskRow({
   return (
     <div
       className={cn(
-        "my-1.5 flex min-w-0 items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs",
+        "tx-quiet my-1.5 flex min-w-0 items-center gap-2 rounded-control px-3 py-1.5 text-xs",
         lapsed ? "text-faint" : item.allowed ? "text-muted-foreground" : "text-destructive/85",
       )}
       data-testid="answered-ask"
@@ -1012,7 +1012,7 @@ export function QuestionCard({
             {showError && (
               <div
                 role="alert"
-                className="mx-2.5 mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 px-3 py-2 text-xs text-destructive"
+                className="mx-2.5 mt-2 flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-xs text-destructive bg-destructive/8"
                 data-testid="question-send-error"
               >
                 <CircleAlert className="size-3.5 shrink-0" />

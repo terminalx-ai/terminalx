@@ -773,7 +773,7 @@ export function OrganizationAgentLogins({
   };
 
   return (
-    <div ref={section} className="rounded-lg border border-hairline p-3" data-testid="agent-logins">
+    <div ref={section} className="tx-quiet rounded-lg p-3" data-testid="agent-logins">
       <div className="flex items-center justify-between">
         <div className="text-sm font-medium" data-testid="agent-logins-title">
           Agent logins for {organization}
@@ -877,7 +877,7 @@ export function OrganizationAgentLogins({
                   </div>
 
                   {open?.source === "sign-in" && signIn && (
-                    <div className="mt-2 space-y-2 rounded-md border border-hairline bg-background p-2" data-testid="agent-login-code">
+                    <div className="tx-quiet mt-2 space-y-2 rounded-md p-2" data-testid="agent-login-code">
                       <p>
                         {signIn.opened ? "The Claude page opened in your browser." : "The Claude page could not be opened by itself; open it with the button below."} Sign
                         in and approve there. Claude then shows a code: copy it, come back and press Enter the code. The sign-in stays open for ten minutes.
@@ -912,7 +912,7 @@ export function OrganizationAgentLogins({
                   )}
 
                   {connecting && !(open.source === "sign-in" && (signIn || codex)) && (
-                    <div className="mt-2 space-y-2 rounded-md border border-hairline bg-background p-2" data-testid="agent-login-consent">
+                    <div className="tx-quiet mt-2 space-y-2 rounded-md p-2" data-testid="agent-login-consent">
                       <p>
                         {open.source === "sign-in" && agent.id === "codex"
                           ? `Codex's own sign-in runs on ${thisComputer} in a separate, temporary home, so the Codex login you use here is not touched. TerminalX shows a one-time code; you sign in to ChatGPT in your browser, enter the code and approve access for ${organization}. The login Codex receives goes to the account service, which stores it encrypted and keeps it working, and the temporary home is deleted. It is your own subscription: usage in these VMs counts against it. If you later leave the organization, the login stays until an owner or admin disconnects it.`
@@ -1043,7 +1043,7 @@ export function OrganizationAgentLogins({
                     />
                   )}
                   {open?.source === "disconnect" && (
-                    <div className="mt-2 space-y-2 rounded-md border border-destructive/25 bg-background p-2" data-testid="agent-login-disconnect">
+                    <div className="mt-2 space-y-2 rounded-md bg-background p-2" data-testid="agent-login-disconnect">
                       <p>
                         Disconnect {agent.name} from {organization}? The stored login is removed and {agent.name} agents will need a sign-in before they
                         can work again. This reaches every VM of {organization}, running ones included: nothing is stopped, and access already handed to a machine

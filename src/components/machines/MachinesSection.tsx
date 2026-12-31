@@ -143,7 +143,7 @@ function MachineSection({ machine, state, client, attachError, selected, archive
           </button>
         </div>
         {attachError && formattedError && (
-          <div className="mx-2 mt-1 flex items-start gap-1.5 rounded-md border border-destructive/25 px-2 py-1.5 text-xs text-destructive" role="alert" title={attachError}>
+          <div className="mx-2 mt-1 flex items-start gap-1.5 rounded-md px-2 py-1.5 text-xs text-destructive bg-destructive/8" role="alert" title={attachError}>
             <span className="min-w-0 flex-1 leading-snug">{formattedError.message}</span>
             {formattedError.action === "pair-again" ? (
               <button
@@ -314,7 +314,7 @@ export function MachineAwayCard({ machine, state }: { machine: PairedMachine; st
     </Button>
   );
   return (
-    <div className="mx-1 mt-1.5 grid gap-1.5 rounded-lg border border-hairline p-3" role="status" data-testid="machine-away-card" data-state={state.state}>
+    <div className="tx-quiet mx-1 mt-1.5 grid gap-1.5 rounded-lg p-3" role="status" data-testid="machine-away-card" data-state={state.state}>
       <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
         <Icon className="size-3.5 shrink-0 text-destructive" aria-hidden />
         <span className="min-w-0 truncate">{title}</span>

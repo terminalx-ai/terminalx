@@ -29,7 +29,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; label?: stri
       if (typeof fallback === "function") return fallback(this.state.error);
       if (fallback !== undefined) return fallback;
       return (
-        <div className="m-4 select-text rounded-lg border border-destructive/40 p-4 text-sm text-destructive">
+        <div className="m-4 select-text rounded-lg p-4 text-sm text-destructive bg-destructive/8">
           <div className="font-medium">Something went wrong in {this.props.label ?? "this pane"}.</div>
           <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap font-mono text-xs">
             {String(this.state.error?.stack ?? this.state.error)}
@@ -59,7 +59,7 @@ export function AppErrorScreen({ error, reload = () => window.location.reload() 
     <div role="alert" className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-background p-6 text-foreground">
       <div className="text-base font-medium">TerminalX could not show its window.</div>
       <p className="max-w-[560px] text-center text-sm text-muted-foreground">Reload to try again. If it keeps happening, include the details below in a bug report.</p>
-      <pre className="max-h-64 w-full max-w-[720px] select-text overflow-auto whitespace-pre-wrap rounded-lg border border-destructive/40 p-3 font-mono text-xs text-destructive">
+      <pre className="max-h-64 w-full max-w-[720px] select-text overflow-auto whitespace-pre-wrap rounded-lg p-3 font-mono text-xs text-destructive bg-destructive/8">
         {detail}
       </pre>
       <button type="button" className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground" onClick={reload}>

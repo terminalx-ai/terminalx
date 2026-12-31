@@ -717,7 +717,7 @@ export function CloudDesktopPane({
     </div>}
     {available && !asleep && effectiveAgent && (
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline bg-veil-raised/60 px-3 py-1.5 text-xs" data-testid="cloud-desktop-agent">
-        <span role="status" className={effectiveAgent.held ? "flex items-center gap-1.5 text-muted-foreground" : "flex items-center gap-1.5 rounded-md border border-accent/50 bg-accent/10 px-2 py-0.5 text-accent"}>
+        <span role="status" className={effectiveAgent.held ? "flex items-center gap-1.5 text-muted-foreground" : "flex items-center gap-1.5 rounded-md bg-accent/10 px-2 py-0.5 text-accent"}>
           <Sparkles className="size-3.5 shrink-0" aria-hidden />
           {effectiveAgent.held ? <span>You have control · {effectiveAgent.agent} waits</span>
             : <span><span className="font-medium">{effectiveAgent.agent} is driving</span>{effectiveAgent.tabTitle && <span className="text-muted-foreground"> · tab {effectiveAgent.tabTitle}</span>}</span>}
@@ -857,7 +857,7 @@ export function CloudDesktopPane({
       <div
         data-testid="cloud-desktop-control-bar"
         className={cn(
-          "relative flex shrink-0 items-center gap-x-2 gap-y-1 border-t border-hairline bg-card/80 text-xs",
+          "relative flex shrink-0 items-center gap-x-2 gap-y-1 text-xs",
           compact ? "flex-nowrap px-2.5 py-1.5" : "flex-wrap px-3 py-1.5",
         )}
       >

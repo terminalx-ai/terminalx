@@ -57,7 +57,7 @@ export function EnvironmentSettings({ onOpenProject }: { onOpenProject?: (path: 
         <TerminalXVariables />
         {local.length > 0 && onOpenProject && (
           <SettingsCardRow
-            className="rounded-xl border border-hairline"
+            className="tx-quiet rounded-xl"
             wrap
             label="Variables of one project"
             description="On the project’s own page, under Environment."
@@ -644,7 +644,7 @@ export function EnvironmentTable({
       {shown === null || rows === null ? (
         <p className="tx-late text-xs text-muted-foreground">Loading variables…</p>
       ) : (
-        <div className="@container overflow-x-auto rounded-lg border border-hairline">
+        <div className="tx-quiet @container overflow-x-auto rounded-lg">
           <table className="w-full table-fixed text-left text-xs" aria-label="Environment variables">
             <colgroup>
               <col className="w-[40%] @xl:w-[30%]" />
@@ -763,7 +763,7 @@ function PasteSheet({ paste, setPaste, existing, project, projects, busy, error,
             <p className="text-xs text-muted-foreground">{lines.length ? `Detected ${parsed.inputs.length} ${parsed.inputs.length === 1 ? "variable" : "variables"} from the pasted text.` : "Paste NAME=value lines. Quotes and export prefixes are accepted; values are literal, and nothing is expanded or run."}</p>
           </div>
           {lines.length > 0 && (
-            <ul aria-label="Detected variables" className="flex flex-col rounded-lg border border-hairline py-1">
+            <ul aria-label="Detected variables" className="tx-quiet flex flex-col rounded-lg py-1">
               {lines.map((line) => line.reason === undefined
                 ? (
                   <li key={`ok:${line.name}`}>
@@ -832,7 +832,7 @@ function AppliesTo({ row, label }: { row: EnvironmentRow; label: string }): Reac
 /** A chip for an override or a repository file, plain text otherwise. */
 function Source({ row, label }: { row: EnvironmentRow; label: string }): ReactNode {
   if (row.scope === "repositoryShared" || row.scope === "repositoryLocal") return <span title={label} className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/12 px-1.5 py-0.5 text-xs text-info"><FileText aria-hidden className="size-3 shrink-0" /><span className="truncate">{label}</span></span>;
-  if (/overrid/.test(label)) return <span title={label} className="inline-flex max-w-full rounded-md border border-hairline-strong px-1.5 py-0.5 text-xs text-muted-foreground"><span className="truncate">{label}</span></span>;
+  if (/overrid/.test(label)) return <span title={label} className="tx-quiet inline-flex max-w-full rounded-md px-1.5 py-0.5 text-xs text-muted-foreground"><span className="truncate">{label}</span></span>;
   return <span title={label} className="block truncate">{label}</span>;
 }
 

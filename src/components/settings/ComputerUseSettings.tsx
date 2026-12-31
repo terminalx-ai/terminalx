@@ -144,7 +144,7 @@ export function ComputerUseRows() {
         </div>
       )}
       {(explainNewHelper || removalFailed) && (
-        <div className="mx-4 mb-3.5 rounded-lg border border-hairline bg-well px-3 py-2 text-xs leading-relaxed text-muted-foreground" role="note" data-testid="computer-use-upgrade-note">
+        <div className="tx-quiet mx-4 mb-3.5 rounded-lg px-3 py-2 text-xs leading-relaxed text-muted-foreground" role="note" data-testid="computer-use-upgrade-note">
           {explainNewHelper && (
             <p>
               <span className="font-medium text-foreground">If you allowed computer use in an earlier TerminalX:</span> its helper was replaced for security by "TerminalX Computer Use Helper", which only answers TerminalX itself. macOS treats it as a new app, so allow both for it here once more.

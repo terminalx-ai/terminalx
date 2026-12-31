@@ -49,7 +49,7 @@ export function ComputerPanel({ active, context }: { active: boolean; context?: 
   const choosing = useExperimentalSettings()?.localVmTasks === true;
   return (
     <div className="flex h-full flex-col" data-testid="panel-computer">
-      <div role="radiogroup" aria-label="Computer" className="flex h-[37px] shrink-0 items-stretch gap-1 border-b border-hairline px-2 text-xs">
+      <div role="radiogroup" aria-label="Computer" className="flex h-[37px] shrink-0 items-stretch gap-1 px-2 text-xs">
         {(["local", "cloud"] as const).map((id) => (
           <button
             key={id}
@@ -292,7 +292,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
         </Screen>
       </div>
       {failure}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-hairline px-3 py-1.5 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 px-3 py-1.5 text-xs">
         <span className="size-1.5 shrink-0 rounded-full bg-add" aria-hidden />
         <span className="min-w-0 flex-1 truncate text-muted-foreground" title="Dev servers on this machine are at host.docker.internal:<port> inside the VM.">
           {control ? "You have control" : "Linux desktop · host.docker.internal"}
@@ -515,7 +515,7 @@ function CloudVm({ active }: { active: boolean }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="cloud-vm-panel">
-      <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2.5 py-1.5 text-xs">
+      <div className="flex shrink-0 items-center gap-2 px-2.5 py-1.5 text-xs">
         {isStarting && !isRunning ? (
           <ProcessingMark state="processing" tone="info" decorative className="size-3" />
         ) : (

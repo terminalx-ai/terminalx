@@ -138,16 +138,16 @@ export function NeedsYou({ items, title = "Needs you", limit = 3, className }: {
   // One more than the limit is simply shown: a "Show 1 more" would take the same room as the thing it hides.
   const shown = all || items.length <= limit + 1 ? items : items.slice(0, limit);
   return (
-    <section aria-label={title} data-testid="page-needs-you" className={cn("tx-needs-you rounded-xl", className)}>
-      <h2 className="flex items-center gap-2 px-4 pt-3 pb-1 text-xs font-medium text-warning">
+    <section aria-label={title} data-testid="page-needs-you" className={className}>
+      <h2 className="mb-2 flex min-h-7 items-center gap-2 text-sm font-medium text-warning">
         <span aria-hidden className="size-1.5 rounded-full bg-warning" />{title}
         {items.length > 1 && <span className="tabular-nums">{items.length}</span>}
       </h2>
-      <ul className="px-1 pb-1">
+      <ul className="-mx-2">
         {shown.map((item) => <NeedsYouRow key={item.id} item={item} />)}
       </ul>
       {shown.length < items.length && (
-        <Button variant="ghost" size="sm" className="mx-1.5 mb-1.5" onClick={() => setAll(true)}>Show {items.length - shown.length} more</Button>
+        <Button variant="ghost" size="sm" className="mt-1" onClick={() => setAll(true)}>Show {items.length - shown.length} more</Button>
       )}
     </section>
   );
@@ -272,7 +272,7 @@ export function Toolbar({ search, onSearch, placeholder = "Search", searchRef, s
     <div className={cn("flex flex-col gap-2", className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {onSearch && (
-          <label className="tx-field flex h-8 min-w-40 flex-1 basis-56 items-center gap-2 rounded-[10px] px-3">
+          <label className="flex h-8 min-w-40 flex-1 basis-56 items-center gap-2 tx-search rounded-[10px] px-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50">
             <Search aria-hidden className="size-4 shrink-0 text-faint" />
             <input
               ref={searchRef}

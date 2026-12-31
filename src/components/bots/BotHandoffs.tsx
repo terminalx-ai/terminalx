@@ -73,7 +73,7 @@ export function HandoffStrip({ bot, chatId }: { bot: Bot; chatId: string }) {
   // A failed read is said, never shown as no hand-offs.
   if (error) {
     return (
-      <div className="shrink-0 border-b border-hairline px-4 py-2" data-testid="bot-handoff-cards-error">
+      <div className="shrink-0 px-4 py-2" data-testid="bot-handoff-cards-error">
         <ReadError what={`${bot.name}'s hand-offs`} error={error} onRetry={reload} />
       </div>
     );
@@ -326,7 +326,7 @@ export function BotReportsTo({ bot }: { bot: Bot }) {
         <>
           <h2 className="text-xs font-medium text-faint">Reports to {bot.name} <span className="ml-1">{reports.length}</span></h2>
           {error && <ReadError what={`${bot.name}'s hand-offs`} error={error} onRetry={reload} />}
-          <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card">
+          <ul className="tx-quiet divide-y divide-hairline overflow-hidden rounded-lg">
             {reports.map((report) => {
               const given = open.filter((handoff) => handoff.to === report.id);
               return (
@@ -371,10 +371,10 @@ export function HandToBot({ bot, item, onClose, onHanded }: { bot: Bot; item: Bo
     botHandoffsApi.hand(bot.id, item.number, to, note.trim(), due.trim()).then((answer) => onHanded(answer.handoff), (cause) => setError(errorMessage(cause))).finally(() => setBusy(false));
   };
   if (others.length === 0) {
-    return <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-xs text-faint" data-testid="bot-hand-none">There is no other bot to hand it to. Hire one first.</p>;
+    return <p className="tx-quiet rounded-lg px-4 py-3 text-xs text-faint" data-testid="bot-hand-none">There is no other bot to hand it to. Hire one first.</p>;
   }
   return (
-    <form onSubmit={hand} className="flex min-w-0 flex-col gap-2 rounded-xl px-4 py-3 hairline" aria-label={`Hand item #${item.number} to another bot`} data-testid="bot-hand-form">
+    <form onSubmit={hand} className="tx-quiet flex min-w-0 flex-col gap-2 rounded-xl px-4 py-3" aria-label={`Hand item #${item.number} to another bot`} data-testid="bot-hand-form">
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <span>Hand to</span>
         <OnyxSelect

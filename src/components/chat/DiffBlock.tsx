@@ -36,7 +36,7 @@ export function DiffBlock({
   const foldable = lines.length > maxLines;
   const shown = foldable && !showAll ? lines.slice(0, maxLines) : lines;
   return (
-    <div className="overflow-hidden rounded-lg border border-hairline" data-testid="diff-block">
+    <div className="overflow-hidden rounded-lg tx-quiet" data-testid="diff-block">
       <div className="overflow-x-auto scrollbar-thin font-mono text-xs leading-[1.45]">
         {shown.map((l, i) => (
           <DiffRow key={i} line={start == null ? l : { ...l, oldNo: l.oldNo == null ? undefined : l.oldNo + start - 1, newNo: l.newNo == null ? undefined : l.newNo + start - 1 }} numbered={start != null} />
@@ -48,7 +48,7 @@ export function DiffBlock({
           aria-expanded={showAll}
           onClick={() => setShowAll((v) => !v)}
           data-testid="diff-toggle-lines"
-          className="w-full border-t border-hairline px-2.5 py-1 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+          className="w-full px-2.5 py-1 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
           {showAll ? "Show fewer lines" : `Show all ${lines.length} lines`}
         </button>
@@ -154,7 +154,7 @@ export function UnifiedBlock({ unified, maxLines = 60 }: { path: string; unified
   const foldable = lines.length > maxLines;
   const shown = foldable && !showAll ? lines.slice(0, maxLines) : lines;
   return (
-    <div className="overflow-hidden rounded-lg border border-hairline" data-testid="diff-block">
+    <div className="overflow-hidden rounded-lg tx-quiet" data-testid="diff-block">
       <div className="overflow-x-auto scrollbar-thin font-mono text-xs leading-[1.45]">
         {shown.map((l, i) => <DiffRow key={i} line={l} numbered={numbered} />)}
       </div>
@@ -164,7 +164,7 @@ export function UnifiedBlock({ unified, maxLines = 60 }: { path: string; unified
           aria-expanded={showAll}
           onClick={() => setShowAll((v) => !v)}
           data-testid="diff-toggle-lines"
-          className="w-full border-t border-hairline px-2.5 py-1 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+          className="w-full px-2.5 py-1 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
           {showAll ? "Show fewer lines" : `Show all ${lines.length} lines`}
         </button>

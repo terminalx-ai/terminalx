@@ -277,7 +277,7 @@ export function SwarmAllAvatar({
       aria-hidden
       style={{ width: size, height: size }}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-hairline-strong bg-well",
+        "tx-quiet inline-flex shrink-0 items-center justify-center overflow-hidden rounded-lg",
         className,
       )}
     >
@@ -926,7 +926,7 @@ export function SwarmHoneycombGraph({
       <div
         data-testid="swarm-honeycomb-empty"
         className={cn(
-          "flex h-full min-h-48 items-center justify-center rounded-xl border border-dashed border-hairline p-6 text-xs text-muted-foreground",
+          "tx-quiet flex h-full min-h-48 items-center justify-center rounded-xl p-6 text-xs text-muted-foreground",
           className,
         )}
       >
@@ -1353,7 +1353,7 @@ export function SwarmHoneycombGraph({
                     key={`detail-w-${w.id}`}
                     type="button"
                     onClick={() => onSelectWorker?.(w)}
-                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-well/70 px-1.5 py-0.5 text-xs text-foreground transition-colors hover:border-accent/60 hover:bg-well"
+                    className="tx-control inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-foreground transition-colors"
                   >
                     <span className="font-mono">@{w.name}</span>
                     <span className="text-muted-foreground">· {workerStateWord(w.state)}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""}</span>
@@ -1542,7 +1542,7 @@ export function SwarmHiveGraph({
       <div
         data-testid="swarm-hive-empty"
         className={cn(
-          "flex h-full min-h-48 items-center justify-center rounded-xl border border-dashed border-hairline p-6 text-xs text-muted-foreground",
+          "tx-quiet flex h-full min-h-48 items-center justify-center rounded-xl p-6 text-xs text-muted-foreground",
           className,
         )}
       >

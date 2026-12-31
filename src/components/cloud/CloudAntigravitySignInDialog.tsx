@@ -260,11 +260,11 @@ export function CloudAntigravitySignInDialog({
               Connecting to {target.name}…
             </div>
           ) : unsupported ? (
-            <p className="rounded-md border border-border bg-surface-muted px-3 py-2 text-xs text-muted-foreground">
+            <p className="rounded-md bg-surface-muted px-3 py-2 text-xs text-muted-foreground">
               This VM runtime predates per-VM Antigravity sign-in. Restart or recreate the VM to update its runtime.
             </p>
           ) : !cliAvailable ? (
-            <p className="rounded-md border border-border bg-surface-muted px-3 py-2 text-xs text-muted-foreground">
+            <p className="rounded-md bg-surface-muted px-3 py-2 text-xs text-muted-foreground">
               Antigravity CLI (<code>agy</code>) is not installed in this VM.
             </p>
           ) : phase === "starting" || phase === "verifying" ? (
@@ -311,7 +311,7 @@ export function CloudAntigravitySignInDialog({
           )}
 
           {error ? (
-            <p role="alert" className="rounded-md border border-destructive/40 px-3 py-2 text-xs text-destructive">
+            <p role="alert" className="rounded-md px-3 py-2 text-xs text-destructive bg-destructive/8">
               {error}
             </p>
           ) : null}

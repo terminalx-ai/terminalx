@@ -338,7 +338,7 @@ export function ProjectIconPicker({
             type="button"
             disabled={busy}
             onClick={() => void pickUpload()}
-            className="flex w-full items-center gap-3 rounded-md border border-dashed border-border px-3 py-2.5 text-left hover:bg-veil-raised disabled:opacity-50"
+            className="tx-control flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left disabled:opacity-50"
           >
             <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-well">
               {project.logo ? <ProjectGlyph project={project} size={20} /> : <ImagePlus className="size-4 text-muted-foreground" />}
@@ -391,7 +391,7 @@ export function ProjectIconRow({ project }: { project: Project }) {
     <div className="min-w-0 px-4 py-3.5" data-testid="project-icon-row">
       <div className="flex items-center gap-6">
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-well hairline">
+          <span className="tx-quiet flex size-9 shrink-0 items-center justify-center rounded-md">
             <ProjectGlyph project={project} size={20} />
           </span>
           <div className="min-w-0">

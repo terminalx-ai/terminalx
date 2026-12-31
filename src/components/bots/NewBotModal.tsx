@@ -636,7 +636,7 @@ export function NewBotModal({
             {error && <MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} />}
           </div>
 
-          <div className="flex shrink-0 items-center justify-end gap-3 border-t border-hairline px-5 py-3">
+          <div className="flex shrink-0 items-center justify-end gap-3 px-5 py-3">
             {moveStep && <span className="mr-auto text-xs text-muted-foreground" role="status">{MOVE_STEP_LABELS[moveStep]}</span>}
             <Button type="submit" busy={busy} title={bindingText("mod+enter")} className="min-w-0" data-testid="bots-hire-submit">
               <span className="max-w-60 truncate">{trimmedName ? `Hire ${trimmedName}` : "Hire bot"}</span>

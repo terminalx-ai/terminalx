@@ -326,7 +326,7 @@ function LabelChoices({
 
   return (
     <>
-      <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-hairline px-2">
+      <div className="flex h-8 shrink-0 items-center gap-1.5 px-2">
         <Search className="size-3.5 shrink-0 text-faint" />
         <input
           autoFocus
@@ -369,7 +369,7 @@ function LabelChoices({
           );
         })}
       </div>
-      <div className="flex shrink-0 items-center gap-2 border-t border-hairline px-3 py-1.5 text-xs text-faint">
+      <div className="flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs text-faint">
         <span className="min-w-0 flex-1">{provider === "github" ? "Issues with all of these" : "Issues with any of these"}</span>
         {labels.length > 0 && (
           <button type="button" onClick={() => onChange([])} className="shrink-0 hover:text-foreground">

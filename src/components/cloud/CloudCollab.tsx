@@ -71,7 +71,7 @@ export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: strin
         return (
           <span
             key={person.userId}
-            className="inline-flex items-center gap-1 rounded-[6px] border border-hairline py-0.5 pl-0.5 pr-2 text-xs"
+            className="tx-quiet inline-flex items-center gap-1 rounded-[6px] py-0.5 pl-0.5 pr-2 text-xs"
             data-testid="cloud-participant"
             title={describe(person)}
           >
@@ -92,7 +92,7 @@ export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: strin
       })}
       {overflow.length > 0 && (
         <span
-          className="inline-flex h-5 shrink-0 items-center rounded-[6px] border border-hairline bg-well px-1.5 text-xs tabular-nums text-muted-foreground"
+          className="tx-quiet inline-flex h-5 shrink-0 items-center rounded-[6px] px-1.5 text-xs tabular-nums text-muted-foreground"
           data-testid="cloud-participants-overflow"
           title={overflow.map(describe).join("\n")}
           aria-label={`${overflow.length} more ${overflow.length === 1 ? "person" : "people"} in this VM`}
@@ -177,7 +177,7 @@ export function AccessChip({ you, viewOnly = false, className }: { you: Workspac
         : "Not shared with you: ask an organization admin or its creator to share it.";
   return (
     <span
-      className={cn("flex shrink-0 items-center gap-1 rounded-sm border border-hairline bg-veil-raised px-1 text-xs text-muted-foreground", className)}
+      className={cn("tx-quiet flex shrink-0 items-center gap-1 rounded-sm px-1 text-xs text-muted-foreground", className)}
       title={title}
       data-testid="cloud-access-chip"
       data-role={role}
@@ -348,7 +348,7 @@ export function LeaseBar({
   else text = "No one is driving";
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-1 text-xs" data-testid="cloud-agent-lease">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1 text-xs" data-testid="cloud-agent-lease">
       <span className={cn(live && !mine ? "text-foreground" : "text-muted-foreground")} data-testid="cloud-agent-driver">
         {text}
       </span>

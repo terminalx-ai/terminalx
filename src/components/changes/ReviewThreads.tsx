@@ -118,7 +118,7 @@ export function ReviewThreadCard({ thread, prUrl, tabId, disabled, onResolve, on
       : <Suggestion key={index} before={part.before} text={part.text} />)}
   </div>;
   return <article tabIndex={-1} data-review-thread={thread.id} aria-label={`Review thread ${githubReviewLocation(thread)}`}
-    className="min-w-0 rounded-lg border border-hairline bg-card text-xs font-sans whitespace-normal select-text [overflow-wrap:anywhere] outline-none focus-visible:ring-1 focus-visible:ring-ring">
+    className="tx-quiet min-w-0 rounded-lg text-xs font-sans whitespace-normal select-text [overflow-wrap:anywhere] outline-none focus-visible:ring-1 focus-visible:ring-ring">
     <div className="flex h-9 min-w-0 items-center gap-2 px-3">
       <span aria-hidden className="flex size-5 shrink-0 items-center justify-center rounded-[11px] bg-info/15 text-3xs font-semibold text-info">{threadInitials(name)}</span>
       <span className="min-w-0 shrink-0 font-medium text-foreground">{name}</span>
@@ -138,7 +138,7 @@ export function ReviewThreadCard({ thread, prUrl, tabId, disabled, onResolve, on
       </button>}
       {repliesOpen && <div className="mt-1 space-y-2 border-l-2 border-hairline pl-2">{replies.map(comment)}</div>}
       {thread.isResolved && <button type="button" onClick={() => setOpened(false)} className="mt-1 block text-xs text-faint hover:text-foreground">Collapse</button>}
-      {!readOnly && <form className="mt-2 rounded-lg border border-hairline bg-background" onSubmit={(event) => { event.preventDefault(); void submit(true); }}>
+      {!readOnly && <form className="tx-quiet mt-2 rounded-lg" onSubmit={(event) => { event.preventDefault(); void submit(true); }}>
         {thread.viewerCanReply && <textarea aria-label="Reply to review thread" value={body} onChange={(event) => setBody(event.target.value)} disabled={disabled} placeholder="Reply on GitHub…"
           className="block min-h-[52px] w-full resize-y bg-transparent px-3 py-2.5 text-xs text-foreground outline-none placeholder:text-faint" />}
         <div className="flex flex-wrap items-center gap-2 px-2.5 pb-2.5 pt-1">
@@ -163,7 +163,7 @@ function plainText(markdown: string): string {
 
 function Suggestion({ before, text }: { before: string | null; text: string }) {
   const [notice, setNotice] = useState<string | null>(null);
-  return <div className="my-2 overflow-hidden rounded border border-hairline">
+  return <div className="tx-quiet my-2 overflow-hidden rounded">
     <div className="flex items-center gap-2 px-2 py-1 text-muted-foreground">
       <span>Suggestion</span>
       <Button size="xs" variant="ghost" onClick={() => {

@@ -13,7 +13,7 @@ export function WebhookPayloadHint() {
   return (
     <p className="text-xs text-muted-foreground">
       Fields in the JSON body are available in the prompt as{" "}
-      <code className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-foreground">{"{{payload.*}}"}</code>.
+      <code className="tx-quiet rounded px-1 py-0.5 font-mono text-foreground">{"{{payload.*}}"}</code>.
     </p>
   );
 }
@@ -43,7 +43,7 @@ function WebhookSecret({ secret }: { secret: string }) {
   return (
     <div className="flex flex-col gap-2 text-xs">
       <p className="text-muted-foreground">Copy this secret now. It is only shown here once.</p>
-      <code className="min-w-0 break-all rounded-xl border border-hairline bg-well px-3 py-2.5 font-mono text-xs text-foreground select-text">
+      <code className="tx-quiet min-w-0 break-all rounded-xl px-3 py-2.5 font-mono text-xs text-foreground select-text">
         {secret}
       </code>
       <WebhookCopyButton label="Copy secret" value={secret} />

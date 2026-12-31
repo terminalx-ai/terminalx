@@ -226,7 +226,7 @@ export function SplitPaneMenuItems({ workspace, remote = false, initialKind = "c
         <>
           <DropdownMenuLabel className="flex items-center justify-between gap-2">
             <span>Workbench split</span>
-            <span className="rounded-[9px] border border-hairline bg-well px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
+            <span className="tx-quiet rounded-[9px] px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
               {leafCount} {leafCount === 1 ? "pane" : "panes"}
             </span>
           </DropdownMenuLabel>
@@ -820,10 +820,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
         <div
           data-pane-sheet="true"
           className={cn(
-            "group/pane flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))]",
-            ctx.totalLeaves > 1 && ctx.isFocused
-              ? "border-accent/45 ring-1 ring-inset ring-accent/25"
-              : "border-hairline",
+            "group/pane flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
           )}
         >
           <div
@@ -834,11 +831,11 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
               ctx.onToggleZoom();
             }}
             className={cn(
-              "@container/pane-header flex h-9 shrink-0 select-none items-center gap-2 border-b border-hairline px-3 text-xs",
+              "@container/pane-header flex h-9 shrink-0 select-none items-center gap-2 px-3 text-xs",
               !reducedMotion && "transition-colors duration-150",
               ctx.isFocused
-                ? "bg-raised/85 text-foreground"
-                : "bg-well/40 text-muted-foreground hover:bg-well/70 hover:text-foreground",
+                ? "text-foreground"
+                : "text-muted-foreground hover:text-foreground",
             )}
           >
             {ctx.totalLeaves > 1 && (
@@ -1054,7 +1051,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     e.stopPropagation();
                     setWorkspaceSplitTree(row.workspace, null);
                   }}
-                  className="rounded-[8px] border border-hairline bg-card px-2.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="tx-control rounded-[8px] px-2.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   Exit split
                 </button>

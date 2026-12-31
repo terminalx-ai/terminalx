@@ -352,7 +352,7 @@ export function ProviderControls({
                 </p>
               )}
               {replacing && (
-                <div className="space-y-2 rounded-md border border-hairline p-3">
+                <div className="tx-quiet space-y-2 rounded-md p-3">
                   <p>
                     A native secure dialog collects the key. It is activated
                     only after validation against the original provider account.
@@ -387,7 +387,7 @@ export function ProviderControls({
                   </Button>
                 </div>
               )}
-              <div className="space-y-2 rounded-md border border-hairline p-3">
+              <div className="tx-quiet space-y-2 rounded-md p-3">
                 <div className="font-medium">
                   Resources and remaining charges
                 </div>
@@ -438,7 +438,7 @@ export function ProviderControls({
                 )}
               </div>
               {disconnecting && (
-                <div className="space-y-2 rounded-md border border-destructive/25 p-3">
+                <div className="space-y-2 rounded-md p-3 bg-destructive/8">
                   <p>
                     Disconnect blocks new provisioning. Existing operations
                     retain access until resolved. Choose what happens to

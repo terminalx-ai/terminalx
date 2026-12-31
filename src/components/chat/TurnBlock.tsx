@@ -1330,7 +1330,7 @@ function FailureCard({
     <div
       ref={ref}
       role="alert"
-      className="mb-3.5 rounded-xl border border-destructive/40 px-4 py-3.5 text-sm"
+      className="mb-3.5 rounded-xl px-4 py-3.5 text-sm bg-destructive/8"
       data-testid="turn-failure"
       data-context-limit={contextLimit || undefined}
       data-invalid-request={invalidRequest || undefined}
@@ -1366,7 +1366,7 @@ function FailureCard({
           )}
           {repeatedInvalidRequest && (
             <div
-              className="mt-2 flex items-start gap-1.5 rounded-control border border-warning/35 px-2.5 py-1.5 text-xs text-warning"
+              className="mt-2 flex items-start gap-1.5 rounded-control px-2.5 py-1.5 text-xs text-warning bg-warning/8"
               data-testid="invalid-request-repeat-notice"
             >
               <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
@@ -1396,7 +1396,7 @@ function FailureCard({
                       <div className="space-y-1.5">
                         <p>{remoteAuthResult.message ?? "Finish signing in in your browser to resume this remote turn."}</p>
                         {remoteAuthResult.userCode && (
-                          <code className="inline-block rounded-control border border-border-control bg-well px-2 py-0.5 font-mono text-xs">
+                          <code className="tx-quiet inline-block rounded-control px-2 py-0.5 font-mono text-xs">
                             {remoteAuthResult.userCode}
                           </code>
                         )}
@@ -1977,7 +1977,7 @@ function ErrorRow({ item, linkContext }: { item: Extract<WorkItem, { kind: "erro
   const inView = useInView(ref, !!reporter?.active);
   useExposure({ reporter, surface: "error_row", present: true, reason: classifyRecovery(item.text), eventSeq: item.seq, inView });
   return (
-    <div ref={ref} className="my-1.5 flex items-start gap-2 rounded-control border border-pill-error-border px-3.5 py-2.5 text-xs text-destructive">
+    <div ref={ref} className="my-1.5 flex items-start gap-2 rounded-control px-3.5 py-2.5 text-xs text-destructive bg-pill-error-bg">
       <CircleAlert className="mt-0.5 size-4 shrink-0" />
       <div className="min-w-0 flex-1 select-text">
         <span {...section} className="whitespace-pre-wrap wrap-anywhere"><LinkedText text={item.text} context={linkContext} /></span>
@@ -2083,7 +2083,7 @@ export function QueuedCard({
   [key: `data-${string}`]: string | undefined;
 }) {
   return (
-    <div className="my-3 rounded-panel border border-dashed border-border-control bg-surface-subtle px-3.5 py-2.5 text-xs text-muted-foreground" data-testid="queued-message" {...data}>
+    <div className="tx-quiet my-3 rounded-panel px-3.5 py-2.5 text-xs text-muted-foreground" data-testid="queued-message" {...data}>
       <div className="flex flex-wrap items-center gap-2">
         <Clock className="size-3.5 shrink-0" />
         {label && <span className="text-xs font-medium text-foreground/85">{label}</span>}

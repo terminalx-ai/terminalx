@@ -88,7 +88,7 @@ function OnTheServer({ pairing, thisMac }: { pairing: MachinePairing; thisMac: s
   const machine = inspected?.machine ?? null;
   const ttl = minutesSeconds(MACHINE_CODE_TTL_MS / 1000);
   return (
-    <section aria-label="On the server" data-terminal className="min-w-0 overflow-hidden rounded-xl bg-terminal hairline">
+    <section aria-label="On the server" data-terminal className="min-w-0 overflow-hidden rounded-xl bg-terminal">
       <div className="grid px-3 py-2.5 font-mono text-xs leading-[19px] text-foreground" data-testid="server-transcript">
         <div className="whitespace-pre"><span className="text-info">{SERVER_PROMPT}</span> ~ $ {PAIR_COMMAND}</div>
         <div className="truncate text-muted-foreground">

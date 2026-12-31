@@ -103,7 +103,7 @@ export function McpServerDialog({ request, callbackUrl, organizations, orgName, 
             <textarea aria-label="Headers" rows={3} className={cn(field, "h-auto resize-none py-2 leading-5")} value={headers} spellCheck={false} autoFocus={fixed}
               placeholder={keeps ? `${(row?.headerNames ?? []).map((h) => `${h}: saved`).join("\n")}\nType all headers to replace them` : "X-Api-Key: value\nOne header per line"} onChange={(e) => setHeaders(e.target.value)} />
           </Field>}
-          {kind === "oauth" && advanced && !fixed && <div className="flex flex-col gap-3 rounded-lg border border-hairline p-3">
+          {kind === "oauth" && advanced && !fixed && <div className="tx-quiet flex flex-col gap-3 rounded-lg p-3">
             <button type="button" className="flex items-center gap-1 text-xs font-medium" onClick={() => setAdvanced(false)}><ChevronDown aria-hidden className="size-3.5" />Advanced client identity</button>
             <Field label="OAuth callback URL" small>
               <div className="relative"><input aria-label="OAuth callback URL" readOnly className={cn(field, "pr-8")} value={callbackUrl} /><CopyButton text={callbackUrl} /></div>

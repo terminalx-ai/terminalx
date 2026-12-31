@@ -132,18 +132,18 @@ describe("the calm local header", () => {
     expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
   });
 
-  it("reads ⋮ first, then a divider, the terminal and, last, Show panel", async () => {
+  it("reads ⋮ first, then the terminal and, last, Show panel, with no line between them", async () => {
     await show();
     const actions = screen.getByTestId("session-header-actions");
     const trigger = screen.getByTestId("session-menu-trigger");
     // ⋮ opens the group and says what it holds; its menu lines up with its right edge.
     expect(actions.firstElementChild).toBe(trigger);
     expect(trigger.querySelector("svg")?.getAttribute("data-icon")).toBe("ellipsis-vertical");
-    expect(trigger.nextElementSibling?.getAttribute("data-testid")).toBe("session-header-actions-divider");
+    expect(actions.querySelector(".bg-hairline")).toBeNull();
     expect(trigger.className).toContain("focus-visible:ring-2");
     const order = [...actions.children].map((child) => child.getAttribute("data-testid") ?? child.getAttribute("aria-label"));
     const at = (id: string) => order.indexOf(id);
-    expect(at("header-terminal-drawer-toggle")).toBeGreaterThan(at("session-header-actions-divider"));
+    expect(at("header-terminal-drawer-toggle")).toBeGreaterThan(at("session-menu-trigger"));
     expect(at("header-panel-toggle-slot")).toBe(at("header-terminal-drawer-toggle") + 1);
     // Each of these is a row in ⋮, and only there.
     for (const gone of ["Zen mode", "session-overview-menu-button", "session-shared-memory-button", "header-context-handoff"]) expect(at(gone)).toBe(-1);

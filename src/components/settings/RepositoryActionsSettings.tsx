@@ -56,10 +56,10 @@ export function RepositoryActionsSettings({ actions, onChange, onReset, sourceFi
           setEditing({ isNew: true, action: { id: crypto.randomUUID(), name: "", icon: "terminal", command: "", runAfterSetup: false, concurrent: false, hidden: false } });
         }}><Plus />Add</Button>
       </div>
-      {!actions.length ? <p className="rounded-lg border border-hairline-strong px-4 py-3 text-xs text-muted-foreground">Add commands for this project, such as a dev server, tests or lint.</p> : (
+      {!actions.length ? <p className="tx-quiet rounded-lg px-4 py-3 text-xs text-muted-foreground">Add commands for this project, such as a dev server, tests or lint.</p> : (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
           <SortableContext items={actions.map((action) => action.id)} strategy={verticalListSortingStrategy}>
-            <ol aria-label="Saved actions" className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline-strong">
+            <ol aria-label="Saved actions" className="tx-quiet divide-y divide-hairline overflow-hidden rounded-lg">
               {actions.map((action, index) => (
                 <ActionRow key={action.id} action={action} disabled={mutation.busy}
                   keys={action.id === firstVisible ? runKeys : []} sourceFile={sourceFile}
@@ -215,7 +215,7 @@ function ActionDialog({ action, actions, isNew, busy, error, sourceFile, onClose
             </div>
             <div>
               <label htmlFor={`${id}-command`} className="mb-1.5 block text-xs font-medium">Command</label>
-              <div className="rounded-md border border-hairline-strong bg-well">
+              <div className="tx-quiet rounded-md">
                 <ScriptEditor id={`${id}-command`} label="Command" value={draft.command} minLines={3} invalid={!!errors.command}
                   describedBy={errors.command ? `${id}-command-error` : `${id}-command-hint`} onChange={(command) => setDraft({ ...draft, command })} />
               </div>

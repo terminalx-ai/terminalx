@@ -182,7 +182,7 @@ export function SnippetEditorDialog({
           </label>
           {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
           {confirmDiscard && (
-            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 px-3 py-2 text-xs" data-testid="snippet-discard-confirm">
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md px-3 py-2 text-xs bg-warning/8" data-testid="snippet-discard-confirm">
               <span className="text-foreground">Discard changes to this snippet?</span>
               <div className="flex items-center gap-1.5">
                 <Button type="button" size="xs" variant="ghost" onClick={() => setConfirmDiscard(false)}>Keep editing</Button>

@@ -163,7 +163,7 @@ function BotsList({ groups }: { groups: BotSidebarGroup[] }) {
               size="xs"
               onClick={() => openNewBotModal()}
               data-testid="bots-sidebar-empty-hire"
-              className="h-7 flex-1 justify-start gap-1.5 rounded-lg border border-hairline bg-card/60 px-2.5 text-xs font-medium text-foreground hover:border-hairline-strong hover:bg-card"
+              className="h-7 flex-1 justify-start gap-1.5 rounded-lg bg-card/60 px-2.5 text-xs font-medium text-foreground hover:bg-card"
             >
               <Plus className="size-3.5 shrink-0" />
               <span>New bot</span>

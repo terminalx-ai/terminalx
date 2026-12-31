@@ -211,17 +211,8 @@ export function panelBounds(
   return { min, max };
 }
 
-/** The gutters the inset sheet keeps to the sidebar and the window's edge, which a maximized panel stays inside. */
-function sheetGutters(): number {
-  const frame = typeof document === "undefined" ? null : document.querySelector("[data-inset-sheet-frame]");
-  if (!frame) return 0;
-  const { paddingLeft, paddingRight } = getComputedStyle(frame);
-  return Math.round((Number.parseFloat(paddingLeft) || 0) + (Number.parseFloat(paddingRight) || 0));
-}
-
 function maximizedPanelWidth() {
-  const { min, max } = panelBounds(undefined, undefined, { maximized: true });
-  return Math.max(min, max - sheetGutters());
+  return panelBounds(undefined, undefined, { maximized: true }).max;
 }
 
 export function clampPanelWidth(width: number, viewportWidth?: number, sidebarWidth?: number) {
@@ -1994,7 +1985,7 @@ export const RightPanel = memo(function RightPanel({
         data-tauri-drag-region="deep"
         data-testid="right-panel-header"
         onKeyDown={onHeaderKeyDown}
-        className="@container/panel-header flex h-(--titlebar-h) min-w-(--panel-w) shrink-0 items-center gap-1 border-b border-hairline bg-background pl-1.5 pr-2"
+        className="@container/panel-header flex h-(--titlebar-h) min-w-(--panel-w) shrink-0 items-center gap-1 bg-background pl-1.5 pr-2"
       >
         <div
           ref={tabListRef}
@@ -2559,7 +2550,7 @@ export const RightPanel = memo(function RightPanel({
         )}
       >
         {repositories && (
-          <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2 py-1">
+          <div className="flex shrink-0 items-center gap-2 px-2 py-1">
             <OnyxSelect
               variant="compact"
               aria-label="Repository"
@@ -2581,7 +2572,7 @@ export const RightPanel = memo(function RightPanel({
           <div
             role="alert"
             data-testid="panel-repositories-error"
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-warning/10 px-3 py-1.5 text-xs text-foreground"
+            className="flex shrink-0 items-center justify-between gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground"
           >
             <span className="flex min-w-0 items-center gap-1.5">
               <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
@@ -2595,12 +2586,12 @@ export const RightPanel = memo(function RightPanel({
           </div>
         )}
         {!isGit && gitNote && activeAuxTab === "hub" && (
-          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground" role="note" data-testid="panel-no-repository">
+          <p className="shrink-0 px-3 py-1.5 text-xs text-muted-foreground" role="note" data-testid="panel-no-repository">
             {gitNote}
           </p>
         )}
         {readOnlyReason && (
-          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground" data-testid="panel-read-only">
+          <p className="shrink-0 px-3 py-1.5 text-xs text-muted-foreground" data-testid="panel-read-only">
             {readOnlyReason}
           </p>
         )}
@@ -2884,14 +2875,14 @@ export const RightPanel = memo(function RightPanel({
             <div className="flex h-full min-h-0 flex-col" data-testid="artifacts-panel-dual">
               <div
                 data-testid="artifacts-scope-header"
-                className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-card/70 px-2.5"
+                className="flex h-9 shrink-0 items-center justify-between gap-2 px-2.5"
               >
                 <span className="text-xs font-medium text-muted-foreground">Artifacts</span>
                 <Segmented<"session" | "team">
                   aria-label="Artifacts scope"
                   value={artifactsScope}
                   onChange={setArtifactsScope}
-                  className="h-6 border border-hairline text-xs"
+                  className="h-6 text-xs"
                   options={[
                     { value: "session", label: "Session" },
                     { value: "team", label: "Team" },

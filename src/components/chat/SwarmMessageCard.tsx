@@ -527,7 +527,7 @@ export function SwarmMessageCard({
       {detailsOpen && (
         <div
           data-testid="swarm-message-details"
-          className="mt-2 max-h-64 overflow-auto scrollbar-thin rounded-lg border-[0.5px] border-hairline bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
+          className="tx-quiet mt-2 max-h-64 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
         >
           <LinkedText text={parsed.rawPayload} context={linkContext} />
         </div>
@@ -577,7 +577,7 @@ function SwarmWakeMarker({
       {detailsOpen && (
         <div
           data-testid="swarm-message-details"
-          className="mt-1 max-h-40 overflow-auto scrollbar-thin rounded-lg border-[0.5px] border-hairline bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
+          className="tx-quiet mt-1 max-h-40 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
         >
           <LinkedText text={parsed.rawPayload} context={linkContext} />
         </div>

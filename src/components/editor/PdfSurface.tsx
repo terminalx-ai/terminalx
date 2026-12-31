@@ -85,7 +85,7 @@ export default function PdfSurface({ data, name }: { data: string; name: string 
     <Button size="icon-xs" variant="ghost" aria-label={label} disabled={off} onClick={go}>{icon}</Button>
   </WithTooltip>;
   return <>
-    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 border-b border-hairline px-2 py-1 text-xs text-muted-foreground">
+    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 px-2 py-1 text-xs text-muted-foreground">
       {pages > 1 && <>
         {step("Previous page", page <= 1, () => setPage((p) => p - 1), <ChevronLeft />)}
         <span className="tabular-nums">Page {page} of {pages}</span>

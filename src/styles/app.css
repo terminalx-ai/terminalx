@@ -201,7 +201,7 @@
   --surface-row-picked: color-mix(in srgb, var(--info) 14%, var(--surface-shell));
 
   --shadow-elevated: 0 12px 32px oklch(0 0 0 / 42%), 0 1px 2px oklch(0 0 0 / 28%);
-  --shadow-composer: 0 4px 20px oklch(0 0 0 / 32%), inset 0 0 0 0.5px var(--card-edge);
+  --shadow-composer: 0 4px 20px oklch(0 0 0 / 32%);
 
   --pill-working-bg: color-mix(in oklab, var(--info) 14%, transparent);
   --pill-working-fg: var(--info);
@@ -233,7 +233,7 @@
   --surface-row-picked: color-mix(in srgb, var(--info) 10%, var(--surface-shell));
 
   --shadow-elevated: 0 10px 28px oklch(0 0 0 / 8%), 0 1px 3px oklch(0 0 0 / 5%);
-  --shadow-composer: 0 2px 12px oklch(0 0 0 / 6%), inset 0 0 0 0.5px var(--card-edge);
+  --shadow-composer: 0 2px 12px oklch(0 0 0 / 6%);
 
   --pill-working-bg: color-mix(in oklab, var(--info) 10%, transparent);
   --pill-working-fg: var(--info);
@@ -443,15 +443,13 @@
     box-shadow: var(--shadow-composer), var(--shadow-hairline);
   }
   .tx-surface-subtle {
-    background: var(--surface-subtle);
-    border: 1px solid var(--border-subtle);
+    background: var(--surface-well);
   }
   .tx-surface-chrome {
     background: var(--surface-chrome);
   }
   .tx-card-calm {
-    background: var(--surface-subtle);
-    border: 1px solid var(--border-subtle);
+    background: var(--surface-well);
     border-radius: var(--radius-panel);
   }
   .tx-elevated {
@@ -465,7 +463,6 @@
     padding: 0.125rem 0.4375rem;
     font-weight: 500;
     line-height: 1.25;
-    box-shadow: inset 0 0 0 1px var(--pill-border, var(--hairline-strong));
     background: var(--pill-bg, var(--pill-neutral-bg));
     color: var(--pill-fg, var(--pill-neutral-fg));
   }
@@ -963,10 +960,11 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   min-width: 100%;
   font-size: 13px;
 }
+/* Rows, not a grid: a line under each row, none between columns or around the table. */
 .prose-chat th,
 .prose-chat td {
-  border: 1px solid var(--hairline-strong);
-  padding: 0.35em 0.6em;
+  border-bottom: 1px solid var(--hairline);
+  padding: 0.5em 1.25em 0.5em 0;
   text-align: left;
   vertical-align: top;
   max-width: 22em;
@@ -981,8 +979,13 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   overflow-wrap: anywhere;
 }
 .prose-chat th {
-  background: var(--veil-raised);
   font-weight: 600;
+}
+.prose-chat thead {
+  background: transparent;
+}
+.prose-chat tbody tr:last-child td {
+  border-bottom: 0;
 }
 /* Streamdown chrome: one compact header holding the language and the buttons. */
 .prose-chat [data-streamdown="code-block"] {
@@ -990,15 +993,14 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   padding: 0 !important;
   gap: 0 !important;
   background: var(--code-bg) !important;
-  border: 1px solid var(--hairline) !important;
+  border: 0 !important;
   border-radius: var(--radius-md) !important;
   overflow: hidden;
 }
 .prose-chat [data-streamdown="code-block-header"] {
   height: 28px !important;
   padding: 0 10px;
-  background: var(--veil-raised) !important;
-  border-bottom: 1px solid var(--hairline);
+  background: transparent !important;
   color: var(--ink-muted) !important;
   font-family: var(--font-mono);
   font-size: 12px;

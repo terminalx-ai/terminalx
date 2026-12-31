@@ -148,7 +148,7 @@ export function LinearManageDialog({
         </DialogDescription>
 
         {status.connected && (
-          <dl className="mt-4 grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 rounded-lg border border-hairline bg-well/50 p-3 text-xs">
+          <dl className="tx-quiet mt-4 grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 rounded-lg p-3 text-xs">
             <dt className="text-faint">Workspace</dt>
             <dd className="truncate font-medium text-foreground">{status.workspace ?? "Connected workspace"}</dd>
             {status.viewer && (
@@ -197,7 +197,7 @@ export function LinearManageDialog({
         )}
 
         {isApiKey && (
-          <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-accent/30 bg-accent/5 p-3 text-xs">
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-accent/5 p-3 text-xs">
             <span className="text-muted-foreground">{`Switch to OAuth to replace the static API key with auto-refreshing tokens kept in ${secretStoreShort}.`}</span>
             <Button size="sm" variant="accent" className="shrink-0" disabled={busy !== null} onClick={() => void startOAuth()}>
               {busy === "oauth" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
@@ -216,7 +216,7 @@ export function LinearManageDialog({
           </button>
           {showApiKey && (
             <form
-              className="flex flex-col gap-2 rounded-lg border border-hairline bg-well/40 p-3"
+              className="tx-quiet flex flex-col gap-2 rounded-lg p-3"
               onSubmit={(event) => {
                 event.preventDefault();
                 void saveApiKey();

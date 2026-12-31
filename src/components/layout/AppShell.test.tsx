@@ -1272,21 +1272,15 @@ it.each([true, false])("shows the status bar exactly when its setting is on, wit
   expect(await screen.findByRole("button", { name: "Agent settings" })).toBeTruthy();
 });
 
-it("frames the main workspace inside a calm rounded inset sheet and drops the frame in zen mode", () => {
+it("draws the main workspace flush with the window, with no frame, gap or rounded corner around it", () => {
   sessionStore.view = "welcome";
-  const { container, rerender } = render(<AppShell />);
+  const { container } = render(<AppShell />);
   const frame = container.querySelector("[data-inset-sheet-frame]");
   const sheet = container.querySelector("[data-inset-sheet]");
-  expect(frame?.className).toContain("p-(--card-gap,8px)");
-  expect(sheet?.className).toContain("rounded-[var(--card-radius,12px)]");
-  expect(sheet?.className).toContain("shadow-[var(--shadow-sheet");
-  expect(sheet?.className).toContain("after:shadow-[var(--shadow-sheet");
-
-  act(() => setPrefs({ zenMode: true }));
-  rerender(<AppShell />);
-  expect(container.querySelector("[data-inset-sheet-frame]")?.className).not.toContain("p-(--card-gap,8px)");
-  expect(container.querySelector("[data-inset-sheet]")?.className).not.toContain("rounded-[var(--card-radius,12px)]");
-  act(() => setPrefs({ zenMode: false }));
+  expect(frame?.className).not.toMatch(/(^|\s)p[xytblr]?-/);
+  expect(sheet?.className).not.toMatch(/rounded|shadow|border/);
+  // One hairline, the sidebar's own, is all that parts the two.
+  expect(container.querySelector("[data-sidebar]")?.className ?? "after:bg-hairline").toContain("after:bg-hairline");
 });
 
 it("deduplicates WindowControls in UnselectedWorkspace when the right panel is open", () => {

@@ -422,7 +422,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
 
   if (pipeline.state === "answered") {
     return (
-      <section aria-label="Autopilot" className="flex shrink-0 flex-col gap-2 border-b border-hairline px-5 py-3" data-testid="issue-pipeline">
+      <section aria-label="Autopilot" className="flex shrink-0 flex-col gap-2 px-5 py-3" data-testid="issue-pipeline">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <StateWord tone="neutral" className="font-medium">Answered</StateWord>
           <p role="status" className="min-w-0 flex-1 text-xs text-muted-foreground">
@@ -440,7 +440,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
 
   if (planApprovalPending) {
     return (
-      <section aria-label="Autopilot" className="shrink-0 border-b border-hairline px-5 py-3" data-testid="issue-pipeline">
+      <section aria-label="Autopilot" className="shrink-0 px-5 py-3" data-testid="issue-pipeline">
         <div data-testid="pipeline-plan-approval" className="tx-needs-you flex flex-col gap-3 rounded-xl px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
@@ -528,7 +528,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
 
   if (bugReproView) {
     return (
-      <section aria-label="Autopilot" className="flex shrink-0 flex-col gap-2.5 border-b border-hairline px-5 py-3" data-testid="issue-pipeline">
+      <section aria-label="Autopilot" className="flex shrink-0 flex-col gap-2.5 px-5 py-3" data-testid="issue-pipeline">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <StateWord tone={pipelineStateWordTone(headline.tone)} live={headline.tone === "info"} className="font-medium">
             {headline.label}
@@ -584,7 +584,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   }
 
   return (
-    <section aria-label="Autopilot" className="flex shrink-0 flex-col gap-2.5 border-b border-hairline px-5 py-3" data-testid="issue-pipeline">
+    <section aria-label="Autopilot" className="flex shrink-0 flex-col gap-2.5 px-5 py-3" data-testid="issue-pipeline">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="flex items-baseline gap-1.5">
           <PipelineStatus pipeline={pipeline} headline={checksHeadline(checks)} className="text-xs" />
@@ -645,7 +645,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
       {pipeline.reproduction && <ReproFold reproduction={pipeline.reproduction} />}
 
       {(stop || checks?.outcome === "failed") && (
-        <div className="flex items-start gap-2 rounded-lg border border-destructive/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+        <div className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs leading-relaxed text-muted-foreground bg-destructive/8">
           <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" />
           <div className="min-w-0 flex-1">
             <p role="status" data-testid="pipeline-check-failed"><span className="font-medium text-foreground">

@@ -749,7 +749,7 @@ export function BotDetailSettings({
           />
         )}
 
-        <div className="rounded-xl border border-hairline bg-card/55 p-4">
+        <div className="tx-quiet rounded-xl p-4">
           <p className="text-sm font-semibold text-foreground">Agent</p>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             Used for bot conversations and automations. Model and option changes apply to existing Home Chats on their next message.
@@ -775,7 +775,7 @@ export function BotDetailSettings({
                 <AgentMark id={bot.harness} brand className="size-4" decorative />
                 <span className="truncate text-sm font-medium text-foreground">{triggerLabel}</span>
                 {bot.effort && (
-                  <span className="shrink-0 rounded border border-hairline bg-card px-1.5 py-0.5 text-xs text-muted-foreground">
+                  <span className="tx-quiet shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground">
                     {currentEffortLabel}
                   </span>
                 )}
@@ -1016,7 +1016,7 @@ export function BotDetailSettings({
           {/* Your MCP servers */}
           <div className="flex items-center justify-between gap-4 px-2 py-2">
             <div className="flex min-w-0 flex-1 items-center gap-3">
-              <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-hairline bg-well text-muted-foreground">
+              <span className="tx-quiet grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground">
                 <Plug className="size-4" />
               </span>
               <div className="min-w-0">
@@ -1109,7 +1109,7 @@ export function BotDetailSettings({
               onClick={() => setHarnessToolsOpen((o) => !o)}
               className="flex w-full items-center gap-3 px-2 py-2 text-left transition-colors hover:bg-surface-hover/40"
             >
-              <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-hairline bg-well text-muted-foreground">
+              <span className="tx-quiet grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground">
                 <Wrench className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
@@ -1190,7 +1190,7 @@ export function BotDetailSettings({
             className="flex w-full items-center gap-3 px-2 py-2 text-left transition-colors hover:bg-surface-hover/50"
             data-testid="bot-add-tool"
           >
-            <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-hairline-strong text-muted-foreground">
+            <span className="tx-quiet grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground">
               <Plus className="size-4" />
             </span>
             <span className="text-sm font-medium text-foreground">Add a tool</span>
@@ -1535,7 +1535,7 @@ export function BotDetailSettings({
         {/* The list is saved against the bot as it is shown, so a change made elsewhere meanwhile is not undone. */}
         <WhoCanAsk bot={bot} busy={busy === "whoCanAsk"} onChange={(whoCanAsk) => void runMutation("whoCanAsk", () => updateBot(bot.id, { whoCanAsk, ifModified: bot.modified }))} />
 
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-hairline bg-card/40 px-2 py-2">
+        <div className="tx-quiet flex items-center justify-between gap-3 rounded-xl px-2 py-2">
           <p className="text-xs text-muted-foreground">
             Want teammates to reach {bot.name} in Slack, GitHub, or Linear?
           </p>
@@ -2078,7 +2078,7 @@ export function BotDetailSettings({
             <ProcessingMark size={14} tone="current" decorative /> Loading memory…
           </p>
         ) : botNotes.length === 0 ? (
-          <div className="rounded-xl border border-hairline bg-card/55 px-4 py-6 text-center text-xs text-muted-foreground">
+          <div className="tx-quiet rounded-xl px-4 py-6 text-center text-xs text-muted-foreground">
             No saved memory notes yet.
           </div>
         ) : (
@@ -2141,7 +2141,7 @@ export function BotDetailSettings({
         </div>
 
         {allSkills.length === 0 ? (
-          <div className="rounded-xl border border-hairline bg-card/55 px-4 py-6 text-center text-xs text-muted-foreground">
+          <div className="tx-quiet rounded-xl px-4 py-6 text-center text-xs text-muted-foreground">
             No skills assigned yet.
           </div>
         ) : (
@@ -2476,7 +2476,7 @@ export function BotDetailSettings({
       {/* Delete bot */}
       <div className="pt-1">
         {expanded === "delete" ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-2 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-destructive/10 px-2 py-2">
             <span className="text-xs text-destructive">
               Delete <strong>{bot.name}</strong>? Its home folder moves to trash.
             </span>

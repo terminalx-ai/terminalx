@@ -102,7 +102,7 @@ function ScriptsPage({ project }: { project: Project }) {
       <h3 className="text-sm font-medium">Scripts</h3>
       <p className="mt-0.5 text-xs text-muted-foreground">Commands that run when a workspace is set up, run or removed.</p>
     </header>
-    {(scriptsNeedTrust || otherKeys.length > 0) && !notNow && <div role="region" aria-label="Repository trust" className="-mt-2 flex items-center gap-3 rounded-lg border border-warning/50 bg-warning/5 px-4 py-3">
+    {(scriptsNeedTrust || otherKeys.length > 0) && !notNow && <div role="region" aria-label="Repository trust" className="-mt-2 flex items-center gap-3 rounded-lg bg-warning/5 px-4 py-3">
       <ShieldAlert className="size-4 shrink-0 self-start text-warning" aria-hidden />
       <p className="min-w-0 flex-1 text-xs leading-5">{scriptsNeedTrust
         ? <><span className="font-mono font-medium">{SHARED_FILE}</span> in this repository wants to run commands when a workspace is created or removed. Nothing runs until you trust it.</>
@@ -146,7 +146,7 @@ function sourceLabel(source: ConfigurationLayer): string | null {
   return null;
 }
 
-const CARD = "overflow-hidden rounded-lg border border-hairline-strong bg-well";
+const CARD = "tx-quiet overflow-hidden rounded-lg";
 const CARD_HEADER = "flex min-h-10 items-center gap-2 border-b border-hairline px-3 py-1.5";
 
 /** A script card's header: its name, what it does, and its controls on the right. */
@@ -319,7 +319,7 @@ function RunCard({ project }: { project: Project }) {
 
 function SetupEnvironmentInfo({ projectPath, environmentId }: { projectPath: string; environmentId: string }) {
   const { enabled, scopeKey, target } = useEnvironmentInfoRuntime({ projectPath });
-  const trigger = <button type="button" className="flex h-6 shrink-0 items-center gap-1.5 rounded-md border border-hairline-strong px-2 text-xs text-muted-foreground outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-veil-raised">
+  const trigger = <button type="button" className="tx-control flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-veil-raised">
     <Info className="size-3.5" aria-hidden /> Environment info
   </button>;
   const help = <ul className="flex list-disc flex-col gap-1.5 pl-4 text-xs leading-5 text-muted-foreground marker:text-faint">

@@ -192,7 +192,7 @@ export function ReleaseRolloutCard({
       aria-label="Release rollout and update safety"
       data-testid="release-rollout-card"
       className={cn(
-        "flex flex-col gap-3.5 rounded-xl border border-hairline bg-veil-card/40 p-4 text-xs text-foreground",
+        "tx-quiet flex flex-col gap-3.5 rounded-xl p-4 text-xs text-foreground",
         className,
       )}
     >
@@ -263,7 +263,7 @@ export function ReleaseRolloutCard({
         <div
           role="alert"
           data-testid="downgrade-warning-banner"
-          className="flex flex-col gap-2.5 rounded-control border border-pill-error-border bg-pill-error-bg p-3 text-xs"
+          className="flex flex-col gap-2.5 rounded-control bg-pill-error-bg p-3 text-xs"
         >
           <div className="flex items-start gap-2.5">
             <TriangleAlert className="mt-0.5 size-4 shrink-0 text-pill-error-fg" />
@@ -296,7 +296,7 @@ export function ReleaseRolloutCard({
       {orgBadges.length > 0 && (
         <div
           data-testid="org-policy-section"
-          className="flex flex-col gap-2 rounded-xl border border-hairline px-3 py-2.5"
+          className="tx-quiet flex flex-col gap-2 rounded-xl px-3 py-2.5"
         >
           <div className="flex flex-wrap items-center gap-1.5">
             <Lock className="size-3.5 text-muted-foreground" />
@@ -330,7 +330,7 @@ export function ReleaseRolloutCard({
         <div
           role="status"
           data-testid="canary-status-row"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline px-3 py-2.5"
+          className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5"
         >
           <div className="flex min-w-0 items-start gap-2.5">
             {canary.eligible ? (
@@ -365,7 +365,7 @@ export function ReleaseRolloutCard({
         <div
           role="status"
           data-testid="remote-update-status"
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-hairline px-3 py-2.5"
+          className="tx-quiet flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-3 py-2.5"
         >
           <div className="flex min-w-0 items-start gap-2.5">
             <Smartphone className="mt-0.5 size-4 shrink-0 text-accent" />

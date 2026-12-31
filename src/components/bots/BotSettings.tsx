@@ -344,7 +344,7 @@ function ListRow({ icon: Icon, name, state, on, detail, action, testId }: {
 }
 
 function ListBox({ children, label }: { children: ReactNode; label: string }) {
-  return <ul aria-label={label} className="min-w-0 rounded-lg border border-hairline bg-card/60 px-3.5">{children}</ul>;
+  return <ul aria-label={label} className="tx-quiet min-w-0 rounded-lg px-3.5">{children}</ul>;
 }
 
 /** The organisations the owner is in, other than the server's personal one (the Personal row stands for working alone). */

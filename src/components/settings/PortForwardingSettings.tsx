@@ -253,7 +253,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
           </p>
 
           {config.fixedMappings.length > 0 && (
-            <div className="mt-2.5 overflow-hidden rounded-lg border border-hairline">
+            <div className="tx-quiet mt-2.5 overflow-hidden rounded-lg">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-hairline bg-well/60 text-xs text-faint">
                   <tr>

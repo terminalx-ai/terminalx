@@ -259,7 +259,7 @@ export function InlineCommentComposer({
     <div
       data-testid="inline-comment-composer"
       className={cn(
-        "mx-3 my-2.5 overflow-hidden rounded-xl border border-hairline-strong bg-background font-sans",
+        "tx-quiet mx-3 my-2.5 overflow-hidden rounded-xl font-sans",
         className,
       )}
     >
@@ -289,7 +289,7 @@ export function InlineCommentComposer({
 
       <div className="p-2.5">
         {codeExcerpt && (
-          <pre className="mb-2 max-h-24 overflow-auto rounded-md border border-hairline border-l-2 border-l-accent/60 bg-well/80 px-2.5 py-1.5 font-mono text-xs text-muted-foreground scrollbar-thin">
+          <pre className="tx-quiet mb-2 max-h-24 overflow-auto rounded-md border-l-2 border-l-accent/60 px-2.5 py-1.5 font-mono text-xs text-muted-foreground scrollbar-thin">
             {codeExcerpt}
           </pre>
         )}
@@ -445,7 +445,7 @@ export function InlineCommentThreadCard({
 
       <div className="px-2.5 py-2">
         {comment.codeExcerpt && (
-          <pre className="mb-1.5 max-h-20 overflow-auto rounded-md border border-hairline bg-well/75 px-2 py-1 font-mono text-xs text-muted-foreground scrollbar-thin">
+          <pre className="tx-quiet mb-1.5 max-h-20 overflow-auto rounded-md px-2 py-1 font-mono text-xs text-muted-foreground scrollbar-thin">
             {comment.codeExcerpt}
           </pre>
         )}
@@ -510,7 +510,7 @@ export function PendingReviewCommentsBar({
     <div
       data-testid="pending-review-comments-bar"
       className={cn(
-        "flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline bg-background px-3 py-2 text-xs",
+        "flex shrink-0 flex-wrap items-center gap-2 bg-background px-3 py-2 text-xs",
         className,
       )}
     >

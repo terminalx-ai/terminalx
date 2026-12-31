@@ -339,7 +339,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
           </fieldset>
         )}
         {state.confirming && !imported && (
-          <div ref={confirmation} role="alert" className="mx-5 mb-4 rounded-lg border border-destructive/50 px-3 py-2.5 text-sm">
+          <div ref={confirmation} role="alert" className="mx-5 mb-4 rounded-lg px-3 py-2.5 text-sm bg-destructive/8">
             {leftBehind === null
               ? `This runtime cannot say what the move leaves behind: uncommitted files, other agent tabs and notes stay in the cloud. Archiving ${workspaceName} deletes them after 30 days.`
               : `The move does not carry ${leftBehind.join(", ")}. Archiving ${workspaceName} deletes them after 30 days.`}

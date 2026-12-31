@@ -198,7 +198,7 @@ export function PipelineAttentionBanner({
       data-testid="pipeline-attention-banner"
       className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-xs @max-[520px]:px-3.5"
     >
-      <div className={cn("rounded-xl border px-3 py-2.5", TONE_BOX[attention.tone])}>
+      <div className={cn("tx-quiet rounded-xl px-3 py-2.5", TONE_BOX[attention.tone])}>
         <div className="flex items-start gap-2">
           <Icon className={cn("mt-0.5 size-3.5 shrink-0", TONE_ICON[attention.tone])} aria-hidden />
           <div className="min-w-0 flex-1">
@@ -366,7 +366,7 @@ function ActiveSessionPipelineAttentionBanner({
       data-testid="checkout-reservation-banner"
       className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-xs @max-[520px]:px-3.5"
     >
-      <div className={cn("rounded-xl border px-3 py-2.5", TONE_BOX.warning)}>
+      <div className={cn("tx-quiet rounded-xl px-3 py-2.5", TONE_BOX.warning)}>
         <div className="flex items-start gap-2">
           <CircleAlert className={cn("mt-0.5 size-3.5 shrink-0", TONE_ICON.warning)} aria-hidden />
           <div className="min-w-0 flex-1">

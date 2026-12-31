@@ -2030,7 +2030,7 @@ export function CommandPalette({
       >
         <DialogTitle className="sr-only">Command palette</DialogTitle>
         <DialogDescription className="sr-only">Search sessions, workspaces, projects, files, settings, views and commands</DialogDescription>
-        <div className="flex h-13 shrink-0 items-center gap-3 border-b border-hairline px-4">
+        <div className="flex h-13 shrink-0 items-center gap-3 px-4">
           <Search className="size-4 shrink-0 text-muted-foreground" />
           <input
             ref={inputRef}
@@ -2053,7 +2053,7 @@ export function CommandPalette({
         </div>
 
         {subview ? (
-          <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3.5 text-xs">
+          <div className="flex h-10 shrink-0 items-center gap-2 px-3.5 text-xs">
             <button
               type="button"
               className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-veil-strong px-2.5 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -2190,7 +2190,7 @@ export function CommandPalette({
                     setScope("settings");
                     inputRef.current?.focus();
                   }}
-                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted-foreground outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                  className="tx-control mt-2 inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                 >
                   Search settings instead
                 </button>
@@ -2203,7 +2203,7 @@ export function CommandPalette({
                     setFilterState(setActivePaletteFilter(filterOwner, "all"));
                     inputRef.current?.focus();
                   }}
-                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted-foreground outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                  className="tx-control mt-2 inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                 >
                   Show all sessions
                 </button>
@@ -2218,7 +2218,7 @@ export function CommandPalette({
         />
         </div>
 
-        <div className={cn("flex shrink-0 items-center border-t border-hairline bg-chrome/40 px-4 text-xs text-faint",
+        <div className={cn("flex shrink-0 items-center px-4 text-xs text-faint",
           orgFooter ? "min-h-10 flex-wrap gap-x-4 gap-y-1 py-2" : "min-h-10 flex-wrap gap-x-3 gap-y-1 py-1.5")}>
           {subview === "move" ? (
             // Design 07.13 and 07.14: what Enter does to the row under the cursor, and the way back.

@@ -370,7 +370,7 @@ function ChangesFold({ fix }: { fix: BotFix }) {
           </ul>
         )}
         {fix.diffPreview && (
-          <pre className="max-h-60 overflow-auto rounded-lg border border-hairline p-3 font-mono text-xs leading-relaxed text-muted-foreground">
+          <pre className="tx-quiet max-h-60 overflow-auto rounded-lg p-3 font-mono text-xs leading-relaxed text-muted-foreground">
             {fix.diffPreview}
           </pre>
         )}

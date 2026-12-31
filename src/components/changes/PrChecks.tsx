@@ -254,7 +254,7 @@ export function CheckLogView({ pr, check, source, onClose }: { pr: Pick<PullRequ
     try { await copyText(text); setNotice(`${label} copied`); }
     catch (error) { setCopyError(source.errorMessage(error)); }
   };
-  return <section aria-label={`Logs for ${check.name}`} className="my-1 min-w-0 overflow-hidden rounded-md border border-hairline">
+  return <section aria-label={`Logs for ${check.name}`} className="tx-quiet my-1 min-w-0 overflow-hidden rounded-md">
     <div className="flex items-center gap-1 bg-well px-2 py-1 text-xs">
       <span className="min-w-0 flex-1 truncate font-medium">{check.name}</span>
       <Button size="sm" variant="ghost" aria-label="Close check log" onClick={onClose}><X className="size-3" /></Button>
