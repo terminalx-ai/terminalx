@@ -2186,8 +2186,9 @@ async fn runtime_agents_lists_installed_agents_with_models_efforts_and_modes() {
     assert_eq!(opus["isDefault"], true);
     assert!(opus["efforts"].as_array().unwrap().iter().any(|effort| effort == "high"));
     assert!(!agents[1]["models"].as_array().unwrap().is_empty(), "codex models come from its list");
-    assert_eq!(claude.get("vendorCloud"), Some(&json!(true)), "Unix runtimes advertise Claude Cloud");
-    assert_eq!(agents[1].get("vendorCloud"), Some(&json!(true)), "Unix runtimes advertise Codex Cloud");
+    let cloud = crate::structured_chat::vendor_cloud::vendor_cloud_supported_on_host().then(|| json!(true));
+    assert_eq!(claude.get("vendorCloud"), cloud.as_ref(), "Unix runtimes advertise Claude Cloud, and no others");
+    assert_eq!(agents[1].get("vendorCloud"), cloud.as_ref(), "Unix runtimes advertise Codex Cloud, and no others");
     // A path on the VM never leaves it.
     assert!(!listed.to_string().contains("/home/vm"));
 }
@@ -2213,8 +2214,13 @@ async fn remote_runtime_accepts_vendor_cloud_tabs_when_backing_cli_is_installed(
         "session.addTab",
         json!({ "sessionId": session.id, "agent": "claude-cloud", "clientRequestId": "request-vc-1" }),
     )
-    .await
-    .unwrap();
+    .await;
+    // Where cloud chats do not run yet, one is refused, also with the CLI there.
+    if !crate::structured_chat::vendor_cloud::vendor_cloud_supported_on_host() {
+        assert_eq!(code(added), "unavailable");
+        return;
+    }
+    let added = added.unwrap();
     let claude_tab = index::get(&session.id)
         .unwrap()
         .tab(added["tabId"].as_str().unwrap())
