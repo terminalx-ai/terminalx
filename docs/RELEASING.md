@@ -197,10 +197,11 @@ Pillow before using it. The development `ios` command still uses its D badge.
 
 ## The phone app on Android
 
-A local release build, from `mobile/`:
+To build a **local test APK**, run the following commands from `mobile/`.
+Keep this preview APK off the public download links.
 
 ```sh
-pnpm exec expo prebuild --platform android --clean
+APP_VARIANT=preview pnpm exec expo prebuild --platform android --clean
 cd android && ./gradlew assembleRelease
 ```
 
@@ -214,11 +215,61 @@ The version comes from `mobile/app.json` (`eas.json` sets
 rise together for every store build: Play refuses a `versionCode` it has seen,
 and `mobile/src/state/app-version.test.ts` fails when the two differ.
 
-The generated `mobile/android/app/build.gradle` signs a release build with the
-debug key (`signingConfigs.debug`, `android/app/debug.keystore`), so a local
-`assembleRelease` is for testing on a phone. A store upload still needs an
-upload key of its own and an app listing in the Play Console; `eas.json`
-configures no store submission.
+### Signing APKs for GitHub
+
+The publisher runs `APP_VARIANT=production` during clean Android prebuild and
+waits for `./gradlew assembleRelease` before attaching any APK or checksum.
+Keep that order and stop on any failure, including on a retry. Never upload a
+file left behind by a failed build. Skipping tests does not skip the signer check.
+
+1. On an isolated release builder, provision the approved APK signing key
+   through Gradle's signing configuration outside the generated project.
+   The test below exercises the Android plugin's injected signing properties
+   with disposable keys. Only trust credentials from the release builder.
+   Keep the keystore and passwords out of source control, logs and command lines.
+   The generated project's default debug signer cannot be used for publication.
+2. Set `TERMINALX_ANDROID_APK_CERT_SHA256` in the Gradle environment to the
+   SHA-256 fingerprint of the approved **public signing certificate** as 64 hex
+   digits without colons. Get the fingerprint from the trusted release record.
+   Never derive the expected value from the candidate download.
+3. Use a clean production prebuild and run `assembleRelease`. The task verifies
+   the final `app-release.apk` with Android's APK verifier. It requires one valid
+   signature from the pinned certificate and rejects Android Debug even if pinned.
+   Confirm both download names have the verified APK's digest after upload.
+
+Prebuild protects release APKs by default. Only explicit development and preview
+profiles omit the check. The Play Store app bundle uses a separate signing and
+submission path. The release APK check does not cover `bundleRelease`.
+
+To test the gate, start in the repository root with the Android SDK, platform
+36, a JDK and the project's Gradle dependencies cached. Set `ANDROID_HOME`
+and point the command at the Gradle executable matching the Android wrapper.
+It assembles a tiny app offline in a temporary directory with disposable keys.
+
+```sh
+pnpm --dir mobile exec tsx scripts/check-apk-signing.mjs /path/to/gradle
+```
+
+### Moving existing APK installs to a production signer
+
+* Inventory the installed package name, signing certificate and version code
+  for each channel. Test both a clean install and an update from the last public
+  APK on a disposable device with local data and a paired test machine.
+* Android checks [signing continuity](https://developer.android.com/studio/publish/app-signing)
+  when installing an update. Where the approved signer matches, use a higher
+  version code and verify data and pairing survive the update.
+* For existing debug-signed builds, hold the automatic update and the latest
+  download alias until a migration is tested. Do not promote the debug key.
+  Prefer a distinct application ID for a side-by-side transition. Test the
+  new pairing, account access and local data transfer before retiring the old app.
+  If retaining the same ID requires a fresh install, explain the data-loss risk
+  and verify an export and restore path before asking anyone to uninstall.
+  Leave the old installation in place if data cannot be recovered.
+* Publish upgrade instructions before moving the download alias. If validation
+  fails, pause distribution. Do not replace historical assets or silently change
+  the pinned certificate.
+
+### Android icons
 
 The splash screen (`expo-splash-screen` in `app.json`) draws the white glyph
 from `assets/adaptive-icon.png` on `#111111`, the launcher icon's background,
