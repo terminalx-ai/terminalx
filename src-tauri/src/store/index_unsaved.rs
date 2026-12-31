@@ -86,6 +86,25 @@ pub fn keep_tab_change(session: &str, tab: &str, what: &'static str, change: imp
     if let Err(error) = save(&path) { log::error!("a session's change could not be saved and is tried again: {error:#}"); }
 }
 
+/// Save that the agent of a tab goes on in its conversation `id`, or keep that
+/// until it can be saved. With `first`, only when none is saved yet.
+pub fn save_conversation(session: &str, tab: &str, id: &str, first: bool) {
+    // Told with each turn, and nearly always the one that is saved: the list of
+    // chats is not written for that. Not so while another one may still wait,
+    // which this one has to take the place of.
+    let saved = || {
+        let (file, by_id) = super::load_cached().ok()?;
+        let saved = file.sessions.get(*by_id.get(session)?)?.tab(tab)?.provider_session_id.as_deref()?;
+        Some(first || saved == id)
+    };
+    if !has_kept() && saved() == Some(true) { return; }
+    let id = id.to_owned();
+    let what = if first { "first conversation" } else { "conversation" };
+    keep_tab_change(session, tab, what, move |tab| {
+        if !(first && tab.provider_session_id.is_some()) { tab.provider_session_id = Some(id.clone()); }
+    });
+}
+
 /// Put what is kept on the disk now, or say why that cannot be done. For a
 /// program about to end, or to hand over to another one.
 pub fn save_kept() -> Result<()> {
@@ -229,6 +248,30 @@ mod tests {
         let tab = get("s").unwrap().tabs.remove(0);
         assert_eq!((tab.provider_session_id.as_deref(), tab.status, tab.context_max), (Some("first"), TabStatus::Completed, Some(7)));
         assert_eq!(waiting(), 0);
+    }
+
+    #[test]
+    fn the_conversation_of_an_agent_is_saved_later_unless_there_is_a_newer_one() {
+        let _home = home_with_a_tab();
+        let conversation = || get("s").unwrap().tabs[0].provider_session_id.clone();
+        let full = FullDisk::new();
+        save_conversation("s", "t", "first", true);
+        assert_eq!((conversation(), waiting()), (None, 1));
+        drop(full);
+        save_now().unwrap();
+        assert_eq!((conversation().as_deref(), waiting()), (Some("first"), 0));
+
+        // The first one saved stays where only a first one is offered.
+        save_conversation("s", "t", "other", true);
+        assert_eq!(conversation().as_deref(), Some("first"));
+
+        // Back in the saved one before another could be saved: that one is not written over it later.
+        let full = FullDisk::new();
+        save_conversation("s", "t", "second", false);
+        save_conversation("s", "t", "first", false);
+        drop(full);
+        save_now().unwrap();
+        assert_eq!((conversation().as_deref(), waiting()), (Some("first"), 0));
     }
 
     #[test]

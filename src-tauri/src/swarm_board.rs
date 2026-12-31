@@ -17,7 +17,7 @@
 //! - Validated structured `publish_overview` and host telemetry (`SwarmHostStats`).
 //! - Live desktop event broadcast (`swarm_board_event`) and Tauri IPC commands.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -122,8 +122,9 @@ struct Marker {
 impl Marker {
     fn new(word: &str) -> Self {
         let name = r"@#?[A-Za-z0-9_-]+";
+        let start = format!(r"[ \t]*(?:{name}[,:]?[ \t]+)*(?:\*\*)?\[{word}\]");
         Self {
-            first: Regex::new(&format!(r"(?im)^[ \t]*(?:{name}[,:]?[ \t]+)*(?:\*\*)?\[{word}\]")).expect("valid marker regex"),
+            first: Regex::new(&if word == "failed" { format!(r"(?i:\A\s*{start})|(?m:^){start}") } else { format!("(?im)^{start}") }).expect("valid marker regex"),
             last: Regex::new(&format!(r"(?i)(?:^|\s)(?:\*\*)?\[{word}\](?:\*\*)?[.!]?(?:\s+{name}[.,]?)*\s*$")).expect("valid marker regex"),
         }
     }
@@ -1171,6 +1172,9 @@ pub struct SwarmCheckpoint {
     /// By member id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub remote_records: BTreeMap<String, RemoteWorkerRecord>,
+    /// The overview tasks that failed by their agent's own word.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub given_up: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
@@ -1222,6 +1226,8 @@ pub struct RestoredState {
     pub archived_channels: HashSet<String>,
     #[serde(default)]
     pub remote_records: BTreeMap<String, RemoteWorkerRecord>,
+    #[serde(default)]
+    pub given_up: BTreeSet<String>,
 }
 
 /// Full swarm snapshot matching `SwarmBoardState` in `src/lib/swarmBoard.ts`.
@@ -1576,6 +1582,8 @@ pub fn parse_blocked_marker(text: &str) -> bool {
 }
 
 /// Whether `text` says that its writer tried and could not do it: `[failed]`, by the rule of [`parse_done_marker`].
+/// Test runners and boot logs begin lines with `[FAILED]`, and such a log in a message fails nobody's task: past the
+/// first line it only counts in the small letters that agents are told to write.
 pub fn parse_failed_marker(text: &str) -> bool {
     FAILED_MARKER.is_in(text)
 }
@@ -1838,6 +1846,7 @@ pub fn restore_checkpoint(bytes: &[u8]) -> Result<(RestoredState, Vec<SwarmWake>
         active_channels,
         archived_channels,
         remote_records: checkpoint.remote_records,
+        given_up: checkpoint.given_up,
     };
 
     Ok((restored, uncertain_deliveries))
@@ -1865,6 +1874,9 @@ pub struct SwarmInstance {
     pub uncertain_deliveries: Vec<SwarmWake>,
     /// By member id, for workers on another device.
     remote_records: BTreeMap<String, RemoteWorkerRecord>,
+    /// The overview tasks that are `failed` because their agent said so, and not by the coordinator's word: when that
+    /// agent does finish, they go to review like any other.
+    given_up: BTreeSet<String>,
     /// Consecutive failed wake turns per member handle (in memory only).
     failed_turns: HashMap<String, u32>,
     /// Members whose current turn was started by a delivered (acknowledged) wake.
@@ -1914,6 +1926,7 @@ impl SwarmInstance {
             archived_channels: HashSet::new(),
             uncertain_deliveries: Vec::new(),
             remote_records: BTreeMap::new(),
+            given_up: BTreeSet::new(),
             failed_turns: HashMap::new(),
             wake_turns: HashMap::new(),
             tx,
@@ -1998,6 +2011,7 @@ impl SwarmInstance {
             active_channels: active,
             archived_channels: archived,
             remote_records: self.remote_records.clone(),
+            given_up: self.given_up.clone(),
             updated_at: Some(self.plan.updated_at.clone()),
         }
     }
@@ -2272,7 +2286,8 @@ impl SwarmInstance {
             .enumerate()
             .filter(|(_, t)| {
                 t.owners.iter().any(|o| normalize_handle(o) == owner)
-                    && matches!(t.state.as_deref(), None | Some("queued" | "active" | "blocked"))
+                    && (matches!(t.state.as_deref(), None | Some("queued" | "active" | "blocked"))
+                        || (t.state.as_deref() == Some("failed") && self.given_up.contains(&t.id)))
                     && t.owners.iter().all(|o| finished(o))
             })
             .map(|(i, _)| i)
@@ -2303,7 +2318,13 @@ impl SwarmInstance {
     fn move_tasks(&mut self, tasks: Vec<usize>, to: &str, now: &str) -> Option<PublishedSwarmOverview> {
         let current = self.overview.as_mut()?;
         for i in tasks {
-            current.overview.tasks[i].state = Some(to.to_string());
+            let task = &mut current.overview.tasks[i];
+            task.state = Some(to.to_string());
+            if to == "failed" {
+                self.given_up.insert(task.id.clone());
+            } else {
+                self.given_up.remove(&task.id);
+            }
         }
         current.revision += 1;
         current.source = "host".to_string();
@@ -2437,7 +2458,12 @@ pub struct SwarmManager {
     global_tx: broadcast::Sender<SwarmBoardEvent>,
     sticky_tx: broadcast::Sender<SwarmStickyUpdated>,
     event_sink: Mutex<Option<EventSink>>,
+    /// What [`Self::list_on_disk`] read, by folder, with how the files stood.
+    looked_at: Mutex<HashMap<PathBuf, LookedAt>>,
 }
+
+/// How a swarm's files stood, and what the list says of it.
+type LookedAt = ([Option<crate::store::FileStamp>; 4], SwarmSummary);
 
 impl std::fmt::Debug for SwarmManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2563,6 +2589,7 @@ impl SwarmManager {
             global_tx,
             sticky_tx,
             event_sink: Mutex::new(None),
+            looked_at: Mutex::new(HashMap::new()),
         }
     }
 
@@ -2627,10 +2654,44 @@ impl SwarmManager {
     /// What is on the disk now, all of it or `only` one swarm, to look at while no runtime answers. Nothing is
     /// written, also no half line put right: the runtime may be alive, and refuses a board that changed under it.
     #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-    fn as_on_disk(&self, only: Option<&str>) -> Result<Self> {
+    fn as_on_disk(&self, only: &str) -> Result<Self> {
         let copy = Self::empty(self.swarms_root.clone());
-        copy.load_from_disk(only, Load::Only)?;
+        copy.load_from_disk(Some(only), Load::Only)?;
         Ok(copy)
+    }
+
+    /// The list of what is on the disk now, for the same moments. It is asked for again and again, and boards are long:
+    /// one that is as it was is not read a second time.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    fn list_on_disk(&self) -> Result<Vec<SwarmSummary>> {
+        let mut looked = self.looked_at.lock().unwrap_or_else(|e| e.into_inner());
+        let mut found = HashMap::new();
+        if self.swarms_root.exists() {
+            for entry in fs::read_dir(&self.swarms_root)? {
+                let dir = entry?.path();
+                // Taken before the files are read: what is written meanwhile makes the next look read again.
+                let stamps = ["plan.json", "checkpoint.json", "members.json", "board.jsonl"].map(|name| crate::store::file_stamp(&dir.join(name)).ok().flatten());
+                if stamps[0].is_none() {
+                    continue;
+                }
+                let known = looked.remove(&dir).filter(|(then, _)| *then == stamps);
+                let summary = match known {
+                    Some((_, summary)) => summary,
+                    None => match load_swarm_from_dir(&dir, Load::Only) {
+                        Ok(instance) => instance.summary(),
+                        Err(error) => {
+                            log::warn!("skipping unreadable swarm dir {}: {error:#}", dir.display());
+                            continue;
+                        }
+                    },
+                };
+                found.insert(dir, (stamps, summary));
+            }
+        }
+        *looked = found;
+        let mut summaries: Vec<SwarmSummary> = looked.values().map(|(_, summary)| summary.clone()).collect();
+        summaries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        Ok(summaries)
     }
 
     fn load_from_disk(&self, only: Option<&str>, load: Load) -> Result<usize> {
@@ -4217,7 +4278,11 @@ impl SwarmManager {
         let members = &inst.plan.members;
         inst.remote_records.retain(|id, _| members.iter().any(|m| &m.id == id));
         change(inst.remote_records.entry(member_id.to_string()).or_default());
-        inst.persist_checkpoint()
+        // In memory it counts already, and the next save that works writes it: a full disk is no reason not to wake.
+        if let Err(error) = inst.persist_checkpoint() {
+            log::warn!("save what is known of a remote worker of swarm '{swarm_id}': {error:#}");
+        }
+        Ok(())
     }
 
     fn remote_record(&self, swarm_id: &str, member_id: &str) -> Option<RemoteWorkerRecord> {
@@ -4565,10 +4630,12 @@ impl SwarmManager {
                 };
             inst.plan.updated_at = now;
             let updated = inst.plan.members[member_idx].clone();
-            inst.persist_state_files()?;
-            inst.persist_host_stats()?;
+            // It waits, whether that could be saved or not. Told that it does not, it would ask again without end.
+            inst.persist_what_happened();
             if advanced.is_some() {
-                inst.persist_overview()?;
+                if let Err(error) = inst.persist_overview() {
+                    log::warn!("save the overview of swarm '{swarm_id}': {error:#}");
+                }
             }
             (updated, inst.tx.clone(), advanced)
         };
@@ -5467,6 +5534,7 @@ impl SwarmManager {
             };
 
             inst.overview = Some(published.clone());
+            inst.given_up.clear();
             inst.plan.updated_at = now;
             inst.persist_overview()?;
             inst.persist_plan()?;
@@ -5762,8 +5830,8 @@ impl SwarmManager {
             let updated = member.clone();
             inst.refresh_host_busy_flag();
             inst.plan.updated_at = now;
-            inst.persist_state_files()?;
-            inst.persist_host_stats()?;
+            // An error here would have a device send the turn that ended again, whose report already stands on the board.
+            inst.persist_what_happened();
             (updated, inst.tx.clone())
         };
 
@@ -6349,6 +6417,7 @@ fn load_swarm_locked(dir: &Path, load: Load) -> Result<SwarmInstance> {
         inst.active_channels = restored.active_channels;
         inst.archived_channels = restored.archived_channels;
         inst.remote_records = restored.remote_records;
+        inst.given_up = restored.given_up;
         inst.uncertain_deliveries = uncertain;
         // Replay only posts durable before a crash but absent from the checkpoint.
         // Replaying older records could re-enqueue already delivered wakes.
@@ -6826,14 +6895,13 @@ pub mod commands {
             .map_err(|e| format!("{e:#}"))?
     }
 
-    /// Read through the runtime; while none is attached, `from_disk` is given what stands on the disk now: all swarms,
-    /// or `only` one.
+    /// Read through the runtime; while none is attached, `from_disk` is given what stands on the disk now of `only` this swarm.
     async fn read<T, F>(
         app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         operation: &'static str,
         params: Value,
-        only: Option<String>,
+        only: String,
         from_disk: F,
     ) -> Result<T, String>
     where
@@ -6846,7 +6914,7 @@ pub mod commands {
             if let Some(sessions) = sessions {
                 return sessions.swarm(operation, params).map_err(|e| format!("{e:#}"));
             }
-            mgr.as_on_disk(only.as_deref()).and_then(from_disk).map_err(|e| format!("{e:#}"))
+            mgr.as_on_disk(&only).and_then(from_disk).map_err(|e| format!("{e:#}"))
         })
         .await
         .map_err(|e| format!("{e:#}"))?
@@ -6918,10 +6986,14 @@ pub mod commands {
         app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
     ) -> Result<Vec<SwarmSummary>, String> {
-        read(app_state, manager, "list", json!({}), None, move |mgr| {
-            Ok(mgr.list_swarms())
-        })
+        let sessions = app_state.sessions().ok();
+        let mgr = manager.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || match sessions {
+            Some(sessions) => sessions.swarm("list", json!({})),
+            None => mgr.list_on_disk(),
+        }.map_err(|e| format!("{e:#}")))
         .await
+        .map_err(|e| format!("{e:#}"))?
     }
 
     #[tauri::command]
@@ -6977,7 +7049,7 @@ pub mod commands {
         before: Option<u64>,
     ) -> Result<SwarmSnapshot, String> {
         let params = json!({ "swarmId": swarm_id, "withMessages": with_messages, "before": before });
-        read(app_state, manager, "getSnapshot", params, Some(swarm_id.clone()), move |mgr| {
+        read(app_state, manager, "getSnapshot", params, swarm_id.clone(), move |mgr| {
             if with_messages == Some(false) { mgr.get_swarm_team(&swarm_id) } else { mgr.get_swarm_page(&swarm_id, before, super::BOARD_PAGE_BYTES) }
         })
         .await
@@ -6990,7 +7062,7 @@ pub mod commands {
         swarm_id: String,
     ) -> Result<SwarmSnapshot, String> {
         let params = json!({ "swarmId": swarm_id });
-        read(app_state, manager, "get", params, Some(swarm_id.clone()), move |mgr| {
+        read(app_state, manager, "get", params, swarm_id.clone(), move |mgr| {
             mgr.get_swarm_snapshot(&swarm_id)
         })
         .await
@@ -7097,7 +7169,7 @@ pub mod commands {
             "member": member,
             "channel": channel,
         });
-        read(app_state, manager, "readBoard", params, Some(swarm_id.clone()), move |mgr| {
+        read(app_state, manager, "readBoard", params, swarm_id.clone(), move |mgr| {
             let mut messages = match (
                 member.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 seqs.as_deref(),
@@ -7204,7 +7276,7 @@ pub mod commands {
         swarm_id: String,
     ) -> Result<Option<PublishedSwarmOverview>, String> {
         let params = json!({ "swarmId": swarm_id });
-        read(app_state, manager, "getOverview", params, Some(swarm_id.clone()), move |mgr| {
+        read(app_state, manager, "getOverview", params, swarm_id.clone(), move |mgr| {
             mgr.get_overview(&swarm_id)
         })
         .await
@@ -7217,7 +7289,7 @@ pub mod commands {
         swarm_id: String,
     ) -> Result<SwarmHostStats, String> {
         let params = json!({ "swarmId": swarm_id });
-        read(app_state, manager, "hostStats", params, Some(swarm_id.clone()), move |mgr| {
+        read(app_state, manager, "hostStats", params, swarm_id.clone(), move |mgr| {
             mgr.get_host_stats(&swarm_id)
         })
         .await
@@ -7334,6 +7406,19 @@ mod tests {
             let gave_up = text.replace("[done]", "[failed]");
             assert_eq!(parse_failed_marker(&gave_up), report, "{gave_up:?}");
             assert!(!parse_done_marker(&gave_up) && !parse_blocked_marker(&gave_up) && !parse_failed_marker(text), "{text:?}");
+        }
+    }
+
+    /// The texts are those of `reportIn` in src/lib/swarmBoard.test.ts.
+    #[test]
+    fn a_log_with_failed_tests_in_it_is_not_a_worker_that_gave_up() {
+        for (text, report) in [
+            ("@coordinator The run as it stands:\n[FAILED] checkout.spec.ts\n[PASSED] cart.spec.ts\nLooking into it.", false),
+            ("[FAILED] The library has no such call.", true),
+            ("What I tried.\n[failed] @coordinator It has no such call.", true),
+            ("It has no such call. [FAILED]", true),
+        ] {
+            assert_eq!(parse_failed_marker(text), report, "{text:?}");
         }
     }
 
@@ -8810,6 +8895,21 @@ mod tests {
         assert_eq!(mgr.take_wake_if(&id, |m| m.name == "coordinator").unwrap().through, said.seq);
         let states: Vec<_> = mgr.get_overview(&id).unwrap().unwrap().overview.tasks.into_iter().map(|t| t.state.unwrap()).collect();
         assert_eq!(states, ["failed", "active", "done"]);
+
+        // Told to try again, it does finish, also after a restart: its task is there to be looked at, but one that the
+        // coordinator itself calls failed stays that.
+        let later = SwarmManager::with_root(tmp.path().into()).unwrap();
+        later.post_message(&id, "alpha", "[done] There is another way.").unwrap();
+        let states = |mgr: &SwarmManager| mgr.get_overview(&id).unwrap().unwrap().overview.tasks.into_iter().map(|t| t.state.unwrap()).collect::<Vec<_>>();
+        assert_eq!(states(&later), ["review", "active", "done"]);
+        let mut settled = later.get_overview(&id).unwrap().unwrap().overview;
+        settled.tasks[0].state = Some("failed".into());
+        later.publish_overview(&id, settled).unwrap();
+        later.post_message(&id, "alpha", "[done] Again").unwrap();
+        assert_eq!(states(&later), ["failed", "active", "done"]);
+        drop(later);
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        mgr.post_message(&id, "alpha", "[failed] Not after all").unwrap();
         mgr.on_turn_finished(&id, "alpha", SwarmTurnOutcome::Completed).unwrap();
         let slots = || {
             let team = mgr.get_swarm_snapshot(&id).unwrap();
@@ -8856,18 +8956,21 @@ mod tests {
         let files = |id: &str| ["plan.json", "members.json", "checkpoint.json", "board.jsonl"].map(|name| fs::read(tmp.path().join(id).join(name)).unwrap());
 
         let before = files(&id);
-        let look = window.as_on_disk(Some(&id)).unwrap();
+        let look = window.as_on_disk(&id).unwrap();
         assert_eq!(look.read_board(&id, None, None, None).unwrap().len(), 1, "as it is now, not as the window found it");
         assert!(look.get_swarm_snapshot(&other).is_err(), "only what was asked for");
-        assert_eq!(window.as_on_disk(None).unwrap().list_swarms().len(), 2);
+        assert_eq!(window.list_on_disk().unwrap().len(), 2);
         assert!(window.list_swarms().is_empty(), "the window keeps no team of its own");
         assert_eq!(files(&id), before);
         mgr.post_message(&id, "alice", "second").expect("the runtime is not shut out");
+        let listed = window.list_on_disk().unwrap();
+        assert_eq!(listed.iter().find(|swarm| swarm.swarm_id == id).unwrap().message_count, 2, "a list made again has the news");
+        assert_eq!(listed, mgr.list_swarms());
 
         // Also a line that a crash cut off stays for the runtime to put right.
         fs::OpenOptions::new().append(true).open(tmp.path().join(&id).join("board.jsonl")).unwrap().write_all(b"{\"text\":\"ha").unwrap();
         let before = files(&id);
-        assert_eq!(window.as_on_disk(Some(&id)).unwrap().read_board(&id, None, None, None).unwrap().len(), 2);
+        assert_eq!(window.as_on_disk(&id).unwrap().read_board(&id, None, None, None).unwrap().len(), 2);
         assert_eq!(files(&id), before);
     }
 

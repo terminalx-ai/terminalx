@@ -2780,7 +2780,7 @@ impl SwarmHost {
                 let tab_id = params["tabId"].as_str().map(str::to_owned);
                 let new_task = params["newTask"].as_bool().unwrap_or(false);
                 let force = params["force"].as_bool().unwrap_or(false);
-                let mut snap = match (
+                let snap = match (
                     session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                     tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 ) {
@@ -2818,9 +2818,9 @@ impl SwarmHost {
                         coordinator_agent,
                         coordinator_effort,
                     )?;
-                    snap = self.manager.get_swarm_snapshot(&snap.swarm_id)?;
                 }
-                Ok(to_value(snap)?)
+                // The team this tab already leads may have a long board.
+                Ok(to_value(self.manager.get_swarm_page(&snap.swarm_id, None, crate::swarm_board::BOARD_PAGE_BYTES)?)?)
             }
             "remoteTurnCompleted" => {
                 let session_id = params["sessionId"]

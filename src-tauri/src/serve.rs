@@ -358,6 +358,8 @@ fn makes_way(data: &std::path::Path, manager: &crate::session::SessionManager) -
         && !manager.has_background_work()
         && crate::issue_pipeline::engine::holding() == 0
         && nothing_would_be_cut()
+        // What could not be saved yet is only here.
+        && !crate::store::has_unsaved()
 }
 
 #[cfg(unix)]
@@ -621,7 +623,7 @@ fn run(options: Options) -> Result<()> {
                                 open_desktop_windows: lifetime.window.available(),
                                 active_ptys: runtime.manager.has_active_ptys(),
                                 // What could not be saved yet is only here.
-                                active_structured_agents: runtime.manager.has_active_structured_agents() || crate::store::index::has_kept(),
+                                active_structured_agents: runtime.manager.has_active_structured_agents() || crate::store::has_unsaved(),
                                 // An enabled schedule/automation or held issue pipeline is a
                                 // standing task, including between runs. Never abandon it.
                                 active_schedules_or_automations: crate::issue_pipeline::engine::holding() != 0
@@ -1548,10 +1550,6 @@ fn shutdown(runtime: &mut Runtime, data_dir: &std::path::Path) {
     let panes: Vec<_> = runtime.terminals.panes().into_iter().map(|pane| pane.id).collect();
     runtime.terminals.kill_all_and_wait(&panes, Duration::from_secs(5));
     runtime.host.kill_all_and_wait(Duration::from_secs(5));
-    // The last time that what could not be saved is tried.
-    if let Err(error) = crate::store::index::save_kept() {
-        log::error!("changes to sessions are lost, they could not be saved: {error:#}");
-    }
     // No agent is left that could need one, and nobody would take it back if
     // this runtime is never started again. A handover does not come here.
     if let Err(error) = crate::harness::claude::trust::ticket::take_back_all() {
@@ -1565,7 +1563,10 @@ fn shutdown(runtime: &mut Runtime, data_dir: &std::path::Path) {
     } else {
         None
     };
-    crate::store::unsaved::save_now();
+    // After every agent has ended: the last time that what could not be saved is tried.
+    if let Err(error) = crate::store::save_unsaved() {
+        log::error!("what waited to be saved is lost: {error:#}");
+    }
     if let Err(error) = crate::store::activity::shutdown() {
         log::error!("flush activity on exit: {error:#}");
     }

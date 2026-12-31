@@ -5592,6 +5592,9 @@ impl WorkspaceRpc {
                 .get_swarm_snapshot(&snap.swarm_id)
                 .map_err(Self::swarm_error)?;
         }
+        // The team this tab already leads may have a long board: whole, it would not fit in one frame, and the team
+        // would seem not to be there.
+        let snap = host.manager().get_swarm_page(&snap.swarm_id, None, MAX_SESSION_REPLAY_PAGE_BYTES).map_err(Self::swarm_error)?;
         Ok(json!({ "snapshot": snap }))
     }
 
