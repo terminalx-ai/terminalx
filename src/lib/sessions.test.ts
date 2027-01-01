@@ -675,6 +675,185 @@ describe("a new live connection", () => {
     mocks.listeners.get("session_deleted")!({ payload: attached.id });
     expect(fresh.getSessionStore().sessions).toEqual([]);
   });
+
+  it("skips redundant project, harness and collapsed-workspace scans on initial cold-boot attach (generation 1)", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    const manyProjects = Array.from({ length: 50 }, (_, i) => ({
+      path: `/repos/project-${String(i).padStart(2, "0")}`,
+      name: `Project ${i}`,
+    }));
+    const runningOnBoot: SessionEntry = {
+      ...attached,
+      projectPath: manyProjects[0].path,
+      cwd: manyProjects[0].path,
+      tabs: [{ ...attached.tabs[0], status: "in_progress" }],
+    };
+    const resetAfterBoot: SessionEntry = {
+      ...runningOnBoot,
+      tabs: [{ ...attached.tabs[0], status: "idle" }],
+    };
+    let sessionsCalls = 0;
+    mocks.invoke.mockReset();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "list_projects") return { projects: manyProjects, lastSelected: manyProjects[0].path };
+      if (command === "list_sessions") return ++sessionsCalls === 1 ? [runningOnBoot] : [resetAfterBoot];
+      if (command === "list_harnesses") return [];
+      if (command === "chats_dir") return "/chats";
+      if (command === "list_workspaces") return [main];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const fresh = await import("./sessions");
+    await fresh.bootSessions();
+    expect(fresh.getSessionStore().loaded).toBe(true);
+    expect(fresh.getSessionStore().sessions[0].tabs[0].status).toBe("in_progress");
+
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: { generation: 1 } });
+    await vi.waitFor(() => expect(fresh.getSessionStore().sessions[0].tabs[0].status).toBe("idle"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const invoked = mocks.invoke.mock.calls.map(([command]) => command);
+    expect(invoked).toEqual(["list_sessions"]);
+    expect(Object.keys(fresh.getSessionStore().workspaces)).toEqual([]);
+  });
+
+  it("keeps an already-opened project intact and scans no collapsed projects when generation 1 arrives after selection", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    const manyProjects = Array.from({ length: 10 }, (_, i) => ({
+      path: `/repos/project-${i}`,
+      name: `Project ${i}`,
+    }));
+    mocks.invoke.mockReset();
+    mocks.invoke.mockImplementation(async (command: string, args?: { projectPath?: string }) => {
+      if (command === "list_projects") return { projects: manyProjects, lastSelected: manyProjects[0].path };
+      if (command === "list_sessions") return [];
+      if (command === "list_harnesses") return [];
+      if (command === "chats_dir") return "/chats";
+      if (command === "list_workspaces") return [{ ...main, path: args?.projectPath ?? main.path }];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const fresh = await import("./sessions");
+    await fresh.bootSessions();
+    fresh.selectProjectInSidebar(manyProjects[0].path);
+    await vi.waitFor(() => expect(fresh.getSessionStore().workspaces[manyProjects[0].path]).toHaveLength(1));
+
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: { generation: 1 } });
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("list_sessions"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual(["list_sessions"]);
+    expect(Object.keys(fresh.getSessionStore().workspaces)).toEqual([manyProjects[0].path]);
+  });
+
+  it("scopes workspace refreshes on reconnect (generation >= 2) to loaded and selected projects only", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    const manyProjects = Array.from({ length: 50 }, (_, i) => ({
+      path: `/repos/project-${String(i).padStart(2, "0")}`,
+      name: `Project ${i}`,
+    }));
+    mocks.invoke.mockReset();
+    mocks.invoke.mockImplementation(async (command: string, args?: { projectPath?: string }) => {
+      if (command === "list_projects") return { projects: manyProjects, lastSelected: manyProjects[0].path };
+      if (command === "list_sessions") return [];
+      if (command === "list_harnesses") return [];
+      if (command === "chats_dir") return "/chats";
+      if (command === "list_workspaces") return [{ ...main, path: args?.projectPath ?? main.path }];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const fresh = await import("./sessions");
+    await fresh.bootSessions();
+    await fresh.refreshWorkspaces(manyProjects[0].path);
+
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: { generation: 2 } });
+    await vi.waitFor(() =>
+      expect(mocks.invoke.mock.calls.some(([command]) => command === "list_workspaces")).toBe(true),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const workspaceCalls = mocks.invoke.mock.calls
+      .filter(([command]) => command === "list_workspaces")
+      .map(([, args]) => (args as { projectPath: string }).projectPath);
+    expect(workspaceCalls).toEqual([manyProjects[0].path]);
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "list_sessions")).toBe(true);
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "list_projects")).toBe(true);
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "list_harnesses")).toBe(true);
+    expect(Object.keys(fresh.getSessionStore().workspaces)).toEqual([manyProjects[0].path]);
+  });
+
+  it("refreshes loaded and selected session projects on missedEvents or empty payload while skipping removed and collapsed projects", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    const kept0 = { path: "/repos/kept-0", name: "Kept 0" };
+    const removed1 = { path: "/repos/removed-1", name: "Removed 1" };
+    const selectedSessionProject = { path: "/repos/selected-2", name: "Selected 2" };
+    const collapsed = Array.from({ length: 20 }, (_, i) => ({
+      path: `/repos/collapsed-${i}`,
+      name: `Collapsed ${i}`,
+    }));
+    const initialProjects = [kept0, removed1, selectedSessionProject, ...collapsed];
+    const afterReconnectProjects = [kept0, selectedSessionProject, ...collapsed];
+    const sessionInSelected: SessionEntry = {
+      ...attached,
+      id: "session-selected-2",
+      projectPath: selectedSessionProject.path,
+      cwd: selectedSessionProject.path,
+    };
+    let failSelectedOnce = true;
+    let projectsList = initialProjects;
+    mocks.invoke.mockReset();
+    mocks.invoke.mockImplementation(async (command: string, args?: { projectPath?: string }) => {
+      if (command === "list_projects") return { projects: projectsList, lastSelected: kept0.path };
+      if (command === "list_sessions") return [sessionInSelected];
+      if (command === "list_harnesses") return [];
+      if (command === "chats_dir") return "/chats";
+      if (command === "set_shown_session") return undefined;
+      if (command === "list_workspaces") {
+        if (args?.projectPath === selectedSessionProject.path && failSelectedOnce) {
+          failSelectedOnce = false;
+          throw new Error("transient git error");
+        }
+        return [{ ...main, path: args?.projectPath ?? main.path }];
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const fresh = await import("./sessions");
+    await fresh.bootSessions();
+    await fresh.refreshWorkspaces(kept0.path);
+    await fresh.refreshWorkspaces(removed1.path);
+    // Select the session whose initial workspace read fails, leaving workspaces[selectedSessionProject] absent.
+    fresh.selectSession(sessionInSelected.id);
+    await vi.waitFor(() => expect(fresh.getSessionStore().workspacesLoading[selectedSessionProject.path]).toBe(false));
+    expect(fresh.getSessionStore().workspaces[selectedSessionProject.path]).toBeUndefined();
+
+    // Now removed1 is deleted outside the window, and a missedEvents reattach arrives (no generation field).
+    projectsList = afterReconnectProjects;
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: { missedEvents: 5 } });
+    await vi.waitFor(() => expect(fresh.getSessionStore().workspaces[selectedSessionProject.path]).toHaveLength(1));
+
+    const missedWorkspaceCalls = mocks.invoke.mock.calls
+      .filter(([command]) => command === "list_workspaces")
+      .map(([, args]) => (args as { projectPath: string }).projectPath)
+      .sort();
+    expect(missedWorkspaceCalls).toEqual([kept0.path, selectedSessionProject.path].sort());
+
+    // A null/missing payload also runs the scoped reconnect path safely.
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: null });
+    await vi.waitFor(() =>
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === "list_workspaces")).toHaveLength(2),
+    );
+    const nullPayloadCalls = mocks.invoke.mock.calls
+      .filter(([command]) => command === "list_workspaces")
+      .map(([, args]) => (args as { projectPath: string }).projectPath)
+      .sort();
+    expect(nullPayloadCalls).toEqual([kept0.path, selectedSessionProject.path].sort());
+  });
 });
 
 describe("drafts set aside in a session that is deleted", () => {
