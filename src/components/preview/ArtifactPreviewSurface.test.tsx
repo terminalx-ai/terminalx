@@ -22,6 +22,17 @@ describe("ArtifactPreviewSurface", () => {
     expect(parseArtifactUri("")).toBeNull();
   });
 
+  it("builds the frame address from the validated artifact ID and path", () => {
+    const { rerender } = render(<ArtifactPreviewSurface url="ARTIFACT://demo-app" />);
+    const frame = () => screen.getByTestId("artifact-preview-frame").getAttribute("src");
+    expect(frame()).toBe("artifact://demo-app/");
+    const url = "artifact://demo-app/a%20b.html?tab=notes#one";
+    rerender(<ArtifactPreviewSurface url={url} />);
+    expect(frame()).toBe(url);
+    rerender(<ArtifactPreviewSurface url="artifact://missing id/index.html" />);
+    expect(screen.queryByTestId("artifact-preview-frame")).toBeNull();
+  });
+
   it("renders a calm empty state when no artifact URL is provided", () => {
     render(<ArtifactPreviewSurface url={null} />);
     expect(screen.getByTestId("artifact-empty-state")).toBeTruthy();

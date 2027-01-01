@@ -290,7 +290,7 @@ export function ArtifactPreviewSurface({
             <iframe
               ref={iframeRef}
               key={`${parsed!.raw}::${reloadNonce}`}
-              src={parsed!.raw}
+              src={`artifact://${parsed!.artifactId}${parsed!.path}`}
               title={iframeTitle}
               sandbox={sandbox}
               data-testid="artifact-preview-frame"
