@@ -844,6 +844,8 @@ pub fn show_indicator_rpc_params(
 }
 
 type InProcessHideFn = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+type InProcessHideRegistry = Arc<Mutex<HashMap<u64, (String, InProcessHideFn)>>>;
+type InProcessHideSlot = (u64, InProcessHideFn, InProcessHideRegistry);
 
 /// Opt-in controller tracking active leased windows and driving a non-activating
 /// indicator rim while a computer-use action is in flight.
@@ -852,7 +854,7 @@ pub struct TargetWindowIndicator {
     contract: IndicatorWindowContract,
     backend: Arc<dyn IndicatorBackend>,
     active: Arc<Mutex<HashMap<String, IndicatorState>>>,
-    in_process_hides: Arc<Mutex<HashMap<u64, (String, InProcessHideFn)>>>,
+    in_process_hides: InProcessHideRegistry,
     next_in_process_id: AtomicU64,
 }
 
@@ -1088,13 +1090,11 @@ impl TargetWindowIndicator {
     }
 }
 
-type InProcessHideRegistry = Arc<Mutex<HashMap<u64, (String, InProcessHideFn)>>>;
-
 /// RAII guard that removes and hides the indicator rim when the leased action completes.
 pub struct IndicatorGuard {
     window_key: Option<String>,
     overlay: Option<Arc<OverlayProcessHandle>>,
-    in_process_hide: Option<(u64, InProcessHideFn, InProcessHideRegistry)>,
+    in_process_hide: Option<InProcessHideSlot>,
     backend: Arc<dyn IndicatorBackend>,
     active: Arc<Mutex<HashMap<String, IndicatorState>>>,
 }
