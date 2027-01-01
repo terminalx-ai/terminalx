@@ -75,10 +75,10 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place, runFailed = 
                 </span>
                 {waiting ? <StatusPinwheel state="needs-you" label="Waiting for you" className="mt-0.5" />
                   : working ? <WorkingIndicator label="Working" className="mt-0.5 text-info" />
-                    // In a word too, as on the sidebar's row: beside one that waits, the mark differs only in its colour.
+                    // In a word too: beside one that waits, the mark differs only in its colour.
                     : turnFailed || runFailed ? (
                       <span className="mt-0.5 flex shrink-0 items-center gap-1.5">
-                        <span aria-hidden className="text-xs text-destructive">Failed</span>
+                        <span aria-hidden className="text-support text-destructive">Failed</span>
                         <StatusPinwheel state="failed" label={turnFailed ? "Failed" : "The run failed"} />
                       </span>
                     ) : null}

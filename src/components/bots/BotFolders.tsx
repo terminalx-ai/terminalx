@@ -113,14 +113,14 @@ export function BotFolderGroup({ folder, groups, open, children }: { folder: Bot
           className="flex h-full min-w-0 flex-1 items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
         >
           <span aria-hidden className="flex size-5 shrink-0 items-center justify-center text-faint"><ChevronDown className={cn("size-3 transition-transform duration-150", !open && "-rotate-90")} /></span>
-          <Folder aria-hidden className="mx-0.5 size-4 shrink-0 text-faint" />
-          <span className="ml-1 min-w-0 truncate text-sm text-muted-foreground transition-colors group-hover/row:text-foreground" title={folder.name}>{folder.name}</span>
-          <span aria-hidden className="ml-0.5 shrink-0 text-xs tabular-nums text-faint">{groups.length > 0 ? groups.length : ""}</span>
+          <span aria-hidden className="flex size-5 shrink-0 items-center justify-center text-faint"><Folder className="size-4" /></span>
+          <span className="ml-1 min-w-0 truncate text-body text-muted-foreground transition-colors group-hover/row:text-foreground" title={folder.name}>{folder.name}</span>
+          <span aria-hidden className="ml-1 shrink-0 text-support tabular-nums text-faint">{groups.length > 0 ? groups.length : ""}</span>
         </button>
         {!open && (
           <span aria-hidden className={cn("flex shrink-0 items-center gap-1.5 pr-1", yieldsToRowActions)} title={said.join(", ") || undefined}>
-            {marks.unread && <span className="text-xs font-medium text-destructive">!</span>}
-            {marks.needs > 0 && <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-warning/15 px-1.5 font-mono text-xs font-medium tabular-nums text-warning" data-testid="bot-folder-needs-you">{marks.needs}</span>}
+            {marks.unread && <span className="text-body font-medium text-destructive">!</span>}
+            {marks.needs > 0 && <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-warning/15 px-1.5 font-mono text-code font-medium tabular-nums text-warning" data-testid="bot-folder-needs-you">{marks.needs}</span>}
             {marks.failures > 0 && <span className="size-1.5 rounded-full bg-destructive" data-testid="bot-folder-failed" />}
             {marks.working > 0 && <ProcessingMark state="working" tone="info" decorative className="size-3" />}
           </span>
@@ -142,7 +142,7 @@ export function BotFolderGroup({ folder, groups, open, children }: { folder: Bot
       <FoldBody open={open}>
         {groups.length > 0
           ? <ul aria-label={`Bots in ${folder.name}`} className="ml-3 flex flex-col gap-0.5">{children}</ul>
-          : <p className="mx-2 my-1 rounded-md border border-dashed border-border/70 px-2.5 py-1.5 text-xs text-faint">Drag a bot here</p>}
+          : <p className="mx-2 my-1 rounded-md border border-dashed border-border/70 px-2 py-1.5 text-support text-faint">Drag a bot here</p>}
       </FoldBody>
     </li>
   );
@@ -231,7 +231,7 @@ export function BotFolderScope({ children }: { children: ReactNode }) {
         {children}
         {typeof document !== "undefined" && createPortal(
           <DragOverlay dropAnimation={null} modifiers={BESIDE_POINTER}>
-            {dragged && <div className="pointer-events-none flex h-8 w-fit max-w-56 items-center rounded-lg bg-popover px-3 text-sm text-foreground tx-elevated"><span className="truncate">{dragged.name}</span></div>}
+            {dragged && <div className="pointer-events-none flex h-8 w-fit max-w-56 items-center rounded-lg bg-popover px-3 text-body text-foreground tx-elevated"><span className="truncate">{dragged.name}</span></div>}
           </DragOverlay>,
           document.body,
         )}
@@ -251,7 +251,7 @@ export function BotList({ children }: { children: ReactNode }) {
   return (
     <ul ref={drop.setNodeRef} className="flex flex-col gap-0.5" aria-label="Bots" data-bot-list>
       {children}
-      {from && <li className={cn("mx-2 my-1 rounded-md border border-dashed px-2.5 py-1.5 text-xs", drop.isOver ? "border-info/60 text-foreground" : "border-border/70 text-faint")} data-testid="bot-folder-out">Drop here to take it out of {from.name}</li>}
+      {from && <li className={cn("mx-2 my-1 rounded-md border border-dashed px-2 py-1.5 text-support", drop.isOver ? "border-info/60 text-foreground" : "border-border/70 text-faint")} data-testid="bot-folder-out">Drop here to take it out of {from.name}</li>}
     </ul>
   );
 }
@@ -284,8 +284,8 @@ function FolderNameDialog({ naming, onClose }: { naming: Naming; onClose: () => 
           <DialogDescription>{folder ? "The bots in it stay as they are." : bot ? `${bot.name} is put in it.` : "Keeps bots together in the sidebar."}</DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => { event.preventDefault(); if (!busy && name.trim()) save(); }}>
-          <label className="block text-xs font-medium">Name<TextField autoFocus aria-label="Folder name" value={name} maxLength={60} disabled={busy} onFocus={(event) => event.target.select()} onChange={(event) => setName(event.target.value)} className="mt-1.5 font-normal" /></label>
-          {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+          <label className="block text-body font-medium">Name<TextField autoFocus aria-label="Folder name" value={name} maxLength={60} disabled={busy} onFocus={(event) => event.target.select()} onChange={(event) => setName(event.target.value)} className="mt-2 font-normal" /></label>
+          {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
             <Button type="submit" busy={busy} disabled={!name.trim()}>{folder ? "Rename" : "Make folder"}</Button>
