@@ -9,6 +9,8 @@ export interface Palette {
   /** Pure black or pure white, as is `card`: a card is only its hairline. */
   page: string;
   card: string;
+  /** The ground of what holds together without a line around it, such as a tile: a tone a step off the page (`tx-quiet`). */
+  quiet: string;
   /** The fill of a control: it says "this can be pressed". */
   raised: string;
   /** A control that is picked, or under the thumb. */
@@ -41,8 +43,8 @@ const LIGHT_SEMANTIC = { success: "#14532d", warning: "#78350f", info: "#1e40af"
  * pressed has a fill (`raised`; `selected` once picked or pressed), what is framed has a hairline, and colour says a
  * state. A theme only decides the ink of the one solid button; Den's is the text's own.
  */
-const NIGHT = { page: "#000000", card: "#000000", raised: "#1a1a1a", selected: "#2a2a2a", thumb: "#3d3d3d", ink: "#ffffff", muted: "#ababab", faint: "#8c8c8c", border: "#ffffff26", terminal: "#000000", ...DARK_SEMANTIC };
-const DAY = { page: "#ffffff", card: "#ffffff", raised: "#f0f0f0", selected: "#e2e2e2", thumb: "#ffffff", ink: "#0a0a0a", muted: "#565656", faint: "#707070", border: "#0000001f", terminal: "#000000", ...LIGHT_SEMANTIC };
+const NIGHT = { page: "#000000", card: "#000000", quiet: "#121212", raised: "#1a1a1a", selected: "#2a2a2a", thumb: "#3d3d3d", ink: "#ffffff", muted: "#ababab", faint: "#8c8c8c", border: "#ffffff26", terminal: "#000000", ...DARK_SEMANTIC };
+const DAY = { page: "#ffffff", card: "#ffffff", quiet: "#f6f6f6", raised: "#f0f0f0", selected: "#e2e2e2", thumb: "#ffffff", ink: "#0a0a0a", muted: "#565656", faint: "#707070", border: "#0000001f", terminal: "#000000", ...LIGHT_SEMANTIC };
 
 const dark: Record<ThemeName, Palette> = {
   Den: { ...NIGHT, accent: "#ffffff", accentInk: "#000000" },

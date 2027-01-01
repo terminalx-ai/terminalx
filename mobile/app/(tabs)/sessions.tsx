@@ -28,6 +28,8 @@ import { useSessionLifecycle } from "@mobile/data/use-session-lifecycle";
 import { useSessionLifecycleSelection } from "@mobile/data/use-session-lifecycle-selection";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { pinnedCloudRows } from "@mobile/cloud/pins";
+import { Glance } from "@mobile/components/desk/Glance";
+import { useGlanceFacts } from "@mobile/state/glance";
 import { useApp, type DashboardMode } from "@mobile/state/AppProvider";
 import {
   buildUnifiedDashboard,
@@ -437,6 +439,7 @@ function SessionsScreen() {
   const apiOf = useCallback((id: string) => app.hostPool?.getApi?.(id) ?? null, [app.hostPool]);
   const [inSight, setInSight] = useState(true);
   useFocusEffect(useCallback(() => { setInSight(true); return () => setInSight(false); }, []));
+  const glanceFacts = useGlanceFacts();
   const desk = usePhoneDesk({ on: deskOn, inSight, unified: isUnified, foreground, pool: poolSnapshot, apiOf, paired, cloud: !app.session ? null : catalog ? snapshot : "asking", cloudApi: catalog?.api ?? null });
   const [readyShown, setReadyShown] = useState(READY_SHOWN);
   // A button over the list would cover part of a command, or the answer to it, on a row where somebody decides.
@@ -1138,6 +1141,9 @@ function SessionsScreen() {
     desk.again();
   };
   const deskRowOf = (thing: DeskThing | ReadyThing): ChatRow | null => (thing.hostId === activeHostId && "row" in thing ? thing.row : null);
+  const glance = glanceFacts.machines || glanceFacts.limit
+    ? <Glance {...glanceFacts} onMachines={() => router.navigate("/(tabs)")} onUsage={() => router.push("/stats")} />
+    : null;
   // With nothing on this computer yet the page is about the first session, and says nothing else.
   const deskShown = deskOn && (isUnified || app.sessions.length > 0 || desk.things.length > 0);
   const frontDesk = deskShown ? (
@@ -1145,6 +1151,7 @@ function SessionsScreen() {
       // Another computer's queue is another queue: its rows do not say that they are no longer waiting.
       key={isUnified ? "all" : activeHostId}
       desk={desk}
+      glance={glance}
       hereId={isUnified ? null : activeHostId}
       activeSessionId={layout.isSplit ? selectedSession?.sessionId : null}
       readyShown={readyShown}

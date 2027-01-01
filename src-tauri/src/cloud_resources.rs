@@ -24,6 +24,8 @@
 //! with. The previous reading is the only state kept.
 
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -34,7 +36,7 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 
 /// The machine's memory and the disk that holds `root`, now.
 pub fn observe(root: &Path) -> Value {
-    let memory = within_limit(host_memory(), cgroup_limit());
+    let memory = machine_memory();
     json!({
         "v": 1,
         "memory": memory.map(|(total, available)| json!({ "totalBytes": total, "availableBytes": available })),
@@ -42,6 +44,11 @@ pub fn observe(root: &Path) -> Value {
         "cpu": cpu(),
         "observedAt": crate::cloud_agents::now_ms(),
     })
+}
+
+/// The machine's memory as `(total, available)` in bytes, within any limit on this process.
+pub(crate) fn machine_memory() -> Option<(u64, u64)> {
+    within_limit(host_memory(), cgroup_limit())
 }
 
 #[cfg(target_os = "macos")]
@@ -69,7 +76,7 @@ struct Ticks {
 /// The processor now: the cores the runtime may use, and how busy they were
 /// since the previous call.
 fn cpu() -> Value {
-    static PREVIOUS: std::sync::Mutex<Option<Ticks>> = std::sync::Mutex::new(None);
+    static PREVIOUS: Mutex<Option<Ticks>> = Mutex::new(None);
     let cores = std::thread::available_parallelism().map(usize::from).unwrap_or(1);
     let now = ticks();
     let usage = {
@@ -84,6 +91,47 @@ fn cpu() -> Value {
         usage
     };
     json!({ "cores": cores, "usage": usage })
+}
+
+/// A reading of the processor, when it was taken, and the use it came to.
+struct Load {
+    ticks: Ticks,
+    at: Instant,
+    usage: Option<f64>,
+}
+
+/// Two readers a moment apart are told the same: the time between them is too short to measure.
+const LOAD_FRESH: Duration = Duration::from_millis(500);
+/// Past this, the share since the last reading is a history and not how busy the computer is.
+const LOAD_STALE: Duration = Duration::from_secs(15);
+/// How long the first reader waits for a second reading to compare with.
+const LOAD_SETTLE: Duration = Duration::from_millis(250);
+
+/// How busy all of the computer's cores are now, 0 to 1, for someone who has just come to look: unlike `cpu`, whose
+/// first answer is null and whose next covers all the time since, it measures a moment of its own where there is no
+/// recent reading. That waits, so it is not for a path that must not.
+pub(crate) fn processor_use() -> Option<f64> {
+    static LAST: Mutex<Option<Load>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let recent = last.take().filter(|load| load.at.elapsed() <= LOAD_STALE);
+    let before = match recent {
+        Some(load) if load.usage.is_some() && load.at.elapsed() < LOAD_FRESH => {
+            let usage = load.usage;
+            *last = Some(load);
+            return usage;
+        }
+        Some(load) => load,
+        None => {
+            let load = Load { ticks: ticks()?, at: Instant::now(), usage: None };
+            std::thread::sleep(LOAD_SETTLE);
+            load
+        }
+    };
+    let now = ticks()?;
+    let usage = usage(before.ticks, now);
+    // Where the counters stood still, the earlier reading is kept: the next call has more to compare with.
+    *last = Some(if usage.is_some() { Load { ticks: now, at: Instant::now(), usage } } else { before });
+    usage
 }
 
 /// How busy the cores were between two readings, 0 to 1; none when no time passed.
@@ -337,6 +385,15 @@ mod tests {
                 assert!((0.0..=1.0).contains(&usage));
             }
         }
+    }
+
+    #[test]
+    fn someone_who_has_just_come_to_look_is_told_how_busy_the_computer_is() {
+        // The first call answers, unless a Mac's counters stood still for the moment it waited.
+        let usage = (0..25).find_map(|_| processor_use()).expect("a figure");
+        assert!((0.0..=1.0).contains(&usage), "{usage}");
+        // Another reader right after is told a figure too, and not one measured over no time at all.
+        assert!(processor_use().is_some());
     }
 
     #[test]

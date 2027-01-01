@@ -266,6 +266,7 @@ function makeFakePool(snapshot: HostPoolSnapshot) {
       for (const listener of listeners) listener();
     },
     refreshAllSecondaries: vi.fn(async () => undefined),
+    getApi: (_id: string): any => null,
   };
 }
 

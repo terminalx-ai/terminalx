@@ -1,5 +1,5 @@
 import { typography } from "@mobile/ui/typography";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
@@ -17,13 +17,12 @@ import {
   type LiveStatusGroup,
 } from "@mobile/data/session-list";
 import { useApp } from "@mobile/state/AppProvider";
-import { SERVER_INSTALL_COMMAND, SERVER_QR_COMMAND, SERVER_QR_HELP, SERVER_QR_NOT_FOUND, type Machine, type MachineTone, type PairedMachine } from "@mobile/state/machines";
+import { SERVER_INSTALL_COMMAND, SERVER_QR_COMMAND, SERVER_QR_HELP, SERVER_QR_NOT_FOUND, type AvailableMachine, type Machine, type MachineTone, type PairedMachine } from "@mobile/state/machines";
 import { requestSplitSession } from "@mobile/state/split-session-handoff";
-import { useConnectionState, type ConnectionState } from "@mobile/state/connection-view";
-import type { HostPoolSnapshot } from "@mobile/transport/host-pool";
+import { useConnectionState } from "@mobile/state/connection-view";
 import { ConnectionLine } from "@mobile/ui/ConnectionLine";
 import { usePullRefresh } from "@mobile/ui/pull-refresh";
-import { Button, Card, EmptyState, Screen, SectionTitle, StatusDot } from "@mobile/ui/primitives";
+import { Button, Card, EmptyState, Screen, SectionTitle } from "@mobile/ui/primitives";
 import { PickRow } from "@mobile/ui/PickRow";
 import { AdaptiveSplitLayout } from "@mobile/components/stats-previews/AdaptiveSplitLayout";
 import { FOLDABLE_SPLIT_MIN_WIDTH, MIN_SPLIT_HEIGHT } from "@mobile/ui/layout-breakpoints";
@@ -40,21 +39,13 @@ import { useTheme, type Palette } from "@mobile/ui/theme";
 import { PairingScanner } from "@mobile/ui/PairingScanner";
 import { DeviceOptionsButton, MachineGlyph, useDeviceMenu } from "@mobile/ui/DeviceMenu";
 import { takePairingRequest } from "@mobile/state/pairing-request";
+import { MachinesHeadline, MachineTile } from "@mobile/components/fleet/MachineTile";
+import { useAgentLimits } from "@mobile/data/use-agent-limits";
+import { tightestLimit } from "@mobile/data/usage-limits";
+import { useFleet, useHostPool, useInSight } from "@mobile/state/fleet";
 import { SshFleetSection } from "@mobile/components/fleet/SshFleetSection";
 import { TransferWorkspaceSheet } from "@mobile/components/fleet/TransferWorkspaceSheet";
 import { HostResourcesSheet } from "@mobile/components/stats-previews/HostResourcesSheet";
-
-const EMPTY_POOL_SNAPSHOT: HostPoolSnapshot = {
-  foregroundHostId: null,
-  appState: "active",
-  idle: true,
-  maxSecondaryHosts: 4,
-  hosts: {},
-  orderedHostIds: [],
-  secondaryCount: 0,
-  revision: 0,
-};
-const noopPoolSubscribe = () => () => undefined;
 
 /**
  * Machines (#987): one list of every machine this phone knows, paired ones
@@ -82,11 +73,7 @@ function MachinesScreen() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const layout = useAppViewportLayout({ sidebarCollapsed });
   const toggleSidebar = useCallback(() => setSidebarCollapsed((prev) => !prev), []);
-  const poolSnapshot = useSyncExternalStore<HostPoolSnapshot>(
-    app.hostPool ? app.hostPool.subscribe : noopPoolSubscribe,
-    app.hostPool ? app.hostPool.getSnapshot : () => EMPTY_POOL_SNAPSHOT,
-    () => EMPTY_POOL_SNAPSHOT,
-  );
+  const poolSnapshot = useHostPool();
   const { session, refreshMachines, clearError } = app;
   const pairingOpen = pairing !== null;
   const openPairing = () => { app.clearError(); setPairing("general"); };
@@ -105,6 +92,10 @@ function MachinesScreen() {
   const state = useConnectionState(app);
   const pull = usePullRefresh(app.refreshMachines);
   const { paired, available, hidden } = menu.machines;
+  const inSight = useInSight();
+  // The phone stays connected to every machine while they are looked at, and only then.
+  const fleet = useFleet(paired, inSight);
+  const limits = useAgentLimits(app.activeHost && app.connectionStage === "connected" ? app.api : null, inSight);
 
   useEffect(() => {
     const hostApi = app.api;
@@ -206,7 +197,6 @@ function MachinesScreen() {
       const ok = await app.connectHost(machine.host);
       if (!ok) return;
     }
-    app.setDashboardMode?.("host");
     requestSplitSession({
       sessionId: row.session.id,
       tabId,
@@ -219,14 +209,15 @@ function MachinesScreen() {
   const masterList = (
     <Screen title="Machines" titleActions={add} refreshControl={session ? <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} /> : undefined}>
       {approvalCard}{errorCard}
-      {paired.length ? <Card>{paired.map((machine, index) => <MachineRow key={machine.id} machine={machine} connection={state} divided={index > 0} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
+      {paired.length ? <MachinesHeadline connected={fleet.filter(({ connected }) => connected).length} total={paired.length} limit={tightestLimit(limits)} onUsage={() => router.push("/stats")} /> : null}
+      {paired.length ? <View style={styles.tiles}>{fleet.map((entry) => <MachineTile key={entry.machine.id} entry={entry} connection={state} marked={paired.length > 1} selected={layout.isSplit && selectedMachine?.id === entry.machine.id} onPress={() => {
         if (layout.isSplit) {
-          setSelectedMachineId(machine.id);
+          setSelectedMachineId(entry.machine.id);
           return;
         }
-        if (machine.connectBlocked) menu.open(machine);
-        else void connect(machine);
-      }} onMenu={() => menu.open(machine)} />)}</Card> : null}
+        if (entry.machine.connectBlocked) menu.open(entry.machine);
+        else void connect(entry.machine);
+      }} onMenu={() => menu.open(entry.machine)} />)}</View> : null}
 
       {session && app.installationState === "reauthentication-required" ? <StateCard title="Sign in again to see your account’s machines" detail="For your security, pairing needs a recent sign-in." action="Sign in again" onPress={() => void app.signIn()} /> : null}
       {session && app.installationState === "approval-required" ? <StateCard title="Waiting for approval" detail="Approve this phone from your TerminalX account, then retry." action="Retry" onPress={() => void app.refreshMachines()} /> : null}
@@ -244,7 +235,7 @@ function MachinesScreen() {
       {!paired.length && !shownAvailable.length && !(session && app.loadingMachines) ? <EmptyState title="No machines yet" detail="Tap + to pair with the QR code in TerminalX on your computer. For a server, open its page there and choose Pair a phone." /> : null}
       {!session ? <Card style={styles.stateCard}><Text style={[styles.rowTitle, { color: palette.ink }]}>See every machine on your account</Text><Text style={[styles.detail, { color: palette.muted }]}>Sign in with the account you use in TerminalX on your computer.</Text><Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} kind="secondary" onPress={() => void app.signIn()} /></Card> : null}
 
-      {paired.length > 1 ? <Text style={[styles.note, { color: palette.muted }]}>The phone talks to one machine at a time. Tap another one to switch.</Text> : null}
+      {paired.length > 1 ? <Text style={[styles.note, { color: palette.muted }]}>Tap a machine to see only its sessions.</Text> : null}
 
       {/* What the machine in use offers beyond its sessions. Its resources only where it reports them (PRO-643). */}
       {app.activeHost && state === "connected" ? <>
@@ -555,24 +546,19 @@ function MachinesScreen() {
   </>;
 }
 
-/** One machine: tap to use it (or pair it); "…" or a long press for its menu. */
-function MachineRow({ machine, connection, divided, selected = false, onPress, onMenu }: { machine: Machine; connection?: ConnectionState; divided: boolean; selected?: boolean; onPress(): void; onMenu(): void }) {
+/** One machine of the account that is not paired here: tap to pair it; "…" or a long press for its menu. */
+function MachineRow({ machine, divided, selected = false, onPress, onMenu }: { machine: AvailableMachine; divided: boolean; selected?: boolean; onPress(): void; onMenu(): void }) {
   const { palette } = useTheme();
-  const active = machine.kind === "paired" && machine.active;
-  const pairable = machine.kind === "available" && machine.pairBlocked === null;
+  const pairable = machine.pairBlocked === null;
   // The row and its buttons are siblings, so each is its own accessibility element (a button inside a pressable row is hidden from VoiceOver).
   return <View style={[styles.hostRow, selected && { backgroundColor: palette.selected }, divided && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }]}>
-    <Pressable testID={`machine-row-${machine.id}`} accessibilityRole="button" accessibilityLabel={`${machine.name}${active ? ", active" : ""}, ${machine.state}`} accessibilityActions={[{ name: "options", label: "Device options" }]} onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === "options") onMenu(); }} onPress={onPress} onLongPress={onMenu} style={({ pressed }) => [styles.row, styles.hostRowMain, pressed && { backgroundColor: palette.raised }]}>
+    <Pressable testID={`machine-row-${machine.id}`} accessibilityRole="button" accessibilityLabel={`${machine.name}, ${machine.state}`} accessibilityActions={[{ name: "options", label: "Device options" }]} onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === "options") onMenu(); }} onPress={onPress} onLongPress={onMenu} style={({ pressed }) => [styles.row, styles.hostRowMain, pressed && { backgroundColor: palette.raised }]}>
       <MachineGlyph icon={machine.icon} color={palette.ink} />
       <View style={styles.rowCopy}>
         <View style={styles.nameLine}>
           <Text numberOfLines={1} style={[styles.rowTitle, styles.shrink, { color: palette.ink }]}>{machine.name}</Text>
         </View>
-        {/* The machine this phone is using says its connection in the words every screen uses (#983); disconnected on the Mac keeps its own line and action. A state is a word with a dot. */}
-        <View style={styles.nameLine}>
-          {active && connection && connection !== "none" && connection !== "held" && connection !== "connected" ? <ConnectionLine state={connection} />
-            : <>{machine.tone === "connected" ? <StatusDot color={palette.success} /> : machine.tone === "attention" ? <StatusDot color={palette.warning} /> : null}<Text numberOfLines={1} style={[styles.rowDetail, styles.shrink, { color: toneColor(machine.tone, palette) }]}>{machine.state}</Text></>}
-        </View>
+        <Text numberOfLines={1} style={[styles.rowDetail, { color: palette.muted }]}>{machine.state}</Text>
       </View>
     </Pressable>
     {pairable ? <Pressable accessibilityRole="button" accessibilityLabel={`Pair ${machine.name}`} hitSlop={5} onPress={onPress} style={({ pressed }) => [styles.pairButton, { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] }]}><Text style={[styles.pairLabel, { color: palette.ink }]}>Pair</Text></Pressable> : null}
@@ -696,6 +682,7 @@ const styles = StyleSheet.create({
   heroTitle: { fontSize: 28, lineHeight: 37, fontWeight: "600", letterSpacing: -0.8 },
   heroDetail: { ...typography.body },
   detail: { ...typography.body },
+  tiles: { gap: 8 },
   mono: { fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", ...typography.code },
   rowDetail: { ...typography.support },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },

@@ -452,7 +452,7 @@ afterEach(async () => {
 });
 
 describe("PRO-643: Stats & Usage Screen + Host Resources Monitor", () => {
-  it("renders activity totals, 15-week heatmap, per-account quotas, provider costs, and Host Resources sheet", async () => {
+  it("opens with what is left of the limits and the last seven days, and keeps all the activity one press away", async () => {
     const statsUsage = vi.fn(async () => SAMPLE_USAGE);
     const statusQuotas = vi.fn(async () => SAMPLE_QUOTAS);
     const statusResources = vi.fn(async () => SAMPLE_RESOURCES);
@@ -476,6 +476,18 @@ describe("PRO-643: Stats & Usage Screen + Host Resources Monitor", () => {
     await render(<StatsScreen />);
     await settle();
 
+    // What is left, the limit that ends first as the figure of the page.
+    expect(byId("usage-headline")!.textContent).toContain("12% left");
+    expect(byId("usage-headline")!.textContent).toContain("Codex");
+    expect(byId("quota-account-acct-claude-1")!.textContent).toContain("32% left");
+    expect(byId("quota-account-acct-codex-1")!.textContent).toContain("12% left");
+    expect(byId("quota-account-acct-codex-1")!.textContent).toContain("2 reset credits left");
+    // Seven days, two of them used before today: their sum, not the range's.
+    expect(byId("usage-week")!.textContent).toContain("7.8M tokens");
+    expect(container.textContent).not.toContain("48.6M");
+
+    await click(byId("stats-more"));
+    expect(container.textContent).toContain("Last 30 days");
     expect(container.textContent).toContain("48.6M");
     expect(container.textContent).toContain("$142.80");
     expect(container.textContent).toContain("76% cache hit");
@@ -485,19 +497,9 @@ describe("PRO-643: Stats & Usage Screen + Host Resources Monitor", () => {
     expect(byId("stats-heatmap-selection")!.textContent).toContain("2026-12-10");
     expect(byId("stats-heatmap-selection")!.textContent).toContain("4.1M tokens");
 
-    // Per-account quota windows
-    expect(byId("quota-account-acct-claude-1")!.textContent).toContain("68%");
-    expect(byId("quota-account-acct-codex-1")!.textContent).toContain("Near limit");
-    expect(byId("quota-account-acct-codex-1")!.textContent).toContain("Reset credits: 2 left");
-
     // Provider breakdown
     expect(byId("stats-provider-claude")!.textContent).toContain("Claude Opus 4.6");
     expect(byId("stats-provider-codex")!.textContent).toContain("$22.20");
-
-    // Timeframe switching triggers statsUsage with 7 days
-    await click(byId("stats-range-7d"));
-    await settle();
-    expect(statsUsage).toHaveBeenCalledWith(expect.objectContaining({ days: 7 }));
 
     // Open Host Resources Sheet and kill orphaned process with confirmation
     await click(byId("stats-open-resources"));

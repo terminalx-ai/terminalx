@@ -7,7 +7,7 @@ import { usePrefetchSetting } from "../data/prefetch-setting";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
 import { AppState, Linking } from "react-native";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from "react";
 import type { AccessCodeAnswer, AccessCodeRequest } from "../auth/access-code";
 import { beginSignIn, finishSignIn, forgetStoredSession, readSession, redeemHeldAccessCode, refreshStoredSession, signOut as revokeCloudSession, type SignInResult } from "../auth/native";
 import { AUTH_CONFIG, isAuthCallbackUrl, REDEEM_NOT_REACHED, revokeSession, type AccessHold, type CloudSession } from "../auth/protocol";
@@ -43,10 +43,11 @@ import { pairFromOffer, recoverPendingPairing, type PairingProgress } from "../p
 import { extractPairingNameFromUrl, parsePairingCodeOrThrow } from "../pairing/parse";
 import { readHostCredential, readHosts, removeHost, setHostKind, setHostNames, type HostCredential, type StoredHost } from "../store/hosts";
 import { readAccountMachinePrefs, setAccountMachineHidden, setAccountMachineName, takeAccountMachinePrefs, type AccountMachinePrefs } from "../store/account-machines";
+import { readDashboardMode, writeDashboardMode, type DashboardMode } from "../store/dashboard-mode";
 import { cleanHostName, FALLBACK_HOST_LABEL, hostDisplayName } from "../store/host-name";
 import { CONNECTION_LOG_CAPACITY, HostConnection, type ConnectionLogEntry, type ConnectionStage } from "../transport/connection";
 import { isTransportError } from "../transport/connection-errors";
-import { HostConnectionPool, type HostPoolSnapshot, type PoolableConnection } from "../transport/host-pool";
+import { HostConnectionPool, type PoolableConnection } from "../transport/host-pool";
 import { phoneNetwork } from "../transport/network";
 import type { RelayEvent } from "../transport/relay-client";
 import { useWaited } from "./connection-view";
@@ -55,32 +56,9 @@ import { currentDeviceDescription } from "./device-name";
 
 export { connectionLogStore, useConnectionLogs };
 
-export type DashboardMode = "host" | "all";
+export type { DashboardMode };
 
-const EMPTY_HOST_POOL_SNAPSHOT: HostPoolSnapshot = {
-  foregroundHostId: null,
-  appState: "active",
-  idle: true,
-  maxSecondaryHosts: 4,
-  hosts: {},
-  orderedHostIds: [],
-  secondaryCount: 0,
-  revision: 0,
-};
-
-const noopSubscribe = () => () => undefined;
-
-/**
- * Subscribe to the `HostConnectionPool` coalesced snapshot via `useSyncExternalStore`.
- * Safely falls back to an empty snapshot when tests mock `AppProvider` without a pool.
- */
-export function useHostPool(pool?: HostConnectionPool | null): HostPoolSnapshot {
-  const subscribe = pool ? pool.subscribe : noopSubscribe;
-  const getSnapshot = pool ? pool.getSnapshot : () => EMPTY_HOST_POOL_SNAPSHOT;
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
-interface AppContextValue {
+export interface AppContextValue {
   ready: boolean;
   session: CloudSession | null;
   hosts: StoredHost[];
@@ -124,7 +102,10 @@ interface AppContextValue {
   hostPool: HostConnectionPool;
   /** Whether the Sessions screen shows the active single host or "All machines & Cloud". */
   dashboardMode: DashboardMode;
+  /** Remembered on this phone, as the person's choice. */
   setDashboardMode(mode: DashboardMode): void;
+  /** Keep a connection to every machine while a screen that shows them is open; call what it returns when it closes. */
+  watchMachines(): () => void;
   signIn(): Promise<void>;
   /** A sign-in is under way, from its sheet closing until the phone knows how it ended (25.08: "Signing in…"). */
   signingIn: boolean;
@@ -191,7 +172,10 @@ export interface AppActions {
   connection: HostConnection;
   api: HostApi;
   hostPool: HostConnectionPool;
+  /** Remembered on this phone, as the person's choice. */
   setDashboardMode(mode: DashboardMode): void;
+  /** Keep a connection to every machine while a screen that shows them is open; call what it returns when it closes. */
+  watchMachines(): () => void;
   refreshNetwork(): void;
   retryConnection(): void;
   signIn(): Promise<void>;
@@ -225,7 +209,30 @@ export function AppProvider({ children }: PropsWithChildren) {
   const device = useMemo(() => currentDeviceDescription(), []);
   const connection = useMemo(() => new HostConnection(device), [device]);
   const api = useMemo(() => new HostApi(connection), [connection]);
-  const [dashboardMode, setDashboardMode] = useState<DashboardMode>("host");
+  const severalHosts = useRef(false);
+  // What the person last chose to look at; null until they choose, undefined until it is read.
+  const [chosenMode, setChosenMode] = useState<DashboardMode | null | undefined>(undefined);
+  const setDashboardMode = useCallback((mode: DashboardMode) => {
+    // Looking at the only machine there is chooses nothing: a second one paired later is still shown beside it.
+    const choice = mode === "host" && !severalHosts.current ? null : mode;
+    setChosenMode(choice);
+    void writeDashboardMode(choice);
+  }, []);
+  const forgetDashboardMode = useCallback(() => {
+    setChosenMode(null);
+    void writeDashboardMode(null);
+  }, []);
+  // How many screens that show every machine are open.
+  const [watching, setWatching] = useState(0);
+  const watchMachines = useCallback(() => {
+    let open = true;
+    setWatching((count) => count + 1);
+    return () => {
+      if (!open) return;
+      open = false;
+      setWatching((count) => count - 1);
+    };
+  }, []);
   const foregroundListenersRef = useRef<{
     stage: Set<(stage: ConnectionStage, attempt: number) => void>;
     event: Set<(event: RelayEvent) => void>;
@@ -297,6 +304,12 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, []);
   const signingOutRef = useRef(false);
   const [hosts, setHosts] = useState<StoredHost[]>([]);
+  // With more than one machine the work on all of them is shown, until the person looks at one.
+  const dashboardMode: DashboardMode = chosenMode === undefined ? "host" : chosenMode ?? (hosts.length > 1 ? "all" : "host");
+  useEffect(() => { severalHosts.current = hosts.length > 1; }, [hosts]);
+  const watchesAll = dashboardMode === "all" || watching > 0;
+  // A machine the person disconnected stays so until they choose it again: showing all machines does not bring it back.
+  const [letGo, setLetGo] = useState<ReadonlySet<string>>(() => new Set());
   const [accountHosts, setAccountHostsState] = useState<AccountHost[]>([]);
   const accountHostsRef = useRef<AccountHost[]>([]);
   const setAccountHosts = useCallback((next: AccountHost[]) => {
@@ -433,7 +446,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       void clearAllLiveActivities();
       activeHostRef.current = null;
       setActiveHost(null);
-      setDashboardMode("host");
+      forgetDashboardMode();
       setSessions([]);
       setAccountHosts([]);
       hostPool.syncHosts({ hosts: [], accountHosts: [], foregroundHostId: null });
@@ -594,6 +607,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     if (signal?.aborted) return false;
     const generation = ++selectionGeneration.current;
     setError(null);
+    setLetGo((ids) => (ids.has(host.id) ? new Set([...ids].filter((id) => id !== host.id)) : ids));
     if (activeHostRef.current?.id === host.id) {
       if (connectionStageRef.current === "connected") void refreshSessions();
       else if (!["connecting", "reconnecting"].includes(connectionStageRef.current)) connection.restart("the computer was chosen again", true);
@@ -686,7 +700,9 @@ export function AppProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     const startup = new AbortController();
     void readAccountMachinePrefs().then((prefs) => { if (!startup.signal.aborted) setAccountMachinePrefs(prefs); }).catch(() => undefined);
-    void Promise.all([readSession(), readHosts(), AsyncStorage.getItem(LOG_KEY)]).then(async ([storedSession, storedHosts, rawLogs]) => {
+    void Promise.all([readSession(), readHosts(), AsyncStorage.getItem(LOG_KEY), readDashboardMode()]).then(async ([storedSession, storedHosts, rawLogs, storedMode]) => {
+      // A choice made while this was read is the newer one.
+      if (!startup.signal.aborted) setChosenMode((chosen) => (chosen === undefined ? storedMode : chosen));
       let effectiveSession = storedSession;
       if (storedSession) {
         const outcome = await refreshStoredSession();
@@ -858,18 +874,18 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, [connection, connectionStage, hostPool, refreshCloudSession, refreshNetwork, session, syncCloudPush]);
 
   // Synchronize HostConnectionPool with paired hosts & dashboard mode (PRO-637).
-  // Secondary lightweight connections are only kept warm while in "all" mode so
-  // single-machine launches remain strictly one-connection and battery-friendly.
+  // The lightweight connections to the other machines cost battery: they are kept while all machines are shown, or a
+  // screen that is about every machine is open, and a person with one machine, or looking at one, has one connection.
   useEffect(() => {
     const fgId = activeHost?.id ?? null;
-    const pooledHosts = dashboardMode === "all" ? hosts : activeHost ? [activeHost] : [];
+    const pooledHosts = watchesAll ? hosts.filter((host) => !letGo.has(host.id)) : activeHost ? [activeHost] : [];
     hostPool.syncHosts({
       hosts: pooledHosts,
       accountHosts,
       foregroundHostId: fgId,
     });
-    hostPool.setIdle(dashboardMode !== "all");
-  }, [accountHosts, activeHost, dashboardMode, hostPool, hosts]);
+    hostPool.setIdle(!watchesAll);
+  }, [accountHosts, activeHost, hostPool, hosts, letGo, watchesAll]);
 
   // Keep the foreground host's sessions and stage mirrored inside the pool without duplicate RPCs.
   useEffect(() => {
@@ -1089,7 +1105,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       void clearAllLiveActivities();
       activeHostRef.current = null;
       setActiveHost(null);
-      setDashboardMode("host");
+      forgetDashboardMode();
       forgetConversationState("");
       await forgetPendingSends();
       connectionLogStore.reset();
@@ -1203,6 +1219,7 @@ export function AppProvider({ children }: PropsWithChildren) {
 
   const disconnectHost = useCallback(() => {
     const previousHostId = activeHostRef.current?.id;
+    if (previousHostId) setLetGo((ids) => new Set([...ids, previousHostId]));
     selectionGeneration.current++;
     pendingCredentialHostRef.current = null;
     connection.stop();
@@ -1265,8 +1282,8 @@ export function AppProvider({ children }: PropsWithChildren) {
   }), [connectionStage, connectionAttempt, connectionEpoch, connectionSince, connectionWaiting, online]);
 
   const actions = useMemo<AppActions>(() => ({
-    connection, api, hostPool, setDashboardMode, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError,
-  }), [connection, api, hostPool, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError]);
+    connection, api, hostPool, setDashboardMode, watchMachines, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError,
+  }), [connection, api, hostPool, setDashboardMode, watchMachines, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError]);
 
   const value = useMemo<AppContextValue>(() => ({
     ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode,

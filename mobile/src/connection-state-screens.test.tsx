@@ -111,19 +111,20 @@ describe("a list's spinner is the person's pull alone (#983)", () => {
 });
 
 describe("the Sessions header and the machine's row say the same (#983)", () => {
-  const states: [string, object, string, boolean][] = [
+  // Once connected, the machine's tile says what its agents do instead: the green dot beside it says the rest.
+  const states: [string, object, string, boolean, string?][] = [
     ["connecting", { connectionStage: "connecting" }, "Connecting…", true],
     ["reconnecting", { connectionStage: "cant-connect", connectionAttempt: 7 }, "Connecting…", true],
     ["reading sessions", { connectionStage: "connected", loadingSessions: true }, "Connected", false],
-    ["connected", { connectionStage: "connected" }, "Connected", false],
+    ["connected", { connectionStage: "connected" }, "Connected", false, "Idle"],
     ["waiting", { connectionStage: "unreachable", connectionWaiting: true }, "Waiting for your computer…", false],
     ["offline", { connectionStage: "reconnecting", online: false }, "No internet", false],
   ];
-  it.each(states)("%s", async (_name, facts, words, spinner) => {
+  it.each(states)("%s", async (_name, facts, words, spinner, onTile = words) => {
     Object.assign(mocks.app, facts);
-    for (const screen of [<SessionsScreen key="s" />, <MachinesScreen key="m" />]) {
+    for (const [screen, said] of [[<SessionsScreen key="s" />, words], [<MachinesScreen key="m" />, onTile]] as const) {
       await show(screen);
-      expect(container.textContent).toContain(words);
+      expect(container.textContent).toContain(said);
       expect(!!container.querySelector("[data-spinner]")).toBe(spinner);
       // None of the old words, attempt counts or addresses.
       for (const old of ["Reconnecting", "attempt", "Can’t connect", "Host unreachable", "Requesting secure credential", "Live · end-to-end", "192.0.2.4"]) expect(container.textContent).not.toContain(old);

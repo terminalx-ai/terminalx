@@ -1,5 +1,5 @@
 import { typography } from "@mobile/ui/typography";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ChevronRight } from "lucide-react-native";
 import type { PendingAsk } from "@terminalx/portable/transcript";
@@ -56,6 +56,8 @@ function opensFor(thing: DeskThing): string {
 
 export interface FrontDeskProps {
   desk: PhoneDesk;
+  /** Drawn between how things stand and what waits. */
+  glance?: ReactNode;
   /** The computer the page is about: what is on it need not say so. Null when the page is about all of them. */
   hereId: string | null;
   /** The session open beside the list, on a tablet. */
@@ -79,7 +81,7 @@ export interface FrontDeskProps {
  * with the answers it can take here, the finished work with what is known of it, and one line for what goes on. With
  * nothing of that it is the sentence alone.
  */
-export function FrontDesk({ desk, hereId, activeSessionId, readyShown, onReadyShown, actionsFor, onLongPress, onOpen, onOpenReady, onWorking, onLookAgain, onLookAtAll, onAnswered }: FrontDeskProps) {
+export function FrontDesk({ desk, glance, hereId, activeSessionId, readyShown, onReadyShown, actionsFor, onLongPress, onOpen, onOpenReady, onWorking, onLookAgain, onLookAtAll, onAnswered }: FrontDeskProps) {
   const { palette } = useTheme();
   const { things, ready, working, words, loading, unread, others, placeOf } = desk;
   const { rows, moved, still } = useDeskRows(things);
@@ -104,6 +106,7 @@ export function FrontDesk({ desk, hereId, activeSessionId, readyShown, onReadySh
       {words.ready ? <Text testID="desk-finished" style={[styles.note, { color: palette.muted }]}>{`${words.ready}.`}</Text> : null}
       {again ? <View style={styles.again}>{again}</View> : null}
     </View>
+    {glance ? <View onLayout={moved} style={styles.glance}>{glance}</View> : null}
     {rows.length ? <View testID="desk-needs-you" onLayout={moved}>
       <Heading title="Needs you" count={things.length} color={palette.warning} />
       {shown.map((row, index) => <DeskRow key={row.id} thing={row.thing} gone={row.goneAt !== null} hereId={hereId} placeOf={placeOf} asks={asks} still={still} moved={moved}
@@ -265,6 +268,7 @@ function Facts({ facts, palette }: { facts: readonly Fact[]; palette: Palette })
 const styles = StyleSheet.create({
   desk: { paddingBottom: 10 },
   head: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 14, gap: 4 },
+  glance: { paddingHorizontal: 16, paddingBottom: 14 },
   title: { ...typography.title, fontWeight: "700" },
   note: { ...typography.support },
   again: { flexDirection: "row", marginTop: 8 },

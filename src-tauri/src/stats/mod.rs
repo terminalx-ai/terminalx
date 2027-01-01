@@ -59,6 +59,9 @@ pub struct UsageDay {
     pub total_tokens: u64,
     pub claude_tokens: u64,
     pub codex_tokens: u64,
+    /// What the day's priced requests cost at list prices; none when none had a price, or in a snapshot kept from before.
+    #[serde(default)]
+    pub estimated_cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2122,6 +2125,9 @@ fn aggregate_with_archived(
             ..UsageDay::default()
         });
         day.total_tokens = day.total_tokens.saturating_add(event.total_tokens);
+        if let Some(cost) = cost {
+            day.estimated_cost_usd = Some(day.estimated_cost_usd.unwrap_or(0.0) + cost);
+        }
         match event.provider {
             Provider::Claude => {
                 day.claude_tokens = day.claude_tokens.saturating_add(event.total_tokens)
@@ -2399,6 +2405,20 @@ mod tests {
         ])];
         let snapshot = aggregate(&files, AppStats::default(), &scope, "2026-08-05");
         assert!((snapshot.estimated_cost_usd.unwrap() - 0.16).abs() < 0.000_001);
+    }
+
+    #[test]
+    fn a_day_says_what_it_cost_so_a_week_can_be_told_from_the_whole_range() {
+        let scope = UsageScope::from_paths([PathBuf::from("/work/repo")]);
+        let files = [cached(vec![
+            test_event(Provider::Codex, "one", "2026-09-02", "/work/repo", 200_000),
+            test_event(Provider::Codex, "two", "2026-09-03", "/work/repo", 200_000),
+            test_event(Provider::Codex, "three", "2026-09-03", "/work/repo", 200_000),
+        ])];
+        let snapshot = aggregate(&files, AppStats::default(), &scope, "2026-08-05");
+        let costs: Vec<f64> = snapshot.daily.iter().map(|day| day.estimated_cost_usd.unwrap()).collect();
+        assert_eq!(costs.len(), 2);
+        assert!((costs[0] - 0.08).abs() < 0.000_001 && (costs[1] - 0.16).abs() < 0.000_001, "{costs:?}");
     }
 
     #[test]
