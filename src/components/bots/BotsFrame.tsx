@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Pause, Play, Plus } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
@@ -41,8 +41,14 @@ export function BotsFrame({ tab, lead, focus = false, fleet, children }: {
   const { list, error } = useAllBotHandoffs();
   const { list: fixesList, error: fixesError } = useBotFixes();
   // Left out until read, and when reading failed: the view itself says why.
-  const open = list && !error ? handoffChains(list.handoffs).filter((chain) => chain.open).length : 0;
-  const openFixes = fixesList && !fixesError ? openFixCount(fixesList.fixes) : 0;
+  const open = useMemo(
+    () => (list && !error ? handoffChains(list.handoffs).filter((chain) => chain.open).length : 0),
+    [list, error],
+  );
+  const openFixes = useMemo(
+    () => (fixesList && !fixesError ? openFixCount(fixesList.fixes) : 0),
+    [fixesList, fixesError],
+  );
   const pauseKeys = useKeymap()["app.pauseAllBots"] ?? [];
   const label = (id: BotsTab, text: string, count = 0) => (
     <span data-testid={`bots-tab-${id}`}>
@@ -72,7 +78,7 @@ export function BotsFrame({ tab, lead, focus = false, fleet, children }: {
             </>
           }
         >
-          <div className="min-w-0 overflow-x-auto scrollbar-none">
+          <div className="-m-1 min-w-0 overflow-x-auto p-1 scrollbar-none">
             <Segmented<BotsTab>
               packed
               aria-label="Look at the team by"

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import type { BotMessage, HandoffNote, MentionSource } from "@terminalx/portable/events";
 import { messageTime } from "@terminalx/portable/transcript";
@@ -163,7 +163,7 @@ function TerminalLine({ children, right, below, testId = "bot-terminalx-line", c
  * A message TerminalX put in a bot's chat, as its card: on the left, under its sender's mark, never the owner's
  * bubble. `queued`: it waits behind the turn the agent is on.
  */
-export function BotMessageCard({ message, queued = false, className }: { message: CardMessage; queued?: boolean; className?: string }) {
+export const BotMessageCard = memo(function BotMessageCard({ message, queued = false, className }: { message: CardMessage; queued?: boolean; className?: string }) {
   const card = message.bot;
   const ts = message.messageTs ?? message.ts;
   if (!card) return <LegacyCard message={message} ts={ts} className={className} />;
@@ -183,7 +183,7 @@ export function BotMessageCard({ message, queued = false, className }: { message
     return <IncomingCard card={card} text={message.text} seq={message.seq} ts={ts} queued={queued} className={className} />;
   }
   return <AppNote card={card} label={message.author?.displayName} text={message.text} seq={message.seq} ts={ts} className={className} />;
-}
+});
 
 function kindWords(card: BotMessage, toName: string): string {
   if (card.kind === "handoff") return `hand-off to ${toName}`;
@@ -215,7 +215,7 @@ function IncomingCard({ card, text, seq, ts, queued, className }: { card: BotMes
       <div className="flex items-start gap-3 @max-[28rem]/botcard:block">
         <Mark bot={from} className="@max-[28rem]/botcard:hidden" />
         <div className="min-w-0 flex-1">
-          <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body">
+          <header className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body">
             <Mark bot={from} className="hidden @max-[28rem]/botcard:inline-flex" />
             <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 @max-[28rem]/botcard:flex-1 @max-[28rem]/botcard:flex-col">
               <span className="break-words text-body font-medium text-foreground" data-testid="bot-card-sender">{fromName}</span>
@@ -363,7 +363,7 @@ function MentionCard({ card, source, text, seq, ts, queued, className }: { card:
       <div className="flex items-start gap-3 @max-[28rem]/botcard:block">
         {mark("@max-[28rem]/botcard:hidden")}
         <div className="min-w-0 flex-1">
-          <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body">
+          <header className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body">
             {mark("hidden @max-[28rem]/botcard:inline-flex")}
             <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 @max-[28rem]/botcard:flex-1 @max-[28rem]/botcard:flex-col">
               <span className="break-words text-body font-medium text-foreground" data-testid="bot-card-sender">{source.by}</span>
@@ -452,7 +452,7 @@ function LegacyCard({ message, ts, className }: { message: CardMessage; ts?: str
           <Mark bot={bot} className="@max-[28rem]/botcard:mb-1" />
         )}
         <div className="min-w-0 flex-1">
-          <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body">
+          <header className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body">
             <span className="tx-quiet inline-flex min-h-5 min-w-0 items-start gap-1 rounded-sm px-1.5 py-0.5 text-support text-faint" data-testid="bot-card-label">
               <CornerDownRight className="mt-0.5 size-3 shrink-0" />
               <span className="min-w-0 break-words">{message.author?.displayName}</span>
@@ -481,14 +481,14 @@ function LegacyCard({ message, ts, className }: { message: CardMessage; ts?: str
  * "Handed to" card; in the receiving bot's, "answered hand-off 2 · it reached the other chat"; and TerminalX's own
  * lines in the owner's words. Null for a line a card in the same chat already says ([`handoffNoteHidden`]).
  */
-export function HandoffNoteRow({ note, text, ts, name, className }: { note: HandoffNote; text: string; ts?: string; name: string; className?: string }) {
+export const HandoffNoteRow = memo(function HandoffNoteRow({ note, text, ts, name, className }: { note: HandoffNote; text: string; ts?: string; name: string; className?: string }) {
   if (handoffNoteHidden(note)) return null;
   if (note.event === "handed" && note.side === "from" && note.by !== OWNER) return <HandedCard note={note} ts={ts} className={className} />;
   if ((note.event === "answered" || note.event === "couldNot") && note.side === "to") return <AnsweredLine note={note} text={text} ts={ts} name={name} className={className} />;
   if (note.event === "stopped") return <TerminalLine className={className} right={<At ts={ts} />}>You stopped hand-off {note.number}</TerminalLine>;
   // What the app said, in its own words: the owner handed an item on, a hand-off did not start, or it could not be reached.
   return <TerminalLine className={className} right={<At ts={ts} />}>{text}</TerminalLine>;
-}
+});
 
 const KIND_WORD: Record<string, string> = { answer: "An answer", tell: "A message", handoff: "The hand-off", stopped: "A note", failed: "A note", reminder: "A reminder" };
 

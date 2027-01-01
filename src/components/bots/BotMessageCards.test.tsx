@@ -580,6 +580,7 @@ describe("mentions from outside TerminalX (23.17)", () => {
     expect(cards).toHaveLength(2);
     for (const card of cards) {
       expect(card.firstElementChild?.className).toContain("items-start");
+      expect(card.querySelector("header")?.className).toContain("min-h-7");
     }
   });
 });

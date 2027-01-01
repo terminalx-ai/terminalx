@@ -1,4 +1,6 @@
 import { useEffect, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { BOT_SUPPORTED_HARNESSES } from "@/components/bots/BotAgentPicker";
+import { actingBotOf } from "@/lib/botChats";
 import { ChevronDown, Globe, MessageSquarePlus, Plus, TerminalSquare } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
@@ -436,9 +438,14 @@ function NewChatPicker({ session }: { session: SessionEntry }) {
   const store = useSessionStore();
   const prefs = usePrefs();
   const models = useModels();
-  const agents = useMemo(() => store.harnesses.map((h) => ({ id: h.id, name: h.name, available: h.available, disabled: !h.available })), [store.harnesses]);
+  const isBotSession = actingBotOf(session) !== null;
+  const visibleHarnesses = useMemo(
+    () => (isBotSession ? store.harnesses.filter((h) => BOT_SUPPORTED_HARNESSES.has(h.id.toLowerCase())) : store.harnesses),
+    [isBotSession, store.harnesses],
+  );
+  const agents = useMemo(() => visibleHarnesses.map((h) => ({ id: h.id, name: h.name, available: h.available, disabled: !h.available })), [visibleHarnesses]);
   const preferredAgent = effectiveDefaultSlot(prefs)?.agent ?? prefs.lastAgent;
-  const agent = store.harnesses.find((h) => h.available && h.id === preferredAgent)?.id ?? store.harnesses.find((h) => h.available)?.id ?? "";
+  const agent = visibleHarnesses.find((h) => h.available && h.id === preferredAgent)?.id ?? visibleHarnesses.find((h) => h.available)?.id ?? "";
   const startsWith = (id: string) => {
     const defaults = defaultLaunchForAgent(id, prefs);
     return { model: defaults.model, effort: defaults.effort ?? "" };

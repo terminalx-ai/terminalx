@@ -73,6 +73,8 @@ import { AlsoSendsTo } from "@/components/bots/BotChatApps";
 import { BOT_SUPPORTED_HARNESSES } from "@/components/bots/BotAgentPicker";
 import { BotChatCheckinFooter } from "@/components/bots/BotCheckinLine";
 import { actingBotOf } from "@/lib/botChats";
+
+const BOT_PICKABLE_PROVIDERS: readonly string[] = [...BOT_SUPPORTED_HARNESSES];
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { parseSwarmCommand } from "@/lib/swarmCommand";
 import { sentMessages } from "@/components/chat/useComposerHistory";
@@ -460,7 +462,13 @@ export function TabView({
   const runtimeAgents = runtimeModels?.agents ?? null;
   const antigravityStatus = useCloudAntigravityStatus(local ? null : backend.modelClient);
   const isBotSession = actingBotOf(session) !== null;
-  const sessionHarnesses = useMemo(() => session.tabs.map((candidate) => baseLocalHarness(candidate.harness)), [session.tabs]);
+  const remoteSessionHarnessesKey = local
+    ? ""
+    : session.tabs.map((candidate) => baseLocalHarness(candidate.harness)).join("\0");
+  const sessionHarnesses = useMemo(
+    () => (remoteSessionHarnessesKey ? remoteSessionHarnessesKey.split("\0") : []),
+    [remoteSessionHarnessesKey],
+  );
   const unifiedModels = useMemo(() => {
     const rawHarnesses = local
       ? harnesses.filter((h) => h.available).map((h) => h.id)
@@ -1601,6 +1609,12 @@ export function TabView({
       }
       const provider = req.provider.trim().toLowerCase();
       if (!provider) return;
+      if (isBotSession && !BOT_SUPPORTED_HARNESSES.has(provider)) {
+        const why = `${providerDisplayName(provider)} cannot run in a bot session. Choose Claude Code, Codex, or Antigravity.`;
+        setError(why);
+        refuseSwitch(req, why);
+        return;
+      }
       const currentProvider = tab.harness.trim().toLowerCase();
       if (provider === currentProvider) {
         const targetModelInfo = models.find((m) => m.id === req.model);
@@ -1740,6 +1754,7 @@ export function TabView({
       handLock.model,
       handoff,
       harnesses,
+      isBotSession,
       live,
       local,
       mayHandOff,
@@ -3222,6 +3237,7 @@ export function TabView({
             // Only an agent that takes permission modes enforces Plan (G23).
             planMode: !isVendorCloudHarness(tab.harness) && harnesses.find((h) => h.id === tab.harness)?.caps?.permissionModes !== false,
             onSwitchModel: local || canConfigureTab ? handleSwitchModel : undefined,
+            pickableProviders: isBotSession ? BOT_PICKABLE_PROVIDERS : null,
             onSwitchRunLocation:
               !isBotSession &&
               cloudHarnessForLocal(baseLocalHarness(tab.harness)) &&

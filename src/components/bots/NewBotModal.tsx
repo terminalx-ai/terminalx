@@ -68,21 +68,29 @@ function suggestFreeBotName(base: string, existingBots: readonly Bot[]): string 
   return `${clean} ${Date.now()}`;
 }
 
-export function NewBotModal({
-  open,
-  initialRoleId = null,
-  onClose,
-  onCreated,
-  onManageHosts,
-  onManageProjects,
-}: {
+export interface NewBotModalProps {
   open: boolean;
   initialRoleId?: string | null;
   onClose: () => void;
   onCreated?: (bot: Bot) => void;
   onManageHosts?: () => void;
   onManageProjects?: (projectPath?: string | null) => void;
-}) {
+}
+
+/** Skip store subscriptions and host/model work while the modal is closed. */
+export function NewBotModal(props: NewBotModalProps) {
+  if (!props.open || typeof document === "undefined") return null;
+  return <NewBotModalBody {...props} />;
+}
+
+function NewBotModalBody({
+  open,
+  initialRoleId = null,
+  onClose,
+  onCreated,
+  onManageHosts,
+  onManageProjects,
+}: NewBotModalProps) {
   const botStore = useBotStore();
   const sessions = useSessionStore();
   const allModels = useModels();

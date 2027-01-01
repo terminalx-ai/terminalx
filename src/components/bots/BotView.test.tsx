@@ -757,7 +757,7 @@ describe("the title row while a bot has no chat to show", () => {
     expect(sidebarToggles()).toHaveLength(0);
   });
 
-  it("stacks the Needs you entry full-width in narrow containers and separates a paused banner with a hairline", () => {
+  it("keeps Needs you disclosure before actions in DOM order and separates a paused banner with a hairline", () => {
     const askingItem: BotItem = {
       number: 14, title: "Move macOS CI", state: "needsYou", askedBy: "owner", addedBy: "b1",
       created: "2026-11-20T09:00:00Z", modified: "2026-11-20T09:00:00Z", spentUsd: 1.25,
@@ -769,7 +769,12 @@ describe("the title row while a bot has no chat to show", () => {
     view();
     const bar = screen.getByTestId("bot-needs-you-bar");
     expect(bar.className).toContain("@container/needs-you");
-    expect(within(bar).getByTestId("bot-needs-you-collapse").className).toContain("ml-auto");
+    expect(bar.className).toContain("max-h-[min(45%,calc(100%-16rem))]");
+    const collapse = within(bar).getByTestId("bot-needs-you-collapse");
+    const quick = within(bar).getByTestId("bot-needs-you-quick-answer");
+    // Disclosure trigger precedes entry actions in DOM order (WCAG 2.4.3), with no CSS order flip.
+    expect(collapse.compareDocumentPosition(quick) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(collapse.className).not.toContain("order-");
     const pausedBanner = screen.getByRole("status");
     expect(pausedBanner.className).toContain("border-b");
     expect(pausedBanner.className).toContain("border-hairline");

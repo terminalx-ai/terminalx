@@ -4,6 +4,7 @@ import type { SessionEntry, TabEntry } from "@/types/session";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  showError: vi.fn(),
   composerProps: [] as Array<Record<string, unknown>>,
 }));
 
@@ -12,6 +13,10 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: vi.fn(async () => () => {}) }) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
+vi.mock("@/lib/errorToasts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/errorToasts")>();
+  return { ...actual, showError: mocks.showError };
+});
 vi.mock("@/lib/changes", () => ({ changeRange: () => ({}), useChanges: () => ({ files: [] }) }));
 vi.mock("@/lib/tabViews", () => ({
   useTabViews: () => ({ views: {}, errors: {}, info: {}, switching: {}, waiting: {} }),
@@ -95,6 +100,7 @@ function makeSession(id: string, extra: Partial<SessionEntry> = {}): SessionEntr
 
 beforeEach(async () => {
   mocks.composerProps.length = 0;
+  mocks.showError.mockReset();
   mocks.invoke.mockReset();
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "list_harnesses") {
@@ -145,13 +151,40 @@ it("omits vendor-cloud run location switching and unsupported agents in a bot ch
   await waitFor(() => expect(mocks.composerProps.length).toBeGreaterThan(0));
   const latest = mocks.composerProps.at(-1)!;
   expect(latest.onSwitchRunLocation).toBeUndefined();
+  expect(latest.pickableProviders).toEqual(["claude", "codex", "antigravity"]);
   const choices = (latest.unifiedModels as Array<{ provider: string }>) ?? [];
   expect(choices.some((c) => c.provider === "claude")).toBe(true);
   expect(choices.some((c) => c.provider === "codex")).toBe(true);
   expect(choices.some((c) => c.provider === "gemini")).toBe(false);
   expect(choices.some((c) => c.provider === "opencode")).toBe(false);
 
+  // Direct switchModel calls (e.g. from favourite shortcuts) must also refuse unsupported agents and vendor cloud.
+  const onSwitchModel = latest.onSwitchModel as (req: { provider: string; model: string; source: string }) => void;
+  for (const blocked of ["gemini", "opencode", "claude-cloud"]) {
+    onSwitchModel({ provider: blocked, model: "", source: "favourite" });
+  }
+  await waitFor(() => {
+    expect(mocks.showError).toHaveBeenCalledTimes(3);
+  });
+  for (const [, reason] of mocks.showError.mock.calls) {
+    expect(String(reason)).toContain("cannot run in a bot session");
+  }
+  expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "add_tab")).toEqual([]);
+
   dropTabLog(botSession.id, botSession.tabs[0].id);
+});
+
+it("enforces the same bot agent allowlist on sessions started by a bot", async () => {
+  const startedSession = makeSession("bot-started-1", { botStarted: { id: "b1" } });
+  upsertSession(startedSession);
+  render(<Live sessionId={startedSession.id} />);
+
+  await waitFor(() => expect(mocks.composerProps.length).toBeGreaterThan(0));
+  const latest = mocks.composerProps.at(-1)!;
+  expect(latest.onSwitchRunLocation).toBeUndefined();
+  expect(latest.pickableProviders).toEqual(["claude", "codex", "antigravity"]);
+
+  dropTabLog(startedSession.id, startedSession.tabs[0].id);
 });
 
 it("keeps run location switching and all available agents for an ordinary Claude session", async () => {
@@ -162,6 +195,7 @@ it("keeps run location switching and all available agents for an ordinary Claude
   await waitFor(() => {
     const latest = mocks.composerProps.at(-1);
     expect(latest?.onSwitchRunLocation).toBeTypeOf("function");
+    expect(latest?.pickableProviders).toBeNull();
     const choices = (latest?.unifiedModels as Array<{ provider: string }>) ?? [];
     expect(choices.some((c) => c.provider === "gemini")).toBe(true);
     expect(choices.some((c) => c.provider === "opencode")).toBe(true);
