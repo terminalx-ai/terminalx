@@ -137,6 +137,54 @@ class MacosRustSelection(Fixture):
         self.commit()
         self.assertEqual(selector.select("HEAD", head), [])
 
+    def test_batched_cat_file_matches_single_file_semantics_across_large_diff(self):
+        # Mix added, deleted, renamed, empty, binary-like, non-Rust, and many Rust files.
+        expected = []
+        for i in range(150):
+            path = f"src-tauri/src/bulk/file_{i:03d}.rs"
+            if i % 10 == 0:
+                self.write(path, '#[cfg(target_os = "macos")]\nfn apple() {}\n')
+                expected.append(path)
+            elif i % 10 == 1:
+                self.write(path, "")
+            else:
+                self.write(path, f"fn shared_{i}() {{}}\n")
+        self.write("src-tauri/src/bulk/notes.txt", '#[cfg(target_os = "macos")]\n')
+        self.write("src-tauri/src/bulk/deleted_apple.rs", '#[cfg(target_vendor = "apple")]\nfn gone() {}\n')
+        self.write("src-tauri/src/bulk/deleted_plain.rs", "fn gone_plain() {}\n")
+        self.commit()
+        before_batch = self.git("rev-parse", "HEAD").strip()
+
+        # Delete one apple and one non-apple file, rename an apple file, and add new ones.
+        self.git("rm", "-q", "src-tauri/src/bulk/deleted_apple.rs", "src-tauri/src/bulk/deleted_plain.rs")
+        self.git("mv", "src-tauri/src/bulk/file_000.rs", "src-tauri/src/bulk/renamed_target.rs")
+        self.write("src-tauri/src/bulk/renamed_target.rs", "fn now_plain() {}\n")
+        self.write("src-tauri/src/bulk/added_apple.rs", '#[cfg(target_os = "macos")]\nfn added() {}\n')
+        self.write("src-tauri/src/bulk/added_plain.rs", "fn added_plain() {}\n")
+        self.commit()
+
+        # Verify against the whole base..HEAD and before_batch..HEAD ranges.
+        base_diff = selector.changed_files(self.base, "HEAD")[1]
+        self.assertEqual(
+            selector.holds_an_apple_cfg(self.base, "HEAD", base_diff),
+            sorted(set(expected) - {"src-tauri/src/bulk/file_000.rs"} | {"src-tauri/src/bulk/added_apple.rs"}),
+        )
+        batch_diff = selector.changed_files(before_batch, "HEAD")[1]
+        self.assertEqual(
+            selector.holds_an_apple_cfg(before_batch, "HEAD", batch_diff),
+            sorted(["src-tauri/src/bulk/added_apple.rs", "src-tauri/src/bulk/deleted_apple.rs", "src-tauri/src/bulk/file_000.rs"]),
+        )
+
+    def test_unreadable_file_on_both_sides_still_selects_conservatively(self):
+        self.assertEqual(
+            selector.holds_an_apple_cfg(self.base, "HEAD", ["src-tauri/src/does_not_exist_anywhere.rs", "src/not_rust.ts"]),
+            ["src-tauri/src/does_not_exist_anywhere.rs"],
+        )
+
+    def test_empty_path_list_returns_empty(self):
+        self.assertEqual(selector.holds_an_apple_cfg(self.base, "HEAD", []), [])
+        self.assertEqual(selector.read_blobs([]), [])
+
 
 class WhatAChangeNeeds(Fixture):
     def needs(self, *paths):

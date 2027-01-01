@@ -18,6 +18,7 @@ pull request runs" says what each rule leaves to `main`.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -201,6 +202,49 @@ def changed_files(base, head):
     return base, [path for path in changed if path]
 
 
+def read_blobs(specs):
+    """Read Git blobs for `specs` (`rev:path`) in one batched `git cat-file --batch` call.
+
+    Returns a list of `bytes | None` aligned with `specs`; missing, non-blob, or
+    unreadable objects map to `None`.
+    """
+    if not specs:
+        return []
+    results = [None] * len(specs)
+    batched = []
+    for index, spec in enumerate(specs):
+        if "\n" in spec or "\r" in spec:
+            done = subprocess.run(["git", "show", spec], capture_output=True)
+            results[index] = done.stdout if done.returncode == 0 else None
+        else:
+            batched.append((index, spec))
+    if not batched:
+        return results
+    payload = ("\n".join(spec for _, spec in batched) + "\n").encode("utf-8")
+    done = subprocess.run(["git", "cat-file", "--batch"], input=payload, capture_output=True)
+    if done.returncode != 0:
+        return results
+    stdout = done.stdout
+    pos = 0
+    total = len(stdout)
+    for index, _ in batched:
+        end = stdout.find(b"\n", pos)
+        if end == -1:
+            break
+        header = stdout[pos:end]
+        pos = end + 1
+        parts = header.split(b" ")
+        if len(parts) == 3 and parts[1] in (b"blob", b"tree", b"commit", b"tag") and parts[2].isdigit():
+            size = int(parts[2])
+            if pos + size > total:
+                break
+            body = stdout[pos : pos + size]
+            pos += size + 1
+            if parts[1] == b"blob":
+                results[index] = body
+    return results
+
+
 def holds_an_apple_cfg(base, head, paths):
     """The changed Rust files that hold an Apple cfg, before or after the change.
 
@@ -211,12 +255,15 @@ def holds_an_apple_cfg(base, head, paths):
     non-ASCII character is read as it is. A file that cannot be read on either
     side selects macOS: what cannot be placed is not left out.
     """
+    rust_paths = [path for path in paths if path.startswith("src-tauri/") and path.endswith(".rs")]
+    if not rust_paths:
+        return []
+    blobs = read_blobs([f"{rev}:{path}" for path in rust_paths for rev in (base, head)])
     found = []
-    for path in paths:
-        if not (path.startswith("src-tauri/") and path.endswith(".rs")):
-            continue
-        sides = [subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True) for rev in (base, head)]
-        if all(side.returncode for side in sides) or any(not side.returncode and APPLE_CFG.search(side.stdout) for side in sides):
+    for index, path in enumerate(rust_paths):
+        before = blobs[2 * index]
+        after = blobs[2 * index + 1]
+        if (before is None and after is None) or (before is not None and APPLE_CFG.search(before)) or (after is not None and APPLE_CFG.search(after)):
             found.append(path)
     return sorted(found)
 
@@ -239,8 +286,8 @@ def answers(base, head):
 
 def shown(rev, path):
     """The file at `path` in `rev`, or None when it is not there."""
-    done = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True)
-    return done.stdout.decode(errors="replace") if done.returncode == 0 else None
+    blob = read_blobs([f"{rev}:{path}"])[0]
+    return blob.decode(errors="replace") if blob is not None else None
 
 
 def mac_only_checks(text):
@@ -256,19 +303,30 @@ def mac_webkit_rules(rev, read=None):
     `read(path)` gives a file's text or None; by default it is read from Git at `rev`. When run-all.mjs is missing or
     its `macOnly` cannot be read, every frontend path selects: the job is never left out on a guess.
     """
-    read = read or (lambda path: shown(rev, path))
+    if read is not None:
+        read_many = lambda paths: [read(path) for path in paths]
+    else:
+        read_many = lambda paths: [
+            blob.decode(errors="replace") if blob is not None else None
+            for blob in read_blobs([f"{rev}:{path}" for path in paths])
+        ]
     rules = set(EVERYTHING) | {RUN_ALL}
-    names = mac_only_checks(read(RUN_ALL))
+    names = mac_only_checks(read_many([RUN_ALL])[0])
     if names is None:
         return rules | set(FRONTEND)
     pending = [f"{WEBKIT}{name.split(':')[0]}.mjs" for name in names]
     seen = set()
     while pending:
-        script = pending.pop()
-        if script in seen:
-            continue
-        seen.add(script)
-        pending += [f"{WEBKIT}{name}" for name in LOCAL_FILE.findall(read(script) or "")]
+        batch = []
+        for script in pending:
+            if script not in seen:
+                seen.add(script)
+                batch.append(script)
+        pending = []
+        if not batch:
+            break
+        for text in read_many(batch):
+            pending += [f"{WEBKIT}{name}" for name in LOCAL_FILE.findall(text or "")]
     rules |= seen | set(MAC_WEBKIT_SHELL)
     for name in names:
         rules |= set(MAC_WEBKIT_RENDERS.get(name, FRONTEND))
@@ -280,19 +338,44 @@ def filter_path(name):
     return "src-tauri/src/" + name.rstrip(":").replace("::", "/")
 
 
-def apple_only_modules(root):
+MOD_DECL = re.compile(r"\s*(?:pub(?:\([a-z: ]+\))?\s+)?mod\s+(\w+)\s*([;{])")
+RUST_REL_LITERAL_B = re.compile(rb'"/?((?:\.\./)+[^"\s]*)"')
+FRONTEND_TEST = re.compile(r"\.test\.(?:ts|tsx|mjs|js)$")
+FRONTEND_LITERAL_B = re.compile(rb"""["'`](?:\.\./)*([\w.-]+/[\w./-]+)""")
+IMPORT_B = re.compile(rb"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|\bimport\s+)["'](\.{1,2}/[^"'\n]+)["']""")
+SOURCE = (".ts", ".tsx", ".mts", ".mjs", ".js", ".jsx", ".cjs")
+
+
+def _read_bytes(root_str, filename, blobs):
+    if blobs is not None and filename in blobs:
+        return blobs[filename]
+    with open(os.path.join(root_str, filename), "rb") as stream:
+        return stream.read()
+
+
+def apple_only_modules(root, _tracked=None):
     """Every Apple-only module in the source tree under `root`, as the paths APPLE_ONLY must cover."""
-    root = Path(root)
-    files = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z", "src-tauri"]).decode().split("\0")
-    tracked = set(files)
+    root_str = str(root)
+    if _tracked is not None:
+        all_files, tracked_set, _, blobs = _tracked
+        files = [f for f in all_files if f.startswith("src-tauri/")]
+    else:
+        files = subprocess.check_output(["git", "-C", root_str, "ls-files", "-z", "src-tauri"]).decode().split("\0")
+        tracked_set = set(files)
+        blobs = None
     found = set()
     for filename in files:
         if not filename.endswith(".rs"):
             continue
-        if "macos" in PurePosixPath(filename).name:
+        if "macos" in filename.rsplit("/", 1)[-1]:
             found.add(filename)
-        lines = (root / filename).read_text(encoding="utf-8", errors="replace").split("\n")
+        raw = _read_bytes(root_str, filename, blobs)
+        if b"target_" not in raw or not APPLE_CFG.search(raw):
+            continue
+        lines = raw.decode("utf-8", errors="replace").split("\n")
         for index, line in enumerate(lines):
+            if "target_" not in line:
+                continue
             text = line.strip()
             if not APPLE_CFG.search(text.encode()) or "not(" in text:
                 continue
@@ -303,7 +386,7 @@ def apple_only_modules(root):
             after = index + 1
             while after < len(lines) and (not lines[after].strip() or lines[after].strip().startswith(("#[", "//"))):
                 after += 1
-            declared = re.match(r"\s*(?:pub(?:\([a-z: ]+\))?\s+)?mod\s+(\w+)\s*([;{])", lines[after]) if after < len(lines) else None
+            declared = MOD_DECL.match(lines[after]) if after < len(lines) else None
             if not declared:
                 continue
             if declared.group(2) == "{":
@@ -312,96 +395,144 @@ def apple_only_modules(root):
             path = PurePosixPath(filename)
             folder = path.parent if path.name in ("mod.rs", "lib.rs", "main.rs") else path.with_suffix("")
             for candidate in (f"{folder}/{declared.group(1)}.rs", f"{folder}/{declared.group(1)}/mod.rs"):
-                if candidate in tracked:
+                if candidate in tracked_set:
                     found.add(candidate)
     return sorted(found)
 
 
-def apple_cfg_files(root):
+def apple_cfg_files(root, _tracked=None):
     """Every Rust file of the desktop library with an Apple cfg."""
-    root = Path(root)
-    files = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z", "src-tauri/src"]).decode().split("\0")
-    return sorted(f for f in files if f.endswith(".rs") and APPLE_CFG.search((root / f).read_bytes()))
+    root_str = str(root)
+    if _tracked is not None:
+        all_files, _, _, blobs = _tracked
+        files = [f for f in all_files if f.startswith("src-tauri/src/")]
+    else:
+        files = subprocess.check_output(["git", "-C", root_str, "ls-files", "-z", "src-tauri/src"]).decode().split("\0")
+        blobs = None
+    found = []
+    for f in files:
+        if not f.endswith(".rs"):
+            continue
+        raw = _read_bytes(root_str, f, blobs)
+        if b"target_" in raw and APPLE_CFG.search(raw):
+            found.append(f)
+    return sorted(found)
 
 
 def tracked(root):
     files = [f for f in subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"]).decode().split("\0") if f]
-    folders = {str(parent) for f in files for parent in PurePosixPath(f).parents}
+    folders = set()
+    for f in files:
+        idx = f.rfind("/")
+        while idx != -1:
+            parent = f[:idx]
+            if parent in folders:
+                break
+            folders.add(parent)
+            idx = parent.rfind("/")
+    folders.add(".")
     return files, set(files) | folders
 
 
 def normal(path):
+    if ".." not in path and "/." not in path and "//" not in path and not path.startswith(("/", "./")) and not path.endswith(("/", "/.")):
+        return "" if path == "." else path
     parts = []
-    for part in PurePosixPath(path).parts:
+    for part in path.split("/"):
         if part == "..":
             if not parts:
                 return None
             parts.pop()
-        elif part not in (".", "/"):
+        elif part and part != ".":
             parts.append(part)
     return "/".join(parts)
 
 
-def rust_reads(root):
+def rust_reads(root, _tracked=None):
     """The tracked paths outside src-tauri that a Rust source names with `..`.
 
     `include_str!` reads from the file's own folder and CARGO_MANIFEST_DIR from
     the crate's, so a literal is tried against both.
     """
-    files, known = tracked(root)
+    root_str = str(root)
+    if _tracked is not None:
+        files, _, known, blobs = _tracked
+    else:
+        files, known = tracked(root)
+        blobs = None
     found = {}
     for filename in files:
         if not (filename.startswith("src-tauri/") and filename.endswith(".rs")):
             continue
+        raw = _read_bytes(root_str, filename, blobs)
+        if b"../" not in raw:
+            continue
         crate = "src-tauri/serve" if filename.startswith("src-tauri/serve/") else "src-tauri"
-        for literal in re.findall(r'"/?((?:\.\./)+[^"\s]*)"', (Path(root) / filename).read_text(encoding="utf-8", errors="replace")):
-            for base in (str(PurePosixPath(filename).parent), crate):
+        parent = filename.rsplit("/", 1)[0]
+        for match in RUST_REL_LITERAL_B.findall(raw):
+            literal = match.decode("utf-8", errors="replace")
+            for base in (parent, crate):
                 path = normal(f"{base}/{literal}")
                 if path and path in known and not path.startswith("src-tauri"):
                     found.setdefault(path, filename)
     return found
 
 
-FRONTEND_TEST = re.compile(r"\.test\.(?:ts|tsx|mjs|js)$")
-
-
-def frontend_reads(root):
+def frontend_reads(root, _tracked=None):
     """The tracked paths that a desktop frontend test names from the repository's root."""
-    files, known = tracked(root)
-    top = {f.split("/")[0] for f in files if "/" in f}
+    root_str = str(root)
+    if _tracked is not None:
+        files, _, known, blobs = _tracked
+    else:
+        files, known = tracked(root)
+        blobs = None
+    top = {f.split("/", 1)[0] for f in files if "/" in f}
+    top_bytes = {t.encode("utf-8") for t in top}
     found = {}
     for filename in files:
         if not FRONTEND_TEST.search(filename) or filename.startswith("mobile/"):
             continue
-        for literal in re.findall(r"""["'`](?:\.\./)*([\w.-]+/[\w./-]+)""", (Path(root) / filename).read_text(encoding="utf-8", errors="replace")):
-            path = normal(literal)
-            if path and path.split("/")[0] in top and path in known:
+        raw = _read_bytes(root_str, filename, blobs)
+        for match in FRONTEND_LITERAL_B.findall(raw):
+            if b".." not in match and match.split(b"/", 1)[0] not in top_bytes:
+                continue
+            path = normal(match.decode("utf-8", errors="replace"))
+            if path and path in known and path.split("/", 1)[0] in top:
                 found.setdefault(path, filename)
     return found
 
 
-IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|\bimport\s+)["'](\.{1,2}/[^"'\n]+)["']""")
-SOURCE = (".ts", ".tsx", ".mts", ".mjs", ".js", ".jsx", ".cjs")
-
-
-def leaving_imports(root, inside, own):
+def leaving_imports(root, inside, own, _tracked=None):
     """The tracked files outside `own` that a source file under `inside` imports by a relative path.
 
     Every source file, not only tests: a type or a JSON file imported from
     another tree changes what this tree compiles to.
     """
-    files, known = tracked(root)
+    root_str = str(root)
+    if _tracked is not None:
+        files, file_set, _, blobs = _tracked
+    else:
+        files, _ = tracked(root)
+        file_set = set(files)
+        blobs = None
     found = {}
     for filename in files:
         if not filename.startswith(inside) or not filename.endswith(SOURCE):
             continue
-        folder = str(PurePosixPath(filename).parent)
-        for literal in IMPORT.findall((Path(root) / filename).read_text(encoding="utf-8", errors="replace")):
-            path = normal(f"{folder}/{literal.split('?')[0]}")
+        raw = _read_bytes(root_str, filename, blobs)
+        # A relative import without `../` or `/..` stays inside the file's own folder, so it cannot leave `own`.
+        if filename.startswith(own) and b"../" not in raw and b"/.." not in raw:
+            continue
+        folder = filename.rsplit("/", 1)[0] if "/" in filename else "."
+        for match in IMPORT_B.findall(raw):
+            if filename.startswith(own) and b"../" not in match and b"/.." not in match:
+                continue
+            literal = match.decode("utf-8", errors="replace")
+            path = normal(f"{folder}/{literal.split('?', 1)[0]}")
             if not path or path.startswith(own):
                 continue
             for candidate in (path, *(path + ext for ext in (".ts", ".tsx", ".d.ts", ".mjs", ".js", ".json")), *(f"{path}/index{ext}" for ext in (".ts", ".tsx", ".js"))):
-                if candidate in known and candidate in files:
+                if candidate in file_set:
                     found.setdefault(candidate, filename)
                     break
     return found
@@ -424,7 +555,7 @@ def apple_path_dependencies(root):
     return sorted(set(found))
 
 
-def macos_job_scripts(root):
+def macos_job_scripts(root, _tracked=None):
     """The scripts the macOS job's steps run, and the scripts beside them that those import."""
     workflow = Path(root) / ".github/workflows/ci.yml"
     if not workflow.exists():
@@ -432,8 +563,12 @@ def macos_job_scripts(root):
     text = workflow.read_text(encoding="utf-8")
     start = text.index("\n  macos-native:")
     job = re.split(r"\n  [\w-]+:\n", text[start + 1:], maxsplit=1)[0]
-    files, _ = tracked(root)
-    found = {path for path in re.findall(r"\bscripts/[\w./-]+", job) if path in files}
+    if _tracked is not None:
+        file_set = _tracked[1]
+    else:
+        files, _ = tracked(root)
+        file_set = set(files)
+    found = {path for path in re.findall(r"\bscripts/[\w./-]+", job) if path in file_set}
     pending = list(found)
     while pending:
         script = pending.pop()
@@ -441,7 +576,7 @@ def macos_job_scripts(root):
             continue
         for module in re.findall(r"^\s*(?:from|import)\s+([\w.]+)", (Path(root) / script).read_text(encoding="utf-8", errors="replace"), re.M):
             beside = f"{PurePosixPath(script).parent}/{module.split('.')[0]}.py"
-            if beside in files and beside not in found:
+            if beside in file_set and beside not in found:
                 found.add(beside)
                 pending.append(beside)
     return sorted(found)
@@ -449,20 +584,39 @@ def macos_job_scripts(root):
 
 def gaps(root):
     """What the rules above miss in the tree under `root`: empty when they are whole."""
+    files, known = tracked(root)
+    root_str = str(root)
+    needed = [
+        f for f in files
+        if (f.startswith("src-tauri/") and f.endswith(".rs"))
+        or (FRONTEND_TEST.search(f) and not f.startswith("mobile/"))
+        or (f.startswith(("src/", "packages/", "mobile/")) and f.endswith(SOURCE))
+    ]
+
+    def read_one(filename):
+        with open(os.path.join(root_str, filename), "rb") as stream:
+            return filename, stream.read()
+
+    if len(needed) > 200:
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+            blobs = dict(pool.map(read_one, needed))
+    else:
+        blobs = dict(map(read_one, needed))
+    cached = (files, set(files), known, blobs)
     filters = [filter_path(name) for name in MACOS_FILTERS]
     return {
-        "Apple-only modules not in APPLE_ONLY": [m for m in apple_only_modules(root) if not covered(m, APPLE_ONLY)],
+        "Apple-only modules not in APPLE_ONLY": [m for m in apple_only_modules(root, cached) if not covered(m, APPLE_ONLY)],
         "files with an Apple cfg under no macOS test filter": [
-            f for f in apple_cfg_files(root) if not covered(f, MACOS) and not any(f.startswith(prefix) for prefix in filters)
+            f for f in apple_cfg_files(root, cached) if not covered(f, MACOS) and not any(f.startswith(prefix) for prefix in filters)
         ],
-        "paths a Rust source reads that RUST does not name": sorted(p for p in rust_reads(root) if not covered(p, RUST)),
-        "paths a frontend test reads that FRONTEND does not name": sorted(p for p in frontend_reads(root) if not covered(p, FRONTEND)),
+        "paths a Rust source reads that RUST does not name": sorted(p for p in rust_reads(root, cached) if not covered(p, RUST)),
+        "paths a frontend test reads that FRONTEND does not name": sorted(p for p in frontend_reads(root, cached) if not covered(p, FRONTEND)),
         "files the desktop frontend imports that FRONTEND does not name": sorted(
-            p for inside in ("src/", "packages/") for p in leaving_imports(root, inside, ("src/", "packages/")) if not covered(p, FRONTEND)
+            p for inside in ("src/", "packages/") for p in leaving_imports(root, inside, ("src/", "packages/"), cached) if not covered(p, FRONTEND)
         ),
-        "files the phone app imports that PHONE does not name": sorted(p for p in leaving_imports(root, "mobile/", ("mobile/",)) if not covered(p, PHONE)),
+        "files the phone app imports that PHONE does not name": sorted(p for p in leaving_imports(root, "mobile/", ("mobile/",), cached) if not covered(p, PHONE)),
         "Apple-only path dependencies that MACOS does not name": [p for p in apple_path_dependencies(root) if not covered(p, MACOS)],
-        "scripts the macOS job runs that MACOS does not name": [p for p in macos_job_scripts(root) if not covered(p, MACOS)],
+        "scripts the macOS job runs that MACOS does not name": [p for p in macos_job_scripts(root, cached) if not covered(p, MACOS)],
         "mac-only WebKit checks MAC_WEBKIT_RENDERS does not name": [
             name for name in (mac_only_checks(read_tree(root, RUN_ALL)) or []) if name not in MAC_WEBKIT_RENDERS
         ],

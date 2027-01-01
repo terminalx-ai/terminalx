@@ -88,11 +88,12 @@ BUILD_ONCE_CALLS = {
     "linux-rust-extras": "../infra/ci-runners/cargo-build-once.sh --bins --test '*'",
 }
 # The cargo cache each job restores. linux-rust-extras and serve-tests restore
-# linux-rust-tests and headless-serve caches respectively and save none.
+# their matching build caches (linux-rust-tests for desktop binaries,
+# headless-serve for local-ui and serve-tests) and save none.
 CARGO_CACHES = {
     "linux-rust": "linux-rust",
     "linux-rust-build": "linux-rust-tests",
-    "linux-rust-extras": "linux-rust-tests",
+    "linux-rust-extras": "${{ matrix.part == 'local-ui' && 'headless-serve' || 'linux-rust-tests' }}",
     "macos-native": "macos-native",
     "headless-serve": "headless-serve",
     "serve-tests-build": "headless-serve",
@@ -369,10 +370,12 @@ def validate(workflow):
                         assert any(s.get("id") == "toolchain" and 'echo "rustc=$(rustc --version' in s.get("run", "") for s in job["steps"]), "cache key names the compiler"
                         restored_cargo = True
                 else:
-                    # Non-cargo caches (pnpm store, pip, tsc incremental, Playwright WebKit) must be scoped and safe.
+                    # Non-cargo caches (pnpm store, pip, tsc incremental, Playwright WebKit, Swift) must be scoped and safe.
                     if "/restore@" in action:
                         assert "${{ env.CI_CACHE_SCOPE }}" in inputs["key"], f"{name}: cache key must be scoped"
-                        if step.get("id") not in ("pip-cache", "tsc-cache"):
+                        if step.get("id") == "swift-cache":
+                            assert "native/computer-use-macos/" in inputs["key"] and "${{ steps.swift-toolchain.outputs.swift }}" in inputs["key"], f"{name}: swift cache key must name toolchain and Swift inputs"
+                        elif step.get("id") not in ("pip-cache", "tsc-cache"):
                             assert "${{ hashFiles('pnpm-lock.yaml') }}" in inputs["key"], f"{name}: pnpm/playwright cache key must be lockfile-keyed"
                         for fallback in inputs.get("restore-keys", "").splitlines():
                             assert "-main-" in fallback, f"{name}: cache fallback must be main-scoped"
@@ -389,7 +392,7 @@ def validate(workflow):
     assert icons is not None and all("if" not in s or s.get("name") in ("Save pnpm store cache", "Save pip cache") for s in frontend["steps"][: icons + 1]), "the icon check and install always run"
     assert any("pnpm install --frozen-lockfile" in s.get("run", "") for s in frontend["steps"][:icons]), "the icon check runs after the packages are installed"
     assert any("pnpm exec tsc --noEmit" in s.get("run", "") and s.get("if") == "needs.macos-rust-changes.outputs.frontend == 'true'" for s in frontend["steps"]), "tsc when the frontend changed"
-    assert "pnpm --dir mobile test" in runs(jobs["phone-app"]) and "pnpm --dir mobile exec tsc --noEmit" in runs(jobs["phone-app"]), "the phone app's checks"
+    assert "pnpm --dir mobile test" in runs(jobs["phone-app"]) and any("pnpm --dir mobile exec tsc --noEmit" in r for r in runs(jobs["phone-app"])), "the phone app's checks"
     rust = jobs["linux-rust"]["steps"]
     assert any(s.get("run") == "cargo clippy --locked --all-targets -- -D warnings" for s in rust), "Linux Clippy"
     # Single-compile Linux library tests: linux-rust-build archives once; linux-rust-tests runs 4 shards from the archive.
@@ -1039,6 +1042,81 @@ class WorkflowSecurity(unittest.TestCase):
             install = self.step(w, "linux-rust", name="Install Linux build dependencies")
             install["run"] = install["run"].replace(" ripgrep", "")
         self.rejects(change)
+
+    def test_companion_workflows_stay_synced_to_ci_cargo_cache_and_hardening(self):
+        """Companion workflows that restore ci.yml caches must match its version prefix, Cargo env, linker, and security rules."""
+        ci_machines_key = cargo_cache_key("machines-e2e", "main")
+        ci_linux_tests_key = cargo_cache_key("linux-rust-tests", "main")
+        ci_linux_rust_key = cargo_cache_key("linux-rust", "main")
+        expected_cargo_env = {
+            "CARGO_INCREMENTAL": "0",
+            "CARGO_PROFILE_DEV_OPT_LEVEL": "0",
+            "CARGO_PROFILE_DEV_DEBUG": "0",
+            "CARGO_PROFILE_TEST_DEBUG": "0",
+        }
+        expected_linker_env = {
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER": "clang",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-C link-arg=-fuse-ld=lld",
+        }
+
+        def assert_readonly_hardened(wf, filename):
+            self.assertEqual(wf.get("permissions"), {"contents": "read"}, f"{filename}: read-only token")
+            for jname, job in wf["jobs"].items():
+                self.assertNotIn("permissions", job, f"{filename}/{jname}: no job token escalation")
+                for step in job["steps"]:
+                    action = step.get("uses", "")
+                    if action:
+                        self.assertRegex(action, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$", f"{filename}/{jname}: pinned action")
+                    self.assertNotIn("/save@", action, f"{filename}/{jname}: restore-only workflow must not save caches")
+                    if action.startswith("actions/checkout@"):
+                        self.assertEqual(step.get("with", {}).get("persist-credentials"), "false")
+                    if action.startswith("actions/cache"):
+                        self.assertIn("/restore@", action, f"{filename}/{jname}: restore-only cache")
+                        self.assertIn("-main-", step["with"]["key"], f"{filename}/{jname}: main-scoped restore")
+                    run_cmd = step.get("run", "")
+                    if re.search(r"apt-get\b.*\binstall\b", run_cmd):
+                        self.assertTrue(run_cmd.startswith("sudo infra/ci-runners/apt-mirrors.sh && "), f"{filename}/{jname}: apt-mirrors.sh required")
+                        calls = run_cmd.count("apt-get ")
+                        for opt in ("Acquire::Retries=5", "Acquire::http::Timeout=30", "Acquire::https::Timeout=30"):
+                            self.assertEqual(run_cmd.count(opt), calls, f"{filename}/{jname}: apt missing {opt}")
+
+        # 1. machines-e2e-breaks.yml must stay synced to ci.yml machines-e2e cache & fingerprints.
+        breaks_wf = load(ROOT / ".github/workflows/machines-e2e-breaks.yml")
+        assert_readonly_hardened(breaks_wf, "machines-e2e-breaks.yml")
+        breaks_job = breaks_wf["jobs"]["breaks"]
+        merged_breaks_env = {**breaks_wf.get("env", {}), **breaks_job.get("env", {})}
+        for key, value in {**expected_cargo_env, **expected_linker_env}.items():
+            self.assertEqual(merged_breaks_env.get(key), value, f"machines-e2e-breaks.yml missing {key}={value}")
+        breaks_cache = self.step(breaks_wf, "breaks", id="cargo-cache")
+        self.assertEqual(breaks_cache["with"]["key"], ci_machines_key, "machines-e2e-breaks.yml cache key drifted from ci.yml")
+        self.assertTrue(any("clang lld" in s.get("run", "") for s in breaks_job["steps"]), "machines-e2e-breaks.yml must install clang + lld")
+
+        # 2. repeat-flaky-tests.yml must stay synced to ci.yml linux-rust-tests cache, swap, stand-in dist, and vite build.
+        repeat_wf = load(ROOT / ".github/workflows/repeat-flaky-tests.yml")
+        assert_readonly_hardened(repeat_wf, "repeat-flaky-tests.yml")
+        repeat_rust = repeat_wf["jobs"]["repeat-linux-rust"]
+        merged_repeat_env = {**repeat_wf.get("env", {}), **repeat_rust.get("env", {})}
+        for key, value in {**expected_cargo_env, **expected_linker_env}.items():
+            self.assertEqual(merged_repeat_env.get(key), value, f"repeat-flaky-tests.yml missing {key}={value}")
+        repeat_cache = self.step(repeat_wf, "repeat-linux-rust", name="Restore the cargo cache")
+        self.assertEqual(repeat_cache["with"]["key"], ci_linux_tests_key, "repeat-flaky-tests.yml cache key drifted from ci.yml")
+        self.assertTrue(any(s.get("run") == STAND_IN for s in repeat_rust["steps"]), "repeat-linux-rust must use stand-in dist/index.html")
+        self.assertTrue(any("fallocate -l 12G /swapfile-build" in s.get("run", "") and "swapon /swapfile-build" in s.get("run", "") for s in repeat_rust["steps"]), "repeat-linux-rust must add 12G swapfile")
+        for jname, job in repeat_wf["jobs"].items():
+            self.assertFalse(any(re.search(r"pnpm build(?!:)", s.get("run", "")) for s in job["steps"]), f"repeat-flaky-tests.yml/{jname} should not run pnpm build")
+
+        # 3. pr-ci.yml must stay synced to ci.yml's linux-rust cache key, blobless selector checkout, and wired PR optimizations.
+        pr_wf = load(ROOT / ".github/workflows/pr-ci.yml")
+        self.assertEqual(self.step(pr_wf, "pr-rust-clippy", id="cargo-cache")["with"]["key"], ci_linux_rust_key)
+        self.assertEqual(self.step(pr_wf, "changes", uses="actions/checkout@")["with"].get("filter"), "blob:none")
+        self.assertEqual(self.step(self.workflow, "macos-rust-changes", uses="actions/checkout@")["with"].get("filter"), "blob:none")
+        self.assertEqual(self.step(pr_wf, "pr-vitest", name="Install shells").get("if"), "needs.changes.outputs.needs_zsh == 'true'")
+        self.assertEqual(self.step(pr_wf, "pr-typecheck-lint", id="pip-cache")["with"]["key"], "ci-v1-pip-main-${{ runner.os }}-${{ runner.arch }}-Pillow-11.1.0-PyYAML-6.0.2")
+        self.assertNotIn("fetch-depth", self.step(pr_wf, "pr-phone", uses="actions/checkout@")["with"])
+        self.assertIn("ci-v1-tsc-mobile-main-", self.step(pr_wf, "pr-phone", id="tsc-cache")["with"]["key"])
+        # Non-main runs must not save duplicate Playwright caches.
+        self.assertIn("env.CI_CACHE_SCOPE == 'main'", self.step(self.workflow, "webkit-layout-linux", name="Save Playwright WebKit cache")["if"])
+        self.assertIn("env.CI_CACHE_SCOPE == 'main'", self.step(self.workflow, "webkit-mac-only", name="Save Playwright WebKit cache")["if"])
 
 
 class NextestProfile(unittest.TestCase):
