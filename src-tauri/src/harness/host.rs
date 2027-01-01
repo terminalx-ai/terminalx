@@ -555,6 +555,64 @@ pub(crate) fn group_or_process_alive(pid: u32) -> bool {
     is_alive(pid)
 }
 
+/// A process whose end somebody waits for. On Windows it is held meanwhile: a
+/// program that is given its number later is not waited for in its place.
+#[derive(Clone)]
+pub(crate) struct Awaited {
+    pid: u32,
+    /// `None` for one that runs but may not be held: only its number is known.
+    #[cfg(windows)]
+    held: Option<Arc<crate::win::process::Held>>,
+}
+
+impl Awaited {
+    /// The process that has this number now; on Windows `None` if none has.
+    pub(crate) fn of(pid: u32) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            let held = crate::win::process::Held::open(pid).ok().map(Arc::new);
+            (held.is_some() || is_alive(pid)).then_some(Self { pid, held })
+        }
+        #[cfg(not(windows))]
+        Some(Self { pid })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn held(held: crate::win::process::Held) -> Self {
+        Self { pid: held.pid(), held: Some(Arc::new(held)) }
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// [`is_alive`], of this process.
+    pub(crate) fn alive(&self) -> bool {
+        #[cfg(windows)]
+        if let Some(held) = &self.held {
+            return held.running().unwrap_or(true);
+        }
+        is_alive(self.pid)
+    }
+
+    /// [`group_or_process_alive`], of this process.
+    pub(crate) fn group_alive(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.alive()
+        }
+        #[cfg(not(windows))]
+        group_or_process_alive(self.pid)
+    }
+
+    /// Each process once.
+    pub(crate) fn distinct(mut processes: Vec<Self>) -> Vec<Self> {
+        processes.sort_by_key(Self::pid);
+        processes.dedup_by_key(|process| process.pid);
+        processes
+    }
+}
+
 // A parked reader owns its pipe but cannot read or call a sink before admission.
 struct StartingReader {
     permit: mpsc::Sender<()>,
@@ -829,6 +887,24 @@ mod tests {
         let pid = child.id();
         child.wait().unwrap();
         assert!(!is_alive(pid));
+    }
+
+    #[test]
+    fn a_process_waited_for_is_over_when_it_has_ended() {
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+        #[cfg(not(windows))]
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", "sleep 60"]).spawn().unwrap();
+        let process = Awaited::of(child.id()).unwrap();
+        assert!(process.alive() && process.group_alive());
+        let twice = Awaited::distinct(vec![process.clone(), Awaited::of(std::process::id()).unwrap(), process.clone()]);
+        assert_eq!(twice.len(), 2);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!process.alive());
+        // Held, its number is still its own on Windows.
+        #[cfg(windows)]
+        assert!(Awaited::of(process.pid()).is_some_and(|same| !same.alive()));
     }
 
     #[cfg(windows)]

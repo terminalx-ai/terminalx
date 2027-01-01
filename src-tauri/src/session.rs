@@ -145,7 +145,7 @@ use sha2::{Digest, Sha256};
 use crate::events::*;
 use crate::recovery::{self, RecoveryKind};
 use crate::session_recovery::cut_off;
-use crate::harness::host::{Host, LiveChild, Sink, SpawnSpec};
+use crate::harness::host::{Awaited, Host, LiveChild, Sink, SpawnSpec};
 use crate::harness::settings::{self, Apply, Setting, Settings, Signal};
 use crate::harness::{acp, claude, codex, opencode, tui, Action, CliKind, HarnessId};
 use crate::hooks::{HookFrame, HookReply, Origin};
@@ -3368,10 +3368,12 @@ pub struct TabRuntime {
     route_unsettled_told: bool,
     pub stopping: bool,
     pub stop_in_flight: bool,
-    pub stopping_pid: Option<u32>,
-    /// The process `stopping_pid` names, where it is a headless agent's: kept
-    /// until its exit is confirmed, also over a Stop that could not, so that
-    /// its number does not become another program's meanwhile.
+    /// The process a Stop ends, kept until its exit is confirmed, also over a
+    /// Stop that could not.
+    stopping_process: Option<Awaited>,
+    /// The same one where it is a headless agent's: only through this may it
+    /// be ended, since of a process that is merely waited for nobody knows
+    /// whether it was the agent's.
     stopping_child: Option<Arc<LiveChild>>,
     /// What the app's Claude CLI in this tab started that it is still waiting
     /// on (a background command, a monitor, a wakeup, a cron job), read from
@@ -3462,6 +3464,11 @@ impl PtyCompletion {
 }
 
 impl TabRuntime {
+    /// The process of its headless agent, or the one a Stop still waits for.
+    fn process(&self) -> Option<Awaited> {
+        self.child_pid.and_then(Awaited::of).or_else(|| self.stopping_process.clone())
+    }
+
     /// A prompt sent now would be queued behind the open turn (and so take
     /// no baseline). A slash command's turn that saw no work is not one.
     fn turn_open_for_prompts(&self) -> bool {
@@ -3722,8 +3729,8 @@ pub struct SessionManager {
     shutting_down: Arc<std::sync::atomic::AtomicBool>,
     /// Only callers hold this sender; its last drop wakes and ends the watcher.
     watcher_lifetime: Option<std::sync::mpsc::Sender<()>>,
-    stop_pids: Arc<Mutex<Vec<u32>>>,
-    session_stop_pids: Arc<Mutex<HashMap<String, Vec<u32>>>>,
+    stop_pids: Arc<Mutex<Vec<Awaited>>>,
+    session_stop_pids: Arc<Mutex<HashMap<String, Vec<Awaited>>>>,
     /// Exact detached launches survive a failed Stop; retry never resolves a
     /// pane name again and accidentally targets its replacement.
     stopping_ptys: Arc<Mutex<HashMap<String, Vec<pty::StoppingPane>>>>,
@@ -8204,7 +8211,7 @@ impl SessionManager {
             route_unsettled_told: false,
             stopping: false,
             stop_in_flight: false,
-            stopping_pid: None,
+            stopping_process: None,
             stopping_child: None,
             background: None,
             last_background_tasks: Vec::new(),
@@ -9471,12 +9478,12 @@ impl SessionManager {
     }
 
     /// The process of a tab's agent while it has one: its CLI's, or the child it runs.
-    pub(crate) fn agent_process(&self, session_id: &str, tab_id: &str) -> Option<u32> {
+    pub(crate) fn agent_process(&self, session_id: &str, tab_id: &str) -> Option<Awaited> {
         let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned()?;
         let rt = runtime.lock().unwrap();
         match &rt.engine {
-            Engine::Cli(cli) => self.terminals.pid(&cli.pane_id),
-            _ => rt.child_pid.or(rt.stopping_pid),
+            Engine::Cli(cli) => self.terminals.pid(&cli.pane_id).and_then(Awaited::of),
+            _ => rt.process(),
         }
     }
 
@@ -13972,7 +13979,7 @@ impl SessionManager {
         }
         let own_pane = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(TabEntry::pane_id)).unwrap_or_else(|| Self::pane_id(tab_id));
         let closes;
-        let (panes, pid, child, had_structured) = {
+        let (panes, process, child, had_structured) = {
             let mut rt = rt_arc.lock().unwrap();
             if rt.stop_in_flight { bail!("Stop is already in progress."); }
             rt.stop_rev = rt.stop_rev.wrapping_add(1);
@@ -13981,7 +13988,7 @@ impl SessionManager {
             let had_structured = matches!(rt.engine, Engine::StructuredStdio(_));
             // Stopping what does not run closes nothing, and says nothing.
             closes = !matches!(rt.engine, Engine::None) || rt.turn_open || rt.recovery.is_some() || !rt.pending.is_empty()
-                || rt.child.is_some() || rt.child_pid.is_some() || rt.stopping_pid.is_some()
+                || rt.child.is_some() || rt.child_pid.is_some() || rt.stopping_process.is_some()
                 || self.host.is_live(&key) || self.stopping_ptys.lock().unwrap().contains_key(&key)
                 || self.structured_chat.is_alive(session_id, tab_id);
             rt.queued.clear();
@@ -13989,12 +13996,16 @@ impl SessionManager {
             // Only an agent's own process: the shell of a tab that is a
             // terminal is not what Stop is for.
             let agent_pane = matches!(rt.engine, Engine::Cli(_)).then_some(&own_pane);
-            let pid = rt.stopping_pid.or(rt.child_pid).or_else(|| agent_pane.and_then(|pane| self.terminals.panes().iter().find(|p| &p.id == pane).and_then(|p| p.pid)));
+            let process = rt.stopping_process.clone().or_else(|| {
+                let pane_pid = || agent_pane.and_then(|pane| self.terminals.panes().iter().find(|p| &p.id == pane).and_then(|p| p.pid));
+                rt.child_pid.or_else(pane_pid).and_then(Awaited::of)
+            });
             for request_id in rt.pending.drain().map(|(id, _)| id).collect::<Vec<_>>() {
                 self.publish(&mut rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Cancelled".into(), automatic: true }, None);
             }
             rt.mcp_questions.clear();
-            rt.stopping_pid = pid;
+            let pid = process.as_ref().map(Awaited::pid);
+            rt.stopping_process = process.clone();
             let child = rt.stopping_child.iter().chain(&rt.child).find(|child| Some(child.pid) == pid).cloned();
             rt.stopping_child = child.clone();
             // Unsent ACP prompts have no provider turn to cancel and cannot
@@ -14027,7 +14038,7 @@ impl SessionManager {
             if !(keep_unread && rt.status == TabStatus::Completed) {
                 self.set_stopped_status(&mut rt);
             }
-            (panes, pid, child, had_structured)
+            (panes, process, child, had_structured)
         };
         if had_structured || self.structured_chat.is_alive(session_id, tab_id) {
             let _ = self.structured_chat.stop_session(session_id, tab_id);
@@ -14045,14 +14056,14 @@ impl SessionManager {
         // tab changes to a headless engine. Stop its current host as before.
         if self.host.is_live(&key) {
             self.host.kill(&key);
-        } else if let Some(pid) = pid.filter(|_| panes.is_none()) {
+        } else if let Some(process) = process.as_ref().filter(|_| panes.is_none()) {
             match &child {
                 Some(child) => child.end(),
-                None => crate::harness::host::terminate(pid),
+                None => crate::harness::host::terminate(process.pid()),
             }
         }
         let deadline = signalled + STOP_CONFIRM_WAIT;
-        while pid.is_some_and(crate::harness::host::is_alive) {
+        while process.as_ref().is_some_and(Awaited::alive) {
             if Instant::now() >= deadline {
                 let mut rt = rt_arc.lock().unwrap();
                 rt.stop_in_flight = false;
@@ -14070,9 +14081,9 @@ impl SessionManager {
         }
         rt.stop_rev = rt.stop_rev.wrapping_add(1);
         rt.stopping = false;
-        rt.stopping_pid = None;
+        rt.stopping_process = None;
         rt.stopping_child = None;
-        if closes || pid.is_some() {
+        if closes || process.is_some() {
             self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
         }
         Ok(())
@@ -14201,14 +14212,13 @@ impl SessionManager {
             let runtime = runtime.lock().unwrap();
             match &runtime.engine {
                 Engine::Cli(cli) => {
-                    if let Some(by) = &cli.by_hand { pids.push(by.agent.job); }
-                    else { pids.extend(self.terminals.pid(&cli.pane_id)); }
+                    if let Some(by) = &cli.by_hand { pids.extend(self.job_by_hand(&cli.pane_id, &by.agent)); }
+                    else { pids.extend(self.terminals.pid(&cli.pane_id).and_then(Awaited::of)); }
                 }
-                _ => pids.extend(runtime.child_pid.or(runtime.stopping_pid)),
+                _ => pids.extend(runtime.process()),
             }
         }
-        pids.sort_unstable();
-        pids.dedup();
+        let mut pids = Awaited::distinct(pids);
         self.session_stop_pids.lock().unwrap().insert(key.clone(), pids.clone());
         let mut failures = Vec::new();
         for tab in entry.tabs.iter().filter(|tab| !tab.is_terminal()) {
@@ -14216,7 +14226,7 @@ impl SessionManager {
         }
         let deadline = Instant::now() + RESTART_WAIT;
         loop {
-            pids.retain(|pid| crate::harness::host::group_or_process_alive(*pid));
+            pids.retain(Awaited::group_alive);
             if pids.is_empty() { break; }
             if Instant::now() >= deadline {
                 self.session_stop_pids.lock().unwrap().insert(key, pids);
@@ -14238,15 +14248,14 @@ impl SessionManager {
         panes.sort();
         panes.dedup();
         let mut pids: Vec<_> = self.terminals.panes().into_iter()
-            .filter(|pane| panes.contains(&pane.id)).filter_map(|pane| pane.pid).collect();
+            .filter(|pane| panes.contains(&pane.id)).filter_map(|pane| pane.pid).filter_map(Awaited::of).collect();
         for tab in &entry.tabs {
             let runtime = self.runtime(&entry.id, &tab.id)?;
             let runtime = runtime.lock().unwrap();
-            pids.extend(runtime.child_pid.or(runtime.stopping_pid));
+            pids.extend(runtime.process());
         }
-        pids.extend(self.session_stop_pids.lock().unwrap().get(&entry.id).into_iter().flatten().copied());
-        pids.sort_unstable();
-        pids.dedup();
+        pids.extend(self.session_stop_pids.lock().unwrap().get(&entry.id).into_iter().flatten().cloned());
+        let mut pids = Awaited::distinct(pids);
         self.session_stop_pids.lock().unwrap().insert(entry.id.clone(), pids.clone());
         // Continue stopping this session after an individual failure, but never
         // convert that failure to permission to remove its history.
@@ -14257,7 +14266,7 @@ impl SessionManager {
         if let Err(error) = self.terminals.kill_all_and_wait_confirmed(&panes, RESTART_WAIT) {
             failures.push(error.to_string());
         }
-        pids.retain(|pid| crate::harness::host::group_or_process_alive(*pid));
+        pids.retain(Awaited::group_alive);
         if !pids.is_empty() {
             self.session_stop_pids.lock().unwrap().insert(entry.id.clone(), pids);
             bail!("Session processes have not all exited. Its history was kept; retry the operation after they stop.");
@@ -15755,15 +15764,14 @@ impl SessionManager {
         let _admission = crate::issue_pipeline::admission::lock();
         self.begin_shutdown();
         let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
-        let mut pids = self.terminals.census_groups();
+        let mut pids: Vec<_> = self.terminals.census_groups().into_iter().filter_map(Awaited::of).collect();
         for tab in &tabs {
             let tab = tab.lock().unwrap();
-            pids.extend(tab.child_pid.or(tab.stopping_pid));
+            pids.extend(tab.process());
         }
-        pids.extend(self.stop_pids.lock().unwrap().iter().copied());
-        pids.extend(self.session_stop_pids.lock().unwrap().values().flatten().copied());
-        pids.sort_unstable();
-        pids.dedup();
+        pids.extend(self.stop_pids.lock().unwrap().iter().cloned());
+        pids.extend(self.session_stop_pids.lock().unwrap().values().flatten().cloned());
+        let mut pids = Awaited::distinct(pids);
         let mut failures = Vec::new();
         for tab in tabs {
             let (session, id) = { let tab = tab.lock().unwrap(); (tab.session_id.clone(), tab.tab_id.clone()) };
@@ -15779,7 +15787,7 @@ impl SessionManager {
             failures.push(error.to_string());
         }
         self.host.kill_all_and_wait(RESTART_WAIT);
-        pids.retain(|pid| crate::harness::host::group_or_process_alive(*pid));
+        pids.retain(Awaited::group_alive);
         *self.stop_pids.lock().unwrap() = pids.clone();
         if !pids.is_empty() || !self.terminals.owned_groups().is_empty() {
             bail!("Stop all could not confirm every process exited. Retry Stop all; the runtime remains stopping.");
@@ -16816,7 +16824,7 @@ impl SessionManager {
         // Capture the actual group before dropping runtime. A later stop or
         // replacement can reuse the pane name without becoming this work's target.
         let process = self.terminals.begin_stop(&pane);
-        rt.stopping_pid = process.as_ref().and_then(pty::StoppingPane::pid);
+        rt.stopping_process = process.as_ref().and_then(pty::StoppingPane::pid).and_then(Awaited::of);
         self.retain_stopping_ptys(&key_of(&rt.session_id, &rt.tab_id), process.as_slice());
         rt.restart_claim = Some(tail.clone());
         Some(CliRestart { tail: tail.clone(), pane, process, _privacy: privacy })
@@ -16827,7 +16835,7 @@ impl SessionManager {
         if !rt.restart_claim.as_ref().is_some_and(|claim| Arc::ptr_eq(claim, &work.tail)) { return Ok(None); }
         rt.restart_claim = None;
         if exited {
-            rt.stopping_pid = None;
+            rt.stopping_process = None;
             rt.stopping_child = None;
             self.retire_stopping_ptys(&key_of(&rt.session_id, &rt.tab_id), work.process.as_slice());
         }
@@ -16838,7 +16846,7 @@ impl SessionManager {
             self.needs_recovery(&mut rt, RecoveryKind::Disconnected, crate::recovery_log::Source::Connection);
             bail!("Local process exit could not be confirmed. Retry Stop before resuming.");
         }
-        rt.stopping_pid = None;
+        rt.stopping_process = None;
         rt.stopping_child = None;
         if rt.stopping { bail!("Stop has not confirmed local process exit. Retry Stop before resuming."); }
         self.accepting_work()?;

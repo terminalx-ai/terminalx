@@ -469,7 +469,7 @@ impl Rig {
             route_unsettled_told: false,
             stopping: false,
             stop_in_flight: false,
-            stopping_pid: None,
+            stopping_process: None,
             stopping_child: None,
             background: None,
             last_background_tasks: Vec::new(),
@@ -8521,7 +8521,7 @@ fn stop_ends_a_headless_agent_through_the_process_it_holds() {
             rt.engine = Engine::None;
             if retried {
                 rt.stopping = true;
-                rt.stopping_pid = Some(pid);
+                rt.stopping_process = Awaited::of(pid);
                 rt.stopping_child = Some(child);
             } else {
                 rt.child_pid = Some(pid);
@@ -8531,7 +8531,7 @@ fn stop_ends_a_headless_agent_through_the_process_it_holds() {
         rig.manager.stop(SESSION, TAB).unwrap();
         assert!(!crate::harness::host::is_alive(pid));
         let rt = rig.rt.lock().unwrap();
-        assert!(rt.stopping_pid.is_none() && rt.stopping_child.is_none() && !rt.stopping);
+        assert!(rt.stopping_process.is_none() && rt.stopping_child.is_none() && !rt.stopping);
     }
 }
 
@@ -8545,7 +8545,7 @@ fn stop_leaves_a_process_alone_of_which_it_has_only_the_number() {
     {
         let mut rt = rig.rt.lock().unwrap();
         rt.engine = Engine::None;
-        rt.stopping_pid = Some(other.id());
+        rt.stopping_process = Awaited::of(other.id());
     }
     let stopped = rig.manager.stop(SESSION, TAB);
     assert!(stopped.as_ref().is_err_and(|error| error.to_string().contains("could not be confirmed")), "{stopped:?}");

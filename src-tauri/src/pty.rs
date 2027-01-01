@@ -855,6 +855,13 @@ pub(crate) mod pane_jobs {
         jobs().lock().unwrap_or_else(PoisonError::into_inner).get(&pid).and_then(Pane::job).map(Job::process_ids)
     }
 
+    /// Put process `pid` in the job of the pane whose first process is `shell`.
+    #[cfg(test)]
+    pub(crate) fn join(shell: u32, pid: u32) {
+        let panes = jobs().lock().unwrap_or_else(PoisonError::into_inner);
+        panes.get(&shell).and_then(Pane::job).expect("the pane has a job").assign_pid(pid).unwrap();
+    }
+
     impl Pane {
         fn job(&self) -> Option<&Job> {
             match self {

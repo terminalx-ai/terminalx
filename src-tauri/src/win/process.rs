@@ -146,6 +146,10 @@ impl Held {
         self.process.running()
     }
 
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
     fn id(&self) -> (u32, u64) {
         (self.pid, self.started)
     }
