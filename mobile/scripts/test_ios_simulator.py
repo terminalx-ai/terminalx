@@ -2,10 +2,13 @@
 
 from datetime import datetime, timedelta, timezone
 import importlib.util
+import json
 from pathlib import Path
 import plistlib
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 def load_ios_simulator():
@@ -74,6 +77,37 @@ class IosSimulatorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             team = self.mod.detect_development_team("com.terminalx.next.mobile", [Path(tmp)])
             self.assertEqual(team, "")
+
+    def test_main_parallelizes_xcodebuild_and_waits_for_bootstatus_after_build(self):
+        calls = []
+
+        def fake_run(*args, **_kwargs):
+            calls.append(args)
+            if args[:4] == ("xcrun", "simctl", "list", "devices"):
+                payload = {
+                    "devices": {
+                        "com.apple.CoreSimulator.SimRuntime.iOS-18-0": [
+                            {"udid": "SIM-1", "state": "Shutdown", "name": "iPhone 16"}
+                        ]
+                    }
+                }
+                return mock.Mock(stdout=json.dumps(payload))
+            return mock.Mock(stdout="")
+
+        with mock.patch.object(self.mod, "run", side_effect=fake_run), \
+             mock.patch.object(self.mod, "verify_app", return_value="com.terminalx.next.mobile"), \
+             mock.patch.object(sys, "argv", ["ios-simulator.py", "--device", "SIM-1", "--team", ""]):
+            self.mod.main()
+
+        boot_idx = calls.index(("xcrun", "simctl", "boot", "SIM-1"))
+        xcode_idx = next(i for i, cmd in enumerate(calls) if cmd[0] == "xcodebuild")
+        bootstatus_idx = calls.index(("xcrun", "simctl", "bootstatus", "SIM-1", "-b"))
+        install_idx = next(i for i, cmd in enumerate(calls) if cmd[:3] == ("xcrun", "simctl", "install"))
+
+        self.assertIn("-parallelizeTargets", calls[xcode_idx])
+        self.assertLess(boot_idx, xcode_idx)
+        self.assertLess(xcode_idx, bootstatus_idx)
+        self.assertLess(bootstatus_idx, install_idx)
 
 
 if __name__ == "__main__":

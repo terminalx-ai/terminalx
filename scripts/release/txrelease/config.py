@@ -115,5 +115,7 @@ def load(root: Path, env: Mapping[str, str] = os.environ) -> Release:
         raise ReleaseError(f'the three version files disagree ({found}); bump all three (docs/RELEASING.md, Cut a version)')
     version = next(iter(versions.values()))
     target = env.get('TERMINALX_RELEASE_TARGET_DIR')
-    target_dir = Path(target).expanduser() if target else Path.home() / 'Library/Caches' / f'terminalx-release-{version}'
+    # Reuse a single Cargo release cache across versions so compiled dependencies stay warm while
+    # build.py still wipes release/bundle/{dmg,macos} before every build.
+    target_dir = Path(target).expanduser() if target else Path.home() / 'Library/Caches/terminalx-release'
     return Release(root=root, version=version, out=root / '.raccoon' / f'release-{version}', target_dir=target_dir)

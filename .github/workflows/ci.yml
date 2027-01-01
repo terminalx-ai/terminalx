@@ -72,6 +72,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       # On push to main, select only the areas touched by the pushed commit range
       # (falling back to --all on force-push / unreachable base). Nightly and
       # manual runs always run everything.
@@ -221,8 +222,25 @@ jobs:
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Restore TypeScript incremental cache (phone app)
+        id: tsc-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/terminalx-tsc-mobile
+          key: ci-v1-tsc-mobile-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/tsconfig.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            ci-v1-tsc-mobile-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/tsconfig.json', 'pnpm-lock.yaml') }}-
+            ci-v1-tsc-mobile-main-${{ runner.os }}-${{ runner.arch }}-
       - name: tsc (phone app)
-        run: pnpm --dir mobile exec tsc --noEmit
+        run: |
+          mkdir -p ~/.cache/terminalx-tsc-mobile
+          pnpm --dir mobile exec tsc --noEmit --incremental --tsBuildInfoFile ~/.cache/terminalx-tsc-mobile/tsconfig.tsbuildinfo
+      - name: Save TypeScript incremental cache (phone app)
+        if: ${{ env.CI_CACHE_SCOPE == 'main' && steps.tsc-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/terminalx-tsc-mobile
+          key: ${{ steps.tsc-cache.outputs.cache-primary-key }}
       - name: vitest (phone app)
         run: pnpm --dir mobile test
 
@@ -313,7 +331,7 @@ jobs:
         timeout-minutes: 10
         run: sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
       - name: Save Playwright WebKit cache
-        if: ${{ matrix.part == 1 && steps.pw-cache.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.part == 1 && env.CI_CACHE_SCOPE == 'main' && steps.pw-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ms-playwright
@@ -388,7 +406,7 @@ jobs:
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Save pnpm store cache
         if: ${{ !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -408,7 +426,7 @@ jobs:
       - name: Install WebKit for the layout checks
         run: pnpm exec playwright install webkit
       - name: Save Playwright WebKit cache
-        if: ${{ steps.pw-cache.outputs.cache-hit != 'true' }}
+        if: ${{ env.CI_CACHE_SCOPE == 'main' && steps.pw-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/Library/Caches/ms-playwright
@@ -604,7 +622,11 @@ jobs:
         if: matrix.part == 1
         working-directory: src-tauri
         timeout-minutes: 5
-        run: mkdir -p "$RUNNER_TEMP/nextest-keyring" && dbus-run-session -- sh -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo nextest run --archive-file "$RUNNER_TEMP/raccoon-lib-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/nextest-keyring" --extract-overwrite --profile ci --run-ignored only keychain::linux_store_tests'
+        run: |
+          junit="$RUNNER_TEMP/nextest-run/target/nextest/ci/junit.xml"
+          if [ -f "$junit" ]; then cp "$junit" "$RUNNER_TEMP/shard1-junit.xml"; fi
+          trap 'if [ -f "$RUNNER_TEMP/shard1-junit.xml" ]; then mv "$RUNNER_TEMP/shard1-junit.xml" "$junit"; fi' EXIT
+          dbus-run-session -- sh -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo nextest run --cargo-metadata "$RUNNER_TEMP/nextest-run/target/nextest/cargo-metadata.json" --binaries-metadata "$RUNNER_TEMP/nextest-run/target/nextest/binaries-metadata.json" --target-dir-remap "$RUNNER_TEMP/nextest-run/target" --workspace-remap . --profile ci --run-ignored only keychain::linux_store_tests'
       - name: Name the flaky and leaky tests in the summary
         if: ${{ !cancelled() }}
         run: |
@@ -658,10 +680,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v8-linux-rust-tests-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v8-${{ matrix.part == 'local-ui' && 'headless-serve' || 'linux-rust-tests' }}-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v8-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v8-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v8-${{ matrix.part == 'local-ui' && 'headless-serve' || 'linux-rust-tests' }}-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v8-${{ matrix.part == 'local-ui' && 'headless-serve' || 'linux-rust-tests' }}-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Build the other test binaries
         id: build
         if: matrix.part == 'binaries'
@@ -712,7 +734,7 @@ jobs:
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Save pnpm store cache
         if: ${{ !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -722,13 +744,31 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
+      - name: Restore pip cache
+        id: pip-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/Library/Caches/pip
+          key: ci-v1-pip-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-Pillow-11.1.0
+          restore-keys: |
+            ci-v1-pip-main-${{ runner.os }}-${{ runner.arch }}-Pillow-11.1.0
       - name: Verify source and compiled app icons
         run: |
-          python3 -m pip install Pillow==11.1.0
+          python3 -m pip install --quiet Pillow==11.1.0
           python3 scripts/test_icons.py
           python3 scripts/test_packaged_icons.py
           python3 scripts/test_compiled_icons.py
+      - name: Save pip cache
+        if: ${{ steps.pip-cache.outputs.cache-hit != 'true' && env.CI_CACHE_SCOPE == 'main' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/Library/Caches/pip
+          key: ${{ steps.pip-cache.outputs.cache-primary-key }}
       - name: Install ripgrep for the Rust security tests
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
         run: brew install ripgrep
       - name: Stand in for the frontend build
         run: mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
@@ -762,11 +802,31 @@ jobs:
           restore-keys: |
             ci-v8-macos-native-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
             ci-v8-macos-native-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+      - name: Show the Swift toolchain
+        id: swift-toolchain
+        run: |
+          swift --version
+          echo "swift=$(swift --version | head -n 1 | tr -c '[:alnum:].\n' '-')" >> "$GITHUB_OUTPUT"
+      - name: Restore Swift build cache
+        id: swift-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: native/computer-use-macos/.build
+          key: ci-v1-swift-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.swift }}-${{ hashFiles('native/computer-use-macos/**', '!native/computer-use-macos/.build/**', '!native/computer-use-macos/.swiftpm/**') }}
+          restore-keys: |
+            ci-v1-swift-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.swift }}-${{ hashFiles('native/computer-use-macos/**', '!native/computer-use-macos/.build/**', '!native/computer-use-macos/.swiftpm/**') }}
+            ci-v1-swift-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.swift }}-
       - name: swift test (computer-use helper)
         run: swift test --package-path native/computer-use-macos
       - name: build the computer-use helper app
         id: helper
         run: node scripts/build-computer-macos.mjs
+      - name: Save Swift build cache
+        if: ${{ env.CI_CACHE_SCOPE == 'main' && steps.swift-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: native/computer-use-macos/.build
+          key: ${{ steps.swift-cache.outputs.cache-primary-key }}
       # A 7 GB macOS runner swaps heavily if `clippy --all-targets` compiles
       # `raccoon` lib and `raccoon` test in parallel. On push, check `--lib`
       # alone (one compiler, zero swap; `linux-rust` checks `--all-targets`).

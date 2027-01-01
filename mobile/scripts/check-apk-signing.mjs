@@ -45,9 +45,15 @@ function signAs(commonName) {
   return createHash("sha256").update(certificate).digest("hex");
 }
 
+let daemonStarted = false;
+
 function assemble(expected, rejection) {
-  const run = spawnSync(gradle, ["--offline", "--no-daemon", "--max-workers=2", "--quiet", "assembleRelease"], {
-    cwd: root, env: { ...env, [pin]: expected }, encoding: "utf8",
+  // Reuse one isolated daemon inside the temporary GRADLE_USER_HOME across all five
+  // runs instead of booting five cold JVMs and AGP instances; finally stops it cleanly.
+  daemonStarted = true;
+  const runEnv = expected === undefined ? env : { ...env, [pin]: expected };
+  const run = spawnSync(gradle, ["--offline", "--daemon", "--max-workers=2", "--quiet", "assembleRelease"], {
+    cwd: root, env: runEnv, encoding: "utf8",
   });
   if (run.error) throw run.error;
   if (rejection) {
@@ -84,5 +90,11 @@ try {
   assemble(debug, /does not match/);
   console.log("Only the pinned release signer passed assembleRelease.");
 } finally {
-  fs.rmSync(root, { force: true, recursive: true });
+  try {
+    if (daemonStarted) {
+      spawnSync(gradle, ["--stop"], { cwd: root, env, stdio: "ignore" });
+    }
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true, maxRetries: 3 });
+  }
 }

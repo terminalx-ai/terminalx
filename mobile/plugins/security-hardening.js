@@ -69,6 +69,21 @@ function withApkSigningCheck(config) {
 }
 
 /**
+ * Writes `content` to `destPath` only when the file does not exist or its bytes differ,
+ * preserving mtimes across repeated prebuilds so Gradle resource merging stays up to date.
+ */
+function writeFileIfChanged(destPath, content) {
+  const next = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+  try {
+    if (fs.readFileSync(destPath).equals(next)) return false;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  fs.writeFileSync(destPath, next);
+  return true;
+}
+
+/**
  * Applies Android network security (S-46), checks production APKs and strips
  * dev URL schemes from the production iOS Info.plist (S-57).
  */
@@ -88,7 +103,7 @@ export function withSecurityHardening(config, { isDevelopment = false } = {}) {
     async (mod) => {
       const xmlDir = path.join(mod.modRequest.platformProjectRoot, "app", "src", "main", "res", "xml");
       fs.mkdirSync(xmlDir, { recursive: true });
-      fs.writeFileSync(path.join(xmlDir, "network_security_config.xml"), LAN_NETWORK_SECURITY_CONFIG_XML, "utf8");
+      writeFileIfChanged(path.join(xmlDir, "network_security_config.xml"), LAN_NETWORK_SECURITY_CONFIG_XML);
       return mod;
     },
   ]);

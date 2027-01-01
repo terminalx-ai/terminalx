@@ -11,9 +11,40 @@ from datetime import datetime
 import json
 import math
 from pathlib import Path
+import re
 import statistics
 import subprocess
 from urllib.parse import urlencode
+
+
+WORKFLOW_NAME = re.compile(r"[\w.-]+\.ya?ml")
+
+
+def runs_endpoint(repo, workflow, query):
+    if not WORKFLOW_NAME.fullmatch(workflow):
+        raise ValueError(f"invalid workflow filename: {workflow!r}")
+    return f"repos/{repo}/actions/workflows/{workflow}/runs?{urlencode(query)}"
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", default="terminalx-ai/terminalx")
+    parser.add_argument(
+        "--workflow",
+        default="ci.yml",
+        help="Workflow filename under .github/workflows/ (e.g. ci.yml, pr-ci.yml, release-serve.yml, release-desktop.yml)",
+    )
+    parser.add_argument(
+        "--event",
+        choices=("pull_request", "push", "release", "schedule", "workflow_dispatch"),
+        default="pull_request",
+    )
+    parser.add_argument("--created", help="GitHub date range, e.g. START..END (ISO dates/timestamps)")
+    parser.add_argument("--count", type=int, default=10)
+    parser.add_argument("--label", required=True)
+    parser.add_argument("--output", type=Path, help="Save sanitized input for a reproducible report")
+    parser.add_argument("--input", type=Path, help="Report a previously saved sample without API calls")
+    return parser
 
 
 def api(path):
@@ -62,17 +93,12 @@ def report(runs, label):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo", default="terminalx-ai/terminalx")
-    parser.add_argument("--event", choices=("pull_request", "push"), default="pull_request")
-    parser.add_argument("--created", help="GitHub date range, e.g. START..END (ISO dates/timestamps)")
-    parser.add_argument("--count", type=int, default=10)
-    parser.add_argument("--label", required=True)
-    parser.add_argument("--output", type=Path, help="Save sanitized input for a reproducible report")
-    parser.add_argument("--input", type=Path, help="Report a previously saved sample without API calls")
+    parser = build_parser()
     args = parser.parse_args()
     if args.count < 10:
         parser.error("at least 10 runs are required")
+    if not WORKFLOW_NAME.fullmatch(args.workflow):
+        parser.error(f"invalid --workflow filename: {args.workflow!r}")
     if args.input:
         runs = json.loads(args.input.read_text(encoding="utf-8"))
     else:
@@ -82,7 +108,7 @@ def main():
             query = {"status": "success", "event": args.event, "per_page": 100, "page": page}
             if args.created:
                 query["created"] = args.created
-            batch = api(f"repos/{args.repo}/actions/workflows/ci.yml/runs?{urlencode(query)}")["workflow_runs"]
+            batch = api(runs_endpoint(args.repo, args.workflow, query))["workflow_runs"]
             if not batch:
                 break
             for run in batch:

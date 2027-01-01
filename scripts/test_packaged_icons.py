@@ -5,12 +5,13 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from PIL import Image
 
-from verify_packaged_icons import REPO, verify_app
+from verify_packaged_icons import REPO, count_orange_pixels, verify_app
 
 
 class PackagedIconsTest(unittest.TestCase):
@@ -112,6 +113,43 @@ class PackagedIconsTest(unittest.TestCase):
         shutil.copy(REPO / "src-tauri/icons-dev/icon.icns", resources / "selected.icns")
         with self.assertRaisesRegex(ValueError, "differs from expected"):
             verify_app(app, "macos")
+
+    def test_macos_verification_succeeds_without_importing_pillow(self):
+        app = self.root / "DesktopNoPil.app"
+        resources = app / "Contents/Resources"
+        resources.mkdir(parents=True)
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "com.terminalx.next", "CFBundleIconFile": "icon.icns",
+        }))
+        shutil.copy(REPO / "resources/icon-source/legacy.icns", resources / "icon.icns")
+        script = (
+            "import json, sys\n"
+            "sys.modules['PIL'] = None\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import verify_packaged_icons\n"
+            "report = verify_packaged_icons.verify_app(sys.argv[2], 'macos')\n"
+            "assert sys.modules['PIL'] is None\n"
+            "print(json.dumps(report))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(REPO / "scripts"), str(app)],
+            check=True, capture_output=True, text=True,
+        )
+        self.assertIn('"platform": "macos"', result.stdout)
+
+    def test_orange_pixel_count_matches_exact_channel_boundaries(self):
+        pixels = [
+            (220, 100, 10),   # r == 220 -> not orange
+            (221, 70, 10),    # g == 70 -> not orange
+            (221, 150, 10),   # g == 150 -> not orange
+            (221, 100, 70),   # b == 70 -> not orange
+            (221, 71, 69),    # minimum inclusive boundary -> orange
+            (255, 149, 0),    # maximum inclusive boundary -> orange
+        ]
+        image = Image.new("RGB", (len(pixels), 1))
+        image.putdata(pixels)
+        expected = sum(r > 220 and 70 < g < 150 and b < 70 for r, g, b in pixels)
+        self.assertEqual(count_orange_pixels(*image.split()), expected)
 
 
 if __name__ == "__main__":

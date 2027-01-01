@@ -1,9 +1,9 @@
 import { test, expect, beforeAll, afterAll } from 'vitest'
-import { mkdtempSync, writeFileSync, chmodSync, symlinkSync, rmSync, copyFileSync, realpathSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, chmodSync, symlinkSync, rmSync, copyFileSync, realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
-import { buildPlan } from './build-terminalx-launcher.mjs'
+import { build, buildPlan, isLauncherFresh, launcherStampPath, writeLauncherStamp } from './build-terminalx-launcher.mjs'
 
 const host = 'aarch64-apple-darwin'
 test('full target wins over host ABI and cross-platform overlays keep their own installers', () => {
@@ -76,3 +76,76 @@ nativeTest('non-UTF8 Unix arguments and environment reach the CLI without lossy 
   expect(result.status).toBe(23)
   expect(JSON.parse(result.stdout)).toMatchObject({ argv: ['terminalx', '\udcff'], env: '\udcfe' })
 })
+
+test('launcher stamp detects fresh outputs and invalidates on source, profile, toolchain, or binary changes', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'launcher-stamp-test-'))
+  try {
+    const sourcePath = path.join(dir, 'main.rs')
+    const outputPath = path.join(dir, `terminalx-${host}`)
+    const stampPath = launcherStampPath(dir, host)
+    const plan = buildPlan(['--dev'], {}, host)
+    const rustcVersion = 'rustc 1.100.0\nhost: aarch64-apple-darwin'
+
+    writeFileSync(sourcePath, 'fn main() {}\n')
+    writeFileSync(outputPath, 'compiled-binary-v1', { mode: 0o755 })
+
+    expect(isLauncherFresh({ sourcePath, outputPath, stampPath, plan, rustcVersion })).toBe(false)
+
+    writeLauncherStamp({ sourcePath, outputPath, stampPath, plan, rustcVersion })
+    expect(isLauncherFresh({ sourcePath, outputPath, stampPath, plan, rustcVersion })).toBe(true)
+
+    // Changing the profile from debug to release invalidates the stamp.
+    const releasePlan = buildPlan([], {}, host)
+    expect(isLauncherFresh({ sourcePath, outputPath, stampPath, plan: releasePlan, rustcVersion })).toBe(false)
+
+    // Changing the rustc toolchain version invalidates the stamp.
+    expect(isLauncherFresh({ sourcePath, outputPath, stampPath, plan, rustcVersion: `${rustcVersion}-next` })).toBe(false)
+
+    // Editing the launcher source invalidates the stamp.
+    writeFileSync(sourcePath, 'fn main() { /* edited */ }\n')
+    expect(isLauncherFresh({ sourcePath, outputPath, stampPath, plan, rustcVersion })).toBe(false)
+    writeFileSync(sourcePath, 'fn main() {}\n')
+    expect(isLauncherFresh({ sourcePath, outputPath, stampPath, plan, rustcVersion })).toBe(true)
+
+    // Tampering with or deleting the compiled binary invalidates the stamp.
+    writeFileSync(outputPath, 'tampered-binary-v1', { mode: 0o755 })
+    expect(isLauncherFresh({ sourcePath, outputPath, stampPath, plan, rustcVersion })).toBe(false)
+    rmSync(outputPath, { force: true })
+    expect(isLauncherFresh({ sourcePath, outputPath, stampPath, plan, rustcVersion })).toBe(false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+const macosTest = process.platform === 'darwin' ? test : test.skip
+macosTest('warm launcher rebuild skips rustc and preserves output mtime while rebuilding after source or output changes', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'launcher-warm-build-'))
+  try {
+    const outDir = path.join(dir, 'binaries')
+    const sourcePath = path.join(dir, 'main.rs')
+    copyFileSync('native/terminalx-launcher/main.rs', sourcePath)
+
+    const plan = build(['--dev'], process.env, { directory: outDir, sourcePath })
+    const outputPath = path.join(outDir, `terminalx-${plan.target}`)
+    const initialMtime = statSync(outputPath).mtimeMs
+
+    // Pause briefly so any rewrite would visibly advance the output mtime.
+    await new Promise(resolve => setTimeout(resolve, 40))
+    build(['--dev'], process.env, { directory: outDir, sourcePath })
+    expect(statSync(outputPath).mtimeMs).toBe(initialMtime)
+
+    // Editing the source invalidates the stamp and produces a new binary.
+    await new Promise(resolve => setTimeout(resolve, 40))
+    writeFileSync(sourcePath, `${readFileSync(sourcePath, 'utf8')}\n// rebuilt\n`)
+    build(['--dev'], process.env, { directory: outDir, sourcePath })
+    const afterSourceEditMtime = statSync(outputPath).mtimeMs
+    expect(afterSourceEditMtime).toBeGreaterThan(initialMtime)
+
+    // Deleting the output triggers a clean rebuild.
+    rmSync(outputPath, { force: true })
+    build(['--dev'], process.env, { directory: outDir, sourcePath })
+    expect(statSync(outputPath).size).toBeGreaterThan(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 120_000)

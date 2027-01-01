@@ -13,30 +13,82 @@
  *   pnpm check:changed --no-rust        # leave the slow Rust builds out; the report says so
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { validateCommitMessage } from "./check-commit-msg.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const PATH_MOD_RE = /#\[path = "([^"\n/]+\.rs)"\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;/g;
+
+const defaultRead = (path) => readFileSync(join(ROOT, path), "utf8");
+const defaultList = (path) => readdirSync(join(ROOT, path));
+
+/** Build a memoized Rust module resolver that caches folder listings, file reads, and `#[path]` tables. */
+export function createRustModuleResolver(read = defaultRead, list = defaultList) {
+  const dirCache = new Map();
+  const fileCache = new Map();
+  const declCache = new Map();
+  const moduleCache = new Map();
+
+  const listDir = (folder) => {
+    if (!dirCache.has(folder)) dirCache.set(folder, list(folder));
+    return dirCache.get(folder);
+  };
+  const readText = (path) => {
+    if (!fileCache.has(path)) fileCache.set(path, read(path));
+    return fileCache.get(path);
+  };
+  const pathDeclsFor = (folder) => {
+    if (!declCache.has(folder)) {
+      const decls = new Map();
+      for (const sibling of listDir(folder)) {
+        if (!sibling.endsWith(".rs")) continue;
+        const host = join(folder, sibling);
+        for (const match of readText(host).matchAll(PATH_MOD_RE)) {
+          const target = match[1];
+          if (target === sibling || decls.has(target)) continue;
+          decls.set(target, { host, mod: match[2] });
+        }
+      }
+      declCache.set(folder, decls);
+    }
+    return declCache.get(folder);
+  };
+
+  const resolve = (file, visiting = new Set()) => {
+    if (moduleCache.has(file)) return moduleCache.get(file);
+    const inside = /^src-tauri\/src\/(.+)\.rs$/.exec(file)?.[1];
+    if (!inside || inside === "lib" || inside === "main") {
+      moduleCache.set(file, null);
+      return null;
+    }
+    const parts = inside.split("/");
+    const name = parts.pop();
+    // `#[path = "name.rs"] mod other;` in a file beside it gives the module another parent and name.
+    const declared = pathDeclsFor(dirname(file)).get(`${name}.rs`);
+    if (declared && !visiting.has(declared.host)) {
+      visiting.add(file);
+      const parent = resolve(declared.host, visiting);
+      visiting.delete(file);
+      const resolved = parent ? `${parent}${declared.mod}::` : `${declared.mod}::`;
+      moduleCache.set(file, resolved);
+      return resolved;
+    }
+    const resolved = `${[...parts, ...(name === "mod" ? [] : [name])].join("::")}::`;
+    moduleCache.set(file, resolved);
+    return resolved;
+  };
+
+  return (file) => resolve(file);
+}
+
+const defaultRustModule = createRustModuleResolver();
 
 /** The libtest filter that runs the tests of a Rust source file, or null for one that holds a crate together. */
-export function rustModule(file, read = (path) => readFileSync(join(ROOT, path), "utf8"), list = (path) => readdirSync(join(ROOT, path))) {
-  const inside = /^src-tauri\/src\/(.+)\.rs$/.exec(file)?.[1];
-  if (!inside || inside === "lib" || inside === "main") return null;
-  const parts = inside.split("/");
-  const name = parts.pop();
-  // `#[path = "name.rs"] mod other;` in a file beside it gives the module another parent and name.
-  const folder = dirname(file);
-  for (const sibling of list(folder)) {
-    if (!sibling.endsWith(".rs") || join(folder, sibling) === file) continue;
-    const declared = new RegExp(`#\\[path = "${name}\\.rs"\\]\\s*(?:#\\[[^\\]]*\\]\\s*)*(?:pub(?:\\([^)]*\\))?\\s+)?mod\\s+(\\w+)\\s*;`).exec(read(join(folder, sibling)));
-    if (declared) {
-      const parent = rustModule(join(folder, sibling), read, list);
-      return parent ? `${parent}${declared[1]}::` : `${declared[1]}::`;
-    }
-  }
-  return `${[...parts, ...(name === "mod" ? [] : [name])].join("::")}::`;
+export function rustModule(file, read, list) {
+  if (read === undefined && list === undefined) return defaultRustModule(file);
+  return createRustModuleResolver(read ?? defaultRead, list ?? defaultList)(file);
 }
 
 /**
@@ -57,7 +109,7 @@ export function planChecks(files, { rust = true, areas = {}, readers = [], nexte
     add("CI's own rules", ["python3", "-m", "unittest", "discover", "-s", "infra/ci-runners", "-p", "test_*.py"]);
   }
   if (areas.frontend || desktop.length) {
-    add("Types", ["pnpm", "exec", "tsc", "--noEmit"]);
+    add("Types", ["pnpm", "exec", "tsc", "--noEmit", "--incremental", "--tsBuildInfoFile", "node_modules/.cache/tsc/tsconfig.tsbuildinfo"]);
     if (ui) {
       add("Type scale", ["pnpm", "lint:type-scale"]);
       add("Spacing", ["pnpm", "lint:spacing"]);
@@ -65,13 +117,14 @@ export function planChecks(files, { rust = true, areas = {}, readers = [], nexte
     if (desktop.length) add("Tests that use the changed files", ["pnpm", "exec", "vitest", "related", "--run", "--passWithNoTests", ...desktop]);
   }
   if (phone.length) {
-    add("Phone: types", ["pnpm", "--dir", "mobile", "exec", "tsc", "--noEmit"]);
+    add("Phone: types", ["pnpm", "--dir", "mobile", "exec", "tsc", "--noEmit", "--incremental", "--tsBuildInfoFile", "node_modules/.cache/tsc/mobile.tsbuildinfo"]);
     add("Phone: tests that use the changed files", ["pnpm", "--dir", "mobile", "exec", "vitest", "related", "--run", "--passWithNoTests", ...phone.map((file) => (file.startsWith("mobile/") ? file.slice("mobile/".length) : `../${file}`))]);
   }
 
   const rustFiles = files.filter((file) => file.startsWith("src-tauri/"));
   if (rustFiles.length && rust) {
-    const modules = [...new Set(rustFiles.map((file) => moduleOf(file)).filter(Boolean))].sort();
+    const resolveModule = moduleOf === rustModule ? createRustModuleResolver() : moduleOf;
+    const modules = [...new Set(rustFiles.map((file) => resolveModule(file)).filter(Boolean))].sort();
     // A module inside another one that runs anyway adds nothing.
     const filters = modules.filter((module) => !modules.some((other) => other !== module && module.startsWith(other)));
     const cwd = "src-tauri";
@@ -120,18 +173,27 @@ function areasOf(base) {
   return Object.fromEntries([...(found.stdout ?? "").matchAll(/^([\w-]+): (true|false)$/gm)].map(([, name, value]) => [name, value === "true"]));
 }
 
-function checkSubjects(base) {
-  const folder = mkdtempSync(join(tmpdir(), "check-changed-"));
-  try {
-    return lines(git("rev-list", "--no-merges", `${base}..HEAD`)).flatMap((commit) => {
-      const file = join(folder, commit);
-      writeFileSync(file, git("log", "-1", "--format=%B", commit));
-      const { status, stdout, stderr } = spawnSync(process.execPath, ["scripts/check-commit-msg.mjs", file], { cwd: ROOT, encoding: "utf8" });
-      return status === 0 ? [] : [`${commit.slice(0, 9)}: ${(stderr || stdout).trim()}`];
-    });
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
+export function checkCommitMessages(logOutput) {
+  if (!logOutput) return [];
+  const failures = [];
+  for (const record of logOutput.split("\x1e")) {
+    const trimmed = record.replace(/^\n+/, "");
+    if (!trimmed) continue;
+    const sep = trimmed.indexOf("\x1f");
+    if (sep === -1) continue;
+    const commit = trimmed.slice(0, sep).trim();
+    const body = trimmed.slice(sep + 1);
+    if (!commit) continue;
+    const errors = validateCommitMessage(body);
+    if (errors.length > 0) {
+      failures.push(`${commit.slice(0, 9)}: ${errors.map((err) => `commit-msg: ${err}`).join("\n")}`);
+    }
   }
+  return failures;
+}
+
+export function checkSubjects(base) {
+  return checkCommitMessages(git("log", "--no-merges", "--format=%H%x1f%B%x1e", `${base}..HEAD`));
 }
 
 function main(args) {

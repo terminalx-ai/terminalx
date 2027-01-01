@@ -1,2 +1,4 @@
 # Build outputs: the sidecar build writes here, and watching it rebuilds `tauri dev` without end.
 binaries/
+# Cargo outputs and target/local-runtime/ updates must not trigger spurious double compiles in `tauri dev`.
+target/

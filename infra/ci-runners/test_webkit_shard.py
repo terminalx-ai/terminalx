@@ -158,6 +158,24 @@ class WebKitShardTest(unittest.TestCase):
         self.assertIn("part-1.log, part-2.log", found["source"])
         self.assertEqual(list(found["seconds"]), sorted(found["seconds"]), "written in name order")
 
+    def test_unsharded_runs_order_longest_first_and_scale_default_jobs_on_high_core_hosts(self):
+        probe = """
+const [path] = JSON.parse(process.argv[1]);
+const r = await import(path);
+const ordered = r.orderLongestFirst(["short", "unknown-b", "long", "tie-b", "tie-a"], { short: 5, long: 140, "tie-a": 20, "tie-b": 20 });
+const jobs = [1, 2, 4, 8, 9, 10, 12, 16, 24].map((cpus) => [cpus, r.defaultJobs(cpus)]);
+console.log(JSON.stringify({ ordered, jobs }));
+"""
+        done = subprocess.run(
+            ["node", "--input-type=module", "-e", probe, json.dumps([RUN_ALL.as_uri()])],
+            cwd=ROOT, capture_output=True, encoding="utf-8",
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        found = json.loads(done.stdout)
+        # Median of [5, 20, 20, 140] is 20, so unknown-b shares 20s and sorts alphabetically after tie-b.
+        self.assertEqual(found["ordered"], ["long", "tie-a", "tie-b", "unknown-b", "short"])
+        self.assertEqual(found["jobs"], [[1, 1], [2, 2], [4, 4], [8, 4], [9, 4], [10, 5], [12, 6], [16, 8], [24, 8]])
+
 
 if __name__ == "__main__":
     unittest.main()

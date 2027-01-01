@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1
 # Multi-stage hardened container image for headless `terminalx-serve` (PRO-619).
 # Supports linux/amd64 and linux/arm64 via `docker buildx build --platform linux/amd64,linux/arm64`.
 
@@ -10,11 +10,13 @@ ARG DEBIAN_SUITE=bookworm
 # ---------------------------------------------------------------------------
 FROM rust:${RUST_VERSION}-${DEBIAN_SUITE} AS builder
 
+ARG TARGETARCH
+
 WORKDIR /src
 
 # Install native build prerequisites for OpenSSL / pkg-config if needed by TLS crates.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update \
+    && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends \
         ca-certificates \
         pkg-config \
         libssl-dev \
@@ -22,7 +24,10 @@ RUN apt-get update \
 
 # Copy Rust workspace manifests, source, and compile-time embedded assets
 # required by `src-tauri/build.rs`, `serve/Cargo.toml`, and `include_str!` calls.
-COPY rust-toolchain.toml ./
+# Do not copy `rust-toolchain.toml` here: the `rust:${RUST_VERSION}-${DEBIAN_SUITE}`
+# base image already pins the exact compiler release, whereas `rust-toolchain.toml`
+# lists `clippy`, `rustfmt`, and the `aarch64-apple-darwin` target which would make
+# rustup download unused macOS stdlib components inside Linux Docker builds.
 COPY src-tauri/Cargo.toml src-tauri/Cargo.lock ./src-tauri/
 COPY src-tauri/serve/Cargo.toml ./src-tauri/serve/
 COPY src-tauri/vendor ./src-tauri/vendor
@@ -39,15 +44,19 @@ COPY packages/portable/src/platformProfiles.json packages/portable/src/sessionSt
 COPY scripts/install/allowed_signers ./scripts/install/
 
 # Build only the headless `terminalx-serve` runtime (no WebView, GTK, or audio).
+# Persist `/src/src-tauri/target` per target architecture in BuildKit cache mounts so
+# incremental rebuilds reuse compiled crate artifacts, then copy the release binary out
+# of the cache mount into `/out/terminalx-serve` within the same RUN layer.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,id=terminalx-serve-target-${TARGETARCH},target=/src/src-tauri/target,sharing=locked \
     cargo build \
         --release \
         --locked \
         --manifest-path src-tauri/Cargo.toml \
         --no-default-features \
         -p terminalx-serve \
-    && install -Dm0755 src-tauri/target/release/terminalx-serve /out/terminalx-serve
+    && install -Dm0755 /src/src-tauri/target/release/terminalx-serve /out/terminalx-serve
 
 # ---------------------------------------------------------------------------
 # Stage 2: Minimal hardened non-root runtime image (UID 10001, read-only rootfs ready)
@@ -61,8 +70,8 @@ LABEL org.opencontainers.image.title="terminalx-serve" \
       org.opencontainers.image.source="https://github.com/terminalx-ai/terminalx" \
       org.opencontainers.image.licenses="MIT"
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update \
+    && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends \
         ca-certificates \
         git \
         openssh-client \

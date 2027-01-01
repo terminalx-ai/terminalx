@@ -227,4 +227,44 @@ describe('clean-build', () => {
     expect(found.profiles.map((dir) => path.basename(dir)).sort()).toEqual(['debug', 'release'])
     expect(found.sides.map((side) => path.basename(side.dir))).toEqual(['aarch64-apple-darwin'])
   })
+
+  it('keeps six active local-crate variants by default so dev, test, serve, and clippy caches survive', () => {
+    profile('debug')
+    for (let n = 1; n <= 7; n++) {
+      put(`debug/deps/libraccoon_lib-${hash(n)}.rlib`, n)
+    }
+
+    // Five active variants survive completely untouched under the default keep=6.
+    clean()
+    expect(ls('debug/deps')).toEqual([1, 2, 3, 4, 5, 6].map((n) => `libraccoon_lib-${hash(n)}.rlib`))
+  })
+
+  it('never drops a standard Rust target-triple directory whole via idleDays, pruning only stale local builds inside it', () => {
+    profile('debug')
+    profile('x86_64-apple-darwin/release', 40)
+    put(`x86_64-apple-darwin/release/deps/libserde-${hash(99)}.rlib`, 40)
+    for (let n = 1; n <= 3; n++) {
+      put(`x86_64-apple-darwin/release/deps/libraccoon_lib-${hash(n)}.rlib`, 40 + n)
+    }
+    profile('check/debug', 40)
+
+    const done = clean({ keep: 1, idleDays: 14 })
+
+    expect(ls('.')).toEqual(['debug', 'x86_64-apple-darwin'])
+    expect(ls('x86_64-apple-darwin/release/deps')).toEqual([
+      `libraccoon_lib-${hash(1)}.rlib`,
+      `libserde-${hash(99)}.rlib`,
+    ])
+    expect(done.find((step) => step.dir.endsWith('check')).why).toBe('idle 40 days, removed')
+  })
+
+  it('removes files without computing sizes when measureSize is disabled', () => {
+    profile('debug')
+    for (let n = 1; n <= 3; n++) put(`debug/deps/libraccoon_lib-${hash(n)}.rlib`, n, 8192)
+    const steps = planClean(target, { crates, keep: 1, now: NOW })
+
+    const done = applyPlan(steps, { dryRun: false, measureSize: false })
+    expect(done[0].bytes).toBe(0)
+    expect(ls('debug/deps')).toEqual([`libraccoon_lib-${hash(1)}.rlib`])
+  })
 })

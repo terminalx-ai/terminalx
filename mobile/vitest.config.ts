@@ -8,5 +8,5 @@ export default defineConfig({
   },
   esbuild: { jsx: "automatic" },
   // The same computer in every run as the desktop's tests: en-US and UTC (src/test/system.ts).
-  test: { include: ["src/**/*.test.{ts,tsx}"], setupFiles: ["../src/test/system.ts", "./vitest.setup.ts"] },
+  test: { include: ["src/**/*.test.{ts,tsx}", "scripts/*.test.mjs"], setupFiles: ["../src/test/system.ts", "./vitest.setup.ts"] },
 });

@@ -4,9 +4,9 @@
   "version": "0.2.92",
   "identifier": "com.terminalx.next",
   "build": {
-    "beforeDevCommand": "pnpm build:terminalx-launcher --dev && node scripts/ensure-agent-browser.mjs && pnpm build:computer-macos --dev && pnpm build:local-runtime --dev && pnpm dev",
+    "beforeDevCommand": "node scripts/prepare-desktop.mjs --dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build:terminalx-launcher && node scripts/ensure-agent-browser.mjs && pnpm build:computer-macos && pnpm build:local-runtime && pnpm build",
+    "beforeBuildCommand": "node scripts/prepare-desktop.mjs --build",
     "frontendDist": "../dist"
   },
   "app": {

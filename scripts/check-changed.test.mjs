@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { planChecks, ranNothing, rustModule } from "./check-changed.mjs";
+import { checkCommitMessages, createRustModuleResolver, planChecks, ranNothing, rustModule } from "./check-changed.mjs";
 
 const names = (files, options, moduleOf = () => "store::index::") => planChecks(files, options, moduleOf).checks.map(({ name }) => name);
 
@@ -69,6 +69,63 @@ describe("check-changed", () => {
   it("does not take a filter that matched nothing for a pass", () => {
     expect(ranNothing("running 0 tests\n\ntest result: ok. 0 passed")).toBe(true);
     expect(ranNothing("running 0 tests\nrunning 3 tests")).toBe(false);
+  });
+
+  it("memoizes folder listings and file reads across many Rust modules", () => {
+    const files = {
+      [core("store/mod.rs")]: "pub mod index;\npub mod alpha;\npub mod beta;",
+      [core("store/index.rs")]: '#[cfg(test)]\n#[path = "index_commit.rs"]\nmod commit;\n#[path = "index_extra.rs"]\nmod extra;',
+      [core("store/index_commit.rs")]: "",
+      [core("store/index_extra.rs")]: "",
+      [core("store/alpha.rs")]: "",
+      [core("store/beta.rs")]: "",
+    };
+    const listCalls = [];
+    const readCalls = [];
+    const list = (folder) => {
+      listCalls.push(folder);
+      return Object.keys(files)
+        .filter((file) => file.startsWith(`${folder}/`) && !file.slice(folder.length + 1).includes("/"))
+        .map((file) => file.slice(folder.length + 1));
+    };
+    const read = (path) => {
+      readCalls.push(path);
+      return files[path];
+    };
+    const resolve = createRustModuleResolver(read, list);
+    expect(resolve(core("store/index_commit.rs"))).toBe("store::index::commit::");
+    expect(resolve(core("store/index_extra.rs"))).toBe("store::index::extra::");
+    expect(resolve(core("store/alpha.rs"))).toBe("store::alpha::");
+    expect(resolve(core("store/beta.rs"))).toBe("store::beta::");
+    expect(resolve(core("store/alpha.rs"))).toBe("store::alpha::");
+    // The folder is listed once and each sibling file is read at most once.
+    expect(listCalls).toEqual([core("store")]);
+    expect(readCalls.length).toBe(Object.keys(files).length);
+  });
+
+  it("validates multiple commit messages from one batched git log output", () => {
+    const valid = "1111111111111111111111111111111111111111\x1fSpeed up selector lookup\n\nUses a single batched git cat-file call.\n\x1e";
+    const badPrefix = "\n2222222222222222222222222222222222222222\x1ffix: end with a period.\n\x1e";
+    const badTrailer = "\n3333333333333333333333333333333333333333\x1fClean up cache key\n\nCo-Authored-By: Bot <bot@example.invalid>\n\x1e\n";
+    expect(checkCommitMessages("")).toEqual([]);
+    expect(checkCommitMessages(valid)).toEqual([]);
+    const failures = checkCommitMessages(valid + badPrefix + badTrailer);
+    expect(failures).toHaveLength(2);
+    expect(failures[0]).toContain("222222222: commit-msg:");
+    expect(failures[0]).toContain("trailing period");
+    expect(failures[0]).toContain("type/scope prefix");
+    expect(failures[1]).toContain("333333333: commit-msg:");
+    expect(failures[1]).toContain("Forbidden trailer");
+  });
+
+  it("uses incremental tsc build info under node_modules/.cache/tsc", () => {
+    const { checks } = planChecks(["packages/portable/src/tickets.ts"]);
+    const desktopTsc = checks.find(({ name }) => name === "Types").command;
+    const phoneTsc = checks.find(({ name }) => name === "Phone: types").command;
+    expect(desktopTsc).toContain("--incremental");
+    expect(desktopTsc).toContain("node_modules/.cache/tsc/tsconfig.tsbuildinfo");
+    expect(phoneTsc).toContain("--incremental");
+    expect(phoneTsc).toContain("node_modules/.cache/tsc/mobile.tsbuildinfo");
   });
 
   it("says what it would run for this repository", () => {

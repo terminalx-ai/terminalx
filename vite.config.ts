@@ -74,10 +74,22 @@ function pdfAssets(): Plugin {
   return {
     name: "pdf-assets",
     async generateBundle() {
-      for (const directory of directories) {
-        for (const name of await readdir(new URL(`${directory}/`, root))) {
-          if (directory === "wasm" && (PDFJS_EXCLUDED_WASM.has(name) || name.startsWith("LICENSE"))) continue;
-          this.emitFile({ type: "asset", fileName: `pdfjs/${directory}/${name}`, source: await readFile(new URL(`${directory}/${name}`, root)) });
+      const listings = await Promise.all(
+        directories.map(async (directory) => {
+          const names = (await readdir(new URL(`${directory}/`, root))).filter(
+            (name) => !(directory === "wasm" && (PDFJS_EXCLUDED_WASM.has(name) || name.startsWith("LICENSE"))),
+          );
+          return Promise.all(
+            names.map(async (name) => ({
+              fileName: `pdfjs/${directory}/${name}`,
+              source: await readFile(new URL(`${directory}/${name}`, root)),
+            })),
+          );
+        }),
+      );
+      for (const files of listings) {
+        for (const { fileName, source } of files) {
+          this.emitFile({ type: "asset", fileName, source });
         }
       }
     },
@@ -371,6 +383,8 @@ export default defineConfig(async () => ({
     },
   },
   build: {
+    // Skip synchronous gzip size reporting over 150+ chunks at the end of every build.
+    reportCompressedSize: false,
     rollupOptions: {
       output: {
         manualChunks(id) {
