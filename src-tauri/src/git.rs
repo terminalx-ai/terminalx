@@ -168,6 +168,47 @@ thread_local! {
     static TEST_STARTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Cross-thread git invocation recorder scoped by directory prefix for tests
+/// that inspect multi-threaded callers such as `workspaces::list`.
+#[cfg(test)]
+static TEST_RECORDED_CALLS: std::sync::Mutex<Vec<(PathBuf, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+static TEST_RECORDING_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) struct TestCallRecorder {
+    prefix: PathBuf,
+    start_len: usize,
+}
+
+#[cfg(test)]
+impl TestCallRecorder {
+    pub(crate) fn new(prefix: &Path) -> Self {
+        let prefix = crate::paths::canonicalize(prefix).unwrap_or_else(|_| prefix.to_path_buf());
+        TEST_RECORDING_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let start_len = TEST_RECORDED_CALLS.lock().unwrap_or_else(|e| e.into_inner()).len();
+        Self { prefix, start_len }
+    }
+
+    pub(crate) fn calls(&self) -> Vec<(PathBuf, Vec<String>)> {
+        let guard = TEST_RECORDED_CALLS.lock().unwrap_or_else(|e| e.into_inner());
+        guard[self.start_len..]
+            .iter()
+            .filter(|(cwd, _)| cwd.starts_with(&self.prefix))
+            .cloned()
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestCallRecorder {
+    fn drop(&mut self) {
+        if TEST_RECORDING_COUNT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            TEST_RECORDED_CALLS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+    }
+}
+
 /// What this thread has set out to ask Git since the last call, in order.
 #[cfg(test)]
 pub(crate) fn take_starts_for_test() -> Vec<String> {
@@ -326,9 +367,18 @@ fn bound_at(cwd: &Path) -> Option<(std::os::unix::io::RawFd, PathBuf)> {
 pub(crate) fn git_in(cwd: &Path, args: &[&str]) -> Command {
     let mut command = git();
     #[cfg(test)]
-    TEST_STARTS.with(|starts| {
-        if let Some(start) = starts.borrow_mut().last_mut() { *start = subcommand(args).unwrap_or_default().to_string(); }
-    });
+    {
+        TEST_STARTS.with(|starts| {
+            if let Some(start) = starts.borrow_mut().last_mut() { *start = subcommand(args).unwrap_or_default().to_string(); }
+        });
+        if TEST_RECORDING_COUNT.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            let canon = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+            TEST_RECORDED_CALLS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((canon, args.iter().map(|a| (*a).to_string()).collect()));
+        }
+    }
     command.args(hooks_for(cwd, args));
     if subcommand(args).is_some_and(is_lfs_smudge_subcommand) {
         command.args(NO_LFS_SMUDGE_ARGS);
@@ -1926,7 +1976,9 @@ pub(crate) fn comparison_ref(cwd: &Path) -> Option<String> {
 /// `"origin"` when unset or not configured in this checkout.
 pub fn preferred_remote(cwd: &Path) -> String {
     let target = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let target_common = common_dir(&target);
+    // Resolve `--git-common-dir` lazily so repos without a custom per-project
+    // remote override do not spawn an extra `git rev-parse` on every check.
+    let target_common: std::cell::OnceCell<Option<PathBuf>> = std::cell::OnceCell::new();
     if let Ok((projects, _)) = crate::store::projects::list() {
         for project in projects {
             let Some(configured) = project.repository_settings.remote.as_deref().map(str::trim).filter(|r| !r.is_empty()) else {
@@ -1936,7 +1988,10 @@ pub fn preferred_remote(cwd: &Path) -> String {
             let proj_canon = crate::paths::canonicalize(proj_path).unwrap_or_else(|_| proj_path.to_path_buf());
             let same_repo = proj_canon == target
                 || target.starts_with(&proj_canon)
-                || target_common.as_ref().is_some_and(|c| common_dir(&proj_canon).as_ref() == Some(c));
+                || target_common
+                    .get_or_init(|| common_dir(&target))
+                    .as_ref()
+                    .is_some_and(|c| common_dir(&proj_canon).as_ref() == Some(c));
             if same_repo
                 && reject_dash_arg("remote", configured).is_ok()
                 && run(cwd, &["remote", "get-url", "--", configured]).is_ok()
@@ -1971,6 +2026,8 @@ pub(crate) struct PorcelainV2Status {
     pub upstream: Option<String>,
     pub ab: Option<(u32, u32)>,
     pub changed: u32,
+    /// Modified, added, deleted, renamed, or conflicted tracked entries (excluding untracked `?` files).
+    pub tracked_changed: u32,
     pub conflicted: Vec<String>,
 }
 
@@ -2001,16 +2058,21 @@ pub(crate) fn parse_status_v2(output: &str) -> PorcelainV2Status {
             continue;
         } else if entry.starts_with("2 ") {
             parsed.changed += 1;
+            parsed.tracked_changed += 1;
             // Renamed/copied records carry an extra NUL-terminated original path.
             records.next();
         } else if entry.starts_with("u ") {
             parsed.changed += 1;
+            parsed.tracked_changed += 1;
             // `u <xy> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>`
             let mut parts = entry.splitn(11, ' ');
             if let Some(path) = parts.nth(10) {
                 parsed.conflicted.push(path.to_string());
             }
-        } else if entry.starts_with("1 ") || entry.starts_with("? ") {
+        } else if entry.starts_with("1 ") {
+            parsed.changed += 1;
+            parsed.tracked_changed += 1;
+        } else if entry.starts_with("? ") {
             parsed.changed += 1;
         }
     }

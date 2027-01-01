@@ -303,6 +303,148 @@ describe("workspace lists asked for while one is being read", () => {
   });
 });
 
+describe("scoped single-workspace refresh", () => {
+  const lists = () => mocks.invoke.mock.calls.filter(([command]) => command === "list_workspaces").length;
+  const singles = () => mocks.invoke.mock.calls.filter(([command]) => command === "get_workspace");
+
+  it("patches only the targeted worktree without calling full list_workspaces when already loaded", async () => {
+    const updatedWorktree: Workspace = { ...worktree, branch: "feat/new-branch", uncommitted: 2, additions: 5, deletions: 1, unpushed: 1 };
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string, args?: { projectPath?: string; path?: string }) => {
+      if (command === "get_workspace" && args?.projectPath === projectPath && args?.path === worktreePath) return updatedWorktree;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    await sessions.refreshWorkspace(projectPath, worktreePath);
+
+    expect(lists()).toBe(0);
+    expect(singles()).toEqual([["get_workspace", { projectPath, path: worktreePath }]]);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main, updatedWorktree]);
+  });
+
+  it("falls back to full list_workspaces when the project is unloaded or the worktree path is unknown", async () => {
+    const otherProject = "/repos/unloaded";
+    const otherMain: Workspace = { ...main, path: otherProject, name: "unloaded" };
+    const extraWorktree: Workspace = { ...worktree, path: `${projectPath}/.raccoon/worktrees/brand-new`, name: "brand-new" };
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string, args?: { projectPath?: string }) => {
+      if (command === "list_workspaces" && args?.projectPath === otherProject) return [otherMain];
+      if (command === "list_workspaces" && args?.projectPath === projectPath) return [main, worktree, extraWorktree];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    await sessions.refreshWorkspace(otherProject, otherProject);
+    await sessions.refreshWorkspace(projectPath, extraWorktree.path);
+
+    expect(singles()).toEqual([]);
+    expect(lists()).toBe(2);
+    expect(sessions.getSessionStore().workspaces[otherProject]).toEqual([otherMain]);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main, worktree, extraWorktree]);
+  });
+
+  it("falls back to full list_workspaces when get_workspace returns null or fails", async () => {
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "get_workspace") return null;
+      if (command === "list_workspaces") return [main];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    await sessions.refreshWorkspace(projectPath, worktreePath);
+    expect(singles()).toHaveLength(1);
+    expect(lists()).toBe(1);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main]);
+
+    // Also fall back gracefully if an older runtime rejects unknown command `get_workspace`.
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "get_workspace") throw new Error("Command get_workspace not found");
+      if (command === "list_workspaces") return [{ ...main, uncommitted: 3 }];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    await sessions.refreshWorkspace(projectPath, projectPath);
+    expect(singles()).toHaveLength(1);
+    expect(lists()).toBe(1);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([{ ...main, uncommitted: 3 }]);
+  });
+
+  it("coalesces overlapping refreshes of the same worktree and lets a newer full refresh win", async () => {
+    let resolveFirst!: (ws: Workspace | null) => void;
+    const first = new Promise<Workspace | null>((resolve) => { resolveFirst = resolve; });
+    const latest: Workspace = { ...worktree, uncommitted: 4 };
+    mocks.invoke.mockClear();
+    mocks.invoke
+      .mockImplementationOnce(() => first)
+      .mockImplementation(async (command: string) => {
+        if (command === "get_workspace") return latest;
+        if (command === "list_workspaces") return [main];
+        throw new Error(`Unexpected command: ${command}`);
+      });
+
+    const running = sessions.refreshWorkspace(projectPath, worktreePath);
+    const queued = Array.from({ length: 4 }, () => sessions.refreshWorkspace(projectPath, worktreePath));
+    expect(singles()).toHaveLength(1);
+    resolveFirst({ ...worktree, uncommitted: 1 });
+    await running;
+    await Promise.all(queued);
+    expect(singles()).toHaveLength(2);
+    expect(lists()).toBe(0);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main, latest]);
+
+    // A full workspaces_changed arriving while get_workspace is in flight supersedes it.
+    let resolveStaleSingle!: (ws: Workspace | null) => void;
+    const staleSingle = new Promise<Workspace | null>((resolve) => { resolveStaleSingle = resolve; });
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "get_workspace") return staleSingle;
+      if (command === "list_workspaces") return [main];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const pendingSingle = sessions.refreshWorkspace(projectPath, worktreePath);
+    mocks.listeners.get("workspaces_changed")?.({ payload: projectPath });
+    await vi.waitFor(() => expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main]));
+
+    resolveStaleSingle({ ...worktree, uncommitted: 9 });
+    await pendingSingle;
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main]);
+  });
+
+  it("applies concurrent single-worktree refreshes for different worktrees without clobbering each other", async () => {
+    const wtA = { ...worktree, path: `${projectPath}/.raccoon/worktrees/a`, name: "a" };
+    const wtB = { ...worktree, path: `${projectPath}/.raccoon/worktrees/b`, name: "b" };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "list_workspaces") return [main, wtA, wtB];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await sessions.refreshWorkspaces(projectPath);
+
+    let resolveA!: (ws: Workspace | null) => void;
+    let resolveB!: (ws: Workspace | null) => void;
+    const pA = new Promise<Workspace | null>((resolve) => { resolveA = resolve; });
+    const pB = new Promise<Workspace | null>((resolve) => { resolveB = resolve; });
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string, args?: { path?: string }) => {
+      if (command === "get_workspace" && args?.path === wtA.path) return pA;
+      if (command === "get_workspace" && args?.path === wtB.path) return pB;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const rA = sessions.refreshWorkspace(projectPath, wtA.path);
+    const rB = sessions.refreshWorkspace(projectPath, wtB.path);
+    const nextA = { ...wtA, uncommitted: 2 };
+    const nextB = { ...wtB, unpushed: 3 };
+    resolveB(nextB);
+    await rB;
+    resolveA(nextA);
+    await rA;
+
+    expect(lists()).toBe(0);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main, nextA, nextB]);
+  });
+});
+
 describe("cloud workspace selection (PRO-58)", () => {
   it("shows a cloud workspace until another session or view is chosen", () => {
     sessions.selectCloudWorkspace("cloud:org-a:ws-1");

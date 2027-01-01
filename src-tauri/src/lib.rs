@@ -1657,6 +1657,7 @@ pub fn run() {
             commands::set_project_logo,
             commands::detect_project_favicons,
             commands::list_workspaces,
+            commands::get_workspace,
             commands::repo_mirror_status,
             commands::repo_mirror_start,
             commands::repo_mirror_stop,

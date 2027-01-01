@@ -59,8 +59,40 @@ fn branch_shortstat(cwd: &Path, base: &str) -> (u32, u32) {
     diffstat(cwd, &["diff", "--shortstat", "--merge-base", base, "--"])
 }
 
+type BranchShortstatCache = std::sync::Mutex<std::collections::HashMap<(PathBuf, String, String), (u32, u32)>>;
+
+/// Cached merge-base diffstat for clean checkouts (`tracked_changed == 0`),
+/// keyed by `(canonical_root, head_sha, base_sha)`. Two pinned commit OIDs
+/// have an immutable diffstat, avoiding repeated `git diff --merge-base`
+/// spawns on clean worktrees across refreshes.
+fn branch_shortstat_cache() -> &'static BranchShortstatCache {
+    static CACHE: std::sync::OnceLock<BranchShortstatCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn branch_shortstat_cached(root: &Path, cwd: &Path, head_sha: &str, base_sha: &str) -> (u32, u32) {
+    let key = (root.to_path_buf(), head_sha.to_string(), base_sha.to_string());
+    if let Some(&cached) = branch_shortstat_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return cached;
+    }
+    let Ok(out) = git::run(cwd, &["diff", "--shortstat", "--merge-base", base_sha, "--"]) else {
+        return (0, 0);
+    };
+    let stats = parse_diffstat(&out);
+    let mut cache = branch_shortstat_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() > 4096 {
+        cache.clear();
+    }
+    cache.insert(key, stats);
+    stats
+}
+
 fn diffstat(cwd: &Path, args: &[&str]) -> (u32, u32) {
     let out = git::run(cwd, args).unwrap_or_default();
+    parse_diffstat(&out)
+}
+
+fn parse_diffstat(out: &str) -> (u32, u32) {
     let mut add = 0;
     let mut del = 0;
     for part in out.split(',') {
@@ -355,18 +387,69 @@ pub fn find_by_path(project: &Path, path: &Path) -> Result<Option<Workspace>> {
     Ok(inspect_all(&root, &managed_root, &[single])?.into_iter().next())
 }
 
+/// Resolve all worktree paths directly from `.git/worktrees/*/gitdir` on a
+/// standard repository root without spawning `git rev-parse --git-dir` or
+/// `git worktree list --porcelain`. Falls back (`None`) if any existing linked
+/// worktree has an unusual layout or is missing its `.git` file (in which case
+/// `git worktree list --porcelain` still supplies its admin-dir head/branch).
+fn list_direct_worktree_entries(root: &Path) -> Option<Vec<git::WorktreeEntry>> {
+    if !is_standard_repo_root(root) {
+        return None;
+    }
+    let mut out = vec![git::WorktreeEntry {
+        path: root.to_string_lossy().into_owned(),
+        head: None,
+        branch: None,
+    }];
+    let worktrees_dir = root.join(".git").join("worktrees");
+    if worktrees_dir.is_dir() {
+        let mut admin_dirs = Vec::new();
+        for entry in std::fs::read_dir(&worktrees_dir).ok()? {
+            let entry = entry.ok()?;
+            let admin_dir = entry.path();
+            if admin_dir.is_dir() {
+                admin_dirs.push(admin_dir);
+            }
+        }
+        admin_dirs.sort();
+        for admin_dir in admin_dirs {
+            let wt_path = worktree_path_from_admin_gitdir(&admin_dir)?;
+            let p = crate::paths::canonicalize(&wt_path).unwrap_or(wt_path);
+            if !p.exists() || p == root {
+                continue;
+            }
+            if !p.join(".git").exists() {
+                return None;
+            }
+            out.push(git::WorktreeEntry {
+                path: p.to_string_lossy().into_owned(),
+                head: None,
+                branch: None,
+            });
+        }
+    }
+    Some(out)
+}
+
 /// The project root plus every worktree, root first, Raccoon's own after,
 /// then the rest in git's order.
 pub fn list(project: &Path) -> Result<Vec<Workspace>> {
     let root = PathBuf::from(crate::store::projects::canonical_directory(&project.to_string_lossy())?);
-    if !git::is_repo(&root) {
+    if definitely_not_git_repo(&root) {
         return Ok(vec![non_git_workspace(&root)]);
     }
     let managed_root = git::worktree_root(project);
     let managed_root = crate::paths::canonicalize(&managed_root).unwrap_or(managed_root);
-    // In the caller's own lane: whoever asks for the same listing meanwhile
-    // waits for this very run.
-    let entries = git::list_worktrees_detailed(project)?;
+    let entries = if let Some(direct) = list_direct_worktree_entries(&root) {
+        direct
+    } else {
+        if !git::is_repo(&root) {
+            return Ok(vec![non_git_workspace(&root)]);
+        }
+        // In the caller's own lane: whoever asks for the same listing meanwhile
+        // waits for this very run.
+        git::list_worktrees_detailed(project)?
+    };
     // Several Git commands for every worktree: behind what a person asks for.
     crate::git_limiter::with_lane(LIST_LANE, || inspect_all(&root, &managed_root, &entries))
 }
@@ -378,13 +461,10 @@ const LIST_LANE: crate::git_limiter::GitLane = crate::git_limiter::GitLane::Back
 static LANES: std::sync::Mutex<Vec<(PathBuf, crate::git_limiter::GitLane)>> = std::sync::Mutex::new(Vec::new());
 
 fn inspect_all(root: &Path, managed_root: &Path, entries: &[git::WorktreeEntry]) -> Result<Vec<Workspace>> {
-    // Read once for the project, not once per worktree.
-    let context = crate::landed::list_context(root);
-    // Load origin remote branch refs once so worktrees without configured upstream
-    // avoid per-worktree `comparison_ref` / `rev-parse` probes.
-    let origin_refs: std::collections::HashSet<String> = git::run(root, &["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"])
-        .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
-        .unwrap_or_default();
+    // Read all branch, remote, tag, and stash refs once for the project in a
+    // single `for-each-ref` call, then derive the landed context from it.
+    let refs = crate::landed::RepoRefs::read(root);
+    let context = crate::landed::list_context_from_refs(root, &refs);
     let project_name = crate::store::projects::project_name(&root.to_string_lossy());
 
     let inspect = |entry: &git::WorktreeEntry| -> Option<Workspace> {
@@ -405,10 +485,22 @@ fn inspect_all(root: &Path, managed_root: &Path, entries: &[git::WorktreeEntry])
         let branch = entry.branch.clone().or_else(|| v2.as_ref().and_then(|s| s.branch.clone()));
         let head = entry.head.clone().or_else(|| v2.as_ref().and_then(|s| s.head.clone()));
         let changed = v2.as_ref().map(|s| s.changed).unwrap_or(0);
-        let (additions, deletions) = if changed > 0 { shortstat(&p) } else { (0, 0) };
+        let tracked_changed = v2.as_ref().map(|s| s.tracked_changed).unwrap_or(0);
+        // Untracked-only worktrees (`tracked_changed == 0`) have empty `git diff HEAD`.
+        let (additions, deletions) = if tracked_changed > 0 && head.is_some() { shortstat(&p) } else { (0, 0) };
         // The project's own checkout is the default branch, or wherever it was switched: no branch of its own to measure.
         let (branch_additions, branch_deletions) = match context.base() {
-            Some(base) if !is_main => branch_shortstat(&p, base),
+            Some(base) if !is_main => match (v2.as_ref(), head.as_deref(), context.base_commit()) {
+                // When HEAD is literally the base commit, `diff --merge-base <base>` is
+                // identical to `diff HEAD` (`(additions, deletions)`).
+                (Some(_), Some(head_sha), Some(base_sha)) if head_sha == base_sha => (additions, deletions),
+                // When no tracked files are modified in the working tree, the merge-base
+                // diffstat depends only on the two pinned commit SHAs.
+                (Some(status), Some(head_sha), Some(base_sha)) if status.tracked_changed == 0 => {
+                    branch_shortstat_cached(root, &p, head_sha, base_sha)
+                }
+                _ => branch_shortstat(&p, base),
+            },
             _ => (0, 0),
         };
         let placeholder = !is_main && branch.as_deref().is_some_and(placeholder_branch);
@@ -418,11 +510,15 @@ fn inspect_all(root: &Path, managed_root: &Path, entries: &[git::WorktreeEntry])
             (0, 0)
         } else if let Some(b) = branch.as_deref() {
             let remote_ref = format!("refs/remotes/origin/{b}");
-            if head.is_some() && origin_refs.contains(&remote_ref) {
-                git::run(&p, &["rev-list", "--left-right", "--count", "--end-of-options", &format!("HEAD...{remote_ref}"), "--"])
-                    .ok()
-                    .and_then(|s| git::parse_upstream_counts(&s))
-                    .unwrap_or((0, 0))
+            if let (Some(head_sha), Some(remote_oid)) = (head.as_deref(), refs.ref_oid(&remote_ref)) {
+                if head_sha == remote_oid {
+                    (0, 0)
+                } else {
+                    git::run(&p, &["rev-list", "--left-right", "--count", "--end-of-options", &format!("HEAD...{remote_ref}"), "--"])
+                        .ok()
+                        .and_then(|s| git::parse_upstream_counts(&s))
+                        .unwrap_or((0, 0))
+                }
             } else {
                 (0, 0)
             }
@@ -436,6 +532,22 @@ fn inspect_all(root: &Path, managed_root: &Path, entries: &[git::WorktreeEntry])
         } else {
             crate::landed::state_in_list(&context, &p, branch.as_deref(), head.as_deref(), changed)
         };
+        let unpushed_count = match (head.as_deref(), branch.as_deref()) {
+            (Some(head_sha), Some(b)) => {
+                let provably_pushed_or_shared = refs.ok
+                    && v2.as_ref().is_some_and(|status| {
+                        let up_zero = status.ab.is_some_and(|(a, _)| a == 0)
+                            && status.upstream.as_deref().is_some_and(|up| refs.upstream_is_other_ref(up, b));
+                        up_zero || refs.has_other_ref_at_oid(head_sha, b)
+                    });
+                if provably_pushed_or_shared {
+                    0
+                } else {
+                    unpushed(&p, Some(b))
+                }
+            }
+            _ => 0,
+        };
         Some(Workspace {
             name: if is_main {
                 project_name.clone()
@@ -443,7 +555,7 @@ fn inspect_all(root: &Path, managed_root: &Path, entries: &[git::WorktreeEntry])
                 p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| entry.path.clone())
             },
             path: p.to_string_lossy().into_owned(),
-            unpushed: if head.is_some() { unpushed(&p, branch.as_deref()) } else { 0 },
+            unpushed: unpushed_count,
             head,
             ahead,
             behind,
@@ -1332,6 +1444,496 @@ mod tests {
                 assert_eq!(ok, expect_removable, "case {label}");
             });
             println!("AFTER bad_case={label}: {:.3}ms ({:.1}us) removable={expect_removable}", us / 1000.0, us);
+        }
+    }
+
+    /// Reference pre-optimization workspace listing that spawns the full
+    /// legacy sequence (`is_repo`, `worktree list`, `symbolic-ref`, `remote`,
+    /// `rev-parse`, `stash list`, `for-each-ref`, per-worktree `status`,
+    /// unconditional `diff --merge-base`, unconditional `rev-list` unpushed)
+    /// so tests can assert 100% field-by-field parity and exact before/after
+    /// benchmarks on the exact same repositories.
+    fn list_legacy_reference(project: &Path) -> Result<Vec<Workspace>> {
+        let root = PathBuf::from(crate::store::projects::canonical_directory(&project.to_string_lossy())?);
+        if !git::is_repo(&root) {
+            return Ok(vec![non_git_workspace(&root)]);
+        }
+        let managed_root = git::worktree_root(project);
+        let managed_root = crate::paths::canonicalize(&managed_root).unwrap_or(managed_root);
+        let entries = git::list_worktrees_detailed(project)?;
+        let project_name = crate::store::projects::project_name(&root.to_string_lossy());
+        crate::git_limiter::with_lane(LIST_LANE, || {
+            let (base, _, _) = crate::landed::base_for(&root, crate::landed::Fetch::Skip);
+            let _base_commit = base
+                .as_deref()
+                .and_then(|b| git::run(&root, &["rev-parse", "--verify", "--quiet", &format!("{b}^{{commit}}")]).ok())
+                .map(|s| s.trim().to_string());
+            let _stashes = git::run(&root, &["stash", "list", "--format=%gs"]).ok();
+            let context = crate::landed::list_context(&root);
+            let origin_refs: std::collections::HashSet<String> = git::run(&root, &["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"])
+                .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+                .unwrap_or_default();
+
+            let inspect_one = |entry: &git::WorktreeEntry| -> Option<Workspace> {
+                let p = PathBuf::from(&entry.path);
+                let p = crate::paths::canonicalize(&p).unwrap_or(p);
+                if !p.exists() {
+                    return None;
+                }
+                let is_main = p == root;
+                let managed = p.parent().map(|parent| parent == managed_root).unwrap_or(false);
+                let v2 = git::run(&p, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal", "--"])
+                    .ok()
+                    .map(|s| git::parse_status_v2(&s));
+                let branch = entry.branch.clone().or_else(|| v2.as_ref().and_then(|s| s.branch.clone()));
+                let head = entry.head.clone().or_else(|| v2.as_ref().and_then(|s| s.head.clone()));
+                let changed = v2.as_ref().map(|s| s.changed).unwrap_or(0);
+                let (additions, deletions) = if changed > 0 { shortstat(&p) } else { (0, 0) };
+                let (branch_additions, branch_deletions) = match context.base() {
+                    Some(base) if !is_main => branch_shortstat(&p, base),
+                    _ => (0, 0),
+                };
+                let placeholder = !is_main && branch.as_deref().is_some_and(placeholder_branch);
+                let (ahead, behind) = if let Some(ab) = v2.as_ref().and_then(|s| s.ab) {
+                    ab
+                } else if v2.as_ref().is_some_and(|s| s.upstream.is_some()) {
+                    (0, 0)
+                } else if let Some(b) = branch.as_deref() {
+                    let remote_ref = format!("refs/remotes/origin/{b}");
+                    if head.is_some() && origin_refs.contains(&remote_ref) {
+                        git::run(&p, &["rev-list", "--left-right", "--count", "--end-of-options", &format!("HEAD...{remote_ref}"), "--"])
+                            .ok()
+                            .and_then(|s| git::parse_upstream_counts(&s))
+                            .unwrap_or((0, 0))
+                    } else {
+                        (0, 0)
+                    }
+                } else {
+                    (0, 0)
+                };
+                let state = if is_main {
+                    if changed > 0 { crate::landed::State::Uncommitted } else { crate::landed::State::Clean }
+                } else {
+                    crate::landed::check(&root, &p, crate::landed::Fetch::Skip).state()
+                };
+                Some(Workspace {
+                    name: if is_main {
+                        project_name.clone()
+                    } else {
+                        p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| entry.path.clone())
+                    },
+                    path: p.to_string_lossy().into_owned(),
+                    unpushed: if head.is_some() { unpushed(&p, branch.as_deref()) } else { 0 },
+                    head,
+                    ahead,
+                    behind,
+                    branch,
+                    is_main,
+                    managed,
+                    state,
+                    uncommitted: changed,
+                    additions,
+                    deletions,
+                    branch_additions,
+                    branch_deletions,
+                    placeholder,
+                })
+            };
+
+            let workers = entries.len().min(4);
+            let mut out: Vec<Workspace> = if workers <= 1 {
+                entries.iter().filter_map(inspect_one).collect()
+            } else {
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let results: Vec<std::sync::Mutex<Option<Workspace>>> = (0..entries.len()).map(|_| std::sync::Mutex::new(None)).collect();
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        scope.spawn(|| crate::git_limiter::with_lane(LIST_LANE, || {
+                            loop {
+                                let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if idx >= entries.len() {
+                                    break;
+                                }
+                                if let Some(ws) = inspect_one(&entries[idx]) {
+                                    *results[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(ws);
+                                }
+                            }
+                        }));
+                    }
+                });
+                results.into_iter().filter_map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+            };
+            out.sort_by_key(|w| (!w.is_main, !w.managed));
+            Ok(out)
+        })
+    }
+
+    #[test]
+    fn optimized_list_and_find_by_path_match_reference_and_skip_redundant_git_spawns() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let base_dir = crate::paths::canonicalize(tmp.path()).unwrap();
+        let remote = base_dir.join("origin.git");
+        let repo = base_dir.join("project");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+
+        sh(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        sh(&repo, &["config", "user.name", "Bench"]);
+        sh(&repo, &["config", "user.email", "bench@example.invalid"]);
+        std::fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-q", "-m", "initial"]);
+        sh(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        sh(&repo, &["push", "-q", "-u", "origin", "main"]);
+        sh(&repo, &["remote", "set-head", "origin", "main"]);
+
+        // 1. Clean worktree at origin/main.
+        let wt_clean = base_dir.join("wt-clean");
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat/clean", wt_clean.to_str().unwrap(), "main"]);
+
+        // 2. Committed & pushed branch with configured upstream.
+        let wt_pushed = base_dir.join("wt-pushed");
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat/pushed", wt_pushed.to_str().unwrap(), "main"]);
+        std::fs::write(wt_pushed.join("a.txt"), "one\ntwo\nthree\npushed\n").unwrap();
+        sh(&wt_pushed, &["commit", "-q", "-am", "pushed commit"]);
+        sh(&wt_pushed, &["push", "-q", "-u", "origin", "feat/pushed"]);
+
+        // 3. Committed & pushed branch WITHOUT configured upstream.
+        let wt_pushed_no_up = base_dir.join("wt-pushed-no-up");
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat/pushed-no-up", wt_pushed_no_up.to_str().unwrap(), "main"]);
+        std::fs::write(wt_pushed_no_up.join("a.txt"), "one\ntwo\nthree\nno-up\n").unwrap();
+        sh(&wt_pushed_no_up, &["commit", "-q", "-am", "pushed without upstream"]);
+        sh(&wt_pushed_no_up, &["push", "-q", "origin", "feat/pushed-no-up"]);
+
+        // 4. Committed & unpushed branch.
+        let wt_unpushed = base_dir.join("wt-unpushed");
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat/unpushed", wt_unpushed.to_str().unwrap(), "main"]);
+        std::fs::write(wt_unpushed.join("a.txt"), "one\ntwo\nthree\nunpushed\n").unwrap();
+        sh(&wt_unpushed, &["commit", "-q", "-am", "unpushed commit"]);
+
+        // 5. Dirty tracked worktree at origin/main.
+        let wt_dirty_main = base_dir.join("wt-dirty-main");
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat/dirty-main", wt_dirty_main.to_str().unwrap(), "main"]);
+        std::fs::write(wt_dirty_main.join("a.txt"), "one\ntwo\nchanged\nfour\n").unwrap();
+
+        // 6. Dirty worktree with commits + uncommitted edits.
+        let wt_dirty_branch = base_dir.join("wt-dirty-branch");
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat/dirty-branch", wt_dirty_branch.to_str().unwrap(), "main"]);
+        std::fs::write(wt_dirty_branch.join("a.txt"), "one\ntwo\nthree\ncommitted\n").unwrap();
+        sh(&wt_dirty_branch, &["commit", "-q", "-am", "committed change"]);
+        std::fs::write(wt_dirty_branch.join("a.txt"), "one\ntwo\nthree\ncommitted\nwip\n").unwrap();
+
+        // 7. Untracked-only worktree at origin/main.
+        let wt_untracked = base_dir.join("wt-untracked");
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat/untracked", wt_untracked.to_str().unwrap(), "main"]);
+        std::fs::write(wt_untracked.join("notes.txt"), "hello\n").unwrap();
+
+        // 8. Detached HEAD worktree.
+        let wt_detached = base_dir.join("wt-detached");
+        sh(&repo, &["worktree", "add", "-q", "--detach", wt_detached.to_str().unwrap(), "main"]);
+
+        // 9. Unpushed branch whose tip is pointed to by an annotated tag -> unpushed == 0.
+        let wt_tagged = base_dir.join("wt-tagged");
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat/tagged", wt_tagged.to_str().unwrap(), "main"]);
+        std::fs::write(wt_tagged.join("tag.txt"), "tagged\n").unwrap();
+        sh(&wt_tagged, &["add", "tag.txt"]);
+        sh(&wt_tagged, &["commit", "-q", "-m", "tagged commit"]);
+        sh(&wt_tagged, &["tag", "-a", "v1.0", "-m", "release v1.0"]);
+
+        // 10. Unpushed branch sharing tip commit with another local branch -> unpushed == 0.
+        let wt_shared = base_dir.join("wt-shared");
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat/shared", wt_shared.to_str().unwrap(), "main"]);
+        std::fs::write(wt_shared.join("shared.txt"), "shared\n").unwrap();
+        sh(&wt_shared, &["add", "shared.txt"]);
+        sh(&wt_shared, &["commit", "-q", "-m", "shared commit"]);
+        sh(&wt_shared, &["branch", "feat/shared-alias"]);
+
+        // 11. Self-tracking branch (`remote = .`, `merge = refs/heads/self-track`) -> unpushed MUST stay 1.
+        let wt_self_track = base_dir.join("wt-self-track");
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat/self-track", wt_self_track.to_str().unwrap(), "main"]);
+        std::fs::write(wt_self_track.join("self.txt"), "self\n").unwrap();
+        sh(&wt_self_track, &["add", "self.txt"]);
+        sh(&wt_self_track, &["commit", "-q", "-m", "self tracked commit"]);
+        sh(&wt_self_track, &["config", "branch.feat/self-track.remote", "."]);
+        sh(&wt_self_track, &["config", "branch.feat/self-track.merge", "refs/heads/feat/self-track"]);
+
+        // 12. Squash-merged/landed worktree (after remote main advances and is fetched).
+        let wt_merged = base_dir.join("wt-merged");
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat/merged", wt_merged.to_str().unwrap(), "main"]);
+        std::fs::write(wt_merged.join("merged.txt"), "landed\n").unwrap();
+        sh(&wt_merged, &["add", "merged.txt"]);
+        sh(&wt_merged, &["commit", "-q", "-m", "part 1"]);
+        std::fs::write(wt_merged.join("merged.txt"), "landed\npart 2\n").unwrap();
+        sh(&wt_merged, &["commit", "-q", "-am", "part 2"]);
+        sh(&wt_merged, &["push", "-q", "-u", "origin", "feat/merged"]);
+        let other = base_dir.join("other-clone");
+        sh(&base_dir, &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
+        sh(&other, &["config", "user.name", "Other"]);
+        sh(&other, &["config", "user.email", "other@example.invalid"]);
+        sh(&other, &["merge", "-q", "--squash", "origin/feat/merged"]);
+        sh(&other, &["commit", "-q", "-m", "squash feat/merged"]);
+        sh(&other, &["push", "-q", "origin", "main"]);
+        sh(&repo, &["fetch", "-q", "origin", "main"]);
+        sh(&repo, &["merge", "-q", "--ff-only", "origin/main"]);
+        // Advance wt_clean so it stays at the latest origin/main for the spawn-count check below.
+        sh(&wt_clean, &["reset", "-q", "--hard", "origin/main"]);
+
+        // Compare optimized list() against the legacy reference implementation (field-for-field).
+        let expected = list_legacy_reference(&repo).unwrap();
+        let actual_cold = list(&repo).unwrap();
+        let actual_warm = list(&repo).unwrap();
+
+        let sort_by_path = |mut v: Vec<Workspace>| {
+            v.sort_by(|a, b| a.path.cmp(&b.path));
+            v
+        };
+        let expected_sorted = sort_by_path(expected);
+        let cold_sorted = sort_by_path(actual_cold);
+        let warm_sorted = sort_by_path(actual_warm);
+        assert_eq!(cold_sorted, expected_sorted, "cold optimized list() must match legacy reference exactly");
+        assert_eq!(warm_sorted, expected_sorted, "warm optimized list() must match legacy reference exactly");
+
+        // Verify key semantic assertions on edge cases.
+        let by_branch = |name: &str| warm_sorted.iter().find(|w| w.branch.as_deref() == Some(name)).unwrap();
+        assert_eq!(by_branch("feat/tagged").unpushed, 0, "annotated tag marks commit as not unpushed");
+        assert_eq!(by_branch("feat/shared").unpushed, 0, "another local branch at same OID marks commit as not unpushed");
+        assert_eq!(by_branch("feat/self-track").unpushed, 1, "self-tracking branch must still report unpushed commit");
+        assert_eq!(by_branch("feat/merged").state, crate::landed::State::Merged);
+        assert_eq!(by_branch("feat/untracked").uncommitted, 1);
+        assert_eq!((by_branch("feat/untracked").additions, by_branch("feat/untracked").deletions), (0, 0));
+
+        // Verify find_by_path() matches list() for EVERY checkout and never spawns git in siblings.
+        for expected_ws in &expected_sorted {
+            let wt_path = PathBuf::from(&expected_ws.path);
+            let rec = git::TestCallRecorder::new(&base_dir);
+            let found = find_by_path(&repo, &wt_path).unwrap().unwrap();
+            let calls = rec.calls();
+            assert_eq!(found, *expected_ws, "find_by_path mismatch for {}", expected_ws.path);
+            for (cwd, args) in &calls {
+                assert!(
+                    *cwd == repo || *cwd == wt_path,
+                    "find_by_path({wt_path:?}) must never spawn git in sibling {cwd:?} (args: {args:?})"
+                );
+            }
+        }
+
+        // Verify git spawn elimination on clean/pushed worktrees (no stash in repo yet).
+        let rec = git::TestCallRecorder::new(&base_dir);
+        let _ = list(&repo).unwrap();
+        let calls = rec.calls();
+        let calls_in = |dir: &Path| -> Vec<Vec<String>> {
+            calls.iter().filter(|(cwd, _)| cwd == dir).map(|(_, args)| args.clone()).collect()
+        };
+        let has_cmd = |list: &[Vec<String>], sub: &str, needle: &str| {
+            list.iter().any(|args| args.first().map(String::as_str) == Some(sub) && args.iter().any(|a| a.contains(needle)))
+        };
+
+        // Prologue skips `worktree list`, `symbolic-ref`, `remote`, and `stash list` when no stashes exist.
+        let root_calls = calls_in(&repo);
+        assert!(!has_cmd(&root_calls, "worktree", "list"), "standard repo skips git worktree list: {root_calls:?}");
+        assert!(!has_cmd(&root_calls, "symbolic-ref", "origin/HEAD"), "for-each-ref supplies origin/HEAD: {root_calls:?}");
+        assert!(!has_cmd(&root_calls, "stash", "list"), "no refs/stash skips git stash list: {root_calls:?}");
+
+        // Clean worktree at origin/main skips both `diff --merge-base` and `rev-list` unpushed.
+        let clean_calls = calls_in(&wt_clean);
+        assert_eq!(clean_calls.len(), 1, "clean worktree at base_sha should run only git status: {clean_calls:?}");
+        assert_eq!(clean_calls[0].first().map(String::as_str), Some("status"));
+
+        // Warm pushed worktree skips both `diff --merge-base` and `rev-list` unpushed.
+        let pushed_calls = calls_in(&wt_pushed);
+        assert_eq!(pushed_calls.len(), 1, "warm pushed worktree should run only git status: {pushed_calls:?}");
+
+        // Pushed without configured upstream at same OID skips both `rev-list --left-right` and `unpushed`.
+        let pushed_no_up_calls = calls_in(&wt_pushed_no_up);
+        assert_eq!(pushed_no_up_calls.len(), 1, "warm pushed-no-upstream worktree at same OID should run only git status: {pushed_no_up_calls:?}");
+
+        // Now add a stash on wt_clean and verify `refs/stash` triggers `stash list` and reports Uncommitted!
+        std::fs::write(wt_clean.join("a.txt"), "stashed edit\n").unwrap();
+        sh(&wt_clean, &["stash", "push", "-q", "-m", "wip"]);
+        let with_stash_expected = list_legacy_reference(&repo).unwrap();
+        let with_stash_actual = list(&repo).unwrap();
+        assert_eq!(sort_by_path(with_stash_actual), sort_by_path(with_stash_expected));
+        assert_eq!(
+            find_by_path(&repo, &wt_clean).unwrap().unwrap().state,
+            crate::landed::State::Uncommitted,
+            "stash on branch must still report State::Uncommitted"
+        );
+    }
+
+    /// Real Rust before/after benchmark on temporary Git repos with N = 10, 100, and 200
+    /// worktrees matching `/tmp/10wh-background/bench_workspaces.py`.
+    /// Run with: `(cd src-tauri && CARGO_BUILD_BUILD_DIR=target cargo test --locked --lib -- workspaces::tests::bench_workspaces_turn_end_and_full_list --ignored --nocapture)`
+    #[test]
+    #[ignore]
+    fn bench_workspaces_turn_end_and_full_list() {
+        use std::time::Instant;
+
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let base_dir = crate::paths::canonicalize(tmp.path()).unwrap();
+
+        for &n in &[10usize, 100usize, 200usize] {
+            let remote = base_dir.join(format!("origin-{n}.git"));
+            let repo = base_dir.join(format!("repo-{n}"));
+            std::fs::create_dir_all(&remote).unwrap();
+            std::fs::create_dir_all(&repo).unwrap();
+
+            sh(&remote, &["init", "-q", "--bare", "-b", "main"]);
+            sh(&repo, &["init", "-q", "-b", "main"]);
+            sh(&repo, &["config", "user.name", "Bench"]);
+            sh(&repo, &["config", "user.email", "bench@example.invalid"]);
+            for d in 0..8 {
+                let ddir = repo.join(format!("pkg{d}"));
+                std::fs::create_dir_all(&ddir).unwrap();
+                for f in 0..10 {
+                    let body: String = (0..40).map(|i| format!("export const v_{d}_{f}_{i} = {i};\n")).collect();
+                    std::fs::write(ddir.join(format!("mod{f}.ts")), body).unwrap();
+                }
+            }
+            sh(&repo, &["add", "."]);
+            sh(&repo, &["commit", "-q", "-m", "initial commit"]);
+            sh(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+            sh(&repo, &["push", "-q", "-u", "origin", "main"]);
+            sh(&repo, &["remote", "set-head", "origin", "main"]);
+
+            let wt_root = repo.join(".raccoon").join("worktrees");
+            std::fs::create_dir_all(&wt_root).unwrap();
+            let mut worktrees = Vec::with_capacity(n);
+            for i in 0..n {
+                let name = format!("wt-{i:03}");
+                let branch = format!("feat/{name}");
+                let wt_path = wt_root.join(&name);
+                sh(&repo, &["worktree", "add", "-q", "-b", &branch, wt_path.to_str().unwrap(), "main"]);
+                let kind = i % 20;
+                if kind < 10 {
+                    // clean at main
+                } else if kind < 15 {
+                    let mut s = std::fs::read_to_string(wt_path.join("pkg0/mod0.ts")).unwrap();
+                    s.push_str(&format!("// change {i}\n"));
+                    std::fs::write(wt_path.join("pkg0/mod0.ts"), s).unwrap();
+                    sh(&wt_path, &["commit", "-q", "-am", &format!("feat {i}")]);
+                    sh(&wt_path, &["push", "-q", "-u", "origin", &branch]);
+                } else if kind < 18 {
+                    let mut s = std::fs::read_to_string(wt_path.join("pkg1/mod1.ts")).unwrap();
+                    s.push_str(&format!("// unpushed {i}\n"));
+                    std::fs::write(wt_path.join("pkg1/mod1.ts"), s).unwrap();
+                    sh(&wt_path, &["commit", "-q", "-am", &format!("wip {i}")]);
+                } else {
+                    let mut s = std::fs::read_to_string(wt_path.join("pkg2/mod2.ts")).unwrap();
+                    s.push_str(&format!("// dirty {i}\n"));
+                    std::fs::write(wt_path.join("pkg2/mod2.ts"), s).unwrap();
+                }
+                worktrees.push(wt_path);
+            }
+
+            // Warm merged_cache first so "warm" legacy and "warm" optimized compare apples to apples.
+            let _ = list(&repo).unwrap();
+            // Clear branch_shortstat_cache for cold full-list measurement.
+            branch_shortstat_cache().lock().unwrap().clear();
+
+            // Measure BEFORE: legacy full workspaces::list() (what turn-end AND full list ran previously).
+            // Note: list_legacy_reference uses landed::state_in_list (warm merged_cache) in the hot path below.
+            let rec_before = git::TestCallRecorder::new(&repo);
+            let t0 = Instant::now();
+            let before_ws = {
+                let root = crate::paths::canonicalize(&repo).unwrap();
+                let managed_root = crate::paths::canonicalize(git::worktree_root(&repo)).unwrap();
+                assert!(git::is_repo(&root));
+                let entries = git::list_worktrees_detailed(&repo).unwrap();
+                let project_name = crate::store::projects::project_name(&root.to_string_lossy());
+                crate::git_limiter::with_lane(LIST_LANE, || {
+                    let (base, _, _) = crate::landed::base_for(&root, crate::landed::Fetch::Skip);
+                    let _ = base.as_deref().and_then(|b| git::run(&root, &["rev-parse", "--verify", "--quiet", &format!("{b}^{{commit}}")]).ok());
+                    let _ = git::run(&root, &["stash", "list", "--format=%gs"]).ok();
+                    let context = crate::landed::list_context(&root);
+                    let origin_refs: std::collections::HashSet<String> = git::run(&root, &["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"])
+                        .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+                        .unwrap_or_default();
+                    let next = std::sync::atomic::AtomicUsize::new(0);
+                    let results: Vec<std::sync::Mutex<Option<Workspace>>> = (0..entries.len()).map(|_| std::sync::Mutex::new(None)).collect();
+                    std::thread::scope(|scope| {
+                        for _ in 0..entries.len().min(4) {
+                            scope.spawn(|| crate::git_limiter::with_lane(LIST_LANE, || {
+                                loop {
+                                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    if idx >= entries.len() { break; }
+                                    let entry = &entries[idx];
+                                    let p = crate::paths::canonicalize(Path::new(&entry.path)).unwrap_or_else(|_| PathBuf::from(&entry.path));
+                                    let is_main = p == root;
+                                    let managed = p.parent().map(|parent| parent == managed_root).unwrap_or(false);
+                                    let v2 = git::run(&p, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal", "--"]).ok().map(|s| git::parse_status_v2(&s));
+                                    let branch = entry.branch.clone().or_else(|| v2.as_ref().and_then(|s| s.branch.clone()));
+                                    let head = entry.head.clone().or_else(|| v2.as_ref().and_then(|s| s.head.clone()));
+                                    let changed = v2.as_ref().map(|s| s.changed).unwrap_or(0);
+                                    let (additions, deletions) = if changed > 0 { shortstat(&p) } else { (0, 0) };
+                                    let (branch_additions, branch_deletions) = match context.base() { Some(b) if !is_main => branch_shortstat(&p, b), _ => (0, 0) };
+                                    let placeholder = !is_main && branch.as_deref().is_some_and(placeholder_branch);
+                                    let (ahead, behind) = if let Some(ab) = v2.as_ref().and_then(|s| s.ab) { ab } else if v2.as_ref().is_some_and(|s| s.upstream.is_some()) { (0, 0) } else if let Some(b) = branch.as_deref() {
+                                        let remote_ref = format!("refs/remotes/origin/{b}");
+                                        if head.is_some() && origin_refs.contains(&remote_ref) {
+                                            git::run(&p, &["rev-list", "--left-right", "--count", "--end-of-options", &format!("HEAD...{remote_ref}"), "--"]).ok().and_then(|s| git::parse_upstream_counts(&s)).unwrap_or((0, 0))
+                                        } else { (0, 0) }
+                                    } else { (0, 0) };
+                                    let state = if is_main { if changed > 0 { crate::landed::State::Uncommitted } else { crate::landed::State::Clean } } else { crate::landed::state_in_list(&context, &p, branch.as_deref(), head.as_deref(), changed) };
+                                    let ws = Workspace {
+                                        name: if is_main { project_name.clone() } else { p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() },
+                                        path: p.to_string_lossy().into_owned(),
+                                        unpushed: if head.is_some() { unpushed(&p, branch.as_deref()) } else { 0 },
+                                        head, ahead, behind, branch, is_main, managed, state, uncommitted: changed, additions, deletions, branch_additions, branch_deletions, placeholder,
+                                    };
+                                    *results[idx].lock().unwrap() = Some(ws);
+                                }
+                            }));
+                        }
+                    });
+                    let mut out: Vec<Workspace> = results.into_iter().filter_map(|s| s.into_inner().unwrap()).collect();
+                    out.sort_by_key(|w| (!w.is_main, !w.managed));
+                    out
+                })
+            };
+            let before_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let before_spawns = rec_before.calls().len();
+            drop(rec_before);
+
+            // Measure AFTER Part 2 (cold branch_shortstat cache): full workspaces::list().
+            let rec_after_cold = git::TestCallRecorder::new(&repo);
+            let t1 = Instant::now();
+            let after_cold_ws = list(&repo).unwrap();
+            let after_cold_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            let after_cold_spawns = rec_after_cold.calls().len();
+            drop(rec_after_cold);
+
+            // Measure AFTER Part 2 (warm cache): full workspaces::list().
+            let rec_after_warm = git::TestCallRecorder::new(&repo);
+            let t2 = Instant::now();
+            let after_warm_ws = list(&repo).unwrap();
+            let after_warm_ms = t2.elapsed().as_secs_f64() * 1000.0;
+            let after_warm_spawns = rec_after_warm.calls().len();
+            drop(rec_after_warm);
+
+            // Measure AFTER Part 1: scoped turn-end refresh on a dirty worktree.
+            let target = worktrees.last().unwrap();
+            let rec_one = git::TestCallRecorder::new(&repo);
+            let t3 = Instant::now();
+            let one_ws = crate::git_limiter::with_lane(LIST_LANE, || find_by_path(&repo, target).unwrap()).unwrap();
+            let one_ms = t3.elapsed().as_secs_f64() * 1000.0;
+            let one_spawns = rec_one.calls().len();
+            drop(rec_one);
+
+            // Assert exact parity on the benchmark repo too.
+            let sort_by_path = |mut v: Vec<Workspace>| { v.sort_by(|a, b| a.path.cmp(&b.path)); v };
+            let b_sorted = sort_by_path(before_ws);
+            assert_eq!(sort_by_path(after_cold_ws), b_sorted);
+            assert_eq!(sort_by_path(after_warm_ws), b_sorted);
+            assert_eq!(one_ws, *b_sorted.iter().find(|w| Path::new(&w.path) == target.as_path()).unwrap());
+
+            println!("BENCH N={n:3} ({} checkouts):", n + 1);
+            println!("  BEFORE full list (warm merged):  {before_spawns:4} git spawns | {before_ms:8.1} ms");
+            println!("  AFTER  full list (cold stat):    {after_cold_spawns:4} git spawns | {after_cold_ms:8.1} ms  ({:.2}x spawns, {:.2}x ms)", before_spawns as f64 / after_cold_spawns as f64, before_ms / after_cold_ms);
+            println!("  AFTER  full list (warm cache):   {after_warm_spawns:4} git spawns | {after_warm_ms:8.1} ms  ({:.2}x spawns, {:.2}x ms)", before_spawns as f64 / after_warm_spawns as f64, before_ms / after_warm_ms);
+            println!("  AFTER  turn-end find_by_path:    {one_spawns:4} git spawns | {one_ms:8.1} ms  ({:.1}x spawns, {:.1}x ms)", before_spawns as f64 / one_spawns as f64, before_ms / one_ms);
         }
     }
 }

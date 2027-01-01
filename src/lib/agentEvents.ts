@@ -1353,10 +1353,13 @@ export function setTabStatus(sessionId: string, tabId: string, status: TabStatus
   if (session && tab && prev !== status) noteStatusChange(session, { ...tab, status }, prev, status);
   // Once a turn ends the agent may have titled the conversation: it takes that name while it has a made-up one.
   if (session && prev === "in_progress" && status !== "in_progress") void Promise.resolve().then(() => api.adoptAgentTitle(session.id)).catch(() => {});
-  // A turn may have switched branches or committed: the checkouts are read again once it ends.
+  // A turn may have switched branches or committed: its checkout is read again once it ends.
   if (session && prev === "in_progress" && status !== "in_progress" && session.kind !== "quick") {
-    void sessionStore.refreshWorkspaces(session.projectPath);
-    if (session.link && session.link.path !== session.projectPath) void sessionStore.refreshWorkspaces(session.link.path);
+    if (session.cwd) void sessionStore.refreshWorkspace(session.projectPath, session.cwd);
+    else void sessionStore.refreshWorkspaces(session.projectPath);
+    if (session.link && session.link.path !== session.projectPath) {
+      void sessionStore.refreshWorkspace(session.link.path, session.link.path);
+    }
   }
 }
 

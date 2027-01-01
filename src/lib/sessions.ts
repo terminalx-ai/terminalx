@@ -483,6 +483,9 @@ const workspaceRefreshVersions = new Map<string, number>();
 /** The newest list being read for each project, and the one read that follows it when it was asked for meanwhile. */
 const workspaceReads = new Map<string, Promise<void>>();
 const workspaceFollowUps = new Map<string, Promise<void>>();
+const singleWorkspaceRefreshVersions = new Map<string, number>();
+const singleWorkspaceReads = new Map<string, Promise<void>>();
+const singleWorkspaceFollowUps = new Map<string, Promise<void>>();
 // Backfill can publish while the first list is being read. Subscribe first,
 // retaining message activity until initialization supplies the session rows.
 const initialMessageTimes = new Map<string, Pick<SessionEntry, "lastMessageAt" | "hasMessages">>();
@@ -1457,9 +1460,8 @@ export function clearNewSessionPreset() {
 
 /**
  * Read a project's workspaces again. Each read asks Git about every worktree,
- * and every turn that ends asks for one, so asks made while one is running
- * share a single read after it. The promise ends with a read that began after
- * the ask.
+ * so asks made while one is running share a single read after it. The promise
+ * ends with a read that began after the ask.
  */
 export function refreshWorkspaces(projectPath: string): Promise<void> {
   if (!workspaceReads.has(projectPath)) return readWorkspacesNow(projectPath);
@@ -1473,6 +1475,99 @@ export function refreshWorkspaces(projectPath: string): Promise<void> {
     workspaceFollowUps.set(projectPath, next);
   }
   return next;
+}
+
+function workspaceKey(projectPath: string, path: string): string {
+  return `${projectPath}\0${path}`;
+}
+
+/**
+ * Read a single workspace again and patch its entry in the cached project list,
+ * avoiding a full-project scan of every sibling worktree when a single turn
+ * ends. Falls back to `refreshWorkspaces(projectPath)` when the project list
+ * has not been loaded yet, when `path` is not in the cached list, when the
+ * worktree disappeared on disk, or when the single-workspace command fails.
+ */
+export function refreshWorkspace(projectPath: string, path: string): Promise<void> {
+  if (!Object.hasOwn(state.workspaces, projectPath) || !isKnownWorkspacePath(projectPath, path)) {
+    return refreshWorkspaces(projectPath);
+  }
+  const key = workspaceKey(projectPath, path);
+  if (!singleWorkspaceReads.has(key)) return readSingleWorkspaceNow(projectPath, path, key);
+  let next = singleWorkspaceFollowUps.get(key);
+  if (!next) {
+    next = (async () => {
+      for (let running = singleWorkspaceReads.get(key); running; running = singleWorkspaceReads.get(key)) await running;
+      singleWorkspaceFollowUps.delete(key);
+      if (!Object.hasOwn(state.workspaces, projectPath) || !isKnownWorkspacePath(projectPath, path)) {
+        await refreshWorkspaces(projectPath);
+        return;
+      }
+      await readSingleWorkspaceNow(projectPath, path, key);
+    })();
+    singleWorkspaceFollowUps.set(key, next);
+  }
+  return next;
+}
+
+function readSingleWorkspaceNow(projectPath: string, path: string, key: string): Promise<void> {
+  const read = readSingleWorkspace(projectPath, path, key).finally(() => {
+    if (singleWorkspaceReads.get(key) === read) singleWorkspaceReads.delete(key);
+  });
+  singleWorkspaceReads.set(key, read);
+  return read;
+}
+
+async function readSingleWorkspace(projectPath: string, path: string, key: string) {
+  let waitedForFull = false;
+  for (let running = workspaceReads.get(projectPath); running; running = workspaceReads.get(projectPath)) {
+    waitedForFull = true;
+    await running;
+  }
+  if (!Object.hasOwn(state.workspaces, projectPath)) {
+    await refreshWorkspaces(projectPath);
+    return;
+  }
+  if (!isKnownWorkspacePath(projectPath, path)) {
+    if (!waitedForFull) await refreshWorkspaces(projectPath);
+    return;
+  }
+  const listVersion = workspaceRefreshVersions.get(projectPath) ?? 0;
+  const version = (singleWorkspaceRefreshVersions.get(key) ?? 0) + 1;
+  singleWorkspaceRefreshVersions.set(key, version);
+  try {
+    const updated = await api.getWorkspace(projectPath, path);
+    if (
+      workspaceRefreshVersions.get(projectPath) !== listVersion ||
+      singleWorkspaceRefreshVersions.get(key) !== version
+    ) {
+      return;
+    }
+    if (!updated) {
+      await refreshWorkspaces(projectPath);
+      return;
+    }
+    const current = state.workspaces[projectPath];
+    if (!current) {
+      await refreshWorkspaces(projectPath);
+      return;
+    }
+    const idx = current.findIndex((w) => w.path === path || w.path === updated.path);
+    if (idx === -1) {
+      await refreshWorkspaces(projectPath);
+      return;
+    }
+    const next = current.slice();
+    next[idx] = updated;
+    set({ workspaces: { ...state.workspaces, [projectPath]: next } });
+  } catch {
+    if (
+      workspaceRefreshVersions.get(projectPath) === listVersion &&
+      singleWorkspaceRefreshVersions.get(key) === version
+    ) {
+      await refreshWorkspaces(projectPath);
+    }
+  }
 }
 
 /** Without waiting for a read that is running: a workspace was removed, restored or renamed, and the list shows it at once. */
