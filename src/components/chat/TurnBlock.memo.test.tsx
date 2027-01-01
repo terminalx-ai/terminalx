@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { buildTranscript, type ToolCall, type Turn } from "@/lib/transcript";
+import { buildTranscript, TranscriptReducer, type ToolCall, type Turn } from "@/lib/transcript";
 import type { StreamBlock } from "@/lib/agentEvents";
+import type { AgentEvent } from "@/types/events";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { TurnBlock } from "./TurnBlock";
 
@@ -56,4 +57,77 @@ it("keeps completed shell rows memoized across live deltas and updates only a re
   const changed = calls.map((call, i) => i === 50 ? { ...call, result: { text: "/new", isError: false } } : call);
   view.rerender(draw(withCalls(changed), 61));
   expect(renderCall).toHaveBeenCalledExactlyOnceWith("shell-50");
+});
+
+it("does not re-render completed ToolCallRow entries when new tool calls start and complete in a live TranscriptReducer turn", () => {
+  setPrefs({ foldToolCalls: false });
+  const reducer = new TranscriptReducer();
+  let seq = 1;
+  const push = (payload: AgentEvent["payload"]) => {
+    reducer.push({
+      id: `ev-${seq}`,
+      harness: "claude",
+      sessionId: "s1",
+      tabId: "t1",
+      seq: seq++,
+      ts: new Date(Date.UTC(2026, 11, 1) + seq * 500).toISOString(),
+      payload,
+    });
+  };
+
+  push({ type: "user_message", text: "Run checks", queued: false });
+  const names = ["Read", "Grep", "Edit", "Bash"];
+  const settledCount = 25;
+  for (let i = 0; i < settledCount; i++) {
+    const callId = `settled-${i}`;
+    const name = names[i % names.length];
+    push({
+      type: "tool_call_started",
+      callId,
+      name,
+      toolType: name === "Bash" ? "shell" : "other",
+      input: name === "Bash" ? { command: `echo ${i}` } : { file_path: `src/f${i}.ts` },
+    });
+    push({
+      type: "tool_call_completed",
+      callId,
+      result: { text: `ok ${i}`, isError: false },
+    });
+  }
+
+  let snap = reducer.snapshot(true);
+  const view = render(<TurnBlock sessionId="s1" turn={snap.turns[0]} stream={[]} working progressing />);
+  expect(renderCall).toHaveBeenCalledTimes(settledCount);
+  renderCall.mockClear();
+
+  for (let i = 0; i < 5; i++) {
+    const callId = `live-${i}`;
+    const name = names[(settledCount + i) % names.length];
+    push({
+      type: "tool_call_started",
+      callId,
+      name,
+      toolType: name === "Bash" ? "shell" : "other",
+      input: name === "Bash" ? { command: `echo live-${i}` } : { file_path: `src/live-${i}.ts` },
+    });
+    snap = reducer.snapshot(true);
+    view.rerender(<TurnBlock sessionId="s1" turn={snap.turns[0]} stream={[]} working progressing />);
+
+    push({
+      type: "tool_call_completed",
+      callId,
+      result: { text: `done ${i}`, isError: false },
+    });
+    snap = reducer.snapshot(true);
+    view.rerender(<TurnBlock sessionId="s1" turn={snap.turns[0]} stream={[]} working progressing />);
+  }
+
+  expect(renderCall).toHaveBeenCalledTimes(10);
+  expect(renderCall.mock.calls.map(([id]) => id)).toEqual([
+    "live-0", "live-0",
+    "live-1", "live-1",
+    "live-2", "live-2",
+    "live-3", "live-3",
+    "live-4", "live-4",
+  ]);
 });
