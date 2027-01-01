@@ -553,3 +553,99 @@ describe("a session with an Autopilot pipeline", () => {
     expect(one(mixed)).toMatchObject({ needsYou: true, liveStatus: "needs_attention" });
   });
 });
+
+describe("chatRows multi-tab parity and 3,000-session scale", () => {
+  it("matches exact multi-tab status, tie-breaking, hidden swarm tabs, and per-tab timestamps", () => {
+    const swarmedMixed = session("mix-swarm", {
+      title: "Mixed swarm",
+      modified: "2026-11-07T10:00:00Z",
+      tabs: [
+        { id: "t-idle", harness: "claude", status: "idle", title: "Main", modified: "2026-11-07T10:00:00Z" },
+        { id: "t-worker", harness: "codex", status: "waiting", title: "@worker-1", swarmWorker: "worker-1", modified: "2026-11-07T10:05:00Z" },
+        { id: "t-work", harness: "codex", status: "in_progress", title: "Review", modified: "2026-11-07T09:30:00Z" },
+        { id: "t-ask", harness: "claude", status: "waiting", title: "Ask", modified: "2026-11-07T09:45:00Z" },
+      ],
+      rowStatus: {
+        tabs: [
+          { status: "idle" },
+          { status: "waiting", activity: "needs_permission" },
+          { status: "in_progress" },
+          { status: "waiting", activity: "needs_answer" },
+        ],
+        ...pr({ checks: "FAILURE" }),
+      },
+    });
+    const row = one(swarmedMixed);
+    // Visible tabs exclude @worker-1, so tap opens t-ask (highest urgency among visible tabs).
+    expect(row.tabs.map((t) => [t.id, t.status.status.id, t.status.mark, t.time])).toEqual([
+      ["t-idle", "no_changes", "idle", Date.parse("2026-11-07T10:00:00Z")],
+      ["t-work", "working", "working", Date.parse("2026-11-07T09:30:00Z")],
+      ["t-ask", "needs_answer", "answer", Date.parse("2026-11-07T09:45:00Z")],
+    ]);
+    expect(row.tabId).toBe("t-ask");
+    expect(row.status.status.id).toBe("needs_permission");
+    expect(row.needsYou).toBe(true);
+
+    // Equal-priority visible tabs keep the first matching tab id.
+    const tied = one(reported("tied", [
+      { status: "idle" },
+      { status: "in_progress" },
+      { status: "in_progress" },
+    ]));
+    expect(tied.tabId).toBe("tied-t1");
+
+    // Mismatched rowStatus.tabs length falls back to each tab's own status.
+    const mismatched = one(session("mismatch", {
+      tabs: [
+        { id: "m1", harness: "claude", status: "completed" },
+        { id: "m2", harness: "codex", status: "waiting" },
+      ],
+      rowStatus: { tabs: [{ status: "idle" }] },
+    }));
+    expect(mismatched.tabs.map((t) => [t.id, t.status.mark])).toEqual([["m1", "done"], ["m2", "answer"]]);
+    expect(mismatched.tabId).toBe("m2");
+  });
+
+  it("handles 3,000 mixed sessions accurately with Needs you ordered ahead of recent activity", () => {
+    const now = Date.parse("2026-11-07T12:00:00Z");
+    const sessions: SessionSummary[] = Array.from({ length: 3000 }, (_, i) => {
+      const mod = new Date(now - i * 60_000).toISOString();
+      if (i % 60 === 0) {
+        return reported(`s-${i}`, [{ status: "idle" }, { status: "waiting", activity: "needs_permission" }], {}, { modified: mod });
+      }
+      if (i % 15 === 0) {
+        return reported(`s-${i}`, [{ status: "completed" }, { status: "in_progress" }], {}, { modified: mod });
+      }
+      if (i % 6 === 0) {
+        return reported(`s-${i}`, [{ status: "completed" }], { ...pr({ checks: "FAILURE", number: 1000 + i }) }, { modified: mod });
+      }
+      return reported(`s-${i}`, [{ status: "idle" }, { status: "idle" }], { work: i % 2 === 0 ? "uncommitted" : "none" }, { modified: mod });
+    });
+
+    const rows = chatRows(sessions, "", now);
+    expect(rows).toHaveLength(3000);
+    const needsCount = rows.filter((r) => r.needsYou).length;
+    expect(needsCount).toBe(50);
+    // Every needsYou row precedes every non-needsYou row, each group sorted descending by time.
+    for (let i = 1; i < rows.length; i += 1) {
+      const prev = rows[i - 1]!;
+      const curr = rows[i]!;
+      if (prev.needsYou === curr.needsYou) {
+        expect(prev.time).toBeGreaterThanOrEqual(curr.time);
+      } else {
+        expect(prev.needsYou).toBe(true);
+        expect(curr.needsYou).toBe(false);
+      }
+    }
+    // Spot-check selected urgent tab ids across representative rows.
+    const permRow = rows.find((r) => r.key === "s-0")!;
+    expect(permRow.tabId).toBe("s-0-t1");
+    expect(permRow.status.status.id).toBe("needs_permission");
+    const workRow = rows.find((r) => r.key === "s-15")!;
+    expect(workRow.tabId).toBe("s-15-t1");
+    expect(workRow.tabs[0]!.status.mark).toBe("done");
+    expect(workRow.tabs[1]!.status.mark).toBe("working");
+    const prRow = rows.find((r) => r.key === "s-6")!;
+    expect(prRow.status.words).toBe("Checks failing · PR #1006");
+  });
+});
