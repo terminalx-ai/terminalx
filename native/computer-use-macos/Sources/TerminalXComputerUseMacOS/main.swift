@@ -12,6 +12,8 @@ private let providerName = "terminalx-computer-use-macos"
 // Why: read before anything else runs. Once the launcher dies this process is
 // re-parented to launchd, and a later getppid() would name the wrong process.
 private let helperLauncherPid: pid_t = getppid()
+private let helperProcessStartUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+private let helperNoPermissionSettle: Bool = CommandLine.arguments.contains("--no-settle")
 
 /// The helper bundle the drag tile may offer: the one TerminalX named with
 /// `--drag-source`, only if it is signed, intact, and runs exactly this
@@ -248,6 +250,12 @@ private struct CachedSnapshotEntry {
 }
 
 final class Provider {
+    private struct RecentRecovery {
+        let pid: pid_t
+        let windowId: CGWindowID?
+        let uptime: TimeInterval
+    }
+
     private var snapshots: [String: Snapshot] = [:]
     private var snapshotEntries: [CachedSnapshotEntry] = []
     private let trustMode: HelperTrustMode
@@ -255,8 +263,12 @@ final class Provider {
     private var owner: ComputerUseOwner?
     private var ownWindowsAllowedForTests = false
     private var ownAppAllowedBySetting = false
+    private var lastRecoveredWindow: RecentRecovery?
 
-    init(trustMode: HelperTrustMode, lock: NSLock? = nil) {
+    init(
+        trustMode: HelperTrustMode,
+        lock: NSLock? = nil
+    ) {
         self.trustMode = trustMode
         self.externalLock = lock
     }
@@ -273,12 +285,34 @@ final class Provider {
         }
     }
 
+    private func sleepOutsideProviderLock(microseconds: UInt32) {
+        guard microseconds > 0 else { return }
+        if let externalLock {
+            externalLock.unlock()
+            defer { externalLock.lock() }
+            _ = usleep(microseconds)
+        } else {
+            _ = usleep(microseconds)
+        }
+    }
+
     private func recoverWindow(
         _ app: AppDescriptor,
         windowId: CGWindowID? = nil,
         windowBounds: CGRect? = nil
     ) throws {
-        try recoverWindowImpl(
+        let now = ProcessInfo.processInfo.systemUptime
+        if let recent = lastRecoveredWindow,
+           recent.pid == app.pid,
+           now - recent.uptime < 0.25 {
+            if windowId == nil && windowBounds == nil {
+                return
+            }
+            if let windowId, recent.windowId == windowId {
+                return
+            }
+        }
+        let recoveredWindowId = try recoverWindowImpl(
             app,
             windowId: windowId,
             windowBounds: windowBounds,
@@ -286,6 +320,26 @@ final class Provider {
                 self.sleepOutsideProviderLock(milliseconds: ms)
             }
         )
+        lastRecoveredWindow = RecentRecovery(
+            pid: app.pid,
+            windowId: recoveredWindowId ?? windowId,
+            uptime: ProcessInfo.processInfo.systemUptime
+        )
+    }
+
+    func hideIndicator() {
+        runOnMainActor {
+            InBandTargetIndicatorController.shared.hide()
+        }
+    }
+
+    private func runOnMainActor<T: Sendable>(_ operation: @MainActor @escaping () -> T) -> T {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated { operation() }
+        }
+        return DispatchQueue.main.sync {
+            MainActor.assumeIsolated { operation() }
+        }
     }
 
     /// The authenticated peer: the app whose windows this helper never acts on.
@@ -326,6 +380,9 @@ final class Provider {
     }
 
     func handle(method: String, params: [String: JSONValue]) throws -> Any {
+        // Scope recoverWindow deduplication to a single RPC so subsequent RPCs
+        // always revalidate live window focus/minimized state.
+        lastRecoveredWindow = nil
         switch method {
         case "handshake":
             // Why: only the handshake, which the app sends itself and never
@@ -338,6 +395,19 @@ final class Provider {
             )
             ownAppAllowedBySetting = params["allowOwnApp"]?.bool == true
             return providerHandshake()
+        case "permissionStatus":
+            let snapshot = permissionStatusSnapshotSettled()
+            return [
+                "accessibility": snapshot.accessibilityGranted ? "granted" : "not-granted",
+                "screenshots": snapshot.screenshotsGranted ? "granted" : "not-granted",
+                "accessibilityGranted": snapshot.accessibilityGranted,
+                "screenshotsGranted": snapshot.screenshotsGranted,
+            ]
+        case "showIndicator":
+            return try handleShowIndicator(params: params)
+        case "hideIndicator":
+            hideIndicator()
+            return ["ok": true]
         case "listApps":
             return ["apps": listApps().map(renderListedApp)]
         case "listWindows":
@@ -367,12 +437,80 @@ final class Provider {
         }
     }
 
+    private func handleShowIndicator(params: [String: JSONValue]) throws -> [String: Any] {
+        let windowId = try requestedWindowId(params)
+        let cgRect: CGRect?
+        if params["x"] != nil || params["y"] != nil || params["width"] != nil || params["height"] != nil {
+            let x = try requiredNumber(params, "x")
+            let y = try requiredNumber(params, "y")
+            let width = try requiredNumber(params, "width")
+            let height = try requiredNumber(params, "height")
+            guard width > 0, height > 0 else {
+                throw ProviderError.coded("invalid_argument", "indicator width and height must be > 0")
+            }
+            cgRect = CGRect(x: x, y: y, width: width, height: height)
+        } else if windowId != nil {
+            cgRect = nil
+        } else {
+            throw ProviderError.coded("invalid_argument", "showIndicator requires windowId or x/y/width/height")
+        }
+        let timeoutMs: UInt64
+        if let rawTimeout = params["timeoutMs"]?.number {
+            guard rawTimeout.isFinite, rawTimeout >= 0, let parsed = boundedInteger(rawTimeout, as: UInt64.self) else {
+                throw ProviderError.coded("invalid_argument", "timeoutMs is out of range")
+            }
+            timeoutMs = parsed
+        } else {
+            timeoutMs = IndicatorOverlayArguments.defaultTimeoutMs
+        }
+        let rimWidth: CGFloat
+        if let rawRim = params["rimWidth"]?.number {
+            guard rawRim.isFinite, rawRim > 0 else {
+                throw ProviderError.coded("invalid_argument", "rimWidth must be > 0")
+            }
+            rimWidth = CGFloat(rawRim)
+        } else {
+            rimWidth = IndicatorOverlayArguments.defaultRimWidth
+        }
+        let cornerRadius: CGFloat
+        if let rawRadius = params["cornerRadius"]?.number {
+            guard rawRadius.isFinite, rawRadius >= 0 else {
+                throw ProviderError.coded("invalid_argument", "cornerRadius must be >= 0")
+            }
+            cornerRadius = CGFloat(rawRadius)
+        } else {
+            cornerRadius = IndicatorOverlayArguments.defaultCornerRadius
+        }
+        let shown = runOnMainActor {
+            InBandTargetIndicatorController.shared.show(
+                cgRect: cgRect,
+                windowId: windowId,
+                timeoutMs: timeoutMs,
+                rimWidth: rimWidth,
+                cornerRadius: cornerRadius
+            )
+        }
+        return ["ok": true, "shown": shown]
+    }
+
     private func actionResult(params: [String: JSONValue], action runAction: () throws -> [String: Any]) throws -> [String: Any] {
         var action = try runAction()
+        if params["skipSnapshot"]?.bool == true {
+            return [
+                "snapshot": NSNull(),
+                "screenshot": NSNull(),
+                "screenshotStatus": ["state": "skipped", "reason": "skip_snapshot_flag"],
+                "action": action,
+            ]
+        }
+        var postParams = params
+        // The action already restored/focused the target window if requested;
+        // avoid a redundant third recoverWindow pass during the post-action snapshot.
+        postParams.removeValue(forKey: "restoreWindow")
         do {
-            return try renderActionResult(action: action, snapshot: observe(params: params))
-        } catch let error as ProviderError where (error.code == "window_not_found" || error.code == "window_stale") && hasRequestedWindowSelector(params) {
-            var fallbackParams = params
+            return try renderActionResult(action: action, snapshot: observe(params: postParams))
+        } catch let error as ProviderError where (error.code == "window_not_found" || error.code == "window_stale") && hasRequestedWindowSelector(postParams) {
+            var fallbackParams = postParams
             fallbackParams.removeValue(forKey: "windowId")
             fallbackParams.removeValue(forKey: "windowIndex")
             if action["verification"] == nil {
@@ -454,7 +592,10 @@ final class Provider {
         snapshots[namespacedSnapshotKey(namespace, canonicalWindowKey)] = cachedSnapshot
         storedKeys.append(namespacedSnapshotKey(namespace, canonicalWindowKey))
         if let windowIndex {
-            let canonicalWindowIndexKey = snapshotCanonicalWindowIndexKey(windowIndex)
+            let canonicalWindowIndexKey = ComputerSnapshotCachePolicy.canonicalWindowIndexKey(
+                pid: app.pid,
+                windowIndex: windowIndex
+            )
             if !isExplicitSnapshotNamespace(namespace) {
                 snapshots[canonicalWindowIndexKey.lowercased()] = cachedSnapshot
                 storedKeys.append(canonicalWindowIndexKey.lowercased())
@@ -554,19 +695,24 @@ final class Provider {
             return nil
         }
         if let targetWindowIndex = try requestedWindowIndex(params) {
-            let canonicalKey = snapshotCanonicalWindowIndexKey(targetWindowIndex)
-            if let cached = snapshots[namespacedSnapshotKey(namespace, canonicalKey)] {
-                return cached
-            }
-            if !isExplicitSnapshotNamespace(namespace), let cached = snapshots[canonicalKey.lowercased()] {
-                return cached
-            }
             let windowKey = snapshotWindowIndexKey(query.lowercased(), targetWindowIndex)
             if let cached = snapshots[namespacedSnapshotKey(namespace, windowKey)] {
                 return cached
             }
             if !isExplicitSnapshotNamespace(namespace), let cached = snapshots[windowKey] {
                 return cached
+            }
+            if let pid = parsePid(query.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                let canonicalKey = ComputerSnapshotCachePolicy.canonicalWindowIndexKey(
+                    pid: pid,
+                    windowIndex: targetWindowIndex
+                )
+                if let cached = snapshots[namespacedSnapshotKey(namespace, canonicalKey)] {
+                    return cached
+                }
+                if !isExplicitSnapshotNamespace(namespace), let cached = snapshots[canonicalKey.lowercased()] {
+                    return cached
+                }
             }
             return nil
         }
@@ -910,7 +1056,7 @@ final class Provider {
             titleHint: focusedTitle,
             windowId: windowId,
             windowIndex: windowIndex,
-            captureImage: canCaptureScreenshot
+            captureImage: false
         ) else {
             throw ProviderError.coded("window_not_found", "app '\(app.name)' has no on-screen window")
         }
@@ -918,6 +1064,17 @@ final class Provider {
             throw ProviderError.coded("window_not_found", "could not match accessibility window to requested window; run get-app-state again or retry without a window selector")
         }
         let title = stringAttribute(window, kAXTitleAttribute as String) ?? capture.title ?? app.name
+        // Overlap GPU-scaled ScreenCaptureKit capture + PNG encoding concurrently
+        // with the AX tree walk so screenshot wall-time delta is hidden behind DFS.
+        let screenshotFuture: AsyncScreenshotCapture? = if canCaptureScreenshot {
+            AsyncScreenshotCapture.start(
+                windowId: capture.windowId,
+                bounds: capture.bounds,
+                backingScale: backingScaleFactor(for: capture.bounds)
+            )
+        } else {
+            nil
+        }
         let renderer = TreeRenderer(
             windowBounds: capture.bounds,
             focused: focusedElement(appElement: appElement),
@@ -932,7 +1089,8 @@ final class Provider {
         } else {
             renderer.render(window)
         }
-        let screenshot = wantsScreenshot ? capture.screenshotPayload() : nil
+        let completedScreenshot = screenshotFuture?.wait()
+        let screenshot = wantsScreenshot ? completedScreenshot?.payload : nil
         let screenshotStatus: ScreenshotStatus = if screenshot != nil {
             .captured
         } else if includeScreenshot && protectedTarget {
@@ -956,7 +1114,7 @@ final class Provider {
             screenshot: screenshot,
             screenshotStatus: screenshotStatus,
             screenshotScale: screenshotScale(screenshot: screenshot, bounds: capture.bounds),
-            screenshotEngine: capture.image?.engine,
+            screenshotEngine: completedScreenshot?.engine,
             elements: renderer.records,
             truncated: renderer.truncated,
             maxDepthReached: renderer.maxDepthReached
@@ -1040,7 +1198,7 @@ final class Provider {
                count <= 1,
                button.hasAccessibilityAction,
                let actionName = try performClickAction(record: record, mouseButton: button) {
-                return actionMetadata(path: "accessibility", actionName: actionName)
+                return actionMetadata(path: "accessibility", actionName: actionName, targetWindowId: snapshot.windowId)
             }
             if let point = center(record.localFrame, in: snapshot.windowBounds) {
                 try Input.click(
@@ -1048,12 +1206,16 @@ final class Provider {
                     button: button,
                     count: count,
                     modifiers: modifiers,
-                    targetWindow: snapshot
+                    targetWindow: snapshot,
+                    pause: { [self] microseconds in
+                        self.sleepOutsideProviderLock(microseconds: microseconds)
+                    }
                 )
                 return actionMetadata(
                     path: "synthetic",
                     fallbackReason: "actionUnsupported",
-                    verification: unverifiedAction(reason: "synthetic_input")
+                    verification: unverifiedAction(reason: "synthetic_input"),
+                    targetWindowId: snapshot.windowId
                 )
             }
             throw ProviderError.coded("element_not_clickable", "element \(record.index) has no clickable frame")
@@ -1064,20 +1226,24 @@ final class Provider {
             button: button,
             count: count,
             modifiers: modifiers,
-            targetWindow: snapshot
+            targetWindow: snapshot,
+            pause: { [self] microseconds in
+                self.sleepOutsideProviderLock(microseconds: microseconds)
+            }
         )
         return actionMetadata(
             path: "synthetic",
-            verification: unverifiedAction(reason: "synthetic_input")
+            verification: unverifiedAction(reason: "synthetic_input"),
+            targetWindowId: snapshot.windowId
         )
     }
 
     private func performClickAction(record: ElementRecord, mouseButton: MouseButtonSelection) throws -> String? {
         if mouseButton == .right {
-            return performAction(record.element, "AXShowMenu") ? "AXShowMenu" : nil
+            return performAction(record.element, "AXShowMenu", knownActions: record.actions) ? "AXShowMenu" : nil
         }
         for action in ["AXPress", "AXConfirm", "AXOpen"] {
-            if performAction(record.element, action) {
+            if performAction(record.element, action, knownActions: record.actions) {
                 return action
             }
         }
@@ -1092,10 +1258,10 @@ final class Provider {
         guard let action else {
             throw ProviderError.coded("action_not_supported", "'\(requested)' is not a valid secondary action for element \(record.index)")
         }
-        guard performAction(record.element, action) else {
+        guard performAction(record.element, action, knownActions: record.actions) else {
             throw ProviderError.coded("accessibility_error", "AXUIElementPerformAction(\(action)) failed")
         }
-        return actionMetadata(path: "accessibility", actionName: action)
+        return actionMetadata(path: "accessibility", actionName: action, targetWindowId: snapshot.windowId)
     }
 
     private func setValue(params: [String: JSONValue]) throws -> [String: Any] {
@@ -1114,7 +1280,8 @@ final class Provider {
             return actionMetadata(
                 path: "accessibility",
                 actionName: "AXSetValue",
-                verification: SensitiveFieldRedaction.redactedSensitiveVerification(property: "value", verified: false)
+                verification: SensitiveFieldRedaction.redactedSensitiveVerification(property: "value", verified: false),
+                targetWindowId: snapshot.windowId
             )
         }
         let current = rawAttributeValue(record.element, kAXValueAttribute as String)
@@ -1145,7 +1312,8 @@ final class Provider {
         return actionMetadata(
             path: "accessibility",
             actionName: "AXSetValue",
-            verification: SensitiveFieldRedaction.redactVerification(verification, isSensitive: isSensitiveElement(record.element))
+            verification: SensitiveFieldRedaction.redactVerification(verification, isSensitive: sensitive),
+            targetWindowId: snapshot.windowId
         )
     }
 
@@ -1153,14 +1321,15 @@ final class Provider {
         let snapshot = try currentKeyboardSnapshot(params: params)
         let text = try requiredString(params, "text")
         if let focused = focusedRecord(snapshot), let verification = TextInput.replaceSelection(focused.element, with: text) {
-            return actionMetadata(path: "accessibility", actionName: "AXReplaceSelection", verification: verification)
+            return actionMetadata(path: "accessibility", actionName: "AXReplaceSelection", verification: verification, targetWindowId: snapshot.windowId)
         }
         try requireTargetWindowFocused(snapshot, restoreWindowRequested: params["restoreWindow"]?.bool == true)
         try Input.typeText(text, pid: snapshot.app.pid, fence: refuseKeyboardIntoProtectedApp)
         return actionMetadata(
             path: "synthetic",
             actionName: "typeText",
-            verification: unverifiedAction(reason: "synthetic_input")
+            verification: unverifiedAction(reason: "synthetic_input"),
+            targetWindowId: snapshot.windowId
         )
     }
 
@@ -1171,7 +1340,8 @@ final class Provider {
         return actionMetadata(
             path: "synthetic",
             actionName: "pressKey",
-            verification: unverifiedAction(reason: "synthetic_input")
+            verification: unverifiedAction(reason: "synthetic_input"),
+            targetWindowId: snapshot.windowId
         )
     }
 
@@ -1182,7 +1352,8 @@ final class Provider {
             return actionMetadata(
                 path: "accessibility",
                 actionName: "AXSelectAll",
-                verification: TextInput.selectionVerification(focused.element)
+                verification: TextInput.selectionVerification(focused.element),
+                targetWindowId: snapshot.windowId
             )
         }
         try requireTargetWindowFocused(snapshot, restoreWindowRequested: params["restoreWindow"]?.bool == true)
@@ -1190,7 +1361,8 @@ final class Provider {
         return actionMetadata(
             path: "synthetic",
             actionName: "hotkey",
-            verification: unverifiedAction(reason: "synthetic_input")
+            verification: unverifiedAction(reason: "synthetic_input"),
+            targetWindowId: snapshot.windowId
         )
     }
 
@@ -1198,14 +1370,15 @@ final class Provider {
         let snapshot = try currentKeyboardSnapshot(params: params)
         let text = try requiredString(params, "text")
         if let focused = focusedRecord(snapshot), let verification = TextInput.replaceSelection(focused.element, with: text) {
-            return actionMetadata(path: "accessibility", actionName: "AXReplaceSelection", verification: verification)
+            return actionMetadata(path: "accessibility", actionName: "AXReplaceSelection", verification: verification, targetWindowId: snapshot.windowId)
         }
         try requireTargetWindowFocused(snapshot, restoreWindowRequested: params["restoreWindow"]?.bool == true)
         try Input.pasteText(text, pid: snapshot.app.pid, fence: refuseKeyboardIntoProtectedApp)
         return actionMetadata(
             path: "clipboard",
             actionName: "paste",
-            verification: unverifiedAction(reason: "clipboard_paste")
+            verification: unverifiedAction(reason: "clipboard_paste"),
+            targetWindowId: snapshot.windowId
         )
     }
 
@@ -1219,19 +1392,19 @@ final class Provider {
             if pages.rounded() == pages, let pageCount = boundedInteger(pages, as: Int.self),
                record.actions.contains(action) {
                 for _ in 0..<max(1, pageCount) {
-                    _ = performAction(record.element, action)
+                    _ = performAction(record.element, action, knownActions: record.actions)
                 }
-                return actionMetadata(path: "accessibility", actionName: action)
+                return actionMetadata(path: "accessibility", actionName: action, targetWindowId: snapshot.windowId)
             }
             guard let point = center(record.localFrame, in: snapshot.windowBounds) else {
                 throw ProviderError.coded("element_not_found", "element \(record.index) has no scrollable frame")
             }
             try Input.scroll(pid: snapshot.app.pid, at: point, direction: direction, pages: pages)
-            return actionMetadata(path: "synthetic", fallbackReason: "actionUnsupported")
+            return actionMetadata(path: "synthetic", fallbackReason: "actionUnsupported", targetWindowId: snapshot.windowId)
         }
         let point = try coordinatePoint(params: params, xKey: "x", yKey: "y", snapshot: snapshot)
         try Input.scroll(pid: snapshot.app.pid, at: point, direction: direction, pages: pages)
-        return actionMetadata(path: "synthetic")
+        return actionMetadata(path: "synthetic", targetWindowId: snapshot.windowId)
     }
 
     private func drag(params: [String: JSONValue]) throws -> [String: Any] {
@@ -1254,7 +1427,7 @@ final class Provider {
             end = try coordinatePoint(params: params, xKey: "toX", yKey: "toY", snapshot: snapshot)
         }
         try Input.drag(pid: snapshot.app.pid, from: start, to: end)
-        return actionMetadata(path: "synthetic")
+        return actionMetadata(path: "synthetic", targetWindowId: snapshot.windowId)
     }
 
     private func element(_ snapshot: Snapshot, _ index: Int) throws -> ElementRecord {
@@ -1350,13 +1523,24 @@ private func pidIsLive(_ pid: pid_t) -> Bool {
     kill(pid, 0) == 0
 }
 
+private func effectivePermissionSettleTimeoutMs(timeoutMs: Int) -> Int {
+    PermissionTrustSettling.effectiveTimeoutMs(
+        requestedTimeoutMs: timeoutMs,
+        processUptimeSeconds: ProcessInfo.processInfo.systemUptime - helperProcessStartUptime,
+        noSettle: helperNoPermissionSettle
+    )
+}
+
 private func accessibilityTrusted() -> Bool {
     AXIsProcessTrusted()
 }
 
 private func accessibilityTrustedSettled() -> Bool {
     // Fresh helper processes can receive transient TCC preflight denials before the real grant settles.
-    PermissionTrustSettling.settle(probe: accessibilityTrusted).settled
+    PermissionTrustSettling.settle(
+        timeoutMs: effectivePermissionSettleTimeoutMs(timeoutMs: PermissionTrustSettling.defaultTimeoutMs),
+        probe: accessibilityTrusted
+    ).settled
 }
 
 private func screenCaptureTrusted() -> Bool {
@@ -1364,7 +1548,10 @@ private func screenCaptureTrusted() -> Bool {
 }
 
 private func screenCaptureTrustedSettled() -> Bool {
-    PermissionTrustSettling.settle(timeoutMs: 2_000, probe: screenCaptureTrusted).settled
+    PermissionTrustSettling.settle(
+        timeoutMs: effectivePermissionSettleTimeoutMs(timeoutMs: 2_000),
+        probe: screenCaptureTrusted
+    ).settled
 }
 
 private func permissionStatusSnapshotSettled() -> PermissionStatusSnapshot {
@@ -1387,8 +1574,37 @@ private func openSystemSettings(_ value: String) {
     NSWorkspace.shared.open(url)
 }
 
+private final class ManualAccessibilityCache: @unchecked Sendable {
+    private struct Key: Hashable {
+        let pid: pid_t
+        let launchTime: TimeInterval?
+    }
+
+    static let shared = ManualAccessibilityCache()
+
+    private let lock = NSLock()
+    private var enabled: Set<Key> = []
+
+    func shouldEnable(for app: AppDescriptor) -> Bool {
+        let key = Key(pid: app.pid, launchTime: app.app.launchDate?.timeIntervalSinceReferenceDate)
+        lock.lock()
+        defer { lock.unlock() }
+        if enabled.contains(key) {
+            return false
+        }
+        if enabled.count >= 64 {
+            enabled = enabled.filter { pidIsLive($0.pid) }
+        }
+        enabled.insert(key)
+        return true
+    }
+}
+
 private func enableManualAccessibilityIfNeeded(_ appElement: AXUIElement, app: AppDescriptor) {
     guard app.needsManualAccessibilityMode else {
+        return
+    }
+    guard ManualAccessibilityCache.shared.shouldEnable(for: app) else {
         return
     }
     _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
@@ -1683,12 +1899,13 @@ private func matchingWindow(appElement: AXUIElement, capture: WindowCapture, foc
 /// for an app by bundle id (neither `open` by bundle nor NSWorkspace's open by bundle):
 /// when builds share a bundle id, that launched a different, stale copy. An
 /// instance that is no longer running is an error; nothing is launched.
+@discardableResult
 private func recoverWindowImpl(
     _ app: AppDescriptor,
     windowId: CGWindowID? = nil,
     windowBounds: CGRect? = nil,
     sleepOutsideLock: (Int) -> Void
-) throws {
+) throws -> CGWindowID? {
     let current = NSRunningApplication(processIdentifier: app.pid)
     let decision = RunningAppActivation.decide(
         targetPid: app.pid,
@@ -1731,6 +1948,7 @@ private func recoverWindowImpl(
         }
     }
     let resolvedWindow = targetWindow ?? focusedWindow ?? windows().first
+    let resolvedWindowId = windowId ?? resolvedWindow.flatMap(windowNumber)
     if isRecoveredWindowReady(
         app: app,
         running: running,
@@ -1738,7 +1956,7 @@ private func recoverWindowImpl(
         windowId: windowId,
         windowBounds: windowBounds
     ) {
-        return
+        return resolvedWindowId
     }
     _ = running.unhide()
     _ = running.activate(options: [.activateAllWindows])
@@ -1762,6 +1980,7 @@ private func recoverWindowImpl(
             )
         }
     )
+    return resolvedWindowId
 }
 
 private func isRecoveredWindowReady(
@@ -1819,17 +2038,23 @@ private func revalidatedElementRecord(
     reader: AXSnapshotReader
 ) -> ElementRecord? {
     guard pidAttribute(expected.element) == appPid,
-          elementBelongsToWindow(expected.element, targetWindow: targetWindow, capture: capture),
-          let role = reader.stringAttribute(expected.element, kAXRoleAttribute as String)
+          elementBelongsToWindow(expected.element, targetWindow: targetWindow, capture: capture)
     else {
         return nil
     }
-    let rawActions = reader.actions(expected.element)
+    reader.preloadCoreAttributes(expected.element)
+    guard let role = reader.stringAttribute(expected.element, kAXRoleAttribute as String) else {
+        return nil
+    }
+    let signatureActions = reader.actions(expected.element, role: role)
+    let actionList = SnapshotRenderHeuristics.shouldQueryActions(forRole: role)
+        ? signatureActions
+        : reader.allActions(expected.element)
     let roleDescription = reader.stringAttribute(expected.element, kAXRoleDescriptionAttribute as String)
     let title = reader.stringAttribute(expected.element, kAXTitleAttribute as String)
     let label = reader.stringAttribute(expected.element, kAXDescriptionAttribute as String)
     let url = reader.stringAttribute(expected.element, kAXURLAttribute as String)
-    let linkText = role == "AXLink" ? reader.descendantTextSnippets(expected.element, limit: 2, maxDepth: 3).first : nil
+    let linkText = role == "AXLink" ? reader.descendantTextSnippets(expected.element, limit: 2, maxDepth: 3, parentSensitive: nil).first : nil
     let liveNode = SnapshotRenderNode(
         role: role,
         roleDescription: roleDescription,
@@ -1837,14 +2062,14 @@ private func revalidatedElementRecord(
         label: label,
         linkText: linkText,
         url: url,
-        rawActions: rawActions
+        rawActions: signatureActions
     )
     let localFrame = reader.frame(expected.element, windowBounds: capture.bounds)
     return ElementRecord(
         index: expected.index,
         element: expected.element,
         localFrame: localFrame,
-        actions: rawActions,
+        actions: actionList,
         signature: elementSignature(liveNode)
     )
 }
@@ -1880,19 +2105,15 @@ private func requestedWindowId(_ params: [String: JSONValue]) throws -> CGWindow
 }
 
 private func snapshotWindowKey(_ query: String, _ windowId: CGWindowID) -> String {
-    "\(query.lowercased())#window:\(Int(windowId))"
+    ComputerSnapshotCachePolicy.windowKey(query: query, windowId: windowId)
 }
 
 private func snapshotCanonicalWindowIdKey(_ windowId: CGWindowID) -> String {
-    "window-id:\(Int(windowId))"
+    ComputerSnapshotCachePolicy.canonicalWindowIdKey(windowId)
 }
 
 private func snapshotWindowIndexKey(_ query: String, _ windowIndex: Int) -> String {
-    "\(query.lowercased())#windowIndex:\(windowIndex)"
-}
-
-private func snapshotCanonicalWindowIndexKey(_ windowIndex: Int) -> String {
-    "window-index:\(windowIndex)"
+    ComputerSnapshotCachePolicy.windowIndexKey(query: query, windowIndex: windowIndex)
 }
 
 private func snapshotNamespace(_ params: [String: JSONValue]) -> String {
@@ -2008,20 +2229,89 @@ private func windowNumber(_ element: AXUIElement) -> CGWindowID? {
     return CGWindowID(number.uint32Value)
 }
 
+private struct ImmutableCFArray: @unchecked Sendable {
+    let value: CFArray
+
+    init(_ strings: [String]) {
+        self.value = strings.map { $0 as CFString } as CFArray
+    }
+}
+
+private enum AXBatchAttributes {
+    static let frame = ImmutableCFArray([
+        kAXPositionAttribute as String,
+        kAXSizeAttribute as String,
+    ])
+
+    static let coreNames: [String] = [
+        kAXRoleAttribute as String,
+        kAXSubroleAttribute as String,
+        kAXRoleDescriptionAttribute as String,
+        kAXTitleAttribute as String,
+        kAXDescriptionAttribute as String,
+        "AXPlaceholderValue",
+        "AXPlaceholder",
+        kAXIdentifierAttribute as String,
+        "AXDOMIdentifier",
+        kAXURLAttribute as String,
+        kAXSelectedAttribute as String,
+        kAXExpandedAttribute as String,
+        kAXEnabledAttribute as String,
+    ]
+
+    static let core = ImmutableCFArray(coreNames)
+
+    static let sensitiveCheck = ImmutableCFArray([
+        kAXRoleAttribute as String,
+        kAXSubroleAttribute as String,
+        kAXTitleAttribute as String,
+        kAXDescriptionAttribute as String,
+        "AXPlaceholderValue",
+        "AXPlaceholder",
+        kAXIdentifierAttribute as String,
+        "AXDOMIdentifier",
+        kAXParentAttribute as String,
+    ])
+}
+
+private func isAXErrorValue(_ value: AnyObject) -> Bool {
+    CFGetTypeID(value) == AXValueGetTypeID() &&
+        AXValueGetType(unsafeDowncast(value, to: AXValue.self)) == .axError
+}
+
 private func absoluteFrame(_ element: AXUIElement) -> CGRect? {
-    var positionValue: CFTypeRef?
-    var sizeValue: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue) == .success,
-          AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success,
-          let positionValue,
-          let sizeValue
+    var valuesRef: CFArray?
+    let positionValue: AnyObject
+    let sizeValue: AnyObject
+    if AXUIElementCopyMultipleAttributeValues(element, AXBatchAttributes.frame.value, [], &valuesRef) == .success,
+       let values = valuesRef as? [AnyObject],
+       values.count == 2,
+       !isAXErrorValue(values[0]),
+       !isAXErrorValue(values[1]) {
+        positionValue = values[0]
+        sizeValue = values[1]
+    } else {
+        var pos: CFTypeRef?
+        var sz: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &pos) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sz) == .success,
+              let pos,
+              let sz
+        else {
+            return nil
+        }
+        positionValue = pos
+        sizeValue = sz
+    }
+    guard CFGetTypeID(positionValue) == AXValueGetTypeID(),
+          CFGetTypeID(sizeValue) == AXValueGetTypeID()
     else {
         return nil
     }
     var point = CGPoint.zero
     var size = CGSize.zero
-    guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &point),
-          AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
+    guard AXValueGetValue(unsafeDowncast(positionValue, to: AXValue.self), .cgPoint, &point),
+          AXValueGetValue(unsafeDowncast(sizeValue, to: AXValue.self), .cgSize, &size)
     else {
         return nil
     }
@@ -2042,8 +2332,9 @@ private func actions(_ element: AXUIElement) -> [String] {
     return value as? [String] ?? []
 }
 
-private func performAction(_ element: AXUIElement, _ action: String) -> Bool {
-    actions(element).contains(where: { $0.caseInsensitiveCompare(action) == .orderedSame }) &&
+private func performAction(_ element: AXUIElement, _ action: String, knownActions: [String]? = nil) -> Bool {
+    let available = knownActions ?? actions(element)
+    return available.contains(where: { $0.caseInsensitiveCompare(action) == .orderedSame }) &&
         AXUIElementPerformAction(element, action as CFString) == .success
 }
 
@@ -2214,13 +2505,17 @@ private final class TreeRenderer {
     var maxDepthReached = false
     private let reader = AXSnapshotReader()
     private var nextIndex = 0
+    private var visitedNodes = 0
+    private var ancestorStack: [AXUIElement] = []
     static let maxNodes = 1200
     static let maxDepth = 64
+    static let maxVisitedNodes = 4_000
 
     init(windowBounds: CGRect, focused: AXUIElement?, compactBrowserTabs: Bool) {
         self.windowBounds = windowBounds
         self.focused = focused
         self.compactBrowserTabs = compactBrowserTabs
+        self.ancestorStack.reserveCapacity(Self.maxDepth)
     }
 
     /// Drop everything rendered so far; nothing of the window is served.
@@ -2231,8 +2526,13 @@ private final class TreeRenderer {
         focusedElementId = nil
     }
 
-    func render(_ element: AXUIElement, depth: Int = 0, ancestors: [AXUIElement] = []) {
-        guard nextIndex < Self.maxNodes else {
+    func render(
+        _ element: AXUIElement,
+        depth: Int = 0,
+        parentSensitive: Bool = false,
+        webAreaDepth: Int? = nil
+    ) {
+        guard nextIndex < Self.maxNodes, visitedNodes < Self.maxVisitedNodes else {
             truncated = true
             return
         }
@@ -2241,19 +2541,62 @@ private final class TreeRenderer {
             maxDepthReached = true
             return
         }
-        guard !ancestors.contains(where: { CFEqual($0, element) }) else { return }
+        guard !ancestorStack.contains(where: { CFEqual($0, element) }) else { return }
+        visitedNodes += 1
+
+        // Single batched Mach IPC for all non-value metadata & boolean trait attributes.
+        // Security hygiene: kAXValueAttribute is omitted until !isSensitive is confirmed.
+        reader.preloadCoreAttributes(element)
 
         let role = reader.stringAttribute(element, kAXRoleAttribute as String) ?? "AXUnknown"
-        let children = reader.primaryChildren(element, role: role, windowBounds: windowBounds)
-        let value = reader.valueString(element, role: role)
-        let placeholder = reader.placeholderString(element)
-        let rawActions = reader.actions(element)
-        let rowSummary = reader.rowTextSummary(element, role: role)
+        let subrole = reader.stringAttribute(element, kAXSubroleAttribute as String)
         let roleDescription = reader.stringAttribute(element, kAXRoleDescriptionAttribute as String)
         let title = reader.stringAttribute(element, kAXTitleAttribute as String)
         let label = reader.stringAttribute(element, kAXDescriptionAttribute as String)
+        let placeholder = reader.placeholderString(element)
+        let identifier = reader.stringAttribute(element, kAXIdentifierAttribute as String)
+            ?? reader.stringAttribute(element, "AXDOMIdentifier")
         let url = reader.stringAttribute(element, kAXURLAttribute as String)
-        let linkText = role == "AXLink" ? reader.descendantTextSnippets(element, limit: 2, maxDepth: 3).first : nil
+
+        // O(1) top-down sensitivity propagation (zero upward kAXParentAttribute IPCs).
+        let isTopLevel = SensitiveFieldRedaction.topLevelAncestorRoles.contains(role)
+        let selfSensitiveMetadata: Bool
+        if isTopLevel || parentSensitive {
+            selfSensitiveMetadata = false
+        } else {
+            selfSensitiveMetadata = SensitiveFieldRedaction.isSensitiveMetadata(
+                role: role,
+                subrole: subrole,
+                title: title,
+                description: label,
+                placeholder: placeholder,
+                identifier: identifier
+            )
+        }
+        let isSensitiveNode = parentSensitive ||
+            role == "AXSecureTextField" ||
+            subrole == "AXSecureTextField" ||
+            (SnapshotRenderHeuristics.shouldProbeSecureTextMetadata(role: role) && selfSensitiveMetadata)
+        let childParentSensitive = !isTopLevel && (parentSensitive || selfSensitiveMetadata)
+
+        // Fetch kAXValueAttribute ONLY after confirming !isSensitiveNode and only
+        // for value-bearing roles.
+        let value: String?
+        if isSensitiveNode {
+            value = SnapshotRenderHeuristics.shouldQueryValue(forRole: role)
+                ? SensitiveFieldRedaction.redactedPlaceholder
+                : nil
+        } else if SnapshotRenderHeuristics.shouldQueryValue(forRole: role) {
+            value = reader.valueStringWithoutSensitiveCheck(element)
+        } else {
+            value = nil
+        }
+
+        let rawActions = reader.actions(element, role: role)
+        let rowSummary = reader.rowTextSummary(element, role: role, parentSensitive: childParentSensitive)
+        let linkText = role == "AXLink"
+            ? reader.descendantTextSnippets(element, limit: 2, maxDepth: 3, parentSensitive: childParentSensitive).first
+            : nil
         let baseNode = SnapshotRenderNode(
             role: role,
             roleDescription: roleDescription,
@@ -2265,15 +2608,63 @@ private final class TreeRenderer {
             url: url,
             traits: [],
             rawActions: rawActions,
-            childCount: children.count,
+            childCount: 0,
             rowSummary: rowSummary
         )
         let name = SnapshotRenderHeuristics.displayName(baseNode)
         let meaningful = SnapshotRenderHeuristics.meaningfulActions(rawActions, role: role)
-        let localFrame = reader.frame(element, windowBounds: windowBounds)
         let traits = reader.traitsFor(element, role: role)
-        let webAreaDepth = reader.webAreaDepth(role: role, ancestors: ancestors)
-        let summary = reader.genericTextSummary(element, role: role, name: name, actions: meaningful, traits: traits)
+        let currentWebAreaDepth: Int? = role == "AXWebArea" ? 0 : webAreaDepth.map { $0 + 1 }
+        let summary = reader.genericTextSummary(
+            element,
+            role: role,
+            name: name,
+            actions: meaningful,
+            traits: traits,
+            parentSensitive: childParentSensitive
+        )
+
+        // Defer kAXChildrenAttribute / kAXVisibleRowsAttribute unless needed for shouldElide.
+        let mayElide = (role == "AXGroup" || role == "AXUnknown") &&
+            name == nil &&
+            traits.isEmpty &&
+            meaningful.isEmpty &&
+            summary == nil
+        var prefetchedChildren: [AXUIElement]? = nil
+        if mayElide {
+            let children = reader.primaryChildren(element, role: role, windowBounds: windowBounds)
+            prefetchedChildren = children
+            let elideCandidate = SnapshotRenderNode(
+                role: role,
+                roleDescription: roleDescription,
+                title: title,
+                label: label,
+                linkText: linkText,
+                value: value,
+                placeholder: placeholder,
+                url: url,
+                traits: traits,
+                rawActions: rawActions,
+                childCount: children.count,
+                summary: summary,
+                rowSummary: rowSummary,
+                webAreaDepth: currentWebAreaDepth
+            )
+            if SnapshotRenderHeuristics.shouldElide(elideCandidate) {
+                ancestorStack.append(element)
+                defer { ancestorStack.removeLast() }
+                for child in children {
+                    render(
+                        child,
+                        depth: depth,
+                        parentSensitive: childParentSensitive,
+                        webAreaDepth: currentWebAreaDepth
+                    )
+                }
+                return
+            }
+        }
+
         let node = SnapshotRenderNode(
             role: role,
             roleDescription: roleDescription,
@@ -2285,26 +2676,22 @@ private final class TreeRenderer {
             url: url,
             traits: traits,
             rawActions: rawActions,
-            childCount: children.count,
+            childCount: prefetchedChildren?.count ?? 0,
             summary: summary,
             rowSummary: rowSummary,
-            webAreaDepth: webAreaDepth
+            webAreaDepth: currentWebAreaDepth
         )
-        if SnapshotRenderHeuristics.shouldElide(node) {
-            for child in children {
-                render(child, depth: depth, ancestors: ancestors + [element])
-            }
-            return
-        }
 
         let index = nextIndex
         nextIndex += 1
         let line = SnapshotRenderHeuristics.line(index: index, node: node)
         lines.append(String(repeating: "\t", count: depth) + line)
+        // Snapshot records do not need live AXPosition/AXSize; revalidatedElementRecord
+        // fetches live geometry on demand when an action targets this element.
         records[index] = ElementRecord(
             index: index,
             element: element,
-            localFrame: localFrame,
+            localFrame: nil,
             actions: rawActions,
             signature: elementSignature(node)
         )
@@ -2315,9 +2702,23 @@ private final class TreeRenderer {
         if summary != nil || SnapshotRenderHeuristics.shouldSuppressChildren(node) {
             return
         }
+
+        let children = prefetchedChildren ?? reader.primaryChildren(element, role: role, windowBounds: windowBounds)
+        if children.isEmpty {
+            return
+        }
+
+        ancestorStack.append(element)
+        defer { ancestorStack.removeLast() }
+
         if compactBrowserTabs, let tabStripCompaction = tabStripCompaction(parent: node, children: children) {
             for (childIndex, child) in children.enumerated() where tabStripCompaction.retainedIndexes.contains(childIndex) {
-                render(child, depth: depth + 1, ancestors: ancestors + [element])
+                render(
+                    child,
+                    depth: depth + 1,
+                    parentSensitive: childParentSensitive,
+                    webAreaDepth: currentWebAreaDepth
+                )
             }
             lines.append(
                 String(repeating: "\t", count: depth + 1) +
@@ -2327,7 +2728,12 @@ private final class TreeRenderer {
         }
         let childLineStart = lines.count
         for child in children {
-            render(child, depth: depth + 1, ancestors: ancestors + [element])
+            render(
+                child,
+                depth: depth + 1,
+                parentSensitive: childParentSensitive,
+                webAreaDepth: currentWebAreaDepth
+            )
         }
         if compactBrowserTabs {
             compactRenderedBrowserTabs(parent: node, startLine: childLineStart, depth: depth + 1)
@@ -2345,6 +2751,7 @@ private final class TreeRenderer {
             childCount: children.count,
             childRole: { index in
                 let child = children[index]
+                reader.preloadCoreAttributes(child)
                 let role = reader.stringAttribute(child, kAXRoleAttribute as String) ?? "AXUnknown"
                 let roleDescription = reader.stringAttribute(child, kAXRoleDescriptionAttribute as String)
                 return (role: role, roleDescription: roleDescription)
@@ -2357,7 +2764,7 @@ private final class TreeRenderer {
                 let role = reader.stringAttribute(child, kAXRoleAttribute as String) ?? "AXUnknown"
                 return SnapshotRenderHeuristics.isSelectedBrowserTab(
                     isSelected: false,
-                    value: reader.valueString(child, role: role)
+                    value: reader.valueString(child, role: role, parentSensitive: false)
                 )
             }
         )
@@ -2399,13 +2806,30 @@ private final class AXSnapshotReader {
         case found(CFTypeRef)
     }
 
+    private enum CachedSummaryResult {
+        case absent
+        case value(String)
+    }
+
+    private static let allowedPlainTextRoles: Set<String> = [
+        kAXGroupRole as String,
+        kAXUnknownRole as String,
+        kAXStaticTextRole as String,
+        "AXLink",
+        "AXImage",
+    ]
+
+    private static let maxPlainTextVisitedNodes = 48
+    private static let maxPlainTextSummaryChars = 220
+
     private final class ElementCache {
         let element: AXUIElement
-        var loadedAttributeNames = false
-        var advertisedAttributes: Set<String>?
+        var preloadedCore = false
         var attributes: [String: CachedAttribute] = [:]
         var actions: [String]?
         var settable: [String: Bool] = [:]
+        var plainTextSubtreeDisallowed = false
+        var genericSummary: CachedSummaryResult?
 
         init(element: AXUIElement) {
             self.element = element
@@ -2413,6 +2837,35 @@ private final class AXSnapshotReader {
     }
 
     private var elementsByHash: [CFHashCode: [ElementCache]] = [:]
+
+    func preloadCoreAttributes(_ element: AXUIElement) {
+        let cache = cache(for: element)
+        guard !cache.preloadedCore else { return }
+        cache.preloadedCore = true
+        var valuesRef: CFArray?
+        let status = AXUIElementCopyMultipleAttributeValues(
+            element,
+            AXBatchAttributes.core.value,
+            [],
+            &valuesRef
+        )
+        guard status == .success,
+              let values = valuesRef as? [AnyObject],
+              values.count == AXBatchAttributes.coreNames.count
+        else {
+            // Safe fallback: leave cache entries unpopulated so individual
+            // copyAttribute calls fetch attributes on demand.
+            return
+        }
+        for (index, attr) in AXBatchAttributes.coreNames.enumerated() {
+            let raw = values[index]
+            if isAXErrorValue(raw) {
+                cache.attributes[attr] = .missing
+            } else {
+                cache.attributes[attr] = .found(raw)
+            }
+        }
+    }
 
     func stringAttribute(_ element: AXUIElement, _ attribute: String) -> String? {
         guard let value = copyAttribute(element, attribute) else { return nil }
@@ -2438,7 +2891,14 @@ private final class AXSnapshotReader {
         copyAttribute(element, attribute) as? [AXUIElement]
     }
 
-    func actions(_ element: AXUIElement) -> [String] {
+    func actions(_ element: AXUIElement, role: String) -> [String] {
+        guard SnapshotRenderHeuristics.shouldQueryActions(forRole: role) else {
+            return []
+        }
+        return allActions(element)
+    }
+
+    func allActions(_ element: AXUIElement) -> [String] {
         let cache = cache(for: element)
         if let actions = cache.actions {
             return actions
@@ -2478,17 +2938,28 @@ private final class AXSnapshotReader {
         return copyArray(element, kAXChildrenAttribute as String) ?? []
     }
 
-    func valueString(_ element: AXUIElement, role: String) -> String? {
-        if isSecureTextElement(element, role: role) {
-            return "[redacted]"
+    func valueStringWithoutSensitiveCheck(_ element: AXUIElement) -> String? {
+        guard let value = copyAttribute(element, kAXValueAttribute as String) else {
+            return nil
         }
-        if let string = stringAttribute(element, kAXValueAttribute as String) {
-            return string
+        if CFGetTypeID(value) == CFStringGetTypeID(), let string = value as? String {
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
         }
-        if let number = numberAttribute(element, kAXValueAttribute as String) {
+        if CFGetTypeID(value) == CFURLGetTypeID(), let url = value as? URL {
+            return url.absoluteString
+        }
+        if let number = value as? NSNumber {
             return number.stringValue
         }
         return nil
+    }
+
+    func valueString(_ element: AXUIElement, role: String, parentSensitive: Bool? = nil) -> String? {
+        if isSecureTextElement(element, role: role, parentSensitive: parentSensitive) {
+            return SensitiveFieldRedaction.redactedPlaceholder
+        }
+        return valueStringWithoutSensitiveCheck(element)
     }
 
     func placeholderString(_ element: AXUIElement) -> String? {
@@ -2509,7 +2980,8 @@ private final class AXSnapshotReader {
         role: String,
         name: String?,
         actions: [String],
-        traits: [String]
+        traits: [String],
+        parentSensitive: Bool
     ) -> String? {
         guard (role == kAXGroupRole as String || role == kAXUnknownRole as String),
               name == nil,
@@ -2518,39 +2990,83 @@ private final class AXSnapshotReader {
         else {
             return nil
         }
-        guard let texts = plainTextSubtreeSnippets(element, limit: 8, maxDepth: 4),
-              texts.count >= 2
+        let elementCache = cache(for: element)
+        if elementCache.plainTextSubtreeDisallowed {
+            return nil
+        }
+        if let cached = elementCache.genericSummary {
+            switch cached {
+            case .absent:
+                return nil
+            case let .value(summary):
+                return summary
+            }
+        }
+        guard let texts = plainTextSubtreeSnippets(
+            element,
+            limit: 8,
+            maxDepth: 4,
+            parentSensitive: parentSensitive
+        ),
+            texts.count >= 2
         else {
+            elementCache.genericSummary = .absent
             return nil
         }
         let summary = texts.joined(separator: " ")
-        guard summary.count <= 220 else { return nil }
+        guard summary.count <= Self.maxPlainTextSummaryChars else {
+            elementCache.genericSummary = .absent
+            return nil
+        }
+        elementCache.genericSummary = .value(summary)
         return summary
     }
 
-    func rowTextSummary(_ element: AXUIElement, role: String) -> String? {
+    func rowTextSummary(_ element: AXUIElement, role: String, parentSensitive: Bool) -> String? {
         guard ["AXRow", "AXCell", "AXOutlineRow"].contains(role) else { return nil }
-        let texts = descendantTextSnippets(element, limit: 6, maxDepth: 3)
+        let texts = descendantTextSnippets(element, limit: 6, maxDepth: 3, parentSensitive: parentSensitive)
         guard !texts.isEmpty else { return nil }
         return texts.joined(separator: " ")
     }
 
-    func descendantTextSnippets(_ element: AXUIElement, limit: Int, maxDepth: Int) -> [String] {
+    func descendantTextSnippets(
+        _ element: AXUIElement,
+        limit: Int,
+        maxDepth: Int,
+        parentSensitive: Bool?
+    ) -> [String] {
         var values: [String] = []
         var seen = Set<String>()
+        let rootParentSensitive = parentSensitive ?? hasSensitiveAncestor(element)
 
-        func collect(_ node: AXUIElement, depth: Int) {
+        func collect(_ node: AXUIElement, depth: Int, inheritedSensitive: Bool) {
             guard values.count < limit, depth <= maxDepth else { return }
+            preloadCoreAttributes(node)
             let role = stringAttribute(node, kAXRoleAttribute as String) ?? ""
+            let subrole = stringAttribute(node, kAXSubroleAttribute as String)
+            let title = stringAttribute(node, kAXTitleAttribute as String)
+            let description = stringAttribute(node, kAXDescriptionAttribute as String)
+            let isTopLevel = SensitiveFieldRedaction.topLevelAncestorRoles.contains(role)
+            let selfSensitive = !isTopLevel && !inheritedSensitive && SensitiveFieldRedaction.isSensitiveMetadata(
+                role: role,
+                subrole: subrole,
+                title: title,
+                description: description,
+                placeholder: placeholderString(node),
+                identifier: stringAttribute(node, kAXIdentifierAttribute as String)
+                    ?? stringAttribute(node, "AXDOMIdentifier")
+            )
+            let nodeSensitive = inheritedSensitive ||
+                role == "AXSecureTextField" ||
+                subrole == "AXSecureTextField" ||
+                (SnapshotRenderHeuristics.shouldProbeSecureTextMetadata(role: role) && selfSensitive)
+            let nextParentSensitive = !isTopLevel && (inheritedSensitive || selfSensitive)
+
             if role == kAXStaticTextRole as String || role == "AXLink" {
-                let valueCandidate = isSecureTextElement(node, role: role)
+                let valueCandidate = nodeSensitive
                     ? SensitiveFieldRedaction.redactedPlaceholder
-                    : stringAttribute(node, kAXValueAttribute as String)
-                for candidate in [
-                    valueCandidate,
-                    stringAttribute(node, kAXTitleAttribute as String),
-                    stringAttribute(node, kAXDescriptionAttribute as String),
-                ] {
+                    : valueStringWithoutSensitiveCheck(node)
+                for candidate in [valueCandidate, title, description] {
                     guard let candidate else { continue }
                     let text = preview(candidate, maxLength: 80)
                     guard !text.isEmpty, seen.insert(text).inserted else { continue }
@@ -2559,21 +3075,13 @@ private final class AXSnapshotReader {
                 }
             }
             for child in copyArray(node, kAXChildrenAttribute as String) ?? [] {
-                collect(child, depth: depth + 1)
+                collect(child, depth: depth + 1, inheritedSensitive: nextParentSensitive)
                 if values.count >= limit { return }
             }
         }
 
-        collect(element, depth: 0)
+        collect(element, depth: 0, inheritedSensitive: rootParentSensitive)
         return values
-    }
-
-    func webAreaDepth(role: String, ancestors: [AXUIElement]) -> Int? {
-        if role == "AXWebArea" { return 0 }
-        guard let index = ancestors.firstIndex(where: { stringAttribute($0, kAXRoleAttribute as String) == "AXWebArea" }) else {
-            return nil
-        }
-        return ancestors.count - index
     }
 
     private func copyAttribute(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
@@ -2586,11 +3094,6 @@ private final class AXSnapshotReader {
                 return value
             }
         }
-        if let advertisedAttributes = advertisedAttributes(cache),
-           !SnapshotRenderHeuristics.supportsAttribute(attribute, advertisedAttributes: advertisedAttributes) {
-            cache.attributes[attribute] = .missing
-            return nil
-        }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success, let value else {
             cache.attributes[attribute] = .missing
@@ -2600,29 +3103,29 @@ private final class AXSnapshotReader {
         return value
     }
 
-    private func advertisedAttributes(_ cache: ElementCache) -> Set<String>? {
-        if cache.loadedAttributeNames {
-            return cache.advertisedAttributes
-        }
-        cache.loadedAttributeNames = true
-        var value: CFArray?
-        guard AXUIElementCopyAttributeNames(cache.element, &value) == .success, let attributes = value as? [String] else {
-            return nil
-        }
-        cache.advertisedAttributes = Set(attributes)
-        return cache.advertisedAttributes
-    }
-
     private func absoluteFrame(_ element: AXUIElement) -> CGRect? {
+        let cache = cache(for: element)
+        if cache.attributes[kAXPositionAttribute as String] == nil &&
+            cache.attributes[kAXSizeAttribute as String] == nil {
+            var valuesRef: CFArray?
+            if AXUIElementCopyMultipleAttributeValues(element, AXBatchAttributes.frame.value, [], &valuesRef) == .success,
+               let values = valuesRef as? [AnyObject],
+               values.count == 2 {
+                cache.attributes[kAXPositionAttribute as String] = isAXErrorValue(values[0]) ? .missing : .found(values[0])
+                cache.attributes[kAXSizeAttribute as String] = isAXErrorValue(values[1]) ? .missing : .found(values[1])
+            }
+        }
         guard let positionValue = copyAttribute(element, kAXPositionAttribute as String),
-              let sizeValue = copyAttribute(element, kAXSizeAttribute as String)
+              let sizeValue = copyAttribute(element, kAXSizeAttribute as String),
+              CFGetTypeID(positionValue) == AXValueGetTypeID(),
+              CFGetTypeID(sizeValue) == AXValueGetTypeID()
         else {
             return nil
         }
         var point = CGPoint.zero
         var size = CGSize.zero
-        guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &point),
-              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
+        guard AXValueGetValue(unsafeDowncast(positionValue, to: AXValue.self), .cgPoint, &point),
+              AXValueGetValue(unsafeDowncast(sizeValue, to: AXValue.self), .cgSize, &size)
         else {
             return nil
         }
@@ -2656,7 +3159,10 @@ private final class AXSnapshotReader {
         )
     }
 
-    private func isSecureTextElement(_ element: AXUIElement, role: String) -> Bool {
+    private func isSecureTextElement(_ element: AXUIElement, role: String, parentSensitive: Bool?) -> Bool {
+        if parentSensitive == true {
+            return true
+        }
         if role == "AXSecureTextField" {
             return true
         }
@@ -2676,6 +3182,9 @@ private final class AXSnapshotReader {
            ) {
             return true
         }
+        if let parentSensitive {
+            return parentSensitive
+        }
         return hasSensitiveAncestor(element)
     }
 
@@ -2685,6 +3194,7 @@ private final class AXSnapshotReader {
             guard let parent = copyElementAttribute(current, kAXParentAttribute as String) else {
                 break
             }
+            preloadCoreAttributes(parent)
             let parentRole = stringAttribute(parent, kAXRoleAttribute as String) ?? ""
             if SensitiveFieldRedaction.topLevelAncestorRoles.contains(parentRole) {
                 break
@@ -2711,52 +3221,103 @@ private final class AXSnapshotReader {
         else {
             return nil
         }
-        return unsafeBitCast(value, to: AXUIElement.self)
+        return unsafeDowncast(value, to: AXUIElement.self)
     }
 
-    private func plainTextSubtreeSnippets(_ element: AXUIElement, limit: Int, maxDepth: Int) -> [String]? {
+    private enum PlainTextVisitOutcome {
+        case ok
+        case disallowed
+        case budgetExceeded
+    }
+
+    private func plainTextSubtreeSnippets(
+        _ element: AXUIElement,
+        limit: Int,
+        maxDepth: Int,
+        parentSensitive: Bool
+    ) -> [String]? {
         var sawText = false
         var values: [String] = []
         var seen = Set<String>()
-        let allowedContainerRoles: Set<String> = [
-            kAXGroupRole as String,
-            kAXUnknownRole as String,
-            kAXStaticTextRole as String,
-            "AXLink",
-            "AXImage",
-        ]
+        var accumulatedChars = 0
+        var visitedCount = 0
 
-        func visit(_ node: AXUIElement, depth: Int) -> Bool {
-            guard depth <= maxDepth else { return false }
+        func visit(_ node: AXUIElement, depth: Int, inheritedSensitive: Bool) -> PlainTextVisitOutcome {
+            guard depth <= maxDepth else { return .budgetExceeded }
+            visitedCount += 1
+            guard visitedCount <= Self.maxPlainTextVisitedNodes else { return .budgetExceeded }
+
+            let nodeCache = cache(for: node)
+            if nodeCache.plainTextSubtreeDisallowed {
+                return .disallowed
+            }
+
+            preloadCoreAttributes(node)
             let role = stringAttribute(node, kAXRoleAttribute as String) ?? "AXUnknown"
-            guard allowedContainerRoles.contains(role) else { return false }
-            guard SnapshotRenderHeuristics.meaningfulActions(actions(node), role: role).isEmpty else { return false }
+            guard Self.allowedPlainTextRoles.contains(role) else {
+                nodeCache.plainTextSubtreeDisallowed = true
+                return .disallowed
+            }
+            guard SnapshotRenderHeuristics.meaningfulActions(actions(node, role: role), role: role).isEmpty else {
+                nodeCache.plainTextSubtreeDisallowed = true
+                return .disallowed
+            }
+
+            let subrole = stringAttribute(node, kAXSubroleAttribute as String)
+            let title = stringAttribute(node, kAXTitleAttribute as String)
+            let description = stringAttribute(node, kAXDescriptionAttribute as String)
+            let isTopLevel = SensitiveFieldRedaction.topLevelAncestorRoles.contains(role)
+            let selfSensitive = !isTopLevel && !inheritedSensitive && SensitiveFieldRedaction.isSensitiveMetadata(
+                role: role,
+                subrole: subrole,
+                title: title,
+                description: description,
+                placeholder: placeholderString(node),
+                identifier: stringAttribute(node, kAXIdentifierAttribute as String)
+                    ?? stringAttribute(node, "AXDOMIdentifier")
+            )
+            let nodeSensitive = inheritedSensitive ||
+                role == "AXSecureTextField" ||
+                subrole == "AXSecureTextField" ||
+                (SnapshotRenderHeuristics.shouldProbeSecureTextMetadata(role: role) && selfSensitive)
+            let nextParentSensitive = !isTopLevel && (inheritedSensitive || selfSensitive)
+
             if role == kAXStaticTextRole as String || role == "AXLink" {
                 sawText = true
                 if values.count < limit {
-                    let valueCandidate = isSecureTextElement(node, role: role)
+                    let valueCandidate = nodeSensitive
                         ? SensitiveFieldRedaction.redactedPlaceholder
-                        : stringAttribute(node, kAXValueAttribute as String)
-                    for candidate in [
-                        valueCandidate,
-                        stringAttribute(node, kAXTitleAttribute as String),
-                        stringAttribute(node, kAXDescriptionAttribute as String),
-                    ] {
+                        : valueStringWithoutSensitiveCheck(node)
+                    for candidate in [valueCandidate, title, description] {
                         guard let candidate else { continue }
                         let text = preview(candidate, maxLength: 80)
                         guard !text.isEmpty, seen.insert(text).inserted else { continue }
+                        accumulatedChars += (values.isEmpty ? 0 : 1) + text.count
+                        if accumulatedChars > Self.maxPlainTextSummaryChars {
+                            return .budgetExceeded
+                        }
                         values.append(text)
                         if values.count >= limit { break }
                     }
                 }
             }
             for child in copyArray(node, kAXChildrenAttribute as String) ?? [] {
-                guard visit(child, depth: depth + 1) else { return false }
+                switch visit(child, depth: depth + 1, inheritedSensitive: nextParentSensitive) {
+                case .ok:
+                    continue
+                case .disallowed:
+                    nodeCache.plainTextSubtreeDisallowed = true
+                    return .disallowed
+                case .budgetExceeded:
+                    return .budgetExceeded
+                }
             }
-            return true
+            return .ok
         }
 
-        guard visit(element, depth: 0), sawText else { return nil }
+        guard visit(element, depth: 0, inheritedSensitive: parentSensitive) == .ok, sawText else {
+            return nil
+        }
         return values
     }
 
@@ -2826,7 +3387,8 @@ private func actionMetadata(
     path: String,
     actionName: String? = nil,
     fallbackReason: String? = nil,
-    verification: [String: Any]? = nil
+    verification: [String: Any]? = nil,
+    targetWindowId: CGWindowID? = nil
 ) -> [String: Any] {
     var metadata: [String: Any] = [
         "path": path,
@@ -2835,6 +3397,9 @@ private func actionMetadata(
     ]
     if let verification {
         metadata["verification"] = verification
+    }
+    if let targetWindowId {
+        metadata["targetWindowId"] = Int(targetWindowId)
     }
     return metadata
 }
@@ -2877,6 +3442,98 @@ private struct WindowCandidate {
         if isOnScreen { value += 1_000_000 }
         if alpha >= 0.99 { value += 100_000 }
         return value
+    }
+}
+
+private func backingScaleFactor(for bounds: CGRect) -> CGFloat {
+    NSScreen.screens.first(where: { $0.frame.intersects(bounds) })?.backingScaleFactor
+        ?? NSScreen.main?.backingScaleFactor
+        ?? 2.0
+}
+
+private final class ScreenCaptureFilterCache: @unchecked Sendable {
+    private struct Entry {
+        let filter: SCContentFilter
+        let cachedAt: TimeInterval
+    }
+
+    static let shared = ScreenCaptureFilterCache()
+    private static let ttlSeconds: TimeInterval = 15.0
+    private static let maxEntries = 64
+
+    private let lock = NSLock()
+    private var entries: [CGWindowID: Entry] = [:]
+
+    func filter(for windowId: CGWindowID) -> SCContentFilter? {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[windowId] else { return nil }
+        if now - entry.cachedAt >= Self.ttlSeconds {
+            entries.removeValue(forKey: windowId)
+            return nil
+        }
+        return entry.filter
+    }
+
+    func store(_ filter: SCContentFilter, for windowId: CGWindowID) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        defer { lock.unlock() }
+        if entries.count >= Self.maxEntries {
+            entries = entries.filter { now - $0.value.cachedAt < Self.ttlSeconds }
+            if entries.count >= Self.maxEntries,
+               let oldestKey = entries.min(by: { $0.value.cachedAt < $1.value.cachedAt })?.key {
+                entries.removeValue(forKey: oldestKey)
+            }
+        }
+        entries[windowId] = Entry(filter: filter, cachedAt: now)
+    }
+
+    func invalidate(_ windowId: CGWindowID) {
+        lock.lock()
+        entries.removeValue(forKey: windowId)
+        lock.unlock()
+    }
+}
+
+private struct CompletedScreenshot: @unchecked Sendable {
+    let payload: ScreenshotPayload?
+    let engine: String?
+}
+
+private final class AsyncScreenshotCapture: @unchecked Sendable {
+    private let group = DispatchGroup()
+    private var result: CompletedScreenshot?
+
+    static func start(
+        windowId: CGWindowID,
+        bounds: CGRect,
+        backingScale: CGFloat
+    ) -> AsyncScreenshotCapture {
+        let capture = AsyncScreenshotCapture()
+        capture.group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { capture.group.leave() }
+            autoreleasepool {
+                guard let image = WindowCapture.captureImage(
+                    windowId: windowId,
+                    bounds: bounds,
+                    backingScale: backingScale
+                ) else {
+                    capture.result = CompletedScreenshot(payload: nil, engine: nil)
+                    return
+                }
+                let payload = WindowCapture.encodeScreenshotPayload(image: image.image, bounds: bounds)
+                capture.result = CompletedScreenshot(payload: payload, engine: image.engine)
+            }
+        }
+        return capture
+    }
+
+    func wait() -> CompletedScreenshot? {
+        group.wait()
+        return result
     }
 }
 
@@ -2979,7 +3636,12 @@ private struct WindowCapture {
     }
 
     func screenshotPayload() -> ScreenshotPayload? {
-        guard let image, let bounded = boundedPngData(image.image) else { return nil }
+        guard let image else { return nil }
+        return Self.encodeScreenshotPayload(image: image.image, bounds: bounds)
+    }
+
+    static func encodeScreenshotPayload(image: CGImage, bounds: CGRect) -> ScreenshotPayload? {
+        guard let bounded = boundedPngData(image) else { return nil }
         return ScreenshotPayload(
             data: bounded.data.base64EncodedString(),
             width: bounded.width,
@@ -2988,9 +3650,14 @@ private struct WindowCapture {
         )
     }
 
-    private static func captureImage(windowId: CGWindowID, bounds: CGRect) -> CapturedImage? {
+    static func captureImage(
+        windowId: CGWindowID,
+        bounds: CGRect,
+        backingScale: CGFloat? = nil
+    ) -> CapturedImage? {
+        let scale = backingScale ?? backingScaleFactor(for: bounds)
         if ProcessInfo.processInfo.environment["TERMINALX_COMPUTER_USE_SCK_SCREENSHOTS"] == "1",
-           let image = captureImageWithScreenCaptureKit(windowId: windowId, bounds: bounds) {
+           let image = captureImageWithScreenCaptureKit(windowId: windowId, bounds: bounds, backingScale: scale) {
             return CapturedImage(image: image, engine: "screenCaptureKit")
         }
         if let image = CGWindowListCreateImage(.null, [.optionIncludingWindow], windowId, [.boundsIgnoreFraming, .bestResolution]) {
@@ -2999,22 +3666,47 @@ private struct WindowCapture {
         return nil
     }
 
-    private static func captureImageWithScreenCaptureKit(windowId: CGWindowID, bounds: CGRect) -> CGImage? {
-        try? BlockingAsync.run(timeout: 3) {
-            let content = try await SCShareableContent.current
-            guard let window = content.windows.first(where: { $0.windowID == windowId }) else {
-                return nil
-            }
-            let filter = SCContentFilter(desktopIndependentWindow: window)
+    private static func captureImageWithScreenCaptureKit(
+        windowId: CGWindowID,
+        bounds: CGRect,
+        backingScale: CGFloat
+    ) -> CGImage? {
+        let nativeWidth = max(1, Int((bounds.width * backingScale).rounded(.up)))
+        let nativeHeight = max(1, Int((bounds.height * backingScale).rounded(.up)))
+        let initialScale = ScreenshotScalePolicy.initialScale(width: nativeWidth, height: nativeHeight)
+        let targetDims = ScreenshotScalePolicy.scaledDimensions(
+            originalWidth: nativeWidth,
+            originalHeight: nativeHeight,
+            scale: initialScale
+        )
+        return try? BlockingAsync.run(timeout: 3) {
             let configuration = SCStreamConfiguration()
-            let scale = NSScreen.screens.first(where: { $0.frame.intersects(bounds) })?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-            configuration.width = size_t(max(1, Int((bounds.width * scale).rounded(.up))))
-            configuration.height = size_t(max(1, Int((bounds.height * scale).rounded(.up))))
+            // Ask ScreenCaptureKit to scale directly on the GPU to maxEdge <= 1280
+            // so CPU never allocates/downscales a 4K/2x Retina full-res bitmap.
+            configuration.width = size_t(targetDims.width)
+            configuration.height = size_t(targetDims.height)
             configuration.scalesToFit = true
             configuration.preservesAspectRatio = true
             configuration.showsCursor = false
             configuration.ignoreShadowsSingleWindow = true
             configuration.ignoreGlobalClipSingleWindow = true
+
+            if let cachedFilter = ScreenCaptureFilterCache.shared.filter(for: windowId) {
+                if let image = try? await SCScreenshotManager.captureImage(
+                    contentFilter: cachedFilter,
+                    configuration: configuration
+                ) {
+                    return image
+                }
+                ScreenCaptureFilterCache.shared.invalidate(windowId)
+            }
+
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            guard let window = content.windows.first(where: { $0.windowID == windowId }) else {
+                return nil
+            }
+            let filter = SCContentFilter(desktopIndependentWindow: window)
+            ScreenCaptureFilterCache.shared.store(filter, for: windowId)
             return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         }
     }
@@ -3050,6 +3742,18 @@ private struct BoundedPNG {
     let height: Int
 }
 
+private func encodePngData(_ image: CGImage) -> Data? {
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, "public.png" as CFString, 1, nil) else {
+        return nil
+    }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else {
+        return nil
+    }
+    return data as Data
+}
+
 private func boundedPngData(_ image: CGImage) -> BoundedPNG? {
     let initialScale = ScreenshotScalePolicy.initialScale(width: image.width, height: image.height)
     let floorScale = ScreenshotScalePolicy.floorScale(
@@ -3062,8 +3766,7 @@ private func boundedPngData(_ image: CGImage) -> BoundedPNG? {
     // windows never spend CPU compressing a multi-MB full-resolution PNG only to discard it.
     let initial: BoundedPNG? = autoreleasepool {
         if initialScale >= 1.0 {
-            let rep = NSBitmapImageRep(cgImage: image)
-            guard let data = rep.representation(using: .png, properties: [:]) else { return nil }
+            guard let data = encodePngData(image) else { return nil }
             return BoundedPNG(data: data, width: image.width, height: image.height)
         }
         return resizePng(image, scale: CGFloat(initialScale))
@@ -3124,7 +3827,7 @@ private func resizePng(_ image: CGImage, scale: CGFloat) -> BoundedPNG? {
     context.interpolationQuality = .medium
     context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
     guard let resized = context.makeImage() else { return nil }
-    guard let data = NSBitmapImageRep(cgImage: resized).representation(using: .png, properties: [:]) else {
+    guard let data = encodePngData(resized) else {
         return nil
     }
     return BoundedPNG(data: data, width: width, height: height)
@@ -3136,7 +3839,8 @@ private enum Input {
         button: MouseButtonSelection,
         count: Int,
         modifiers: [KeyModifier],
-        targetWindow: Snapshot
+        targetWindow: Snapshot,
+        pause: (UInt32) -> Void = { _ = usleep($0) }
     ) throws {
         guard let source = CGEventSource(stateID: .combinedSessionState) else {
             throw ProviderError.coded("accessibility_error", "failed to create event source")
@@ -3178,7 +3882,7 @@ private enum Input {
                     return event
                 },
                 post: { $0.post(tap: .cghidEventTap) },
-                pause: { _ = usleep($0) }
+                pause: pause
             )
         } catch let failure as SyntheticMouseClickDelivery.FenceFailure {
             switch failure {
@@ -3319,32 +4023,71 @@ private enum Input {
     }
 }
 
+private func stringFromBatchValue(_ value: AnyObject) -> String? {
+    guard !isAXErrorValue(value), CFGetTypeID(value) == CFStringGetTypeID() else {
+        return nil
+    }
+    return value as? String
+}
+
 private func isSensitiveElement(_ element: AXUIElement, maxAncestorDepth: Int = 16) -> Bool {
     var current: AXUIElement? = element
     for depth in 0...maxAncestorDepth {
         guard let node = current else { break }
-        let role = rawStringAttribute(node, kAXRoleAttribute as String) ?? ""
+        var valuesRef: CFArray?
+        let role: String
+        let subrole: String?
+        let title: String?
+        let description: String?
+        let placeholder: String?
+        let identifier: String?
+        let parent: AXUIElement?
+
+        if AXUIElementCopyMultipleAttributeValues(node, AXBatchAttributes.sensitiveCheck.value, [], &valuesRef) == .success,
+           let values = valuesRef as? [AnyObject],
+           values.count == 9 {
+            role = stringFromBatchValue(values[0]) ?? ""
+            subrole = stringFromBatchValue(values[1])
+            title = stringFromBatchValue(values[2])
+            description = stringFromBatchValue(values[3])
+            placeholder = stringFromBatchValue(values[4]) ?? stringFromBatchValue(values[5])
+            identifier = stringFromBatchValue(values[6]) ?? stringFromBatchValue(values[7])
+            let rawParent = values[8]
+            if !isAXErrorValue(rawParent), CFGetTypeID(rawParent) == AXUIElementGetTypeID() {
+                parent = unsafeDowncast(rawParent, to: AXUIElement.self)
+            } else {
+                parent = nil
+            }
+        } else {
+            role = rawStringAttribute(node, kAXRoleAttribute as String) ?? ""
+            subrole = rawStringAttribute(node, kAXSubroleAttribute as String)
+            title = rawStringAttribute(node, kAXTitleAttribute as String)
+            description = rawStringAttribute(node, kAXDescriptionAttribute as String)
+            placeholder = rawStringAttribute(node, "AXPlaceholderValue")
+                ?? rawStringAttribute(node, "AXPlaceholder")
+            identifier = rawStringAttribute(node, kAXIdentifierAttribute as String)
+                ?? rawStringAttribute(node, "AXDOMIdentifier")
+            if let parentValue = rawAttributeValue(node, kAXParentAttribute as String),
+               CFGetTypeID(parentValue) == AXUIElementGetTypeID() {
+                parent = unsafeDowncast(parentValue, to: AXUIElement.self)
+            } else {
+                parent = nil
+            }
+        }
         if depth > 0 && SensitiveFieldRedaction.topLevelAncestorRoles.contains(role) {
             break
         }
         if SensitiveFieldRedaction.isSensitiveMetadata(
             role: role,
-            subrole: rawStringAttribute(node, kAXSubroleAttribute as String),
-            title: rawStringAttribute(node, kAXTitleAttribute as String),
-            description: rawStringAttribute(node, kAXDescriptionAttribute as String),
-            placeholder: rawStringAttribute(node, "AXPlaceholderValue")
-                ?? rawStringAttribute(node, "AXPlaceholder"),
-            identifier: rawStringAttribute(node, kAXIdentifierAttribute as String)
-                ?? rawStringAttribute(node, "AXDOMIdentifier")
+            subrole: subrole,
+            title: title,
+            description: description,
+            placeholder: placeholder,
+            identifier: identifier
         ) {
             return true
         }
-        guard let parentValue = rawAttributeValue(node, kAXParentAttribute as String),
-              CFGetTypeID(parentValue) == AXUIElementGetTypeID()
-        else {
-            break
-        }
-        current = unsafeBitCast(parentValue, to: AXUIElement.self)
+        current = parent
     }
     return false
 }
@@ -3378,7 +4121,7 @@ private enum TextInput {
                 expected: text,
                 actualPreview: preview(next)
             ),
-            isSensitive: isSensitiveElement(element)
+            isSensitive: false
         )
     }
 
@@ -3416,7 +4159,7 @@ private enum TextInput {
         }
         return SensitiveFieldRedaction.redactVerification(
             verifiedAction(property: "selection", actualPreview: preview(current)),
-            isSensitive: isSensitiveElement(element)
+            isSensitive: false
         )
     }
 
@@ -4582,6 +5325,7 @@ private final class SocketListener: @unchecked Sendable {
 
     func stop() {
         isStopped = true
+        provider.hideIndicator()
         if socketFd >= 0 {
             close(socketFd)
             socketFd = -1
@@ -4960,6 +5704,7 @@ private func handleRequest(
         return ["id": request.id, "ok": false, "error": ["code": "permission_denied", "message": "computer-use agent peer is not authorized"]]
     }
     if request.method == "terminate" {
+        provider.hideIndicator()
         DispatchQueue.main.async {
             NSApp.terminate(nil)
         }

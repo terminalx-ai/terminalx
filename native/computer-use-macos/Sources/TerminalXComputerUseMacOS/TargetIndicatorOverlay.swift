@@ -177,7 +177,7 @@ func liveOnScreenWindowBounds(for windowId: CGWindowID) -> CGRect? {
 /// Borderless, click-through, non-activating floating panel that never steals
 /// key or main focus from the user's active app.
 @MainActor
-private final class NonActivatingIndicatorPanel: NSPanel {
+final class NonActivatingIndicatorPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -212,7 +212,7 @@ private final class NonActivatingIndicatorPanel: NSPanel {
 
 /// Draws a crisp rounded Onyx accent border rim around the target window.
 @MainActor
-private final class TargetIndicatorRimView: NSView {
+final class TargetIndicatorRimView: NSView {
     // Onyx primary accent (#2F71E3)
     private static let onyxAccentR: CGFloat = 47.0 / 255.0
     private static let onyxAccentG: CGFloat = 113.0 / 255.0
@@ -462,6 +462,94 @@ private final class TargetIndicatorRuntime: NSObject, NSApplicationDelegate {
         sigTermSource = nil
         sigIntSource?.cancel()
         sigIntSource = nil
+        if let panel {
+            panel.orderOut(nil)
+            panel.close()
+            self.panel = nil
+        }
+    }
+}
+
+/// Manages a non-activating target-window indicator rim inside the long-lived
+/// `--agent` helper process so `showIndicator` / `hideIndicator` RPCs avoid
+/// spawning a fresh AppKit subprocess on every action.
+@MainActor
+final class InBandTargetIndicatorController {
+    static let shared = InBandTargetIndicatorController()
+
+    private var panel: NonActivatingIndicatorPanel?
+    private var timeoutWorkItem: DispatchWorkItem?
+
+    func show(
+        cgRect: CGRect?,
+        windowId: CGWindowID?,
+        timeoutMs: UInt64 = IndicatorOverlayArguments.defaultTimeoutMs,
+        rimWidth: CGFloat = IndicatorOverlayArguments.defaultRimWidth,
+        cornerRadius: CGFloat = IndicatorOverlayArguments.defaultCornerRadius
+    ) -> Bool {
+        hide()
+        guard !NSScreen.screens.isEmpty else {
+            return false
+        }
+
+        let targetCgRect: CGRect
+        if let windowId {
+            guard let liveBounds = liveOnScreenWindowBounds(for: windowId) else {
+                return false
+            }
+            targetCgRect = liveBounds
+        } else if let cgRect,
+                  cgRect.origin.x.isFinite,
+                  cgRect.origin.y.isFinite,
+                  cgRect.size.width.isFinite,
+                  cgRect.size.height.isFinite,
+                  cgRect.size.width > 0,
+                  cgRect.size.height > 0 {
+            targetCgRect = cgRect
+        } else {
+            return false
+        }
+
+        let clampedTimeoutMs = min(
+            max(timeoutMs, IndicatorOverlayArguments.minTimeoutMs),
+            IndicatorOverlayArguments.maxTimeoutMs
+        )
+        let clampedRimWidth = min(
+            max(rimWidth, IndicatorOverlayArguments.minRimWidth),
+            IndicatorOverlayArguments.maxRimWidth
+        )
+        let clampedCornerRadius = min(max(cornerRadius, 0), 24.0)
+
+        let panelFrame = appKitFrameFromCoreGraphicsRect(targetCgRect)
+        let panel = NonActivatingIndicatorPanel(
+            contentRect: panelFrame,
+            anchoredToWindow: windowId != nil
+        )
+        let rimView = TargetIndicatorRimView(
+            frame: NSRect(origin: .zero, size: panelFrame.size),
+            rimWidth: clampedRimWidth,
+            cornerRadius: clampedCornerRadius
+        )
+        panel.contentView = rimView
+        self.panel = panel
+        panel.orderFrontRegardless()
+
+        let workItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.hide()
+            }
+        }
+        timeoutWorkItem = workItem
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + .milliseconds(Int(clampedTimeoutMs)),
+            execute: workItem
+        )
+        return true
+    }
+
+    func hide() {
+        timeoutWorkItem?.cancel()
+        timeoutWorkItem = nil
         if let panel {
             panel.orderOut(nil)
             panel.close()

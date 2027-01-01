@@ -93,18 +93,66 @@ public enum SnapshotRenderHeuristics {
         return clean(node.label)
     }
 
+    private static let noisyActions: Set<String> = [
+        "AXPress",
+        "AXShowDefaultUI",
+        "AXShowAlternateUI",
+        "AXShowMenu",
+        "AXScrollToVisible",
+        "AXConfirm",
+        "AXRaise",
+    ]
+
+    public static let staticLeafRoles: Set<String> = [
+        "AXStaticText",
+        "AXImage",
+        "AXHeading",
+    ]
+
+    public static let valueBearingRoles: Set<String> = [
+        "AXStaticText",
+        "AXTextField",
+        "AXTextArea",
+        "AXSearchField",
+        "AXComboBox",
+        "AXSecureTextField",
+        "AXCheckBox",
+        "AXRadioButton",
+        "AXSlider",
+        "AXScrollBar",
+        "AXValueIndicator",
+        "AXProgressIndicator",
+        "AXBusyIndicator",
+        "AXLevelIndicator",
+        "AXRelevanceIndicator",
+        "AXIncrementor",
+        "AXPopUpButton",
+        "AXMenuButton",
+        "AXDisclosureTriangle",
+        "AXButton",
+        "AXTab",
+        "AXSwitch",
+        "AXDateField",
+        "AXColorWell",
+        "AXLink",
+        "AXWebArea",
+        "AXHeading",
+        "AXSegmentedControl",
+        "AXRulerMarker",
+    ]
+
+    public static func shouldQueryActions(forRole role: String) -> Bool {
+        !staticLeafRoles.contains(role)
+    }
+
+    public static func shouldQueryValue(forRole role: String) -> Bool {
+        valueBearingRoles.contains(role)
+    }
+
     public static func meaningfulActions(_ rawActions: [String], role: String) -> [String] {
-        let noisy: Set<String> = [
-            "AXPress",
-            "AXShowDefaultUI",
-            "AXShowAlternateUI",
-            "AXShowMenu",
-            "AXScrollToVisible",
-            "AXConfirm",
-            "AXRaise",
-        ]
+        guard !rawActions.isEmpty else { return [] }
         return rawActions.filter { action in
-            if noisy.contains(action) { return false }
+            if noisyActions.contains(action) { return false }
             if role == "AXMenu" || role == "AXMenuItem" {
                 return action != "AXCancel" && action != "AXPick"
             }

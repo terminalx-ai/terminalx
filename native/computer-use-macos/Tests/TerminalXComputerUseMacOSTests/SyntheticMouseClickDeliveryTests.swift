@@ -320,4 +320,32 @@ final class SyntheticMouseClickDeliveryTests: XCTestCase {
         ))
         XCTAssertEqual(posted, [.move])
     }
+
+    func testNoTrailingPauseAfterFinalPress() throws {
+        let target = SyntheticMouseClickDelivery.Recipient(ownerPID: 41, windowID: 101)
+
+        var singleClickPauses = 0
+        try SyntheticMouseClickDelivery.deliver(
+            clickCount: 1,
+            target: target,
+            currentObservation: { .focused(target) },
+            makeEvent: { $0 },
+            post: { _ in },
+            pause: { _ in singleClickPauses += 1 }
+        )
+        // Only after move and after buttonDown; no trailing pause after final buttonUp.
+        XCTAssertEqual(singleClickPauses, 2)
+
+        var doubleClickPauses = 0
+        try SyntheticMouseClickDelivery.deliver(
+            clickCount: 2,
+            target: target,
+            currentObservation: { .focused(target) },
+            makeEvent: { $0 },
+            post: { _ in },
+            pause: { _ in doubleClickPauses += 1 }
+        )
+        // After move, down1, up1 (inter-press), down2; no trailing pause after final up2.
+        XCTAssertEqual(doubleClickPauses, 4)
+    }
 }

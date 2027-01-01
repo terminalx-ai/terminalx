@@ -112,7 +112,9 @@ public enum SyntheticMouseClickDelivery {
                     deliveredPresses: pressIndex
                 )
             }
-            pause(interEventPauseMicroseconds)
+            if pressIndex < pressCount {
+                pause(interEventPauseMicroseconds)
+            }
         }
     }
 }
