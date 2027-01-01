@@ -70,7 +70,9 @@ import { CrossAgentSwitchDialog } from "./CrossAgentSwitchDialog";
 import { files as filesApi } from "@/lib/api";
 import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
+import { BOT_SUPPORTED_HARNESSES } from "@/components/bots/BotAgentPicker";
 import { BotChatCheckinFooter } from "@/components/bots/BotCheckinLine";
+import { actingBotOf } from "@/lib/botChats";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { parseSwarmCommand } from "@/lib/swarmCommand";
 import { sentMessages } from "@/components/chat/useComposerHistory";
@@ -457,11 +459,16 @@ export function TabView({
   const runtimeModels = runtimeModelsState.reading ?? runtimeModelsState.remembered;
   const runtimeAgents = runtimeModels?.agents ?? null;
   const antigravityStatus = useCloudAntigravityStatus(local ? null : backend.modelClient);
+  const isBotSession = actingBotOf(session) !== null;
   const sessionHarnesses = useMemo(() => session.tabs.map((candidate) => baseLocalHarness(candidate.harness)), [session.tabs]);
   const unifiedModels = useMemo(() => {
-    const availableHarnesses = local
+    const rawHarnesses = local
       ? harnesses.filter((h) => h.available).map((h) => h.id)
       : fallbackCloudHarnesses(runtimeAgents, sessionHarnesses);
+    // Bots only receive role/memory instructions and permission enforcement on supported agents (`bots::chat::takes_bot_instructions`).
+    const availableHarnesses = isBotSession
+      ? rawHarnesses.filter((id) => BOT_SUPPORTED_HARNESSES.has(id.toLowerCase()))
+      : rawHarnesses;
     const sourceModels = local
       ? [...models, ...allLocalModels]
       : (runtimeModels?.models ?? models);
@@ -471,7 +478,7 @@ export function TabView({
       currentModel: tab.model,
       currentModelLabel: tab.model ? modelLabel(tab.harness, tab.model) : null,
     });
-  }, [allLocalModels, harnesses, local, models, runtimeAgents, runtimeModels, sessionHarnesses, tab.harness, tab.model]);
+  }, [allLocalModels, harnesses, isBotSession, local, models, runtimeAgents, runtimeModels, sessionHarnesses, tab.harness, tab.model]);
   const remoteOther = !local && !readOnly ? otherAgent(tab.harness, harnesses.map((harness) => ({ ...harness, available: true }))) : undefined;
   const handoff = !local && mayHandOff ? backend.handoff : undefined;
   const remoteCounterpart = handoff && remoteOther && runtimeAgents?.some((agent) => agent.id === remoteOther.id) ? remoteOther : undefined;
@@ -3216,6 +3223,7 @@ export function TabView({
             planMode: !isVendorCloudHarness(tab.harness) && harnesses.find((h) => h.id === tab.harness)?.caps?.permissionModes !== false,
             onSwitchModel: local || canConfigureTab ? handleSwitchModel : undefined,
             onSwitchRunLocation:
+              !isBotSession &&
               cloudHarnessForLocal(baseLocalHarness(tab.harness)) &&
               (local
                 ? vendorCloudSupportedOnHost() &&

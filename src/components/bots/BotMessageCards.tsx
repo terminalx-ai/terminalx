@@ -212,7 +212,7 @@ function IncomingCard({ card, text, seq, ts, queued, className }: { card: BotMes
   const hasFooterLinks = isHandoff || card.handoff !== undefined;
   return (
     <article className={cn("@container/botcard", className)} aria-label={`${fromName}: ${kindWords(card, toName)}`} data-testid="bot-message-card" data-kind={card.kind} data-from={card.from}>
-      <div className="flex gap-3 @max-[28rem]/botcard:block">
+      <div className="flex items-start gap-3 @max-[28rem]/botcard:block">
         <Mark bot={from} className="@max-[28rem]/botcard:hidden" />
         <div className="min-w-0 flex-1">
           <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body">
@@ -360,7 +360,7 @@ function MentionCard({ card, source, text, seq, ts, queued, className }: { card:
   );
   return (
     <article className={cn("@container/botcard", className)} aria-label={`${source.by} mentioned ${toName} ${service.on}`} data-testid="bot-message-card" data-kind="mention" data-service={source.service}>
-      <div className="flex gap-3 @max-[28rem]/botcard:block">
+      <div className="flex items-start gap-3 @max-[28rem]/botcard:block">
         {mark("@max-[28rem]/botcard:hidden")}
         <div className="min-w-0 flex-1">
           <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body">
@@ -445,7 +445,7 @@ function LegacyCard({ message, ts, className }: { message: CardMessage; ts?: str
   const fromApp = id === TERMINALX;
   return (
     <article className={cn("@container/botcard", className)} data-testid="bot-message-card" data-kind="legacy">
-      <div className="flex gap-3 @max-[28rem]/botcard:block">
+      <div className="flex items-start gap-3 @max-[28rem]/botcard:block">
         {fromApp ? (
           <span aria-hidden className="tx-quiet inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground @max-[28rem]/botcard:mb-1"><AppWindow className="size-3.5" /></span>
         ) : (

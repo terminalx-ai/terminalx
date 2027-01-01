@@ -595,21 +595,21 @@ function NeedsYouTopBar({
       role="region"
       aria-label="Needs you"
       data-testid="bot-needs-you-bar"
-      className="flex max-h-[45%] shrink-0 flex-col gap-1.5 overflow-y-auto border-b border-hairline px-4 py-2 scrollbar-thin"
+      className="@container/needs-you flex max-h-[45%] shrink-0 flex-col gap-2 overflow-y-auto border-b border-hairline px-4 py-2 scrollbar-thin"
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[30rem]/needs-you:flex-nowrap">
         <span className="shrink-0"><StateWord tone="attention" className="font-medium">{entries.length === 1 ? "Needs you" : `${entries.length} need you`}</StateWord></span>
         {collapsed ? (
           <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">
             {entryAsks(first, bot.name)}
           </span>
         ) : (
-          <div className="min-w-0 flex-1">{renderEntryRow(first, true)}</div>
+          <div className="order-3 min-w-0 basis-full @min-[30rem]/needs-you:order-2 @min-[30rem]/needs-you:flex-1 @min-[30rem]/needs-you:basis-auto">{renderEntryRow(first, true)}</div>
         )}
         <Button
           size="icon-xs"
           variant="ghost"
-          className="shrink-0"
+          className={cn("shrink-0", !collapsed && "order-2 ml-auto @min-[30rem]/needs-you:order-3 @min-[30rem]/needs-you:ml-0")}
           aria-expanded={!collapsed}
           aria-label={collapsed ? "Show what needs you" : "Fold what needs you"}
           onClick={() => setCollapsed((v) => !v)}
@@ -645,7 +645,7 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
     <div
       role="status"
       className={cn(
-        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2",
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-4 py-2",
       )}
     >
       <Pause className={cn("size-4 shrink-0", asked ? "text-warning" : "text-muted-foreground")} />

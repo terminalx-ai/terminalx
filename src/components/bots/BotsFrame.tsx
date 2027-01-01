@@ -74,6 +74,7 @@ export function BotsFrame({ tab, lead, focus = false, fleet, children }: {
         >
           <div className="min-w-0 overflow-x-auto scrollbar-none">
             <Segmented<BotsTab>
+              packed
               aria-label="Look at the team by"
               value={tab}
               onChange={(next) => OPEN[next]()}
