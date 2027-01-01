@@ -216,6 +216,60 @@ fn a_limit_hit_in_a_turn_switches_once_and_continues_once() {
     assert_eq!(rig.outcomes().len(), 1, "one switch");
 }
 
+impl Rig {
+    /// The turn ends at the account's limit, and the tab moves to the account `to`, whose agent has started.
+    fn moves_at_its_limit(&self, to: &str) {
+        let _ = std::fs::remove_file(self.program.with_extension("env"));
+        self.agent_says(Payload::RateLimited { status: Some("rejected".into()), resets_at: None, window: Some("five_hour".into()), message: None });
+        self.agent_says(Payload::TurnCompleted {
+            status: TurnStatus::Error, final_text: Some("You've hit your session limit".into()), usage: None, duration_ms: None, head: None, auth_failed: false, detail: None,
+        });
+        wait("the switch", || self.account() == to);
+        wait("the agent to start again", || self.program.with_extension("env").is_file());
+    }
+}
+
+/// The agent ended at its limit before it had the message, so there is nothing to go on with on the other account: the
+/// message is offered again.
+#[test]
+fn a_message_that_never_came_is_offered_again_on_the_account_switched_to() {
+    let (rig, work, side) = Rig::new("auto-switch-never-came");
+    rig.usage(&[(LOCAL, 40.0), (&work, 10.0), (&side, 30.0)]);
+    rig.start();
+    {
+        let rt = rig.rt();
+        let mut rt = rt.lock().unwrap();
+        rt.open_turn();
+        rig.manager.publish(&mut rt, Payload::UserMessage { author: None, bot: None, text: "Fix the check.".into(), images: Vec::new(), files: Vec::new(), baseline: None, queued: false, cwd: None }, None);
+    }
+    rig.moves_at_its_limit(&work);
+    wait("the message to be offered again", || rig.rt().lock().unwrap().recovery == Some(RecoveryKind::Unsent));
+    settle();
+    assert_eq!(rig.sent(crate::recovery::CONTINUE_PROMPT), 0);
+    assert_eq!(rig.manager.unsent_prompt(rig.session, TAB).unwrap().0, "Fix the check.");
+}
+
+/// The agent has the message in its own file, and the limit stopped the work: it goes on on the other account.
+#[test]
+fn a_message_the_agent_had_goes_on_on_the_account_switched_to() {
+    let (rig, work, side) = Rig::new("auto-switch-had-it");
+    rig.usage(&[(LOCAL, 40.0), (&work, 10.0), (&side, 30.0)]);
+    rig.start();
+    let entry = index::get(rig.session).unwrap();
+    let tab = entry.tab(TAB).unwrap();
+    let id = tab.provider_session_id.clone().expect("its conversation has a name from the start");
+    let file = claude::transcript::transcript_in(&crate::agent_data::claude_projects_root().unwrap(), tab.effective_cwd(&entry.cwd), &id);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, format!("{}\n", json!({ "parentUuid": null, "isSidechain": false, "type": "user", "uuid": "u-1", "userType": "external", "sessionId": id,
+        "timestamp": index::now(), "origin": { "kind": "human" }, "message": { "role": "user", "content": "Fix the check." } }))).unwrap();
+    wait("the chat to show it", || rig.sent("Fix the check.") == 1);
+    rig.moves_at_its_limit(&work);
+    wait("the continue message", || rig.sent(crate::recovery::CONTINUE_PROMPT) == 1);
+    settle();
+    assert_eq!(rig.sent(crate::recovery::CONTINUE_PROMPT), 1);
+    assert_ne!(rig.rt().lock().unwrap().recovery, Some(RecoveryKind::Unsent));
+}
+
 /// Full past the threshold, a tab with a question waiting stays; once it
 /// is answered, it moves between turns, with no `continue` (it was not
 /// stopped).

@@ -8907,10 +8907,22 @@ fn a_limit_lets_a_chat_go_on_unless_its_message_certainly_never_came() {
         chat.sent("First task.");
         if written { writes_down("First task.", &index::now()); }
         chat.logged(json!({ "type": "rate_limited", "status": "rejected", "window": "five_hour" }));
+        // What the app notes itself is no answer.
+        chat.logged(json!({ "type": "held_queue", "queue": { "items": [], "paused": true } }));
+        chat.logged(json!({ "type": "turn_checkpoint", "seq": 1, "base": "a", "head": "b" }));
         chat.logged(json!({ "type": "turn_completed", "status": "error", "finalText": "You've hit your session limit" }));
         let events = chat.manager.load_events(SESSION, TAB).unwrap();
         assert_eq!(chat.manager.agent_can_go_on(SESSION, TAB, &events, None, true).unwrap(), goes_on, "{harness}, written down: {written}");
     }
+    // The file with the whole conversation is gone: nothing says that the message never came, and it is not offered again.
+    let mut chat = Killed::new("claude", TERMINAL, Some("conv-1"));
+    chat.did("First task.", "First done.");
+    let entry = index::get(SESSION).unwrap();
+    std::fs::remove_file(claude::transcript::transcript_in(&crate::agent_data::claude_projects_root().unwrap(), chat.tab().effective_cwd(&entry.cwd), "conv-1")).unwrap();
+    chat.sent("Second task.");
+    let events = chat.manager.load_events(SESSION, TAB).unwrap();
+    let instead = chat.manager.asks_instead(SESSION, TAB, &events, None, true).unwrap();
+    assert_eq!(instead.map(|instead| instead.kind), Some(RecoveryKind::Disconnected));
 }
 
 /// What the app sent to go on is about the message before it: with that one in the file the chat goes on again. Without

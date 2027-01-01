@@ -63,6 +63,8 @@ fn the_apps_own(payload: &Value) -> bool {
     match payload["type"].as_str() {
         // The size of the model's context and its settings are told by the CLI's status line before any prompt.
         Some("status" | "recovery" | "error" | "settings_changed" | "context_window_changed" | "prompt_withdrawn") => true,
+        // What the app notes beside a turn: where its files stood, what waits for it, and what held the message up.
+        Some("turn_checkpoint" | "held_queue" | "input_occupied") => true,
         // The provider's no, which leaves the message unanswered.
         Some("rate_limited") => true,
         // Of nobody's message: a chat over pipes says it as soon as its agent is up.
@@ -161,6 +163,20 @@ pub(super) enum Took {
     Unknown,
     /// The conversation it was sent into is gone.
     Gone,
+}
+
+/// What a person is asked where a turn that was cut off does not go on ([`SessionManager::asks_instead`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Instead {
+    pub kind: RecoveryKind,
+    source: crate::recovery_log::Source,
+    /// The message native Codex certainly never had.
+    never: Option<u64>,
+}
+
+impl Instead {
+    /// Whether the message arrived could not be found out.
+    pub(super) const UNKNOWN: Self = Self { kind: RecoveryKind::DeliveryUnconfirmed, source: crate::recovery_log::Source::Delivery, never: None };
 }
 
 /// The message `seq` in `events`, or the last one that was sent.
@@ -382,10 +398,19 @@ pub(super) fn image_input(image: &ImageRef) -> Result<ImageInput> {
 }
 
 impl SessionManager {
-    /// Whether a turn that was cut off is one the agent can go on with: that of the message `seq`, or of the last one. If
-    /// not, the person is asked, at once: nothing else would ever say that their work was not done. `limited`: the turn
-    /// ended at a usage limit, which is the provider's answer to it, and stands unless the message certainly never came.
+    /// Whether a turn that was cut off is one the agent can go on with. If not, the person is asked, at once: nothing else
+    /// would ever say that their work was not done. See [`Self::asks_instead`].
     pub(super) fn agent_can_go_on(&self, session_id: &str, tab_id: &str, events: &[AgentEvent], seq: Option<u64>, limited: bool) -> Result<bool> {
+        let Some(instead) = self.asks_instead(session_id, tab_id, events, seq, limited)? else { return Ok(true) };
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        self.ask_instead(&mut rt_arc.lock().unwrap(), instead, None);
+        Ok(false)
+    }
+
+    /// What the person is to be asked instead of the turn of the message `seq`, or of the last one, going on. `None` where
+    /// the agent can go on with it. `limited`: the turn ended at a usage limit, which is the provider's answer to it, and
+    /// stands unless the message certainly never came.
+    pub(super) fn asks_instead(&self, session_id: &str, tab_id: &str, events: &[AgentEvent], seq: Option<u64>, limited: bool) -> Result<Option<Instead>> {
         let entry = index::get(session_id)?;
         let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?;
         let native = codex_stdio::selected(tab);
@@ -393,22 +418,24 @@ impl SessionManager {
         // The brief of a tab is sent again by its next launch, whatever the person writes: not offered beside that.
         // Native Codex sends nothing again by itself.
         let briefs = !native && seq.is_some() && tab.continuation == seq;
-        let (kind, source) = match took {
-            Took::Yes => return Ok(true),
-            Took::Unknown if limited => return Ok(true),
-            Took::Never if !briefs => (RecoveryKind::Unsent, crate::recovery_log::Source::Unsent),
-            Took::Unknown => (RecoveryKind::DeliveryUnconfirmed, crate::recovery_log::Source::Delivery),
-            Took::Never | Took::Gone => (RecoveryKind::Disconnected, crate::recovery_log::Source::History),
-        };
-        let rt_arc = self.runtime(session_id, tab_id)?;
-        let mut rt = rt_arc.lock().unwrap();
-        // Somebody may have written meanwhile. What the chat already asks for by itself stands, but for a guess.
-        let asks = rt.recovery.is_some_and(|stood| stood == kind || !matches!(stood, RecoveryKind::Disconnected | RecoveryKind::DeliveryUnconfirmed | RecoveryKind::PermissionExpired));
-        if rt.turn_open || rt.stopping || !rt.pending.is_empty() || asks { return Ok(false); }
+        Ok(match took {
+            Took::Yes => None,
+            Took::Unknown if limited => None,
+            Took::Never if !briefs => Some(Instead { kind: RecoveryKind::Unsent, source: crate::recovery_log::Source::Unsent, never: seq.filter(|_| native) }),
+            Took::Unknown => Some(Instead::UNKNOWN),
+            Took::Never | Took::Gone => Some(Instead { kind: RecoveryKind::Disconnected, source: crate::recovery_log::Source::History, never: None }),
+        })
+    }
+
+    /// Ask it. Somebody may have written meanwhile, and what the chat already asks for by itself stands, but for a guess,
+    /// and for `over`, which is no trouble of the chat any more.
+    pub(super) fn ask_instead(&self, rt: &mut TabRuntime, instead: Instead, over: Option<RecoveryKind>) {
+        let asks = rt.recovery.is_some_and(|stood| stood == instead.kind
+            || !(Some(stood) == over || matches!(stood, RecoveryKind::Disconnected | RecoveryKind::DeliveryUnconfirmed | RecoveryKind::PermissionExpired)));
+        if rt.turn_open || rt.stopping || !rt.pending.is_empty() || asks { return; }
         // Taken back as unconfirmed when the chat was opened, before anybody had looked: that would refuse to send it again.
-        if let (Took::Never, true, Some(seq)) = (took, native, seq) { self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: seq, unconfirmed: false }, None); }
-        self.needs_recovery(&mut rt, kind, source);
-        Ok(false)
+        if let Some(seq) = instead.never { self.publish(rt, Payload::PromptWithdrawn { prompt_seq: seq, unconfirmed: false }, None); }
+        self.needs_recovery(rt, instead.kind, instead.source);
     }
 
     /// Say what a launch found, and act on it. Run once the CLI is in the

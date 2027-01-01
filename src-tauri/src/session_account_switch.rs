@@ -538,9 +538,15 @@ impl SessionManager {
             from: facts.current.clone(), from_label: from_label.clone(), to: to.map(|(id, _)| id.to_string()), to_label: to.map(|(_, label)| label.to_string()), outcome, reason,
         });
         // Asked while its agent's file is still this account's: one that ended before it had the message has nothing to go on with.
-        let goes_on = limit_hit && self.load_events_tail(session_id, tab_id, None, Some(1), true)
-            .and_then(|page| self.agent_can_go_on(session_id, tab_id, &page.events, None, true))
-            .unwrap_or_else(|error| { log::warn!("whether {session_id}/{tab_id} goes on after the account switch: {error:#}"); false });
+        let turn = self.runtime(session_id, tab_id)?.lock().unwrap().turn_generation;
+        let instead = if limit_hit {
+            self.load_events_tail(session_id, tab_id, None, Some(1), true)
+                .and_then(|page| self.asks_instead(session_id, tab_id, &page.events, None, true))
+                .unwrap_or_else(|error| {
+                    log::warn!("whether {session_id}/{tab_id} goes on after the account switch: {error:#}");
+                    Some(unsent::Instead::UNKNOWN)
+                })
+        } else { None };
         if let Err(error) = self.switch_account_on(session_id, tab_id, to, false) {
             log::warn!("automatic switch of {session_id}/{tab_id} to account {to}: {error:#}");
             log(Outcome::Failed, format!("{to_label} could not take the conversation over"), Some((to, &to_label)));
@@ -575,15 +581,16 @@ impl SessionManager {
         self.sink.emit(NOTICE_EVENT, &SwitchNotice {
             session_id: session_id.into(), tab_id: tab_id.into(), agent: agent.into(), outcome: Outcome::Switched, text, notify: switching.setting.notify_switch,
         });
-        if goes_on {
+        if let Some(instead) = instead {
+            let rt_arc = self.runtime(session_id, tab_id)?;
+            let mut rt = rt_arc.lock().unwrap();
+            // Not where somebody wrote meanwhile. The limit was the other account's.
+            if rt.turn_generation == turn { self.ask_instead(&mut rt, instead, Some(RecoveryKind::UsageLimit)); }
+        } else if limit_hit {
             // The turn the limit stopped goes on, with nobody there to ask it to.
             if let Err(error) = self.send(session_id, tab_id, crate::recovery::CONTINUE_PROMPT.into(), Vec::new()) {
                 log::warn!("continue {session_id}/{tab_id} after the account switch: {error:#}");
             }
-        } else if limit_hit && index::get(session_id)?.tab(tab_id).is_some_and(|tab| tab.continuation.is_none()) {
-            let rt_arc = self.runtime(session_id, tab_id)?;
-            let mut rt = rt_arc.lock().unwrap();
-            if !rt.turn_open && !rt.stopping && rt.pending.is_empty() { self.needs_recovery(&mut rt, RecoveryKind::Unsent, crate::recovery_log::Source::Unsent); }
         }
         Ok(())
     }
