@@ -85,7 +85,8 @@ export function timerCard(entry: AutoResumeEntry | null | undefined, recovery: R
   const stands = isAutoResumePending(entry) || entry.status === "dispatching";
   if (entry.cutOff.cause === "disconnected") return recovery ? "warning" : stands ? "notice" : null;
   // Restarted once more before it went on, or stopped with all others: only the person says whether it still should.
-  const asks = entry.cancelReason === "restart_requires_confirmation" || entry.cancelReason === "all_stopped";
+  // So it is after their no, as long as the restart's warning stands.
+  const asks = entry.cancelReason === "restart_requires_confirmation" || entry.cancelReason === "all_stopped" || (entry.cancelReason === "user_cancelled" && recovery === "disconnected");
   return stands || entry.status === "exhausted" || asks ? "notice" : null;
 }
 

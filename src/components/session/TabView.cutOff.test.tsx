@@ -339,7 +339,7 @@ describe("a turn on this computer that a restart cut off", () => {
   const settled = () => act(async () => { await new Promise((done) => setTimeout(done, 0)); });
   const cards = () => [screen.queryAllByTestId("turn-cut-off").length, screen.queryAllByRole("region", { name: "Session recovery" }).length, screen.queryAllByTestId("auto-resume-countdown-chip").length];
 
-  it("says it after a kill as well, in one card, and leaves the warning's choices once it was stopped", async () => {
+  it("says it after a kill as well, in one card, and still does once it was told not to go on", async () => {
     timer({ attemptsUsed: 1 });
     render(<Harness backend={localSessionBackend(session.id)} />);
     killed(Date.now() + 9_500);
@@ -351,8 +351,8 @@ describe("a turn on this computer that a restart cut off", () => {
     mocks.invoke.mockImplementation(async (command: string, ...rest: unknown[]) => command === "session_auto_resume_cancel"
       ? { ...await answered("session_auto_resume_get") as object, status: "cancelled", cancelReason: "user_cancelled", updatedAtMs: 2 } : answered(command, ...rest));
     await act(async () => screen.getByRole("button", { name: "Don’t continue" }).click());
-    expect(cards()).toEqual([0, 1, 0]);
-    expect(screen.getByRole("button", { name: "Continue here" })).toBeTruthy();
+    expect(cards()).toEqual([1, 0, 0]);
+    expect(screen.getByTestId("turn-cut-off").textContent).toBe("A restart cut this answer off. Continue");
   });
 
   it("says it over a terminal too, after a kill and after an orderly end", async () => {

@@ -763,7 +763,8 @@ fn collect_iter<'a>(sessions: impl Iterator<Item = &'a SessionEntry>) -> Result<
             keep_newer(&mut merged.last_reply, tail.last_reply);
             // Only a waiting tab yields one, and a session shows the first.
             if merged.waiting_on.is_none() {
-                merged.waiting_on = tail.waiting_on;
+                let by_restart = tab.cut_off_by_restart() && tail.waiting_on.as_deref() == Some(crate::recovery::RecoveryKind::Disconnected.message());
+                merged.waiting_on = if by_restart { Some(crate::recovery::CUT_OFF_BY_RESTART.into()) } else { tail.waiting_on };
             }
         }
         out.push(SessionSummary {

@@ -8876,6 +8876,8 @@ impl SessionManager {
             rt.recovery_since = Some(Instant::now());
         }
         rt.recovery = Some(kind);
+        // Raised anew from its log it stays what it was; anything else is another warning.
+        if kind != RecoveryKind::Disconnected || source != crate::recovery_log::Source::History { self.note_cut_off_by_restart(rt, false); }
         // Whatever is reported here replaces the watcher's guess, if there
         // was one; the watcher marks its own after this returns.
         rt.stalled_at = None;
@@ -8884,6 +8886,15 @@ impl SessionManager {
         rt.incident(|incidents, ctx| incidents.raised(ctx, kind, source, event.seq));
         self.settle_status(rt, TabStatus::Waiting);
         self.schedule_held(rt);
+    }
+
+    /// Keep with the tab whether its warning is about a restart ([`TabEntry::cut_off_by_restart`]), which the warning
+    /// itself does not say.
+    fn note_cut_off_by_restart(&self, rt: &TabRuntime, cut_off: bool) {
+        let noted = |tab: &TabEntry| tab.unknown.contains_key("cutOffByRestart");
+        if !index::get(&rt.session_id).is_ok_and(|entry| entry.tab(&rt.tab_id).is_some_and(|tab| noted(tab) != cut_off)) { return; }
+        let saved = index::update_tab(&rt.session_id, &rt.tab_id, |tab| { tab.set_cut_off_by_restart(cut_off); Ok(()) });
+        if let Err(error) = saved { log::warn!("note what cut a chat off: {error:#}"); }
     }
 
     /// Take the tab's warning down, published and noted with `cause` (#815).
@@ -9128,7 +9139,10 @@ impl SessionManager {
         index::keep_tab_change(&sid, &tid, "status", move |t| {
             t.status = status;
             t.set_turn_failed(failed);
-            if status != TabStatus::Waiting { t.set_goes_on_at(None); }
+            if status != TabStatus::Waiting {
+                t.set_goes_on_at(None);
+                t.set_cut_off_by_restart(false);
+            }
         });
         self.tell_display_status(rt, changed);
         // A turn that failed is over. One that may go on by itself wants nobody yet.
@@ -9232,6 +9246,8 @@ impl SessionManager {
                     Some(tab) if codex_stdio::selected(tab) => codex_stdio::recovery_on_open(tab, &path, kind),
                     _ => kind,
                 };
+                // Its turn never ended: the runtime did, under it. One that lost its provider ended with an error.
+                if kind == RecoveryKind::Disconnected && recovery::turn_left_open(&events) { self.note_cut_off_by_restart(&rt, true); }
                 self.needs_recovery(&mut rt, kind, crate::recovery_log::Source::History);
             }
         }
@@ -9294,6 +9310,8 @@ impl SessionManager {
                     Some(tab) if codex_stdio::selected(tab) => codex_stdio::recovery_on_open(tab, &path, kind),
                     _ => kind,
                 };
+                // Its turn never ended: the runtime did, under it. One that lost its provider ended with an error.
+                if kind == RecoveryKind::Disconnected && recovery::turn_left_open(&events) { self.note_cut_off_by_restart(&rt, true); }
                 self.needs_recovery(&mut rt, kind, crate::recovery_log::Source::History);
             }
         }
@@ -13941,7 +13959,10 @@ impl SessionManager {
             Some(_) => false,
         };
         let waits = !rt.turn_open && !rt.stopping && self.auto_resume.goes_on_at(session_id, tab_id).is_some();
-        if waits && quiet { self.needs_recovery(&mut rt, RecoveryKind::Disconnected, crate::recovery_log::Source::History); }
+        if waits && quiet {
+            self.note_cut_off_by_restart(&rt, true);
+            self.needs_recovery(&mut rt, RecoveryKind::Disconnected, crate::recovery_log::Source::History);
+        }
         Ok(())
     }
 

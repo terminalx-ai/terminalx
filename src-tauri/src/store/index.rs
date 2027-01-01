@@ -363,6 +363,16 @@ impl TabEntry {
         }
     }
 
+    /// Whether the chat waits because the runtime ended under its turn, and not because its agent lost the provider: both
+    /// leave the same warning. Only beside [`TabStatus::Waiting`]. Kept in `unknown`, as [`Self::turn_failed`].
+    pub fn cut_off_by_restart(&self) -> bool {
+        self.status == TabStatus::Waiting && self.unknown.get("cutOffByRestart").is_some_and(|cut_off| cut_off == true)
+    }
+
+    pub fn set_cut_off_by_restart(&mut self, cut_off: bool) {
+        if cut_off { self.unknown.insert("cutOffByRestart".into(), true.into()); } else { self.unknown.remove("cutOffByRestart"); }
+    }
+
     /// Whether the chat waits and goes on by itself, as `goesOnByItself` in packages/portable/src/goesOn.ts says it.
     pub fn goes_on_by_itself(&self, now_ms: i64) -> bool {
         self.status == TabStatus::Waiting && self.goes_on_at().is_some_and(|at| now_ms < at + GOES_ON_GRACE_MS)

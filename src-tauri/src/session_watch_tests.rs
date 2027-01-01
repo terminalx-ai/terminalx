@@ -8961,6 +8961,38 @@ fn a_chat_set_aside_comes_back_after_a_restart_only_if_it_does_not_go_on() {
     assert!(!set_aside());
 }
 
+/// What a chat waits for, as Home and the Overview say it: a restart is no lost connection, whether the chat goes on by
+/// itself, was told not to, or never did, and also after another restart.
+#[test]
+fn a_chat_that_a_restart_cut_off_says_so_and_not_that_its_connection_was_lost() {
+    let waits_for = || crate::summaries::collect(Some(vec![SESSION.into()])).unwrap()[0].waiting_on.clone();
+    let by_restart = Some(recovery::CUT_OFF_BY_RESTART.to_string());
+    let mut chat = Killed::new("claude", TERMINAL, Some("conv-1"));
+    let seq = chat.sent("First task.");
+    writes_down("First task.", &index::now());
+    assert!(chat.starts(seq).0);
+    assert_eq!(waits_for(), by_restart);
+    chat.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+    assert_eq!(waits_for(), by_restart, "told not to go on");
+    idle_orphaned_tabs();
+    let later = Killed::runtime();
+    chat.recovery(&later);
+    assert_eq!(waits_for(), by_restart, "after another restart");
+    drop((chat, later));
+
+    // It lost its provider, and says so after a restart too.
+    let lost = Some(RecoveryKind::Disconnected.message().to_string());
+    let (rig, engine) = Rig::asked_over_pipes();
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &failed(LOST), &Mutex::new(String::new()));
+    rig.timer().expect("it goes on by itself");
+    assert_eq!(waits_for(), lost);
+    let _ = engine.stop_session(SESSION, TAB);
+    idle_orphaned_tabs();
+    let later = Killed::runtime();
+    later.load_events_tail(SESSION, TAB, None, None, true).unwrap();
+    assert_eq!(waits_for(), lost, "after a restart");
+}
+
 /// An agent that keeps no file this app reads: what it said is the proof, and without it the person is asked.
 #[test]
 fn a_chat_of_an_agent_without_a_file_goes_on_once_it_has_said_something() {

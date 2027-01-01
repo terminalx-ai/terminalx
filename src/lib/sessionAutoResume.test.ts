@@ -229,6 +229,11 @@ describe("which card shows a timer", () => {
       expect(timerCard(cutOff(cause, { status: "cancelled", cancelReason: "user_cancelled" }), null)).toBeNull();
       expect(timerCard(cutOff(cause, { status: "dispatched" }), null)).toBeNull();
     }
-    expect(timerCard(cutOff("restarted", { status: "cancelled", cancelReason: "user_cancelled" }), "disconnected")).toBeNull();
+  });
+
+  it("is still the restart's notice after a person's no, and never a lost connection's", () => {
+    const no = { status: "cancelled", cancelReason: "user_cancelled" } as const;
+    expect(timerCard(cutOff("restarted", no), "disconnected")).toBe("notice");
+    expect(timerCard(cutOff("disconnected", no), "disconnected")).toBe("warning");
   });
 });

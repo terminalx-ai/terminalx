@@ -536,6 +536,10 @@ pub fn is_stale(working: bool, quiet: std::time::Duration, limit: Option<std::ti
     working && limit.is_some_and(|limit| quiet >= limit)
 }
 
+/// What a chat waits for that a restart cut off, in the words of its notice (`CutOffTurnNotice`), in place of those of
+/// a lost connection, whose warning it leaves.
+pub const CUT_OFF_BY_RESTART: &str = "A restart cut this answer off.";
+
 /// Restore attention after a restart without resurrecting a running claim.
 pub const SESSION_CLOSED_MESSAGE: &str = "Session closed. Untracked or remote commands may still be running; verify their outcome before continuing.";
 
