@@ -629,6 +629,11 @@ impl MobileRuntime {
         self.clients.lock().unwrap().remove(id);
     }
 
+    #[cfg(test)]
+    pub(crate) fn broadcast_for_test(&self, value: Value) {
+        self.broadcast(value);
+    }
+
     fn broadcast(&self, value: Value) {
         self.clients
             .lock()
@@ -706,7 +711,9 @@ impl MobileRuntime {
 
     pub(crate) fn capture_agent_event(&self, manager: &PhoneHost, payload: &str) {
         let Ok(event) = serde_json::from_str::<AgentEvent>(payload) else { return };
-        self.broadcast(json!({ "method": "session.event", "params": { "event": event } }));
+        // Live transcript events are streamed per subscribed tab via `session.subscribe`;
+        // broadcasting unsubscribed `session.event` frames floods every phone's bounded
+        // `OUTBOUND_QUEUE` under streaming load and triggers `Fault::FellBehind`.
         self.broadcast_sessions_changed();
         let Some(notification) = self.agent_notification(&event, || index::get(&event.session_id).ok().map(|session| (session.title, session.cwd))) else { return };
         self.publish(manager.sink().map(|sink| &**sink), notification);
