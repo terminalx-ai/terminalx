@@ -682,6 +682,23 @@ describe("a new live connection", () => {
     expect(sessions.getSessionStore().sessions.map((session) => [session.id, session.tabs[0].status])).toEqual([[attached.id, tab.status]]);
   });
 
+  it("keeps a change to many sessions at once that it makes while the list is being read again", async () => {
+    const [tab] = attached.tabs;
+    const other = { ...attached, id: "other", title: "Other", tabs: [{ ...tab, id: "other-tab" }] };
+    sessions.upsertSession(other);
+    let answer!: (list: unknown) => void;
+    const working = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...rest: unknown[]) =>
+      command === "list_sessions" ? new Promise((resolve) => { answer = resolve; }) : working(command, ...rest));
+    const read = sessions.refreshSessions();
+    sessions.upsertSessions([{ ...attached, title: "Renamed together" }, { ...other, archived: true }]);
+    answer([attached, other]);
+    await read;
+    expect(sessions.getSessionStore().sessions.map((session) => [session.id, session.title, session.archived])).toEqual([
+      [attached.id, "Renamed together", attached.archived], ["other", "Other", true],
+    ]);
+  });
+
   it("keeps what it hears while it reads its first list: a runtime that starts with the window raises its warnings then", async () => {
     vi.resetModules();
     mocks.listeners.clear();
@@ -1065,6 +1082,25 @@ describe("patchTab and archived state synchronization", () => {
 
     setArchivedSpy.mockRestore();
     forgetViewsSpy.mockRestore();
+  });
+
+  it("tells the row states of a new time to go on and of a failed turn, though the tab waits as before", async () => {
+    const rows = await import("@/lib/sessionRowStatus");
+    const told = vi.spyOn(rows, "syncSessionTabStatus");
+    const [tab] = attached.tabs;
+    const waits = (more: object) => ({ ...attached, tabs: [{ ...tab, status: "waiting" as const, ...more }] });
+    for (const send of [sessions.upsertSession, (one: SessionEntry) => sessions.upsertSessions([one, { ...attached, id: "beside", tabs: [] }])]) {
+      sessions.upsertSessions([waits({}), { ...attached, id: "beside", tabs: [] }]);
+      for (const more of [{ goesOnAt: 5_000_000_000_000 }, { goesOnAt: 6_000_000_000_000 }, { turnFailed: true }, {}]) {
+        told.mockClear();
+        send(waits(more));
+        expect(told.mock.calls.map(([id, tabs]) => [id, tabs[0]]), JSON.stringify(more)).toEqual([[attached.id, expect.objectContaining(more)]]);
+        told.mockClear();
+        send({ ...waits(more), title: `Renamed ${JSON.stringify(more)}` });
+        expect(told).not.toHaveBeenCalled();
+      }
+    }
+    told.mockRestore();
   });
 
   it("batches upsertSessions into a single notification and handles archive, selection, tab removal, and duplicates", async () => {
