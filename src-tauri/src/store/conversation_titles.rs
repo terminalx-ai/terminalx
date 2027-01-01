@@ -248,14 +248,15 @@ pub fn backfill() -> Result<Vec<SessionEntry>> {
 /// so listing sessions does not block on scanning unnamed JSONL logs (P-17).
 pub fn spawn_backfill_if_needed(sessions: &[SessionEntry]) {
     use std::sync::atomic::{AtomicBool, Ordering};
-    if !sessions.iter().any(|session| !skip_tab_naming(session) && session.tabs.iter().any(unnamed)) {
+    let lacks_a_name = |session: &&SessionEntry| !skip_tab_naming(session) && session.tabs.iter().any(unnamed);
+    if !sessions.iter().any(|session| lacks_a_name(&session)) {
         return;
     }
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
-    let snapshot = sessions.to_vec();
+    let snapshot: Vec<_> = sessions.iter().filter(lacks_a_name).cloned().collect();
     let spawned = std::thread::Builder::new()
         .name("conversation-titles-backfill".into())
         .spawn(move || {
@@ -355,10 +356,7 @@ pub fn name_tab(session_id: &str, tab_id: &str) -> Result<Option<SessionEntry>> 
     let Some(title) = continued_session_title(&session, tab, &path).or_else(|| read_title(&path, tab.follow.conversation.as_deref())) else {
         return Ok(None);
     };
-    index::update(|sessions| {
-        let Some(session) = sessions.iter_mut().find(|session| session.id == session_id) else {
-            return Ok(None);
-        };
+    index::try_session(session_id, |session| {
         if skip_tab_naming(session) {
             return Ok(None);
         }
@@ -368,6 +366,7 @@ pub fn name_tab(session_id: &str, tab_id: &str) -> Result<Option<SessionEntry>> 
         tab.title = Some(title);
         Ok(Some(session.clone()))
     })
+    .map(Option::flatten)
 }
 
 #[cfg(test)]

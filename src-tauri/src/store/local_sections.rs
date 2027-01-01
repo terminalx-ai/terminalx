@@ -1,6 +1,8 @@
 //! Personal sections span local projects and hold sessions, never branches.
 //! Membership and section order share the session index's transaction lock.
-use super::{load_file, update_file, IndexFile, SessionEntry};
+#[cfg(test)]
+use super::load_file;
+use super::{load_cached, update_file, IndexFile, SessionEntry};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -124,7 +126,7 @@ fn snapshot(file: &IndexFile) -> SectionState {
 }
 
 pub fn load() -> Result<SectionState> {
-    Ok(snapshot(&load_file()?))
+    Ok(snapshot(&load_cached()?.0))
 }
 
 #[cfg(test)]

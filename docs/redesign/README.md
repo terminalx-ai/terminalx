@@ -28,6 +28,21 @@ Plugins picture was taken while that page was still reading its folders.
 ### Home
 ![Home before and after](home.webp)
 
+### Home as the front desk
+Since then Home also says what needs you, lets you answer it there, and lists the work that is ready, with what proves it.
+The phone opens on the same queue.
+
+![Home with things waiting, before and after](front-desk-waiting.webp)
+![Home with finished work](front-desk-ready.webp)
+![Home with fifteen things waiting, before and after](front-desk-fifteen.webp)
+![Home with nothing waiting, before and after](front-desk-calm.webp)
+![Home with a computer that is not connected, before and after](front-desk-away.webp)
+![Home in the smallest window, before and after](front-desk-narrow.webp)
+![The phone with things waiting, before and after](front-desk-phone-waiting.webp)
+![The phone with finished work, before and after](front-desk-phone-calm.webp)
+![The phone without its computer, before and after](front-desk-phone-away.webp)
+![The notice for sessions that could not be saved](unsaved-sessions.webp)
+
 ### Chat
 ![A chat before and after](session.webp)
 

@@ -120,6 +120,7 @@
   "preferences.fontScale": "The size of chats and the composer. App zoom makes everything bigger.",
   "preferences.hiddenOrganizations": "Open an organization’s settings and choose whether it appears in the sidebar.",
   "preferences.hideSycophanticOpener": "Leaves out the “You’re absolutely right!” that some replies start with.",
+  "preferences.island": "Shows what your agents do beside the notch, and opens instead of a banner when one needs you.",
   "preferences.linkActions": "The menu of a link lists TerminalX’s browser and your own.",
   "preferences.linkBrowser": "Which browser a link in a chat opens in.",
   "preferences.linkBrowserChosen": "Which browser a link in a chat opens in.",

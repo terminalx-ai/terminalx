@@ -639,6 +639,8 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
         if !held.unadoptable.is_empty() {
             return Err(Unkept(held.unadoptable.len()).into());
         }
+        // What could not be saved is in this process alone and does not go over.
+        crate::store::save_unsaved().map_err(|error| Unsettled(format!("{error:#}")))?;
         // Only now, with every tab held, can no waiting hook be answered; one
         // answered before is answered here.
         let hooks = runtime.bridge.take(|request_id| held.awaited.contains(request_id)).map_err(|error| Unsettled(format!("{error:#}")))?;
@@ -647,8 +649,8 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
         let mut terminals = terminals;
         #[cfg(target_os = "linux")]
         runtime.terminals.refresh_frozen(&mut terminals);
-        // What could not be saved is in this program's memory only.
-        if !crate::store::unsaved::save_now() {
+        // Answering a hook can have added to a chat, on a disk that just filled up.
+        if crate::store::has_unsaved() {
             return Err(Unsettled("A chat can't be saved right now".into()).into());
         }
         let (record, kept) = Record::of(runtime, hooks, terminals, held.tabs, structured)?;

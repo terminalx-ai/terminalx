@@ -1,6 +1,6 @@
 [package]
 name = "raccoon"
-version = "0.2.90"
+version = "0.2.91"
 description = "TerminalX — a desktop workbench for coding agents"
 authors = ["Paresh Dudhat"]
 edition = "2021"
@@ -47,6 +47,10 @@ desktop = [
     "dep:objc2-avf-audio",
     "dep:block2",
     "dep:objc2-foundation",
+    # macOS only: the island beside the notch, drawn without a web view.
+    "dep:objc2-core-foundation",
+    "dep:objc2-core-graphics",
+    "dep:objc2-quartz-core",
     "dep:objc2-speech",
     "dep:objc2-user-notifications",
     "dep:transcribe-cpp",
@@ -202,11 +206,15 @@ notify-rust = { version = "4", optional = true }
 # there (docs/MACHINES.md decision 4).
 security-framework = "3.7"
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSDockTile", "NSSecureTextField", "NSTextField", "NSWindow", "NSResponder", "NSView", "NSColor", "NSPasteboard", "NSAccessibility", "NSWorkspace"], optional = true }
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSDockTile", "NSSecureTextField", "NSTextField", "NSWindow", "NSResponder", "NSView", "NSColor", "NSPasteboard", "NSAccessibility", "NSWorkspace", "NSAccessibilityConstants", "NSAttributedString", "NSButtonCell", "NSCell", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSImage", "NSImageCell", "NSImageView", "NSPanel", "NSParagraphStyle", "NSScreen", "NSStringDrawing", "NSText", "NSTrackingArea", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"], optional = true }
+# What Tauri and wry already build on, so no new crates: Core Animation for the island.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"], optional = true }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColor", "CGPath"], optional = true }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CAAnimation", "CABase", "CAFrameRateRange", "CAGradientLayer", "CALayer", "CAMediaTiming", "CAMediaTimingFunction", "CAShapeLayer", "CATransaction", "CATransform3D", "objc2-core-foundation", "objc2-core-graphics"], optional = true }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"], optional = true }
 objc2-avf-audio = { version = "0.3", features = ["AVAudioEngine", "AVAudioNode", "AVAudioIONode", "AVAudioBuffer", "AVAudioFormat", "AVAudioTime", "AVAudioTypes", "block2"], optional = true }
 block2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSOperation", "NSSet", "NSString", "NSURL", "block2"], optional = true }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSSet", "NSString", "NSURL", "NSValue", "block2"], optional = true }
 objc2-speech = { version = "0.3", default-features = false, features = ["std", "SFSpeechRecognizer", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognitionTaskHint", "SFTranscription", "SFTranscriptionSegment", "SFErrors", "block2", "objc2-avf-audio"], optional = true }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"], optional = true }
 transcribe-cpp = { version = "0.2", default-features = false, features = ["metal"], optional = true }

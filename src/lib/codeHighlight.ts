@@ -203,8 +203,9 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
     block.done = done;
     const asked = block.asked;
     if (!done.partly) block.asked = asked.filter((one) => one.code.length > done.code.length);
-    // The newest last: that is what stays on screen.
-    for (const one of asked) one.show?.(coloured(done, one.code));
+    // The newest last: that is what stays on screen. Of what is still being coloured only that one is shown: a block
+    // being written asks again with each new word, and to answer every one of them took the window's whole time.
+    for (const one of done.partly ? asked.slice(-1) : asked) one.show?.(coloured(done, one.code));
   };
 
   const drop = () => {
@@ -219,9 +220,11 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
   stores.add((code) => {
     for (const block of blocks) {
       if (block.latest.trimEnd() !== code.trimEnd()) continue;
+      // A shorter block that begins like this one shares its colouring, and may still be on the screen.
+      block.asked = block.asked.filter((one) => one.code.trimEnd() !== code.trimEnd() && onScreen.has(one.code.trimEnd()));
+      if (block.asked.length) continue;
       clearTimeout(block.timer);
       block.run = block.timer = undefined;
-      block.asked = [];
     }
   });
 

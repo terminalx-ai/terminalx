@@ -640,6 +640,10 @@ fn read_line_seq_at(file: &mut std::fs::File, start: u64, len: u64) -> std::io::
 /// shortly after the first line with `seq >= before`, so `TailLines::open_at_offset`
 /// starts right next to the requested page instead of scanning from EOF.
 pub(crate) fn find_before_offset(path: &Path, before: u64) -> std::io::Result<Option<u64>> {
+    // What waits to be saved may be written behind this place before the page is read, which would leave it out.
+    if store::unsaved::waiting(path).is_some() {
+        return Ok(None);
+    }
     const MIN_BINARY_SEARCH_BYTES: u64 = 128 * 1024;
     const WINDOW_BYTES: u64 = 64 * 1024;
     let mut file = std::fs::File::open(path)?;
@@ -774,13 +778,8 @@ fn read_forward_page_from_disk(
 ) -> Result<EventsForwardPage> {
     use std::io::{BufRead, Seek, SeekFrom};
     let start_offset = match since {
-        Some(cursor) => match find_after_offset(path, cursor) {
-            Ok(offset) => offset.unwrap_or(0),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
-            }
-            Err(_) => 0,
-        },
+        // Also where there is no file: all there is may wait to be saved.
+        Some(cursor) => find_after_offset(path, cursor).ok().flatten().unwrap_or(0),
         None => 0,
     };
     let (opened, unsaved) = store::unsaved::with(path, || {
@@ -788,11 +787,9 @@ fn read_forward_page_from_disk(
         let len = file.metadata()?.len();
         Ok::<_, std::io::Error>((file, len))
     });
-    let (mut file, len) = match opened {
-        Ok(opened) => opened,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
-        }
+    let (file, len) = match opened {
+        Ok((file, len)) => (Some(file), len),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, 0),
         Err(error) => return Err(error.into()),
     };
     // What waits to be saved comes behind the end of the file.
@@ -800,9 +797,15 @@ fn read_forward_page_from_disk(
     if start_offset >= len && unsaved.len() == 0 {
         return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
     }
-    if start_offset > 0 {
-        file.seek(SeekFrom::Start(start_offset))?;
-    }
+    let file: Box<dyn std::io::Read> = match file {
+        Some(mut file) => {
+            if start_offset > 0 {
+                file.seek(SeekFrom::Start(start_offset))?;
+            }
+            Box::new(file)
+        }
+        None => Box::new(std::io::empty()),
+    };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
     // Kept entries that are written meanwhile are not read twice.
     let limit = if unsaved.len() == 0 { u64::MAX } else { len.saturating_sub(start_offset) };
@@ -4969,12 +4972,11 @@ impl SessionManager {
             inherited.sort();
             inherited.dedup();
         }
-        let _ = index::update_tab(session_id, tab_id, |t| {
+        index::keep_tab_change(session_id, tab_id, "fork", move |t| {
             t.fork_from = None;
             if !inherited.is_empty() {
                 t.unknown.insert("forkInheritedUuids".into(), serde_json::json!(inherited));
             }
-            Ok(())
         });
     }
 
@@ -5318,10 +5320,7 @@ impl SessionManager {
                     None,
                 );
             }
-            let _ = index::update_tab(&session_id, &tab_id, |t| {
-                t.fork_from = None;
-                Ok(())
-            });
+            index::keep_tab_change(&session_id, &tab_id, "fork lost", |t| t.fork_from = None);
         }
 
         // Propagate explicit env removals into `StructuredSessionConfig::env` via
@@ -5554,7 +5553,7 @@ impl SessionManager {
                     .as_deref()
                     != Some(psid.as_str());
                 if needs_index_update {
-                    store::unsaved::save_link(session_id, tab_id, psid, false);
+                    index::save_conversation(session_id, tab_id, psid, false);
                 }
                 Self::clear_fork_from_if_materialized(session_id, tab_id);
             }
@@ -6155,7 +6154,7 @@ impl SessionManager {
                 {
                     Ok(Some(info)) => {
                         if let Some(minted) = minted_provider_session_id.as_ref() {
-                            store::unsaved::save_link(&entry.id, &tab.id, minted, true);
+                            index::save_conversation(&entry.id, &tab.id, minted, true);
                         }
                         let mut latest_provider_session_id = None;
                         if let Ok(latest_session) = index::get(&entry.id) {
@@ -6315,7 +6314,7 @@ impl SessionManager {
             {
                 Ok(info) => {
                     if let Some(minted) = minted_provider_session_id.as_ref() {
-                        store::unsaved::save_link(&session_id, &tab_id, minted, true);
+                        index::save_conversation(&session_id, &tab_id, minted, true);
                     }
                     info
                 }
@@ -6706,10 +6705,7 @@ impl SessionManager {
                 || crate::structured_chat::vendor_cloud::is_vendor_cloud_harness(&tab.harness))
         {
             tab.transport = index::AgentTransport::StructuredStdio;
-            let _ = index::update_tab(session_id, tab_id, |t| {
-                t.transport = index::AgentTransport::StructuredStdio;
-                Ok(())
-            });
+            index::keep_tab_change(session_id, tab_id, "transport", |t| t.transport = index::AgentTransport::StructuredStdio);
         }
     }
 
@@ -6729,6 +6725,8 @@ impl SessionManager {
         let structured_chat = Arc::new(
             crate::structured_chat::StructuredChatEngine::with_secret_handles(Arc::clone(&secret_handles)),
         );
+        let windows = Arc::clone(&sink);
+        index::on_trouble(move |problem| windows.emit("sessions_unsaved", &serde_json::json!({ "problem": problem })));
         let manager = Self {
             row_prs: Arc::default(),
             mobile: Arc::new(crate::local_runtime::mobile::Registry::default()),
@@ -8763,19 +8761,14 @@ impl SessionManager {
         let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
         // Serialize status writes under the runtime lock so an old running
         // write cannot overwrite a newer waiting/idle state.
-        let _ = index::update_tab(&sid, &tid, |t| {
-            t.status = status;
-            Ok(())
-        });
+        index::keep_tab_change(&sid, &tid, "status", move |t| t.status = status);
         if status == TabStatus::Waiting { self.bring_back(&sid); }
     }
 
     /// A session that wants the person is no longer set aside. Done here and
     /// not in a window: a question can come and go with none open.
     pub(crate) fn bring_back(&self, session_id: &str) {
-        // Most sessions are not: nothing is written for them.
-        if !index::load().is_ok_and(|mut sessions| !index::bring_back(&mut sessions, session_id).is_empty()) { return; }
-        match index::update(|sessions| Ok(index::bring_back(sessions, session_id))) {
+        match index::bring_back_now(session_id) {
             Ok(back) => for id in back {
                 if let Ok(session) = index::get(&id) { self.sink.emit("session_updated", &session); }
             },
@@ -12675,7 +12668,7 @@ impl SessionManager {
                     {
                         Ok(Some(info)) => {
                             if let Some(minted) = minted_provider_session_id.as_ref() {
-                                store::unsaved::save_link(session_id, tab_id, minted, true);
+                                index::save_conversation(session_id, tab_id, minted, true);
                             }
                             let mut rt = rt_arc.lock().unwrap();
                             let superseded = rt.stopping
@@ -15653,7 +15646,9 @@ impl SessionManager {
 
     pub fn kill_all(&self) {
         self.closing();
-        store::unsaved::save_now();
+        if let Err(error) = store::save_unsaved() {
+            log::error!("what waited to be saved is lost: {error:#}");
+        }
         if let Err(error) = store::activity::shutdown() {
             log::error!("flush activity on shutdown: {error:#}");
         }
@@ -19734,7 +19729,7 @@ impl SessionManager {
         // only edits the index value and never reacquires runtime.
         let rt = rt_arc.lock().unwrap();
         if !Self::has_tail(&rt, tail) { return; }
-        store::unsaved::save_link(&rt.session_id, &rt.tab_id, &id, false);
+        index::save_conversation(&rt.session_id, &rt.tab_id, &id, false);
     }
 
     /// Turn a permission hook into the chat's own card and wait for it to be
@@ -20351,7 +20346,7 @@ impl SessionManager {
             Payload::TurnStarted { provider_session_id: Some(pid), .. } => {
                 let (s, t, pid) = (rt.session_id.clone(), rt.tab_id.clone(), pid.clone());
                 std::thread::spawn(move || {
-                    store::unsaved::save_link(&s, &t, &pid, false);
+                    index::save_conversation(&s, &t, &pid, false);
                 });
             }
             Payload::PermissionRequested { request_id, tool_use_id, tool_name, input, .. } => {

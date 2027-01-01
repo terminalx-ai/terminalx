@@ -163,6 +163,16 @@ describe("what is kept, and how often it is written", () => {
     }
   });
 
+  it("keeps what could not be written when another window has written its own", () => {
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("QuotaExceededError"); });
+    const chip = createPasteSnippetChip("line1\nline2\nline3", { id: "p-kept" });
+    expect(saveSessionDraftSnapshot("sess-kept", "Only here", [chip])).toBe(false);
+    write.mockRestore();
+    localStorage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify({ version: 1, stashes: {}, snapshots: {} }));
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: COMPOSER_DRAFTS_STORAGE_KEY })); });
+    expect(loadSessionDraftSnapshot("sess-kept")?.text).toBe("Only here");
+  });
+
   it("forgets what belongs to deleted chats, and nothing else", () => {
     for (const tab of ["gone", "stays"]) {
       stashSessionDraft(tab, `Put aside in ${tab}`, [chip]);

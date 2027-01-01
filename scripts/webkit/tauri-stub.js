@@ -151,7 +151,9 @@ window.__PW_FIXTURE__ = window.__PW_FIXTURE__ || { cloud: true, localProjects: 3
     };
     answers.list_sessions = [{ id: SESSION, projectPath: projects[0].path, cwd: projects[0].path, worktreeRemoved: false, title: "Local long session", created: at, modified: at, archived: false, pinned: false, tabs: [tab("lt-pty", "claude"), tab("lt-chat", "gemini")], activeTab: "lt-pty" }];
     answers.list_workspaces = [{ path: projects[0].path, name: "main", branch: "main", head: "abc", isMain: true, managed: false, uncommitted: 0, additions: 0, deletions: 0, unpushed: 0, ahead: 0, behind: 0 }];
-    answers.load_tab_events = ({ tabId }) => events(tabId, tabId === "lt-pty" ? "claude" : "gemini");
+    // Written once, as a log is: Home reads the chat that waits before it is opened, and both reads tell the same.
+    const saved = {};
+    answers.load_tab_events = ({ tabId }) => (saved[tabId] ??= events(tabId, tabId === "lt-pty" ? "claude" : "gemini"));
   }
   // `localSessions`: that many more local conversations, one per local project
   // in turn (the sidebar lists no project without one), each on its own branch

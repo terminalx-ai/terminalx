@@ -46,6 +46,10 @@ describe("status mark motion", () => {
     expect(arrive).toMatch(/60%,\s*100%\s*\{\s*opacity:\s*1;\s*\}/);
   });
 
+  it("stands still while it waits unseen behind the label of a button", () => {
+    expect(rule('.tx-swap > [data-shown="false"] .status-pinwheel[data-motion] .status-pinwheel-dot')).toMatch(/animation:\s*none;/);
+  });
+
   it.each([
     ["working", "1.8s", "0.45s"],
     ["processing", "1.8s", "0.45s"],

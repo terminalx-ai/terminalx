@@ -54,7 +54,7 @@ export const checks = [
   "cloud-session", "cloud-approvals", "cloud-move", "cloud-outbox", "cloud-history", "cloud-sidebar", "cloud-attention", "cloud-sections", "same-name-organizations", "cloud-vms-order", "grok-build-cloud-agents", "workspace-sections", "local-sections",
   "session-status", "shortcuts", "start-from", "create-project", "terminal-search", "terminal-places", "worktree-cleanup", "merged-cleanup",
   "dialog-lists",
-  "account-row", "issue-session", "issue-work", "pipeline-checks", "agent-dashboard:1", "agent-dashboard:2", "agent-dashboard:3", "overview", "organization-visibility", "chat-links",
+  "account-row", "issue-session", "issue-work", "pipeline-checks", "agent-dashboard:1", "agent-dashboard:2", "agent-dashboard:3", "overview", "front-desk", "organization-visibility", "chat-links",
   "chat-find", "chat-wrapping", "file-citations", "chat-controls", "link-chat", "app-resources", "usage-refresh",
   "dictation-edits", "environment", "agent-logins", "model-access", "tab-strip", "pane-split", "editor-toolbar", "file-tab", "dock-tabs",
   "machine-name", "account-settings", "mcp-settings", "outside-apps", "context-menus", "attention-approvals", "repository-settings", "sparse-checkout",

@@ -1509,7 +1509,7 @@ impl WorkspaceRpc {
             let ptys = self.ptys.lock().unwrap();
             match ptys.get(pty_id) {
                 Some(pty) if pty.agent.is_none() => return self.same_project(given, pty.project_id.as_deref()),
-                _ => pty_id.strip_prefix(AGENT_PTY_PREFIX).and_then(|tab| index::load().ok()?.into_iter().find(|session| session.tabs.iter().any(|entry| entry.id == tab))).map(|session| session.project_path),
+                _ => pty_id.strip_prefix(AGENT_PTY_PREFIX).and_then(|tab| index::stored().ok()?.iter().find(|session| session.tabs.iter().any(|entry| entry.id == tab)).map(|session| session.project_path.clone())),
             }
         } else if let Some(subscription) = params.get("subscriptionId").and_then(Value::as_str) {
             if let Some(Subscription::Fs { project, .. }) = self.subscriptions.lock().unwrap().get(subscription) {
@@ -4652,9 +4652,9 @@ impl WorkspaceRpc {
     fn workspace_sessions(&self) -> Result<Vec<SessionEntry>, RpcError> {
         crate::store::message_activity::backfill(self.sink.clone());
         let ids = self.project_ids();
-        let mut sessions: Vec<_> = index::load().map_err(RpcError::internal)?.into_iter().filter(|session| self.owns(&session.project_path, ids.as_ref())).collect();
+        let mut sessions = index::matching(|session| self.owns(&session.project_path, ids.as_ref())).map_err(RpcError::internal)?;
         // Sessions on one branch are in one project, so this workspace's sessions are every peer that matters.
-        if let Ok(manager) = self.manager() { let stored = sessions.clone(); manager.annotate_row_statuses_among(&mut sessions, &stored); }
+        if let Ok(manager) = self.manager() { manager.annotate_all_row_statuses(&mut sessions); }
         Ok(sessions)
     }
 
@@ -5212,7 +5212,7 @@ impl WorkspaceRpc {
             .filter(|s| !s.is_empty())
             .collect();
         if !member_sessions.is_empty() {
-            if let Ok(sessions) = index::load() {
+            if let Ok(sessions) = index::stored() {
                 for sid in member_sessions {
                     if let Some(session) = sessions.iter().find(|s| s.id == sid) {
                         return self.owns(&session.project_path, ids);
@@ -5592,6 +5592,9 @@ impl WorkspaceRpc {
                 .get_swarm_snapshot(&snap.swarm_id)
                 .map_err(Self::swarm_error)?;
         }
+        // The team this tab already leads may have a long board: whole, it would not fit in one frame, and the team
+        // would seem not to be there.
+        let snap = host.manager().get_swarm_page(&snap.swarm_id, None, MAX_SESSION_REPLAY_PAGE_BYTES).map_err(Self::swarm_error)?;
         Ok(json!({ "snapshot": snap }))
     }
 

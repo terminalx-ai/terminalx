@@ -3628,6 +3628,7 @@ dependencies = [
  "bitflags 2.13.1",
  "objc2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
 ]
 
@@ -4208,7 +4209,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "raccoon"
-version = "0.2.90"
+version = "0.2.91"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
@@ -4248,7 +4249,10 @@ dependencies = [
  "objc2-app-kit",
  "objc2-av-foundation",
  "objc2-avf-audio",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
+ "objc2-quartz-core",
  "objc2-speech",
  "objc2-user-notifications",
  "parking_lot",

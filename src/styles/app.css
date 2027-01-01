@@ -626,6 +626,12 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   animation-delay: calc(var(--pinwheel-arm) * var(--pinwheel-step));
 }
 
+/* A button keeps its working mark ready behind its label. While nobody sees it, it costs nothing: Home has a few of
+   them in every row that waits, and each of their dots would be drawn again for as long as the page is open. */
+.tx-swap > [data-shown="false"] .status-pinwheel[data-motion] .status-pinwheel-dot {
+  animation: none;
+}
+
 /* Thinking: the same wave, slower. */
 .status-pinwheel[data-motion="live"][data-status-pinwheel="thinking"] .status-pinwheel-dot {
   --pinwheel-step: 0.65s;

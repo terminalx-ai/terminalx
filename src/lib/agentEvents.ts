@@ -112,7 +112,8 @@ const historyGenerations = new Map<string, string | undefined>();
 const listeners = new Map<string, Set<() => void>>();
 const dirty = new Set<string>();
 const inflightLoads = new Map<string, { incarnation: StoredLog["admission"]; generation: number; promise: Promise<void> }>();
-const inflightOlderLoads = new Map<string, { incarnation: StoredLog["admission"]; generation: number; promise: Promise<number> }>();
+/** `from`: the start of what was loaded, which the pages being read are put before. */
+const inflightOlderLoads = new Map<string, { incarnation: StoredLog["admission"]; generation: number; from: number; promise: Promise<number> }>();
 let activeHistoryReads = 0;
 const historyReadQueue: { priority: boolean; start: () => void }[] = [];
 let frame: number | null = null;
@@ -834,6 +835,11 @@ export async function loadOlderTabEvents(sessionId: string, tabId: string): Prom
       if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) return 0;
       current.loadingOlder = false;
       current.olderLoadError = undefined;
+      if (current.oldestLoadedSeq !== before) {
+        // A newer tail took the place of what this page was read for: put before it, it would leave a gap nobody sees.
+        touch(k, true);
+        return 0;
+      }
       current.hasMoreOlder = page.hasMoreOlder && page.events.length > 0;
       current.leadingConversation = current.hasMoreOlder ? (page.leadingConversation ?? null) : null;
       if (page.oldestSeq != null) {
@@ -857,7 +863,7 @@ export async function loadOlderTabEvents(sessionId: string, tabId: string): Prom
       return 0;
     }
   })();
-  const entry = { incarnation: token.incarnation, generation: token.generation, promise };
+  const entry = { incarnation: token.incarnation, generation: token.generation, from: before, promise };
   inflightOlderLoads.set(k, entry);
   try {
     return await promise;
@@ -879,15 +885,16 @@ export async function loadAllOlderTabEvents(sessionId: string, tabId: string): P
     const log = logs.get(k);
     if (!log?.hasMoreOlder) return;
     const token = historyReadToken(log);
-    await readAllOlder(sessionId, tabId, token);
+    const joined = await readAllOlder(sessionId, tabId, token);
     // History was read again meanwhile (a resume, a new connection), which dropped these reads. The chat is still
     // the same one, and whoever asked still waits for all of it.
     const now = logs.get(k);
-    if (!now || now.admission !== token.incarnation || now.admission.generation === token.generation) return;
+    if (!now || now.admission !== token.incarnation || (joined && now.admission.generation === token.generation)) return;
   }
 }
 
-async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<typeof historyReadToken>): Promise<void> {
+/** Resolves to false when what was read no longer joins on to what is loaded, and has to be read again from there. */
+async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<typeof historyReadToken>): Promise<boolean> {
   const k = key(sessionId, tabId);
 
   // Await any in-flight older-page fetch (or concurrent loadAllOlderTabEvents) for this generation.
@@ -904,7 +911,8 @@ async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<
       || afterExisting.olderLoadError
       || added === 0
     ) {
-      return;
+      // That read no longer joined on either: this one has to begin where the newer tail does.
+      return afterExisting?.oldestLoadedSeq === existing.from;
     }
   }
 
@@ -916,8 +924,10 @@ async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<
     || !startLog.hasMoreOlder
     || startLog.oldestLoadedSeq == null
   ) {
-    return;
+    return true;
   }
+  const from = startLog.oldestLoadedSeq;
+  let joined = true;
 
   // Accumulate backward pages in memory and commit them in one O(N) merge
   // instead of re-merging and re-notifying subscribers on every page.
@@ -927,7 +937,7 @@ async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<
 
   const promise = (async (): Promise<number> => {
     const fetchedPages: AgentEvent[][] = [];
-    let before = startLog.oldestLoadedSeq!;
+    let before = from;
     let hasMoreOlder = true;
     let leadingConversation: string | null = startLog.leadingConversation ?? null;
     let olderLoadError: string | undefined;
@@ -944,6 +954,7 @@ async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<
       if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) {
         return 0;
       }
+      if (current.oldestLoadedSeq !== from) break;
       hasMoreOlder = page.hasMoreOlder && page.events.length > 0;
       leadingConversation = hasMoreOlder ? (page.leadingConversation ?? null) : null;
       const oldest = page.oldestSeq ?? page.events[0]?.seq;
@@ -961,6 +972,13 @@ async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<
       return 0;
     }
     current.loadingOlder = false;
+    if (current.oldestLoadedSeq !== from) {
+      // A newer tail took the place of what these pages were read for. Put before it, they would leave a gap that
+      // nothing offers to fill.
+      joined = false;
+      touch(k, true);
+      return 0;
+    }
     current.olderLoadError = olderLoadError;
     current.hasMoreOlder = hasMoreOlder;
     current.leadingConversation = leadingConversation;
@@ -987,13 +1005,14 @@ async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<
     return 0;
   })();
 
-  const entry = { incarnation: token.incarnation, generation: token.generation, promise };
+  const entry = { incarnation: token.incarnation, generation: token.generation, from, promise };
   inflightOlderLoads.set(k, entry);
   try {
     await promise;
   } finally {
     if (inflightOlderLoads.get(k) === entry) inflightOlderLoads.delete(k);
   }
+  return joined;
 }
 
 /** Load a tab's full saved history (initial tail plus any remaining older pages). */

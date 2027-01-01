@@ -903,13 +903,18 @@ pub fn quarantine_corrupt_file(path: &Path, reason: &str) -> Option<PathBuf> {
 /// Read a JSON file, quarantining it if it is 0-byte, NUL-filled, truncated,
 /// or otherwise malformed so a single corrupt file never blocks startup.
 pub fn read_json_opt_or_quarantine<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    Ok(read_json_bytes_or_quarantine(path)?.map(|(value, _)| value))
+}
+
+/// [`read_json_opt_or_quarantine`], with the bytes the value was read from.
+fn read_json_bytes_or_quarantine<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<(T, Vec<u8>)>> {
     match fs::read(path) {
         Ok(bytes) if bytes.is_empty() => {
             quarantine_corrupt_file(path, "0-byte empty JSON file");
             Ok(None)
         }
         Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(value) => Ok(Some(value)),
+            Ok(value) => Ok(Some((value, bytes))),
             Err(error) => {
                 quarantine_corrupt_file(path, &error.to_string());
                 Ok(None)
@@ -924,6 +929,21 @@ pub fn read_json_opt_or_quarantine<T: serde::de::DeserializeOwned>(path: &Path) 
 /// the file is missing or was quarantined.
 pub fn read_json_or_quarantine<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
     Ok(read_json_opt_or_quarantine(path)?.unwrap_or_default())
+}
+
+/// Whether something could not be saved yet and is in this process alone.
+pub fn has_unsaved() -> bool {
+    unsaved::has_kept() || index::has_kept()
+}
+
+/// Put all of that on the disk now, or say why it cannot be done. For a
+/// program about to end, or to hand over to another one.
+pub fn save_unsaved() -> Result<()> {
+    // Both are tried, though one of them fails.
+    let chats = unsaved::save_now();
+    index::save_kept().context("Sessions could not be saved")?;
+    anyhow::ensure!(chats, "A chat can't be saved right now");
+    Ok(())
 }
 
 /// Append one line to an event log.
@@ -1014,7 +1034,7 @@ pub fn log_lines(path: &Path, max: u64) -> std::io::Result<impl Iterator<Item = 
         Err(error) => return Err(error),
     };
     let lines = std::io::BufReader::new(read).split(b'\n').map_while(std::result::Result::ok);
-    Ok(lines.map(|line| String::from_utf8_lossy(&line).into_owned()).chain(kept))
+    Ok(lines.map(|line| String::from_utf8_lossy(&line).into_owned()).chain(kept.into_iter().map(|line| line.to_string())))
 }
 
 /// The last `seq` in a log, read from the tail so a long log is not parsed whole

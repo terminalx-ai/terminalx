@@ -3,9 +3,9 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-n
 import type { Token, Tokens } from "marked";
 import { decodeHTML } from "entities";
 import * as Clipboard from "expo-clipboard";
-import * as Haptics from "expo-haptics";
 import { Check, Copy } from "lucide-react-native";
 import { codexFileCitationLabel, isCodexFileOutput } from "@terminalx/portable/codexCitations";
+import { lightTap } from "./haptics";
 import { useTheme, type Palette } from "./theme";
 import { ChatLink, LinkedText, linkedText } from "./LinkedText";
 import { MarkdownTable } from "./MarkdownTable";
@@ -110,9 +110,7 @@ function CodeFenceBlock({ language, text, palette }: { language?: string; text: 
         setCopied(true);
         if (timerRef.current !== null) clearTimeout(timerRef.current);
         timerRef.current = setTimeout(() => setCopied(false), 1800);
-        if (typeof Haptics.impactAsync === "function" && Haptics.ImpactFeedbackStyle) {
-          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
-        }
+        lightTap();
       })
       .catch(() => undefined);
   }, [text]);

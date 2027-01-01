@@ -198,12 +198,35 @@ describe("a block being written", () => {
     draw(900);
     draw(1_200);
     // Drawn again while its colours are still coming.
-    while (!shown[900]) await vi.advanceTimersByTimeAsync(1);
-    expect(red(shown[900])).toBeLessThan(900);
+    while (!shown[1_200]) await vi.advanceTimersByTimeAsync(1);
+    expect(red(shown[1_200])).toBeLessThan(900);
     draw(900);
     await vi.advanceTimersByTimeAsync(10_000);
     expect([red(shown[900]), red(shown[1_200])]).toEqual([900, 1_200]);
     expect([words(shown[900]), words(shown[1_200])]).toEqual([lines(900), lines(1_200)]);
+  });
+
+  it("answers only the newest of many states of a block while it is still being coloured", async () => {
+    const { plugin } = library();
+    let answers = 0;
+    for (let count = 2_000; count < 2_100; count++) ask(plugin, lines(count), () => { answers++; });
+    while (!answers) await vi.advanceTimersByTimeAsync(1);
+    expect(answers, "one for each piece").toBeLessThan(10);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(answers, "and in the end every one of them").toBeGreaterThanOrEqual(100);
+  });
+
+  it("goes on for a shorter block when the longer one that begins like it leaves the screen", async () => {
+    const { plugin } = library();
+    let shown: HighlightResult | null | undefined;
+    renderHook(() => StopsColouring({ code: lines(900) }));
+    const longer = renderHook(() => StopsColouring({ code: lines(1_200) }));
+    ask(plugin, lines(900), (result) => { shown = result; });
+    ask(plugin, lines(1_200));
+    await vi.advanceTimersByTimeAsync(1);
+    longer.unmount();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(red(shown)).toBe(900);
   });
 
   it("goes on as long as one view of the block is left", async () => {

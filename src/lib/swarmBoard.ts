@@ -197,12 +197,15 @@ const TOKEN_RE =
   /(^|[\s(\[{:,;"'`])(@#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|#[1-9][0-9]*\b)/g;
 /** Code says nothing about the work itself: a marker in it is only quoted. */
 const CODE_RE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
-const marker = (word: string) => ({
+const marker = (word: string) => {
   /** At the start of a line, after the names it is for. */
-  first: new RegExp(`^[ \\t]*(?:@#?[\\w-]+[,:]?[ \\t]+)*(?:\\*\\*)?\\[${word}\\]`, "im"),
+  const start = `[ \\t]*(?:@#?[\\w-]+[,:]?[ \\t]+)*(?:\\*\\*)?\\[${word}\\]`;
   /** The last thing said, before the names it is for. */
-  last: new RegExp(`(?:^|\\s)(?:\\*\\*)?\\[${word}\\](?:\\*\\*)?[.!]?(?:\\s+@#?[\\w-]+[.,]?)*\\s*$`, "i"),
-});
+  const last = new RegExp(`(?:^|\\s)(?:\\*\\*)?\\[${word}\\](?:\\*\\*)?[.!]?(?:\\s+@#?[\\w-]+[.,]?)*\\s*$`, "i");
+  // Test runners and boot logs begin lines with `[FAILED]`, and such a log in a message fails nobody's task: past the
+  // first line it only counts in the small letters that agents are told to write.
+  return word === "failed" ? [new RegExp(`^\\s*${start}`, "i"), new RegExp(`^${start}`, "m"), last] : [new RegExp(`^${start}`, "im"), last];
+};
 const MARKERS = { done: marker("done"), blocked: marker("blocked"), failed: marker("failed") };
 
 /**
@@ -392,7 +395,7 @@ export function getMessageMentions(message: Pick<SwarmMessage, "text" | "mention
  */
 export function reportIn(text: string): keyof typeof MARKERS | null {
   const said = text.replace(CODE_RE, "x");
-  const reported = (Object.keys(MARKERS) as (keyof typeof MARKERS)[]).find((word) => MARKERS[word].first.test(said) || MARKERS[word].last.test(said));
+  const reported = (Object.keys(MARKERS) as (keyof typeof MARKERS)[]).find((word) => MARKERS[word].some((form) => form.test(said)));
   return reported ?? null;
 }
 

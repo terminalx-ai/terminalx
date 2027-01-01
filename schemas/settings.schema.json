@@ -1443,6 +1443,16 @@
           "description": "Leaves out the “You’re absolutely right!” that some replies start with.",
           "type": "boolean"
         },
+        "island": {
+          "description": "Shows what your agents do beside the notch, and opens instead of a banner when one needs you.",
+          "enum": [
+            "everything",
+            "sessionName",
+            "nothing",
+            "off"
+          ],
+          "type": "string"
+        },
         "linkActions": {
           "description": "The menu of a link lists TerminalX’s browser and your own.",
           "type": "boolean"

@@ -7858,6 +7858,36 @@ fn send_structured_stdio_mid_turn_steering_stays_in_turn_with_prompt_absorbed() 
 }
 
 #[test]
+fn the_row_of_one_session_is_told_by_those_on_its_branch_and_copies_no_others() {
+    let rig = Rig::of(CliKind::Claude, "");
+    let cwd = rig._dir.path().to_string_lossy().into_owned();
+    let on = |id: &str, branch: &str, created: &str, archived: bool| -> index::SessionEntry { serde_json::from_value(json!({
+        "id": id, "projectPath": cwd, "cwd": cwd, "title": id, "branch": branch, "archived": archived, "created": created, "modified": created, "tabs": [],
+    })).unwrap() };
+    let mut sessions = vec![
+        on("older", "topic", "2026-01-01T00:00:00Z", false),
+        on("newer", "topic", "2026-02-01T00:00:00Z", false),
+        on("archived", "topic", "2026-03-01T00:00:00Z", true),
+    ];
+    sessions.extend((0..20).map(|n| on(&format!("other-{n}"), &format!("other-{n}"), "2026-01-01T00:00:00Z", false)));
+    index::save(&sessions).unwrap();
+    for id in ["older", "newer", "archived"] {
+        let asked: Vec<_> = sessions.iter().filter(|session| session.id == id).cloned().collect();
+        let among_all = rig.manager.row_statuses_among(&asked, &sessions);
+        index::TEST_COPIES.with(|copies| copies.set(0));
+        assert_eq!(rig.manager.row_statuses_of(&[id.to_string()]).unwrap(), among_all, "{id}");
+        assert!(index::TEST_COPIES.with(std::cell::Cell::get) <= 3, "{id}");
+        assert_eq!(among_all[id]["sharedBranch"], id != "newer", "{id}");
+    }
+    // Every session at once, as a phone and a paired device list them.
+    let mut listed = sessions.clone();
+    rig.manager.annotate_all_row_statuses(&mut listed);
+    let mut among = sessions.clone();
+    rig.manager.annotate_row_statuses_among(&mut among, &sessions);
+    assert_eq!(listed, among);
+}
+
+#[test]
 fn row_status_keeps_completed_tab_running_while_subagents_or_swarm_workers_are_active() {
     let rig = Rig::of(CliKind::Claude, "");
     let cwd = rig._dir.path().to_string_lossy().into_owned();

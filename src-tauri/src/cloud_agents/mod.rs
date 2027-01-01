@@ -451,6 +451,10 @@ fn scan_last_seq_bytes(bytes: &[u8]) -> Option<u64> {
 /// so unchanged logs incur zero disk reads and appended logs read only their
 /// newly appended tail bytes.
 fn cached_last_seq(path: &Path) -> u64 {
+    // The newest are not in the file, which does not change when more of them come.
+    if crate::store::unsaved::waiting(path).is_some() {
+        return crate::store::last_seq(path).unwrap_or(0);
+    }
     let stamp = match crate::store::file_stamp(path) {
         Ok(Some(stamp)) => stamp,
         Ok(None) => {
@@ -788,7 +792,7 @@ impl ManagerOps {
 
     fn entries(&self) -> Vec<index::SessionEntry> {
         let machine = self.root.is_none().then(crate::remote::machine::ids_by_path);
-        index::load().unwrap_or_default().into_iter().filter(|entry| self.owns(&entry.project_path, machine.as_ref())).collect()
+        index::matching(|entry| self.owns(&entry.project_path, machine.as_ref())).unwrap_or_default()
     }
 
     fn find_session_id_for_tab(&self, tab_id: &str) -> Option<String> {
@@ -1086,8 +1090,17 @@ impl AgentOps for ManagerOps {
         let mut entry = checkpoint_log_cache().lock().unwrap_or_else(|e| e.into_inner()).entries.remove(&path);
 
         for attempt in 0..2 {
+            // While entries wait to be saved the file does not tell what is in the chat: it stays as it was while they
+            // come, and gets those that went up already once it can be written. Nothing read then is kept.
+            let whole = crate::store::unsaved::waiting(&path).is_none();
+            if !whole {
+                entry = None;
+            }
             let stamp = crate::store::file_stamp(&path)?;
             let Some(stamp) = stamp else {
+                if !whole {
+                    return Ok(CheckpointEvents::from_values(self.events(session_id, tab_id)?));
+                }
                 // Missing log file: reconcile once so any cold held-queue event is observed.
                 let fallback = match self.manager.reconcile_history(session_id, tab_id) {
                     Ok(ev) => ev.and_then(encode_checkpoint_event),
@@ -1134,7 +1147,7 @@ impl AgentOps for ManagerOps {
             }
 
             let out = materialize_checkpoint_events(&cached);
-            if crate::store::file_stamp(&path).ok().flatten() == Some(cached.stamp) {
+            if whole && crate::store::unsaved::waiting(&path).is_none() && crate::store::file_stamp(&path).ok().flatten() == Some(cached.stamp) {
                 checkpoint_log_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(path, cached);
             }
             return Ok(out);
@@ -2107,6 +2120,30 @@ mod tabs_and_checkpoints_tests {
         // Removed file -> 0.
         std::fs::remove_file(&path).unwrap();
         assert_eq!(cached_last_seq(&path), 0);
+    }
+
+    #[test]
+    fn a_checkpoint_holds_what_waits_to_be_saved_once_and_goes_on_from_the_file_after_that() {
+        let _home = store::temp_home();
+        let ws = tempfile::tempdir().unwrap();
+        let now = index::now();
+        let session = serde_json::from_value(json!({
+            "id": "s-kept", "projectPath": ws.path(), "cwd": ws.path(), "title": "Kept", "created": now, "modified": now,
+            "tabs": [{ "id": "tab-kept", "harness": "claude", "model": "", "permissionMode": "manual", "created": now, "modified": now }],
+        })).unwrap();
+        let said = |seq| make_event("s-kept", "tab-kept", seq, Payload::AssistantText { text: format!("part {seq}"), block: None });
+        let path = store::log_path("s-kept", "tab-kept").unwrap();
+        write_events(&path, &[said(1), said(2)]);
+        let (agents, _) = setup_agents(&[session], ws.path());
+        let seqs = || agents.ops.events_for_checkpoint("s-kept", "tab-kept", usize::MAX).unwrap().events.iter().filter_map(|event| event.seq).collect::<Vec<_>>();
+        assert_eq!((seqs(), cached_last_seq(&path)), (vec![1, 2], 2));
+        for seq in 3..=4 {
+            store::unsaved::keep(&path, &serde_json::to_string(&said(seq)).unwrap(), true);
+            assert_eq!((seqs(), cached_last_seq(&path)), ((1..=seq).collect(), seq));
+        }
+        store::unsaved::save_log(&path).unwrap();
+        assert!(store::unsaved::waiting(&path).is_none());
+        assert_eq!((seqs(), cached_last_seq(&path)), (vec![1, 2, 3, 4], 4));
     }
 
     #[test]

@@ -4274,23 +4274,13 @@ fn selected_projects(selector: Option<String>) -> Result<Vec<Project>, ControlEr
 }
 
 pub(crate) fn resolve_session(selector: &str) -> Result<SessionEntry, ControlError> {
-    let sessions = index::load().map_err(ControlError::internal)?;
-    let exact: Vec<_> = sessions
-        .iter()
-        .filter(|session| session.id == selector)
-        .cloned()
-        .collect();
-    if exact.len() == 1 {
-        return Ok(exact[0].clone());
-    }
-    unique(
-        sessions
-            .into_iter()
-            .filter(|session| session.id.starts_with(selector))
-            .collect(),
-        "session",
-        selector,
-    )
+    let sessions = index::stored().map_err(ControlError::internal)?;
+    let mut exact = sessions.iter().filter(|session| session.id == selector);
+    let session = match (exact.next(), exact.next()) {
+        (Some(session), None) => session,
+        _ => unique(sessions.iter().filter(|session| session.id.starts_with(selector)).collect(), "session", selector)?,
+    };
+    sessions.whole(session).map_err(ControlError::internal)
 }
 
 fn validate_control_session_target(use_worktree: bool, on_main: bool) -> Result<(), ControlError> {
@@ -6303,7 +6293,7 @@ fn pane_reach(pane: Option<&str>) -> Reach {
     if let Some(session) = crate::pty::shell_session(pane) {
         return Reach::Sessions(vec![session.to_owned()]);
     }
-    match index::load() {
+    match index::stored() {
         Ok(sessions) => sessions
             .iter()
             .find(|session| session.tabs.iter().any(|tab| tab.pane_id() == pane))
@@ -6447,45 +6437,24 @@ fn refuse_prompting_loops(agent: Option<&str>, params: &Value) -> Result<Option<
 }
 
 fn resolve_target(selector: &str) -> Result<Target, ControlError> {
-    let sessions = index::load().map_err(ControlError::internal)?;
-    if let Some(session) = sessions
-        .iter()
-        .find(|session| session.id == selector)
-        .cloned()
-    {
-        return target_from_session(session);
+    let sessions = index::stored().map_err(ControlError::internal)?;
+    let whole = |session| sessions.whole(session).map_err(ControlError::internal);
+    // The tab at `at` of its session, copied with it.
+    let on_tab = |session, at: usize| whole(session).map(|session| Target { tab: session.tabs[at].clone(), session });
+    if let Some(session) = sessions.iter().find(|session| session.id == selector) {
+        return target_from_session(whole(session)?);
     }
-    let exact_tabs: Vec<_> = sessions
-        .iter()
-        .flat_map(|session| {
-            session
-                .tabs
-                .iter()
-                .filter(|tab| tab.id == selector)
-                .map(move |tab| (session.clone(), tab.clone()))
-        })
-        .collect();
+    let tabs = || sessions.iter().flat_map(|session| session.tabs.iter().enumerate().map(move |(at, tab)| (session, at, tab)));
+    let exact_tabs: Vec<_> = tabs().filter(|(_, _, tab)| tab.id == selector).collect();
     if !exact_tabs.is_empty() {
-        let (session, tab) = unique(exact_tabs, "tab", selector)?;
-        return Ok(Target { session, tab });
+        let (session, at, _) = unique(exact_tabs, "tab", selector)?;
+        return on_tab(session, at);
     }
-    let mut matches = sessions
-        .iter()
-        .filter(|session| session.id.starts_with(selector))
-        .cloned()
-        .map(|session| (session, None))
-        .collect::<Vec<_>>();
-    matches.extend(sessions.iter().flat_map(|session| {
-        session
-            .tabs
-            .iter()
-            .filter(|tab| tab.id.starts_with(selector))
-            .map(move |tab| (session.clone(), Some(tab.clone())))
-    }));
-    let (session, tab) = unique(matches, "session or tab", selector)?;
-    match tab {
-        Some(tab) => Ok(Target { session, tab }),
-        None => target_from_session(session),
+    let mut matches: Vec<_> = sessions.iter().filter(|session| session.id.starts_with(selector)).map(|session| (session, None)).collect();
+    matches.extend(tabs().filter(|(_, _, tab)| tab.id.starts_with(selector)).map(|(session, at, _)| (session, Some(at))));
+    match unique(matches, "session or tab", selector)? {
+        (session, Some(at)) => on_tab(session, at),
+        (session, None) => target_from_session(whole(session)?),
     }
 }
 
@@ -10487,6 +10456,33 @@ mod tests {
         let error = service.execute("worktrees.rename", json!({"worktree": project.path, "name": "renamed-main"}), "r4").unwrap_err();
         assert_eq!(error.code, "invalid_arguments");
         assert_eq!(index::get(&first.id).unwrap().worktree_name.as_deref(), Some("fix-203"));
+    }
+
+    #[test]
+    fn a_command_on_one_session_copies_no_other() {
+        let _home = crate::store::temp_home();
+        let sessions: Vec<SessionEntry> = (0..30).map(|n| serde_json::from_value(json!({
+            "id": format!("session-{n:02}"), "projectPath": "/repo", "cwd": "/repo", "title": "Chat", "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+            "activeTab": format!("tab-{n:02}"), "tabs": [{"id": format!("tab-{n:02}"), "harness": "claude", "created": "2026-01-01T00:00:00Z"}],
+        })).unwrap()).collect();
+        index::save(&sessions).unwrap();
+        let (service, _sink) = headless_service();
+        let copies = || index::TEST_COPIES.with(|copies| copies.replace(0));
+        copies();
+        let renamed = service.execute("sessions.rename", json!({"session": "session-07", "title": "Renamed"}), "r").unwrap();
+        assert_eq!((renamed["session"]["title"].as_str(), copies()), (Some("Renamed"), 1));
+
+        // A session or a tab, by its id or the start of one; a start that fits several names none.
+        for selector in ["session-07", "tab-07"] {
+            let target = resolve_target(selector).unwrap();
+            assert_eq!((target.session.id.as_str(), target.tab.id.as_str(), copies()), ("session-07", "tab-07", 1));
+        }
+        assert_eq!(resolve_target("tab-1").err().unwrap().code, "ambiguous_selector");
+        assert_eq!(resolve_session("session-1").unwrap_err().code, "ambiguous_selector");
+        assert_eq!(resolve_session("nothing").unwrap_err().code, "not_found");
+        assert_eq!(copies(), 0);
+        index::update(|sessions| { sessions.truncate(11); Ok(()) }).unwrap();
+        assert_eq!((resolve_target("tab-1").unwrap().tab.id.as_str(), resolve_session("session-1").unwrap().id.as_str()), ("tab-10", "session-10"));
     }
 
     #[test]

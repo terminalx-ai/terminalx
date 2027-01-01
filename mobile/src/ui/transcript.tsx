@@ -8,6 +8,7 @@ import type { MediaPreviewLoader } from "../data/use-transcript-tools";
 import { useConversationState } from "../state/conversation-state";
 import { useTranscriptReveal } from "./TranscriptList";
 import { agentNoteOf, askWords, isPlainTool } from "./asks";
+import { unreadable } from "./ask-reading";
 import { Button, Card } from "./primitives";
 import { useTheme } from "./theme";
 import { Markdown, MarkdownBlock } from "./Markdown";
@@ -67,11 +68,18 @@ function rowContainsQuery(row: TurnRow, query: string): boolean {
 /** The most of a call that is drawn before the person asks for all of it: a whole file can be very long. */
 const SENT_AT_ONCE = 2_000;
 
+/** Why Allow is not here, and what to do instead. */
+const NOT_HERE = {
+  cut: "Part of this request was too large to send to the phone, so it can’t be allowed here. Read all of it in TerminalX on your computer, and answer there.",
+  characters: "This request has characters that don’t show or that look like others, so what runs may not be what you read. Check it in TerminalX on your computer, and answer there.",
+} as const;
+
 /**
  * An agent waiting for approval, as a question: what it wants to do, the command or file it is about, and the
  * answers in one row a thumb reaches, Allow last. What else the call carries is never left out: beside a command or
  * something to read it is one tap away; for a change, or a tool only the agent knows, it is what is being approved
- * and shows at once. A long one says how much of it is still to be read.
+ * and shows at once. A long one says how much of it is still to be read. One that cannot be read here, because it was
+ * cut on its way or holds characters that read as others, can be denied, and is allowed on the computer.
  */
 export function PermissionCard({ ask, connected, answering, error, onRespond }: { ask: PendingAsk; connected: boolean; answering: boolean; error?: string; onRespond(optionId: string): void }) {
   const { palette } = useTheme();
@@ -82,9 +90,12 @@ export function PermissionCard({ ask, connected, answering, error, onRespond }: 
   const sent = words.rest ? JSON.stringify(words.rest, null, 2) : "";
   const open = all || !words.subject || !isPlainTool(ask.toolName);
   const left = all ? 0 : Math.max(0, sent.length - SENT_AT_ONCE);
-  const allow = options.find((option) => option.kind === "allow_once") ?? null;
+  // The whole of a long file is read for it, and the card is drawn again with each word of the chat.
+  const hidden = useMemo(() => unreadable(ask), [ask]);
   const deny = options.find((option) => option.kind === "deny") ?? null;
-  const others = options.filter((option) => option !== allow && option !== deny);
+  // Every yes is withheld with it: one that also holds for the next time allows more, not less.
+  const allow = hidden ? null : options.find((option) => option.kind === "allow_once") ?? null;
+  const others = hidden ? [] : options.filter((option) => option !== allow && option !== deny);
   const off = !connected || answering;
   return <Card style={[styles.permission, { borderColor: `${palette.warning}66` }]}>
     <View style={styles.askLabel}><View style={[styles.askDot, { backgroundColor: palette.warning }]} /><Text style={[styles.permissionLabel, { color: palette.warning }]}>Needs your approval</Text></View>
@@ -96,7 +107,9 @@ export function PermissionCard({ ask, connected, answering, error, onRespond }: 
       : ask.description ? <LinkedText style={[styles.askNote, { color: palette.muted }]}>{ask.description}</LinkedText> : null}
     {sent && open ? <LinkedText style={[styles.monoSmall, { color: palette.muted }]}>{left ? `${sent.slice(0, SENT_AT_ONCE)}…` : sent}</LinkedText> : null}
     {sent && (!open || left) ? <Pressable accessibilityRole="button" hitSlop={12} onPress={() => setAll(true)} style={styles.askMore}><Text style={[styles.askNote, { color: palette.link }]}>{open ? `Show the rest, ${left.toLocaleString("en-US")} more characters` : "Show everything it sends"}</Text></Pressable> : null}
-    {options.length ? <View style={styles.answers}>
+    {ask.cwd ? <Text testID="permission-folder" style={[styles.askNote, { color: palette.muted }]}>In <Text style={styles.folder}>{ask.cwd}</Text></Text> : null}
+    {hidden ? <Text testID="permission-not-here" style={[styles.askNote, { color: palette.warning }]}>{NOT_HERE[hidden]}</Text> : null}
+    {hidden && !deny ? null : options.length ? <View style={styles.answers}>
       {allow || deny ? <View style={styles.permissionActions}>
         {deny ? <Button label={deny.label} kind="secondary" disabled={off} onPress={() => onRespond(deny.id)} style={styles.permissionAction} /> : null}
         {allow ? <Button label={allow.label} disabled={off} onPress={() => onRespond(allow.id)} style={styles.permissionAction} /> : null}
@@ -457,6 +470,7 @@ const styles = StyleSheet.create({
   choiceDescription: { fontSize: 13, lineHeight: 18 },
   answerField: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
   questionAction: { minHeight: 44, flexGrow: 1 },
+  folder: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) },
   monoSmall: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12, lineHeight: 17 },
   activeHitRow: { borderLeftWidth: 3, borderRadius: 10, paddingLeft: 8, paddingRight: 4, paddingBottom: 4 },
   jumpHighlightedRow: { borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 6 },

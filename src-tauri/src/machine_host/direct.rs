@@ -375,7 +375,7 @@ pub(crate) async fn serve_computer<S: AsyncRead + AsyncWrite + Unpin>(host: Arc<
         crate::remote::host::send_sealed(&mut socket, &mut session, &authenticated).await?;
         log::info!("machine host: computer {} connected directly", computer.id);
         let (peer, notifications) = Peer::for_installation(computer.id.clone(), Authority::Manage, None, None);
-        crate::remote::host::serve_rpc(&mut socket, &mut session, &rpc, &peer, notifications, &mut cancel, |_| None).await
+        crate::remote::host::serve_rpc(&mut socket, &mut session, &rpc, &peer, notifications, &mut cancel, crate::remote::host::DIRECT_MESSAGE_BYTES, |_| None).await
     }
     .await;
     host.untrack(&computer.id, tracked);
