@@ -1427,6 +1427,7 @@ pub fn run() {
             commands::changes_between,
             commands::review_range,
             commands::file_contents_at,
+            commands::file_contents_batch,
             commands::review_comments,
             commands::review_answers_allowed,
             commands::diff_media_content,

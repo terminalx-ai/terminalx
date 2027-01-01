@@ -2,7 +2,15 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitSource } from "@/lib/gitSource";
 import type { ChangedFile } from "@/types/session";
-import { COMBINED_READ_CONCURRENCY, CONTENTS_STALL_MS, useCombinedDiffContents, useContentsArriving } from "./CombinedDiffContents";
+import {
+  COMBINED_BATCH_CHUNK_SIZE,
+  COMBINED_BATCH_FIRST_CHUNK,
+  COMBINED_READ_CONCURRENCY,
+  CONTENTS_STALL_MS,
+  useCombinedDiffContents,
+  useContentsArriving,
+} from "./CombinedDiffContents";
+import { TOO_LARGE } from "./FileDiff";
 
 afterEach(cleanup);
 const BASE = "a".repeat(40);
@@ -117,6 +125,168 @@ describe("Combined diff content reads", () => {
     expect(result.current.contents["a.ts"]).toBeUndefined();
     await waitFor(() => expect(result.current.contents["a.ts"]?.after).toBe("second source"));
     expect(second.fileContentsAt).toHaveBeenCalledTimes(1);
+  });
+
+  it("batches file reads including renames and oversized files in a single call", async () => {
+    const readSingle = vi.fn(async () => ({ before: "unused", after: "unused" }));
+    const readBatch = vi.fn(async (items: readonly { path: string; oldPath?: string | null }[]) =>
+      items.map((item) => {
+        if (item.path === "big.ts") {
+          return { before: "small", after: TOO_LARGE, beforeSize: 5, afterSize: 5 * 1024 * 1024 };
+        }
+        return {
+          before: item.oldPath ? `before:${item.oldPath}` : `before:${item.path}`,
+          after: `after:${item.path}`,
+          beforeSize: 10,
+          afterSize: 12,
+        };
+      }),
+    );
+    const source = {
+      key: "local:/repo",
+      fileContentsAt: readSingle,
+      fileContentsBatch: readBatch,
+      errorMessage: String,
+    } as unknown as GitSource;
+    const files: ChangedFile[] = [
+      file("mod.ts"),
+      { ...file("new.ts"), oldPath: "old.ts", status: "renamed" },
+      file("big.ts"),
+    ];
+    const { result } = renderHook(() => useCombinedDiffContents(source, files, BASE, HEAD, true));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(readBatch).toHaveBeenCalledTimes(1);
+    expect(readBatch).toHaveBeenCalledWith(
+      [{ path: "mod.ts" }, { path: "new.ts", oldPath: "old.ts" }, { path: "big.ts" }],
+      BASE,
+      HEAD,
+    );
+    expect(readSingle).not.toHaveBeenCalled();
+    expect(result.current.contents["mod.ts"]).toEqual({ before: "before:mod.ts", after: "after:mod.ts" });
+    expect(result.current.contents["new.ts"]).toEqual({ before: "before:old.ts", after: "after:new.ts" });
+    expect(result.current.contents["big.ts"]).toEqual({ before: "", after: "", isTooLarge: true, size: 5 * 1024 * 1024 });
+  });
+
+  it("loads large diffs in progressive chunks and cancels queued chunks on rerender", async () => {
+    const resolvers: (() => void)[] = [];
+    const seenChunkSizes: number[] = [];
+    const readBatch = vi.fn((items: readonly { path: string; oldPath?: string | null }[]) => {
+      seenChunkSizes.push(items.length);
+      return new Promise<{ before: string; after: string }[]>((resolve) => {
+        resolvers.push(() => resolve(items.map((item) => ({ before: "old", after: item.path }))));
+      });
+    });
+    const source = {
+      key: "local:/repo",
+      fileContentsAt: vi.fn(),
+      fileContentsBatch: readBatch,
+      errorMessage: String,
+    } as unknown as GitSource;
+    const total = COMBINED_BATCH_FIRST_CHUNK + COMBINED_BATCH_CHUNK_SIZE + 12;
+    const files = Array.from({ length: total }, (_, i) => file(`f-${i}.ts`));
+    const { result, rerender } = renderHook(
+      ({ rows, base }) => useCombinedDiffContents(source, rows, base, HEAD, true),
+      { initialProps: { rows: files, base: BASE } },
+    );
+
+    // Only the first chunk starts immediately so top files paint fast.
+    expect(seenChunkSizes).toEqual([COMBINED_BATCH_FIRST_CHUNK]);
+    await act(async () => { resolvers.shift()?.(); });
+    await waitFor(() => expect(result.current.contents["f-0.ts"]?.after).toBe("f-0.ts"));
+    // Second chunk starts after the first settles.
+    expect(seenChunkSizes).toEqual([COMBINED_BATCH_FIRST_CHUNK, COMBINED_BATCH_CHUNK_SIZE]);
+
+    // Switching comparisons cancels the still-queued third chunk before it ever runs.
+    rerender({ rows: [file("fresh.ts")], base: "d".repeat(40) });
+    await act(async () => { resolvers.shift()?.(); });
+    await waitFor(() => expect(seenChunkSizes).toEqual([COMBINED_BATCH_FIRST_CHUNK, COMBINED_BATCH_CHUNK_SIZE, 1]));
+    await act(async () => { resolvers.shift()?.(); });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(Object.keys(result.current.contents)).toEqual(["fresh.ts"]);
+    expect(result.current.contents["fresh.ts"]?.after).toBe("fresh.ts");
+  });
+
+  it("deduplicates in-flight and resolved immutable batch reads across rerenders", async () => {
+    let release!: () => void;
+    const readBatch = vi.fn((items: readonly { path: string; oldPath?: string | null }[]) =>
+      new Promise<{ before: string; after: string }[]>((resolve) => {
+        release = () => resolve(items.map((item) => ({ before: "old", after: item.path })));
+      }),
+    );
+    const source = {
+      key: "local:/repo",
+      fileContentsAt: vi.fn(),
+      fileContentsBatch: readBatch,
+      errorMessage: String,
+    } as unknown as GitSource;
+    const files = [file("a.ts"), file("b.ts")];
+    const { result, rerender } = renderHook(
+      ({ rows, head }) => useCombinedDiffContents(source, rows, BASE, head, true),
+      { initialProps: { rows: files, head: HEAD } },
+    );
+    // Rerender before the first batch settles: must join the in-flight batch.
+    rerender({ rows: files.map((f) => ({ ...f })), head: HEAD });
+    expect(readBatch).toHaveBeenCalledTimes(1);
+    await act(async () => { release(); });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(readBatch).toHaveBeenCalledTimes(1);
+
+    // Only the changed blob is requested in a subsequent batch.
+    rerender({ rows: [file("a.ts", "changed"), file("b.ts")], head: "c".repeat(40) });
+    expect(readBatch).toHaveBeenCalledTimes(2);
+    expect(readBatch).toHaveBeenLastCalledWith([{ path: "a.ts" }], BASE, "c".repeat(40));
+    await act(async () => { release(); });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+  });
+
+  it("falls back to fileContentsAt when fileContentsBatch reports method_not_found", async () => {
+    const readSingle = vi.fn(async (path: string) => ({ before: `before:${path}`, after: `after:${path}` }));
+    const readBatch = vi.fn(async () => {
+      const error = Object.assign(new Error("Method not found"), { code: "method_not_found" });
+      throw error;
+    });
+    const source = {
+      key: "cloud:org:ws|.",
+      cloud: true,
+      fileContentsAt: readSingle,
+      fileContentsBatch: readBatch,
+      errorMessage: String,
+    } as unknown as GitSource;
+    const files: ChangedFile[] = [file("a.ts"), { ...file("new.ts"), oldPath: "old.ts", status: "renamed" }];
+    const { result, rerender } = renderHook(
+      ({ base }) => useCombinedDiffContents(source, files, base, HEAD, true),
+      { initialProps: { base: BASE } },
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(readBatch).toHaveBeenCalledTimes(1);
+    expect(result.current.contents["a.ts"]).toEqual({ before: "before:a.ts", after: "after:a.ts" });
+    expect(result.current.contents["new.ts"]).toEqual({ before: "before:old.ts", after: "after:new.ts" });
+
+    // Once marked unsupported, subsequent comparisons skip fileContentsBatch directly.
+    rerender({ base: "e".repeat(40) });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(readBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("isolates a single-file failure inside a batch by falling back to per-file reads for that chunk", async () => {
+    const readSingle = vi.fn(async (path: string) => {
+      if (path === "submodule") throw new Error("Not a regular revision blob");
+      return { before: "old", after: `ok:${path}` };
+    });
+    const readBatch = vi.fn(async () => {
+      throw new Error("Not a regular revision blob");
+    });
+    const source = {
+      key: "local:/repo",
+      fileContentsAt: readSingle,
+      fileContentsBatch: readBatch,
+      errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    } as unknown as GitSource;
+    const files = [file("good.ts"), file("submodule")];
+    const { result } = renderHook(() => useCombinedDiffContents(source, files, BASE, HEAD, true));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.contents["good.ts"]).toEqual({ before: "old", after: "ok:good.ts" });
+    expect(result.current.contents["submodule"]?.error).toContain("Not a regular revision blob");
   });
 });
 

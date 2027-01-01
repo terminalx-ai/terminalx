@@ -41,6 +41,7 @@ export interface GitSource {
   reviewRange(target: string | null, uncommitted: boolean): Promise<{ target: string; base: string; head: string }>;
   changesBetween(base: string, head: string | null, hideWhitespace?: boolean): Promise<ChangedFile[]>;
   fileContentsAt(path: string, base: string, head: string | null): Promise<{ before: string | null; after: string | null; beforeSize?: number | null; afterSize?: number | null }>;
+  fileContentsBatch?(items: readonly { path: string; oldPath?: string | null }[], base: string, head: string | null): Promise<{ before: string | null; after: string | null; beforeSize?: number | null; afterSize?: number | null }[]>;
   mediaContentAt?(path: string, tree: string | null): Promise<{ data: string; mime: string } | null>;
   workStatus(): Promise<SourceStatus>;
   branchBase?(base: string): ReturnType<RemoteGit["branchBase"]>;
@@ -130,6 +131,9 @@ export function localGitSource(cwd: string, authority?: CheckAuthority): GitSour
     reviewRange: (target, uncommitted) => api.reviewRange(cwd, target, uncommitted),
     changesBetween: (base, head, hideWhitespace) => api.changesBetween(cwd, base, head, hideWhitespace),
     fileContentsAt: (path, base, head) => api.fileContentsAt(cwd, path, base, head),
+    fileContentsBatch: typeof api.fileContentsBatch === "function"
+      ? (items, base, head) => api.fileContentsBatch(cwd, items, base, head)
+      : undefined,
     mediaContentAt: (path, tree) => api.diffMediaContent(cwd, path, tree),
     workStatus: () => api.workStatus(cwd),
     landed: () => gh.landed(cwd),
