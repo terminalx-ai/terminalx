@@ -169,6 +169,22 @@ describe("useBotsSessionsByBot live refresh", () => {
     expect(latest!.chatsByBot["b1"]?.[0]?.title).toBe("Refreshed PR #418");
   });
 
+  it("reads the chats again once a cut-off chat says that it goes on by itself, and once it says that it failed", async () => {
+    const botHome = vi.fn(async () => ({ bot: sampleBot, items: { botId: "b1", revision: 1, unreadable: 0, items: [] }, chats: [], duties: [], role: { text: "", cut: false } }));
+    const api = { botHome, onBotsChanged: () => () => undefined } as unknown as HostApi;
+    function Harness({ sessions }: { sessions: SessionSummary[] }) {
+      useBotsSessionsByBot(api, [sampleBot], true, 1, sessions);
+      return null;
+    }
+    const cutOff = makeSummary("s-1", "waiting");
+    const said = (more: object): SessionSummary => ({ ...cutOff, tabs: [{ ...cutOff.tabs[0]!, ...more }] });
+    for (const [at, summary] of [cutOff, said({ goesOnAt: Date.now() + 60_000 }), said({ turnFailed: true })].entries()) {
+      await act(async () => root.render(<Harness sessions={[summary]} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(botHome).toHaveBeenCalledTimes(at + 1);
+    }
+  });
+
   it("clears chats on host switch or disable, prunes deleted bots, and ignores project sessions or reordering", async () => {
     const bot2: Bot = { ...sampleBot, id: "b2", slug: "iris", name: "Iris" };
     const botHomeA = vi.fn(async (id: string) => ({

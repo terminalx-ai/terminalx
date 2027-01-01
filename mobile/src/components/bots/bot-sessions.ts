@@ -296,7 +296,7 @@ function sessionsStatusKey(sessions: readonly SessionSummary[] | null | undefine
   if (!sessions?.length) return "";
   return sessions
     .filter((s) => s.kind !== "project")
-    .map((s) => `${s.id}:${s.tabs.map((t) => `${t.id}=${t.status}:${t.markedUnread ? 1 : 0}`).join(",")}`)
+    .map((s) => `${s.id}:${s.tabs.map((t) => `${t.id}=${t.status}:${tabAsks(t)}:${tabUnread(t) ? 1 : 0}`).join(",")}`)
     .sort()
     .join("|");
 }
