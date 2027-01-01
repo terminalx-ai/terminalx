@@ -97,7 +97,7 @@ def pack(tree, output):
     with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
         candidate = Path(scratch) / output.name
         with candidate.open("xb") as raw, gzip.GzipFile(
-            filename="", fileobj=raw, mode="wb", mtime=0
+            filename="", fileobj=raw, mode="wb", compresslevel=6, mtime=0
         ) as compressed, tarfile.open(
             fileobj=compressed, mode="w|", format=tarfile.USTAR_FORMAT
         ) as archive:
@@ -253,7 +253,22 @@ def write_manifest(args):
             os.link(candidate.with_suffix(".json.sig"), signature)
 
 
-def main():
+def default_jobs():
+    """Choose parallel make jobs for the current host, capped to keep container memory bounded."""
+    return min(max(os.cpu_count() or 1, 1), 32)
+
+
+def parse_jobs(raw):
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"invalid int value: {raw!r}") from error
+    if not 1 <= value <= 256:
+        raise argparse.ArgumentTypeError("jobs must be between 1 and 256")
+    return value
+
+
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     track = sub.add_parser("track", help="report the newest version in a local upstream inventory")
@@ -264,14 +279,19 @@ def main():
     builder.add_argument("--source", required=True, type=Path)
     builder.add_argument("--source-sha256", required=True)
     builder.add_argument("--library-dir", action="append", type=Path, default=[])
-    builder.add_argument("--jobs", type=int, default=1, choices=range(1, 33), metavar="1..32")
+    builder.add_argument("--jobs", type=parse_jobs, default=default_jobs(), metavar="1..256")
     builder.add_argument("--output", required=True, type=Path)
     assembler = sub.add_parser("manifest", help="write a local manifest and optional detached signature")
     assembler.add_argument("--version", required=True)
     assembler.add_argument("--arch", required=True, action="append", choices=ARCHITECTURES)
     assembler.add_argument("--output", required=True, type=Path)
     assembler.add_argument("--signing-key", type=Path)
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
     try:
         if args.command == "track":
             print(discover(args.index.read_text()))

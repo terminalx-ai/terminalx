@@ -24,8 +24,30 @@ if [[ "$(basename "$source_file")" != "$source_name" ]]; then
   exit 2
 fi
 
+# Check for output collisions upfront so we never spend minutes compiling before failing.
+for target in \
+  "$output/openssh-$version-linux-x86_64.tar.gz" \
+  "$output/openssh-$version-linux-aarch64.tar.gz" \
+  "$output/manifest.json"; do
+  if [[ -e "$target" || -L "$target" ]]; then
+    echo "Output already exists: $target" >&2
+    exit 1
+  fi
+done
+
 scratch=$(mktemp -d "$output/.workspace-openssh-build.XXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
+amd64_pid=
+arm64_pid=
+cleanup() {
+  if [[ -n "$amd64_pid" ]]; then
+    kill "$amd64_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$arm64_pid" ]]; then
+    kill "$arm64_pid" 2>/dev/null || true
+  fi
+  rm -rf -- "$scratch"
+}
+trap cleanup EXIT
 mkdir "$scratch/source" "$scratch/artifacts"
 cp "$tool_dir/workspace-openssh.py" "$scratch/source/"
 cp "$source_file" "$scratch/source/$source_name"
@@ -46,14 +68,32 @@ build() {
         cd "$(mktemp -d)"
         tar -xf -
         mkdir artifacts
-        python3 workspace-openssh.py build --version "$version" --arch "$arch"           --source "$source" --source-sha256 "$digest" --output artifacts           --library-dir "/usr/lib/$arch-linux-gnu" --library-dir "/lib/$arch-linux-gnu"           --library-dir /usr/lib64 --library-dir /usr/lib --library-dir /lib64 --library-dir /lib >&2
+        python3 workspace-openssh.py build --version "$version" --arch "$arch" \
+          --jobs "$(nproc)" --source "$source" --source-sha256 "$digest" --output artifacts \
+          --library-dir "/usr/lib/$arch-linux-gnu" --library-dir "/lib/$arch-linux-gnu" \
+          --library-dir /usr/lib64 --library-dir /usr/lib --library-dir /lib64 --library-dir /lib >&2
         cat "artifacts/$artifact"
       ' workspace-openssh "$version" "$arch" "$source_name" "$source_sha" "$artifact"       > "$scratch/artifacts/$artifact"
   test -s "$scratch/artifacts/$artifact"
 }
 
-build amd64 x86_64 "$amd64_image"
-build arm64 aarch64 "$arm64_image"
+# Build both architectures concurrently; wait for both before cleaning up scratch so
+# a failure in one never removes inputs still read by the other.
+build amd64 x86_64 "$amd64_image" &
+amd64_pid=$!
+build arm64 aarch64 "$arm64_image" &
+arm64_pid=$!
+
+amd64_status=0
+arm64_status=0
+wait "$amd64_pid" || amd64_status=$?
+amd64_pid=
+wait "$arm64_pid" || arm64_status=$?
+arm64_pid=
+if [[ "$amd64_status" -ne 0 || "$arm64_status" -ne 0 ]]; then
+  exit 1
+fi
+
 python3 "$tool_dir/workspace-openssh.py" manifest --version "$version"   --arch x86_64 --arch aarch64 --output "$scratch/artifacts"
 
 # Refuse to replace a previous local build. Publish the manifest last.
