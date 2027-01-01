@@ -3369,6 +3369,10 @@ pub struct TabRuntime {
     pub stopping: bool,
     pub stop_in_flight: bool,
     pub stopping_pid: Option<u32>,
+    /// The process `stopping_pid` names, where it is a headless agent's: kept
+    /// until its exit is confirmed, also over a Stop that could not, so that
+    /// its number does not become another program's meanwhile.
+    stopping_child: Option<Arc<LiveChild>>,
     /// What the app's Claude CLI in this tab started that it is still waiting
     /// on (a background command, a monitor, a wakeup, a cron job), read from
     /// its transcript when an idle stop is weighed (#696). `None` for any
@@ -8201,6 +8205,7 @@ impl SessionManager {
             stopping: false,
             stop_in_flight: false,
             stopping_pid: None,
+            stopping_child: None,
             background: None,
             last_background_tasks: Vec::new(),
             structured_bg_tasks: HashMap::new(),
@@ -13967,7 +13972,7 @@ impl SessionManager {
         }
         let own_pane = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(TabEntry::pane_id)).unwrap_or_else(|| Self::pane_id(tab_id));
         let closes;
-        let (panes, pid, had_structured) = {
+        let (panes, pid, child, had_structured) = {
             let mut rt = rt_arc.lock().unwrap();
             if rt.stop_in_flight { bail!("Stop is already in progress."); }
             rt.stop_rev = rt.stop_rev.wrapping_add(1);
@@ -13990,6 +13995,8 @@ impl SessionManager {
             }
             rt.mcp_questions.clear();
             rt.stopping_pid = pid;
+            let child = rt.stopping_child.iter().chain(&rt.child).find(|child| Some(child.pid) == pid).cloned();
+            rt.stopping_child = child.clone();
             // Unsent ACP prompts have no provider turn to cancel and cannot
             // be handed to the next launch as local input.
             if let Engine::Acp(a) = &mut rt.engine { a.withdraw_carriers(); }
@@ -14020,7 +14027,7 @@ impl SessionManager {
             if !(keep_unread && rt.status == TabStatus::Completed) {
                 self.set_stopped_status(&mut rt);
             }
-            (panes, pid, had_structured)
+            (panes, pid, child, had_structured)
         };
         if had_structured || self.structured_chat.is_alive(session_id, tab_id) {
             let _ = self.structured_chat.stop_session(session_id, tab_id);
@@ -14039,7 +14046,10 @@ impl SessionManager {
         if self.host.is_live(&key) {
             self.host.kill(&key);
         } else if let Some(pid) = pid.filter(|_| panes.is_none()) {
-            crate::harness::host::terminate(pid);
+            match &child {
+                Some(child) => child.end(),
+                None => crate::harness::host::terminate(pid),
+            }
         }
         let deadline = signalled + STOP_CONFIRM_WAIT;
         while pid.is_some_and(crate::harness::host::is_alive) {
@@ -14061,6 +14071,7 @@ impl SessionManager {
         rt.stop_rev = rt.stop_rev.wrapping_add(1);
         rt.stopping = false;
         rt.stopping_pid = None;
+        rt.stopping_child = None;
         if closes || pid.is_some() {
             self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
         }
@@ -16817,6 +16828,7 @@ impl SessionManager {
         rt.restart_claim = None;
         if exited {
             rt.stopping_pid = None;
+            rt.stopping_child = None;
             self.retire_stopping_ptys(&key_of(&rt.session_id, &rt.tab_id), work.process.as_slice());
         }
         // A followed agent or a shell may have taken the slot during the wait.
@@ -16827,6 +16839,7 @@ impl SessionManager {
             bail!("Local process exit could not be confirmed. Retry Stop before resuming.");
         }
         rt.stopping_pid = None;
+        rt.stopping_child = None;
         if rt.stopping { bail!("Stop has not confirmed local process exit. Retry Stop before resuming."); }
         self.accepting_work()?;
         Ok(Some(rt))

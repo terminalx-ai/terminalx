@@ -470,6 +470,7 @@ impl Rig {
             stopping: false,
             stop_in_flight: false,
             stopping_pid: None,
+            stopping_child: None,
             background: None,
             last_background_tasks: Vec::new(),
             structured_bg_tasks: HashMap::new(),
@@ -8495,4 +8496,62 @@ fn clearing_deferred_status_reconciles_stale_in_progress_on_cold_and_warm_tabs()
         *rig.observer.statuses.lock().unwrap(),
         vec![(key_of(SESSION, TAB), TabStatus::Completed)]
     );
+}
+
+/// A headless agent the host no longer lists is ended through the process the
+/// tab holds, also by a Stop after one that could not confirm its exit.
+#[cfg(windows)]
+#[test]
+fn stop_ends_a_headless_agent_through_the_process_it_holds() {
+    struct Quiet;
+    impl crate::harness::host::Sink for Quiet {
+        fn stdout_line(&self, _: String) {}
+        fn stderr_line(&self, _: String) {}
+        fn exited(&self, _: u32, _: Option<i32>) {}
+    }
+    for retried in [false, true] {
+        let rig = Rig::new();
+        let args = ["/d", "/c", "ping -n 60 127.0.0.1"].map(String::from);
+        let child = rig.manager.host.spawn("another tab", crate::harness::host::SpawnSpec {
+            program: std::path::Path::new("cmd.exe"), args: &args, cwd: rig._dir.path(), env: &[], unset: &[],
+        }, Arc::new(Quiet)).unwrap();
+        let pid = child.pid;
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.engine = Engine::None;
+            if retried {
+                rt.stopping = true;
+                rt.stopping_pid = Some(pid);
+                rt.stopping_child = Some(child);
+            } else {
+                rt.child_pid = Some(pid);
+                rt.child = Some(child);
+            }
+        }
+        rig.manager.stop(SESSION, TAB).unwrap();
+        assert!(!crate::harness::host::is_alive(pid));
+        let rt = rig.rt.lock().unwrap();
+        assert!(rt.stopping_pid.is_none() && rt.stopping_child.is_none() && !rt.stopping);
+    }
+}
+
+/// Of this one only the number is left, and Windows may have given that to a
+/// program with unsaved work: it is not ended, and Stop says it is not sure.
+#[cfg(windows)]
+#[test]
+fn stop_leaves_a_process_alone_of_which_it_has_only_the_number() {
+    let rig = Rig::new();
+    let mut other = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.stopping_pid = Some(other.id());
+    }
+    let stopped = rig.manager.stop(SESSION, TAB);
+    assert!(stopped.as_ref().is_err_and(|error| error.to_string().contains("could not be confirmed")), "{stopped:?}");
+    assert!(other.try_wait().unwrap().is_none(), "another program was ended");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    // With nobody left by that number, Stop is through.
+    rig.manager.stop(SESSION, TAB).unwrap();
 }

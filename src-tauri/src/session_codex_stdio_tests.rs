@@ -647,7 +647,7 @@ fn resume_fixture(case: &str) {
             (rt.child.clone().unwrap(), engine.launch.clone(), rt.stdio_compaction.clone().unwrap())
         };
         if case == "handover-exit" {
-            crate::harness::host::terminate(child.pid);
+            child.end();
             let until = Instant::now() + WAIT;
             while child.terminal_receipt().is_none() {
                 assert!(Instant::now() < until, "native readers never drained");

@@ -638,7 +638,7 @@ impl OwnedGroup {
             #[cfg(windows)]
             {
                 let _ = force;
-                if !pane_jobs::terminate(pid) { crate::harness::host::terminate(pid); }
+                pane_jobs::terminate(pid);
             }
         }
     }
@@ -798,30 +798,46 @@ pub(crate) mod pane_jobs {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock, PoisonError};
 
-    use crate::win::process::Job;
+    use std::sync::Arc;
 
-    fn jobs() -> &'static Mutex<HashMap<u32, Job>> {
-        static JOBS: OnceLock<Mutex<HashMap<u32, Job>>> = OnceLock::new();
+    use crate::win::process::{end_tree, Held, Job};
+
+    /// A pane's processes: its job, or for one that could not be put in a job
+    /// its first process alone, held so that its pid stays its own.
+    enum Pane {
+        Job(Job),
+        Alone(Arc<Held>),
+    }
+
+    fn jobs() -> &'static Mutex<HashMap<u32, Pane>> {
+        static JOBS: OnceLock<Mutex<HashMap<u32, Pane>>> = OnceLock::new();
         JOBS.get_or_init(Default::default)
     }
 
     /// Put the pane whose first process is `pid` in a job of its own.
     pub(super) fn adopt(pid: u32) {
-        let job = match Job::new().and_then(|job| job.assign_pid(pid).map(|()| job)) {
-            Ok(job) => job,
+        let pane = match Job::new().and_then(|job| job.assign_pid(pid).map(|()| job)) {
+            Ok(job) => Pane::Job(job),
             Err(error) => {
                 log::warn!("pane process {pid} runs outside a job ({error}); stopping it ends only what still has a parent");
-                return;
+                match Held::open(pid) {
+                    Ok(held) => Pane::Alone(Arc::new(held)),
+                    Err(_) => return,
+                }
             }
         };
-        jobs().lock().unwrap_or_else(PoisonError::into_inner).insert(pid, job);
+        jobs().lock().unwrap_or_else(PoisonError::into_inner).insert(pid, pane);
     }
 
-    /// Whether anything of the pane is still running; `None` for a pane with
-    /// no job. An empty job is let go.
+    /// Whether anything of the pane is still running; `None` for a pane that
+    /// is not known here. One where nothing runs is let go.
     pub(super) fn alive(pid: u32) -> Option<bool> {
         let mut jobs = jobs().lock().unwrap_or_else(PoisonError::into_inner);
-        let running = jobs.get(&pid)?.active().map(|count| count > 0).unwrap_or(true);
+        let running = match jobs.get(&pid)? {
+            Pane::Job(job) => job.active().map(|count| count > 0),
+            Pane::Alone(held) => held.running(),
+        }
+        .unwrap_or(true);
         if !running {
             jobs.remove(&pid);
         }
@@ -830,25 +846,40 @@ pub(crate) mod pane_jobs {
 
     /// Whether process `pid` is in a pane's job, whatever has become of its parent and its console.
     pub(crate) fn hold(pid: u32) -> std::io::Result<bool> {
-        Job::any_holds(jobs().lock().unwrap_or_else(PoisonError::into_inner).values(), pid)
+        let panes = jobs().lock().unwrap_or_else(PoisonError::into_inner);
+        Job::any_holds(panes.values().filter_map(Pane::job), pid)
     }
 
     /// What is in the job of the pane whose first process is `pid`.
     pub(crate) fn members(pid: u32) -> Option<std::io::Result<Vec<u32>>> {
-        jobs().lock().unwrap_or_else(PoisonError::into_inner).get(&pid).map(Job::process_ids)
+        jobs().lock().unwrap_or_else(PoisonError::into_inner).get(&pid).and_then(Pane::job).map(Job::process_ids)
     }
 
-    /// End everything in the pane's job; `false` for a pane with no job.
-    pub(super) fn terminate(pid: u32) -> bool {
-        let jobs = jobs().lock().unwrap_or_else(PoisonError::into_inner);
-        match jobs.get(&pid) {
-            Some(job) => {
-                if let Err(error) = job.terminate(1) {
-                    log::warn!("end pane job {pid}: {error}");
-                }
-                true
+    impl Pane {
+        fn job(&self) -> Option<&Job> {
+            match self {
+                Pane::Job(job) => Some(job),
+                Pane::Alone(_) => None,
             }
-            None => false,
+        }
+    }
+
+    /// End everything in the pane's job, or the first process of one without
+    /// a job and what it started.
+    pub(super) fn terminate(pid: u32) {
+        let panes = jobs().lock().unwrap_or_else(PoisonError::into_inner);
+        let ended = match panes.get(&pid) {
+            Some(Pane::Job(job)) => job.terminate(1),
+            Some(Pane::Alone(held)) => {
+                let held = held.clone();
+                // It waits a moment for what it ends, and other panes need not.
+                drop(panes);
+                end_tree(&held, || {}).map(|_| ())
+            }
+            None => Err(std::io::Error::other("it is not known here")),
+        };
+        if let Err(error) = ended {
+            log::warn!("end pane {pid}: {error}");
         }
     }
 }

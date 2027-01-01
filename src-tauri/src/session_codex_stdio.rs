@@ -1022,7 +1022,7 @@ impl SessionManager {
         };
         crate::bots::chat::launched(self, &chat, tab, !cancelled);
         if cancelled {
-            crate::harness::host::terminate(child.pid);
+            child.end();
             bail!("Codex startup cancelled; no input was sent");
         }
         Ok(())
@@ -1249,8 +1249,7 @@ impl SessionManager {
                     None
                 };
                 if let Some(child) = original_child {
-                    child.close_stdin();
-                    crate::harness::host::terminate(child.pid);
+                    child.close_and_end();
                 }
                 if let Some((rt_arc, done)) = notification {
                     self.notify_codex_turn_completed(&rt_arc, done);
@@ -1675,7 +1674,7 @@ impl SessionManager {
                 if signalled != Some(child.epoch) {
                     // Target the retained child, including on retry after Host
                     // removed its leader. A tab-name lookup is not a witness.
-                    crate::harness::host::terminate(child.pid);
+                    child.end();
                     signalled = Some(child.epoch);
                 }
             }

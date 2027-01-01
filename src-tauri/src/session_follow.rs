@@ -421,6 +421,7 @@ impl SessionManager {
         let mode = index::get(session_id)?.tab(tab_id).map(|tab| tab.permission_mode.clone()).unwrap_or_default();
         rt.restart_claim = None;
         rt.stopping_pid = None;
+        rt.stopping_child = None;
         rt.engine = Engine::Cli(CliTab {
             usage_account: None,
             harness: kind,
@@ -1205,7 +1206,15 @@ impl SessionManager {
             Engine::Cli(CliTab { by_hand: Some(by), pane_id, .. }) => (by.agent.clone(), pane_id.clone()),
             _ => return Ok(()),
         };
+        #[cfg(unix)]
         crate::harness::host::terminate(agent.job);
+        // It may have ended since it was last seen, and its number may be another program's.
+        #[cfg(windows)]
+        if let Some(job) = self.terminals.pid(&pane).and_then(|shell| crate::foreground::windows::hold_job(shell, &agent)) {
+            if let Err(error) = crate::win::process::end_tree(&job, || {}) {
+                log::warn!("end the agent in {pane}: {error}");
+            }
+        }
         let deadline = Instant::now() + RESTART_WAIT;
         while agent.pids.iter().any(|pid| crate::harness::host::is_alive(*pid)) {
             if Instant::now() >= deadline {
