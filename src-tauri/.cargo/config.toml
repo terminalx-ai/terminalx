@@ -1,20 +1,16 @@
 # Cargo configuration for the desktop/serve Rust build.
 #
-# Faster linking on Windows and Linux via the Rust toolchain's built-in
-# `rust-lld` (no external linker install required). On Windows, the default MSVC
-# `link.exe` is the slowest step of the final `raccoon` crate; on Linux, the
-# toolchain-bundled `rust-lld` speeds up local links while CI jobs that set
-# `CARGO_TARGET_*_RUSTFLAGS` override these defaults cleanly.
+# Faster linking on Windows via the Rust toolchain's built-in `rust-lld` (no
+# external linker install required). The default MSVC `link.exe` is the slowest
+# part of linking the final `raccoon` crate, while `rust-lld.exe` links the
+# same binary far faster and with much less memory.
 #
+# Linux targets are omitted here: Rust 1.90+ enables `rust-lld` by default on
+# `x86_64-unknown-linux-gnu` without unstable `-C linker-features=+lld` flags,
+# and Linux CI/release workflows configure `clang` + `-fuse-ld=lld` via env.
 # macOS targets are omitted so Apple builds keep their default system linker.
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
 
 [target.aarch64-pc-windows-msvc]
 linker = "rust-lld.exe"
-
-[target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "linker-features=+lld"]
-
-[target.aarch64-unknown-linux-gnu]
-rustflags = ["-C", "linker-features=+lld"]
