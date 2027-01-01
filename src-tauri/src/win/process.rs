@@ -611,6 +611,9 @@ pub(crate) fn descendants(pid: u32) -> io::Result<Vec<(Entry, u64)>> {
 /// not counted. And a row of `table` is about a process that may have ended
 /// since, with its pid given to another: each is held first, and counts only
 /// when the table, read once more, still names the same parent for it.
+///
+/// The times are the computer's clock's. Were it set back in between, an older
+/// process could pass for a younger one, if its parent's pid is now ours too.
 fn started_by(known: &[(u32, u64)], mut table: impl FnMut() -> io::Result<Vec<Entry>>) -> io::Result<Vec<(Held, Entry)>> {
     let mut found: Vec<(Held, Entry)> = Vec::new();
     let mut rows = table()?;

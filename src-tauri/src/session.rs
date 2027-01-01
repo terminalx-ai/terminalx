@@ -16825,6 +16825,7 @@ impl SessionManager {
         // replacement can reuse the pane name without becoming this work's target.
         let process = self.terminals.begin_stop(&pane);
         rt.stopping_process = process.as_ref().and_then(pty::StoppingPane::pid).and_then(Awaited::of);
+        rt.stopping_child = None;
         self.retain_stopping_ptys(&key_of(&rt.session_id, &rt.tab_id), process.as_slice());
         rt.restart_claim = Some(tail.clone());
         Some(CliRestart { tail: tail.clone(), pane, process, _privacy: privacy })
