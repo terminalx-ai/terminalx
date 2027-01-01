@@ -66,6 +66,22 @@ pub fn set_archived(sink: &dyn EventSink, ids: &[String], archived: bool, by: By
     for session in sessions.iter().filter(|session| changed.contains(&session.id)) {
         sink.emit("session_updated", session);
     }
+    if archived && !changed.is_empty() {
+        if let Ok(root) = crate::store::root() {
+            let swarms_root = root.join("swarms");
+            if swarms_root.is_dir() {
+                let archived_ids: Vec<String> = changed.into_iter().collect();
+                std::thread::spawn(move || {
+                    let Ok(all_sessions) = index::load() else { return };
+                    let live = crate::worktree_cleanup::Live {
+                        process_dirs: crate::worktree_cleanup::current_process_dirs(),
+                        ..Default::default()
+                    };
+                    crate::swarm_board::reclaim_worktrees_for_archived_sessions(&swarms_root, &archived_ids, &all_sessions, &live);
+                });
+            }
+        }
+    }
     Ok(sessions)
 }
 

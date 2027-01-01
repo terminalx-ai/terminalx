@@ -144,6 +144,7 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     },
     intervals("conversations.archiveIdleDays", &super::ARCHIVE_IDLE_DAYS),
     intervals("mergedCleanup.graceMinutes", &super::GRACE_MINUTES),
+    intervals("mergedCleanup.staleGraceHours", &super::STALE_GRACE_HOURS),
     intervals("statusBar.usageRefreshMinutes", &super::USAGE_REFRESH_MINUTES),
     whole("orchestrator.pieceLimit", 1, super::MAX_PIECE_LIMIT, PIECES),
     whole("orchestrator.projects.*.pieceLimit", 1, super::MAX_PIECE_LIMIT, PIECES),

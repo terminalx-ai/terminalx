@@ -1717,6 +1717,18 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mergedCleanup.deleteConversations" },
   }),
   defineSetting({
+    id: "storage.cleanStaleNoPr", section: "storage", title: "Also delete idle workspaces with no pull request",
+    description: "Clean workspaces with zero commits ahead of the default branch go after the idle window.",
+    searchTerms: ["idle", "stale", "no pr", "no pull request", "zero diff", "automation", "storage", "disk space", "clean up"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mergedCleanup.cleanStaleNoPr" },
+  }),
+  defineSetting({
+    id: "storage.staleGraceHours", section: "storage", title: "Wait before deleting idle workspaces",
+    description: "How long an unarchived workspace with no pull request or local commits must sit idle first.",
+    searchTerms: ["idle", "stale", "grace", "hours", "days", "wait", "storage", "no pull request"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mergedCleanup.staleGraceHours" },
+  }),
+  defineSetting({
     id: "storage.projects", section: "storage", title: "Project cleanup overrides",
     description: "Choose workspace cleanup separately for each local or cloud project.",
     searchTerms: ["storage", "project", "cleanup", "overrides"], scope: "repository",

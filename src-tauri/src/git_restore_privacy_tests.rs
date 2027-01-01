@@ -38,6 +38,7 @@ pub(super) fn run(root: &Path, managed: bool, runtime: &tokio::runtime::Runtime)
         let record = crate::merged_cleanup::Record {
             id:id.clone(), removed_at:at.into(), project_path:f.cwd.to_string_lossy().into_owned(),
             path:created.path.clone(), name:created.name, branch:created.branch.clone(), commit:commit.clone(),
+            kind:crate::merged_cleanup::CleanupKind::MergedPr,
             pr:crate::merged_cleanup::PrRef { number:1,title:"Recorded fixture removal".into(),url:"https://example.test/pr/1".into(),head:commit.clone() },
             local_branch:crate::merged_cleanup::BranchFate::Deleted, remote_branch:crate::merged_cleanup::BranchFate::Deleted,
             sessions_kept:vec![session_id.clone()], sessions_deleted:Vec::new(), restored_at:None, sparse_checkout:None,

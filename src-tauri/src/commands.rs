@@ -8738,6 +8738,8 @@ pub struct MergedCleanupPatch {
     enabled: Option<bool>,
     delete_conversations: Option<bool>,
     grace_minutes: Option<u32>,
+    clean_stale_no_pr: Option<bool>,
+    stale_grace_hours: Option<u32>,
     project: Option<MergedCleanupProjectPatch>,
 }
 
@@ -8756,6 +8758,11 @@ pub async fn set_merged_cleanup_settings(app: AppHandle, window: tauri::WebviewW
             return Err(format!("The grace period cannot be {value} minutes."));
         }
     }
+    if let Some(value) = patch.stale_grace_hours {
+        if !crate::store::settings::STALE_GRACE_HOURS.contains(&value) {
+            return Err(format!("The idle window cannot be {value} hours."));
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let mut settings = store::settings::load();
         let cleanup = &mut settings.merged_cleanup;
@@ -8767,6 +8774,12 @@ pub async fn set_merged_cleanup_settings(app: AppHandle, window: tauri::WebviewW
         }
         if let Some(value) = patch.grace_minutes {
             cleanup.grace_minutes = value;
+        }
+        if let Some(value) = patch.clean_stale_no_pr {
+            cleanup.clean_stale_no_pr = value;
+        }
+        if let Some(value) = patch.stale_grace_hours {
+            cleanup.stale_grace_hours = value;
         }
         if let Some(project) = patch.project {
             match project.enabled {

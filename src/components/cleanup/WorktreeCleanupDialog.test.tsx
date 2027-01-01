@@ -376,4 +376,33 @@ describe("WorktreeCleanupDialog", () => {
     expect(screen.getByText("size not known")).toBeTruthy();
     expect(local.remove).not.toHaveBeenCalled();
   });
+
+  it("shows reclaimable and blocked disk totals, agent team labels, and one-click select all safe", async () => {
+    local.scan.mockResolvedValue([
+      {
+        ...alpha,
+        candidates: [
+          ...alpha.candidates,
+          candidate("/Users/me/alpha", "worker-1", {
+            path: "/Users/me/.raccoon/swarms/swarm-1/worktrees/worker-1",
+            branch: "swarm/12345678/worker-1",
+            managed: false,
+            swarmId: "swarm-1",
+            swarmTitle: "Auth refactor",
+          }),
+        ],
+      },
+      beta,
+    ]);
+    await opened();
+    await waitFor(() => expect(screen.queryByText("Estimating sizes…")).toBeNull());
+
+    const summary = screen.getByTestId("cleanup-summary");
+    expect(summary.textContent).toContain("10000 B reclaimable across 4 safe worktrees");
+    expect(summary.textContent).toContain("4000 B held by 4 worktrees that cannot be removed automatically");
+    expect(screen.getByText("Agent team · Auth refactor")).toBeTruthy();
+
+    fireEvent.click(within(summary).getByRole("button", { name: "Select all safe (4)" }));
+    expect(screen.getByRole("button", { name: /Review 4 worktrees/ })).toBeTruthy();
+  });
 });

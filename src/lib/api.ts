@@ -4183,10 +4183,16 @@ export interface MergedCleanupSettings {
   deleteConversations: boolean;
   /** Minutes between the merge being seen and the removal. */
   graceMinutes: number;
+  /** Also remove clean, inactive worktrees with no pull request or local commits. */
+  cleanStaleNoPr?: boolean;
+  /** Hours an unarchived no-PR zero-diff worktree must sit idle before automatic removal. */
+  staleGraceHours?: number;
 }
 
 /** What Settings offers for `graceMinutes`; the backend accepts no others. */
 export const MERGED_GRACE_MINUTES = [5, 10, 30, 60] as const;
+/** What Settings offers for `staleGraceHours`; the backend accepts no others. */
+export const MERGED_STALE_GRACE_HOURS = [1, 6, 24, 72, 168] as const;
 
 /** GitHub's own "Automatically delete head branches" for a repository. */
 export interface HeadBranchSetting {
@@ -4201,7 +4207,7 @@ export interface HeadBranchSetting {
 export const mergedCleanup = {
   settings: () => invoke<MergedCleanupSettings>("merged_cleanup_settings"),
   /** `project.enabled: null` makes that project follow the default again. */
-  setSettings: (patch: { enabled?: boolean; deleteConversations?: boolean; graceMinutes?: number; project?: { key: string; enabled: boolean | null } }) =>
+  setSettings: (patch: { enabled?: boolean; deleteConversations?: boolean; graceMinutes?: number; cleanStaleNoPr?: boolean; staleGraceHours?: number; project?: { key: string; enabled: boolean | null } }) =>
     invoke<MergedCleanupSettings>("set_merged_cleanup_settings", { patch }),
   /**
    * One pass on this computer. Which projects it covers is read by the

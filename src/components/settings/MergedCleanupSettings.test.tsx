@@ -13,8 +13,9 @@ const mocks = vi.hoisted(() => ({
   catalog: { orgs: {} as Record<string, unknown> },
   clients: new Map<string, unknown>(),
   openWorkspaceRemove: vi.fn(),
+  openWorktreeCleanup: vi.fn(),
 }));
-vi.mock("@/lib/dialogs", () => ({ openWorkspaceRemove: mocks.openWorkspaceRemove }));
+vi.mock("@/lib/dialogs", () => ({ openWorkspaceRemove: mocks.openWorkspaceRemove, openWorktreeCleanup: mocks.openWorktreeCleanup }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
@@ -284,6 +285,53 @@ describe("repository settings entry (PRO-123)", () => {
     expect(screen.getByText("Archive cleanup paused: site-paused")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Review removal" }));
     expect(mocks.openWorkspaceRemove).toHaveBeenLastCalledWith({ projectPath: statuses[1].projectPath, path: statuses[1].path, name: "site-paused", mode: "settle", archiveNotice: statuses[1].detail });
+  });
+
+  it("shows blocked merged workspaces with their refusal reason and controls for stale no-PR cleanup", async () => {
+    settings.enabled = true;
+    statuses = [
+      {
+        ...record({ name: "dirty-merged", path: "/repos/app/.raccoon/worktrees/dirty-merged" }),
+        phase: "kept",
+        record: null,
+        due: null,
+        reason: "2 uncommitted files",
+        detail: "It has 2 modified files.",
+        fresh: false,
+        sessions: [],
+      },
+    ];
+    records = [
+      record({
+        id: "stale-1",
+        name: "idle-qa",
+        kind: "staleNoPr",
+        pr: { number: 0, title: "", url: "", head: "abcdef0123456789abcdef0123456789abcdef01" },
+        remoteBranch: { outcome: "alreadyGone" },
+      }),
+    ];
+    await show();
+
+    const blocked = await screen.findByRole("list", { name: "Blocked merged workspaces" });
+    expect(blocked.textContent).toContain("dirty-merged");
+    expect(blocked.textContent).toContain("2 uncommitted files");
+    fireEvent.click(screen.getByRole("button", { name: "Clean up worktrees…" }));
+    expect(mocks.openWorktreeCleanup).toHaveBeenCalledTimes(1);
+
+    const staleSwitch = toggle("Also delete idle workspaces with no pull request");
+    expect(staleSwitch.getAttribute("aria-checked")).toBe("true");
+    const idleWaits = within(screen.getByRole("radiogroup", { name: "Wait before deleting idle workspaces" })).getAllByRole("radio");
+    expect(idleWaits.map((r) => r.textContent)).toEqual(["1 hour", "6 hours", "1 day", "3 days", "7 days"]);
+    fireEvent.click(idleWaits[1]);
+    await waitFor(() => expect(calls("set_merged_cleanup_settings")).toContainEqual({ patch: { staleGraceHours: 6 } }));
+
+    fireEvent.click(staleSwitch);
+    await waitFor(() => expect(calls("set_merged_cleanup_settings")).toContainEqual({ patch: { cleanStaleNoPr: false } }));
+
+    // A stale no-PR removal record renders cleanly without a broken PR #0 link.
+    const removedList = await screen.findByRole("list", { name: "Workspaces removed after their pull request merged" });
+    expect(removedList.textContent).toContain("Idle workspace (no pull request)");
+    expect(removedList.textContent).not.toContain("#0");
   });
 
   it("edits only the named repository using the existing override store", async () => {

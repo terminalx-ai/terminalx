@@ -6501,7 +6501,7 @@ pub struct WorkerWorkspaceRequest {
 }
 
 /// Branch name created for a `branch`-mode worker.
-fn swarm_branch_name(swarm_id: &str, handle: &str) -> String {
+pub(crate) fn swarm_branch_name(swarm_id: &str, handle: &str) -> String {
     // The last eight characters, whole: a persisted id is not always ASCII.
     let start = swarm_id.char_indices().rev().nth(7).map_or(0, |(at, _)| at);
     format!("swarm/{}/{handle}", &swarm_id[start..])
@@ -6759,11 +6759,13 @@ pub fn validated_swarm_root(raw: &str, base_cwd: Option<&str>) -> Result<String>
 }
 
 /// Whether git lists nothing in worktree `target` that removing it would lose: no change,
-/// untracked or ignored file, submodule change, or file git was told to stop looking at
-/// (`--assume-unchanged`, `--skip-worktree`). Asked so that no setting of the person's or the
-/// repository's (`status.showUntrackedFiles`, a submodule's `ignore`, an fsmonitor) can hide a
-/// file. `false` whenever git cannot answer.
-fn worktree_is_empty_of_work(target: &Path) -> bool {
+/// untracked file, non-disposable ignored file (such as `.env` or a local database), submodule
+/// change, or file git was told to stop looking at (`--assume-unchanged`, `--skip-worktree`).
+/// Known disposable build/dependency directories (`target/`, `node_modules/`, etc.) and paths
+/// declared in `.terminalx/cleanup` on the default branch do not keep a clean worktree from
+/// being reclaimed, provided they do not contain a nested `.git` checkout.
+/// `false` whenever git cannot answer.
+fn worktree_is_empty_of_work(target: &Path, owner_repo: &Path) -> bool {
     let status = git_output(
         target,
         &[
@@ -6776,7 +6778,6 @@ fn worktree_is_empty_of_work(target: &Path) -> bool {
             "status",
             "--porcelain",
             "--untracked-files=all",
-            "--ignored=matching",
             "--ignore-submodules=none",
         ],
     );
@@ -6784,20 +6785,51 @@ fn worktree_is_empty_of_work(target: &Path) -> bool {
         return false;
     }
     // `ls-files -v` tags an assume-unchanged file with a lowercase letter and a skip-worktree one with `S`.
-    git_output(target, &["ls-files", "-v"]).is_some_and(|files| {
+    let hidden_ok = git_output(target, &["ls-files", "-v"]).is_some_and(|files| {
         files
             .lines()
             .all(|line| line.chars().next().is_some_and(|tag| tag.is_ascii_uppercase() && tag != 'S'))
-    })
+    });
+    if !hidden_ok {
+        return false;
+    }
+    let Some(ignored) = git_output(
+        target,
+        &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+    ) else {
+        return false;
+    };
+    let mut names: Vec<&str> = ignored.split('\0').filter(|name| !name.is_empty()).collect();
+    names.sort_unstable();
+    names.dedup();
+    if names.is_empty() {
+        return true;
+    }
+    let declared = std::cell::OnceCell::new();
+    for (idx, name) in names.iter().copied().enumerate() {
+        let is_container = name.ends_with('/') && names.get(idx + 1).is_some_and(|next| next.starts_with(name));
+        if name.ends_with('/') && crate::worktree_cleanup::holds_git_dir_pub(&target.join(name)) {
+            return false;
+        }
+        if is_container || crate::worktree_cleanup::disposable(name) {
+            continue;
+        }
+        let declared = declared.get_or_init(|| crate::worktree_cleanup::declared_in(owner_repo));
+        if declared.iter().any(|pattern| pattern.covers(name)) {
+            continue;
+        }
+        return false;
+    }
+    true
 }
 
-/// Remove a killed worker's worktree, and the swarm branch made for it, only when it holds no
-/// work: no uncommitted changes, no ignored files (`.env.local`, say) and no commits that no
-/// other branch or remote has. A worktree with work is left in place, and so is one whose
-/// checks cannot run (git missing, a `safe.directory` refusal, a broken `.git`): a folder git
-/// cannot check is removed only when it is empty. Never touches anything outside the swarm's
-/// worktrees directory or any branch other than the one the swarm created for this worker.
-/// Returns why it was kept, as the coordinator is told.
+/// Remove a worker's worktree, and the swarm branch made for it, only when it holds no
+/// work: no uncommitted changes, no non-disposable ignored files (`.env.local`, say) and
+/// no commits that no other branch, remote, or default branch has. A worktree with work is
+/// left in place, and so is one whose checks cannot run (git missing, a `safe.directory`
+/// refusal, a broken `.git`): a folder git cannot check is removed only when it is empty.
+/// Never touches anything outside the swarm's worktrees directory or any branch other than
+/// the one the swarm created for this worker. Returns why it was kept, as the coordinator is told.
 fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path, swarm_branch: &str) -> Option<&'static str> {
     if !target.starts_with(worktrees_dir) {
         return None;
@@ -6825,7 +6857,7 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
         // `remove_dir` refuses a folder with anything in it.
         return (fs::remove_dir(target).is_err() && target.exists()).then_some("what is in it could not be checked");
     };
-    if !worktree_is_empty_of_work(target) {
+    if !worktree_is_empty_of_work(target, &owner_repo) {
         return Some("it has files that are not committed");
     }
     let branch = git_output(target, &["symbolic-ref", "--quiet", "--short", "HEAD"])
@@ -6837,10 +6869,18 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
         ),
         None => git_output(target, &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"]),
     };
-    match own_commits.as_deref() {
-        Some("0") => {}
-        Some(_) => return Some("it has commits that are on no other branch"),
+    let commits_safe = match own_commits.as_deref() {
+        Some("0") => true,
+        Some(_) => {
+            // Also recognize squash- or rebase-merged commits already landed in the default branch.
+            let (base, _, _) = crate::landed::base_for(&owner_repo, crate::landed::Fetch::Skip);
+            base.as_deref()
+                .is_some_and(|base| matches!(crate::landed::merged_rev(target, base, "HEAD"), Some((Some(_), 0))))
+        }
         None => return Some("its commits could not be checked"),
+    };
+    if !commits_safe {
+        return Some("it has commits that are on no other branch");
     }
     // No `--force`: git checks once more and refuses a worktree it finds changed.
     let removed = git_in_dir(&owner_repo)
@@ -6855,7 +6895,226 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
     if branch.as_deref() == Some(swarm_branch) {
         let _ = git_in_dir(&owner_repo).args(["branch", "-D", swarm_branch]).output();
     }
+    let _ = fs::remove_dir(worktrees_dir);
     None
+}
+
+/// One worker worktree discovered on disk under `$TERMINALX_HOME/swarms/<swarm-id>/worktrees/`.
+#[derive(Clone, Debug)]
+pub(crate) struct SwarmWorktreeEntry {
+    pub swarm_id: String,
+    pub swarm_title: String,
+    pub root_dir: String,
+    pub worker_name: String,
+    pub path: PathBuf,
+    pub member_working: bool,
+}
+
+/// Discover all worker worktrees currently on disk under `swarms_root`.
+pub(crate) fn list_swarm_worktrees(swarms_root: &Path) -> Vec<SwarmWorktreeEntry> {
+    let Ok(swarms) = fs::read_dir(swarms_root) else { return Vec::new() };
+    let mut out = Vec::new();
+    for swarm_dir in swarms.flatten() {
+        let dir = swarm_dir.path();
+        let worktrees_dir = dir.join("worktrees");
+        if !worktrees_dir.is_dir() {
+            continue;
+        }
+        let Ok(plan_bytes) = fs::read(dir.join("plan.json")) else { continue };
+        let Ok(plan) = serde_json::from_slice::<SwarmPlan>(&plan_bytes) else { continue };
+        let Ok(entries) = fs::read_dir(&worktrees_dir) else { continue };
+        for entry in entries.flatten() {
+            let wt_path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&wt_path) else { continue };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+            let worker_name = entry.file_name().to_string_lossy().into_owned();
+            let member_working = plan
+                .members
+                .iter()
+                .find(|m| m.name == worker_name)
+                .is_some_and(|m| m.state == SwarmMemberState::Working);
+            out.push(SwarmWorktreeEntry {
+                swarm_id: plan.swarm_id.clone(),
+                swarm_title: plan.title.clone(),
+                root_dir: plan.root_dir.clone(),
+                worker_name,
+                path: wt_path,
+                member_working,
+            });
+        }
+    }
+    out
+}
+
+/// Summary of an automatic swarm worktree reclamation pass.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SwarmWorktreeSweepReport {
+    pub removed: Vec<String>,
+    pub kept: Vec<(String, &'static str)>,
+}
+
+fn parse_rfc3339_utc(text: &str) -> Option<chrono::DateTime<Utc>> {
+    chrono::DateTime::parse_from_rfc3339(text.trim()).ok().map(|at| at.with_timezone(&Utc))
+}
+
+fn swarm_has_live_work(plan: &SwarmPlan, sessions: &[crate::store::index::SessionEntry], live: &crate::worktree_cleanup::Live) -> bool {
+    for member in &plan.members {
+        if let (Some(sid), Some(tid)) = (member.session_id.as_deref(), member.tab_id.as_deref()) {
+            let key = (sid.to_string(), tid.to_string());
+            if live.turns.contains(&key) {
+                return true;
+            }
+            if member.state == SwarmMemberState::Working && live.tabs.contains(&key) {
+                return true;
+            }
+            if let Some(session) = sessions.iter().find(|s| s.id == sid) {
+                if session.tabs.iter().any(|t| {
+                    t.id == tid
+                        && matches!(
+                            t.status,
+                            crate::store::index::TabStatus::InProgress | crate::store::index::TabStatus::Waiting
+                        )
+                }) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn worktree_in_use(target: &Path, sessions: &[crate::store::index::SessionEntry], live: &crate::worktree_cleanup::Live) -> bool {
+    let target_canon = crate::worktree_cleanup::canonical(target);
+    if live.panes.iter().any(|(_, dir)| dir.starts_with(&target_canon)) {
+        return true;
+    }
+    if live.process_dirs.iter().any(|dir| dir.starts_with(&target_canon)) {
+        return true;
+    }
+    for session in crate::session_ops::sessions_within(sessions.to_vec(), &target_canon) {
+        if session.tabs.iter().any(|t| {
+            matches!(
+                t.status,
+                crate::store::index::TabStatus::InProgress | crate::store::index::TabStatus::Waiting
+            ) || live.turns.contains(&(session.id.clone(), t.id.clone()))
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+fn reclaim_swarm_dir(
+    dir: &Path,
+    plan: &SwarmPlan,
+    sessions: &[crate::store::index::SessionEntry],
+    live: &crate::worktree_cleanup::Live,
+    report: &mut SwarmWorktreeSweepReport,
+) {
+    let worktrees_dir = dir.join("worktrees");
+    let Ok(entries) = fs::read_dir(&worktrees_dir) else { return };
+    for entry in entries.flatten() {
+        let wt_path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&wt_path) else { continue };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let handle = entry.file_name().to_string_lossy().into_owned();
+        if worktree_in_use(&wt_path, sessions, live) {
+            report.kept.push((wt_path.to_string_lossy().into_owned(), "a process or session is active in it"));
+            continue;
+        }
+        let branch = swarm_branch_name(&plan.swarm_id, &handle);
+        match cleanup_worker_workspace(&plan.root_dir, &worktrees_dir, &wt_path, &branch) {
+            None => report.removed.push(wt_path.to_string_lossy().into_owned()),
+            Some(why) => report.kept.push((wt_path.to_string_lossy().into_owned(), why)),
+        }
+    }
+}
+
+/// Reclaim clean worker worktrees for swarms whose coordinator session was
+/// archived (or deleted), or whose swarm was superseded, or whose swarm has
+/// sat idle past `idle_ttl`. Never removes dirty, active, or unmerged trees.
+pub fn sweep_stale_swarm_worktrees(
+    swarms_root: &Path,
+    sessions: &[crate::store::index::SessionEntry],
+    live: &crate::worktree_cleanup::Live,
+    now: chrono::DateTime<Utc>,
+    idle_ttl: chrono::Duration,
+) -> SwarmWorktreeSweepReport {
+    let mut report = SwarmWorktreeSweepReport::default();
+    let Ok(swarms) = fs::read_dir(swarms_root) else { return report };
+    for swarm_dir in swarms.flatten() {
+        let dir = swarm_dir.path();
+        if !dir.join("worktrees").is_dir() {
+            continue;
+        }
+        let Ok(plan_bytes) = fs::read(dir.join("plan.json")) else { continue };
+        let Ok(plan) = serde_json::from_slice::<SwarmPlan>(&plan_bytes) else { continue };
+        if swarm_has_live_work(&plan, sessions, live) {
+            continue;
+        }
+        let coordinator_session = plan
+            .members
+            .iter()
+            .find(|m| m.name == "coordinator")
+            .and_then(|m| m.session_id.as_deref());
+        let coordinator_archived_or_gone = coordinator_session.is_some_and(|sid| {
+            sessions
+                .iter()
+                .find(|s| s.id == sid)
+                .is_none_or(|s| s.archived)
+        });
+        let last_activity = plan
+            .members
+            .iter()
+            .filter_map(|m| m.last_active_at.as_deref().and_then(parse_rfc3339_utc))
+            .chain(parse_rfc3339_utc(&plan.updated_at))
+            .max();
+        let idle_expired = last_activity.is_some_and(|at| now.signed_duration_since(at) >= idle_ttl);
+        let eligible = plan.superseded_by.is_some() || coordinator_archived_or_gone || idle_expired;
+        if eligible {
+            reclaim_swarm_dir(&dir, &plan, sessions, live, &mut report);
+        }
+    }
+    report
+}
+
+/// Immediately reclaim clean worker worktrees for swarms owned by any of
+/// `archived_session_ids` when those sessions are archived.
+pub fn reclaim_worktrees_for_archived_sessions(
+    swarms_root: &Path,
+    archived_session_ids: &[String],
+    sessions: &[crate::store::index::SessionEntry],
+    live: &crate::worktree_cleanup::Live,
+) -> SwarmWorktreeSweepReport {
+    let mut report = SwarmWorktreeSweepReport::default();
+    if archived_session_ids.is_empty() {
+        return report;
+    }
+    let archived: HashSet<&str> = archived_session_ids.iter().map(String::as_str).collect();
+    let Ok(swarms) = fs::read_dir(swarms_root) else { return report };
+    for swarm_dir in swarms.flatten() {
+        let dir = swarm_dir.path();
+        if !dir.join("worktrees").is_dir() {
+            continue;
+        }
+        let Ok(plan_bytes) = fs::read(dir.join("plan.json")) else { continue };
+        let Ok(plan) = serde_json::from_slice::<SwarmPlan>(&plan_bytes) else { continue };
+        let owned_by_archived = plan
+            .members
+            .iter()
+            .find(|m| m.name == "coordinator")
+            .and_then(|m| m.session_id.as_deref())
+            .is_some_and(|sid| archived.contains(sid));
+        if !owned_by_archived || swarm_has_live_work(&plan, sessions, live) {
+            continue;
+        }
+        reclaim_swarm_dir(&dir, &plan, sessions, live, &mut report);
+    }
+    report
 }
 
 // ---------------------------------------------------------------------------
@@ -9922,6 +10181,162 @@ mod tests {
         assert!(broken.join("work.txt").exists(), "a worktree git cannot check is kept");
         assert!(plain.join("notes.txt").exists(), "a plain folder with files is kept");
         assert!(!empty.exists(), "an empty plain folder is removed");
+    }
+
+    #[test]
+    fn disposable_build_output_does_not_block_swarm_worktree_cleanup_but_local_data_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((repo, _, _)) = repo_with_stale_head(tmp.path()) else { return };
+        fs::write(repo.join(".gitignore"), "node_modules/\ntarget/\n.env\n").unwrap();
+        git_in(&repo, &["add", ".gitignore"]);
+        git_in(&repo, &["commit", "-q", "-m", "gitignore"]);
+
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Build cleanup", "Goal", repo.to_string_lossy()).unwrap();
+
+        let built = mgr
+            .add_worker_in_workspace(
+                &swarm.swarm_id,
+                "built",
+                "Worker",
+                "m",
+                SwarmWorkspaceMode::Branch,
+                "Work",
+                None,
+                None,
+                None,
+                &WorkerWorkspaceRequest { cwd: None, base_ref: Some("HEAD".into()) },
+            )
+            .unwrap();
+        let built_wt = PathBuf::from(built.worktree_path.unwrap());
+        fs::create_dir_all(built_wt.join("target/debug")).unwrap();
+        fs::write(built_wt.join("target/debug/bin"), "x").unwrap();
+        fs::create_dir_all(built_wt.join("node_modules/pkg")).unwrap();
+        fs::write(built_wt.join("node_modules/pkg/index.js"), "x").unwrap();
+
+        let with_env = mgr
+            .add_worker_in_workspace(
+                &swarm.swarm_id,
+                "with-env",
+                "Worker",
+                "m",
+                SwarmWorkspaceMode::Branch,
+                "Work",
+                None,
+                None,
+                None,
+                &WorkerWorkspaceRequest { cwd: None, base_ref: Some("HEAD".into()) },
+            )
+            .unwrap();
+        let env_wt = PathBuf::from(with_env.worktree_path.unwrap());
+        fs::write(env_wt.join(".env"), "SECRET=1\n").unwrap();
+
+        mgr.kill_worker(&swarm.swarm_id, "built").unwrap();
+        mgr.kill_worker(&swarm.swarm_id, "with-env").unwrap();
+
+        assert!(!built_wt.exists(), "disposable target/ and node_modules/ must not block cleanup");
+        assert!(env_wt.join(".env").exists(), "non-disposable ignored .env must keep the worktree");
+    }
+
+    #[test]
+    fn archiving_coordinator_session_and_idle_ttl_reclaim_clean_swarm_worktrees() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((repo, _, _)) = repo_with_stale_head(tmp.path()) else { return };
+        let swarms_root = tmp.path().join("swarms");
+        let mgr = SwarmManager::with_root(swarms_root.clone()).unwrap();
+
+        // Swarm 1: coordinator session gets archived -> clean worker removed, dirty worker kept.
+        let archived_swarm = mgr
+            .create_swarm_with_options(
+                "Archived swarm",
+                "Goal",
+                repo.to_string_lossy(),
+                None,
+                Some("sess-archived".into()),
+                Some("tab-1".into()),
+            )
+            .unwrap();
+        let w_clean = mgr
+            .add_worker(&archived_swarm.swarm_id, "clean", "Worker", "m", SwarmWorkspaceMode::Branch, "Slice", None)
+            .unwrap();
+        let w_dirty = mgr
+            .add_worker(&archived_swarm.swarm_id, "dirty", "Worker", "m", SwarmWorkspaceMode::Branch, "Slice", None)
+            .unwrap();
+        let clean_wt = PathBuf::from(w_clean.worktree_path.unwrap());
+        let dirty_wt = PathBuf::from(w_dirty.worktree_path.unwrap());
+        fs::write(dirty_wt.join("wip.txt"), "unsaved").unwrap();
+
+        let archived_session: crate::store::index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "sess-archived",
+            "projectPath": repo,
+            "cwd": repo,
+            "title": "Archived swarm",
+            "created": "2026-10-01T00:00:00Z",
+            "modified": "2026-10-01T00:00:00Z",
+            "archived": true,
+            "tabs": []
+        }))
+        .unwrap();
+        let live = crate::worktree_cleanup::Live::default();
+
+        let report = reclaim_worktrees_for_archived_sessions(
+            &swarms_root,
+            &["sess-archived".to_string()],
+            std::slice::from_ref(&archived_session),
+            &live,
+        );
+        assert_eq!(report.removed.len(), 1);
+        assert!(!clean_wt.exists(), "clean worker worktree is reclaimed on archive");
+        assert!(dirty_wt.join("wip.txt").exists(), "dirty worker worktree is preserved");
+
+        // Swarm 2: active non-archived swarm with an idle worker -> kept before TTL, reclaimed after TTL.
+        let idle_swarm = mgr
+            .create_swarm_with_options(
+                "Idle swarm",
+                "Goal",
+                repo.to_string_lossy(),
+                None,
+                Some("sess-active".into()),
+                Some("tab-2".into()),
+            )
+            .unwrap();
+        let w_idle = mgr
+            .add_worker(&idle_swarm.swarm_id, "idle", "Worker", "m", SwarmWorkspaceMode::Branch, "Slice", None)
+            .unwrap();
+        let idle_wt = PathBuf::from(w_idle.worktree_path.unwrap());
+        let active_session: crate::store::index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "sess-active",
+            "projectPath": repo,
+            "cwd": repo,
+            "title": "Active swarm",
+            "created": "2026-10-01T00:00:00Z",
+            "modified": "2026-10-01T00:00:00Z",
+            "archived": false,
+            "tabs": []
+        }))
+        .unwrap();
+        let all_sessions = vec![archived_session, active_session];
+
+        let now = Utc::now();
+        let before_ttl = sweep_stale_swarm_worktrees(
+            &swarms_root,
+            &all_sessions,
+            &live,
+            now + chrono::Duration::hours(1),
+            chrono::Duration::hours(24),
+        );
+        assert!(idle_wt.exists(), "idle swarm worktree stays before TTL");
+        assert!(before_ttl.removed.is_empty());
+
+        let after_ttl = sweep_stale_swarm_worktrees(
+            &swarms_root,
+            &all_sessions,
+            &live,
+            now + chrono::Duration::hours(25),
+            chrono::Duration::hours(24),
+        );
+        assert!(!idle_wt.exists(), "clean idle swarm worktree is reclaimed after TTL");
+        assert_eq!(after_ttl.removed.len(), 1);
     }
 
     #[test]

@@ -256,6 +256,8 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "storage.mergedCleanup",
   "storage.gracePeriod",
   "storage.deleteConversations",
+  "storage.cleanStaleNoPr",
+  "storage.staleGraceHours",
   "storage.projects",
   "storage.removed",
   "storage.leftovers",

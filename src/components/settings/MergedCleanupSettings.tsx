@@ -6,10 +6,10 @@ import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Undo2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { MergedRemovalView } from "@terminalx/portable/workspace";
-import { openWorkspaceRemove } from "@/lib/dialogs";
+import { openWorkspaceRemove, openWorktreeCleanup } from "@/lib/dialogs";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
-import { MERGED_GRACE_MINUTES, errorMessage, mergedCleanup as native, type HeadBranchSetting, type MergedCleanupSettings as Settings } from "@/lib/api";
+import { MERGED_GRACE_MINUTES, MERGED_STALE_GRACE_HOURS, errorMessage, mergedCleanup as native, type HeadBranchSetting, type MergedCleanupSettings as Settings } from "@/lib/api";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useCloudConnectionsVersion } from "@/lib/cloudConnections";
 import {
@@ -17,6 +17,7 @@ import {
   branchOutcome,
   cloudMergedTargets,
   dismissMergedNotice,
+  isStaleNoPr,
   mergedCleanupOn,
   mergedRecords,
   LOCAL_HOST,
@@ -33,6 +34,13 @@ import { relativeTime } from "@/lib/time";
 const LISTED = 10;
 
 type Choice = "default" | "on" | "off";
+
+function staleHourLabel(hours: number): string {
+  if (hours === 1) return "1 hour";
+  if (hours < 24) return `${hours} hours`;
+  const days = hours / 24;
+  return days === 1 ? "1 day" : `${days} days`;
+}
 
 function when(iso: string): string {
   const ago = relativeTime(iso);
@@ -203,10 +211,17 @@ function RemovedList({ changes }: { changes: number }) {
                     {record.branch} at {record.commit.slice(0, 7)}
                   </span>
                   <span className="block text-support text-muted-foreground">
-                    <button type="button" className="rounded-sm underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openExternalWebUrl(record.pr.url)}>
-                      Pull request #{record.pr.number}
-                    </button>{" "}
-                    merged; removed {when(record.removedAt)}. {branchOutcome(record)}
+                    {isStaleNoPr(record) ? (
+                      <>Idle workspace (no pull request)</>
+                    ) : (
+                      <>
+                        <button type="button" className="rounded-sm underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openExternalWebUrl(record.pr.url)}>
+                          Pull request #{record.pr.number}
+                        </button>{" "}
+                        merged
+                      </>
+                    )}
+                    ; removed {when(record.removedAt)}. {branchOutcome(record)}
                   </span>
                   {record.restoredAt ? (
                     <span className="block text-support text-muted-foreground">Brought back {when(record.restoredAt)}.</span>
@@ -276,6 +291,37 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
       <Button className="mt-2" size="xs" variant="outline" onClick={() => openWorkspaceRemove({ projectPath: status.projectPath, path: status.path, name: status.name, mode: "settle", archiveNotice: status.detail ?? undefined })}>Review removal</Button>
     </div>);
 
+  const blockedKept = Object.values(statuses).filter(
+    (status) => status.phase === "kept" && !status.archiveBlocked && (!projectPath || status.projectPath === projectPath),
+  );
+  const blockedSection = blockedKept.length > 0 ? (
+    <div data-testid="merged-cleanup-blocked">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="text-body font-medium text-foreground">Kept after merge</h3>
+        {!projectPath ? (
+          <Button size="xs" variant="outline" onClick={() => openWorktreeCleanup()}>
+            Clean up worktrees…
+          </Button>
+        ) : null}
+      </div>
+      <ul aria-label="Blocked merged workspaces" className="tx-quiet flex flex-col divide-y divide-hairline overflow-hidden rounded-xl">
+        {blockedKept.map((status) => (
+          <li key={`${status.hostId}\n${status.path}`} className="flex items-start gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-body text-foreground">{status.name}</div>
+              <div className="truncate text-support text-warning">{status.reason ?? "it could not be checked"}</div>
+            </div>
+            {status.hostId === LOCAL_HOST ? (
+              <Button size="xs" variant="outline" onClick={() => openWorkspaceRemove({ projectPath: status.projectPath, path: status.path, name: status.name, mode: "settle" })}>
+                Review removal
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  ) : null;
+
   if (projectPath) {
     const project = store.projects.find((candidate) => !candidate.archived && candidate.path === projectPath);
     if (!project) return null;
@@ -316,6 +362,7 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
             </div>
           )}
           {pausedArchives}
+          {blockedSection}
           {error && <p role="alert" className="text-body text-destructive">{error}</p>}
         </section>
       </RegisteredSetting>
@@ -348,6 +395,29 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
             description={settings.deleteConversations ? CONVERSATION_DELETION : undefined}
             disabled={!anywhere}
             control={<Switch aria-label="Also delete its chats" checked={settings.deleteConversations} disabled={!ready || !anywhere} onCheckedChange={(deleteConversations) => save({ deleteConversations })} />}
+          />
+          <RegisteredSetting setting="storage.cleanStaleNoPr"
+            disabled={!anywhere}
+            control={
+              <Switch
+                aria-label="Also delete idle workspaces with no pull request"
+                checked={settings.cleanStaleNoPr ?? true}
+                disabled={!ready || !anywhere}
+                onCheckedChange={(cleanStaleNoPr) => save({ cleanStaleNoPr })}
+              />
+            }
+          />
+          <RegisteredSetting setting="storage.staleGraceHours"
+            disabled={!anywhere || !(settings.cleanStaleNoPr ?? true)}
+            control={
+              <Segmented
+                aria-label="Wait before deleting idle workspaces"
+                disabled={!ready || !anywhere || !(settings.cleanStaleNoPr ?? true)}
+                value={String(settings.staleGraceHours ?? 24)}
+                onChange={(hours) => save({ staleGraceHours: Number(hours) })}
+                options={MERGED_STALE_GRACE_HOURS.map((hours) => ({ value: String(hours), label: staleHourLabel(hours) }))}
+              />
+            }
           />
         </div>
         {error ? (
@@ -392,6 +462,7 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
       ) : null}
 
       {pausedArchives}
+      {blockedSection}
       <RemovedList changes={removals} />
     </section>
   );

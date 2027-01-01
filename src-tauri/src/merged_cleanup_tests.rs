@@ -252,7 +252,17 @@ impl Fixture {
     }
 
     fn on(&self) -> Scope {
-        Scope { projects: vec![self.alpha().to_string_lossy().into_owned()], delete_sessions: false, grace_seconds: GRACE }
+        Scope { projects: vec![self.alpha().to_string_lossy().into_owned()], delete_sessions: false, grace_seconds: GRACE, clean_stale_no_pr: false, stale_grace_seconds: default_stale_grace_seconds() }
+    }
+
+    fn on_with_stale(&self, stale_grace_seconds: u64) -> Scope {
+        Scope { projects: vec![self.alpha().to_string_lossy().into_owned()], delete_sessions: false, grace_seconds: GRACE, clean_stale_no_pr: true, stale_grace_seconds }
+    }
+
+    /// A managed worktree cut from `main` with zero local commits of its own.
+    fn clean_no_pr_worktree(&self, name: &str) -> PathBuf {
+        let path = PathBuf::from(git::create_worktree(&self.alpha(), name, Some("main")).unwrap().path);
+        crate::paths::canonicalize(path).unwrap()
     }
 
     /// One pass with the setting on for `alpha`.
@@ -293,7 +303,7 @@ fn with_the_setting_off_nothing_is_looked_at_and_nothing_goes() {
     f.session(&wt, TabStatus::Idle);
     f.merge("quiet-amber-fox", 62);
 
-    let off = Scope { projects: Vec::new(), delete_sessions: true, grace_seconds: 0 };
+    let off = Scope { projects: Vec::new(), delete_sessions: true, grace_seconds: 0, clean_stale_no_pr: true, stale_grace_seconds: 0 };
     assert_eq!(f.sweep_scope(&off, 1), vec![]);
     assert_eq!(f.sweep_scope(&off, 600), vec![]);
     assert!(f.asked.lock().unwrap().is_empty(), "GitHub is not asked for a project it is off for");
@@ -927,29 +937,141 @@ fn when_github_cannot_be_asked_nothing_is_forgotten_and_nothing_goes() {
 }
 
 #[test]
-fn the_grace_period_runs_only_while_passes_do() {
+fn a_watch_gap_keeps_elapsed_grace_time_and_applies_a_short_reopen_buffer() {
     let f = Fixture::new();
     let wt = f.worktree("app-was-closed");
     let held = f.worktree("held-meanwhile");
-    f.merge("app-was-closed", 110);
+    let long_grace = f.worktree("long-grace");
     f.merge("held-meanwhile", 111);
-    let first = f.sweep(1);
-    assert_eq!((of(&first, &wt).fresh, of(&first, &wt).due.clone()), (true, Some(stamp(f.at(11)))));
+    f.merge("long-grace", 112);
+
+    // Part 1: 60-minute grace period with a 29-minute mid-grace sleep gap does
+    // NOT reset the 60-minute countdown; with regular passes afterwards it
+    // still removes at t = 61.
+    let hour_scope = Scope { grace_seconds: 3600, ..f.on() };
+    let first = f.sweep_scope(&hour_scope, 1);
+    assert_eq!((of(&first, &long_grace).fresh, of(&first, &long_grace).due.clone()), (true, Some(stamp(f.at(61)))));
     hold(held.to_str().unwrap(), true, f.at(2)).unwrap();
 
-    // The app was closed two minutes later and opened the next morning: the
-    // workspace is not gone the moment it starts. It is said again, and
-    // waits out a grace period from now.
-    let morning = f.sweep(900);
+    // Laptop slept 29 minutes (> WATCH_GAP of 15 min) and woke at t = 30.
+    // Reopen buffer is 30 + 5 = 35, which is earlier than original due (61),
+    // so due stays at t = 61 and is not re-announced as fresh.
+    let woke = f.sweep_scope(&hour_scope, 30);
+    let lg_status = of(&woke, &long_grace);
+    assert_eq!((lg_status.phase, lg_status.fresh, lg_status.due.clone()), (Phase::Scheduled, false, Some(stamp(f.at(61)))));
+    assert!(long_grace.exists());
+    // Regular watched passes keep the countdown running without another gap.
+    assert_eq!(of(&f.sweep_scope(&hour_scope, 40), &long_grace).phase, Phase::Scheduled);
+    assert_eq!(of(&f.sweep_scope(&hour_scope, 50), &long_grace).phase, Phase::Scheduled);
+    // Merge `wt` now so it enters the ledger at t = 60 (due at t = 120).
+    f.merge("app-was-closed", 110);
+    assert_eq!(of(&f.sweep_scope(&hour_scope, 60), &wt).due, Some(stamp(f.at(120))));
+    // At t = 61 `long_grace` is removed without waiting another full hour.
+    let removed_hour = f.sweep_scope(&hour_scope, 61);
+    assert_eq!(of(&removed_hour, &long_grace).phase, Phase::Removed);
+    assert!(!long_grace.exists());
+
+    // Part 2: Overnight sleep past `wt`'s due time (120) does NOT delete
+    // immediately on reopen — it gives REOPEN_BUFFER (5 min) notice and
+    // re-announces once, then removes 5 minutes later.
+    let morning = f.sweep_scope(&hour_scope, 900);
     let status = of(&morning, &wt);
-    assert_eq!((status.phase, status.fresh, status.due.clone()), (Phase::Scheduled, true, Some(stamp(f.at(910)))));
+    assert_eq!((status.phase, status.fresh, status.due.clone()), (Phase::Scheduled, true, Some(stamp(f.at(905)))));
     assert!(wt.exists() && f.stopped.lock().unwrap().is_empty());
     // What the reader chose to keep is still kept.
     assert_eq!(of(&morning, &held).phase, Phase::Held);
-    // Watched from then on, it goes when that grace period has run.
-    assert_eq!(of(&f.sweep(905), &wt).phase, Phase::Scheduled);
-    assert_eq!(of(&f.sweep(911), &wt).phase, Phase::Removed);
+    // Watched from then on, it goes once the 5-minute reopen buffer elapses.
+    assert_eq!(of(&f.sweep_scope(&hour_scope, 903), &wt).phase, Phase::Scheduled);
+    assert_eq!(of(&f.sweep_scope(&hour_scope, 906), &wt).phase, Phase::Removed);
+    assert!(!wt.exists());
     assert!(held.exists());
+}
+
+#[test]
+fn clean_no_pr_ancestor_worktrees_are_reclaimed_after_idle_or_archive_grace() {
+    let f = Fixture::new();
+    let archived_wt = f.clean_no_pr_worktree("archived-qa");
+    let orphan_wt = f.clean_no_pr_worktree("orphan-release");
+    let idle_qa = f.clean_no_pr_worktree("idle-qa");
+    let pinned_qa = f.clean_no_pr_worktree("pinned-qa");
+    let dirty_no_pr = f.clean_no_pr_worktree("dirty-qa");
+    let with_commit = f.worktree("unmerged-wip");
+    let with_open_pr = f.clean_no_pr_worktree("open-pr-empty");
+    f.pr("open-pr-empty", 200, "OPEN");
+
+    // Archived session with zero commits.
+    let archived_session = f.session(&archived_wt, TabStatus::Idle);
+    index::update(|sessions| {
+        let s = sessions.iter_mut().find(|s| s.id == archived_session.id).unwrap();
+        s.archived = true;
+        s.modified = stamp(f.at(0));
+        Ok(())
+    })
+    .unwrap();
+    // Unarchived Q&A session (idle from t = 0).
+    let qa_session = f.session(&idle_qa, TabStatus::Idle);
+    index::update(|sessions| {
+        sessions.iter_mut().find(|s| s.id == qa_session.id).unwrap().modified = stamp(f.at(0));
+        Ok(())
+    })
+    .unwrap();
+    // Pinned Q&A session (never auto-cleaned without a PR).
+    let pinned_session = f.session(&pinned_qa, TabStatus::Idle);
+    index::update(|sessions| {
+        let s = sessions.iter_mut().find(|s| s.id == pinned_session.id).unwrap();
+        s.pinned = true;
+        s.modified = stamp(f.at(0));
+        Ok(())
+    })
+    .unwrap();
+    // Dirty no-PR worktree (never adopted or warned).
+    std::fs::write(dirty_no_pr.join("notes.txt"), "draft").unwrap();
+    f.session(&dirty_no_pr, TabStatus::Idle);
+
+    // 2-hour idle window for unarchived sessions; 10-minute normal grace for archived/orphan.
+    let scope = f.on_with_stale(2 * 3600);
+
+    // At t = 1: archived and orphan enter scheduled countdown immediately;
+    // unarchived Q&A is still quiet; dirty, pinned, committed, and open-PR are untouched.
+    let first = f.sweep_scope(&scope, 1);
+    assert_eq!(of(&first, &archived_wt).kind, CleanupKind::StaleNoPr);
+    assert_eq!(of(&first, &archived_wt).phase, Phase::Scheduled);
+    assert_eq!(of(&first, &orphan_wt).phase, Phase::Scheduled);
+    assert!(!first.iter().any(|s| Path::new(&s.path) == idle_qa), "unarchived Q&A stays quiet before stale window");
+    assert!(!first.iter().any(|s| Path::new(&s.path) == pinned_qa));
+    assert!(!first.iter().any(|s| Path::new(&s.path) == dirty_no_pr));
+    assert!(!first.iter().any(|s| Path::new(&s.path) == with_commit));
+    assert!(!first.iter().any(|s| Path::new(&s.path) == with_open_pr));
+
+    // At t = 12: archived and orphan are removed; conversations kept; local branch deleted.
+    let done = f.sweep_scope(&scope, 12);
+    let arch_rec = of(&done, &archived_wt).record.clone().unwrap();
+    assert_eq!(arch_rec.kind, CleanupKind::StaleNoPr);
+    assert_eq!(arch_rec.local_branch, BranchFate::Deleted);
+    assert_eq!(arch_rec.remote_branch, BranchFate::AlreadyGone);
+    assert_eq!(arch_rec.sessions_kept, vec![archived_session.id.clone()]);
+    assert!(!archived_wt.exists() && !orphan_wt.exists());
+    assert!(idle_qa.exists());
+
+    // Restore works on StaleNoPr records too.
+    let restored = f.with_host(|host| restore(host, &*f.events, &arch_rec.id, f.at(13)).unwrap());
+    assert!(archived_wt.exists() && restored.record.restored_at.is_some());
+
+    // At t = 115 (within 10 min of 2h stale window): unarchived Q&A enters scheduled countdown.
+    let near_stale = f.sweep_scope(&scope, 115);
+    assert_eq!(of(&near_stale, &idle_qa).phase, Phase::Scheduled);
+    assert_eq!(of(&near_stale, &idle_qa).kind, CleanupKind::StaleNoPr);
+    assert!(idle_qa.exists());
+
+    // At t = 126 (past both idle_since + 2h and first_seen + 10m): unarchived Q&A is removed.
+    let stale_done = f.sweep_scope(&scope, 126);
+    assert_eq!(of(&stale_done, &idle_qa).phase, Phase::Removed);
+    assert!(!idle_qa.exists());
+
+    // Pinned, dirty, unmerged-commit, and open-PR worktrees remain untouched.
+    for kept in [&pinned_qa, &dirty_no_pr, &with_commit, &with_open_pr] {
+        assert!(kept.exists(), "{} should not be removed", kept.display());
+    }
 }
 
 #[test]

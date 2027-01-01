@@ -105,7 +105,10 @@ pub(crate) fn execute(manager: &SessionManager, sink: &dyn EventSink, method: &s
             let settings = crate::store::settings::load().merged_cleanup;
             let scope = crate::merged_cleanup::Scope {
                 projects: host.projects.iter().filter(|project| settings.enabled_for(&project.path)).map(|project| project.path.clone()).collect(),
-                delete_sessions: settings.delete_conversations, grace_seconds: u64::from(settings.grace_minutes)*60,
+                delete_sessions: settings.delete_conversations,
+                grace_seconds: u64::from(settings.grace_minutes) * 60,
+                clean_stale_no_pr: settings.clean_stale_no_pr,
+                stale_grace_seconds: u64::from(settings.stale_grace_hours) * 3600,
             };
             let pull_requests = |cwd: &Path, branches: &[String]| {
                 #[cfg(test)]
@@ -166,7 +169,41 @@ pub(crate) fn execute(manager: &SessionManager, sink: &dyn EventSink, method: &s
             let days = crate::store::settings::load().floating.retention_days;
             let removed = crate::session_ops::sweep_idle_quick_chats_fallible(sink,days,&busy,&stop).map_err(anyhow::Error::msg)?;
             let orphans = crate::session_ops::remove_orphan_scratch(std::time::Duration::from_secs(60*60));
-            Ok(json!({"removed":removed.len(),"orphans":orphans}))
+            let swarm_removed = if let Ok(root) = crate::store::root() {
+                let swarms_root = root.join("swarms");
+                if swarms_root.is_dir() {
+                    if let Ok(all_sessions) = crate::store::index::load() {
+                        let running = |session: &str, tab: &str| manager.holds_checkout(session, tab);
+                        let mut live_obs = cleanup::Live::observe(manager.terminals(), &all_sessions, &running);
+                        live_obs.turns = all_sessions
+                            .iter()
+                            .flat_map(|session| {
+                                session
+                                    .tabs
+                                    .iter()
+                                    .filter(|tab| !manager.pipeline_idle(&session.id, &tab.id))
+                                    .map(|tab| (session.id.clone(), tab.id.clone()))
+                            })
+                            .collect();
+                        crate::swarm_board::sweep_stale_swarm_worktrees(
+                            &swarms_root,
+                            &all_sessions,
+                            &live_obs,
+                            chrono::Utc::now(),
+                            chrono::Duration::hours(24),
+                        )
+                        .removed
+                        .len()
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            Ok(json!({"removed":removed.len(),"orphans":orphans,"swarmWorktreesRemoved":swarm_removed}))
         }
         _ => bail!("unsupported owner workspace operation"),
     }

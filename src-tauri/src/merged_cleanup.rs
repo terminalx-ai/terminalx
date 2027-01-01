@@ -72,8 +72,18 @@ const REMEMBERED: usize = 200;
 /// No grace period is longer than this, whatever a driver asks for.
 const LONGEST_GRACE: i64 = 366 * 24 * 60 * 60;
 /// With no pass for this long, nobody was watching: what was waiting to be
-/// removed waits out its grace period again.
+/// removed gets a short reopen buffer instead of being deleted immediately on
+/// startup, while keeping its original `first_seen` timestamp so normal sleep
+/// and restart gaps do not endlessly reset longer grace periods.
 const WATCH_GAP: i64 = 15 * 60;
+/// Minimum notice given after a watch gap (capped at the configured grace
+/// period) so an already-eligible workspace is never deleted the instant the
+/// app reopens.
+const REOPEN_BUFFER: i64 = 5 * 60;
+/// Default idle window (24 hours) for unarchived no-PR zero-diff worktrees.
+pub(crate) fn default_stale_grace_seconds() -> u64 {
+    24 * 60 * 60
+}
 /// Deliver each unattended hook's result promptly; never queue hours of scripts
 /// behind one RPC. Later passes handle the remaining workspaces.
 pub(crate) const ARCHIVES_PER_PASS: usize = 1;
@@ -86,6 +96,15 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 /// Serializes full sweep passes so two background sweeps do not overlap, while
 /// allowing `hold()` and `with_workspace_restore()` to proceed immediately.
 static SWEEP_SERIALIZE: Mutex<()> = Mutex::new(());
+
+/// Why automatic cleanup is considering a workspace.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CleanupKind {
+    #[default]
+    MergedPr,
+    StaleNoPr,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -123,6 +142,8 @@ pub struct Record {
     pub branch: String,
     /// The commit the workspace was at.
     pub commit: String,
+    #[serde(default)]
+    pub kind: CleanupKind,
     pub pr: PrRef,
     pub local_branch: BranchFate,
     pub remote_branch: BranchFate,
@@ -167,6 +188,8 @@ pub struct Status {
     pub path: String,
     pub name: String,
     pub branch: String,
+    #[serde(default)]
+    pub kind: CleanupKind,
     pub pr: PrRef,
     pub phase: Phase,
     /// Why it stays, in a few words. Only when kept.
@@ -210,6 +233,14 @@ pub struct Scope {
     #[serde(default)]
     pub delete_sessions: bool,
     pub grace_seconds: u64,
+    /// Also reclaim clean, inactive managed worktrees with no pull request
+    /// whose HEAD is already an ancestor of the remote default branch.
+    #[serde(default)]
+    pub clean_stale_no_pr: bool,
+    /// How long an unarchived no-PR zero-diff worktree must sit idle before
+    /// automatic removal.
+    #[serde(default = "default_stale_grace_seconds")]
+    pub stale_grace_seconds: u64,
 }
 
 /// The pull request of each branch of the repository at a path; a branch
@@ -251,8 +282,14 @@ struct ArchivePause {
 #[serde(rename_all = "camelCase")]
 struct Seen {
     project_path: String,
+    #[serde(default)]
+    kind: CleanupKind,
     pr: PrRef,
     first_seen: String,
+    /// Set when a watch gap elapsed while this workspace was waiting, so it
+    /// receives a short reopen buffer without discarding `first_seen`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reopened_at: Option<String>,
     /// The reader said to keep this one.
     #[serde(default)]
     held: bool,
@@ -440,6 +477,7 @@ impl Pass<'_> {
             path: path.to_string(),
             name: name.to_string(),
             branch: branch.to_string(),
+            kind: seen.kind,
             pr: seen.pr.clone(),
             phase,
             reason: None,
@@ -496,31 +534,114 @@ impl Pass<'_> {
         for (entry, path, branch) in &worktrees {
             let inherited = crate::orchestration::retirement::owner(&repository.root, path)
                 .and_then(|(run, _)| crate::orchestration::retirement::merged_pr(&run).ok().flatten());
-            let Some(pr) = prs.get(branch).filter(|pr| pr.state == "MERGED" && pr.base != *branch).or(inherited.as_ref()) else { continue };
-            self.workspace(repository, entry, path, branch, pr, &mut fetched);
+            if let Some(pr) = prs.get(branch).filter(|pr| pr.state == "MERGED" && pr.base != *branch).or(inherited.as_ref()) {
+                self.workspace(repository, entry, path, branch, CleanupKind::MergedPr, pr, &mut fetched);
+            } else if self.scope.clean_stale_no_pr && !prs.contains_key(branch) && inherited.is_none() {
+                self.stale_no_pr_workspace(repository, entry, path, branch, &mut fetched);
+            }
         }
     }
 
-    fn workspace(&mut self, repository: &Repository<'_>, entry: &Listed, path: &Path, branch: &str, pr: &BranchPr, fetched: &mut Fetched) {
+    /// Evaluate a managed worktree with no GitHub PR at all. Only clean,
+    /// inactive worktrees whose HEAD is already an ancestor of the remote
+    /// default branch (0 unmerged/unpushed commits) qualify, and unarchived
+    /// non-automation sessions wait out `stale_grace_seconds` quietly before
+    /// entering the scheduled notice window.
+    fn stale_no_pr_workspace(&mut self, repository: &Repository<'_>, entry: &Listed, path: &Path, branch: &str, fetched: &mut Fetched) {
+        let key = path.to_string_lossy().into_owned();
+        let tracked = self.ledger.seen.get(&key).is_some_and(|seen| seen.kind == CleanupKind::StaleNoPr);
+        if tracked && self.ledger.seen[&key].held {
+            self.visited.insert(key.clone());
+            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            self.status(repository, &key, &name, branch, Phase::Held);
+            return;
+        }
+        let host = self.run.host;
+        let (candidate, any_pinned, finished_or_archived) = {
+            let Ok(snapshot) = self.ensure_snapshot() else { return };
+            let candidate = cleanup::inspect(host, &snapshot.roots, repository, entry, &snapshot.sessions, &snapshot.live, Activity::Engaged);
+            let ws_sessions: Vec<&SessionEntry> = snapshot
+                .sessions
+                .iter()
+                .filter(|s| candidate.sessions.iter().any(|c| c.id == s.id))
+                .collect();
+            let any_pinned = ws_sessions.iter().any(|s| s.pinned);
+            let finished_or_archived = ws_sessions.is_empty() || ws_sessions.iter().all(|s| s.archived || s.automation.is_some());
+            (candidate, any_pinned, finished_or_archived)
+        };
+        if any_pinned {
+            return;
+        }
+        // Never adopt a dirty, active, unpushed, or ignored-data worktree that has no PR;
+        // if it was previously tracked and became active or developed local commits, let go
+        // silently rather than warning the user about an active branch.
+        if candidate.verdict != Verdict::Eligible {
+            return;
+        }
+        if candidate.branch.as_deref() != Some(branch) {
+            return;
+        }
+        let checked = match fetched {
+            Fetched::Failed(_) => return,
+            Fetched::NotYet => landed::check(&repository.root, path, Fetch::Fresh),
+            Fetched::Yes => landed::check(&repository.root, path, Fetch::JustFetched),
+        };
+        if matches!(fetched, Fetched::NotYet) {
+            *fetched = if checked.fresh { Fetched::Yes } else { Fetched::Failed(checked.losses.join(" ")) };
+        }
+        if !checked.loses_nothing() || checked.merged != Some(landed::MergedBy::Ancestor) {
+            return;
+        }
+        // Unarchived non-automation sessions (e.g. Q&A/research) wait quietly until
+        // within `grace` of `stale_grace` before entering the ledger and notice flow.
+        if !tracked && !finished_or_archived {
+            let grace = chrono::Duration::seconds(i64::try_from(self.scope.grace_seconds).unwrap_or(LONGEST_GRACE).min(LONGEST_GRACE));
+            let stale_grace = chrono::Duration::seconds(i64::try_from(self.scope.stale_grace_seconds).unwrap_or(LONGEST_GRACE).min(LONGEST_GRACE));
+            let idle_since = candidate
+                .sessions
+                .iter()
+                .filter_map(|s| parse(&s.modified))
+                .max()
+                .or_else(|| candidate.last_activity.as_deref().and_then(parse));
+            let Some(idle_since) = idle_since else { return };
+            let announce_at = idle_since + (stale_grace - grace).max(chrono::Duration::zero());
+            if self.run.now < announce_at {
+                return;
+            }
+        }
+        let synthetic_pr = BranchPr {
+            number: 0,
+            title: String::new(),
+            url: String::new(),
+            state: String::new(),
+            head: checked.head.clone().unwrap_or_default(),
+            base: String::new(),
+            ..Default::default()
+        };
+        self.workspace(repository, entry, path, branch, CleanupKind::StaleNoPr, &synthetic_pr, fetched);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn workspace(&mut self, repository: &Repository<'_>, entry: &Listed, path: &Path, branch: &str, kind: CleanupKind, pr: &BranchPr, fetched: &mut Fetched) {
         let key = path.to_string_lossy().into_owned();
         self.visited.insert(key.clone());
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        // Another pull request merging on the same branch starts over.
-        let new = self.ledger.seen.get(&key).is_none_or(|seen| seen.pr.number != pr.number);
-        let fresh = new || self.restarted.contains(&key);
+        // Another pull request merging on the same branch (or kind changing) starts over.
+        let new = self.ledger.seen.get(&key).is_none_or(|seen| seen.kind != kind || (kind == CleanupKind::MergedPr && seen.pr.number != pr.number));
         if new {
             let pr = PrRef { number: pr.number, title: pr.title.clone(), url: pr.url.clone(), head: pr.head.clone() };
             let archive_pause = self.ledger.seen.get(&key).and_then(|seen| seen.archive_pause.clone());
-            self.ledger.seen.insert(key.clone(), Seen { project_path: repository.project.path.clone(), pr, first_seen: stamp(self.run.now), held: false, archive_pause });
+            self.ledger.seen.insert(key.clone(), Seen { project_path: repository.project.path.clone(), kind, pr, first_seen: stamp(self.run.now), reopened_at: None, held: false, archive_pause });
         }
         let seen = self.ledger.seen[&key].clone();
         if seen.held {
             self.status(repository, &key, &name, branch, Phase::Held);
             return;
         }
+        let was_restarted = self.restarted.contains(&key);
         let keep = |pass: &mut Self, sessions: Vec<String>, reason: String, detail: Option<String>| {
             let status = pass.status(repository, &key, &name, branch, Phase::Kept);
-            (status.reason, status.detail, status.fresh, status.sessions) = (Some(reason), detail, fresh, sessions);
+            (status.reason, status.detail, status.fresh, status.sessions) = (Some(reason), detail, new, sessions);
         };
 
         let script = match crate::store::configuration::archive_script(&repository.root) {
@@ -540,12 +661,19 @@ impl Pass<'_> {
         }
         self.ledger.seen.get_mut(&key).unwrap().archive_pause = None;
         let host = self.run.host;
-        let candidate = {
+        let (candidate, finished_or_archived) = {
             let snapshot = match self.ensure_snapshot() {
                 Ok(snapshot) => snapshot,
                 Err(error) => return keep(self, Vec::new(), "the session index could not be read".into(), Some(format!("{error:#}"))),
             };
-            cleanup::inspect(host, &snapshot.roots, repository, entry, &snapshot.sessions, &snapshot.live, Activity::Engaged)
+            let candidate = cleanup::inspect(host, &snapshot.roots, repository, entry, &snapshot.sessions, &snapshot.live, Activity::Engaged);
+            let finished_or_archived = kind == CleanupKind::StaleNoPr
+                && snapshot
+                    .sessions
+                    .iter()
+                    .filter(|s| candidate.sessions.iter().any(|c| c.id == s.id))
+                    .all(|s| s.archived || s.automation.is_some());
+            (candidate, finished_or_archived)
         };
         let ids: Vec<String> = candidate.sessions.iter().map(|session| session.id.clone()).collect();
         if candidate.verdict != Verdict::Eligible {
@@ -565,21 +693,43 @@ impl Pass<'_> {
         if matches!(fetched, Fetched::NotYet) {
             *fetched = if checked.fresh { Fetched::Yes } else { Fetched::Failed(checked.losses.join(" ")) };
         }
-        if !checked.loses_nothing() {
+        if !checked.loses_nothing() || (kind == CleanupKind::StaleNoPr && checked.merged != Some(landed::MergedBy::Ancestor)) {
             let (brief, detail) = unlanded(&checked);
             return keep(self, ids, brief, Some(detail));
         }
 
         // Quiet for the whole grace period: a turn that ended a minute ago
-        // is someone still at work in it.
+        // is someone still at work in it. A sleep/restart gap adds a short
+        // reopen floor instead of discarding the accumulated `first_seen` time.
         let first_seen = parse(&seen.first_seen).unwrap_or(self.run.now);
         let grace = chrono::Duration::seconds(i64::try_from(self.scope.grace_seconds).unwrap_or(LONGEST_GRACE).min(LONGEST_GRACE));
-        let due_of = |candidate: &Candidate| candidate.sessions.iter().filter_map(|session| parse(&session.modified)).fold(first_seen, Ord::max) + grace;
+        let stale_grace = chrono::Duration::seconds(i64::try_from(self.scope.stale_grace_seconds).unwrap_or(LONGEST_GRACE).min(LONGEST_GRACE));
+        let reopen_floor = seen
+            .reopened_at
+            .as_deref()
+            .and_then(parse)
+            .map(|at| at + grace.min(chrono::Duration::seconds(REOPEN_BUFFER)));
+        let base_due_of = |candidate: &Candidate, is_finished_or_archived: bool| {
+            let latest_session = candidate.sessions.iter().filter_map(|session| parse(&session.modified)).max();
+            if kind == CleanupKind::StaleNoPr && !is_finished_or_archived {
+                let idle_since = latest_session
+                    .or_else(|| candidate.last_activity.as_deref().and_then(parse))
+                    .unwrap_or(first_seen);
+                (idle_since + stale_grace).max(first_seen + grace)
+            } else {
+                latest_session.map_or(first_seen, |at| at.max(first_seen)) + grace
+            }
+        };
+        let due_of = |candidate: &Candidate, is_finished_or_archived: bool| {
+            let base = base_due_of(candidate, is_finished_or_archived);
+            (reopen_floor.map_or(base, |floor| base.max(floor)), base)
+        };
+        let (due, base_due) = due_of(&candidate, finished_or_archived);
+        let fresh = new || (was_restarted && reopen_floor.is_some_and(|floor| floor > base_due));
         let scheduled = |pass: &mut Self, due: DateTime<Utc>, ids: Vec<String>| {
             let status = pass.status(repository, &key, &name, branch, Phase::Scheduled);
             (status.due, status.fresh, status.sessions) = (Some(stamp(due)), fresh, ids);
         };
-        let due = due_of(&candidate);
         if self.run.now < due {
             return scheduled(self, due, ids);
         }
@@ -604,7 +754,12 @@ impl Pass<'_> {
         if candidate.branch.as_deref() != Some(branch) {
             return keep(self, ids, "its branch changed while it was being checked".into(), None);
         }
-        let due = due_of(&candidate);
+        let ws_sessions: Vec<&SessionEntry> = sessions.iter().filter(|s| ids.contains(&s.id)).collect();
+        if kind == CleanupKind::StaleNoPr && ws_sessions.iter().any(|s| s.pinned) {
+            return keep(self, ids, "a session in it is pinned".into(), None);
+        }
+        let finished_or_archived = kind == CleanupKind::StaleNoPr && ws_sessions.iter().all(|s| s.archived || s.automation.is_some());
+        let (due, _) = due_of(&candidate, finished_or_archived);
         if self.run.now < due {
             return scheduled(self, due, ids);
         }
@@ -630,7 +785,7 @@ impl Pass<'_> {
             }
             self.archives_started += 1;
         }
-        match remove(self.run, self.scope, repository, entry, &candidate, &checked, &seen.pr) {
+        match remove(self.run, self.scope, repository, entry, &candidate, &checked, kind, &seen.pr) {
             Err((reason, detail, started)) => {
                 if !started && self.ledger.seen.get_mut(&key).unwrap().archive_pause.take().is_some() {
                     // A normal pre-hook refusal has no archive side effects.
@@ -670,7 +825,8 @@ impl Pass<'_> {
 
 /// Remove one workspace that passed every check, with its branches.
 /// `Err` is why it stayed, and whether the archive process started.
-fn remove(run: &FallibleSweep<'_>, scope: &Scope, repository: &Repository<'_>, entry: &Listed, candidate: &Candidate, checked: &Landed, pr: &PrRef) -> Result<Record, (String, Option<String>, bool)> {
+#[allow(clippy::too_many_arguments)]
+fn remove(run: &FallibleSweep<'_>, scope: &Scope, repository: &Repository<'_>, entry: &Listed, candidate: &Candidate, checked: &Landed, kind: CleanupKind, pr: &PrRef) -> Result<Record, (String, Option<String>, bool)> {
     let (Some(branch), Some(head)) = (candidate.branch.as_deref(), checked.head.as_deref()) else {
         return Err(("it has no branch checked out".into(), None, false));
     };
@@ -730,8 +886,16 @@ fn remove(run: &FallibleSweep<'_>, scope: &Scope, repository: &Repository<'_>, e
         Some(_) => BranchFate::Kept { reason: "it was no longer at the commit that was checked".into() },
         None => BranchFate::Deleted,
     };
-    let remote_branch = match local_branch {
-        BranchFate::Deleted => delete_remote_branch(&repository.root, branch, &pr.head),
+    let remote_branch = match (kind, &local_branch) {
+        (CleanupKind::StaleNoPr, _) => {
+            let tracking = format!("refs/remotes/{REMOTE}/{branch}");
+            if git::run(&repository.root, &["rev-parse", "--verify", "--quiet", &tracking]).is_ok() {
+                BranchFate::Kept { reason: "no pull request was merged".into() }
+            } else {
+                BranchFate::AlreadyGone
+            }
+        }
+        (CleanupKind::MergedPr, BranchFate::Deleted) => delete_remote_branch(&repository.root, branch, &pr.head),
         _ => BranchFate::Kept { reason: "the local branch was kept".into() },
     };
     let ids: Vec<String> = removed.sessions.iter().map(|session| session.id.clone()).collect();
@@ -751,6 +915,7 @@ fn remove(run: &FallibleSweep<'_>, scope: &Scope, repository: &Repository<'_>, e
         name: candidate.name.clone(),
         branch: branch.to_string(),
         commit: head.to_string(),
+        kind,
         pr: pr.clone(),
         local_branch,
         remote_branch,
@@ -820,7 +985,7 @@ pub(crate) fn sweep_fallible(run: &FallibleSweep<'_>, scope: &Scope) -> anyhow::
     let watched = pass.ledger.swept_at.as_deref().and_then(parse).is_some_and(|at| (run.now - at).num_seconds() <= WATCH_GAP);
     if !watched {
         for (path, seen) in pass.ledger.seen.iter_mut().filter(|(_, seen)| !seen.held) {
-            seen.first_seen = stamp(run.now);
+            seen.reopened_at = Some(stamp(run.now));
             pass.restarted.insert(path.clone());
         }
     }
@@ -875,6 +1040,7 @@ pub fn hold(path: &str, held: bool, now: DateTime<Utc>) -> anyhow::Result<()> {
     seen.held = held;
     if !held {
         seen.first_seen = stamp(now);
+        seen.reopened_at = None;
     }
     ledger.save()
 }
@@ -903,7 +1069,7 @@ pub(crate) fn with_workspace_restore<T>(path: &str, project: &str, commit: &str,
                 }
             }
             let archive_pause = ledger.seen.get(path).and_then(|seen| seen.archive_pause.clone());
-            ledger.seen.insert(path.into(), Seen { project_path: record.project_path, pr: record.pr, first_seen: now, held: true, archive_pause });
+            ledger.seen.insert(path.into(), Seen { project_path: record.project_path, kind: record.kind, pr: record.pr, first_seen: now, reopened_at: None, held: true, archive_pause });
         } else if let Some(seen) = ledger.seen.get_mut(path) {
             seen.held = true;
         }
@@ -1061,7 +1227,7 @@ pub fn restore(host: &Host<'_>, sink: &dyn EventSink, id: &str, now: DateTime<Ut
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut ledger = Ledger::load()?;
         let pr = record.pr.clone();
-        ledger.seen.insert(path.to_string_lossy().into_owned(), Seen { project_path: project.path.clone(), pr, first_seen: stamp(now), held: true, archive_pause: None });
+        ledger.seen.insert(path.to_string_lossy().into_owned(), Seen { project_path: project.path.clone(), kind: record.kind, pr, first_seen: stamp(now), reopened_at: None, held: true, archive_pause: None });
         let restored = ledger.removed.iter_mut().find(|record| record.id == id).map(|record| {
             record.restored_at = Some(stamp(now));
             record.clone()
