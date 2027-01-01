@@ -202,11 +202,8 @@ fn shows_it_had(events: &[AgentEvent], seq: u64) -> bool {
     })
 }
 
-/// Whether `record`, the file an agent keeps of its conversation, has the message `text`, sent at `at`. Certain is a no
-/// only where nothing at all was written since: an agent that had a message leaves more than the message, and a form of it
-/// that is not known here must not be taken for a message that never came, which is then sent a second time. `None` where
-/// the file does not settle it: also when the same words stand there from before, or its end was not written whole.
-fn in_record(record: &Path, codex: bool, text: &str, at: &str) -> Option<bool> {
+/// The end of the file an agent keeps of its conversation, and where in the file it begins.
+fn record_end(record: &Path) -> Option<(Vec<u8>, u64)> {
     use std::io::{Read, Seek, SeekFrom};
     const TAIL: u64 = 2 * 1024 * 1024;
     let mut file = std::fs::File::open(record).ok()?;
@@ -214,6 +211,41 @@ fn in_record(record: &Path, codex: bool, text: &str, at: &str) -> Option<bool> {
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
+    Some((bytes, from))
+}
+
+/// Whether `record` ends with a turn that is complete and began at `at` or later: the agent outlived its runtime and
+/// did the work. Not one that ended on an error.
+fn ends_complete(record: &Path, codex: bool, at: &str) -> bool {
+    let time = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
+    let (Some((bytes, _)), Some(at)) = (record_end(record), time(at)) else { return false };
+    let none = std::collections::HashSet::new();
+    let mut complete = false;
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        if value["timestamp"].as_str().and_then(time).is_none_or(|written| written < at) || value["isSidechain"] == true { continue; }
+        let mut said = Vec::new();
+        let mark = if codex { codex::rollout::decode_marked(line, &none, &mut said) } else { claude::transcript::decode_marked(line, &none, &mut said) };
+        if mark == Some(tui::TurnMark::Opened) || said.iter().any(|payload| matches!(payload, Payload::UserMessage { .. })) { complete = false; }
+        complete |= if codex { value["payload"]["type"] == "task_complete" && value["payload"]["last_agent_message"].is_string() }
+            else { value["message"]["stop_reason"] == "end_turn" && value["isApiErrorMessage"] != true };
+    }
+    complete
+}
+
+/// The file `tab`'s agent keeps of its conversation, where it is one this app reads and is there.
+fn record_of(tab: &TabEntry, cwd: &str) -> Option<PathBuf> {
+    if !matches!(tab.harness.as_str(), "claude" | "codex") { return None; }
+    let own = crate::continuation::resolve(cwd, tab).filter(|path| path.is_file());
+    own.or_else(|| codex::home::find_rollout(&codex::home::native_root_if_made()?, tab.provider_session_id.as_deref().filter(|_| tab.harness == "codex")?))
+}
+
+/// Whether `record`, the file an agent keeps of its conversation, has the message `text`, sent at `at`. Certain is a no
+/// only where nothing at all was written since: an agent that had a message leaves more than the message, and a form of it
+/// that is not known here must not be taken for a message that never came, which is then sent a second time. `None` where
+/// the file does not settle it: also when the same words stand there from before, or its end was not written whole.
+fn in_record(record: &Path, codex: bool, text: &str, at: &str) -> Option<bool> {
+    let (bytes, from) = record_end(record)?;
     let time = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
     let words = |text: &str| format!(" {} ", text.split_whitespace().collect::<Vec<_>>().join(" "));
     let (at, none) = (time(at)?, std::collections::HashSet::new());
@@ -262,10 +294,7 @@ fn took_message(tab: &TabEntry, cwd: &str, log: &Path, events: &[AgentEvent], me
     let Payload::UserMessage { text, .. } = &message.payload else { return Took::Unknown };
     let keeps_record = matches!(tab.harness.as_str(), "claude" | "codex");
     let native = codex_stdio::selected(tab);
-    let record = keeps_record.then(|| {
-        let own = crate::continuation::resolve(cwd, tab).filter(|path| path.is_file());
-        own.or_else(|| codex::home::find_rollout(&codex::home::native_root_if_made()?, tab.provider_session_id.as_deref().filter(|_| tab.harness == "codex")?))
-    }).flatten();
+    let record = record_of(tab, cwd);
     let said = said_in(log, tab.follow.conversation.as_deref());
     // A fork without a file of its own is made from its parent again, which still has what was answered.
     let gone = !native && keeps_record && record.is_none() && tab.provider_session_id.is_some() && tab.fork_from.is_none() && said.answered;
@@ -416,16 +445,24 @@ impl SessionManager {
 
     /// What the person is to be asked instead of the turn of the message `seq`, or of the last one, going on. `None` where
     /// the agent can go on with it. `limited`: the turn ended at a usage limit, which is the provider's answer to it, and
-    /// stands unless the message certainly never came.
+    /// stands unless the message certainly never came. After a restart, which names the message, a turn that the agent
+    /// completed without its runtime is not gone on with either: its work is done.
     pub(super) fn asks_instead(&self, session_id: &str, tab_id: &str, events: &[AgentEvent], seq: Option<u64>, limited: bool) -> Result<Option<Instead>> {
         let entry = index::get(session_id)?;
         let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?;
         let native = codex_stdio::selected(tab);
-        let (took, seq) = took(tab, tab.effective_cwd(&entry.cwd), &store::log_path(session_id, tab_id)?, events, seq);
+        let (restarted, cwd, log) = (seq.is_some(), tab.effective_cwd(&entry.cwd), store::log_path(session_id, tab_id)?);
+        let (took, seq) = took(tab, cwd, &log, events, seq);
+        let done = || {
+            let sent = message_of(events, seq).map(|message| message.ts.clone())
+                .or_else(|| message_of(&store::read_lines::<AgentEvent>(&log).unwrap_or_default(), seq).map(|message| message.ts.clone()));
+            sent.zip(record_of(tab, cwd)).is_some_and(|(at, record)| ends_complete(&record, tab.harness == "codex", &at))
+        };
         // The brief of a tab is sent again by its next launch, whatever the person writes: not offered beside that.
         // Native Codex sends nothing again by itself.
         let briefs = !native && seq.is_some() && tab.continuation == seq;
         Ok(match took {
+            Took::Yes if restarted && done() => Some(Instead { kind: RecoveryKind::Disconnected, source: crate::recovery_log::Source::History, never: None }),
             Took::Yes => None,
             Took::Unknown if limited => None,
             Took::Never if !briefs => Some(Instead { kind: RecoveryKind::Unsent, source: crate::recovery_log::Source::Unsent, never: seq.filter(|_| native) }),

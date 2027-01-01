@@ -8961,6 +8961,30 @@ fn a_chat_set_aside_comes_back_after_a_restart_only_if_it_does_not_go_on() {
     assert!(!set_aside());
 }
 
+/// An agent may outlive its runtime for a while and complete its turn, which its own file says. That work is not done
+/// once more: the chat waits for the person. Not so for a turn that ended on an error, or after which it began another.
+#[test]
+fn a_turn_that_its_agent_completed_without_the_runtime_is_not_gone_on_with() {
+    let ends = |harness: &str, well: bool| match (harness, well) {
+        ("codex", true) => json!({ "timestamp": index::now(), "type": "event_msg", "payload": { "type": "task_complete", "last_agent_message": "Done." } }),
+        ("codex", false) => json!({ "timestamp": index::now(), "type": "event_msg", "payload": { "type": "task_complete", "last_agent_message": null, "error": "stream disconnected" } }),
+        (_, true) => json!({ "timestamp": index::now(), "type": "assistant", "message": { "role": "assistant", "stop_reason": "end_turn", "content": [{ "type": "text", "text": "Done." }] } }),
+        (_, false) => json!({ "timestamp": index::now(), "type": "assistant", "isApiErrorMessage": true, "message": { "role": "assistant", "stop_reason": "stop_sequence", "content": [{ "type": "text", "text": "API Error: Connection error." }] } }),
+    };
+    for (harness, transport) in ENGINES {
+        for (well, and_then, goes_on) in [(true, false, false), (false, false, true), (true, true, true)] {
+            let mut chat = Killed::new(harness, transport, Some("conv-1"));
+            let seq = chat.sent("First task.");
+            writes_down("First task.", &index::now());
+            // It had begun to answer before the runtime ended, or not: both are told from the file.
+            if and_then { chat.logged(json!({ "type": "reasoning", "text": "Looking." })); }
+            writes_line(ends(harness, well));
+            if and_then { writes_down("Another one.", &index::now()); }
+            assert_eq!(chat.starts(seq), (goes_on, Some(RecoveryKind::Disconnected)), "{harness}, {transport}, well: {well}, and then another: {and_then}");
+        }
+    }
+}
+
 /// What a chat waits for, as Home and the Overview say it: a restart is no lost connection, whether the chat goes on by
 /// itself, was told not to, or never did, and also after another restart.
 #[test]
