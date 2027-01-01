@@ -199,8 +199,11 @@ fn token_looks_secret(raw: &str) -> bool {
         // Avoid false-positiving on plain long lowercase words with no digits or underscores.
         let has_digit = trimmed.chars().any(|c| c.is_ascii_digit());
         let has_mixed_case = trimmed.chars().any(|c| c.is_ascii_uppercase()) && trimmed.chars().any(|c| c.is_ascii_lowercase());
-        let has_known_prefix = ["sk-", "sk_", "pk_", "rk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "eyj", "lin_api_"]
-            .iter()
+        // Keep token prefixes NUL-separated in one .rodata literal so ThinLTO
+        // cannot pack "sk-" against adjacent prefixes into a 32+ char run.
+        const PREFIXES: &str = "sk_\0sk-\0pk_\0rk_\0ghp_\0gho_\0ghu_\0ghs_\0ghr_\0github_pat_\0glpat-\0xox\0lin_api_\0eyj";
+        let has_known_prefix = PREFIXES
+            .split('\0')
             .any(|prefix| lower.starts_with(prefix));
         return has_known_prefix || has_digit || has_mixed_case;
     }

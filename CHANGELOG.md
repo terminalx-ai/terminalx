@@ -1,5 +1,13 @@
 # TerminalX changelog
 
+## 0.2.93
+
+- Attention UX & Dynamic Island: cleared stale **Needs you** tags, improved cross-device attention UX, and added scrolling and scroller hit refinements for the Dynamic Island (#2290).
+- Bots & worktree hygiene: fixed bot chat composer options and narrow-window bot UI layout, hardened bot harness enforcement, accessibility, and list performance (#2291), and added automatic cleanup of stale no-PR, automation, and swarm worktrees with hardened safety guards (#2292).
+- Windows process & test safety: ensured Windows ends only TerminalX-owned agents and helpers (never by PID alone), kept terminal PID tracking alive until child processes exit (#2287), and gated a Unix-only `session_follow_tests` test on `cfg(unix)` so Windows builds stay green (#2295).
+- Build, release & runtime pipeline: optimized and hardened the Cargo release profile, release orchestrator, secret scanner, runtime signing/distribution, CI selectors, native build stamps, and native `--skip-tests` support (#2293).
+- Mobile release: bumped mobile to `0.1.27` (build `31`), aligned across Android APK and iOS TestFlight.
+
 ## 0.2.92
 
 - Computer-use engine & performance: added the SkyCUA real-time dual-path engine with fast `captureFrame` and `executeBatch` (#2285); batched macOS Accessibility IPC, top-down redaction, and GPU-scaled ScreenCaptureKit capture (#2281); eliminated Rust bridge mutex blocking, cold-start stalls, and sanitizer overhead (#2284); accelerated Linux and Windows computer-use providers with a persistent NDJSON worker and O(1) caches (#2283); eliminated UI polling and Docker CLI storms (#2282); and fixed computer-use Clippy lints (#2288).
