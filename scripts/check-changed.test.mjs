@@ -125,7 +125,7 @@ describe("check-changed", () => {
     expect(desktopTsc).toContain("--incremental");
     expect(desktopTsc).toContain("node_modules/.cache/tsc/tsconfig.tsbuildinfo");
     expect(phoneTsc).toContain("--incremental");
-    expect(phoneTsc).toContain("node_modules/.cache/tsc/tsconfig.tsbuildinfo");
+    expect(phoneTsc).toContain("node_modules/.cache/tsc/mobile.tsbuildinfo");
   });
 
   it("says what it would run for this repository", () => {

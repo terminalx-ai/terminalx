@@ -117,7 +117,7 @@ export function planChecks(files, { rust = true, areas = {}, readers = [], nexte
     if (desktop.length) add("Tests that use the changed files", ["pnpm", "exec", "vitest", "related", "--run", "--passWithNoTests", ...desktop]);
   }
   if (phone.length) {
-    add("Phone: types", ["pnpm", "--dir", "mobile", "exec", "tsc", "--noEmit", "--incremental", "--tsBuildInfoFile", "node_modules/.cache/tsc/tsconfig.tsbuildinfo"]);
+    add("Phone: types", ["pnpm", "--dir", "mobile", "exec", "tsc", "--noEmit", "--incremental", "--tsBuildInfoFile", "node_modules/.cache/tsc/mobile.tsbuildinfo"]);
     add("Phone: tests that use the changed files", ["pnpm", "--dir", "mobile", "exec", "vitest", "related", "--run", "--passWithNoTests", ...phone.map((file) => (file.startsWith("mobile/") ? file.slice("mobile/".length) : `../${file}`))]);
   }
 
