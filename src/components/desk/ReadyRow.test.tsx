@@ -19,7 +19,7 @@ const session = { id: "s", title: "Coupon codes", projectPath: "/shop", cwd: "/s
   tabs: [{ id: "t", harness: "claude", status: "completed", model: "", permissionMode: "default", created: "", modified: "" }],
   rowStatus: { tabs: [{ status: "completed" }], branch: "coupons", branchStatus: { branch: "coupons", checked: true, headMatches: true, pr: { number: 7, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "SUCCESS", inMergeQueue: false } } } };
 const thing = (change: object = {}) => ({ id: "s", at: Date.now(), view: null, session: { ...session, ...change } }) as unknown as ReadyThing;
-const context = { now: Date.now(), projectName: () => "shop", machineOf: () => null, placeName: () => "Cloud", summaryOf: () => ({ sessionId: "s", tabId: "t", lastPrompt: null, lastReply: "It all works.", waitingOn: null, updatedAt: "" }) };
+const context = { now: Date.now(), botName: () => null, projectName: () => "shop", machineOf: () => null, placeName: () => "Cloud", summaryOf: () => ({ sessionId: "s", tabId: "t", lastPrompt: null, lastReply: "It all works.", waitingOn: null, updatedAt: "" }) };
 let pull = pr();
 let stack: unknown = null;
 let runs: unknown[] = [];

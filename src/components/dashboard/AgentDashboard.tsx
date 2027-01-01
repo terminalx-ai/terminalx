@@ -2,6 +2,8 @@ import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { basename } from "@/lib/paths";
 import { MultiOrgPresenceFaces, OwnerProfile, PresenceFaces, TEAM_VIEWS, ownerFilterText, useTeamOverview, type OwnerFilter } from "./TeamOverview";
 import { ThisComputer } from "@/lib/platform";
+import { botNameOf } from "@/lib/botChats";
+import { useBotStore } from "@/lib/bots";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { loadRosterIn, usePeople, userIdForEmail } from "@/lib/cloudPeople";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -112,6 +114,7 @@ const QUICK_CHATS_FILTER = "quick:";
 
 export function AgentDashboard() {
   const store = useSessionStore();
+  const { bots } = useBotStore();
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<DashboardFilters>(NO_FILTERS);
   const [limits, setLimits] = useState<Partial<Record<DashboardState, number>>>({});
@@ -355,7 +358,7 @@ export function AgentDashboard() {
       // The session's own status, as its badge reads it ('Checks failing · PR #781'), not the board's bucket.
       status: pipeline ? pipelineStatusText(pipeline) : statusText(sessionStatus(session.rowStatus ?? session)),
       name: session.title,
-      project: projectName(session.projectPath),
+      project: (local && botNameOf(session, bots)) || projectName(session.projectPath),
       ...(showWhere ? { where: isMachineDashboardSession(session) ? session.machineName : at.kind === "cloud" ? "Cloud" : ThisComputer, place: at } : {}),
       branch: session.worktreeRemoved ? session.removedWorkspace?.branch ?? null : session.branch ?? null,
       agent: [...new Set(session.tabs.map((tab) => harnessNames.get(tab.harness) ?? tab.harness))].join(", "),
@@ -380,7 +383,7 @@ export function AgentDashboard() {
     ...(showWhere ? { where: ticketPlaceName(view.ticket.place), place: view.ticket.place.kind === "machine" ? { kind: "machine", machine: ticketMachine(view.ticket.place) } : { kind: view.ticket.place.kind === "cloud" ? "cloud" : "local" } } : {}),
     branch: null, agent: null, pr: view.ticket.pr?.number ?? null, prs: view.ticket.pr?.url ? [{ number: view.ticket.pr.number, url: view.ticket.pr.url }] : [],
     additions: null, deletions: null, changes: null, owner: null, updated: view.at ? new Date(view.at).toISOString() : null, created: view.ticket.takenAt ? new Date(view.ticket.takenAt).toISOString() : null,
-  }))), sort) : [], [shownTickets, ticketPlaceName, ticketMachine, filtered, workspaceByPath, harnessNames, prs, cloudOwners, owners, projectName, sort, preferences.view, showWhere, machineById, catalog, readyOrgs]);
+  }))), sort) : [], [shownTickets, ticketPlaceName, ticketMachine, filtered, workspaceByPath, harnessNames, prs, cloudOwners, owners, projectName, bots, sort, preferences.view, showWhere, machineById, catalog, readyOrgs]);
 
   const ticketRows = useMemo(() => {
     const rank: ColumnId[] = ["needs", "working", "not-started", "done"];

@@ -53,6 +53,28 @@ it("greets with one line and nothing else while nothing waits", async () => {
   expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
 });
 
+it("names the bot of a chat also on a row that is one line, and where the row is read aloud", async () => {
+  // As a runtime lists them: every bot has a "Home chat", which runs in the bot's own folder.
+  const home = (bot: string, id: string, minutes: number): SessionEntry => ({ ...chat(id, "waiting", minutes), title: "Home chat", kind: "quick", projectPath: `/quick/${id}`, cwd: `/bots/${bot}`, bot: { id: bot, home: true } });
+  listed = [home("b1", "a", 50), home("b2", "b", 40), home("gone", "c", 30), home("b1", "d", 20), home("b2", "e", 10), chat("f", "waiting", 5)];
+  let named = { revision: 1, name: "Kestrel" };
+  const usual = mocks.invoke.getMockImplementation()!;
+  mocks.invoke.mockImplementation(async (name: string, args: unknown) => (name === "bot_list"
+    ? { revision: named.revision, bots: [{ id: "b1", name: named.name }, { id: "b2", name: "Wren" }] } : usual(name, args)));
+  await show();
+  const { bootBots, reloadBots } = await import("@/lib/bots");
+  await act(async () => { await bootBots(); });
+  const rows = () => within(screen.getByRole("region", { name: "Needs you" })).getAllByRole("listitem");
+  const lines = () => rows().filter((row) => row.hasAttribute("data-folded")).map((row) => row.textContent);
+  const spoken = () => rows().map((row) => row.querySelector("[data-desk-open]")!.getAttribute("aria-label"));
+  expect(lines()).toEqual(["Kestrel · Home chatWaiting for you20 min", "Wren · Home chatWaiting for you10 min", "Chat fWaiting for you5 min"]);
+  // A chat whose bot is not known has its title alone, as before.
+  expect(spoken()).toEqual(["Kestrel · Home chat", "Wren · Home chat", "Home chat", "Kestrel · Home chat", "Wren · Home chat", "Chat f"].map((name) => `${name}: Waiting for you`));
+  named = { revision: 2, name: "Heron" };
+  await act(async () => { await reloadBots(); });
+  expect(lines()[0]).toBe("Heron · Home chatWaiting for you20 min");
+});
+
 it("reads only the chats that wait and are on the page, out of six hundred", async () => {
   listed = [
     ...Array.from({ length: 560 }, (_, index) => chat(`done${index}`, "completed", 60 * 24 * 30 + index)),

@@ -10,11 +10,13 @@ vi.mock("@/components/ui/tooltip", () => ({
   Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
   KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
 }));
+import type { Bot } from "@/types/bots";
 import type { SessionEntry } from "@/types/session";
 import { DEFAULT_DASHBOARD_PREFERENCES, tableColumns } from "@terminalx/portable/dashboard";
 import { setPrefs, getPrefs } from "@/lib/prefs";
 import { AgentDashboard } from "./AgentDashboard";
-import { api } from "@/lib/api";
+import { api, botsApi } from "@/lib/api";
+import { bootBots, resetBotsForTests } from "@/lib/bots";
 import { AppDestinations } from "@/components/layout/ProjectRail";
 
 const state = vi.hoisted(() => ({ sessions: [] as SessionEntry[], select: vi.fn() }));
@@ -185,6 +187,22 @@ it("shows each row's own status in the Status column, never the board's bucket",
   expect(rowNames()).toEqual(["Failed build", "Needs approval"]);
   fireEvent.click(table.getByRole("button", { name: "Status" }));
   expect(rowNames()).toEqual(["Needs approval", "Failed build"]);
+});
+
+it("names the bot of a bot's chat in the table, and keeps Quick chats for the others", async () => {
+  const bots = [{ id: "b1", name: "Kestrel" }, { id: "b2", name: "Wren" }] as Bot[];
+  vi.spyOn(botsApi, "list").mockResolvedValue({ revision: 1, bots, unreadable: 0 });
+  await act(async () => { await bootBots(); });
+  const quick = (id: string, patch: Partial<SessionEntry>) => session(id, { kind: "quick", projectPath: `/quick/${id}`, cwd: `/quick/${id}`, ...patch });
+  const home = (id: string, bot: string) => quick(id, { title: "Home chat", cwd: `/bots/${bot}`, bot: { id: bot, home: true } });
+  state.sessions = [home("a", "b1"), home("b", "b2"), home("c", "gone"), quick("d", { title: "A question" }), session("e", { title: "Started by a bot", botStarted: { id: "b1" } } as Partial<SessionEntry>)];
+  render(<AgentDashboard />);
+  await showView("Table");
+  const table = screen.getByRole("table", { name: "Sessions" });
+  const at = within(table).getAllByRole("columnheader").findIndex((cell) => cell.textContent?.startsWith("Project"));
+  const cells = within(table).getAllByRole("row").slice(1).map((row) => `${row.querySelector("[data-session-title]")?.textContent}: ${row.querySelectorAll("td, th")[at]?.textContent}`);
+  expect(cells.sort()).toEqual(["A question: Quick chats", "Home chat: Kestrel", "Home chat: Quick chats", "Home chat: Wren", "Started by a bot: api"]);
+  resetBotsForTests();
 });
 
 it("keeps search and filters across views, hides automations and archives until asked, and clears filters", async () => {

@@ -26,6 +26,8 @@ import type { TicketPlace } from "@terminalx/portable/tickets";
 
 /** What the rows of the desk have to be told from outside. */
 export interface DeskContext {
+  /** The bot whose chat it is; null for any other session. */
+  botName: (session: OverviewSession) => string | null;
   projectName: (session: OverviewSession) => string;
   machineOf: (id: string) => PairedMachine | null;
   placeName: (place: TicketPlace) => string;
@@ -227,6 +229,9 @@ export function DeskRow({ thing, goneAt, closing = false, folded = false, unfold
   const subject = ask && askSubject(ask);
   const clamp = (lines: string) => (ask && offered ? askClamp(ask, lines) : lines);
   const name = nameOf(thing);
+  const bot = thing.source === "chat" ? context.botName(thing.session) : null;
+  /** The name where the whereabouts, which name a bot too, do not stand beside it. The bot goes first: a long title is cut at its end. */
+  const named = bot ? `${bot} · ${name}` : name;
   const waited = waitText(thing.since, context.now);
   const recommended = thing.source === "bot" && thing.entry.kind === "item" ? thing.entry.item.question?.recommended : undefined;
   const settled = gone || sent || late;
@@ -241,10 +246,10 @@ export function DeskRow({ thing, goneAt, closing = false, folded = false, unfold
   if (folded && !gone && !settled) {
     return (
       <li ref={row} data-desk-row={thing.id} data-state="waits" data-folded="" className={frame}>
-        <button type="button" data-desk-open aria-expanded={false} aria-label={`${name}: ${title}`} onClick={onUnfold}
+        <button type="button" data-desk-open aria-expanded={false} aria-label={`${named}: ${title}`} onClick={onUnfold}
           className="tx-pressable -mx-2 flex h-9 min-w-0 items-center gap-3 rounded-lg px-2 text-start text-body text-muted-foreground outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
           <span aria-hidden className="flex h-4 w-4 shrink-0 items-center justify-center"><Lead thing={thing} /></span>
-          <span className="max-w-[40%] shrink-0 truncate font-medium text-foreground">{name}</span>
+          <span className="max-w-[40%] shrink-0 truncate font-medium text-foreground">{named}</span>
           <span className="min-w-0 flex-1 truncate">{subject ?? title}</span>
           {waited && <span className="shrink-0 text-faint tabular-nums">{waited}</span>}
         </button>
@@ -263,7 +268,7 @@ export function DeskRow({ thing, goneAt, closing = false, folded = false, unfold
             {waited && !settled && <time dateTime={new Date(thing.since!).toISOString()} title={`Waiting since ${new Date(thing.since!).toLocaleString()}`} className="shrink-0 text-faint tabular-nums">{waited}</time>}
           </div>
           {/* What is allowed is louder than the words that ask for it: it is what has to be read. */}
-          <button type="button" data-desk-open aria-label={`${name}: ${title}`} disabled={gone} onClick={() => openThing(thing)}
+          <button type="button" data-desk-open aria-label={`${named}: ${title}`} disabled={gone} onClick={() => openThing(thing)}
             className={cn("w-fit max-w-full rounded-md text-start outline-none [overflow-wrap:anywhere] hover:underline focus-visible:ring-2 focus-visible:ring-ring/45 disabled:no-underline", allows ? "text-body" : "text-body font-medium", settled || allows ? "text-muted-foreground" : "text-foreground", ask?.kind === "questions" && "whitespace-pre-wrap", clamp("line-clamp-3"))}>
             {title}
           </button>
@@ -273,7 +278,7 @@ export function DeskRow({ thing, goneAt, closing = false, folded = false, unfold
           <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-1.5">
             {settled ? <p role="status" className="flex items-center gap-1.5 text-support text-muted-foreground">{here?.state === "sent" && !late && <span className="text-success"><DrawnTick /></span>}{outcome}</p> : <>
               {offered && (
-                <div role="group" aria-label={`${ask?.kind === "questions" ? "Answers" : "Permission"} for ${name}`} className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                <div role="group" aria-label={`${ask?.kind === "questions" ? "Answers" : "Permission"} for ${named}`} className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
                   onPointerDownCapture={() => { began.current = still(); }} onKeyDown={(event) => { notHeld(event); began.current = null; }}>
                   {offered.map((choice, index) => (
                     // Keyed by the request too: the button of the next request is a new one, which the press on this one never reaches.

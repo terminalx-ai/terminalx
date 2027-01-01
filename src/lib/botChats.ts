@@ -27,6 +27,12 @@ export function botOf(session: Pick<SessionEntry, "bot">): string | null {
   return session.bot && typeof session.bot.id === "string" ? session.bot.id : null;
 }
 
+/** The name of the bot `session` is a chat of. Every bot has a "Home chat": beside other sessions the title alone does not say whose it is. */
+export function botNameOf(session: Pick<SessionEntry, "bot">, bots: readonly Pick<Bot, "id" | "name">[]): string | null {
+  const id = botOf(session);
+  return (id && bots.find((bot) => bot.id === id)?.name) || null;
+}
+
 /** The bot `session` works for, by id: the bot it is a chat of, or whose chat started it, however far back. */
 export function actingBotOf(session: Pick<SessionEntry, "bot" | "botStarted">): string | null {
   return botOf(session) ?? (session.botStarted && typeof session.botStarted.id === "string" ? session.botStarted.id : null);
