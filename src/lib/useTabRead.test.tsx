@@ -79,6 +79,19 @@ describe("tab read state", () => {
     expect(read).toHaveBeenCalledTimes(3);
   });
 
+  it("retries for a failed turn too, until somebody asks something else of the reader", async () => {
+    vi.useFakeTimers();
+    const read = vi.fn<() => Promise<void>>().mockRejectedValue(new Error("offline"));
+    type Read = Pick<TabEntry, "id" | "status" | "markedUnread" | "turnFailed">;
+    const failed: Read = { id: "one", status: "waiting", turnFailed: true };
+    const { rerender } = renderHook(({ tab }: { tab: Read }) => useTabRead(true, "local", tab, read), { initialProps: { tab: failed } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(read).toHaveBeenCalledTimes(2);
+    rerender({ tab: { id: "one", status: "waiting" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("stops timer retries after bounded attempts and retries when the window regains focus", async () => {
     vi.useFakeTimers();
     const read = vi.fn<() => Promise<void>>().mockRejectedValue(new Error("offline"));

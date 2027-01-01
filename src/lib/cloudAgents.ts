@@ -831,7 +831,8 @@ function mergeLiveTab(s: Store, reported: AgentTabInfo) {
   if (pending) {
     if (
       info.status === "in_progress" ||
-      info.status === "waiting" ||
+      // A failed turn waits with its warning, and was read all the same: only a request is news.
+      (info.status === "waiting" && info.pendingPermissions.length > 0) ||
       info.status === "idle" ||
       isNewerThanPendingRead(info, pending)
     ) {

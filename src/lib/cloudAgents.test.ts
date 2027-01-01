@@ -2073,6 +2073,16 @@ describe("pending local reads on offline/reconnect and viewed live updates", () 
     }
   });
 
+  it("tells the runtime on reconnect that a failed turn was read offline, though its warning keeps the tab waiting", async () => {
+    const failed = tabInfo({ status: "waiting", lastSeq: 5 });
+    applyLiveTabs(scope, [failed]);
+    await markCloudAgentRead(scope, "t-1", null);
+    const client = fakeClient(true);
+    client.listAgentTabs.mockResolvedValue([failed]);
+    await reconcileCloudAgents(scope, client);
+    expect(client.markAgentTabRead).toHaveBeenCalledWith("s-1", "t-1");
+  });
+
   it("retries a failed markAgentTabRead on the next live tabs sync without flipping unread back to true", async () => {
     applyLiveTabs(scope, [tabInfo({ status: "completed", lastSeq: 3 })]);
     const client = fakeClient(true);
