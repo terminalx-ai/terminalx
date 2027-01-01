@@ -13,6 +13,7 @@ import {
   infoPlist,
   isHelperFresh,
   resolveHelperConfig,
+  resolveSigningIdentity,
   runCodesignWithRetry,
   writeHelperStamp,
 } from './build-computer-macos.mjs'
@@ -31,10 +32,14 @@ function makeFixtureRepo() {
   return dir
 }
 
-function makeAssembledBundle(config, plistText, binaryBytes = 'helper-bin-v1') {
+function makeAssembledBundle(config, plistText, binaryBytes = 'helper-bin-v1', iconBytes = 'dev-icon-v1', codeResources = '<plist>sig-v1</plist>') {
   mkdirSync(path.dirname(config.appExecutablePath), { recursive: true })
+  mkdirSync(path.dirname(config.appIconPath), { recursive: true })
+  mkdirSync(path.join(config.appPath, 'Contents', '_CodeSignature'), { recursive: true })
   writeFileSync(config.appExecutablePath, binaryBytes, { mode: 0o755 })
+  writeFileSync(config.appIconPath, iconBytes)
   writeFileSync(path.join(config.appPath, 'Contents', 'Info.plist'), plistText, 'utf8')
+  writeFileSync(path.join(config.appPath, 'Contents', '_CodeSignature', 'CodeResources'), codeResources, 'utf8')
 }
 
 test('helper stamp stays fresh for unchanged dev inputs and invalidates on any source, metadata, or bundle change', () => {
@@ -57,6 +62,9 @@ test('helper stamp stays fresh for unchanged dev inputs and invalidates on any s
       universal: config.universal,
       dev: config.dev,
       macRelease: config.macRelease,
+      arch: 'arm64',
+      swiftVersion: 'Apple Swift version 6.0',
+      sdkPath: '/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.sdk',
       ...overrides,
     })
 
@@ -64,6 +72,7 @@ test('helper stamp stays fresh for unchanged dev inputs and invalidates on any s
     assert.equal(isHelperFresh({
       appPath: config.appPath,
       appExecutablePath: config.appExecutablePath,
+      appIconPath: config.appIconPath,
       stampPath: config.stampPath,
       fingerprint: initialFingerprint,
       macRelease: false,
@@ -73,11 +82,13 @@ test('helper stamp stays fresh for unchanged dev inputs and invalidates on any s
     writeHelperStamp({
       stampPath: config.stampPath,
       fingerprint: initialFingerprint,
+      appPath: config.appPath,
       appExecutablePath: config.appExecutablePath,
     })
     assert.equal(isHelperFresh({
       appPath: config.appPath,
       appExecutablePath: config.appExecutablePath,
+      appIconPath: config.appIconPath,
       stampPath: config.stampPath,
       fingerprint: initialFingerprint,
       macRelease: false,
@@ -146,11 +157,78 @@ test('helper stamp stays fresh for unchanged dev inputs and invalidates on any s
     }), false)
     writeFileSync(config.iconSource, 'dev-icon-v1')
 
+    // Changing arch, Swift toolchain version, or SDK path invalidates freshness.
+    assert.equal(isHelperFresh({
+      appPath: config.appPath,
+      appExecutablePath: config.appExecutablePath,
+      appIconPath: config.appIconPath,
+      stampPath: config.stampPath,
+      fingerprint: makeFingerprint({ arch: 'x86_64' }),
+      macRelease: false,
+    }), false)
+    assert.equal(isHelperFresh({
+      appPath: config.appPath,
+      appExecutablePath: config.appExecutablePath,
+      appIconPath: config.appIconPath,
+      stampPath: config.stampPath,
+      fingerprint: makeFingerprint({ swiftVersion: 'Apple Swift version 6.1' }),
+      macRelease: false,
+    }), false)
+    assert.equal(isHelperFresh({
+      appPath: config.appPath,
+      appExecutablePath: config.appExecutablePath,
+      appIconPath: config.appIconPath,
+      stampPath: config.stampPath,
+      fingerprint: makeFingerprint({ sdkPath: '/Applications/Xcode.app/.../MacOSX16.sdk' }),
+      macRelease: false,
+    }), false)
+
+    // Missing or tampered AppIcon.icns or _CodeSignature/CodeResources invalidates freshness.
+    rmSync(config.appIconPath)
+    assert.equal(isHelperFresh({
+      appPath: config.appPath,
+      appExecutablePath: config.appExecutablePath,
+      appIconPath: config.appIconPath,
+      stampPath: config.stampPath,
+      fingerprint: initialFingerprint,
+      macRelease: false,
+    }), false)
+    writeFileSync(config.appIconPath, 'dev-icon-v1')
+    assert.equal(isHelperFresh({
+      appPath: config.appPath,
+      appExecutablePath: config.appExecutablePath,
+      appIconPath: config.appIconPath,
+      stampPath: config.stampPath,
+      fingerprint: initialFingerprint,
+      macRelease: false,
+    }), true)
+
+    const codeResourcesPath = path.join(config.appPath, 'Contents', '_CodeSignature', 'CodeResources')
+    writeFileSync(codeResourcesPath, '<plist>tampered</plist>')
+    assert.equal(isHelperFresh({
+      appPath: config.appPath,
+      appExecutablePath: config.appExecutablePath,
+      appIconPath: config.appIconPath,
+      stampPath: config.stampPath,
+      fingerprint: initialFingerprint,
+      macRelease: false,
+    }), false)
+    writeFileSync(codeResourcesPath, '<plist>sig-v1</plist>')
+    assert.equal(isHelperFresh({
+      appPath: config.appPath,
+      appExecutablePath: config.appExecutablePath,
+      appIconPath: config.appIconPath,
+      stampPath: config.stampPath,
+      fingerprint: initialFingerprint,
+      macRelease: false,
+    }), true)
+
     // Tampering with the assembled executable or Info.plist invalidates freshness.
     writeFileSync(config.appExecutablePath, 'tampered-bin!', { mode: 0o755 })
     assert.equal(isHelperFresh({
       appPath: config.appPath,
       appExecutablePath: config.appExecutablePath,
+      appIconPath: config.appIconPath,
       stampPath: config.stampPath,
       fingerprint: initialFingerprint,
       macRelease: false,
@@ -158,6 +236,48 @@ test('helper stamp stays fresh for unchanged dev inputs and invalidates on any s
   } finally {
     rmSync(repoRoot, { recursive: true, force: true })
   }
+})
+
+test('resolveSigningIdentity and codesignArgs refuse ad-hoc signing under TERMINALX_MAC_RELEASE=1', () => {
+  const devOnlyKeychain = () => '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: Dev (TEAM1)"\n'
+  const releaseKeychain = () => '  1) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB "Developer ID Application: Acme (TEAM2)"\n'
+
+  // Empty override falls through to APPLE_SIGNING_IDENTITY instead of short-circuiting.
+  assert.equal(
+    resolveSigningIdentity({
+      TERMINALX_COMPUTER_MACOS_SIGN_IDENTITY: '',
+      APPLE_SIGNING_IDENTITY: 'Developer ID Application: Acme (TEAM2)',
+      TERMINALX_MAC_RELEASE: '1',
+    }, { findIdentities: () => '' }),
+    'Developer ID Application: Acme (TEAM2)',
+  )
+
+  // Release mode resolves Developer ID from keychain when no env override is set.
+  assert.equal(
+    resolveSigningIdentity({ TERMINALX_MAC_RELEASE: '1' }, { findIdentities: releaseKeychain }),
+    'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+  )
+
+  // Release mode refuses ad-hoc "-", empty keychain, or Apple Development-only keychains.
+  assert.throws(
+    () => resolveSigningIdentity({ TERMINALX_MAC_RELEASE: '1', TERMINALX_COMPUTER_MACOS_SIGN_IDENTITY: '-' }, { findIdentities: () => '' }),
+    /TERMINALX_MAC_RELEASE=1/,
+  )
+  assert.throws(
+    () => resolveSigningIdentity({ TERMINALX_MAC_RELEASE: '1' }, { findIdentities: () => '' }),
+    /TERMINALX_MAC_RELEASE=1/,
+  )
+  assert.throws(
+    () => resolveSigningIdentity({ TERMINALX_MAC_RELEASE: '1' }, { findIdentities: devOnlyKeychain }),
+    /TERMINALX_MAC_RELEASE=1/,
+  )
+  assert.throws(
+    () => codesignArgs('-', '/tmp/Helper.app', { macRelease: true, entitlementsPath: '/tmp/Entitlements.plist' }),
+    /TERMINALX_MAC_RELEASE=1/,
+  )
+
+  // Dev mode still allows ad-hoc fallback when no certificate exists.
+  assert.equal(resolveSigningIdentity({}, { findIdentities: () => '' }), '-')
 })
 
 test('hashSwiftInputs tracks Package.swift and nested Sources files while ignoring Finder metadata', () => {

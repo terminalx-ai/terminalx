@@ -554,6 +554,9 @@ class NotarizeTests(TempCase):
         self.assertEqual(saved['dmgUnsignedSha256'], sha256(self.release.built_dmg))
 
         wait_payload = json.dumps({'id': 'sub-42', 'status': 'Accepted', 'message': 'Processing complete'})
+        # Pre-seed a stale log from an earlier failed submission; resuming must overwrite it.
+        stale_log = self.release.record('notarization-dmg-log.json')
+        stale_log.write_text('{"stale": true}\n')
         resume_runner = FakeRunner([
             *git_responses(),
             (['xcrun', 'stapler', 'validate'], Result(0, 'The validate action worked!')),
@@ -561,7 +564,7 @@ class NotarizeTests(TempCase):
             (['spctl', '--assess', '-vvv', '--type', 'open'], Result(0, 'accepted\nsource=Notarized Developer ID')),
             (['xcrun', 'notarytool', 'wait', 'sub-42'], Result(0, wait_payload + '\nstderr warning',
                                                                stdout=wait_payload, stderr='stderr warning')),
-            (['xcrun', 'notarytool', 'log'], Result(0, '{"issues": null}')),
+            (['xcrun', 'notarytool', 'log'], Result(0, '{"id": "sub-42", "issues": null}')),
             (['xcrun', 'stapler', 'staple'], Result(0, 'The staple and validate action worked!')),
         ])
         report = notarize.notarize(self.release, resume_runner, env=self.env)
@@ -569,6 +572,8 @@ class NotarizeTests(TempCase):
         self.assertTrue(report['resumedSubmission'])
         self.assertFalse(resume_runner.ran('xcrun', 'notarytool', 'submit'))
         self.assertTrue(resume_runner.ran('xcrun', 'notarytool', 'wait', 'sub-42'))
+        self.assertTrue(resume_runner.ran('xcrun', 'notarytool', 'log', 'sub-42'))
+        self.assertEqual(json.loads(stale_log.read_text())['id'], 'sub-42')
 
         # A rebuilt DMG with different bytes must never resume an earlier submission ID.
         write_json(self.release.record('notarization.json'), saved)
@@ -772,6 +777,33 @@ class PublishGateTests(TempCase):
         self.assertEqual(attempts['view'], 2)
         self.assertTrue(existing['isDraft'])
         self.assertEqual(existing['assetDigests']['latest.json'], 'sha256:' + 'a' * 64)
+
+    def test_download_retry_clears_partial_files_and_passes_clobber(self):
+        downloaded = self.release.record('downloaded')
+        attempts = {'download': 0}
+
+        def flaky_download(argv):
+            attempts['download'] += 1
+            self.assertIn('--clobber', argv)
+            if attempts['download'] == 1:
+                downloaded.mkdir(parents=True, exist_ok=True)
+                (downloaded / LATEST_DMG).write_bytes(b'partial-truncated')
+                return Result(1, 'HTTP 502: Bad Gateway')
+            self.assertFalse(downloaded.exists(), 'retry should clear partial downloaded dir before re-downloading')
+            shutil.copytree(self.release.assets, downloaded)
+            return Result(0, '')
+
+        runner = FakeRunner([
+            *self.fixture.runner().responses,
+            (['gh', 'release', 'download'], flaky_download),
+            (['node'], Result(0, json.dumps({'signatureVerified': True, 'sha256': 'x'}))),
+            (['gh', 'release', 'view'], Result(0, 'https://github.com/terminalx-ai/terminalx/releases/tag/v9.8.7')),
+            (['git', 'tag'], Result(0, '')), (['git', 'push'], Result(0, '')),
+            (['gh', 'release', 'create'], Result(0, '')), (['gh', 'release', 'edit'], Result(0, '')),
+        ])
+        result = publish.publish(self.release, runner)
+        self.assertEqual(attempts['download'], 2)
+        self.assertTrue(result['uploadVerification']['allAssetsMatchLocal'])
 
 
 class VerifyLiveTests(TempCase):
@@ -1466,6 +1498,31 @@ class PublishFromBranchTests(ReleaseBranchCase):
             publish.merge_back(release, GitRunner())
         self.assertIn('release-result.json is missing', raised.exception.code)
 
+    def test_merge_tree_into_main_passes_dash_s_when_commit_gpgsign_is_enabled(self):
+        worktree = self.cut_and_prepare_commit()
+        release = self.release_for(worktree)
+        tree_oid = '1' * 40
+        commit_oid = '2' * 40
+
+        signed_runner = FakeRunner([
+            (['git', 'merge-tree', '--write-tree'], Result(0, tree_oid)),
+            (['git', 'config', '--bool', '--get', 'commit.gpgsign'], Result(0, 'true')),
+            (['git', 'commit-tree'], Result(0, commit_oid)),
+        ])
+        merged = publish._merge_tree_into_main(release, signed_runner, 'release/9.8.7', HEAD, BASE)
+        self.assertEqual(merged['mergeCommit'], commit_oid)
+        commit_call = next(c for c in signed_runner.calls if c[:2] == ['git', 'commit-tree'])
+        self.assertIn('-S', commit_call)
+
+        unsigned_runner = FakeRunner([
+            (['git', 'merge-tree', '--write-tree'], Result(0, tree_oid)),
+            (['git', 'config', '--bool', '--get', 'commit.gpgsign'], Result(0, 'false')),
+            (['git', 'commit-tree'], Result(0, commit_oid)),
+        ])
+        publish._merge_tree_into_main(release, unsigned_runner, 'release/9.8.7', HEAD, BASE)
+        unsigned_call = next(c for c in unsigned_runner.calls if c[:2] == ['git', 'commit-tree'])
+        self.assertNotIn('-S', unsigned_call)
+
 
 class ProcTests(TempCase):
     def test_runner_separates_stdout_and_stderr_and_enforces_timeouts(self):
@@ -1602,13 +1659,145 @@ class VerifyTests(TempCase):
         attach_call = next(c for c in runner.calls if c[:2] == ['hdiutil', 'attach'])
         self.assertIn('-noverify', attach_call)
 
+    def test_extract_archive_blocks_hardlink_to_symlink_leaf_overwrite_and_symlink_loops(self):
+        def write_tar(path: Path, entries: list[tuple[str, str, bytes | str]]) -> None:
+            with tarfile.open(path, 'w:gz') as tar:
+                for kind, name, payload in entries:
+                    info = tarfile.TarInfo(name)
+                    if kind == 'reg':
+                        assert isinstance(payload, bytes)
+                        info.type = tarfile.REGTYPE
+                        info.size = len(payload)
+                        info.mode = 0o755
+                        tar.addfile(info, io.BytesIO(payload))
+                    elif kind == 'dir':
+                        info.type = tarfile.DIRTYPE
+                        info.mode = 0o755
+                        tar.addfile(info)
+                    elif kind == 'sym':
+                        assert isinstance(payload, str)
+                        info.type = tarfile.SYMTYPE
+                        info.linkname = payload
+                        tar.addfile(info)
+                    elif kind == 'lnk':
+                        assert isinstance(payload, str)
+                        info.type = tarfile.LNKTYPE
+                        info.linkname = payload
+                        tar.addfile(info)
+
+        # 1. Hardlink to an inside symlink must be refused (prevents symlink escape via hardlink).
+        hl_sym = self.directory / 'hl-sym.tar.gz'
+        write_tar(hl_sym, [
+            ('reg', 'inside.txt', b'ok'),
+            ('sym', 'a/s', '../inside.txt'),
+            ('lnk', 'escape', 'a/s'),
+        ])
+        with self.assertRaisesRegex(ReleaseError, 'hardlink to non-regular target'):
+            verify.extract_archive(hl_sym, self.directory / 'out-hl-sym')
+
+        # 2. Hardlink to an escaping symlink is refused at the symlink member itself.
+        hl_esc = self.directory / 'hl-esc.tar.gz'
+        write_tar(hl_esc, [
+            ('sym', 'a/s', '../../outside'),
+            ('lnk', 'escape', 'a/s'),
+        ])
+        with self.assertRaisesRegex(ReleaseError, 'escaping extraction directory'):
+            verify.extract_archive(hl_esc, self.directory / 'out-hl-esc')
+
+        # 3. Extracting a regular file over an existing leaf symlink must unlink the symlink,
+        # never overwrite the symlink's target.
+        overwrite = self.directory / 'leaf-sym.tar.gz'
+        write_tar(overwrite, [
+            ('reg', 'b', b'original-b'),
+            ('sym', 'a', 'b'),
+            ('reg', 'a', b'new-a'),
+        ])
+        out_overwrite = self.directory / 'out-overwrite'
+        out_overwrite.mkdir()
+        verify.extract_archive(overwrite, out_overwrite)
+        self.assertFalse((out_overwrite / 'a').is_symlink())
+        self.assertEqual((out_overwrite / 'a').read_bytes(), b'new-a')
+        self.assertEqual((out_overwrite / 'b').read_bytes(), b'original-b')
+
+        # 4. Symlink loops must raise ReleaseError, never an unhandled RuntimeError.
+        loop_tar = self.directory / 'loop.tar.gz'
+        write_tar(loop_tar, [
+            ('sym', 'a', 'b'),
+            ('sym', 'b', 'a'),
+            ('reg', 'a/x', b'boom'),
+        ])
+        with self.assertRaises(ReleaseError):
+            verify.extract_archive(loop_tar, self.directory / 'out-loop')
+
+        # 5. Valid in-tree relative symlinks and regular-file hardlinks extract cleanly.
+        valid_tar = self.directory / 'valid.tar.gz'
+        write_tar(valid_tar, [
+            ('dir', 'TerminalX.app/Contents', ''),
+            ('reg', 'TerminalX.app/Contents/file.bin', b'payload'),
+            ('sym', 'TerminalX.app/Contents/link.bin', 'file.bin'),
+            ('lnk', 'TerminalX.app/Contents/hard.bin', 'TerminalX.app/Contents/file.bin'),
+        ])
+        out_valid = self.directory / 'out-valid'
+        out_valid.mkdir()
+        verify.extract_archive(valid_tar, out_valid)
+        self.assertEqual((out_valid / 'TerminalX.app/Contents/hard.bin').read_bytes(), b'payload')
+        self.assertTrue((out_valid / 'TerminalX.app/Contents/link.bin').is_symlink())
+
+    def test_verify_never_executes_extracted_binaries_before_cryptographic_checks_pass(self):
+        plist = plistlib.dumps({'CFBundleShortVersionString': VERSION, 'CFBundleIdentifier': config.BUNDLE_IDENTIFIER})
+        app_files = {
+            'TerminalX.app/Contents/Info.plist': plist,
+            'TerminalX.app/Contents/MacOS/terminalx': b'launcher',
+            'TerminalX.app/Contents/MacOS/raccoon': b'main-bin',
+            'TerminalX.app/Contents/MacOS/agent-browser': b'browser',
+            'TerminalX.app/Contents/Resources/local-runtime/terminalx-serve': b'serve',
+            'TerminalX.app/Contents/Resources/TerminalX Computer Use Helper.app/Contents/Info.plist': b'<plist/>',
+        }
+        for failure_label, failing_response in [
+            ('codesign', (['codesign', '--verify'], Result(1, 'code object is not signed at all'))),
+            ('updater_signature', (['node'], Result(1, 'Artifact signature is invalid'))),
+        ]:
+            with self.subTest(failure=failure_label):
+                fixture = Fixture(self.directory / failure_label)
+                release = fixture.release
+                make_archive(release.built_archive, app_files)
+                executed_extracted: list[list[str]] = []
+                entitlements = plistlib.dumps({'com.apple.security.device.audio-input': True}).decode()
+                sig_payload = json.dumps({'signatureVerified': True, 'sha256': sha256(release.built_archive)})
+                runner = FakeRunner([
+                    *git_responses(),
+                    failing_response,
+                    (['file'], Result(0, 'Mach-O 64-bit executable arm64')),
+                    (['python3', 'scripts/verify_packaged_icons.py'], Result(0, '{"ok": true}')),
+                    (['codesign', '--verify'], Result(0, '')),
+                    (['codesign', '-dv'], Result(0, f'Authority={IDENTITY}\nTeamIdentifier=ABCDE12345')),
+                    (['codesign', '-d', '--entitlements'], Result(0, entitlements)),
+                    (['xcrun', 'stapler', 'validate'], Result(0, 'The validate action worked!')),
+                    (['spctl'], Result(0, 'accepted\nsource=Notarized Developer ID')),
+                    (['node'], Result(0, sig_payload)),
+                    (['hdiutil', 'verify'], Result(0, 'verified')),
+                ])
+
+                def intercept(argv, *, cwd, env, log, timeout=None):
+                    if argv and ('TerminalX.app' in str(argv[0]) or '--self-test' in argv):
+                        executed_extracted.append(argv)
+                        return Result(0, f'{VERSION} {{"pty":"ok"}}')
+                    return FakeRunner.execute(runner, argv, cwd=cwd, env=env, log=log, timeout=timeout)
+
+                runner.execute = intercept  # type: ignore[method-assign]
+                with self.assertRaises(ReleaseError):
+                    verify.verify(release, runner)
+                self.assertEqual(executed_extracted, [], f'extracted binaries must not run when {failure_label} fails')
+
 
 class VerifyUpdaterScriptTests(TempCase):
     def test_verify_updater_verifies_ed_and_pure_signatures_with_zero_node_modules_and_rejects_tampering(self):
         script = REPO_ROOT / 'scripts/release/verify-updater.mjs'
         (self.directory / 'src-tauri').mkdir()
         artifact = self.directory / 'TerminalX.app.tar.gz'
-        payload = os.urandom(256 << 10) + b'terminalx-updater-payload'
+        # Exceed verify-updater.mjs's 1 MiB CHUNK_BYTES across multiple reads so both
+        # streaming ('ED') and multi-chunk buffer copying ('Ed') are exercised.
+        payload = os.urandom((2 << 20) + 137) + b'terminalx-updater-payload'
         artifact.write_bytes(payload)
 
         # Ensure the real committed updater public key in tauri.conf.json decodes into a valid Ed25519 SPKI key.

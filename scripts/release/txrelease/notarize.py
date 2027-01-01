@@ -158,7 +158,7 @@ def notarize(release: Release, runner: Runner, env=os.environ) -> dict:
         verdict_code = waited.code
 
     log_file = release.record('notarization-dmg-log.json')
-    if verdict.get('id') and (resumed is None or not log_file.is_file()):
+    if verdict.get('id'):
         log = runner.run(['xcrun', 'notarytool', 'log', verdict['id'], *key.notarytool_args()],
                          check=False, timeout=NOTARY_LOG_TIMEOUT)
         log_file.write_text((log.stdout or log.output) + '\n')

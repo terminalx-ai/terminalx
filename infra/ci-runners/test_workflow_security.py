@@ -1163,7 +1163,11 @@ RELEASE_DESKTOP = ROOT / ".github/workflows/release-desktop.yml"
 RELEASE_SERVE = ROOT / ".github/workflows/release-serve.yml"
 RELEASE_DESKTOP_SECRETS = {("plan", "secrets"), ("sign-windows", "import-cert"), ("sign-updater", "Sign for the updater")}
 RELEASE_DESKTOP_BUILD_JOBS = ("build-windows", "build-linux")
+RELEASE_DESKTOP_TRUSTED_JOBS = ("sign-windows", "sign-updater", "publish")
 RELEASE_CARGO_CLEAN = "cargo clean --locked --release -p raccoon -p terminalx-serve"
+TRUSTED_MAIN_REF = "github.ref == 'refs/heads/main'"
+PNPM_LOCK = "${{ hashFiles('pnpm-lock.yaml') }}"
+PNPM_CACHE_MISS = "!endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml'))"
 
 
 def _validate_release_cargo_cache(job_name, job, expected_prefix):
@@ -1184,8 +1188,30 @@ def _validate_release_cargo_cache(job_name, job, expected_prefix):
     assert clean.get("name") == "Leave this crate's own output out of the cache", f"{job_name}: cargo clean must immediately precede save"
     assert clean.get("working-directory") == "src-tauri", f"{job_name}: cargo clean must run in src-tauri"
     assert RELEASE_CARGO_CLEAN in clean.get("run", ""), f"{job_name}: cargo clean must strip release artifacts of raccoon and terminalx-serve"
-    assert CACHE_MISS in clean.get("if", ""), f"{job_name}: clean/save must run only on a Cargo.lock miss"
+    clean_if = clean.get("if", "")
+    assert TRUSTED_MAIN_REF in clean_if, f"{job_name}: cargo cache saves must be gated on refs/heads/main"
+    assert "github.event_name == 'release'" not in clean_if, f"{job_name}: release tag runs must not save unreachable tag-scoped cargo caches"
+    assert CACHE_MISS in clean_if, f"{job_name}: clean/save must run only on a Cargo.lock miss"
     assert save.get("if") == save_condition(clean), f"{job_name}: cargo cache save must require clean step success"
+
+
+def _validate_release_pnpm_cache(job_name, job):
+    steps = job["steps"]
+    restores = [s for s in steps if s.get("id") == "pnpm-cache"]
+    saves = [s for s in steps if s.get("name") == "Save pnpm store cache"]
+    assert len(restores) == 1, f"{job_name}: expected one pnpm-cache restore step"
+    restore = restores[0]
+    assert "/restore@" in restore.get("uses", ""), f"{job_name}: pnpm cache must use actions/cache/restore"
+    key = restore.get("with", {}).get("key", "")
+    assert key.startswith("ci-v1-pnpm-main-") and PNPM_LOCK in key, f"{job_name}: pnpm cache key must be main-scoped and hash pnpm-lock.yaml"
+    assert len(saves) == 1, f"{job_name}: expected one pnpm-cache save step"
+    save = saves[0]
+    assert "/save@" in save.get("uses", ""), f"{job_name}: pnpm save must use actions/cache/save"
+    assert save.get("with", {}).get("key") == "${{ steps.pnpm-cache.outputs.cache-primary-key }}", f"{job_name}: pnpm save must use restored primary key"
+    save_if = save.get("if", "")
+    assert TRUSTED_MAIN_REF in save_if, f"{job_name}: pnpm cache saves must be gated on refs/heads/main"
+    assert "github.event_name == 'release'" not in save_if, f"{job_name}: release tag runs must not save unreachable tag-scoped pnpm caches"
+    assert PNPM_CACHE_MISS in save_if, f"{job_name}: pnpm save must run only on a pnpm-lock.yaml miss"
 
 
 def validate_release_desktop(workflow):
@@ -1227,6 +1253,7 @@ def validate_release_desktop(workflow):
         assert "TAURI_SIGNING_PRIVATE_KEY" not in str(build_job), f"{build_name}: the updater key reaches the build"
         assert "WINDOWS_CERTIFICATE" not in str(build_job), f"{build_name}: the Windows signing certificate reaches the build"
         assert "CARGO_PROFILE_RELEASE_LTO" not in str(build_job) and "CARGO_PROFILE_RELEASE_CODEGEN_UNITS" not in str(build_job), f"{build_name}: build must inherit [profile.release] from Cargo.toml"
+        _validate_release_pnpm_cache(build_name, build_job)
         _validate_release_cargo_cache(build_name, build_job, "release-desktop-v1-main-")
     linux_steps = jobs["build-linux"]["steps"]
     linux_names = [s.get("name") for s in linux_steps]
@@ -1236,7 +1263,8 @@ def validate_release_desktop(workflow):
     assert any("lld" in s.get("run", "") for s in linux_steps if "apt-get" in s.get("run", "")), "build-linux must install lld"
     assert set(jobs["sign-windows"]["needs"]) == {"plan", "build-windows"}, "sign-windows must depend only on plan and build-windows so it overlaps with build-linux"
     assert set(jobs["sign-updater"]["needs"]) == {"plan", "build-linux", "build-windows", "sign-windows"}, "sign-updater must wait on both build jobs and sign-windows"
-    assert not any("/save@" in s.get("uses", "") for s in jobs["sign-updater"]["steps"]), "sign-updater must only restore caches, never save"
+    for trusted_job in RELEASE_DESKTOP_TRUSTED_JOBS:
+        assert not any(s.get("uses", "").startswith("actions/cache") for s in jobs[trusted_job]["steps"]), f"{trusted_job}: signing and publishing jobs must never restore or save mutable caches"
     assert "needs.plan.outputs.tag != ''" in jobs["sign-windows"]["if"], "Windows signing runs on an untagged build"
     assert "needs.plan.outputs.tag != ''" in jobs["sign-updater"]["if"], "the updater key signs an untagged build"
 
@@ -1269,7 +1297,7 @@ def validate_release_serve(workflow):
     build_job = jobs["build"]
     assert "GH_TOKEN" not in str(build_job), "build runs with a token that can call the API"
     assert "CARGO_PROFILE_RELEASE_LTO" not in str(build_job) and "CARGO_PROFILE_RELEASE_CODEGEN_UNITS" not in str(build_job), "build must inherit [profile.release] from Cargo.toml"
-    assert build_job.get("concurrency") == {"group": "release-serve-build", "cancel-in-progress": "true"}, "build must cancel superseded in-flight builds"
+    assert build_job.get("concurrency") == {"group": "release-serve-build-${{ matrix.asset }}", "cancel-in-progress": "true"}, "build must cancel superseded in-flight builds per matrix leg without cancelling siblings"
     assert build_job.get("strategy", {}).get("fail-fast") == "false", "build strategy must report every platform"
     _validate_release_cargo_cache("build", build_job, "release-serve-v1-main-")
     uploads = [s for s in build_job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
@@ -1346,8 +1374,16 @@ class ReleaseDesktop(unittest.TestCase):
         self.rejects(lambda w: w["jobs"]["sign-windows"]["needs"].append("build-linux"))
         self.rejects(lambda w: self.step(w, "build-linux", "cargo-cache").update(uses="actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830"))
         self.rejects(lambda w: self.step(w, "build-windows", "Leave this crate's own output out of the cache").update(run="true"))
+        self.rejects(lambda w: self.step(w, "build-windows", "Leave this crate's own output out of the cache").update({"if": f"${{{{ {CACHE_MISS} }}}}"}))
+        self.rejects(lambda w: self.step(w, "build-linux", "Leave this crate's own output out of the cache").update({"if": f"${{{{ (github.event_name == 'release' || {TRUSTED_MAIN_REF}) && {CACHE_MISS} }}}}"}))
         self.rejects(lambda w: self.step(w, "build-linux", "Save the cargo cache").update({"if": "always()"}))
-        self.rejects(lambda w: w["jobs"]["sign-updater"]["steps"].append({"name": "Bad save", "uses": "actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830"}))
+        self.rejects(lambda w: self.step(w, "build-windows", "Save pnpm store cache").update({"if": f"${{{{ {PNPM_CACHE_MISS} }}}}"}))
+        self.rejects(lambda w: self.step(w, "build-linux", "Save pnpm store cache").update({"if": f"${{{{ (github.event_name == 'release' || {TRUSTED_MAIN_REF}) && {PNPM_CACHE_MISS} }}}}"}))
+        self.rejects(lambda w: self.step(w, "build-windows", "pnpm-cache")["with"].update(key="ci-v1-pnpm-pr-key"))
+        for trusted_job in RELEASE_DESKTOP_TRUSTED_JOBS:
+            with self.subTest(trusted_job=trusted_job):
+                self.rejects(lambda w, j=trusted_job: w["jobs"][j]["steps"].append({"name": "Bad restore", "uses": "actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830"}))
+                self.rejects(lambda w, j=trusted_job: w["jobs"][j]["steps"].append({"name": "Bad save", "uses": "actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830"}))
 
 
 class ReleaseServe(unittest.TestCase):
@@ -1375,8 +1411,10 @@ class ReleaseServe(unittest.TestCase):
         self.rejects(lambda w: w["jobs"]["build"]["steps"][0]["with"].update({"persist-credentials": "true"}))
 
     def test_unsafe_caching_or_non_atomic_publish_is_rejected(self):
+        self.rejects(lambda w: w["jobs"]["build"]["concurrency"].update(group="release-serve-build"))
         self.rejects(lambda w: self.step(w, "build", "cargo-cache").update(uses="actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830"))
         self.rejects(lambda w: self.step(w, "build", "Leave this crate's own output out of the cache").update(run="cargo clean --locked -p raccoon"))
+        self.rejects(lambda w: self.step(w, "build", "Leave this crate's own output out of the cache").update({"if": f"${{{{ {CACHE_MISS} }}}}"}))
         self.rejects(lambda w: self.step(w, "build", "Save the cargo cache").update({"if": "always()"}))
         self.rejects(lambda w: self.step(w, "publish", "Publish the runtime prerelease").update(
             run=self.step(w, "publish", "Publish the runtime prerelease")["run"].replace('gh release create "$TAG" --draft', 'gh release create "$TAG"')

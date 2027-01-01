@@ -203,8 +203,17 @@ class PatternCompilationTests(unittest.TestCase):
             'case insensitive': rb'(?i)\bcustom_key_[0-9]{4}',
             'class with pipe': rb'[]|a]+_tok',
             'optional first byte': rb'\ba?opt_[0-9]{4}',
+            'optional leading group': rb'\b(?:foo|bar)?baz',
+            'repeated leading group': rb'\b(?:ghp|gho)+_test',
+            'zero-or-more leading group': rb'\b(?:ghp|gho)*_ztest',
+            'counted leading group': rb'\b(?:ghp|gho){2}_ctest',
         }
-        sample = b'xmy_tok_12345678 my_tok_87654321 foobar CUSTOM_KEY_1234 ]|_tok opt_9999 xopt_8888'
+        sample = (
+            b'xmy_tok_12345678 my_tok_87654321 foobar CUSTOM_KEY_1234 ]|_tok opt_9999 xopt_8888 '
+            b'baz foobaz barbaz fobaz xbaz '
+            b'ghpgho_test ghp_test ghppp_test _ztest ghoghp_ztest ghpg_ztest '
+            b'ghpgho_ctest ghp_ctest ghppp_ctest'
+        )
         inspector = content.Inspector({}, custom)
         inspector.inspect('custom', sample)
         got = {(h.what, h.match) for h in inspector.hits}
@@ -213,6 +222,10 @@ class PatternCompilationTests(unittest.TestCase):
             for match in re.finditer(raw, sample):
                 expected.add((what, match.group(0)))
         self.assertEqual(got, expected)
+        self.assertIn(('optional leading group', b'baz'), got)
+        self.assertNotIn(('optional leading group', b'fobaz'), got)
+        self.assertIn(('repeated leading group', b'ghpgho_test'), got)
+        self.assertNotIn(('repeated leading group', b'ghppp_test'), got)
 
     def test_mutating_scanner_patterns_or_needles_invalidates_caches(self):
         payload = (b'clean line without tokens\n' * 3000) + b'custom_secret_marker_123456\n'

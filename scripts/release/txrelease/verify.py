@@ -10,19 +10,19 @@ import os
 import plistlib
 import re
 import shutil
+import stat
 import tarfile
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-from .config import BUNDLE_IDENTIFIER, SIGNATURE, Release
+from .config import BUNDLE_IDENTIFIER, SIGNATURE, Release, ReleaseError
 from .credentials import team_id
 from .notarize import gatekeeper_app, gatekeeper_dmg, require_notarized, stapled
 from .proc import Runner, detach_dmg, now, read_record, require, sha256, write_json
 from .source import pinned_source
 
 _HEX64 = re.compile(r'^[0-9a-f]{64}$')
-_HAS_TAR_FILTER = hasattr(tarfile, 'tar_filter')
 
 
 def agent_browser_version(root: Path) -> str:
@@ -68,20 +68,84 @@ def metadata_members(archive: Path) -> list[str]:
         return [m.name for m in tar if _is_appledouble(m.name)]
 
 
-def _check_safe_member(member: tarfile.TarInfo, dest_root: Path) -> Path:
-    """Refuse tar members that could escape the extraction directory."""
-    target = (dest_root / member.name).resolve()
-    require(target == dest_root or dest_root in target.parents,
-            f'refusing updater archive member outside extraction directory: {member.name}')
-    if member.issym():
-        link_target = (target.parent / member.linkname).resolve()
-        require(link_target == dest_root or dest_root in link_target.parents,
-                f'refusing updater archive symlink escaping extraction directory: {member.name} -> {member.linkname}')
-    elif member.islnk():
-        link_target = (dest_root / member.linkname).resolve()
-        require(link_target == dest_root or dest_root in link_target.parents,
-                f'refusing updater archive hardlink escaping extraction directory: {member.name} -> {member.linkname}')
-    return target
+def _safe_relpath(raw: str, label: str) -> PurePosixPath:
+    """Validate and normalize a relative POSIX tar member or link path without touching disk."""
+    require(bool(raw) and '\x00' not in raw, f'refusing empty or NUL updater archive {label}: {raw!r}')
+    rel = PurePosixPath(raw)
+    require(not rel.is_absolute() and not raw.startswith('/'),
+            f'refusing updater archive {label} outside extraction directory: {raw}')
+    parts: list[str] = []
+    for part in rel.parts:
+        if part in ('', '.'):
+            continue
+        if part == '..':
+            require(False, f'refusing updater archive {label} outside extraction directory: {raw}')
+        parts.append(part)
+    return PurePosixPath(*parts) if parts else PurePosixPath('.')
+
+
+def _safe_unresolved_target(dest_root: Path, rel: PurePosixPath, description: str) -> Path:
+    """Verify no ancestor directory is a symlink and return the unresolved leaf path inside dest_root.
+
+    Returning the unresolved leaf ensures callers check and unlink a leaf symlink rather than
+    following it and overwriting its target.
+    """
+    if rel == PurePosixPath('.'):
+        return dest_root
+    current = dest_root
+    for part in rel.parts[:-1]:
+        current = current / part
+        require(not current.is_symlink(),
+                f'refusing updater archive member traversing symlink {current.relative_to(dest_root)}: {description}')
+    try:
+        parent_resolved = current.resolve()
+    except (OSError, RuntimeError) as error:
+        raise ReleaseError(
+            f'refusing updater archive member with unresolvable parent ({error}): {description}'
+        ) from None
+    require(parent_resolved == dest_root or dest_root in parent_resolved.parents,
+            f'refusing updater archive member outside extraction directory: {description}')
+    return parent_resolved / rel.parts[-1]
+
+
+def _check_safe_symlink(member: tarfile.TarInfo, target: Path, dest_root: Path) -> None:
+    require(bool(member.linkname) and '\x00' not in member.linkname and not member.linkname.startswith('/'),
+            f'refusing updater archive symlink escaping extraction directory: {member.name} -> {member.linkname}')
+    lexical = Path(os.path.normpath(os.path.join(str(target.parent), member.linkname)))
+    require(lexical == dest_root or dest_root in lexical.parents,
+            f'refusing updater archive symlink escaping extraction directory: {member.name} -> {member.linkname}')
+    try:
+        link_resolved = (target.parent / member.linkname).resolve()
+    except (OSError, RuntimeError) as error:
+        raise ReleaseError(
+            f'refusing updater archive symlink with unresolvable target ({error}): {member.name} -> {member.linkname}'
+        ) from None
+    require(link_resolved == dest_root or dest_root in link_resolved.parents,
+            f'refusing updater archive symlink escaping extraction directory: {member.name} -> {member.linkname}')
+
+
+def _check_safe_hardlink(member: tarfile.TarInfo, dest_root: Path) -> Path:
+    link_rel = _safe_relpath(member.linkname, 'hardlink target')
+    require(link_rel != PurePosixPath('.'),
+            f'refusing updater archive hardlink to extraction root: {member.name} -> {member.linkname}')
+    link_target = _safe_unresolved_target(dest_root, link_rel, f'{member.name} -> {member.linkname}')
+    try:
+        st = os.lstat(link_target)
+    except OSError:
+        raise ReleaseError(
+            f'refusing updater archive hardlink to missing target: {member.name} -> {member.linkname}'
+        ) from None
+    require(stat.S_ISREG(st.st_mode),
+            f'refusing updater archive hardlink to non-regular target: {member.name} -> {member.linkname}')
+    return link_target
+
+
+def _unlink_existing_leaf(target: Path, description: str) -> None:
+    if target.is_symlink():
+        target.unlink()
+    elif target.exists():
+        require(not target.is_dir(), f'refusing updater archive member replacing directory: {description}')
+        target.unlink()
 
 
 def extract_archive(archive: Path, dest: Path) -> None:
@@ -89,6 +153,7 @@ def extract_archive(archive: Path, dest: Path) -> None:
     gunzip pass, matching how the updater extracts the tar stream without bsdtar xattr folding."""
     dest_root = dest.resolve()
     stray: list[str] = []
+    open_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
     with tarfile.open(archive, 'r:gz') as tar:
         for member in tar:
             if _is_appledouble(member.name):
@@ -96,24 +161,35 @@ def extract_archive(archive: Path, dest: Path) -> None:
                 continue
             if stray:
                 continue
-            target = _check_safe_member(member, dest_root)
+            rel = _safe_relpath(member.name, 'member')
+            target = _safe_unresolved_target(dest_root, rel, member.name)
             if member.isreg():
+                require(rel != PurePosixPath('.'), f'refusing updater archive file at extraction root: {member.name}')
                 target.parent.mkdir(parents=True, exist_ok=True)
-                if target.is_symlink():
-                    target.unlink()
+                _unlink_existing_leaf(target, member.name)
                 extracted = tar.extractfile(member)
                 require(extracted is not None, f'could not read {member.name} from {archive.name}')
                 assert extracted is not None
-                with extracted, target.open('wb') as output:
+                fd = os.open(target, open_flags, 0o600)
+                with extracted, os.fdopen(fd, 'wb') as output:
                     shutil.copyfileobj(extracted, output, 256 << 10)
                 os.chmod(target, member.mode & 0o777)
             elif member.isdir():
-                target.mkdir(parents=True, exist_ok=True)
-            elif member.issym() or member.islnk():
-                if _HAS_TAR_FILTER:
-                    tar.extract(member, dest, filter='tar')
-                else:
-                    tar.extract(member, dest)
+                if rel != PurePosixPath('.'):
+                    require(not target.is_symlink(), f'refusing updater archive directory replacing symlink: {member.name}')
+                    target.mkdir(parents=True, exist_ok=True)
+            elif member.issym():
+                require(rel != PurePosixPath('.'), f'refusing updater archive symlink at extraction root: {member.name}')
+                _check_safe_symlink(member, target, dest_root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                _unlink_existing_leaf(target, member.name)
+                os.symlink(member.linkname, target)
+            elif member.islnk():
+                require(rel != PurePosixPath('.'), f'refusing updater archive hardlink at extraction root: {member.name}')
+                link_target = _check_safe_hardlink(member, dest_root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                _unlink_existing_leaf(target, member.name)
+                os.link(link_target, target)
             else:
                 require(False, f'unexpected updater archive member type: {member.name}')
     require(not stray, f'the updater archive holds {len(stray)} macOS metadata members (first: {stray[:3]}); '
@@ -192,8 +268,9 @@ def verify(release: Release, runner: Runner) -> dict:
             require('arm64' in output, 'the app executable is not arm64')
             return output
 
-        # Run independent read-only artifact checks concurrently while preserving deterministic
-        # ordering and fail-closed semantics in artifact-verification.json.
+        # Phase 1: run all static and cryptographic checks (codesign, Gatekeeper, stapling,
+        # updater Ed25519 signature, DMG integrity, architecture, icons) and require every one
+        # to pass before executing any binary extracted from the updater archive.
         with ThreadPoolExecutor(max_workers=min(6, os.cpu_count() or 4)) as pool:
             f_launcher_arch = pool.submit(check_launcher_arch)
             f_icons = pool.submit(check_icons)
@@ -205,10 +282,6 @@ def verify(release: Release, runner: Runner) -> dict:
             f_archive_gk = pool.submit(gatekeeper_app, runner, app)
             f_dmg_stapled = pool.submit(stapled, runner, dmg)
             f_dmg_gk = pool.submit(gatekeeper_dmg, runner, dmg)
-            f_cli_version = pool.submit(runner.out, launcher, '--version', timeout=60)
-            f_runtime_version = pool.submit(runner.out, local_runtime, '--version', timeout=60)
-            f_runtime_self_test = pool.submit(_verify_local_runtime_self_test, runner, local_runtime)
-            f_browser_version = pool.submit(runner.out, app / 'Contents/MacOS/agent-browser', '--version', timeout=60)
             f_app_arch = pool.submit(check_app_arch)
             f_updater_sig = pool.submit(updater_signature, release, runner, archive)
             f_dmg_integrity = pool.submit(runner.out, 'hdiutil', 'verify', dmg, timeout=300)
@@ -222,6 +295,15 @@ def verify(release: Release, runner: Runner) -> dict:
             checks['archiveAppGatekeeper'] = f_archive_gk.result()
             checks['dmgStapled'] = f_dmg_stapled.result()
             checks['dmgGatekeeper'] = f_dmg_gk.result()
+            f_app_arch.result()
+            checks['updaterSignature'] = f_updater_sig.result()
+            checks['dmgIntegrity'] = f_dmg_integrity.result()
+
+            # Phase 2: only execute extracted binaries after all signatures and seals verified.
+            f_cli_version = pool.submit(runner.out, launcher, '--version', timeout=60)
+            f_runtime_version = pool.submit(runner.out, local_runtime, '--version', timeout=60)
+            f_runtime_self_test = pool.submit(_verify_local_runtime_self_test, runner, local_runtime)
+            f_browser_version = pool.submit(runner.out, app / 'Contents/MacOS/agent-browser', '--version', timeout=60)
 
             checks['cliVersion'] = f_cli_version.result()
             require(release.version in checks['cliVersion'], f'terminalx --version says {checks["cliVersion"]}')
@@ -230,9 +312,6 @@ def verify(release: Release, runner: Runner) -> dict:
             checks['localRuntimeSelfTest'] = f_runtime_self_test.result()
             checks['browserVersion'] = f_browser_version.result()
             require(browser in checks['browserVersion'], f'agent-browser is {checks["browserVersion"]}, expected {browser}')
-            f_app_arch.result()
-            checks['updaterSignature'] = f_updater_sig.result()
-            checks['dmgIntegrity'] = f_dmg_integrity.result()
 
         # Pass -noverify only after `hdiutil verify` above succeeded, avoiding a redundant full DMG
         # checksum scan on attach while mounting into an isolated temporary mountpoint.

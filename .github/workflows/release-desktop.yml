@@ -178,7 +178,7 @@ jobs:
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile
       - name: Save pnpm store cache
-        if: ${{ (github.event_name == 'release' || github.ref == 'refs/heads/main') && !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
+        if: ${{ github.ref == 'refs/heads/main' && !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.pnpm-store.outputs.dir }}
@@ -305,7 +305,7 @@ jobs:
           compression-level: 0
       - name: Leave this crate's own output out of the cache
         id: clean
-        if: ${{ (github.event_name == 'release' || github.ref == 'refs/heads/main') && !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}
+        if: ${{ github.ref == 'refs/heads/main' && !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}
         working-directory: src-tauri
         run: cargo clean --locked --release -p raccoon -p terminalx-serve && rm -rf target/release/bundle target/release/nsis target/local-runtime
       - name: Save the cargo cache
@@ -355,7 +355,7 @@ jobs:
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile
       - name: Save pnpm store cache
-        if: ${{ (github.event_name == 'release' || github.ref == 'refs/heads/main') && !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
+        if: ${{ github.ref == 'refs/heads/main' && !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.pnpm-store.outputs.dir }}
@@ -413,14 +413,21 @@ jobs:
           chmod +x "$appimage"
           (
             cd "$RUNNER_TEMP"
+            rm -rf squashfs-root
             if ! "$GITHUB_WORKSPACE/$appimage" --appimage-extract '*local-runtime/terminalx-serve' >/dev/null 2>&1; then
+              rm -rf squashfs-root
               "$GITHUB_WORKSPACE/$appimage" --appimage-extract >/dev/null
             fi
           )
-          runtime=$(find "$RUNNER_TEMP/squashfs-root" -path '*local-runtime/terminalx-serve' -type f | head -1)
+          runtime=""
+          if [ -d "$RUNNER_TEMP/squashfs-root" ]; then
+            runtime=$(find "$RUNNER_TEMP/squashfs-root" -path '*local-runtime/terminalx-serve' -type f -print -quit || true)
+          fi
           if [ -z "$runtime" ]; then
             (cd "$RUNNER_TEMP" && rm -rf squashfs-root && "$GITHUB_WORKSPACE/$appimage" --appimage-extract >/dev/null)
-            runtime=$(find "$RUNNER_TEMP/squashfs-root" -path '*local-runtime/terminalx-serve' -type f | head -1)
+            if [ -d "$RUNNER_TEMP/squashfs-root" ]; then
+              runtime=$(find "$RUNNER_TEMP/squashfs-root" -path '*local-runtime/terminalx-serve' -type f -print -quit || true)
+            fi
           fi
           [ -n "$runtime" ] || { echo "::error::No runtime in the AppImage"; exit 1; }
           "$runtime" --help > "$RUNNER_TEMP/runtime-help.txt"
@@ -434,7 +441,7 @@ jobs:
           compression-level: 0
       - name: Leave this crate's own output out of the cache
         id: clean
-        if: ${{ (github.event_name == 'release' || github.ref == 'refs/heads/main') && !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}
+        if: ${{ github.ref == 'refs/heads/main' && !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}
         working-directory: src-tauri
         run: cargo clean --locked --release -p raccoon -p terminalx-serve && rm -rf target/release/bundle target/release/nsis target/local-runtime
       - name: Save the cargo cache
@@ -622,16 +629,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
-      - name: Locate pnpm store
-        id: pnpm-store
-        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - name: Restore pnpm store cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ steps.pnpm-store.outputs.dir }}
-          key: ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: |
-            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
+      # Never restore a mutable pnpm store cache in a signing job: fetch fresh
+      # packages verified against pnpm-lock.yaml with lifecycle scripts disabled.
       - name: Install npm dependencies (no install scripts)
         run: pnpm install --frozen-lockfile --ignore-scripts
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

@@ -137,6 +137,9 @@ export function computeHelperFingerprint({
   universal,
   dev,
   macRelease,
+  arch = universal ? 'universal' : process.arch,
+  swiftVersion = '',
+  sdkPath = '',
 }) {
   return {
     swiftInputsSha256: hashSwiftInputs(packagePath),
@@ -148,15 +151,27 @@ export function computeHelperFingerprint({
     universal: Boolean(universal),
     dev: Boolean(dev),
     macRelease: Boolean(macRelease),
+    arch,
+    swiftVersion,
+    sdkPath,
   }
 }
 
-export function isHelperFresh({ appPath, appExecutablePath, stampPath, fingerprint, macRelease }) {
+export function isHelperFresh({ appPath, appExecutablePath, appIconPath, stampPath, fingerprint, macRelease }) {
   // Always rebuild and re-sign production releases so timestamps and code
   // signatures are freshly generated and verified for every release.
   if (macRelease) return false
   const plistPath = path.join(appPath, 'Contents', 'Info.plist')
-  if (!existsSync(appPath) || !existsSync(appExecutablePath) || !existsSync(plistPath) || !stampPath || !existsSync(stampPath)) {
+  const codeResourcesPath = path.join(appPath, 'Contents', '_CodeSignature', 'CodeResources')
+  const resolvedIconPath = appIconPath ?? path.join(appPath, 'Contents', 'Resources', 'AppIcon.icns')
+  if (
+    !existsSync(appPath) ||
+    !existsSync(appExecutablePath) ||
+    !existsSync(plistPath) ||
+    !existsSync(codeResourcesPath) ||
+    !stampPath ||
+    !existsSync(stampPath)
+  ) {
     return false
   }
   try {
@@ -173,11 +188,24 @@ export function isHelperFresh({ appPath, appExecutablePath, stampPath, fingerpri
       'universal',
       'dev',
       'macRelease',
+      'arch',
+      'swiftVersion',
+      'sdkPath',
     ]
     for (const field of fields) {
       if (stamp[field] !== fingerprint[field]) return false
     }
     if (sha256File(plistPath) !== fingerprint.infoPlistSha256) return false
+    if (fingerprint.iconSha256) {
+      if (!existsSync(resolvedIconPath) || sha256File(resolvedIconPath) !== fingerprint.iconSha256) {
+        return false
+      }
+    } else if (existsSync(resolvedIconPath)) {
+      return false
+    }
+    if (!stamp.codeResourcesSha256 || sha256File(codeResourcesPath) !== stamp.codeResourcesSha256) {
+      return false
+    }
     if (execStat.size !== stamp.executableSize) return false
     return sha256File(appExecutablePath) === stamp.executableSha256
   } catch {
@@ -185,11 +213,17 @@ export function isHelperFresh({ appPath, appExecutablePath, stampPath, fingerpri
   }
 }
 
-export function writeHelperStamp({ stampPath, fingerprint, appExecutablePath }) {
+export function writeHelperStamp({ stampPath, fingerprint, appPath, appExecutablePath }) {
   if (!stampPath) return
+  const resolvedAppPath = appPath ?? path.resolve(path.dirname(appExecutablePath), '..', '..')
+  const codeResourcesPath = path.join(resolvedAppPath, 'Contents', '_CodeSignature', 'CodeResources')
+  if (!existsSync(codeResourcesPath)) {
+    throw new Error(`build-computer-macos: missing code signature seal at ${codeResourcesPath}`)
+  }
   const execStat = statSync(appExecutablePath)
   const payload = {
     ...fingerprint,
+    codeResourcesSha256: sha256File(codeResourcesPath),
     executableSize: execStat.size,
     executableSha256: sha256File(appExecutablePath),
   }
@@ -204,8 +238,11 @@ export function writeHelperStamp({ stampPath, fingerprint, appExecutablePath }) 
 }
 
 export function codesignArgs(identity, targetPath, { macRelease = false, entitlementsPath } = {}) {
+  if (macRelease && (!identity || identity === '-')) {
+    throw new Error('build-computer-macos: TERMINALX_MAC_RELEASE=1 requires a Developer ID signing identity; ad-hoc "-" signing is refused')
+  }
   const args = ['--force', '--deep', '--sign', identity]
-  if (macRelease && identity !== '-') {
+  if (macRelease) {
     args.push('--options', 'runtime', '--timestamp', '--entitlements', entitlementsPath)
   }
   args.push(targetPath)
@@ -276,26 +313,45 @@ export async function runCodesignWithRetry(args, {
   throw err
 }
 
+function defaultFindSigningIdentities() {
+  const identities = spawnSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' })
+  return identities.status === 0 ? (identities.stdout || '') : ''
+}
+
+function readToolchainLine(command, args) {
+  const result = spawnSync(command, args, { encoding: 'utf8' })
+  if (result.status !== 0 || !result.stdout) return ''
+  return result.stdout.split(/\r?\n/, 1)[0].trim()
+}
+
 // A real Apple Development identity gives the helper a designated requirement
 // that survives rebuilds, so TCC keeps its grants across dev iterations. Ad hoc
 // signing works too but every rebuild is a new identity to macOS.
-export function resolveSigningIdentity(env = process.env) {
-  const explicit = env.TERMINALX_COMPUTER_MACOS_SIGN_IDENTITY ?? env.APPLE_SIGNING_IDENTITY
-  if (explicit) {
-    return explicit
+export function resolveSigningIdentity(env = process.env, { findIdentities = defaultFindSigningIdentities } = {}) {
+  const macRelease = env.TERMINALX_MAC_RELEASE === '1'
+  const explicit = (env.TERMINALX_COMPUTER_MACOS_SIGN_IDENTITY || '').trim()
+    || (env.APPLE_SIGNING_IDENTITY || '').trim()
+  let identity = explicit
+  if (!identity) {
+    const stdout = findIdentities()
+    if (stdout) {
+      // Sign by certificate hash: a keychain can hold two certificates with the
+      // same name, and codesign refuses an ambiguous name.
+      const byKind = (kind) => stdout.match(new RegExp(`([0-9A-F]{40}) "[^"]*${kind}:[^"]+"`))?.[1]
+      const development = byKind('Apple Development')
+      if (!macRelease && development) {
+        identity = development
+      } else {
+        identity = byKind('Developer ID Application') ?? byKind('Apple Distribution') ?? (macRelease ? '' : development) ?? '-'
+      }
+    } else {
+      identity = '-'
+    }
   }
-  const identities = spawnSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' })
-  if (identities.status !== 0 || !identities.stdout) {
-    return '-'
+  if (macRelease && (!identity || identity === '-')) {
+    throw new Error('build-computer-macos: TERMINALX_MAC_RELEASE=1 requires a Developer ID signing identity; ad-hoc signing is refused')
   }
-  // Sign by certificate hash: a keychain can hold two certificates with the
-  // same name, and codesign refuses an ambiguous name.
-  const byKind = (kind) => identities.stdout.match(new RegExp(`([0-9A-F]{40}) "[^"]*${kind}:[^"]+"`))?.[1]
-  const development = byKind('Apple Development')
-  if (env.TERMINALX_MAC_RELEASE !== '1' && development) {
-    return development
-  }
-  return byKind('Developer ID Application') ?? byKind('Apple Distribution') ?? development ?? '-'
+  return identity
 }
 
 export async function buildUniversalBinary({
@@ -440,6 +496,8 @@ export async function main(args = process.argv.slice(2), env = process.env) {
 
   const signingIdentity = resolveSigningIdentity(env)
   const plistText = infoPlist({ bundleId: config.bundleId, displayName: config.displayName })
+  const swiftVersion = readToolchainLine('swift', ['--version'])
+  const sdkPath = readToolchainLine('xcrun', ['--sdk', 'macosx', '--show-sdk-path'])
   const fingerprint = computeHelperFingerprint({
     packagePath: config.packagePath,
     iconSource: config.iconSource,
@@ -450,6 +508,9 @@ export async function main(args = process.argv.slice(2), env = process.env) {
     universal: config.universal,
     dev: config.dev,
     macRelease: config.macRelease,
+    arch: config.universal ? 'universal' : process.arch,
+    swiftVersion,
+    sdkPath,
   })
 
   // Skip deleting, rebuilding, and re-signing when inputs and assembled bundle
@@ -458,6 +519,7 @@ export async function main(args = process.argv.slice(2), env = process.env) {
   if (isHelperFresh({
     appPath: config.appPath,
     appExecutablePath: config.appExecutablePath,
+    appIconPath: config.appIconPath,
     stampPath: config.stampPath,
     fingerprint,
     macRelease: config.macRelease,
@@ -472,6 +534,7 @@ export async function main(args = process.argv.slice(2), env = process.env) {
   writeHelperStamp({
     stampPath: config.stampPath,
     fingerprint,
+    appPath: config.appPath,
     appExecutablePath: config.appExecutablePath,
   })
   console.log(`build-computer-macos: ${config.appPath} (${config.bundleId}, signed as ${signingIdentity})`)

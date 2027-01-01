@@ -146,10 +146,11 @@ jobs:
   build:
     needs: plan
     if: needs.plan.outputs.mode == 'runtime'
-    # Cancel superseded in-flight builds when a newer main commit triggers a
-    # runtime release; `publish` remains serialized with cancel-in-progress: false.
+    # Cancel superseded in-flight builds per platform leg when a newer main
+    # commit triggers a runtime release without cancelling sibling matrix legs;
+    # `publish` remains serialized with cancel-in-progress: false.
     concurrency:
-      group: release-serve-build
+      group: release-serve-build-${{ matrix.asset }}
       cancel-in-progress: true
     strategy:
       fail-fast: false

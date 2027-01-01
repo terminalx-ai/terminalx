@@ -21,7 +21,7 @@ import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 
 from .assets import check_assets
 from .config import ARCHIVE, LATEST_DMG, MANIFEST, REPO, SIGNATURE, STABLE_DOWNLOAD_URL, Release, ReleaseError
@@ -52,7 +52,8 @@ def _is_transient_gh_error(result: Result) -> bool:
 
 
 def _run_gh(runner: Runner, argv: list[object], *, cwd: Path, mutates: bool = False,
-            timeout: float = GH_COMMAND_TIMEOUT, check: bool = True) -> Result:
+            timeout: float = GH_COMMAND_TIMEOUT, check: bool = True,
+            before_retry: Callable[[], None] | None = None) -> Result:
     result = runner.run(argv, cwd=cwd, check=False, mutates=mutates, timeout=timeout)
     if result.code == 0 or (mutates and runner.dry_run):
         return result
@@ -61,6 +62,8 @@ def _run_gh(runner: Runner, argv: list[object], *, cwd: Path, mutates: bool = Fa
             break
         if wait > 0:
             time.sleep(wait)
+        if before_retry is not None:
+            before_retry()
         result = runner.run(argv, cwd=cwd, check=False, mutates=mutates, timeout=timeout)
         if result.code == 0:
             return result
@@ -206,10 +209,13 @@ def publish(release: Release, runner: Runner, *, allow_waived_checks: bool = Fal
         print('[dry run] would download the draft back and compare it with the local assets', flush=True)
         uploaded = None
     else:
-        if downloaded.exists():
-            shutil.rmtree(downloaded)
-        _run_gh(runner, ['gh', 'release', 'download', tag, '--repo', REPO, '--dir', downloaded],
-                cwd=root, timeout=GH_TRANSFER_TIMEOUT)
+        def _clear_downloaded() -> None:
+            if downloaded.exists():
+                shutil.rmtree(downloaded)
+
+        _clear_downloaded()
+        _run_gh(runner, ['gh', 'release', 'download', tag, '--repo', REPO, '--dir', downloaded, '--clobber'],
+                cwd=root, timeout=GH_TRANSFER_TIMEOUT, before_retry=_clear_downloaded)
         uploaded = compare_download(release, runner, downloaded, local_digests=checked['assets'])
         write_json(release.record('upload-verification.json'), uploaded)
     # Marking it Latest moves /releases/latest/download/ (the update feed and the stable DMG link).
@@ -344,8 +350,14 @@ def _merge_tree_into_main(release: Release, runner: Runner, branch: str, source:
     if not _HEX_OID.match(tree_oid):
         return None
     message = f'Merge {branch} into main (TerminalX {release.version})'
-    commit = runner.run(['git', 'commit-tree', tree_oid, '-p', main, '-p', source, '-m', message],
-                        cwd=release.root, timeout=60)
+    # git commit-tree is plumbing and ignores commit.gpgsign unless -S is passed explicitly.
+    commit_argv: list[object] = ['git', 'commit-tree']
+    gpgsign = runner.run(['git', 'config', '--bool', '--get', 'commit.gpgsign'],
+                         cwd=release.root, check=False, timeout=30)
+    if gpgsign.code == 0 and (gpgsign.stdout or gpgsign.output).strip().lower() == 'true':
+        commit_argv.append('-S')
+    commit_argv.extend([tree_oid, '-p', main, '-p', source, '-m', message])
+    commit = runner.run(commit_argv, cwd=release.root, timeout=60)
     merge_commit = (commit.stdout or commit.output).strip()
     require(bool(_HEX_OID.match(merge_commit)), f'git commit-tree returned an unexpected commit ID: {merge_commit}')
     return {'merged': True, 'mergeCommit': merge_commit, 'changelogResolved': False}

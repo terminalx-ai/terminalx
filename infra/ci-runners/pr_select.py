@@ -67,6 +67,17 @@ def is_import_graph_tracked(path: str) -> bool:
     return path.startswith(("src/", "packages/")) and path.endswith(JS_SOURCE_EXTS)
 
 
+# Paths whose Vitest `--changed` dependents can reach tests that spawn `zsh`
+# (specifically `src/lib/terminalDrop.test.ts` -> `src/lib/terminalDrop.ts` ->
+# `src/lib/platform.ts` -> `packages/portable/src/platformProfiles.ts`).
+NEEDS_ZSH_PREFIXES = (
+    "src/lib/terminal",
+    "src/components/terminal",
+    "src/lib/platform",
+    "packages/portable/src/platformProfiles",
+)
+
+
 def select_pr(base: str, head: str, changed: list[str] | None = None) -> dict[str, str]:
     selector = load_selector()
     if changed is None:
@@ -84,9 +95,7 @@ def select_pr(base: str, head: str, changed: list[str] | None = None) -> dict[st
     non_js_frontend = any(not is_import_graph_tracked(p) for p in frontend_paths)
     root_inputs = non_js_frontend or any(selector.matches(p, ROOT_INPUTS) for p in changed)
     ci_policy = any(selector.matches(p, CI_POLICY_PATHS) for p in changed)
-    needs_zsh = root_inputs or any(
-        p.startswith(("src/lib/terminal", "src/components/terminal", "src/lib/platform")) for p in changed
-    )
+    needs_zsh = root_inputs or any(p.startswith(NEEDS_ZSH_PREFIXES) for p in changed)
 
     return {
         "merge_base": merge_base,

@@ -11,12 +11,29 @@ import { fileURLToPath } from "node:url";
 const mobile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const VALID_ABIS = new Set(["arm64-v8a", "armeabi-v7a", "x86_64", "x86"]);
 
-/** Resolve the local Expo binary when installed so repeated runs skip npx lookup overhead. */
-export function resolveExpoCommand(mobileDir = mobile, platform = process.platform) {
-  const binName = platform === "win32" ? "expo.cmd" : "expo";
+/**
+ * Resolve Expo's JS CLI entrypoint so we spawn Node directly with `shell: false`
+ * on every platform (avoiding Windows `cmd.exe` quoting bugs and injection risks).
+ */
+export function resolveExpoCommand(
+  mobileDir = mobile,
+  platform = process.platform,
+  { execPath = process.execPath, env = process.env } = {},
+) {
   for (const dir of [mobileDir, path.resolve(mobileDir, "..")]) {
-    const candidate = path.join(dir, "node_modules", ".bin", binName);
-    if (fs.existsSync(candidate)) return { command: candidate, prefix: [] };
+    const cli = path.join(dir, "node_modules", "expo", "bin", "cli");
+    if (fs.existsSync(cli)) return { command: execPath, prefix: [cli] };
+  }
+  if (platform === "win32") {
+    const npmExec = env.npm_execpath;
+    if (npmExec && /\.(?:c|m)?js$/i.test(npmExec) && fs.existsSync(npmExec)) {
+      return { command: execPath, prefix: [npmExec, "exec", "expo"] };
+    }
+    const npxCli = path.join(path.dirname(execPath), "node_modules", "npm", "bin", "npx-cli.js");
+    if (fs.existsSync(npxCli)) {
+      return { command: execPath, prefix: [npxCli, "expo"] };
+    }
+    throw new Error("android: Expo CLI not found in node_modules; run pnpm install first");
   }
   return { command: "npx", prefix: ["expo"] };
 }
@@ -47,6 +64,15 @@ export function detectSingleDeviceAbi(extraArgs = [], env = process.env, run = s
   return VALID_ABIS.has(abi) ? abi : null;
 }
 
+export function isDirectRun(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argv1) return false;
+  try {
+    return fs.realpathSync(path.resolve(argv1)) === fs.realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return path.resolve(argv1) === fileURLToPath(moduleUrl);
+  }
+}
+
 function main() {
   const extraArgs = process.argv.slice(2);
   const env = { ...process.env, APP_VARIANT: "development" };
@@ -69,10 +95,11 @@ function main() {
       cwd: mobile,
       env: stepEnv,
       stdio: "inherit",
-      shell: process.platform === "win32",
+      shell: false,
     });
+    if (result.error) throw result.error;
     if (result.status !== 0) process.exit(result.status ?? 1);
   }
 }
 
-if (import.meta.main) main();
+if (isDirectRun()) main();

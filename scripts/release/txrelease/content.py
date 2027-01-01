@@ -287,6 +287,9 @@ def _expand_leading_group(branch: bytes) -> list[bytes]:
     if len(alts) < 2 or any(not alt or any(c not in _WORD_BYTES for c in alt) for alt in alts):
         return [branch]
     tail = branch[close + 1:]
+    # Do not distribute a group when a quantifier applies to the group itself (`?`, `*`, `+`, `{`).
+    if tail[:1] in b'*?+{':
+        return [branch]
     # Collapse equal-length word prefixes that differ only in their last byte (such as
     # ghp|gho|ghu|ghs|ghr -> gh[pousr]) into one pass instead of five memory scans.
     length = len(alts[0])

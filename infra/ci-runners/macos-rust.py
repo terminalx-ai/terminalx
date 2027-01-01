@@ -202,42 +202,135 @@ def changed_files(base, head):
     return base, [path for path in changed if path]
 
 
+def _promisor_remote():
+    """Return the promisor remote name when running inside a partial clone, else None."""
+    done = subprocess.run(
+        ["git", "config", "--get-regexp", r"^remote\..*\.partialclonefilter$"],
+        capture_output=True,
+        text=True,
+    )
+    if done.returncode != 0 or not done.stdout.strip():
+        return None
+    for line in done.stdout.splitlines():
+        key = line.split(None, 1)[0]
+        if key.startswith("remote.") and key.endswith(".partialclonefilter"):
+            return key[len("remote.") : -len(".partialclonefilter")]
+    return None
+
+
+def _prefetch_promisor_blobs(specs):
+    """In a blobless partial clone, fetch every missing blob OID in one batched request.
+
+    Without pre-fetching, `git cat-file --batch` spawns serial per-blob promisor
+    fetches over HTTPS. Returns `(ok, used_partial_clone)`.
+    """
+    remote = _promisor_remote()
+    if remote is None:
+        return True, False
+    by_rev = {}
+    for spec in specs:
+        rev, sep, path = spec.partition(":")
+        if sep and rev and path:
+            by_rev.setdefault(rev, []).append(path)
+    if not by_rev:
+        return True, True
+    no_lazy = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    candidate_oids = []
+    seen_oids = set()
+    for rev, paths in by_rev.items():
+        unique_paths = list(dict.fromkeys(paths))
+        for start in range(0, len(unique_paths), 500):
+            chunk = unique_paths[start : start + 500]
+            listed = subprocess.run(
+                ["git", "ls-tree", "-r", "-z", rev, "--", *chunk],
+                capture_output=True,
+                env=no_lazy,
+            )
+            if listed.returncode != 0:
+                return False, True
+            for entry in listed.stdout.split(b"\0"):
+                if not entry or b"\t" not in entry:
+                    continue
+                meta, _ = entry.split(b"\t", 1)
+                parts = meta.decode("ascii", errors="replace").split(" ")
+                if len(parts) == 3 and parts[1] == "blob" and parts[2] not in seen_oids:
+                    seen_oids.add(parts[2])
+                    candidate_oids.append(parts[2])
+    if not candidate_oids:
+        return True, True
+    checked = subprocess.run(
+        ["git", "cat-file", "--batch-check=%(objecttype)"],
+        input=("\n".join(candidate_oids) + "\n").encode("ascii"),
+        capture_output=True,
+        env=no_lazy,
+    )
+    if checked.returncode != 0:
+        return False, True
+    lines = checked.stdout.decode("ascii", errors="replace").splitlines()
+    if len(lines) != len(candidate_oids):
+        return False, True
+    missing = [oid for oid, line in zip(candidate_oids, lines) if line.endswith(" missing")]
+    if not missing:
+        return True, True
+    fetched = subprocess.run(
+        [
+            "git",
+            "fetch",
+            "--no-tags",
+            "--quiet",
+            "--no-write-fetch-head",
+            "--recurse-submodules=no",
+            "--filter=blob:none",
+            "--stdin",
+            remote,
+        ],
+        input=("\n".join(missing) + "\n").encode("ascii"),
+        capture_output=True,
+    )
+    return fetched.returncode == 0, True
+
+
 def read_blobs(specs):
     """Read Git blobs for `specs` (`rev:path`) in one batched `git cat-file --batch` call.
 
     Returns a list of `bytes | None` aligned with `specs`; missing, non-blob, or
-    unreadable objects map to `None`.
+    unreadable objects map to `None`. In blobless partial clones, missing blobs
+    are pre-fetched in a single batched promisor request instead of serial fetches.
     """
     if not specs:
         return []
+    prefetched, partial = _prefetch_promisor_blobs(specs)
+    if not prefetched:
+        return [None] * len(specs)
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"} if partial else None
     results = [None] * len(specs)
     batched = []
     for index, spec in enumerate(specs):
         if "\n" in spec or "\r" in spec:
-            done = subprocess.run(["git", "show", spec], capture_output=True)
+            done = subprocess.run(["git", "show", spec], capture_output=True, env=env)
             results[index] = done.stdout if done.returncode == 0 else None
         else:
             batched.append((index, spec))
     if not batched:
         return results
     payload = ("\n".join(spec for _, spec in batched) + "\n").encode("utf-8")
-    done = subprocess.run(["git", "cat-file", "--batch"], input=payload, capture_output=True)
+    done = subprocess.run(["git", "cat-file", "--batch"], input=payload, capture_output=True, env=env)
     if done.returncode != 0:
-        return results
+        return [None] * len(specs)
     stdout = done.stdout
     pos = 0
     total = len(stdout)
     for index, _ in batched:
         end = stdout.find(b"\n", pos)
         if end == -1:
-            break
+            return [None] * len(specs)
         header = stdout[pos:end]
         pos = end + 1
         parts = header.split(b" ")
         if len(parts) == 3 and parts[1] in (b"blob", b"tree", b"commit", b"tag") and parts[2].isdigit():
             size = int(parts[2])
             if pos + size > total:
-                break
+                return [None] * len(specs)
             body = stdout[pos : pos + size]
             pos += size + 1
             if parts[1] == b"blob":
@@ -325,8 +418,11 @@ def mac_webkit_rules(rev, read=None):
         pending = []
         if not batch:
             break
-        for text in read_many(batch):
-            pending += [f"{WEBKIT}{name}" for name in LOCAL_FILE.findall(text or "")]
+        texts = read_many(batch)
+        if any(text is None for text in texts):
+            return rules | set(FRONTEND)
+        for text in texts:
+            pending += [f"{WEBKIT}{name}" for name in LOCAL_FILE.findall(text)]
     rules |= seen | set(MAC_WEBKIT_SHELL)
     for name in names:
         rules |= set(MAC_WEBKIT_RENDERS.get(name, FRONTEND))
@@ -494,7 +590,10 @@ def frontend_reads(root, _tracked=None):
             continue
         raw = _read_bytes(root_str, filename, blobs)
         for match in FRONTEND_LITERAL_B.findall(raw):
-            if b".." not in match and match.split(b"/", 1)[0] not in top_bytes:
+            probe = match
+            while probe.startswith(b"./"):
+                probe = probe[2:]
+            if b".." not in probe and probe.split(b"/", 1)[0] not in top_bytes:
                 continue
             path = normal(match.decode("utf-8", errors="replace"))
             if path and path in known and path.split("/", 1)[0] in top:

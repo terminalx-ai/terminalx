@@ -1,8 +1,9 @@
-/* Scope Tailwind's scanner to desktop sources and HTML entry points so it skips src-tauri/, mobile/, scripts/, docs/, and tests. */
+/* Scope Tailwind's scanner to desktop sources, HTML entry points, and Vite-backed WebKit harnesses so it skips src-tauri/, mobile/, docs/, and unit tests. */
 @import "tailwindcss" source("../");
 @source "../../index.html";
 @source "../../demo.html";
 @source "../../team-design.html";
+@source "../../scripts/webkit/*.mjs";
 @source not "../**/*.test.ts";
 @source not "../**/*.test.tsx";
 /* Streamdown ships utility class names, not their generated CSS. */
