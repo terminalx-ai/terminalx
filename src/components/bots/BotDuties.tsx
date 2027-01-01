@@ -21,6 +21,7 @@ import { dutyAt } from "@/lib/botCalendar";
 import { builtinOf } from "@/lib/botSuggestions";
 import { BotDuty, isDutyShellQuarantined } from "./BotDuty";
 import { BotDutyEditor } from "./BotDutyEditor";
+import { DutiesUnreadable } from "./DutiesUnreadable";
 import { ChatAppDialog } from "./BotChatApps";
 import type { WakeGroup } from "./BotDutyWake";
 import { DutiesCalendar, DutiesViewSwitch, type DutiesView } from "./DutiesCalendar";
@@ -166,6 +167,8 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
   const all = duties.flatMap((duty) => (runs[duty.id] ?? []).map((run) => ({ duty, run })));
   const log = all.filter(({ run }) => runAt(run)).sort((a, b) => (runAt(b.run) ?? "").localeCompare(runAt(a.run) ?? "")).slice(0, 12);
   const today = todayCounts(all.map(({ run }) => run));
+  // What ran is known by its duty.
+  const unread = !!automations.error && duties.length === 0;
   return (
     <div className="flex min-h-0 flex-1 flex-wrap content-start gap-x-8 gap-y-6 overflow-y-auto px-6 py-5 scrollbar-thin" data-testid="bot-duties">
       <section className="min-w-0 flex-[1_1_520px]" aria-label="Duties">
@@ -182,9 +185,11 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
             className="mt-3"
           />
         )}
+        {/* The runtime that does not answer is said once, above. */}
+        {!stateError && <DutiesUnreadable className="mt-3" />}
         {!automations.loaded ? (
           <p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the duties…</p>
-        ) : duties.length === 0 ? (
+        ) : duties.length === 0 ? !automations.error && (
           <p className="mt-6 text-sm text-muted-foreground">{bot.name} has no duties yet. Add one that wakes it on a schedule or an event.</p>
         ) : (
           <div className="mt-4 min-w-0 overflow-x-auto scrollbar-thin" data-testid="duties-table-scroll">
@@ -259,12 +264,12 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
       <aside className="flex w-[280px] min-w-0 shrink-0 flex-col gap-5" aria-label="Today" data-testid="duties-aside">
         <section>
           <h3 className="text-xs font-medium text-foreground">Today</h3>
-          <p className="mt-1 text-xs text-muted-foreground tabular-nums" data-testid="duties-today">{todayWords(today)}</p>
+          <p className="mt-1 text-xs text-muted-foreground tabular-nums" data-testid="duties-today">{unread ? "Not known while the duties cannot be read." : todayWords(today)}</p>
         </section>
         <section aria-label="Log">
           <h3 className="text-xs font-medium text-foreground">Log</h3>
           {log.length === 0 ? (
-            <p className="mt-2 text-xs text-faint">Nothing has run yet.</p>
+            <p className="mt-2 text-xs text-faint">{unread ? "Not known either." : "Nothing has run yet."}</p>
           ) : (
             <ul className="mt-2 flex flex-col gap-1" data-testid="duties-log">
               {log.map(({ duty, run }) => {
