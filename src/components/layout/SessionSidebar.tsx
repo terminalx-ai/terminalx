@@ -70,7 +70,7 @@ import { reportError, showError } from "@/lib/errorToasts";
 import { effectiveSidebarGroupBy, getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { openWorkspaceSplitPane } from "@/lib/workspaceSplitTree";
 import { branchSessionsAsTabs } from "@/lib/tabLayouts";
-import { branchMerged, checkoutLabel, conversationBranch } from "@/lib/checkout";
+import { branchMerged, checkoutLabel, conversationBranch, findCheckoutByBranch, findCheckoutByPath, findMainCheckout } from "@/lib/checkout";
 import { showDetachedRename } from "@/lib/branchToasts";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
 import { isLocalKey } from "@/types/target";
@@ -437,6 +437,17 @@ export function useStableSlots(slots: ReadonlyMap<string, number>): ReadonlyMap<
   return kept.current;
 }
 
+function sameBranches(a: Record<string, string | null>, b: Record<string, string | null>): boolean {
+  let countA = 0;
+  for (const key in a) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) return false;
+    countA++;
+  }
+  let countB = 0;
+  for (const _ in b) countB++;
+  return countA === countB;
+}
+
 /** Each project's group as the object it was before, unless something in it changed, so only a touched project is drawn again. */
 function useStableGroups(groups: ConversationGroup[]): ConversationGroup[] {
   const kept = useRef(new Map<string, ConversationGroup>());
@@ -444,7 +455,7 @@ function useStableGroups(groups: ConversationGroup[]): ConversationGroup[] {
     const next = groups.map((group) => {
       const last = kept.current.get(group.path);
       const same = !!last && last.name === group.name && last.project === group.project && sameItems(last.sessions, group.sessions) && sameItems(last.archived, group.archived)
-        && sameItems(Object.entries(last.branches).flat(), Object.entries(group.branches).flat());
+        && sameBranches(last.branches, group.branches);
       return same ? last : group;
     });
     kept.current = new Map(next.map((group) => [group.path, group]));
@@ -646,18 +657,35 @@ export function resetSavedSidebarScrollTop() {
 
 function detachedCheckoutIn(workspaces: readonly Workspace[], session: SessionEntry, branch: string) {
   if (session.worktreeRemoved) return null;
-  const checkout = workspaces.find((workspace) => canon(workspace.path) === canon(session.cwd));
+  const checkout = findCheckoutByPath(workspaces, session.cwd);
   if (!checkout || checkout.branch || !checkout.head || (branch && branch !== checkoutLabel(checkout))) return null;
   return { ...checkout, head: checkout.head };
 }
 
-/** Group a project's top-level sessions into visible branch/quick/detached rows, preserving their sorted order. */
+type ProjectBranchRow = { key: string; branch: string; sessions: SessionEntry[] };
+
+const projectBranchRowsCache = new WeakMap<
+  ConversationGroup,
+  { topSessions: readonly SessionEntry[]; topLength: number; workspaces: readonly Workspace[]; workspacesLength: number; rows: ProjectBranchRow[] }
+>();
+
+/** Group a project's top-level sessions into visible branch/quick/detached rows, preserving their sorted order and sharing the result across SessionSidebar and ProjectGroup. */
 function projectBranchRows(
   group: ConversationGroup,
   topSessions: readonly SessionEntry[],
   workspaces: readonly Workspace[],
-): { key: string; branch: string; sessions: SessionEntry[] }[] {
-  const byBranch = new Map<string, { key: string; branch: string; sessions: SessionEntry[] }>();
+): ProjectBranchRow[] {
+  const cached = projectBranchRowsCache.get(group);
+  if (
+    cached &&
+    cached.topSessions === topSessions &&
+    cached.topLength === topSessions.length &&
+    cached.workspaces === workspaces &&
+    cached.workspacesLength === workspaces.length
+  ) {
+    return cached.rows;
+  }
+  const byBranch = new Map<string, ProjectBranchRow>();
   for (const session of topSessions) {
     const branch = group.branches[session.id] ?? "";
     const detached = branch ? detachedCheckoutIn(workspaces, session, branch) : null;
@@ -672,7 +700,15 @@ function projectBranchRows(
     entry.sessions.push(session);
     byBranch.set(key, entry);
   }
-  return [...byBranch.values()];
+  const rows = [...byBranch.values()];
+  projectBranchRowsCache.set(group, {
+    topSessions,
+    topLength: topSessions.length,
+    workspaces,
+    workspacesLength: workspaces.length,
+    rows,
+  });
+  return rows;
 }
 
 /** Restore and persist the sidebar list's vertical scroll position across unmounts (e.g. collapse/expand). */
@@ -892,89 +928,79 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     })),
     [sectionedSessions.sections, archivedSelectedId, sidebarSort, order],
   );
-  const { slots: quickJumpSlots, list: sidebarList } = useMemo(() => {
-    const slots = new Map<string, number>();
-    if (!showLocal || showArchived) return { slots, list: null };
-    // Every session has its place in the list; only the rows on screen get a number.
+  // Compute project branch rows, session-to-row indices, and the full ordered sidebar list independently
+  // of `store.selectedSessionId` so clicking a session never rebuilds rows across every project.
+  const { list: sidebarList, orderedPinned, projectEntries } = useMemo(() => {
+    if (!showLocal || showArchived) {
+      return {
+        list: null as string[] | null,
+        orderedPinned: [] as SessionEntry[],
+        projectEntries: [] as Array<{
+          projectKey: string;
+          groupOpen: boolean;
+          live: ProjectBranchRow[];
+          sessionToLiveIndex: Map<string, number>;
+        }>,
+      };
+    }
     const list = new Set<string>();
-    const push = (id: string, drawn = true) => {
+    const addToList = (id: string) => {
       list.add(id);
-      if (!drawn || slots.size >= 9 || slots.has(id)) return;
-      slots.set(id, slots.size + 1);
     };
-    if (botsShown) placeBotSessions(botGroups, isFoldOpen(prefs.sidebarSections, "list:bots", true), push);
-    const pinnedOpen = !visibility.showPinnedHeader || isFoldOpen(prefs.sidebarSections, "pinned", true);
-    for (const s of orderConversations(pinned, store.selectedSessionId, false, sidebarSort, order)) push(s.id, pinnedOpen);
+    if (botsShown) placeBotSessions(botGroups, isFoldOpen(prefs.sidebarSections, "list:bots", true), addToList);
+    // `pinned` already excludes archived sessions, so ordering does not depend on `selectedSessionId`.
+    const orderedPinned = orderConversations(pinned, null, false, sidebarSort, order);
+    for (const s of orderedPinned) list.add(s.id);
     for (const { section, items } of sectionedGroups) {
-      const open = filter.active || isFoldOpen(prefs.sidebarSections, `local-section:${section.id}`, true);
       const { shown, folded } = sectionRows(section, items, { portfolioOn, filtered: filter.active });
-      for (const s of shown) push(s.id, open);
-      for (const s of folded) push(s.id, false);
+      for (const s of shown) list.add(s.id);
+      for (const s of folded) list.add(s.id);
     }
     const projectsHeading = sectioned || hasSections || groupBy === "environment";
     const projectsOpen = !projectsHeading || isFoldOpen(prefs.sidebarSections, "list:projects", true);
     const projectFiltered = filter.active || hasViewFilter;
-    const tabbedBranch = branchSessionsAsTabs(prefs);
-    const asTabs = tabbedBranch && !picking;
+    const projectEntries: Array<{
+      projectKey: string;
+      groupOpen: boolean;
+      live: ProjectBranchRow[];
+      sessionToLiveIndex: Map<string, number>;
+    }> = [];
     for (const group of groups) {
       const projectKey = canon(group.path);
       const groupOpen = projectsOpen && (projectFiltered || isFoldOpen(prefs.sidebarSections, `project:${projectKey}`, true));
-      const workspaces = store.workspaces[group.path] ?? [];
-      const nested: ReturnType<typeof nestWorkers> = nestChildren ? nestWorkers(group.sessions, runs) : { top: group.sessions, workersOf: {} };
+      const workspaces = store.workspaces[group.path] ?? NO_WORKSPACES;
+      const nested: ReturnType<typeof nestWorkers> = nestChildren ? nestWorkers(group.sessions, runs) : { top: group.sessions, workersOf: EMPTY_WORKERS };
+      const branchRows = projectBranchRows(group, nested.top, workspaces);
+      const live: ProjectBranchRow[] = [];
+      const removed: ProjectBranchRow[] = [];
+      for (const entry of branchRows) {
+        if (entry.key.startsWith("removed:")) removed.push(entry);
+        else live.push(entry);
+      }
+      const sessionToLiveIndex = new Map<string, number>();
       // A session's place in the list, with the workers drawn under it, whether or not its row has a number.
-      const place = (sessions: readonly SessionEntry[]) => {
+      const place = (sessions: readonly SessionEntry[], liveIndex: number | null) => {
         for (const s of sessions) {
+          if (liveIndex !== null && !sessionToLiveIndex.has(s.id)) sessionToLiveIndex.set(s.id, liveIndex);
           if (list.has(s.id)) continue;
           list.add(s.id);
-          place(nested.workersOf[s.id] ?? []);
+          const workers = nested.workersOf[s.id];
+          if (workers?.length) place(workers, liveIndex);
         }
       };
-      const branchRows = projectBranchRows(group, nested.top, workspaces);
-      const live = branchRows.filter((entry) => !entry.key.startsWith("removed:"));
-      const holdsOpen = (entry: (typeof live)[number]) => entry.sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId));
-      const visible = new Set(visibleProjectRows(live, projectFiltered || expandedProjectRows.has(projectKey), holdsOpen));
-      for (const entry of live) {
-        const { key, branch, sessions } = entry;
-        place(sessions);
-        if (!groupOpen || !visible.has(entry)) continue;
-        if (key.startsWith("quick:")) {
-          push(sessions[0].id);
-        } else if (sessions.length === 1 || asTabs) {
-          const tabbed = sessions.filter((s) => s.tabs.length > 0);
-          const bare = sessions.filter((s) => !s.tabs.length);
-          if (!bare.length || sessions.length === 1) {
-            push((sessions.find((s) => s.id === store.selectedSessionId) ?? sessions[0]).id);
-          } else {
-            if (tabbed.length > 0) push((tabbed.find((s) => s.id === store.selectedSessionId) ?? tabbed[0]).id);
-            for (const s of bare) push(s.id);
-          }
-        } else {
-          const foldKey = key.startsWith("branch:") ? branch : key;
-          const holdsSelected = sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId));
-          const branchOpen =
-            isFoldOpen(prefs.sidebarSections, `branch:${projectKey}:${foldKey}`, false) ||
-            holdsSelected ||
-            projectFiltered ||
-            (tabbedBranch && picking);
-          if (branchOpen) {
-            for (const s of sessions) push(s.id);
-          }
-        }
-      }
-      for (const { key, sessions } of branchRows) if (key.startsWith("removed:")) place(sessions);
+      for (let i = 0; i < live.length; i++) place(live[i].sessions, i);
+      for (const entry of removed) place(entry.sessions, null);
+      projectEntries.push({ projectKey, groupOpen, live, sessionToLiveIndex });
     }
-    const chatsOpen = isFoldOpen(prefs.sidebarSections, "list:chats", true);
-    for (const s of chats) push(s.id, chatsOpen);
-    return { slots, list: [...list] };
+    for (const s of chats) list.add(s.id);
+    return { list: [...list], orderedPinned, projectEntries };
   }, [
     botsShown,
     botGroups,
     showLocal,
     showArchived,
     pinned,
-    visibility.showPinnedHeader,
-    prefs,
-    store.selectedSessionId,
+    prefs.sidebarSections,
     store.workspaces,
     sidebarSort,
     order,
@@ -985,10 +1011,102 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     sectioned,
     hasSections,
     groupBy,
-    picking,
     groups,
     nestChildren,
     runs,
+    chats,
+  ]);
+  const quickJumpSlots = useMemo(() => {
+    const slots = new Map<string, number>();
+    if (!showLocal || showArchived) return slots;
+    // Only the first 9 rows drawn on screen receive quick-jump numbers, so stop as soon as all 9 are filled.
+    const push = (id: string, drawn = true) => {
+      if (!drawn || slots.size >= 9 || slots.has(id)) return;
+      slots.set(id, slots.size + 1);
+    };
+    if (botsShown) placeBotSessions(botGroups, isFoldOpen(prefs.sidebarSections, "list:bots", true), push);
+    if (slots.size >= 9) return slots;
+    const pinnedOpen = !visibility.showPinnedHeader || isFoldOpen(prefs.sidebarSections, "pinned", true);
+    if (pinnedOpen) {
+      for (const s of orderedPinned) {
+        push(s.id, true);
+        if (slots.size >= 9) return slots;
+      }
+    }
+    for (const { section, items } of sectionedGroups) {
+      const open = filter.active || isFoldOpen(prefs.sidebarSections, `local-section:${section.id}`, true);
+      if (!open) continue;
+      const { shown } = sectionRows(section, items, { portfolioOn, filtered: filter.active });
+      for (const s of shown) {
+        push(s.id, true);
+        if (slots.size >= 9) return slots;
+      }
+    }
+    const projectFiltered = filter.active || hasViewFilter;
+    const tabbedBranch = branchSessionsAsTabs(prefs);
+    const asTabs = tabbedBranch && !picking;
+    const selectedId = store.selectedSessionId;
+    for (const { projectKey, groupOpen, live, sessionToLiveIndex } of projectEntries) {
+      if (!groupOpen) continue;
+      const showAll = projectFiltered || expandedProjectRows.has(projectKey);
+      const selectedIdx = selectedId ? sessionToLiveIndex.get(selectedId) : undefined;
+      const limit = showAll ? live.length : Math.min(live.length, PROJECT_VISIBLE_LIMIT);
+      const pushEntry = (entry: ProjectBranchRow, holdsSelected: boolean) => {
+        const { key, branch, sessions } = entry;
+        if (key.startsWith("quick:")) {
+          push(sessions[0].id);
+        } else if (sessions.length === 1 || asTabs) {
+          const tabbed = sessions.filter((s) => s.tabs.length > 0);
+          const bare = sessions.filter((s) => !s.tabs.length);
+          if (!bare.length || sessions.length === 1) {
+            push((sessions.find((s) => s.id === selectedId) ?? sessions[0]).id);
+          } else {
+            if (tabbed.length > 0) push((tabbed.find((s) => s.id === selectedId) ?? tabbed[0]).id);
+            for (const s of bare) push(s.id);
+          }
+        } else {
+          const foldKey = key.startsWith("branch:") ? branch : key;
+          const branchOpen =
+            isFoldOpen(prefs.sidebarSections, `branch:${projectKey}:${foldKey}`, false) ||
+            holdsSelected ||
+            projectFiltered ||
+            (tabbedBranch && picking);
+          if (branchOpen) {
+            for (const s of sessions) push(s.id);
+          }
+        }
+      };
+      for (let i = 0; i < limit; i++) {
+        pushEntry(live[i], selectedIdx === i);
+        if (slots.size >= 9) return slots;
+      }
+      if (!showAll && selectedIdx !== undefined && selectedIdx >= PROJECT_VISIBLE_LIMIT && selectedIdx < live.length) {
+        pushEntry(live[selectedIdx], true);
+        if (slots.size >= 9) return slots;
+      }
+    }
+    if (isFoldOpen(prefs.sidebarSections, "list:chats", true)) {
+      for (const s of chats) {
+        push(s.id, true);
+        if (slots.size >= 9) return slots;
+      }
+    }
+    return slots;
+  }, [
+    botsShown,
+    botGroups,
+    showLocal,
+    showArchived,
+    orderedPinned,
+    visibility.showPinnedHeader,
+    prefs,
+    store.selectedSessionId,
+    sectionedGroups,
+    portfolioOn,
+    filter.active,
+    hasViewFilter,
+    picking,
+    projectEntries,
     chats,
     expandedRowsVersion,
   ]);
@@ -1814,7 +1932,7 @@ const ProjectGroup = memo(function ProjectGroup({
   // What the reader named each branch; a branch with a label goes by it, placeholder or not.
   const labels = group.project?.branchLabels ?? {};
   // The project's own checkout is never a placeholder, whatever its branch is called.
-  const mainBranch = workspaces.find((workspace) => workspace.isMain)?.branch ?? null;
+  const mainBranch = findMainCheckout(workspaces)?.branch ?? null;
   const newSessionKeys = useShortcutKeys("app.newSession");
   const startFromKeys = useShortcutKeys("app.startFrom");
   // Told from the branch's name alone, so a row is drawn by its final name from the first paint, not once the checkouts load.
@@ -1891,7 +2009,7 @@ const ProjectGroup = memo(function ProjectGroup({
       const allRemoved = sessions.every((session) => session.worktreeRemoved);
       const checkoutPath = allRemoved
         ? null
-        : (workspaces.find((workspace) => workspace.branch === branch)?.path ??
+        : (findCheckoutByBranch(workspaces, branch)?.path ??
           sessions.find((session) => session.worktreeName && !session.worktreeRemoved)?.cwd ??
           null);
       const hasDetached =
@@ -1959,13 +2077,13 @@ const ProjectGroup = memo(function ProjectGroup({
   }, [branches, workspaces, group.path, group.project, onNewSession]);
   // Conversations whose workspace was removed stay out of the project's live list (#696)
   // and are hidden from the project sidebar.
-  const live = branches.filter((entry) => !entry.key.startsWith("removed:"));
+  const live = useMemo(() => branches.filter((entry) => !entry.key.startsWith("removed:")), [branches]);
   const [showAllRows, setShowAllRows] = useState(() => expandedProjectRows.has(projectKey));
   const expandAllRows = () => {
     markProjectRowsExpanded(projectKey);
     setShowAllRows(true);
   };
-  const shown = visibleProjectRows(live, filtered || showAllRows, (entry) => entry.sessions.some((s) => s.id === selectedId || familyHolds(nested.workersOf, s.id, selectedId)));
+  const shown = visibleProjectRows(live, filtered || showAllRows, (entry) => entry.sessions.some((s) => s.id === selectedId || (orchestrating && familyHolds(nested.workersOf, s.id, selectedId))));
   const hiddenRowCount = live.length - shown.length;
   const sortBranch = ({ key, branch, sessions }: { key: string; branch: string; sessions: SessionEntry[] }) => {
     if (key.startsWith("quick:")) return { id: `branch:${key}`, name: conversationTitle(sessions[0]), members: [sessions[0].id] };
