@@ -6131,12 +6131,7 @@ pub async fn pty_attach(window: tauri::WebviewWindow, state: State<'_, AppState>
 pub async fn pty_attach_sized(window: tauri::WebviewWindow, state: State<'_, AppState>, id: String, token: String, channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>) -> CmdResult<()> {
     let runtime = state.runtime().ok_or_else(|| state.runtime_error.lock().unwrap().clone())?;
     let label = window.label().to_owned();
-    tauri::async_runtime::spawn_blocking(move || runtime.attach_sized(&label, &id, &token, Box::new(move |bytes, size| {
-        let size = size.unwrap_or(crate::pty::OutputSize { cols: 0, rows: 0 });
-        let mut frame = Vec::with_capacity(bytes.len() + 4);
-        frame.extend_from_slice(&size.cols.to_le_bytes());
-        frame.extend_from_slice(&size.rows.to_le_bytes());
-        frame.extend_from_slice(bytes);
+    tauri::async_runtime::spawn_blocking(move || runtime.attach_sized_framed(&label, &id, &token, Box::new(move |frame| {
         channel.send(tauri::ipc::InvokeResponseBody::Raw(frame)).is_ok()
     }))).await.map_err(err)?.map_err(err)
 }

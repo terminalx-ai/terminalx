@@ -1549,6 +1549,7 @@ fn shutdown(runtime: &mut Runtime, data_dir: &std::path::Path) {
     if let Some(supervisor)=&mut runtime.vm_supervisor {supervisor.shutdown();}
     let panes: Vec<_> = runtime.terminals.panes().into_iter().map(|pane| pane.id).collect();
     runtime.terminals.kill_all_and_wait(&panes, Duration::from_secs(5));
+    runtime.terminals.flush_pending_snapshots();
     runtime.host.kill_all_and_wait(Duration::from_secs(5));
     // No agent is left that could need one, and nobody would take it back if
     // this runtime is never started again. A handover does not come here.

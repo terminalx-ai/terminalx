@@ -17,11 +17,16 @@ use anyhow::{bail, Result};
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use crate::pty::{Tap, SizedTap};
+use crate::pty::{FramedTap, SizedTap, Tap};
 use crate::sink::EventSink;
 use super::client::{Client, Stream};
 
-type Views = HashMap<String, (String, SizedTap)>;
+enum BridgeTap {
+    Sized(SizedTap),
+    Framed(FramedTap),
+}
+
+type Views = HashMap<String, (String, BridgeTap)>;
 /// Told once, with why, when the connection ends by itself; never after
 /// `disconnect`. Whoever is told logs it: without one, the bridge does.
 pub type Lost = Box<dyn FnOnce(String) + Send>;
@@ -105,15 +110,31 @@ impl Bridge {
                         Some("pty") => {
                             let id = frame["id"].as_str().ok_or_else(|| anyhow::anyhow!("pane id is missing"))?;
                             let token = frame["token"].as_str().ok_or_else(|| anyhow::anyhow!("view token is missing"))?;
-                            let bytes = base64::engine::general_purpose::STANDARD.decode(frame["data"].as_str().unwrap_or_default())?;
-                            let size = serde_json::from_value(frame["size"].clone()).unwrap_or(None);
+                            let encoded = frame["data"].as_str().unwrap_or_default();
+                            let size: Option<crate::pty::OutputSize> = serde_json::from_value(frame["size"].clone()).unwrap_or(None);
                             let mut state = reader.lock().unwrap();
                             if let Some((current, tap)) = state.views.get(id) {
                                 // A replaced view must never consume an old view's
                                 // replay or acknowledge its bytes.
-                                if current == token && !tap(&bytes, size) {
-                                    state.views.remove(id);
-                                    state.send(json!({"method":"detach", "id":id,"token":token}))?;
+                                if current == token {
+                                    let ok = match tap {
+                                        BridgeTap::Sized(tap) => {
+                                            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)?;
+                                            tap(&bytes, size)
+                                        }
+                                        BridgeTap::Framed(tap) => {
+                                            let dims = size.unwrap_or(crate::pty::OutputSize { cols: 0, rows: 0 });
+                                            let mut wire = Vec::with_capacity(base64::decoded_len_estimate(encoded.len()) + 4);
+                                            wire.extend_from_slice(&dims.cols.to_le_bytes());
+                                            wire.extend_from_slice(&dims.rows.to_le_bytes());
+                                            base64::engine::general_purpose::STANDARD.decode_vec(encoded, &mut wire)?;
+                                            tap(wire)
+                                        }
+                                    };
+                                    if !ok {
+                                        state.views.remove(id);
+                                        state.send(json!({"method":"detach", "id":id,"token":token}))?;
+                                    }
                                 }
                             }
                         }
@@ -181,7 +202,13 @@ impl Bridge {
 
     pub fn attach_sized(&self, id: &str, token: &str, tap: SizedTap) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        state.views.insert(id.into(), (token.into(), tap));
+        state.views.insert(id.into(), (token.into(), BridgeTap::Sized(tap)));
+        state.send(json!({"method":"attach","id":id,"token":token}))
+    }
+
+    pub fn attach_sized_framed(&self, id: &str, token: &str, tap: FramedTap) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.views.insert(id.into(), (token.into(), BridgeTap::Framed(tap)));
         state.send(json!({"method":"attach","id":id,"token":token}))
     }
 
