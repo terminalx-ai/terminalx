@@ -5416,9 +5416,12 @@ mod tests {
             let announced = capture_announcements(&manager);
             let hits = Arc::new(AtomicUsize::new(0));
             let hits_bg = Arc::clone(&hits);
+            // The answer comes only once the first status has been read.
+            let (answer, answered) = mpsc::channel::<()>();
             let mut err = Some(outcome);
             *manager.renewals.lock().unwrap() = Some(Box::new(move |_| {
                 hits_bg.fetch_add(1, Ordering::SeqCst);
+                let _ = answered.recv();
                 Err(err.take().unwrap_or(CloudError::SessionRejected))
             }));
 
@@ -5426,6 +5429,7 @@ mod tests {
             let initial = manager.read_status();
             assert!(start.elapsed() < Duration::from_millis(50));
             assert!(matches!(initial.state, AccountPhase::SignedIn));
+            drop(answer);
 
             let revoked = announced
                 .recv_timeout(Duration::from_secs(5))
