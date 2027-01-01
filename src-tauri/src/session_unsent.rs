@@ -712,6 +712,72 @@ mod tests {
         assert_eq!(undelivered_since(&path, 2, "A"), Some(5));
     }
 
+    /// Every shape in which an agent's file holds a message, as Claude Code 2.1.358 and Codex 0.180 write it or wrote it
+    /// before, and the lines that may hold one without saying so. None of these is a message that never came.
+    #[test]
+    fn a_message_is_known_in_every_shape_its_agent_writes_it_in() {
+        const SENT: &str = "2026-12-31T10:00:05.000Z";
+        let record = |lines: &[Value]| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("agent.jsonl");
+            std::fs::write(&path, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+            (dir, path)
+        };
+        let claude = |at: &str, content: Value, more: Value| {
+            let mut line = serde_json::json!({ "type": "user", "timestamp": at, "uuid": format!("u-{at}"), "isSidechain": false, "message": { "role": "user", "content": content } });
+            line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            line
+        };
+        let codex = |at: &str, payload: Value| serde_json::json!({ "type": "event_msg", "timestamp": at, "payload": payload });
+        let (before, since) = ("2026-12-31T09:00:00.000Z", "2026-12-31T10:00:05.200Z");
+        let text = "Fix the check.";
+        let sdk = || serde_json::json!({ "turnOrigin": "sdk", "promptId": "p" });
+        let item = |text: &str| serde_json::json!({ "type": "item_completed", "item": { "type": "UserMessage", "id": "i", "content": [{ "type": "text", "text": text, "text_elements": [] }] } });
+        let known: [(&str, bool, Value); 8] = [
+            ("typed in a terminal", false, claude(since, text.into(), serde_json::json!({ "turnOrigin": "human" }))),
+            ("the same, named by its origin alone", false, claude(since, text.into(), serde_json::json!({ "origin": { "kind": "human" } }))),
+            ("before messages had an origin", false, claude(since, text.into(), serde_json::json!({}))),
+            ("over pipes, as a window's chat has it", false, claude(since, text.into(), sdk())),
+            ("over pipes, in parts", false, claude(since, serde_json::json!([{ "type": "text", "text": text }]), sdk())),
+            ("pasted", false, claude(since, format!("<pasted_content id=\"1\">{text}</pasted_content id=\"1\">").into(), serde_json::json!({ "turnOrigin": "human" }))),
+            ("taken into a running turn", false, serde_json::json!({ "type": "attachment", "timestamp": since, "attachment": { "type": "queued_command", "commandMode": "prompt", "prompt": text } })),
+            ("any Codex", true, codex(since, item(text))),
+        ];
+        for (shape, is_codex, line) in known {
+            let (_dir, path) = record(&[line.clone()]);
+            assert_eq!(in_record(&path, is_codex, text, SENT), Some(true), "{shape}");
+            // The same words were sent before: it is this one that counts.
+            let old = if is_codex { codex(before, item(text)) } else { claude(before, text.into(), sdk()) };
+            let (_dir, path) = record(&[old.clone(), line]);
+            assert_eq!(in_record(&path, is_codex, text, SENT), Some(true), "{shape}, sent twice");
+            let (_dir, path) = record(&[old]);
+            assert_eq!(in_record(&path, is_codex, text, SENT), None, "{shape}, only the first is there");
+        }
+        // Something was written since, and the message may be in it or before it.
+        let unknown: [(&str, bool, Value); 7] = [
+            ("started by something else", false, claude(since, "<task-notification>".into(), serde_json::json!({ "turnOrigin": "task_notification" }))),
+            ("marked meta", false, claude(since, text.into(), serde_json::json!({ "isMeta": true }))),
+            ("queued and not taken yet", false, serde_json::json!({ "type": "queue-operation", "operation": "enqueue", "timestamp": since, "content": text })),
+            ("an answer without its message", false, serde_json::json!({ "type": "assistant", "timestamp": since, "message": { "role": "assistant", "content": [] } })),
+            ("an interruption", false, claude(since, "[Request interrupted by user]".into(), serde_json::json!({}))),
+            ("Codex's older form", true, codex(since, serde_json::json!({ "type": "user_message", "message": text }))),
+            ("a turn of Codex's that began", true, codex(since, serde_json::json!({ "type": "task_started" }))),
+        ];
+        for (shape, is_codex, line) in unknown {
+            let (_dir, path) = record(&[line]);
+            assert_eq!(in_record(&path, is_codex, text, SENT), None, "{shape}");
+        }
+        // Nothing since: only then it certainly never came.
+        let (_dir, path) = record(&[claude(before, "Something else.".into(), sdk())]);
+        assert_eq!(in_record(&path, false, text, SENT), Some(false));
+        let (_dir, path) = record(&[codex(before, item("Something else.")), codex(since, serde_json::json!({ "type": "thread_settings_applied" }))]);
+        assert_eq!(in_record(&path, true, text, SENT), Some(false));
+        // Cut off while it was written.
+        let (_dir, path) = record(&[claude(before, "Something else.".into(), sdk())]);
+        std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut file| std::io::Write::write_all(&mut file, b"{\"type\":\"user\",\"mess")).unwrap();
+        assert_eq!(in_record(&path, false, text, SENT), None);
+    }
+
     #[test]
     fn a_message_sent_again_as_another_arrived_only_if_that_one_did() {
         let joined = line(3, serde_json::json!({ "type": "prompt_joined", "promptSeq": 1, "intoSeq": 2 }));
