@@ -12,7 +12,7 @@ import { useTheme } from "@/lib/theme";
 import { chunkStreamIncremental, type ChunkStreamState } from "@/lib/markdownChunks";
 import { ChatLink, chatLinkComponent } from "./ChatLink";
 import { originalChatHref, parseChatLink, routeMarkdownLinks, type ChatLinkContext } from "@/lib/chatLinks";
-import { textLinks } from "@terminalx/portable/textLinks";
+import { hasTextLink } from "@terminalx/portable/textLinks";
 import { withoutPartialCodexFileCitation } from "@terminalx/portable/codexCitations";
 import { completeStreamingMarkdown, remarkCodexFileCitations } from "@/lib/codexCitations";
 import { LinkedText } from "./LinkedText";
@@ -277,7 +277,7 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
       // A step's result pasted as JSON reads as the step, not as a block of JSON.
       const step = !webLinksOnly && (language === "json" || language === "text") ? parseStepResult(code) : null;
       if (step) return <StepResultRow result={step} linkContext={linkContext} />;
-      const links = !webLinksOnly && textLinks(code).some((part) => part.href);
+      const links = !webLinksOnly && hasTextLink(code);
       return <>
         {links || linesOf(code.trimEnd()).length > LONG_LINES
           ? <LinkedCode code={code} language={language} mode={mode} plugin={activeCodePlugin} context={linkContext} links={links} />
@@ -370,6 +370,86 @@ function ProjectImage({ images, path, alt, width, linkContext }: { images: Proje
   return src === null ? <span className="text-muted-foreground">{alt || path} (picture not found)</span> : null;
 }
 
+/**
+ * Direct code-block renderer for an active streaming top-level open code fence.
+ * Bypasses `remend` and `<Streamdown>` (remark + rehype + sanitize + harden) while
+ * the code body grows, rendering via `LinkedCode`'s memoised 50-line parts and
+ * scanning only newly appended lines for links in O(delta). Once the closing fence
+ * arrives, `Markdown` hands the settled block back to `<Block>` for identical static
+ * rendering.
+ */
+const StreamingCodeBlock = memo(function StreamingCodeBlock({
+  code,
+  language,
+  mode,
+  codeTheme,
+  linkContext,
+  webLinksOnly = false,
+}: {
+  code: string;
+  language: string;
+  mode: string;
+  codeTheme: CodeThemeId;
+  linkContext?: ChatLinkContext;
+  webLinksOnly?: boolean;
+}) {
+  const activeCodePlugin = useMemo(() => codePluginFor(codeTheme), [codeTheme]);
+  const linkScanRef = useRef<{
+    code: string;
+    language: string;
+    scannedNewlinePos: number;
+    hasConfirmedLink: boolean;
+  }>({ code: "", language: "", scannedNewlinePos: 0, hasConfirmedLink: false });
+
+  const links = useMemo(() => {
+    if (webLinksOnly) return false;
+    const prev = linkScanRef.current;
+    const isAppend =
+      prev.language === language &&
+      code.length >= prev.code.length &&
+      code.slice(0, prev.code.length) === prev.code;
+
+    let hasConfirmedLink = isAppend ? prev.hasConfirmedLink : false;
+    let hasLink = hasConfirmedLink;
+    const lastNl = code.lastIndexOf("\n");
+    const nextScannedNewlinePos = lastNl >= 0 ? lastNl + 1 : 0;
+
+    if (!hasConfirmedLink) {
+      const scanFrom = isAppend ? prev.scannedNewlinePos : 0;
+      const tail = scanFrom === 0 ? code : code.slice(scanFrom);
+      if (hasTextLink(tail)) {
+        hasLink = true;
+        // Confirm links only on completed lines (before the final `\n`) so an
+        // incomplete token at EOF (e.g. `me@example.co` -> `me@example.comfoo`)
+        // cannot lock in a false positive.
+        if (lastNl >= scanFrom && hasTextLink(code.slice(scanFrom, lastNl + 1))) {
+          hasConfirmedLink = true;
+        }
+      }
+    }
+
+    linkScanRef.current = {
+      code,
+      language,
+      scannedNewlinePos: nextScannedNewlinePos,
+      hasConfirmedLink,
+    };
+    return hasLink;
+  }, [code, language, webLinksOnly]);
+
+  const trimmedCode = useMemo(() => code.trimEnd(), [code]);
+  return (
+    <div className="prose-chat select-text" data-mode={mode}>
+      <div>
+        <BeingWritten value={true}>
+          <LinkedCode code={code} language={language || "text"} mode={mode} plugin={activeCodePlugin} context={linkContext} links={links} />
+          <StopsColouring code={trimmedCode} />
+        </BeingWritten>
+      </div>
+    </div>
+  );
+});
+
 export const Markdown = memo(function Markdown({
   text,
   streaming,
@@ -406,15 +486,15 @@ export const Markdown = memo(function Markdown({
   const streamedFirstChunk = useRef<string | null>(null);
   const chunkState = useRef<ChunkStreamState | null>(null);
   const keepChunked = !!streaming || (streamedFirstChunk.current !== null && shown.startsWith(streamedFirstChunk.current));
-  const chunks = useMemo(() => {
+  const { chunks, openFence } = useMemo(() => {
     if (!keepChunked) {
       chunkState.current = null;
-      return [shown];
+      return { chunks: [shown], openFence: null };
     }
     const next = chunkStreamIncremental(shown, chunkState.current);
     chunkState.current = next.state;
-    return next.chunks;
-  }, [shown, keepChunked]);
+    return { chunks: next.chunks, openFence: streaming ? next.openFence : null };
+  }, [shown, keepChunked, streaming]);
   if (streaming && chunks.length > 1) {
     streamedFirstChunk.current = chunks[0];
   } else if (!keepChunked) {
@@ -422,13 +502,33 @@ export const Markdown = memo(function Markdown({
   }
   // Settled chunks never change, so their index is a stable identity and
   // the memoised Block skips them; only the tail re-parses per delta and
-  // flips `streaming` to false on completion.
+  // flips `streaming` to false on completion. When a top-level code fence is
+  // open while streaming, render the settled prose prefix once and stream the
+  // growing code directly through `StreamingCodeBlock`.
   const last = chunks.length - 1;
   return (
     <div className={className}>
-      {chunks.map((c, i) => (
-        <Block key={i} text={c} streaming={!!streaming && i === last} mode={resolvedMode} codeTheme={codeTheme} linkContext={linkContext} remoteImages={remoteImages} webLinksOnly={webLinksOnly} rawHtml={rawHtml} projectImages={projectImages} />
-      ))}
+      {chunks.map((c, i) => {
+        if (i === last && openFence) {
+          return openFence.proseBefore.trim().length > 0 ? (
+            <Block key={i} text={openFence.proseBefore} streaming={false} mode={resolvedMode} codeTheme={codeTheme} linkContext={linkContext} remoteImages={remoteImages} webLinksOnly={webLinksOnly} rawHtml={rawHtml} projectImages={projectImages} />
+          ) : null;
+        }
+        return (
+          <Block key={i} text={c} streaming={!!streaming && i === last} mode={resolvedMode} codeTheme={codeTheme} linkContext={linkContext} remoteImages={remoteImages} webLinksOnly={webLinksOnly} rawHtml={rawHtml} projectImages={projectImages} />
+        );
+      })}
+      {openFence && (
+        <StreamingCodeBlock
+          key={`open-fence-${openFence.fenceStart}`}
+          code={openFence.code}
+          language={openFence.language}
+          mode={resolvedMode}
+          codeTheme={codeTheme}
+          linkContext={linkContext}
+          webLinksOnly={webLinksOnly}
+        />
+      )}
     </div>
   );
 });
