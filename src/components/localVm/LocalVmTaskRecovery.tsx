@@ -60,7 +60,7 @@ export function LocalVmTaskRecovery({ task, busy, readOnly, run }: {
     {error && !open ? <p role="alert" className="text-destructive">{error}</p> : null}
     <Dialog open={open} onOpenChange={setOpen}><DialogContent>
       <DialogHeader><DialogTitle>Resolve interrupted task</DialogTitle><DialogDescription>The task stopped and nobody knows how far it got. Look at what it already did, then tell it how to go on. Its first message is never sent again.</DialogDescription></DialogHeader>
-      <div className="space-y-4 text-xs">
+      <div className="space-y-4 text-body">
         <label className="block space-y-1.5 font-medium text-foreground"><span>New recovery instructions</span><textarea className={`${localVmFieldClass} font-normal`} rows={4} value={text} disabled={busy || !!pending || readOnly} onChange={(event) => setText(event.target.value)} /></label>
         {text && instructionsError ? <p role="alert" className="text-destructive">{instructionsError}</p> : null}
         <p className="text-muted-foreground">Goes on in the same conversation with {task.input.harness} · {localVmModelLabel(task.input.model)} · {task.input.effort ?? "default effort"} · {task.input.permissionMode}.{!task.providerConversationId && " That conversation was not kept, so this task cannot be recovered."}</p>

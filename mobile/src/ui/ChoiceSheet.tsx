@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Check } from "lucide-react-native";
@@ -77,7 +78,7 @@ const styles = StyleSheet.create({
   handleTarget: { alignSelf: "center", minWidth: 88, minHeight: 44, marginTop: -10, marginBottom: -8, alignItems: "center", justifyContent: "center" },
   handle: { width: 40, height: 4, borderRadius: 2, opacity: 0.6 },
   title: { fontSize: 17, fontWeight: "600", lineHeight: 22, paddingHorizontal: 4 },
-  subtitle: { fontSize: 13, lineHeight: 18, paddingHorizontal: 4, paddingTop: 2 },
+  subtitle: { ...typography.support, paddingHorizontal: 4, paddingTop: 2 },
   list: { flexGrow: 0, marginTop: 12 },
   listContent: { gap: 8 },
   row: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 9 },
@@ -86,9 +87,9 @@ const styles = StyleSheet.create({
   body: { flex: 1, minWidth: 0 },
   label: { fontSize: 16, lineHeight: 21 },
   strong: { fontWeight: "600" },
-  detail: { fontSize: 13, lineHeight: 18 },
+  detail: { ...typography.support },
   end: { alignItems: "flex-end" },
-  value: { fontSize: 15, lineHeight: 20, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  valueDetail: { fontSize: 12, lineHeight: 16 },
-  help: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  value: { ...typography.body, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  valueDetail: { ...typography.support },
+  help: { ...typography.body, marginHorizontal: 4 },
 });

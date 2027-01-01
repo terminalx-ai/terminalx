@@ -46,7 +46,7 @@ export function AttachmentChips({ attach, className }: { attach: Attachments; cl
   const parts = summaryParts({ attached: attachments.length - refused, refused, notAdded });
   return (
     <div className={cn("mb-1.5 min-w-0 px-1", className)} data-testid="composer-attachments">
-      <div className="mb-1.5 text-xs text-muted-foreground" data-testid="attachment-summary">
+      <div className="mb-1.5 text-support text-muted-foreground" data-testid="attachment-summary">
         {parts.map((part, index) => (
           <Fragment key={part.kind}>
             {index > 0 && <span aria-hidden className="mx-[3px] whitespace-pre"> · </span>}
@@ -148,11 +148,11 @@ function PastedTextPreviewDialog({
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent layout="pinned" width="max-w-[40rem]" data-testid="pasted-text-preview-dialog">
         <DialogHeader>
-          <DialogTitle className="text-base font-medium text-foreground">{title}</DialogTitle>
-          {subtitle && <DialogDescription className="text-xs text-muted-foreground">{subtitle}</DialogDescription>}
+          <DialogTitle className="text-heading font-medium text-foreground">{title}</DialogTitle>
+          {subtitle && <DialogDescription className="text-support text-muted-foreground">{subtitle}</DialogDescription>}
         </DialogHeader>
         <DialogScrollArea aria-label={`${title} contents`}>
-          <div className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere select-text text-foreground">
+          <div className="text-body leading-relaxed whitespace-pre-wrap wrap-anywhere select-text text-foreground">
             {loading ? (
               <span className="text-muted-foreground">Reading the pasted text…</span>
             ) : content ? (

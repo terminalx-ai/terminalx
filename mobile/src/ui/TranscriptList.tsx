@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { createContext, createElement, isValidElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactElement } from "react";
 import { FlatList, Pressable, StyleSheet, Text, View, type FlatListProps, type ListRenderItemInfo } from "react-native";
 import { ArrowDown, Pause, Volume2 } from "lucide-react-native";
@@ -536,5 +537,5 @@ const styles = StyleSheet.create({
   readingRow: { borderRadius: 14, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 6 },
   readAloudRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   readAloudBtn: { minHeight: 32, paddingHorizontal: 2, flexDirection: "row", alignItems: "center", gap: 5 },
-  readAloudText: { fontSize: 13 },
+  readAloudText: { ...typography.dense },
 });

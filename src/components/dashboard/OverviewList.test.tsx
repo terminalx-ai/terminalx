@@ -6,6 +6,7 @@ import type { AgentEvent } from "@/types/events";
 import { OverviewList, type EntryContext } from "./OverviewList";
 import { groupSessions, type OverviewSession } from "./sessionFacts";
 import { replaceTabEvents } from "@/lib/agentEvents";
+import { resetRequestAnswers } from "@/lib/requestAnswers";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
@@ -26,7 +27,7 @@ const command = (text: string, extra: object = {}) => ({ type: "permission_reque
 const needs = () => within(screen.getByRole("region", { name: "Needs you" }));
 const sent = (name: string) => mocks.invoke.mock.calls.filter(([command]) => command === name).map(([, args]) => args);
 
-beforeEach(() => { mocks.invoke.mockReset().mockResolvedValue(undefined); onOpen.mockClear(); });
+beforeEach(() => { resetRequestAnswers(); mocks.invoke.mockReset().mockResolvedValue(undefined); onOpen.mockClear(); });
 afterEach(cleanup);
 
 it("puts what needs the reader first, then the work, then what is ready to review, and folds the rest", () => {

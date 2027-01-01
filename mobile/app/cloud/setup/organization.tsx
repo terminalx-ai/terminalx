@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Stack, useRouter } from "expo-router";
@@ -128,14 +129,14 @@ export default function SetupOrganizationScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   page: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 24 },
-  intro: { fontSize: 15, lineHeight: 21, marginHorizontal: 4, marginBottom: 14 },
+  intro: { ...typography.body, marginHorizontal: 4, marginBottom: 14 },
   choice: { minHeight: 64, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   body: { flex: 1, minWidth: 0 },
   name: { fontSize: 16, fontWeight: "600" },
-  detail: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  detail: { ...typography.support, marginTop: 2 },
   apart: { marginTop: 12 },
   row: { minHeight: 52, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   rowText: { fontSize: 16 },
-  help: { fontSize: 13, lineHeight: 18, marginTop: 6, marginHorizontal: 4 },
+  help: { ...typography.body, marginTop: 6, marginHorizontal: 4 },
   foot: { paddingHorizontal: 16, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
 });

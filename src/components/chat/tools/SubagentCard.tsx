@@ -163,7 +163,7 @@ export function SubagentCard({
           <div className="space-y-2.5" data-testid="subagent-formatted-body">
             {/* What it came back with is what the reader opened it for; how it got there follows. */}
             {answer && (
-              <div className="text-sm leading-relaxed text-foreground" data-testid="subagent-answer">
+              <div className="text-body leading-relaxed text-foreground" data-testid="subagent-answer">
                 {answerStep ? <StepResultRow result={answerStep} linkContext={linkContext} className="-mx-2" /> : <Markdown text={answer} linkContext={linkContext} remoteImages={false} />}
               </div>
             )}
@@ -211,7 +211,7 @@ export function SubagentCard({
 }
 
 function Unavailable({ reason }: { reason?: string | null }) {
-  return <p className="text-xs text-faint" data-testid="subagent-transcript-unavailable">{reason || "Transcript unavailable"}</p>;
+  return <p className="text-support text-faint" data-testid="subagent-transcript-unavailable">{reason || "Transcript unavailable"}</p>;
 }
 
 const OUTCOMES = {

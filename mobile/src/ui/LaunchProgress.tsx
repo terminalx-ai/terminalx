@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -257,7 +258,7 @@ const styles = StyleSheet.create({
   headRow: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginHorizontal: 4, marginTop: 8 },
   head: { fontSize: 17, fontWeight: "600", lineHeight: 22 },
   headTitle: { flex: 1, minWidth: 0 },
-  totalTimer: { fontSize: 13, lineHeight: 20, fontWeight: "500", fontVariant: ["tabular-nums"] },
-  note: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  totalTimer: { ...typography.support, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  note: { ...typography.support, marginHorizontal: 4 },
   foot: { paddingHorizontal: 16, paddingTop: 10, gap: 8 },
 });

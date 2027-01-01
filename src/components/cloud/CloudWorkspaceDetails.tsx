@@ -115,8 +115,8 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
     // One copy for each successfully loaded response.
   }, [result, initialCopy]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <section aria-label="VM details" className="min-w-0 space-y-3 text-xs">
-      <h3 className="truncate text-sm font-medium">{w.name}</h3>
+    <section aria-label="VM details" className="min-w-0 space-y-3 text-body">
+      <h3 className="truncate text-body font-medium">{w.name}</h3>
       {error ? <p role="alert">{error}</p> : !d ? <p role="status">Loading details…</p> : <>
         <dl className="tx-quiet divide-y divide-hairline rounded-lg">
           <DetailsRow label="Repository">{d.repositories.map((repo) => [repo.fullName ?? repo.identity ?? "Repository", repo.ref].filter(Boolean).join(" · ")).join(", ") || "None"}</DetailsRow>
@@ -141,7 +141,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
             <DetailsRow label="Memory"><ByteReading resource={resources?.memory} /></DetailsRow>
             <DetailsRow label="Disk"><ByteReading resource={resources?.storage} /></DetailsRow>
           </dl>
-          <p className="border-t border-hairline px-3 py-2 text-xs text-muted-foreground">
+          <p className="border-t border-hairline px-3 py-2 text-support text-muted-foreground">
             {resources ? `Sampled at ${new Date(resources.observedAt).toLocaleTimeString()} · Refreshes every 10 seconds` : "Live resources are unavailable"}
           </p>
         </section>
@@ -157,7 +157,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
         </div>
         {logError && <p role="alert">Could not open the provisioning log. Try again.</p>}
         {copy && <p role="status">{copy.message}</p>}
-        {copy?.failed && copy.text && <textarea aria-label="Text to copy" readOnly value={copy.text} onFocus={(event) => event.currentTarget.select()} className="w-full text-xs" />}
+        {copy?.failed && copy.text && <textarea aria-label="Text to copy" readOnly value={copy.text} onFocus={(event) => event.currentTarget.select()} className="w-full text-body" />}
       </>}
     </section>
   );
@@ -174,7 +174,7 @@ function WorkspaceDetailsControl({ item }: { item: CloudWorkspaceListItem }) {
   const [restart, setRestart] = useState(false);
   return <>
     {workspaceRestarting(item) && <span role="status" title="TerminalX will try to reattach open tabs when the VM is back." data-testid="cloud-workspace-restarting"
-      className="flex shrink-0 items-center gap-1 rounded-[6px] bg-veil-raised px-1.5 py-0.5 text-xs text-muted-foreground">
+      className="flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-support text-muted-foreground">
       <ProcessingMark tone="current" decorative className="size-3" /> Restarting
     </span>}
     <Popover.Root open={open} onOpenChange={setOpen}>

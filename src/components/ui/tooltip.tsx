@@ -81,7 +81,7 @@ export const TooltipContent = React.forwardRef<
       // Only the first tooltip fades in; the next one, a moment later on a neighbour, is simply there. No animation may
       // start as it closes: the tooltip would stay for it, and as the topmost layer take the Escape meant for a dialog.
       className={cn(
-        "z-(--z-tooltip) flex items-center gap-2 rounded-[9px] bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-elevated hairline data-[state=delayed-open]:animate-fade-in has-[>[data-slot=kbd]:first-child]:pl-1.5 has-[>[data-slot=kbd]]:pr-1.5",
+        "z-(--z-tooltip) flex items-center gap-2 rounded-md bg-popover px-2.5 py-1.5 text-body text-popover-foreground shadow-elevated hairline data-[state=delayed-open]:animate-fade-in has-[>[data-slot=kbd]:first-child]:pl-1.5 has-[>[data-slot=kbd]]:pr-1.5",
         className,
       )}
       {...props}
@@ -97,7 +97,7 @@ export function Kbd({ className, children }: { className?: string; children: Rea
     <kbd
       data-slot="kbd"
       className={cn(
-        "inline-flex h-5 min-w-5 items-center justify-center rounded-[6px] bg-(--control) px-1 font-sans text-2xs font-medium text-muted-foreground",
+        "inline-flex h-5 min-w-5 items-center justify-center rounded-sm bg-(--control) px-1 font-sans text-support font-medium text-muted-foreground",
         className,
       )}
     >

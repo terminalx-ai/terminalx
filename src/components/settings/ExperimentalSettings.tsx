@@ -358,7 +358,7 @@ export function ExperimentalTab() {
   return (
     <div className="flex flex-col gap-6" data-testid="experimental-settings">
       {/* At the top: the switch it is about may be out of view. */}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
       <SettingsCardGroup title="More agents">
         <RegisteredSetting setting="experimental.customAgents"
           control={<Switch aria-label="Custom ACP agents" checked={customAgents ?? false} disabled={customAgents === null} onCheckedChange={(on) => void changeCustomAgents(on)} />}
@@ -381,7 +381,7 @@ export function ExperimentalTab() {
         <RegisteredSetting setting="experimental.localVmTasks"
           control={<Switch aria-label="Local VM tasks" checked={!vmOff && (localVmTasks ?? false)} disabled={!!vmOff || localVmTasks === null} onCheckedChange={(on) => void changeLocalVmTasks(on)} />}
         />
-        {vmOff && <p data-testid="experimental-unsupported-note" className="px-4 py-2.5 text-xs leading-relaxed text-muted-foreground">{vmOff}</p>}
+        {vmOff && <p data-testid="experimental-unsupported-note" className="px-4 py-2.5 text-support leading-relaxed text-muted-foreground">{vmOff}</p>}
       </SettingsCardGroup>
       <SettingsCardGroup title="Projects and code">
         <RegisteredSetting setting="experimental.worktreeFromRemoteMain"

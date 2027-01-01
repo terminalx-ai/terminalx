@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import type { ReactNode } from "react";
 import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Check } from "lucide-react-native";
@@ -66,11 +67,11 @@ const styles = StyleSheet.create({
   footer: { paddingHorizontal: 16, paddingTop: 12, gap: 10, borderTopWidth: StyleSheet.hairlineWidth },
   header: { alignItems: "center", maxWidth: 220 },
   headerTitle: { fontSize: 17, fontWeight: "600" },
-  headerSub: { fontSize: 12, lineHeight: 16 },
-  lead: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
-  help: { fontSize: 13, lineHeight: 18, marginHorizontal: 4, marginTop: -6 },
+  headerSub: { ...typography.support },
+  lead: { ...typography.body, marginHorizontal: 4 },
+  help: { ...typography.body, marginHorizontal: 4, marginTop: -6 },
   choices: { padding: 6, gap: 4 },
   choice: { minHeight: 48, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, flexDirection: "row", alignItems: "center", gap: 10 },
-  choiceLabel: { fontSize: 15, fontWeight: "600" },
-  choiceDetail: { fontSize: 13, lineHeight: 18 },
+  choiceLabel: { ...typography.body, fontWeight: "600" },
+  choiceDetail: { ...typography.support },
 });

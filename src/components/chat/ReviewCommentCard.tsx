@@ -44,7 +44,7 @@ export function ReviewAnswerCard({ call, answer, linkContext }: { call: ToolCall
       targetTitle={location}
       fact={state === "failed" ? firstLine(call.result?.text) : undefined}
     >
-      {state !== "failed" && <p className="max-w-[70ch] text-sm whitespace-pre-wrap text-foreground wrap-anywhere select-text">{answer.text}</p>}
+      {state !== "failed" && <p className="max-w-[70ch] text-body whitespace-pre-wrap text-foreground wrap-anywhere select-text">{answer.text}</p>}
     </ToolStep>
   );
 }
@@ -69,10 +69,10 @@ export function ReviewCommentCard({ call, comment, linkContext }: { call: ToolCa
       fact={state === "failed" ? firstLine(call.result?.text) : comment.author.name}
     >
       {/* A comment that was not saved is not shown as if it were. */}
-      {state !== "failed" && <p className="max-w-[70ch] text-sm whitespace-pre-wrap text-foreground wrap-anywhere select-text">{comment.note}</p>}
+      {state !== "failed" && <p className="max-w-[70ch] text-body whitespace-pre-wrap text-foreground wrap-anywhere select-text">{comment.note}</p>}
       {comment.lineText && (
         <Fold label={`Quoted lines${truncated ? ` (preview of ${count} ${count === 1 ? "line" : "lines"})` : ""}`} lazy className="mt-1">
-          <pre className="tx-quiet max-h-48 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere select-text">{quote}</pre>
+          <pre className="tx-quiet max-h-48 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-code whitespace-pre-wrap text-muted-foreground wrap-anywhere select-text">{quote}</pre>
         </Fold>
       )}
     </ToolStep>

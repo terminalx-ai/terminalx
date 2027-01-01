@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
@@ -258,9 +259,9 @@ function AgentsListBody({
 const styles = StyleSheet.create({
   orgRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   orgChip: { minHeight: 38, justifyContent: "center", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, maxWidth: "100%" },
-  orgText: { fontSize: 15, fontWeight: "500" },
+  orgText: { ...typography.body, fontWeight: "500" },
   actions: { gap: 8 },
   agentRow: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, gap: 3 },
   agentTitle: { fontSize: 16, lineHeight: 21, fontWeight: "600" },
-  meta: { fontSize: 13, lineHeight: 18 },
+  meta: { ...typography.support },
 });

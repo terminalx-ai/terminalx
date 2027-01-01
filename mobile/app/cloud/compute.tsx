@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { StyleSheet, Text, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { CloudOff, ServerOff } from "lucide-react-native";
@@ -99,8 +100,8 @@ function Providers({ catalog, orgId }: { catalog: CloudCatalog; orgId: string })
 }
 
 const styles = StyleSheet.create({
-  intro: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
-  help: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  intro: { ...typography.body, marginHorizontal: 4 },
+  help: { ...typography.body, marginHorizontal: 4 },
   retry: { paddingHorizontal: 8 },
   placeholder: { minHeight: 76, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14 },
   placeholderMark: { width: 32, height: 32, borderRadius: 10 },

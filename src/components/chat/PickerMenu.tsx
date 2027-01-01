@@ -87,9 +87,9 @@ export function PickerMenu({
         !embedded && "absolute bottom-full left-0 right-0 z-30 mb-2 rounded-xl border-[0.5px] border-hairline bg-popover shadow-[var(--shadow-elevated),inset_0_0_0_0.5px_var(--card-edge,transparent)] animate-fade-in",
       )}
     >
-      {!hasGroups && <div className="px-2 py-1 text-xs font-medium text-faint">{title}</div>}
+      {!hasGroups && <div className="px-2 py-1 text-body font-medium text-faint">{title}</div>}
       {items.length === 0 && (
-        emptyContent ?? <div className="px-2 py-2 text-xs text-muted-foreground">{empty}</div>
+        emptyContent ?? <div className="px-2 py-2 text-support text-muted-foreground">{empty}</div>
       )}
       {items.map((it, i) => {
         const groupLabel = it.group ?? it.section;
@@ -103,7 +103,7 @@ export function PickerMenu({
                 data-picker-group={it.group}
                 data-testid={it.section ? "picker-section" : undefined}
                 className={cn(
-                  "px-2 py-1 text-xs font-medium text-faint",
+                  "px-2 py-1 text-body font-medium text-faint",
                   i > 0 && "mt-1 border-t border-hairline pt-2",
                   it.groupIcon && "flex items-center gap-1.5",
                 )}
@@ -123,7 +123,7 @@ export function PickerMenu({
                 onPick(it);
               }}
               className={cn(
-                "flex cursor-default items-center gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors",
+                "flex cursor-default items-center gap-2 rounded-lg px-2 py-1.5 text-body transition-colors",
                 i === highlighted ? "bg-veil-strong text-foreground" : "text-foreground/90",
               )}
             >
@@ -131,21 +131,21 @@ export function PickerMenu({
               {it.stacked ? (
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-medium"><Highlighted text={it.label} query={highlight} /></span>
-                  {it.detail && <span className="truncate text-2xs text-muted-foreground"><Highlighted text={it.detail} query={highlight} /></span>}
+                  {it.detail && <span className="truncate text-support text-muted-foreground"><Highlighted text={it.detail} query={highlight} /></span>}
                 </span>
               ) : (
                 <>
                   <span className="min-w-0 shrink-0 truncate font-medium"><Highlighted text={it.label} query={highlight} /></span>
-                  {it.detail && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground"><Highlighted text={it.detail} query={highlight} /></span>}
+                  {it.detail && <span className="min-w-0 flex-1 truncate text-support text-muted-foreground"><Highlighted text={it.detail} query={highlight} /></span>}
                 </>
               )}
               {it.badge && (
-                <span className="ml-auto shrink-0 rounded bg-veil px-1.5 py-0.5 text-2xs text-muted-foreground">
+                <span className="ml-auto shrink-0 rounded bg-veil px-1.5 py-0.5 text-support text-muted-foreground">
                   {it.badge}
                 </span>
               )}
               {it.hint && (
-                <span className={cn("max-w-[35%] shrink-0 truncate font-mono text-2xs text-faint", !it.badge && "ml-auto pl-3")}>
+                <span className={cn("max-w-[35%] shrink-0 truncate font-mono text-support text-faint", !it.badge && "ml-auto pl-3")}>
                   {it.hint}
                 </span>
               )}
@@ -154,12 +154,12 @@ export function PickerMenu({
         );
       })}
       {footer && (
-        <div className="mt-1 flex flex-wrap gap-x-4 border-t border-hairline px-2 pt-1.5 pb-0.5 text-2xs text-faint" data-testid="picker-footer">
+        <div className="mt-1 flex flex-wrap gap-x-4 border-t border-hairline px-2 pt-1.5 pb-0.5 text-support text-faint" data-testid="picker-footer">
           {footer}
         </div>
       )}
       {note && (
-        <div className="px-2 py-1.5 text-2xs text-muted-foreground" data-testid="picker-note">
+        <div className="px-2 py-1.5 text-support text-muted-foreground" data-testid="picker-note">
           {note}
         </div>
       )}

@@ -2,6 +2,7 @@
  * Branch vs Base summary card & Commit Log list (`git.log` + `git.changesBetween`,
  * PRO-627 / Superdesign 27.03).
  */
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";
 import { ChevronDown, ChevronRight, FileDiff, GitCommitHorizontal, GitCompare } from "lucide-react-native";
@@ -390,8 +391,8 @@ const styles = StyleSheet.create({
   },
   summaryLeft: { flexDirection: "row", alignItems: "center", gap: 9, flex: 1, minWidth: 0 },
   summaryTextWrap: { flex: 1, minWidth: 0 },
-  summaryTitle: { fontSize: 13, fontWeight: "600" },
-  summarySubtitle: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"], marginTop: 1 },
+  summaryTitle: { ...typography.support, fontWeight: "600" },
+  summarySubtitle: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"], marginTop: 1 },
   statBadges: { flexDirection: "row", alignItems: "center", gap: 5 },
   statPill: {
     fontSize: 12,
@@ -404,26 +405,26 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 4 },
-  sectionEyebrow: { fontSize: 15, fontWeight: "600" },
-  repoMono: { fontSize: 12, fontFamily: MONO_FONT },
+  sectionEyebrow: { ...typography.body, fontWeight: "600" },
+  repoMono: { ...typography.code, fontFamily: MONO_FONT },
   list: { gap: 10 },
   commitCard: { borderRadius: 14, borderWidth: 1, overflow: "hidden" },
   commitHeaderPress: { padding: 14, gap: 6 },
   commitTopRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   commitMetaLeft: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 },
   shaPill: {  },
-  shaText: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "600" },
-  authorMeta: { fontSize: 12, flexShrink: 1 },
+  shaText: { ...typography.code, fontFamily: MONO_FONT, fontWeight: "600" },
+  authorMeta: { ...typography.support, flexShrink: 1 },
   commitSubject: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
   commitStatsRow: { flexDirection: "row", alignItems: "center", gap: 7, marginTop: 2 },
-  commitFileCount: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  commitFileCount: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   expandedBody: {
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     paddingVertical: 10,
     gap: 8,
   },
-  detailState: { fontSize: 13 },
+  detailState: { ...typography.support },
   commitFileRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -431,10 +432,10 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 3,
   },
-  commitFilePath: { flex: 1, fontSize: 12, fontFamily: MONO_FONT },
-  commitFileStats: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  commitFilePath: { flex: 1, ...typography.code, fontFamily: MONO_FONT },
+  commitFileStats: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   imageTag: {  },
-  imageTagText: { fontSize: 12, fontWeight: "600" },
+  imageTagText: { ...typography.support, fontWeight: "600" },
   inspectButton: {
     marginTop: 4,
     minHeight: 38,
@@ -445,7 +446,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 12,
   },
-  inspectButtonText: { fontSize: 13, fontWeight: "600" },
+  inspectButtonText: { ...typography.body, fontWeight: "600" },
   loadMoreButton: {
     minHeight: 40,
     borderRadius: 12,
@@ -453,7 +454,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  loadMoreText: { fontSize: 13, fontWeight: "600" },
+  loadMoreText: { ...typography.body, fontWeight: "600" },
   stateBox: { padding: 24, alignItems: "center", gap: 8 },
-  stateText: { fontSize: 15, textAlign: "center" },
+  stateText: { ...typography.body, textAlign: "center" },
 });

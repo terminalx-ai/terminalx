@@ -100,7 +100,7 @@ export function InlineTabTitleInput({
         if (!readyRef.current) return;
         cancel();
       }}
-      className="h-6 min-w-0 flex-1 rounded bg-well px-1.5 text-xs text-foreground outline-none ring-1 ring-ring"
+      className="h-6 min-w-0 flex-1 rounded bg-well px-1.5 text-dense text-foreground outline-none ring-1 ring-ring"
     />
   );
 }
@@ -115,7 +115,7 @@ export function InlineTabRenameHint({ generatedTitle }: { generatedTitle: string
       role="status"
       data-testid="inline-tab-rename-hint"
       onMouseDown={(event) => event.preventDefault()}
-      className="flex w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1 bg-veil/60 px-3 py-1 text-xs text-muted-foreground"
+      className="flex w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1 bg-veil/60 px-3 py-1 text-support text-muted-foreground"
     >
       <span className="inline-flex items-center gap-1">
         <Kbd>↵</Kbd>

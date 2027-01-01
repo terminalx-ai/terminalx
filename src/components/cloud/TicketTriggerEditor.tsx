@@ -33,7 +33,7 @@ export function TicketTriggerEditor({ value, repositories, error, onChange }: {
   const others = value.filters.map((filter, at) => ({ filter, at })).filter(({ at }) => at !== labelAt);
 
   return (
-    <fieldset className="flex min-w-0 flex-col gap-3 text-xs" aria-label="Ticket trigger">
+    <fieldset className="flex min-w-0 flex-col gap-3 text-body" aria-label="Ticket trigger">
       <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2">
         <div className={AUTOMATION_LABEL}>
           <span>Repository</span>
@@ -53,26 +53,26 @@ export function TicketTriggerEditor({ value, repositories, error, onChange }: {
           />
         </label>
       </div>
-      <p id={`${id}-rule`} className="text-xs leading-relaxed text-muted-foreground">{TICKET_LABEL_RULE}</p>
+      <p id={`${id}-rule`} className="text-support leading-relaxed text-muted-foreground">{TICKET_LABEL_RULE}</p>
 
       <div className="flex flex-col gap-2 border-t border-hairline pt-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-medium text-foreground">More filters</span>
+          <span className="text-body font-medium text-foreground">More filters</span>
           <Button type="button" size="xs" variant="secondary" disabled={value.filters.length >= MAX_FILTERS}
             onClick={() => setFilters([...(labelAt < 0 ? withLabel(value.filters, "") : value.filters), { field: "label", operator: "is-not", value: "" }])}>
             <Plus /> Add filter
           </Button>
         </div>
-        {others.length > 0 && <p className="text-xs leading-relaxed text-muted-foreground">All of them must match as well. Upper and lower case do not matter.</p>}
+        {others.length > 0 && <p className="text-support leading-relaxed text-muted-foreground">All of them must match as well. Upper and lower case do not matter.</p>}
         {others.map(({ filter, at }, row) => (
           <div key={at} className="grid grid-cols-1 gap-1.5 @[440px]:grid-cols-[minmax(0,7.5rem)_minmax(0,5.5rem)_minmax(0,1fr)_auto] @[440px]:items-center">
-            <OnyxSelect aria-label={`Filter ${row + 1} field`} className="h-8 text-xs" value={filter.field}
+            <OnyxSelect aria-label={`Filter ${row + 1} field`} className="h-8 text-body" value={filter.field}
               onValueChange={(field) => change(at, { field: field as CloudScheduleGithubFilter["field"] })}
               options={withSaved([{ value: "label", label: "Label" }, { value: "author", label: "Author" }], filter.field)} />
-            <OnyxSelect aria-label={`Filter ${row + 1} operator`} className="h-8 text-xs" value={filter.operator}
+            <OnyxSelect aria-label={`Filter ${row + 1} operator`} className="h-8 text-body" value={filter.operator}
               onValueChange={(operator) => change(at, { operator: operator as CloudScheduleGithubFilter["operator"] })}
               options={[{ value: "is", label: "is" }, { value: "is-not", label: "is not" }]} />
-            <input aria-label={`Filter ${row + 1} value`} className={cn(AUTOMATION_INPUT, "h-8 text-xs")} maxLength={255} placeholder="Value" value={filter.value}
+            <input aria-label={`Filter ${row + 1} value`} className={cn(AUTOMATION_INPUT, "h-8 text-body")} maxLength={255} placeholder="Value" value={filter.value}
               onChange={(event) => change(at, { value: event.target.value })} />
             <Button type="button" size="xs" variant="ghost" className="justify-self-end hover:text-destructive" aria-label={`Remove filter ${row + 1}`}
               onClick={() => setFilters(value.filters.filter((_, index) => index !== at))}>
@@ -82,7 +82,7 @@ export function TicketTriggerEditor({ value, repositories, error, onChange }: {
         ))}
       </div>
 
-      {error && <p role="status" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="status" className="text-body text-destructive">{error}</p>}
     </fieldset>
   );
 }

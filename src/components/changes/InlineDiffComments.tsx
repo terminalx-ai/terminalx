@@ -192,7 +192,7 @@ const LineRangeGutterButtonInner = memo(function LineRangeGutterButtonInner({
         }
       }}
       className={cn(
-        "grid size-4 shrink-0 place-items-center rounded text-xs outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
+        "grid size-4 shrink-0 place-items-center rounded text-dense outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
         !reducedMotion && "transition-[opacity,background-color,color,transform] duration-100",
         selected
           ? "bg-accent text-accent-foreground opacity-100 shadow-button"
@@ -263,7 +263,7 @@ export function InlineCommentComposer({
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-1.5 text-support text-muted-foreground">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="shrink-0 font-medium text-foreground tabular-nums">
             {formatLineRangeLabel(range)}
@@ -272,7 +272,7 @@ export function InlineCommentComposer({
             {range.filePath}
           </span>
           {range.side === "old" && (
-            <span className="shrink-0 rounded-[8px] bg-destructive/12 px-1.5 py-0.5 font-mono text-xs text-destructive">
+            <span className="shrink-0 rounded-md bg-destructive/12 px-1.5 py-0.5 font-mono text-dense text-destructive">
               before
             </span>
           )}
@@ -289,7 +289,7 @@ export function InlineCommentComposer({
 
       <div className="p-2.5">
         {codeExcerpt && (
-          <pre className="tx-quiet mb-2 max-h-24 overflow-auto rounded-md border-l-2 border-l-accent/60 px-2.5 py-1.5 font-mono text-xs text-muted-foreground scrollbar-thin">
+          <pre className="tx-quiet mb-2 max-h-24 overflow-auto rounded-md border-l-2 border-l-accent/60 px-2.5 py-1.5 font-mono text-dense text-muted-foreground scrollbar-thin">
             {codeExcerpt}
           </pre>
         )}
@@ -310,14 +310,14 @@ export function InlineCommentComposer({
               handleSubmit();
             }
           }}
-          className="w-full resize-y rounded-md border border-hairline bg-well px-2.5 py-1.5 text-xs leading-relaxed text-foreground placeholder:text-faint outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+          className="w-full resize-y rounded-md border border-hairline bg-well px-2.5 py-1.5 text-dense leading-relaxed text-foreground placeholder:text-faint outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
         />
 
         <div className="mt-2 flex items-center justify-between gap-2">
-          <span className="hidden text-xs text-faint @[460px]:inline">
-            <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-xs">⌘/Ctrl+↵</kbd>{" "}
+          <span className="hidden text-support text-faint @[460px]:inline">
+            <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-dense">⌘/Ctrl+↵</kbd>{" "}
             save ·{" "}
-            <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-xs">Esc</kbd>{" "}
+            <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-dense">Esc</kbd>{" "}
             cancel
           </span>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -386,7 +386,7 @@ export function InlineCommentThreadCard({
     <article
       data-testid={`inline-comment-card-${comment.id}`}
       className={cn(
-        "group/comment mx-3 my-2 overflow-hidden rounded-xl border border-l-2 font-sans text-xs",
+        "group/comment mx-3 my-2 overflow-hidden rounded-xl border border-l-2 font-sans text-dense",
         comment.resolved
           ? "border-hairline border-l-add/60 bg-well/55 opacity-80"
           : comment.sentAt !== undefined
@@ -395,7 +395,7 @@ export function InlineCommentThreadCard({
         className,
       )}
     >
-      <div className="flex items-center gap-1.5 border-b border-hairline px-2.5 py-1.5 text-xs text-muted-foreground">
+      <div className="flex items-center gap-1.5 border-b border-hairline px-2.5 py-1.5 text-support text-muted-foreground">
         <span className="shrink-0 font-medium text-foreground tabular-nums">
           {formatLineRangeLabel(comment)}
         </span>
@@ -445,12 +445,12 @@ export function InlineCommentThreadCard({
 
       <div className="px-2.5 py-2">
         {comment.codeExcerpt && (
-          <pre className="tx-quiet mb-1.5 max-h-20 overflow-auto rounded-md px-2 py-1 font-mono text-xs text-muted-foreground scrollbar-thin">
+          <pre className="tx-quiet mb-1.5 max-h-20 overflow-auto rounded-md px-2 py-1 font-mono text-dense text-muted-foreground scrollbar-thin">
             {comment.codeExcerpt}
           </pre>
         )}
 
-        <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
+        <p className="whitespace-pre-wrap text-dense leading-relaxed text-foreground">
           {comment.body}
         </p>
       </div>
@@ -510,7 +510,7 @@ export function PendingReviewCommentsBar({
     <div
       data-testid="pending-review-comments-bar"
       className={cn(
-        "flex shrink-0 flex-wrap items-center gap-2 bg-background px-3 py-2 text-xs",
+        "flex shrink-0 flex-wrap items-center gap-2 bg-background px-3 py-2 text-dense",
         className,
       )}
     >
@@ -521,7 +521,7 @@ export function PendingReviewCommentsBar({
           </span>
         </span>
         {pendingFiles > 1 && (
-          <span className="hidden text-xs text-muted-foreground tabular-nums @[460px]:inline">
+          <span className="hidden text-support text-muted-foreground tabular-nums @[460px]:inline">
             across {pendingFiles} files
           </span>
         )}

@@ -54,8 +54,8 @@ function PairPhoneDialog() {
       }}
     >
       <DialogContent width="max-w-[440px]" className="p-6">
-        <DialogTitle className="pr-7 text-base font-semibold tracking-tight">{pending?.fromAccount ? "Let this phone in?" : pending ? "Is this your phone?" : "Pair a phone"}</DialogTitle>
-        <DialogDescription className="mt-1 text-sm text-muted-foreground">
+        <DialogTitle className="pr-7 text-heading">{pending?.fromAccount ? "Let this phone in?" : pending ? "Is this your phone?" : "Pair a phone"}</DialogTitle>
+        <DialogDescription className="mt-1 text-body text-muted-foreground">
           {pending?.fromAccount
             ? `It is signed in to your account and wants to use ${thisComputer}.`
             : pending
@@ -130,9 +130,9 @@ function PairPhoneBody() {
             options={MODE_OPTIONS}
             disabled={pairing.busy}
           />
-          <p className="mt-2 text-xs text-muted-foreground">{MODE_COPY[mode]}</p>
+          <p className="mt-2 text-support text-muted-foreground">{MODE_COPY[mode]}</p>
           <label className="mt-3 flex items-center gap-3">
-            <span className="text-sm">Keep {thisComputer} awake while a phone is connected{!isMac && <span className="block text-xs text-muted-foreground">Available on macOS only.</span>}</span>
+            <span className="text-body">Keep {thisComputer} awake while a phone is connected{!isMac && <span className="block text-support text-muted-foreground">Available on macOS only.</span>}</span>
             <Switch
               className="ml-auto"
               aria-label={`Keep ${thisComputer} awake while a phone is connected`}
@@ -156,10 +156,10 @@ function PairPhoneBody() {
 function RemoteControlStep({ pending, error }: { pending: boolean; error: string | null }) {
   return (
     <div className="mt-5 flex flex-col gap-4" data-testid="pairing-remote-control">
-      <p className="text-sm text-foreground">Turn on remote control and the code to scan appears here. A phone you approve can then read and drive every session on {thisComputer}. The connection is end-to-end encrypted.</p>
+      <p className="text-body text-foreground">Turn on remote control and the code to scan appears here. A phone you approve can then read and drive every session on {thisComputer}. The connection is end-to-end encrypted.</p>
       {error && <Notice tone="failed" title="Remote control is still off">{error}</Notice>}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <span className="me-auto text-xs text-muted-foreground">You can turn it off in Settings → Devices.</span>
+        <span className="me-auto text-support text-muted-foreground">You can turn it off in Settings → Devices.</span>
         <Button variant="accent" busy={pending} onClick={() => void setRemoteControl(true)}>Turn on remote control</Button>
       </div>
     </div>
@@ -256,7 +256,7 @@ function CodeColumn({ mode, signedIn, canGenerate }: { mode: PairingConnectionMo
               : ""}
       </span>
       {showing ? (
-        <div className="flex flex-wrap items-center justify-center gap-1 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-center gap-1 text-support text-muted-foreground">
           <span className="me-1 tabular-nums">Expires in {minutesSeconds(remaining)}</span>
           <Button variant="ghost" size="xs" onClick={() => void copyCode()}>
             <CopySwap copied={copied} /> {copied ? "Copied" : "Copy code"}
@@ -269,14 +269,14 @@ function CodeColumn({ mode, signedIn, canGenerate }: { mode: PairingConnectionMo
         <Button variant="accent" onClick={() => void generatePairing(mode)}>Generate a new code</Button>
       )}
       {showing && offer.connectionMode === "automatic" && !offer.directAvailable && (
-        <p className="text-center text-xs text-muted-foreground">Nearby connections are unavailable right now. This code works through Relay.</p>
+        <p className="text-center text-support text-muted-foreground">Nearby connections are unavailable right now. This code works through Relay.</p>
       )}
     </div>
   );
 }
 
 function EmptyCode({ expired, busy, error, mode, signedIn }: { expired: boolean; busy: boolean; error: string | null; mode: PairingConnectionMode; signedIn: boolean }) {
-  if (error) return <p role="alert" className="text-xs text-destructive">{error}</p>;
+  if (error) return <p role="alert" className="text-body text-destructive">{error}</p>;
   if (busy) return <ProcessingMark label="Making a code" className="size-5 text-muted-foreground" />;
   const [title, detail] = expired
     ? ["This code has expired", "It can no longer be scanned."]
@@ -287,8 +287,8 @@ function EmptyCode({ expired, busy, error, mode, signedIn }: { expired: boolean;
         : ["No code yet", "Generate a code to pair a phone."];
   return (
     <div className="grid gap-1">
-      <div className="text-xs font-medium">{title}</div>
-      <div className="text-xs leading-4 text-muted-foreground">{detail}</div>
+      <div className="text-body font-medium">{title}</div>
+      <div className="text-support leading-4 text-muted-foreground">{detail}</div>
     </div>
   );
 }
@@ -302,14 +302,14 @@ function ApprovalPrompt({ request, error }: { request: PairingApprovalRequest; e
   return (
     <section role="group" aria-label="Approve this phone" data-testid="pairing-approval" className="mt-5 flex flex-col gap-4">
       <FingerprintBox fingerprint={request.fingerprint} caption={`Does ${name} show these same characters?`} />
-      <p className="text-xs text-muted-foreground">
+      <p className="text-support text-muted-foreground">
         {request.fromAccount
           ? "If it shows no fingerprint, or you don’t know this phone, decline. Somebody else may be signed in to your account."
           : "If they differ, decline. Another phone may have scanned the code."}
       </p>
       {error && <Notice tone="failed">{error}</Notice>}
       <div className="flex flex-wrap items-center gap-2">
-        <span className="me-auto text-xs text-faint tabular-nums">
+        <span className="me-auto text-support text-faint tabular-nums">
           {request.fromAccount ? "Came" : "Scanned"} {pathLabel(request.transport)} · declines in {minutesSeconds(remaining)}
         </span>
         <Button autoFocus={request.fromAccount} variant="secondary" disabled={pairing.busy} onClick={() => void declinePairing(request.requestId)}>

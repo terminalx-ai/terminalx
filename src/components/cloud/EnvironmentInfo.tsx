@@ -80,11 +80,11 @@ function EnvironmentInfoReport({ client, state, workspaceName, trigger, children
   return (
     <Popover modal={false} open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger ?? <Button size="sm" variant="ghost">Environment info</Button>}</PopoverTrigger>
-      <PopoverContent align="end" sideOffset={6} label="Environment info" className="max-h-[70vh] text-sm">
-          {client && <p className="mt-1 break-words text-xs text-muted-foreground">
+      <PopoverContent align="end" sideOffset={6} label="Environment info" className="max-h-[70vh] text-body">
+          {client && <p className="mt-1 break-words text-support text-muted-foreground">
             {workspaceName ? <>Versions reported by the runtime of <strong>{workspaceName}</strong>.</> : "Versions reported by this VM’s runtime."}
           </p>}
-          <div role="status" className="my-2 text-xs text-muted-foreground">
+          <div role="status" className="my-2 text-support text-muted-foreground">
             {!client ? "No matching VM with tool reporting is connected." : !connected ? "Connect to the running VM to read its tools." : !manager ? "Only VM managers can read installed tools." : !readable ? "VM access is unavailable." : !supported ? "This runtime does not support environment reports." : loading ? "Reading installed tools…" : failed ? "Could not read installed tools. Try again." : null}
             {stale && <p>Previous report — may be out of date.</p>}
           </div>
@@ -92,7 +92,7 @@ function EnvironmentInfoReport({ client, state, workspaceName, trigger, children
             {ENVIRONMENT_TOOLS.map(([id, label]) => {
               const tool = current.report.tools.find((entry) => entry.id === id)!;
               const text = tool.status === "installed" ? tool.version : tool.status === "missing" ? "Not found" : tool.status === "timeout" ? "Timed out" : "Unavailable";
-              return <div key={id} className="flex justify-between gap-4"><dt>{label}</dt><dd className="font-mono text-xs">{text}</dd></div>;
+              return <div key={id} className="flex justify-between gap-4"><dt>{label}</dt><dd className="font-mono text-code">{text}</dd></div>;
             })}
           </dl>}
           {children}

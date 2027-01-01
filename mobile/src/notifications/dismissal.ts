@@ -259,6 +259,27 @@ export async function dismissDeliveredNotificationsForSession(
   return dismissed;
 }
 
+/** Takes the notice of a request that was answered on this phone off the screen, with its buttons. Others of its session stay. */
+export async function dismissAnsweredNotice({ hostId, sessionId, tabId, requestId }: import("../data/answered").AnsweredRequest): Promise<void> {
+  if (typeof Notifications.getPresentedNotificationsAsync !== "function" || typeof Notifications.dismissNotificationAsync !== "function") return;
+  const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
+  for (const { request } of presented) {
+    const data = readNativeNotificationData(request);
+    if (!hostId || !hostIdsOverlap([hostId], readNotificationHostIds(data))) continue;
+    if (sessionId === "") {
+      // Bot question answers are keyed by `{ sessionId: "", tabId: botId, requestId: JSON.stringify([number, question]) }`.
+      const botId = readNotificationString(data, "botId");
+      const question = readNotificationString(data, "question");
+      const number = data?.number;
+      if (botId !== tabId || question === null || !Number.isSafeInteger(number) || JSON.stringify([number, question]) !== requestId) continue;
+    } else {
+      if (readNotificationTabId(data) !== tabId) continue;
+      if (readNotificationString(data, "sessionId") !== sessionId || readNotificationString(data, "requestId") !== requestId) continue;
+    }
+    await Notifications.dismissNotificationAsync(request.identifier).catch(() => undefined);
+  }
+}
+
 /**
  * Handles a cross-device acknowledgement (triggered when a session/thread is
  * read or answered on desktop or another mobile device):

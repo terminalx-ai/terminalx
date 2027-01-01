@@ -63,7 +63,7 @@ function rowsOf(file: ConflictFile): Row[] {
 }
 
 function CodeLine({ line, text, className }: { line: number; text: string; className?: string }) {
-  return <div className={cn("flex font-mono text-xs leading-5", className)}>
+  return <div className={cn("flex font-mono text-dense leading-5", className)}>
     <span aria-hidden className="w-12 shrink-0 select-none pr-3 text-right text-faint tabular-nums">{line}</span>
     <span className="min-w-0 whitespace-pre-wrap break-all text-foreground/90">{text || " "}</span>
   </div>;
@@ -72,7 +72,7 @@ function CodeLine({ line, text, className }: { line: number; text: string; class
 function SideBlock({ label, meta, text, at, tone, action }: { label: string; meta: string; text: string; at: number; tone: "ours" | "theirs"; action?: ReactNode }) {
   const body = lines(text);
   return <section aria-label={label}>
-    <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 text-xs">
+    <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 text-dense">
       <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", tone === "ours" ? "bg-info" : "bg-merged")} />
       <span className="font-medium text-foreground">{label}</span>
       <span className="min-w-0 flex-1 truncate text-muted-foreground" title={meta}>{meta}</span>
@@ -80,7 +80,7 @@ function SideBlock({ label, meta, text, at, tone, action }: { label: string; met
     </div>
     <div className={cn("border-l-2 pb-1", tone === "ours" ? "border-info/50 bg-info/6" : "border-merged/50 bg-merged/6")}>
       {body.length ? body.map((text, i) => <CodeLine key={i} line={at + i} text={text} />)
-        : <p className="py-0.5 pl-12 text-xs text-muted-foreground">Nothing here: this side deletes these lines</p>}
+        : <p className="py-0.5 pl-12 text-support text-muted-foreground">Nothing here: this side deletes these lines</p>}
     </div>
   </section>;
 }
@@ -249,15 +249,15 @@ export function ConflictView({ entry, visible, source: given, files: givenFiles 
   return <div className="flex h-full min-h-0 flex-col bg-background" data-testid="conflict-view">
     <header className="flex min-h-11 min-w-0 shrink-0 items-center gap-x-2 px-3 py-1.5">
       {state.kind === "resolved" || canMark ? <Check className="size-3.5 shrink-0 text-success" aria-hidden /> : state.kind !== "gone" && <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />}
-      <span className="min-w-0 shrink truncate font-mono text-xs" title={entry.rel}>{entry.rel}</span>
-      {ready && <span className="min-w-0 flex-1 truncate text-xs text-faint" title={`${ready.file.theirs.branch} into ${ready.file.ours.branch}`}>{ready.file.theirs.branch} into {ready.file.ours.branch}</span>}
+      <span className="min-w-0 shrink truncate font-mono text-dense" title={entry.rel}>{entry.rel}</span>
+      {ready && <span className="min-w-0 flex-1 truncate text-support text-faint" title={`${ready.file.theirs.branch} into ${ready.file.ours.branch}`}>{ready.file.theirs.branch} into {ready.file.ours.branch}</span>}
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {ready && total > 0 && <>
-          <span className="whitespace-nowrap text-xs text-muted-foreground" aria-live="polite">Conflict {Math.min(current, total - 1) + 1} of {total}</span>
+          <span className="whitespace-nowrap text-support text-muted-foreground" aria-live="polite">Conflict {Math.min(current, total - 1) + 1} of {total}</span>
           <WithTooltip label="Previous conflict"><Button variant="ghost" size="icon-xs" aria-label="Previous conflict" disabled={current <= 0} onClick={() => setCurrent((at) => Math.max(0, at - 1))}><ChevronUp /></Button></WithTooltip>
           <WithTooltip label="Next conflict"><Button variant="ghost" size="icon-xs" aria-label="Next conflict" disabled={current >= total - 1} onClick={() => setCurrent((at) => Math.min(total - 1, at + 1))}><ChevronDown /></Button></WithTooltip>
         </>}
-        {canMark && <span className="whitespace-nowrap text-xs text-muted-foreground">No conflicts left</span>}
+        {canMark && <span className="whitespace-nowrap text-support text-muted-foreground">No conflicts left</span>}
         {ready && <Button variant={canMark ? "default" : "secondary"} size="sm" disabled={!canMark || (writing && busy !== "mark")} busy={busy === "mark"}
           title={ready.file.unsupported ? "This file is resolved as a whole, not here." : !canMark ? "Resolve every conflict first." : undefined}
           onClick={() => void markResolved()}>
@@ -291,7 +291,7 @@ export function ConflictView({ entry, visible, source: given, files: givenFiles 
             <Button variant={noAgent ? "secondary" : "default"} size="sm" busy={busy === "agent"} disabled={(writing && busy !== "agent") || !!noAgent} title={noAgent ?? undefined} onClick={() => void combine(hunk)}>
               <Sparkles /> Ask the agent to combine them
             </Button>
-            <span className="min-w-0 basis-60 flex-1 text-xs text-muted-foreground">{noAgent ?? COMBINE_SENDS}</span>
+            <span className="min-w-0 basis-60 flex-1 text-support text-muted-foreground">{noAgent ?? COMBINE_SENDS}</span>
           </div>}
         </div>;
       })())}

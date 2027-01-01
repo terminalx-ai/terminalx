@@ -20,7 +20,7 @@ import {
 } from "@/lib/machineAgentSetup";
 import type { PairedMachine } from "@/types/machines";
 
-export const pageHeading = "text-sm font-medium";
+export const pageHeading = "text-body font-medium";
 /** A part of the page has no box of its own: its rows reach out to the heading's edge by their own padding. */
 export const pageCard = "-mx-3.5 min-w-0";
 
@@ -67,10 +67,10 @@ export function MachinePageAgents({ machine, client, connected, setupGranted }: 
   }, [client, connected, setupGranted, ids, machine.machineId]);
 
   let body;
-  if (!connected) body = <p className="px-3.5 py-3 text-xs text-muted-foreground">Its agents show once {machine.name} is connected.</p>;
-  else if (!snapshot.report && snapshot.error) body = <p role="alert" className="px-3.5 py-3 text-xs text-destructive">Could not read its agents: {snapshot.error}</p>;
-  else if (!snapshot.report) body = <p className="px-3.5 py-3 text-xs text-muted-foreground">Reading its agents…</p>;
-  else if (!rows.length) body = <p className="px-3.5 py-3 text-xs text-muted-foreground">{machine.name} has no agents installed.</p>;
+  if (!connected) body = <p className="px-3.5 py-3 text-support text-muted-foreground">Its agents show once {machine.name} is connected.</p>;
+  else if (!snapshot.report && snapshot.error) body = <p role="alert" className="px-3.5 py-3 text-body text-destructive">Could not read its agents: {snapshot.error}</p>;
+  else if (!snapshot.report) body = <p className="px-3.5 py-3 text-support text-muted-foreground">Reading its agents…</p>;
+  else if (!rows.length) body = <p className="px-3.5 py-3 text-support text-muted-foreground">{machine.name} has no agents installed.</p>;
   else
     body = (
       <ul aria-label={`Agents on ${machine.name}`}>
@@ -97,8 +97,8 @@ function AgentRow({ row, machine, client, owner, setupGranted }: { row: MachineA
       <div className="flex min-h-12 items-center gap-3 px-3.5 py-2">
         <AgentMark id={row.id} decorative className={cn("size-4", row.installed ? "text-muted-foreground" : "text-faint")} />
         <div className="min-w-0 flex-1">
-          <div className={cn("truncate text-sm font-medium", !row.installed && "text-muted-foreground")}>{row.name}</div>
-          <div className="truncate text-xs text-muted-foreground" data-testid="machine-agent-line">
+          <div className={cn("truncate text-body font-medium", !row.installed && "text-muted-foreground")}>{row.name}</div>
+          <div className="truncate text-support text-muted-foreground" data-testid="machine-agent-line">
             {agentRowLine(row, owner)}
           </div>
         </div>
@@ -125,7 +125,7 @@ function SetupRun({ flow, row, machine, client, onRetry }: { flow: MachineSetupF
   return (
     <div className="grid gap-2 px-3.5 pb-3" data-testid="machine-agent-setup" data-phase={flow.phase} data-step={flow.step}>
       {flow.phase === "failed" ? (
-        <div role="alert" data-tone="failed" className="tx-notice rounded-xl px-3 py-2.5 text-xs text-foreground">
+        <div role="alert" data-tone="failed" className="tx-notice rounded-xl px-3 py-2.5 text-body text-foreground">
           <p>{machineProblemText(flow.problem, row.name, machine.name, flow)}</p>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <Button type="button" size="sm" variant="secondary" disabled={!client} onClick={onRetry}>
@@ -137,7 +137,7 @@ function SetupRun({ flow, row, machine, client, onRetry }: { flow: MachineSetupF
           </div>
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 text-support text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1" role="status">
             {flow.phase === "checking"

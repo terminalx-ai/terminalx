@@ -47,7 +47,7 @@ export function StepResultRow({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1 text-left text-xs transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1 text-left text-body transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         {running ? null : failed ? (
           <X aria-hidden className="size-3.5 shrink-0 text-destructive" />
@@ -64,7 +64,7 @@ export function StepResultRow({
         </span>
       </button>
       {open && (
-        <div className="tx-unfold mb-1 ml-7 mr-2 mt-0.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs" data-testid="step-result-details">
+        <div className="tx-unfold mb-1 ml-7 mr-2 mt-0.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-body" data-testid="step-result-details">
           {result.intent && <Fact label="Goal"><LinkedText text={result.intent} context={linkContext} /></Fact>}
           <Fact label="Result">
             {result.error ? (
@@ -147,7 +147,7 @@ export function FoldedJson({
     <div className={cn("min-w-0", className)}>
       <pre
         className={cn(
-          "max-h-[280px] overflow-auto scrollbar-thin rounded-lg tx-quiet px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+          "max-h-[280px] overflow-auto scrollbar-thin rounded-lg tx-quiet px-3 py-2 font-mono text-code leading-relaxed whitespace-pre-wrap select-text",
           failed ? "text-destructive" : "text-muted-foreground",
         )}
         data-testid="folded-json"
@@ -158,7 +158,7 @@ export function FoldedJson({
         <button
           type="button"
           onClick={() => setAll((v) => !v)}
-          className="mt-0.5 rounded px-1 text-xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="mt-0.5 rounded px-1 text-support text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {all ? "Show less" : `Show all ${lines.length} lines`}
         </button>

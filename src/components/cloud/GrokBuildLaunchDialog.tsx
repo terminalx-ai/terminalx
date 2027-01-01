@@ -28,7 +28,7 @@ const DEFAULT_PLATFORMS: readonly GrokBuildPlatformDescriptor[] = [
   { id: "macos", label: "macOS", beta: true, branchSelection: false },
 ];
 
-const FIELD = "tx-field w-full min-w-0 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint";
+const FIELD = "tx-field w-full min-w-0 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint";
 
 function createIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -167,7 +167,7 @@ export function GrokBuildLaunchDialog({
 
         <form className="flex flex-col gap-4" onSubmit={(e) => void handleSubmit(e)}>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="grok-build-prompt-input" className="text-xs font-medium text-foreground">Task</label>
+            <label htmlFor="grok-build-prompt-input" className="text-body font-medium text-foreground">Task</label>
             <textarea
               id="grok-build-prompt-input"
               rows={4}
@@ -177,11 +177,11 @@ export function GrokBuildLaunchDialog({
               className={cn(FIELD, "py-2")}
               data-testid="grok-build-prompt-input"
             />
-            {prompt.trim() && validation.prompt && <p className="text-xs text-destructive">{validation.prompt}</p>}
+            {prompt.trim() && validation.prompt && <p className="text-body text-destructive">{validation.prompt}</p>}
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-foreground">Operating system</span>
+            <span className="text-body font-medium text-foreground">Operating system</span>
             <Segmented
               aria-label="Operating system"
               value={platform}
@@ -191,11 +191,11 @@ export function GrokBuildLaunchDialog({
                 label: <span data-testid={`grok-build-os-${id}`}>{effectivePlatforms.find((item) => item.id === id)?.label ?? grokBuildPlatformLabel(id)}</span>,
               }))}
             />
-            {selectedPlatform.beta && <p className="text-xs text-muted-foreground">{selectedPlatform.label} VMs are in beta.</p>}
+            {selectedPlatform.beta && <p className="text-support text-muted-foreground">{selectedPlatform.label} VMs are in beta.</p>}
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="grok-build-repo-input" className="text-xs font-medium text-foreground">GitHub repository</label>
+            <label htmlFor="grok-build-repo-input" className="text-body font-medium text-foreground">GitHub repository</label>
             {repositories.length > 0 && (
               <OnyxSelect
                 aria-label="Choose a repository of the organization"
@@ -221,12 +221,12 @@ export function GrokBuildLaunchDialog({
               className={cn(FIELD, "h-9")}
               data-testid="grok-build-repo-input"
             />
-            {repository.trim() && validation.repository && <p className="text-xs text-destructive">{validation.repository}</p>}
+            {repository.trim() && validation.repository && <p className="text-body text-destructive">{validation.repository}</p>}
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex min-w-0 flex-col gap-1.5">
-              <label htmlFor="grok-build-branch-input" className="text-xs font-medium text-foreground">
+              <label htmlFor="grok-build-branch-input" className="text-body font-medium text-foreground">
                 Starting branch <span className="font-normal text-muted-foreground">(optional)</span>
               </label>
               <input
@@ -241,15 +241,15 @@ export function GrokBuildLaunchDialog({
                 data-testid="grok-build-branch-input"
               />
               {!branchSupported && (
-                <p id="grok-build-branch-note" className="text-xs text-muted-foreground" data-testid="grok-build-branch-note">
+                <p id="grok-build-branch-note" className="text-support text-muted-foreground" data-testid="grok-build-branch-note">
                   {grokBuildPlatformLabel(platform)} VMs always start from the default branch.
                 </p>
               )}
-              {branchSupported && validation.branch && <p className="text-xs text-destructive">{validation.branch}</p>}
+              {branchSupported && validation.branch && <p className="text-body text-destructive">{validation.branch}</p>}
             </div>
 
             <div className="flex min-w-0 flex-col gap-1.5">
-              <span className="text-xs font-medium text-foreground">Model</span>
+              <span className="text-body font-medium text-foreground">Model</span>
               <OnyxSelect
                 aria-label="Model"
                 data-testid="grok-build-model-select"

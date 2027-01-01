@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -65,11 +66,11 @@ export function OneTimeCode({ code, expiresAt, spent, onExpired, testID }: {
 const styles = StyleSheet.create({
   block: { gap: 10 },
   labelRow: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 8, marginHorizontal: 4, marginBottom: -4 },
-  label: { fontSize: 13, lineHeight: 18 },
+  label: { ...typography.body },
   clock: { fontVariant: ["tabular-nums"] },
   code: { fontSize: 28, fontWeight: "500", letterSpacing: 4.2, textAlign: "center", paddingHorizontal: 8, paddingVertical: 18, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   struck: { textDecorationLine: "line-through" },
-  problem: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  problem: { ...typography.body, marginHorizontal: 4 },
 });
 
 const CODE_MAX_SCALE = maxScaleFor(styles.code.fontSize, HEADING_MAX_POINTS);

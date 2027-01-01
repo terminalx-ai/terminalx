@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Image, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
@@ -850,7 +851,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   block: { padding: 12, gap: 10 },
-  detail: { fontSize: 13, lineHeight: 18 },
+  detail: { ...typography.support },
   note: { paddingHorizontal: 4 },
   input: { minHeight: 40, paddingHorizontal: 2, fontSize: 16 },
   message: { minHeight: 112, paddingTop: 6, textAlignVertical: "top" },
@@ -862,8 +863,8 @@ const styles = StyleSheet.create({
   attachmentThumb: { width: 32, height: 32, borderRadius: 8 },
   attachmentIconBox: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
   attachmentCopy: { maxWidth: 130, gap: 1 },
-  attachmentName: { fontSize: 12, fontWeight: "600" },
-  attachmentSize: { fontSize: 12, fontVariant: ["tabular-nums"] },
+  attachmentName: { ...typography.support, fontWeight: "600" },
+  attachmentSize: { ...typography.support, fontVariant: ["tabular-nums"] },
   mono: { fontFamily: MONO },
   removeChip: { width: 20, height: 20, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   toolbar: {
@@ -886,7 +887,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 5,
   },
-  toolLabel: { fontSize: 13, fontWeight: "500" },
+  toolLabel: { ...typography.body, fontWeight: "500" },
   dictatePill: {
     minHeight: 34,
     paddingHorizontal: 11,
@@ -908,5 +909,5 @@ const styles = StyleSheet.create({
   },
   liveDictationBadge: { flexDirection: "row", alignItems: "center", gap: 5 },
   liveDictationDot: { width: 7, height: 7, borderRadius: 3.5 },
-  liveDictationText: { fontSize: 12, fontWeight: "600" },
+  liveDictationText: { ...typography.support, fontWeight: "600" },
 });

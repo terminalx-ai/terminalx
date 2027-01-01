@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
@@ -34,5 +35,5 @@ const styles = StyleSheet.create({
   page: { padding: 20, gap: 22 },
   section: { gap: 6 },
   title: { fontSize: 17, fontWeight: "600" },
-  body: { fontSize: 15, lineHeight: 22 },
+  body: { ...typography.body },
 });

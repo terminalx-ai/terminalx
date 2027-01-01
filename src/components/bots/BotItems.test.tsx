@@ -121,6 +121,7 @@ function route(command: string, args: Record<string, unknown> = {}) {
 }
 
 beforeEach(async () => {
+  (await import("@/lib/requestAnswers")).resetRequestAnswers();
   items.resetBotItemsForTests();
   mocks.listeners.clear();
   mocks.sessions = [];
@@ -165,11 +166,18 @@ describe("a bot's Home tab (PRO-469, 23.01)", () => {
     expect(screen.getByText(/1 item was saved by a newer TerminalX/)).toBeTruthy();
   });
 
-  it("answers with a choice or with your own words, naming the question answered", async () => {
+  it("does not take another reply while the same answered question is still visible", async () => {
     render(<BotHome bot={atlas} onOpenItem={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: /Approve and start/ }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_item_answer", { id: "b1", number: 14, answer: 1, text: null, question: "q14" }));
     fireEvent.click(screen.getByText("or reply…"));
+    expect(screen.queryByLabelText("Your answer to Atlas")).toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "bot_item_answer")).toHaveLength(1);
+  });
+
+  it("takes a typed answer and names the question answered", async () => {
+    render(<BotHome bot={atlas} onOpenItem={() => {}} />);
+    fireEvent.click(await screen.findByText("or reply…"));
     fireEvent.change(screen.getByLabelText("Your answer to Atlas"), { target: { value: "Only the Mac mini" } });
     fireEvent.click(screen.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_item_answer", { id: "b1", number: 14, answer: null, text: "Only the Mac mini", question: "q14" }));

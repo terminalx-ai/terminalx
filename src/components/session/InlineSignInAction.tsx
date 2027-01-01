@@ -88,7 +88,7 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
       role={isError ? "alert" : "status"}
       data-testid="inline-signin-action"
       aria-label={`Signing in to ${agentName}`}
-      className="tx-quiet mt-2.5 rounded-control px-3.5 py-3 text-xs"
+      className="tx-quiet mt-2.5 rounded-control px-3.5 py-3 text-body"
     >
       <div className="flex items-start gap-2">
         {isWorking && <ProcessingMark decorative className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />}
@@ -112,7 +112,7 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
           <code
             aria-label="Sign-in code"
             data-testid="inline-signin-code"
-            className="tx-quiet max-w-full select-all break-all rounded-control px-3 py-1 font-mono text-sm font-medium tracking-[0.2em] text-foreground"
+            className="tx-quiet max-w-full select-all break-all rounded-control px-3 py-1 font-mono text-code font-medium tracking-[0.2em] text-foreground"
           >
             {started.userCode}
           </code>
@@ -128,7 +128,7 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
           <div className="tx-quiet flex min-w-0 items-center gap-1.5 rounded-control px-2.5 py-1.5">
             <span
               data-testid="inline-signin-url"
-              className="min-w-0 flex-1 select-all truncate font-mono text-2xs text-muted-foreground"
+              className="min-w-0 flex-1 select-all truncate font-mono text-support text-muted-foreground"
               title={started.verificationUrl}
             >
               {started.verificationUrl}
@@ -163,7 +163,7 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
       )}
 
       {openError && (
-        <p role="alert" className="mt-1.5 text-xs text-destructive">
+        <p role="alert" className="mt-1.5 text-body text-destructive">
           {openError}
         </p>
       )}

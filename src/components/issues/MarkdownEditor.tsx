@@ -75,7 +75,7 @@ export function MarkdownEditor({
       aria-controls={`${id}-panel`}
       onClick={() => setPane(which)}
       className={cn(
-        "h-6 rounded-md px-2 text-2xs transition-colors",
+        "h-6 rounded-md px-2 text-support transition-colors",
         pane === which ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
       )}
     >
@@ -84,7 +84,7 @@ export function MarkdownEditor({
   );
 
   return (
-    <div className={cn("flex min-w-0 flex-col rounded-[12px] tx-field", (disabled || readOnly) && "opacity-70", className)}>
+    <div className={cn("flex min-w-0 flex-col rounded-lg tx-field", (disabled || readOnly) && "opacity-70", className)}>
       <div role="tablist" aria-label={`${label} mode`} className="flex items-center gap-0.5 px-1.5 pt-1.5">
         {tab("write", "Write")}
         {tab("preview", "Preview")}
@@ -113,19 +113,19 @@ export function MarkdownEditor({
                 onCancel();
               }
             }}
-            className="block w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-faint scrollbar-thin"
+            className="block w-full resize-none bg-transparent text-body leading-relaxed outline-none placeholder:text-faint scrollbar-thin"
           />
         ) : value.trim() ? (
           <div className="max-h-80 min-h-16 overflow-y-auto scrollbar-thin">
             <Markdown text={value} webLinksOnly remoteImages={false} />
           </div>
         ) : (
-          <div className="min-h-16 text-xs text-faint">Nothing to preview.</div>
+          <div className="min-h-16 text-support text-faint">Nothing to preview.</div>
         )}
       </div>
       {(hint || children) && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-hairline px-2.5 py-1.5">
-          {hint && <span className="min-w-0 flex-1 basis-32 text-2xs text-faint">{hint}</span>}
+          {hint && <span className="min-w-0 flex-1 basis-32 text-support text-faint">{hint}</span>}
           <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">{children}</div>
         </div>
       )}

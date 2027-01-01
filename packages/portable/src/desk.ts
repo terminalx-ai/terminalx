@@ -72,6 +72,8 @@ export interface DeskFacts {
    * nobody is called clear, but it is no fault and not among `unread`.
    */
   off?: readonly string[];
+  /** The computers that nobody asked, by name: the page looks at one computer now, and these are others. No fault either. */
+  unasked?: readonly string[];
 }
 
 export interface DeskWords {
@@ -93,22 +95,24 @@ export const deskReady = (count: number): string | null => (count ? `${deskNumbe
 /**
  * How things stand, in one true sentence. "You are clear" and "Nothing needs you" are only said when every source
  * was read: with one missing the sentence speaks of what is known, and the note names what is not. A computer that is
- * only not connected is told more quietly than a place that should have answered and did not.
+ * only not connected, or was not asked, is told more quietly than a place that should have answered and did not.
  */
-export function deskWords({ needs, ready, loading, unread, off = [] }: DeskFacts): DeskWords {
+export function deskWords({ needs, ready, loading, unread, off = [], unasked = [] }: DeskFacts): DeskWords {
   const count = needs.length;
-  const whole = !loading && unread.length === 0 && off.length === 0;
+  const whole = !loading && unread.length === 0 && off.length === 0 && unasked.length === 0;
   const failed = unread.length ? `Could not look at ${named(unread)}` : null;
   const away = off.length ? `${named(off)} ${off.length === 1 ? "is" : "are"} not connected` : null;
+  const others = unasked.length ? `${named(unasked)} ${unasked.length === 1 ? "was" : "were"} not looked at` : null;
+  const missing = [failed, away, others].filter((said) => said !== null);
   /** What is missing, and what follows from it. */
-  const note = (so: string) => (failed && away ? `${failed}. ${away}. ${so[0]!.toUpperCase()}${so.slice(1)}.` : `${failed ?? away}, so ${so}.`);
-  const more = failed || (away && !loading) ? note("more may wait there") : loading ? "Still looking for more." : null;
+  const note = (so: string) => (missing.length > 1 ? `${missing.join(". ")}. ${so[0]!.toUpperCase()}${so.slice(1)}.` : `${missing[0]}, so ${so}.`);
+  const more = failed || (missing.length && !loading) ? note("more may wait there") : loading ? "Still looking for more." : null;
   const after = deskReady(ready);
   if (!count) {
     if (loading) return { title: null, note: failed ? more : null, ready: after };
     if (whole) return { title: "Nothing needs you", note: null, ready: after };
     if (!failed) return { title: "Nothing needs you so far", note: note("what waits there is not known"), ready: after };
-    return { title: "Nothing needs you, as far as can be seen", note: away ? note("what waits there is not known") : `${failed}. What waits there is not known.`, ready: after };
+    return { title: "Nothing needs you, as far as can be seen", note: missing.length > 1 ? note("what waits there is not known") : `${failed}. What waits there is not known.`, ready: after };
   }
   const answers = needs.every((kind) => kind !== "stopped");
   const things = answers ? (count === 1 ? "answer" : "answers") : count === 1 ? "thing" : "things";

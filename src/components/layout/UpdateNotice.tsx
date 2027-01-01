@@ -28,7 +28,7 @@ export function UpdateButton({ compact = false }: { compact?: boolean } = {}) {
       );
     }
     return (
-      <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground" role="status">
+      <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-support text-muted-foreground" role="status">
         <ProcessingMark tone="current" decorative className="size-3.5" /> {state.pct}%
       </span>
     );
@@ -105,7 +105,7 @@ function UpdateChoiceCard({ state }: { state: Extract<UpdateState, { kind: "choo
           <DialogTitle>Update to TerminalX {update.version}</DialogTitle>
           <DialogDescription>{work.length === 1 ? "This is still running. It can go on through the update." : "These are still running. They can go on through the update."}</DialogDescription>
         </DialogHeader>
-        <ul className="max-h-40 space-y-1 overflow-y-auto text-sm text-foreground scrollbar-thin">
+        <ul className="max-h-40 space-y-1 overflow-y-auto text-body text-foreground scrollbar-thin">
           {work.map((item, index) => (
             <li key={index} className="flex min-w-0 items-baseline gap-2.5">
               <span aria-hidden className="size-1.5 shrink-0 -translate-y-px rounded-full bg-info" />
@@ -114,7 +114,7 @@ function UpdateChoiceCard({ state }: { state: Extract<UpdateState, { kind: "choo
           ))}
         </ul>
         <Facts
-          className="mt-4 text-xs"
+          className="mt-4 text-body"
           facts={[
             { label: "Keep running", value: "The app updates now. The runtime under this work updates by itself once the work ends." },
             { label: "Stop it", value: "Everything updates now. What was cut short does not resume by itself." },

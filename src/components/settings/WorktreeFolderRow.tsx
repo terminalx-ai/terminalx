@@ -80,14 +80,14 @@ export function WorktreeFolderRow({ last = false, inCard = false }: { last?: boo
   const isDefault = value === defaultValue;
 
   return (
-    <div className={cn("min-w-0", inCard ? "px-4 py-3.5" : cn("py-4", !last && "border-b border-hairline"))} data-testid="worktree-folder-row">
+    <div className={cn("min-w-0", inCard ? "px-4 py-2" : cn("py-4", !last && "border-b border-hairline"))} data-testid="worktree-folder-row">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0 flex-1">
-          <h4 className={inCard ? "text-sm font-medium text-foreground" : "text-xs font-medium"}>Worktree folder for new projects</h4>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+          <h4 className={inCard ? "text-body font-medium text-foreground" : "text-body font-medium"}>Worktree folder for new projects</h4>
+          <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
             Where new workspaces go unless a project sets its own. Applies to new worktrees only.
           </p>
-          <p className="mt-1.5 truncate font-mono text-xs text-muted-foreground" title={value} data-testid="worktree-folder-value">
+          <p className="mt-1.5 truncate font-mono text-code text-muted-foreground" title={value} data-testid="worktree-folder-value">
             {shortPath(value)}
           </p>
         </div>
@@ -102,7 +102,7 @@ export function WorktreeFolderRow({ last = false, inCard = false }: { last?: boo
           </Button>
         </div>
       </div>
-      {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
     </div>
   );
 }

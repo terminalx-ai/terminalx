@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -248,7 +249,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 4,
   },
-  sectionTitle: { fontSize: 15, fontWeight: "600" },
+  sectionTitle: { ...typography.body, fontWeight: "600" },
   privacyBar: { flexDirection: "row", padding: 3, borderRadius: 10 },
   privacyItem: {
     flex: 1,
@@ -258,7 +259,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 6,
   },
-  privacyText: { fontSize: 12, fontWeight: "600" },
+  privacyText: { ...typography.support, fontWeight: "600" },
   widgetCard: { padding: 14, gap: 10 },
   widgetHeader: {
     flexDirection: "row",
@@ -267,9 +268,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   brandRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  brandLabel: { fontSize: 15, fontWeight: "600" },
+  brandLabel: { ...typography.body, fontWeight: "600" },
   pill: {  },
-  pillText: { fontSize: 12, fontWeight: "600" },
+  pillText: { ...typography.support, fontWeight: "600" },
   entryList: { gap: 6 },
   entryRow: {
     flexDirection: "row",
@@ -280,9 +281,9 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   entryCopy: { flex: 1, minWidth: 0, gap: 2 },
-  entryTitle: { fontSize: 13, fontWeight: "600" },
-  entrySubtitle: { fontSize: 12 },
-  emptyCopy: { fontSize: 13, lineHeight: 18 },
+  entryTitle: { ...typography.body, fontWeight: "600" },
+  entrySubtitle: { ...typography.support },
+  emptyCopy: { ...typography.body },
   widgetFooter: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -290,7 +291,7 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  footerText: { fontSize: 12, fontWeight: "500" },
+  footerText: { ...typography.support, fontWeight: "500" },
   lockCard: { padding: 12, gap: 4 },
   lockTop: {
     flexDirection: "row",
@@ -298,8 +299,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     marginBottom: 2,
   },
-  lockLabel: { fontSize: 12, fontWeight: "600" },
-  lockHeadline: { fontSize: 15, fontWeight: "600" },
-  lockSubheadline: { fontSize: 13 },
+  lockLabel: { ...typography.support, fontWeight: "600" },
+  lockHeadline: { ...typography.body, fontWeight: "600" },
+  lockSubheadline: { ...typography.body },
   tabular: { fontVariant: ["tabular-nums"] },
 });

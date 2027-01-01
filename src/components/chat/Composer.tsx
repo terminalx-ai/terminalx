@@ -1998,9 +1998,9 @@ export function Composer({
 
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
-    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 @max-[520px]:px-3.5" data-tab-composer={tab.id}>
+    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 max-[900px]:px-4" data-tab-composer={tab.id}>
       {disabledReason && (
-        <div className="mb-2 flex items-start gap-2 rounded-md px-3 py-2 text-xs text-warning bg-warning/8">
+        <div className="mb-2 flex items-start gap-2 rounded-md px-3 py-2 text-body text-warning bg-warning/8">
           <span className="min-w-0 flex-1">{disabledReason}</span>
           {onStopFirst && <Button size="xs" variant="outline" className="shrink-0" onClick={onStopFirst}>Stop session</Button>}
           {onDismissDisabledReason && (
@@ -2037,7 +2037,7 @@ export function Composer({
           }}
         />
       )}
-      {reviewReceiptError && <div role="alert" className="mb-2 text-xs text-warning">Message accepted, but review comments could not be marked Sent: {reviewReceiptError.message} <button type="button" onClick={() => void reviewReceiptError.retry().then(() => setReviewReceiptError(null), (error) => setReviewReceiptError({ ...reviewReceiptError, message: String(error) }))}>Retry marking Sent</button></div>}
+      {reviewReceiptError && <div role="alert" className="mb-2 text-body text-warning">Message accepted, but review comments could not be marked Sent: {reviewReceiptError.message} <button type="button" onClick={() => void reviewReceiptError.retry().then(() => setReviewReceiptError(null), (error) => setReviewReceiptError({ ...reviewReceiptError, message: String(error) }))}>Retry marking Sent</button></div>}
       {confirmModel && <ModelSwitchConfirm model={labelOf(confirmModel)} onCancel={() => setConfirmModel(null)} onConfirm={confirmSwitch} />}
       <FastModeNoticeBar
         notice={tab.fastModeNotice}
@@ -2111,7 +2111,7 @@ export function Composer({
         {isPlanMode && canPlanMode && (
           <div
             data-testid="composer-plan-mode-banner"
-            className="mb-2 flex items-center justify-between gap-2 text-xs text-info"
+            className="mb-2 flex items-center justify-between gap-2 text-body text-info"
           >
             <span className="flex min-w-0 items-center gap-1.5 font-medium">
               <Eye aria-hidden className="size-3.5 shrink-0 text-info" />
@@ -2123,10 +2123,10 @@ export function Composer({
               disabled={!canExitPlanMode}
               title={modeLock ?? undefined}
               onClick={exitPlanMode}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-info/10 px-2 py-0.5 text-2xs font-medium text-info transition-colors outline-none hover:bg-info/18 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-info/10 px-2 py-0.5 text-support font-medium text-info transition-colors outline-none hover:bg-info/18 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
             >
               <span>Exit plan mode</span>
-              {planShortcutHint && <span className="font-mono text-2xs text-info/75">{planShortcutHint}</span>}
+              {planShortcutHint && <span className="font-mono text-support text-info/75">{planShortcutHint}</span>}
             </button>
           </div>
         )}
@@ -2141,7 +2141,7 @@ export function Composer({
             note={token?.kind === "slash" ? (commandList?.note ?? null) : null}
             highlight={token?.kind === "slash" || token?.kind === "snippet" ? token.query : undefined}
             emptyContent={terminalMenuExpanded && items.length === 0 ? (
-              <div className="space-y-2 px-2 py-2 text-xs text-muted-foreground" data-testid="terminal-output-empty">
+              <div className="space-y-2 px-2 py-2 text-support text-muted-foreground" data-testid="terminal-output-empty">
                 <div>No terminal output in this session yet.</div>
                 <div className="flex items-center gap-1.5">
                   {mentionExtras?.onNewTerminal && (
@@ -2177,7 +2177,7 @@ export function Composer({
                   onDraftChange(h.prompt);
                   requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                 }}
-                className="rounded-[6px] bg-veil-raised px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                className="rounded-sm bg-veil-raised px-2.5 py-0.5 text-body text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 {h.label}
               </button>
@@ -2194,7 +2194,7 @@ export function Composer({
                   <span
                     key={chip.id}
                     data-testid={`paste-chip-${chip.id}`}
-                    className="inline-flex max-w-full items-center gap-1 rounded-control bg-veil-strong px-2 py-0.5 text-xs text-foreground transition-colors"
+                    className="inline-flex max-w-full items-center gap-1 rounded-control bg-veil-strong px-2 py-0.5 text-body text-foreground transition-colors"
                   >
                     <FileText aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                     <button
@@ -2203,7 +2203,7 @@ export function Composer({
                       aria-expanded={isPreviewOpen}
                       data-testid={`paste-chip-preview-toggle-${chip.id}`}
                       title="Toggle snippet preview"
-                      className="max-w-[220px] truncate text-left font-mono text-2xs hover:underline outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 rounded"
+                      className="max-w-[220px] truncate text-left font-mono text-support hover:underline outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 rounded"
                     >
                       {chip.label}
                     </button>
@@ -2245,7 +2245,7 @@ export function Composer({
             {expandedPasteId && pasteChips.some((chip) => chip.id === expandedPasteId) && (
               <pre
                 data-testid="paste-chip-preview"
-                className="tx-quiet max-h-32 overflow-auto scrollbar-thin rounded-control p-2 font-mono text-2xs text-muted-foreground whitespace-pre-wrap break-words"
+                className="tx-quiet max-h-32 overflow-auto scrollbar-thin rounded-control p-2 font-mono text-support text-muted-foreground whitespace-pre-wrap break-words"
               >
                 {pasteChips.find((chip) => chip.id === expandedPasteId)?.preview}
               </pre>
@@ -2255,7 +2255,7 @@ export function Composer({
         {sessionStashes.length > 0 && !draft && pasteChips.length === 0 && !disabled && (
           <div
             data-testid="stashed-draft-banner"
-            className="mb-1.5 flex items-center gap-1.5 px-1 text-2xs text-muted-foreground"
+            className="mb-1.5 flex items-center gap-1.5 px-1 text-support text-muted-foreground"
           >
             <ArchiveRestore aria-hidden className="size-3 shrink-0" />
             <span className="min-w-0 truncate">
@@ -2278,7 +2278,7 @@ export function Composer({
                 key={dir}
                 title={dir}
                 data-testid="linked-dir-chip"
-                className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/15 px-2 py-0.5 text-xs text-info"
+                className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/15 px-2 py-0.5 text-body text-info"
               >
                 <FolderOpen aria-hidden className="size-3 shrink-0" />
                 <span className="truncate font-mono">Linked {dir}</span>
@@ -2305,18 +2305,18 @@ export function Composer({
           }}
         />
         {attach.notice && (
-          <div className="mb-1 px-1.5 text-xs text-warning" role="status" data-testid="attach-notice">
+          <div className="mb-1 px-1.5 text-body text-warning" role="status" data-testid="attach-notice">
             {attach.notice}
           </div>
         )}
         {(stashRefused || pastesUnwritten) && (
-          <div className="mb-1 px-1.5 text-xs text-warning" role="status" data-testid="composer-draft-unkept">
+          <div className="mb-1 px-1.5 text-body text-warning" role="status" data-testid="composer-draft-unkept">
             {stashRefused ?? "The pasted text can't be kept after TerminalX closes: its storage is full."}
           </div>
         )}
         {oversizedText !== null && (
           <div
-            className="mb-1 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-pill-waiting-fg bg-pill-waiting-bg"
+            className="mb-1 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-body text-pill-waiting-fg bg-pill-waiting-bg"
             role="alert"
             data-testid="composer-oversized-notice"
           >
@@ -2417,7 +2417,7 @@ export function Composer({
             rows={1}
             placeholder={placeholder}
             style={commandChip.textStyle}
-            className="block max-h-60 w-full resize-none overflow-y-hidden scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
+            className="block max-h-60 w-full resize-none overflow-y-hidden scrollbar-visible bg-transparent px-1.5 py-1 text-body leading-relaxed outline-none placeholder:text-faint"
           />
           </div>
         )}
@@ -2575,7 +2575,7 @@ export function Composer({
                       modelMenu.root.onOpenChange(false);
                       setSidekickLoadoutOpen(true);
                     }}
-                    className="gap-2 text-xs"
+                    className="gap-2 text-body"
                   >
                     <GitFork
                       aria-hidden
@@ -2585,7 +2585,7 @@ export function Composer({
                       )}
                     />
                     <span className="min-w-0 flex-1 truncate">Cheaper model for the legwork</span>
-                    <span className="ml-auto shrink-0 text-2xs text-faint">
+                    <span className="ml-auto shrink-0 text-support text-faint">
                       {sidekickSettings.enabled ? activeSidekickLabel : "Off"}
                     </span>
                   </DropdownMenuItem>
@@ -2617,7 +2617,7 @@ export function Composer({
                       : "Use a cheaper model for the legwork"
                   }
                   className={cn(
-                    "inline-flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-[9px] border px-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
+                    "inline-flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-md border px-2 text-support font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
                     sidekickSettings.enabled
                       ? "border-card-edge bg-veil-raised text-foreground hover:bg-veil-strong"
                       : "border-hairline bg-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -2772,12 +2772,12 @@ export function Composer({
         </div>
       </div>
       {goalMissing ? (
-        <div id={`${tab.id}-goal-missing`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-xs text-destructive" data-testid="goal-missing">
+        <div id={`${tab.id}-goal-missing`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-body text-destructive" data-testid="goal-missing">
           <CircleAlert aria-hidden className="size-3 shrink-0" />
           Type a goal after /goal, like “/goal ship saved views with tests”
         </div>
       ) : currentSwarmProblem ? (
-        <div id={`${tab.id}-swarm-problem`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-xs text-destructive" data-testid="swarm-problem">
+        <div id={`${tab.id}-swarm-problem`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-body text-destructive" data-testid="swarm-problem">
           <CircleAlert aria-hidden className="size-3 shrink-0" />
           {currentSwarmProblem === "invalid_workers"
             ? `The number of agents must be an integer between 1 and ${MAX_SWARM_WORKERS}.`
@@ -2829,7 +2829,7 @@ export function Composer({
         />
       )}
       {dictationFixOffer && draft.trim() && showAiEditor && aiEditor && !aiEditorOpen && (!aiApplied || aiApplied.after !== draft) && (
-        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-muted-foreground" data-testid="dictation-fix-offer">
+        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-support text-muted-foreground" data-testid="dictation-fix-offer">
           <span>Dictated text added.</span>
           <button
             type="button"
@@ -2849,7 +2849,7 @@ export function Composer({
         </div>
       )}
       {aiApplied && aiApplied.after === draft && (
-        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-muted-foreground" data-testid="ai-editor-applied">
+        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-support text-muted-foreground" data-testid="ai-editor-applied">
           {aiApplied.label}
           <button
             type="button"
@@ -2865,14 +2865,14 @@ export function Composer({
         </div>
       )}
       {switched && tab.requestedModel === switched.to && <ModelSwitchNotice model={labelOf(switched.to)} onUndo={undoSwitch} />}
-      {setupRunning && <div className="mt-1.5 px-2 text-xs text-muted-foreground" role="status">Setup running</div>}
+      {setupRunning && <div className="mt-1.5 px-2 text-support text-muted-foreground" role="status">Setup running</div>}
       {pendingNote && (
-        <div className="mt-1.5 px-2 text-xs text-muted-foreground" role="status" data-testid="composer-settings-pending">
+        <div className="mt-1.5 px-2 text-support text-muted-foreground" role="status" data-testid="composer-settings-pending">
           {pendingNote}
         </div>
       )}
       {settingsNote && (
-        <div className={cn("mt-1.5 px-2 text-xs", settingsNoteWarning ? "text-warning" : "text-muted-foreground")} role="status" data-testid="composer-settings-note">
+        <div className={cn("mt-1.5 px-2 text-body", settingsNoteWarning ? "text-warning" : "text-muted-foreground")} role="status" data-testid="composer-settings-note">
           {settingsNote}
         </div>
       )}

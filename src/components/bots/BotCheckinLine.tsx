@@ -36,7 +36,7 @@ export function BotCheckinLine({
 
   return (
     <div
-      className="flex min-w-0 flex-col gap-1 py-1 text-xs text-muted-foreground"
+      className="flex min-w-0 flex-col gap-1 py-1 text-support text-muted-foreground"
       role="status"
       data-testid="bot-checkin-line"
       data-checkin-id={checkin.id}
@@ -69,7 +69,7 @@ export function BotCheckinLine({
         </span>
       </div>
       {error && (
-        <p role="alert" className="text-xs text-destructive" data-testid="bot-checkin-error">
+        <p role="alert" className="text-body text-destructive" data-testid="bot-checkin-error">
           {error}
         </p>
       )}

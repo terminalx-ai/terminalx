@@ -71,7 +71,7 @@ function AntigravityCode({ signIn }: { signIn: ReturnType<typeof useAntigravityS
   const { flow, busy } = signIn;
   const send = () => { if (code.trim() && !busy) { signIn.complete(code.trim()); setCode(""); } };
   return (
-    <div className="flex flex-col gap-2 text-xs" data-testid="setup-agy-exchange">
+    <div className="flex flex-col gap-2 text-body" data-testid="setup-agy-exchange">
       <p role="status" className="text-muted-foreground">
         {flow?.phase === "starting" ? "Opening the sign-in page…" : flow?.phase === "verifying" ? "Checking the code…" : "Sign in on the page that opened, then paste the code it gives you."}
       </p>
@@ -84,7 +84,7 @@ function AntigravityCode({ signIn }: { signIn: ReturnType<typeof useAntigravityS
             aria-label="Sign-in code"
             placeholder="Code or address"
             data-testid="setup-agy-code"
-            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-xs text-foreground outline-none placeholder:text-faint"
+            className="tx-field h-8 min-w-0 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
           />
           <Button variant="secondary" disabled={busy || !code.trim()} data-testid="setup-agy-submit" onClick={send}>Finish sign-in</Button>
         </div>
@@ -106,7 +106,7 @@ function InstallCommand({ harness }: { harness: HarnessInfo }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex min-w-0 items-center gap-1">
-      <code className="min-w-0 truncate font-mono text-xs text-muted-foreground">{harness.installHint}</code>
+      <code className="min-w-0 truncate font-mono text-code text-muted-foreground">{harness.installHint}</code>
       <Button size="icon-xs" variant="ghost" aria-label={`Copy install command for ${harness.name}`}
         onClick={() => void copyText(harness.installHint).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1600); }, () => {})}>
         <CopySwap copied={copied} />
@@ -146,7 +146,7 @@ export function SetupAgents({ harnesses, readiness, checking, chosen, onChoose, 
   return (
     <div className="@container/page flex flex-col gap-3">
       {harnesses.length === 0 ? (
-        <p role="status" className="text-xs text-muted-foreground">Looking for agents on this computer…</p>
+        <p role="status" className="text-support text-muted-foreground">Looking for agents on this computer…</p>
       ) : (
         <Rows label="Agents">
           {[...first, ...(all ? rest : [])].map((harness) => {
@@ -196,7 +196,7 @@ export function SetupAgents({ harnesses, readiness, checking, chosen, onChoose, 
               >
                 {active ? <SetupRun harness={harness} flow={flow} card />
                   : isAgy && agy.active ? <AntigravityCode signIn={agy} />
-                  : isAgy && agy.error ? <p role="alert" className="text-xs text-destructive">{agy.error}</p>
+                  : isAgy && agy.error ? <p role="alert" className="text-body text-destructive">{agy.error}</p>
                   : !harness.available && !harness.installable && harness.installHint ? <InstallCommand harness={harness} />
                   : null}
               </Row>

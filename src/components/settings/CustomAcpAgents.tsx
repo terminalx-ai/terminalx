@@ -83,7 +83,7 @@ export function readFields(fields: CustomAgentFields, id?: string): { draft: Cus
   return { draft: { ...(id ? { id } : {}), name, command, args, env } };
 }
 
-const field = "w-full rounded-md border border-hairline bg-background px-2.5 font-mono text-xs outline-none placeholder:text-faint focus:ring-2 focus:ring-ring/40";
+const field = "w-full rounded-md border border-hairline bg-background px-2.5 font-mono text-code outline-none placeholder:text-faint focus:ring-2 focus:ring-ring/40";
 
 /** Add an ACP agent, or change `agent`. Saving asks for approval in a system dialog; nothing is saved without it. */
 export function CustomAgentDialog({ agent, onClose, onSaved }: {
@@ -122,8 +122,8 @@ export function CustomAgentDialog({ agent, onClose, onSaved }: {
       <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <div className="flex flex-col gap-4 px-5 pt-5">
           <div>
-            <DialogTitle className="text-sm font-semibold">{agent ? `Edit ${agent.name}` : "Add an ACP agent"}</DialogTitle>
-            <DialogDescription className="mt-1 text-xs text-muted-foreground">
+            <DialogTitle className="text-heading">{agent ? `Edit ${agent.name}` : "Add an ACP agent"}</DialogTitle>
+            <DialogDescription className="mt-1 text-support text-muted-foreground">
               A program that speaks the Agent Client Protocol over stdin and stdout. It runs with your permissions, so TerminalX asks you to approve it before saving.
             </DialogDescription>
           </div>
@@ -139,7 +139,7 @@ export function CustomAgentDialog({ agent, onClose, onSaved }: {
           <Field label="Variables" hint="NAME=value, one per line. Values are saved in TerminalX's settings file. Don't put secrets here. Variables such as NODE_OPTIONS can make a program run other code.">
             <textarea aria-label="Variables" rows={3} className={cn(field, "resize-none py-2 leading-5")} value={fields.env} placeholder="MY_AGENT_TOKEN=…" spellCheck={false} onChange={(e) => change("env")(e.target.value)} />
           </Field>
-          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-body text-destructive">{error}</p>}
         </div>
         <div className="mt-4 flex items-center justify-end gap-2 border-t border-hairline px-5 py-3">
           <Button size="sm" variant="outline" type="button" disabled={saving} onClick={onClose}>Cancel</Button>
@@ -152,9 +152,9 @@ export function CustomAgentDialog({ agent, onClose, onSaved }: {
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return <div className="flex flex-col gap-1.5">
-    <span className="text-xs font-medium">{label}</span>
+    <span className="text-body font-medium">{label}</span>
     {children}
-    {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+    {hint && <span className="text-support text-muted-foreground">{hint}</span>}
   </div>;
 }
 
@@ -162,7 +162,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 export function AddAcpAgentButton({ onAdded }: { onAdded: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   return <>
-    <Button size="xs" variant="ghost" className="text-xs" onClick={() => setOpen(true)}><Plus /> Add an ACP agent…</Button>
+    <Button size="xs" variant="ghost" className="text-body" onClick={() => setOpen(true)}><Plus /> Add an ACP agent…</Button>
     {open && <CustomAgentDialog onClose={() => setOpen(false)} onSaved={(agent) => { setOpen(false); onAdded(agent.id); }} />}
   </>;
 }
@@ -212,14 +212,14 @@ export function CustomAgentDetails({ harness }: { harness: HarnessInfo }) {
   };
   const variables = agent ? Object.keys(agent.env) : [];
   return <div className="mt-2" data-testid="custom-agent">
-    {agent && !agent.approved && <div role="note" className="mb-2 flex items-center gap-2 text-xs text-warning">
+    {agent && !agent.approved && <div role="note" className="mb-2 flex items-center gap-2 text-body text-warning">
       <span className="min-w-0">Not approved — approve it again. It changed since you approved it, or was never approved here, so it does not start.</span>
       <Button size="xs" variant="outline" className="ml-auto shrink-0" disabled={busy} onClick={() => void approve()}>Approve…</Button>
     </div>}
     {agent && <dl className="tx-quiet rounded-lg">
-      <Row label="Command"><span className="font-mono text-xs">{agent.command}</span></Row>
-      <Row label="Arguments"><span className="font-mono text-xs">{agent.args.length ? agent.args.join(" ") : "None"}</span></Row>
-      <Row label="Variables"><span className="font-mono text-xs">{variables.length ? variables.join(", ") : "None"}</span></Row>
+      <Row label="Command"><span className="font-mono text-code">{agent.command}</span></Row>
+      <Row label="Arguments"><span className="font-mono text-code">{agent.args.length ? agent.args.join(" ") : "None"}</span></Row>
+      <Row label="Variables"><span className="font-mono text-code">{variables.length ? variables.join(", ") : "None"}</span></Row>
     </dl>}
     <div className="mt-2 flex items-center gap-2">
       <Button size="sm" variant="outline" disabled={!agent || busy} onClick={() => setEditing(true)}><Pencil /> Edit…</Button>
@@ -227,7 +227,7 @@ export function CustomAgentDetails({ harness }: { harness: HarnessInfo }) {
         {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Trash2 />} Remove
       </Button>
     </div>
-    {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+    {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
     {editing && agent && <CustomAgentDialog agent={agent} onClose={() => setEditing(false)} onSaved={(saved) => { setEditing(false); setAgent({ ...saved, approved: true }); }} />}
     <ConfirmDialog open={removing} title={`Remove ${harness.name}?`} action="Remove" destructive busy={busy}
       onAction={() => void remove()} onCancel={() => setRemoving(false)}>
@@ -237,7 +237,7 @@ export function CustomAgentDetails({ harness }: { harness: HarnessInfo }) {
 }
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
-  return <div className="grid min-h-8 grid-cols-[150px_1fr] items-center border-b border-hairline px-3 py-1.5 text-xs last:border-0">
+  return <div className="grid min-h-8 grid-cols-[150px_1fr] items-center border-b border-hairline px-3 py-1.5 text-body last:border-0">
     <dt className="text-muted-foreground">{label}</dt>
     <dd className="break-all">{children}</dd>
   </div>;
@@ -284,14 +284,14 @@ export function AcpRegistryButton({ onSelectBuiltIn }: { onSelectBuiltIn: (id: s
 
   return (
     <>
-      <Button size="xs" variant="ghost" className="text-xs" onClick={() => setOpen(true)}>
+      <Button size="xs" variant="ghost" className="text-body" onClick={() => setOpen(true)}>
         <Globe /> Find an agent
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent width="max-w-[38rem]" className="p-0">
           <div className="px-5 pt-5">
-            <DialogTitle className="text-sm font-semibold">Find an agent</DialogTitle>
-            <DialogDescription className="mt-1 text-xs text-muted-foreground">
+            <DialogTitle className="text-heading">Find an agent</DialogTitle>
+            <DialogDescription className="mt-1 text-support text-muted-foreground">
               Agents TerminalX knows how to run, and others from the public registry of agents that speak ACP.
             </DialogDescription>
             <div className="relative mt-3">
@@ -301,38 +301,38 @@ export function AcpRegistryButton({ onSelectBuiltIn }: { onSelectBuiltIn: (id: s
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search harnesses or type 'openrouter'…"
-                className="h-8 w-full rounded-md border border-hairline bg-background pl-8 pr-2.5 text-xs outline-none focus:ring-2 focus:ring-ring/40"
+                className="h-8 w-full rounded-md border border-hairline bg-background pl-8 pr-2.5 text-body outline-none focus:ring-2 focus:ring-ring/40"
               />
             </div>
           </div>
           <div className="mt-3 max-h-[24rem] overflow-y-auto scrollbar-thin border-t border-hairline px-5 py-2">
             {loading && (
-              <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+              <div className="flex items-center gap-2 py-4 text-support text-muted-foreground">
                 <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the registry…
               </div>
             )}
-            {error && <p className="py-2 text-xs text-destructive">{error}</p>}
+            {error && <p className="py-2 text-body text-destructive">{error}</p>}
             {!loading && filtered.length === 0 && (
-              <p className="py-4 text-xs text-muted-foreground">No matching ACP harnesses found.</p>
+              <p className="py-4 text-support text-muted-foreground">No matching ACP harnesses found.</p>
             )}
             <div className="divide-y divide-hairline">
               {filtered.map((entry) => (
-                <div key={entry.id} className="flex items-start gap-3 py-2.5 text-xs">
+                <div key={entry.id} className="flex items-start gap-3 py-2.5 text-body">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="font-medium">{entry.name}</span>
-                      <span className="font-mono text-xs text-muted-foreground">
+                      <span className="font-mono text-code text-muted-foreground">
                         {entry.command} {entry.args.join(" ")}
                       </span>
                       {entry.supportsOpenrouter && (
-                        <span className="rounded bg-accent/12 px-1.5 py-0.5 text-xs font-medium text-accent">
+                        <span className="rounded bg-accent/12 px-1.5 py-0.5 text-body font-medium text-accent">
                           OpenRouter
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">{entry.description}</p>
+                    <p className="mt-0.5 text-support text-muted-foreground">{entry.description}</p>
                     {entry.installHint && (
-                      <p className="mt-1 truncate font-mono text-xs text-faint">{entry.installHint}</p>
+                      <p className="mt-1 truncate font-mono text-code text-faint">{entry.installHint}</p>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">

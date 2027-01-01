@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useState } from "react";
 import { Alert, KeyboardAvoidingView, StyleSheet, Text, View } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
@@ -272,13 +273,13 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   section: { padding: 14, gap: 6 },
   title: { fontSize: 17, lineHeight: 22, fontWeight: "600" },
-  result: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
-  note: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
-  meta: { fontSize: 13, lineHeight: 18 },
+  result: { ...typography.body, marginHorizontal: 4 },
+  note: { ...typography.support, marginHorizontal: 4 },
+  meta: { ...typography.support },
   actions: { gap: 8, marginTop: 8 },
   artifactRow: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 10 },
   artifactMeta: { flex: 1, minWidth: 0, gap: 1 },
-  artifactPath: { fontSize: 15, lineHeight: 20 },
+  artifactPath: { ...typography.code },
   followUp: { gap: 10, marginTop: 14 },
   archive: { marginTop: 14 },
 });

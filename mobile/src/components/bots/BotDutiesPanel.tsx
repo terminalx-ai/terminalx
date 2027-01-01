@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { Moon, Pencil, Play, Plus, Trash2, Zap } from "lucide-react-native";
@@ -507,16 +508,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  feedbackText: { fontSize: 13, fontWeight: "500" },
+  feedbackText: { ...typography.body, fontWeight: "500" },
   section: { gap: 8 },
-  sectionHeader: { fontSize: 12, fontWeight: "600", marginLeft: 4 },
+  sectionHeader: { ...typography.support, fontWeight: "600", marginLeft: 4 },
   dutyRow: { paddingHorizontal: 14, paddingVertical: 12, gap: 10 },
   dutyTop: { flexDirection: "row", alignItems: "center", gap: 10 },
   dot: { width: 9, height: 9, borderRadius: 5, flexShrink: 0 },
   smallDot: { width: 6, height: 6, borderRadius: 3 },
   dutyInfo: { flex: 1, gap: 2 },
-  dutyName: { fontSize: 15, fontWeight: "600" },
-  dutyMeta: { fontSize: 13 },
+  dutyName: { ...typography.body, fontWeight: "600" },
+  dutyMeta: { ...typography.support },
   dutyFooter: {
     flexDirection: "row",
     alignItems: "center",
@@ -528,8 +529,8 @@ const styles = StyleSheet.create({
   pill: { flexDirection: "row",
     alignItems: "center",
     gap: 5 },
-  pillText: { fontSize: 12, fontWeight: "600" },
-  nextText: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  pillText: { ...typography.support, fontWeight: "600" },
+  nextText: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   dutyActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   actionChip: {
     flexDirection: "row",
@@ -539,7 +540,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 10,
   },
-  actionChipText: { fontSize: 12, fontWeight: "600" },
+  actionChipText: { ...typography.support, fontWeight: "600" },
   iconChip: {
     width: 34,
     height: 34,
@@ -553,7 +554,7 @@ const styles = StyleSheet.create({
     padding: 10,
     gap: 8,
   },
-  confirmText: { fontSize: 13, fontWeight: "600" },
+  confirmText: { ...typography.body, fontWeight: "600" },
   confirmRow: { flexDirection: "row", gap: 8 },
   grow: { flex: 1 },
   scheduleHeader: {
@@ -563,7 +564,7 @@ const styles = StyleSheet.create({
     paddingRight: 4,
   },
   quietBadge: { flexDirection: "row", alignItems: "center", gap: 4 },
-  quietBadgeText: { fontSize: 12, fontVariant: ["tabular-nums"] },
+  quietBadgeText: { ...typography.support, fontVariant: ["tabular-nums"] },
   timelineCard: { paddingHorizontal: 14 },
   timelineRow: {
     flexDirection: "row",
@@ -586,6 +587,6 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  timelineTitle: { flex: 1, fontSize: 15, fontWeight: "600" },
-  timelineSub: { fontSize: 12 },
+  timelineTitle: { flex: 1, ...typography.body, fontWeight: "600" },
+  timelineSub: { ...typography.support },
 });

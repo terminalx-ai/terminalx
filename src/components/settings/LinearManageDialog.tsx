@@ -138,8 +138,8 @@ export function LinearManageDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent width="max-w-md" data-testid="linear-manage-dialog">
-        <DialogTitle className="text-base font-medium">Linear connection</DialogTitle>
-        <DialogDescription className="mt-1 text-xs text-muted-foreground">
+        <DialogTitle className="text-heading font-medium">Linear connection</DialogTitle>
+        <DialogDescription className="mt-1 text-support text-muted-foreground">
           {isOAuth
             ? `Connected with OAuth${status.workspace ? ` to ${status.workspace}` : ""}. Access and refresh tokens are kept in ${secretStoreThe} and refresh automatically.`
             : isApiKey
@@ -148,7 +148,7 @@ export function LinearManageDialog({
         </DialogDescription>
 
         {status.connected && (
-          <dl className="tx-quiet mt-4 grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 rounded-lg p-3 text-xs">
+          <dl className="tx-quiet mt-4 grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 rounded-lg p-3 text-body">
             <dt className="text-faint">Workspace</dt>
             <dd className="truncate font-medium text-foreground">{status.workspace ?? "Connected workspace"}</dd>
             {status.viewer && (
@@ -162,14 +162,14 @@ export function LinearManageDialog({
             {isOAuth && status.scopes && status.scopes.length > 0 && (
               <>
                 <dt className="text-faint">Scopes</dt>
-                <dd className="font-mono text-xs text-muted-foreground">{status.scopes.join(", ")}</dd>
+                <dd className="font-mono text-code text-muted-foreground">{status.scopes.join(", ")}</dd>
               </>
             )}
           </dl>
         )}
 
         {status.connecting && (
-          <div className="mt-3 flex flex-col gap-2 rounded-lg bg-well px-3 py-2.5 text-xs text-muted-foreground">
+          <div className="mt-3 flex flex-col gap-2 rounded-lg bg-well px-3 py-2.5 text-support text-muted-foreground">
             <div className="flex items-center gap-2">
               <ProcessingMark tone="current" decorative className="size-3.5" />
               <span>Finish authorizing Linear in your browser, then return here.</span>
@@ -187,7 +187,7 @@ export function LinearManageDialog({
                 value={pasteLink}
                 onChange={(event) => setPasteLink(event.target.value)}
                 placeholder="Paste terminalx://linear/callback… if the browser did not return"
-                className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 font-mono text-xs outline-none placeholder:text-faint"
+                className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 font-mono text-code outline-none placeholder:text-faint"
               />
               <Button size="xs" type="submit" variant="outline" disabled={busy !== null || !pasteLink.trim()}>
                 Apply
@@ -197,7 +197,7 @@ export function LinearManageDialog({
         )}
 
         {isApiKey && (
-          <div className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-accent/5 p-3 text-xs">
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-accent/5 p-3 text-body">
             <span className="text-muted-foreground">{`Switch to OAuth to replace the static API key with auto-refreshing tokens kept in ${secretStoreShort}.`}</span>
             <Button size="sm" variant="accent" className="shrink-0" disabled={busy !== null} onClick={() => void startOAuth()}>
               {busy === "oauth" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
@@ -209,7 +209,7 @@ export function LinearManageDialog({
         <div className="mt-3 flex flex-col gap-2">
           <button
             type="button"
-            className="self-start text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
+            className="self-start text-support text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
             onClick={() => setShowApiKey((v) => !v)}
           >
             {showApiKey ? "Hide API key form" : "Use an API key instead"}
@@ -230,7 +230,7 @@ export function LinearManageDialog({
                   onChange={(event) => setApiKey(event.target.value)}
                   placeholder="lin_api_…"
                   spellCheck={false}
-                  className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 font-mono text-xs outline-none placeholder:text-faint focus-visible:border-ring"
+                  className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 font-mono text-code outline-none placeholder:text-faint focus-visible:border-ring"
                 />
                 <Button size="sm" variant="outline" type="submit" disabled={busy !== null || !apiKey.trim()}>
                   {busy === "key" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
@@ -239,7 +239,7 @@ export function LinearManageDialog({
               </div>
               <button
                 type="button"
-                className="inline-flex items-center gap-1 self-start text-xs text-muted-foreground hover:text-foreground hover:underline"
+                className="inline-flex items-center gap-1 self-start text-support text-muted-foreground hover:text-foreground hover:underline"
                 onClick={() => void openExternalWebUrl(LINEAR_KEYS_URL)}
               >
                 Create a personal API key in Linear <ExternalLink className="size-3" />
@@ -249,7 +249,7 @@ export function LinearManageDialog({
         </div>
 
         {(error || status.lastError) && (
-          <p role="alert" className="mt-3 text-xs text-destructive">
+          <p role="alert" className="mt-3 text-body text-destructive">
             {error ?? status.lastError}
           </p>
         )}
@@ -349,22 +349,22 @@ export function LinearAccountRow({
       : "Connect your Linear workspace with OAuth to open issues as sessions.";
 
   return (
-    <div className={variant === "account" ? "px-4 py-3.5" : "py-3"} data-testid={`linear-row-${variant}`}>
+    <div className={variant === "account" ? "px-4 py-2" : "py-3"} data-testid={`linear-row-${variant}`}>
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <div className={variant === "account" ? "flex items-center gap-2 text-sm font-medium text-foreground" : "flex items-center gap-2 text-xs font-medium"}>
+          <div className={variant === "account" ? "flex items-center gap-2 text-body font-medium text-foreground" : "flex items-center gap-2 text-body font-medium"}>
             <span>Linear</span>
             {linear.connected ? (
-              <span className="inline-flex items-center gap-1 text-xs font-normal text-add">
+              <span className="inline-flex items-center gap-1 text-body font-normal text-add">
                 <Check className="size-3" /> {isOAuth ? "OAuth" : "API key"}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 text-xs font-normal text-faint">
+              <span className="inline-flex items-center gap-1 text-support font-normal text-faint">
                 <CircleAlert className="size-3" /> Not connected
               </span>
             )}
           </div>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{description}</p>
+          <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">{description}</p>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -396,7 +396,7 @@ export function LinearAccountRow({
       </div>
 
       {linear.connecting && (
-        <div className="mt-2 flex items-center justify-between gap-2 rounded-md bg-well px-2.5 py-2 text-xs text-muted-foreground">
+        <div className="mt-2 flex items-center justify-between gap-2 rounded-md bg-well px-2.5 py-2 text-support text-muted-foreground">
           <span className="flex items-center gap-2">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Finish connecting Linear in your browser, then return here.
           </span>
@@ -410,7 +410,7 @@ export function LinearAccountRow({
         <div className="mt-2">
           <button
             type="button"
-            className="text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
+            className="text-support text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
             onClick={() => setShowInlineKey((v) => !v)}
           >
             Use an API key instead
@@ -425,7 +425,7 @@ export function LinearAccountRow({
                 onKeyDown={(e) => e.key === "Enter" && !busy && key.trim() && void saveKey(key)}
                 placeholder="lin_api_…"
                 spellCheck={false}
-                className="h-8 min-w-0 flex-1 rounded-md bg-well px-2 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
+                className="h-8 min-w-0 flex-1 rounded-md bg-well px-2 font-mono text-code outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
               />
               <Button size="sm" variant="outline" disabled={busy !== null || !key.trim()} onClick={() => void saveKey(key)}>
                 {busy === "key" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null} Save
@@ -435,7 +435,7 @@ export function LinearAccountRow({
         </div>
       )}
 
-      {(error || linear.lastError) && <div role="alert" className="mt-2 text-xs text-destructive">{error ?? linear.lastError}</div>}
+      {(error || linear.lastError) && <div role="alert" className="mt-2 text-body text-destructive">{error ?? linear.lastError}</div>}
 
       <LinearManageDialog
         open={manageOpen}

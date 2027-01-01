@@ -477,7 +477,7 @@ export function AutomationsView({
             </span>
           }
           actions={<>
-            <label className="me-1 flex h-8 items-center gap-2 text-xs text-muted-foreground">
+            <label className="me-1 flex h-8 items-center gap-2 text-body text-muted-foreground">
               {selected.enabled ? "On" : "Off"}
               <Switch
                 checked={selected.enabled}
@@ -541,10 +541,10 @@ export function AutomationsView({
                   ? (selected.baseRef ? `A new worktree each run, from ${selected.baseRef}` : "A new worktree each run")
                   : (selected.reuseSession ? "The same conversation each run" : "An existing session"),
               },
-              !watches && selected.schedule.kind === "cron" && { label: "Cron", value: <code className="font-mono text-xs">{selected.schedule.cron}</code> },
+              !watches && selected.schedule.kind === "cron" && { label: "Cron", value: <code className="font-mono text-code">{selected.schedule.cron}</code> },
               !watches && { label: "Time zone", value: selected.schedule.timezone },
               watches && { label: "At once", value: `Up to ${(selected.eventTrigger ?? selected.issueTrigger)!.maxRunsPerTick} new runs each time it looks` },
-              selected.precheck && { label: "First check", value: <><code className="font-mono text-xs">{selected.precheck.command}</code> <span className="text-muted-foreground">runs first; nothing starts when it prints nothing</span></> },
+              selected.precheck && { label: "First check", value: <><code className="font-mono text-code">{selected.precheck.command}</code> <span className="text-muted-foreground">runs first; nothing starts when it prints nothing</span></> },
               selected.runTimeoutMinutes != null && { label: "Time limit", value: <span data-testid="automation-timeout">{selected.runTimeoutMinutes} minutes</span> },
             ]}
           />
@@ -586,8 +586,8 @@ export function AutomationsView({
       off,
       attention,
       detail: attention && why
-        ? <p className={cn("line-clamp-2 break-words ps-7 text-xs", failed || pollState?.lastPollError ? "text-destructive" : "text-muted-foreground")}>{why}</p>
-        : place && away ? <p className="ps-7 text-xs text-faint">{heard(place)}. It goes on there.</p> : undefined,
+        ? <p className={cn("line-clamp-2 break-words ps-7 text-body", failed || pollState?.lastPollError ? "text-destructive" : "text-muted-foreground")}>{why}</p>
+        : place && away ? <p className="ps-7 text-support text-faint">{heard(place)}. It goes on there.</p> : undefined,
       kind: automationTriggerKind(automation),
       where: "local",
       order: live ? 0 : watches ? Number.MAX_SAFE_INTEGER : Date.parse(automation.nextRunAt) || Number.MAX_SAFE_INTEGER,
@@ -609,8 +609,8 @@ export function AutomationsView({
   const starters = <AutomationStarters onChoose={setStarter} />;
   const nothingYet = (
     <section aria-label="Examples" data-testid="automations-empty-state">
-      <h2 className="text-sm font-medium text-foreground">Nothing runs by itself yet</h2>
-      <p className="mt-1 mb-3 max-w-[60ch] text-sm text-muted-foreground">Say above what you want done and when, or start from one of these. What each run did shows up here.</p>
+      <h2 className="text-body font-medium text-foreground">Nothing runs by itself yet</h2>
+      <p className="mt-1 mb-3 max-w-[60ch] text-body text-muted-foreground">Say above what you want done and when, or start from one of these. What each run did shows up here.</p>
       {starters}
     </section>
   );
@@ -676,7 +676,7 @@ export function AutomationsView({
       {organizationId ? (
         <OrganizationAutomationsList organizationId={organizationId} listVersion={listVersion} locals={rows} localLoading={!automationStore.loaded} actions={refreshButton} empty={nothingYet} />
       ) : !automationStore.loaded ? (
-        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading automations…</p>
+        <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading automations…</p>
       ) : none ? nothingYet : <AutomationList rows={rows} actions={refreshButton} />}
 
       {isSignedOut && (
@@ -732,7 +732,7 @@ function Instructions({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   return (
     <div>
-      <p className={cn("max-w-[72ch] whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground", long && !open && "line-clamp-5")}>{text}</p>
+      <p className={cn("max-w-[72ch] whitespace-pre-wrap break-words text-body leading-relaxed text-foreground", long && !open && "line-clamp-5")}>{text}</p>
       {long && <Button variant="ghost" size="sm" className="-ms-2.5 mt-1" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all of it"}</Button>}
     </div>
   );

@@ -127,11 +127,11 @@ export function IssueConfirmation() {
           </DialogDescription>
         </DialogHeader>
         <DialogScrollArea aria-label="Issue request details" className="min-h-0 [overflow-wrap:anywhere] [&_pre]:whitespace-pre-wrap">
-          <p className="mb-4 text-sm text-foreground">{q.summary}</p>
+          <p className="mb-4 text-body text-foreground">{q.summary}</p>
           <Facts facts={[
             { label: "Project", value: q.project },
             { label: "Target", value: q.target },
-            { label: "Session (reported)", value: <>{q.sessionTitle ?? "Unknown session"}{q.sessionId && <span className="block font-mono text-xs text-muted-foreground">{q.sessionId}</span>}</> },
+            { label: "Session (reported)", value: <>{q.sessionTitle ?? "Unknown session"}{q.sessionId && <span className="block font-mono text-code text-muted-foreground">{q.sessionId}</span>}</> },
           ]} />
           {q.description != null && <div className="mt-4 border-t border-hairline pt-4">
             <div className="prose-chat select-text">
@@ -141,12 +141,12 @@ export function IssueConfirmation() {
                 a: ({ children, href }) => <span>{children} ({href})</span>,
               }}>{q.description}</Streamdown>
             </div>
-            <details className="mt-3 text-xs text-muted-foreground"><summary className="cursor-pointer">Source text</summary><pre className="mt-2 whitespace-pre-wrap font-mono text-xs">{q.description}</pre></details>
+            <details className="mt-3 text-support text-muted-foreground"><summary className="cursor-pointer">Source text</summary><pre className="mt-2 whitespace-pre-wrap font-mono text-code">{q.description}</pre></details>
           </div>}
-          <p className="mt-4 text-xs text-muted-foreground">{q.notice ?? "This changes the issue tracker and may notify other people. Cancel if you did not request it."}</p>
+          <p className="mt-4 text-support text-muted-foreground">{q.notice ?? "This changes the issue tracker and may notify other people. Cancel if you did not request it."}</p>
         </DialogScrollArea>
-        {expired && <p role="alert" className="mt-2 text-sm text-destructive" data-testid="issue-confirmation-expired">Expired. This request can no longer be approved.</p>}
-        {error && !expired && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+        {expired && <p role="alert" className="mt-2 text-body text-destructive" data-testid="issue-confirmation-expired">Expired. This request can no longer be approved.</p>}
+        {error && !expired && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
         <DialogFooter>
           {expired ? (
             <Button ref={cancel} variant="outline" onClick={dismiss}>Close</Button>

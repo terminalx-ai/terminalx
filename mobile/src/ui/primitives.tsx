@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { cloneElement, type ReactElement, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, type PressableProps, type ScrollViewProps, type ViewProps } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -93,13 +94,13 @@ const styles = StyleSheet.create({
   linkButton: { paddingHorizontal: 4 },
   waiting: { opacity: 0 },
   spin: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center" },
-  smallText: { fontSize: 15 },
+  smallText: { ...typography.body },
   empty: { paddingHorizontal: 32, paddingVertical: 56, alignItems: "center", gap: 6 },
   emptyMark: { marginBottom: 6 },
   emptyAction: { marginTop: 14, alignSelf: "stretch", alignItems: "center", gap: 8 },
   emptyTitle: { fontSize: 17, fontWeight: "600", textAlign: "center" },
-  emptyDetail: { fontSize: 15, lineHeight: 20, textAlign: "center" },
-  sectionTitle: { fontSize: 15, lineHeight: 20, fontWeight: "600", marginLeft: 4, marginTop: 12 },
+  emptyDetail: { ...typography.body, textAlign: "center" },
+  sectionTitle: { ...typography.body, fontWeight: "600", marginLeft: 4, marginTop: 12 },
 });
 
 // An empty state's title and line stop growing where the signed-out tabs' do (PRO-601): at the largest

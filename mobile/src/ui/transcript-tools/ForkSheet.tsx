@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -133,12 +134,12 @@ const styles = StyleSheet.create({
   grabber: { alignSelf: "center", width: 36, height: 5, borderRadius: 3 },
   headerRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   title: { fontSize: 17, fontWeight: "600" },
-  subtitle: { fontSize: 13, lineHeight: 19 },
+  subtitle: { ...typography.support },
   options: { gap: 8 },
   optionCard: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, padding: 12 },
-  optionTitle: { fontSize: 15, fontWeight: "600" },
-  optionHint: { fontSize: 12, lineHeight: 17 },
-  error: { fontSize: 12, lineHeight: 17 },
+  optionTitle: { ...typography.body, fontWeight: "600" },
+  optionHint: { ...typography.support },
+  error: { ...typography.support },
   actions: { flexDirection: "row", gap: 10 },
   flex: { flex: 1 },
 });

@@ -54,7 +54,7 @@ export function Fold({ label, children, defaultOpen = false, lazy, className, te
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-1.5 rounded-sm py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="flex items-center gap-1.5 rounded-sm py-1 text-support text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <ChevronRight className={cn("size-3 transition-transform duration-200", open && "rotate-90")} aria-hidden /> {label}
       </button>

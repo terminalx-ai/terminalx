@@ -65,14 +65,14 @@ export function AgentSetup({ harness, value, checking, onRefresh, headless = fal
   const status = active ? setupStatus(flow) : checking ? "Checking installation and login…" : READINESS_LABELS[state];
   const install = state === "missing";
   if (newSession && state === "ready" && !active) return null;
-  return <section aria-label={`${harness.name} setup`} className="min-w-0 rounded-lg bg-well p-3 text-xs">
+  return <section aria-label={`${harness.name} setup`} className="min-w-0 rounded-lg bg-well p-3 text-body">
     {!headless && <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <span role="status" className="font-medium">{status}</span>
       {value?.version && <span className="text-muted-foreground">{`${harness.name} ${value.version}`}</span>}
       {value?.checkedAt && <time dateTime={value.checkedAt} className="text-faint">Checked {new Date(value.checkedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>}
       <Button type="button" size="xs" variant="ghost" disabled={checking || active} onClick={onRefresh}>Check again</Button>
     </div>}
-    {!newSession && !headless && harness.path && <p className="mt-1 break-all font-mono text-2xs text-faint">{harness.path}</p>}
+    {!newSession && !headless && harness.path && <p className="mt-1 break-all font-mono text-support text-faint">{harness.path}</p>}
     {active ? <SetupRun harness={harness} flow={flow} /> : state === "ready" ? <p className="mt-1 text-muted-foreground">Local login found. Provider access and model availability are checked when you run a task.</p> : <>
       {harness.installable ? <>
         <p className="mt-1.5 text-muted-foreground">{install
@@ -115,7 +115,7 @@ function setupCommand(harness: HarnessInfo, state: AgentReadiness["state"]): str
 
 /** "Ready", as the first-run screen marks an agent that can run. */
 export function ReadyBadge() {
-  return <span className="flex h-6 shrink-0 items-center gap-1.5 text-xs text-add"><Check aria-hidden className="size-3" />Ready</span>;
+  return <span className="flex h-6 shrink-0 items-center gap-1.5 text-dense text-add"><Check aria-hidden className="size-3" />Ready</span>;
 }
 
 /**
@@ -140,8 +140,8 @@ export function AgentSetupCard({ harness, value, checking }: { harness: HarnessI
     <div className="min-w-0 flex-1">
       <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-40">
-          <div className="text-xs font-medium leading-5">{harness.name}{vendor && <span className="text-xs font-normal text-muted-foreground"> by {vendor}</span>}</div>
-          <div className={cn("flex items-center gap-1.5 text-xs leading-4", running ? "text-accent" : "text-muted-foreground")}>
+          <div className="text-body font-medium leading-5">{harness.name}{vendor && <span className="text-support font-normal text-muted-foreground"> by {vendor}</span>}</div>
+          <div className={cn("flex items-center gap-1.5 text-dense leading-4", running ? "text-accent" : "text-muted-foreground")}>
             {running && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
             <span role="status">{status}</span>
             {!active && value?.version && <span className="font-mono text-faint">{value.version}</span>}
@@ -155,7 +155,7 @@ export function AgentSetupCard({ harness, value, checking }: { harness: HarnessI
             {install ? "Install and sign in" : "Sign in"}
           </Button> : null}
       </div>
-      {active ? <SetupRun harness={harness} flow={flow} card /> : state !== "ready" && !harness.installable && <div className="mt-2 text-xs text-muted-foreground">
+      {active ? <SetupRun harness={harness} flow={flow} card /> : state !== "ready" && !harness.installable && <div className="mt-2 text-support text-muted-foreground">
         <p>{install
           ? command ? "Open a terminal and run this command to install it, then sign in." : "Install it with its setup guide, then sign in."
           : command ? `Open a terminal and run this command to sign in to ${harness.name}.` : "Its login could not be checked. If it is not signed in, its setup guide says how."}</p>
@@ -209,7 +209,7 @@ export function AgentSetupNotice({ harness, value, checking, onRefresh, blocking
     ? (blocking ? `Install ${harness.name} to start a chat. Your draft is kept.` : `${harness.name} isn't installed.`)
     : (blocking ? `Sign in to ${harness.name} to start a chat. Your draft is kept.` : `${harness.name} is signed out.`);
   return <div role="note" aria-label={`${harness.name} setup`} data-testid="agent-setup-notice"
-    className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-well py-1.5 pl-3 pr-1.5 text-xs">
+    className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-well py-1.5 pl-3 pr-1.5 text-body">
     <span className="min-w-0 flex-1 text-muted-foreground">{text}</span>
     {harness.installable && <Button type="button" size="sm" disabled={checking} aria-label={install ? `Install ${harness.name} and sign in` : `Sign in to ${harness.name}`}
       onClick={() => void startAgentSetup(harness.id, install ? "install" : "login", { chain: install })}>
@@ -230,7 +230,7 @@ export function SetupRun({ harness, flow, card = false }: { harness: HarnessInfo
   const host = useSetupTerminalHost(pane);
   // First run has no text under 12px (PRO-399): its buttons are a size up.
   const size = card ? "sm" : "xs";
-  return <div className={cn("min-w-0 text-xs", card ? "mt-3" : "mt-2")}>
+  return <div className={cn("min-w-0 text-body", card ? "mt-3" : "mt-2")}>
     {flow.phase === "failed" ? <div role="alert" className="rounded-md bg-destructive/10 px-2.5 py-2 text-destructive">
       <p>{problemText(flow.problem, harness, flow.detail)}</p>
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">

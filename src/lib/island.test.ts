@@ -25,7 +25,7 @@ const wait = (ask: PendingAsk | null, since = 1, terminal: string | null = null)
 });
 
 const input = (more: Partial<IslandInput>): IslandInput => ({
-  shows: "everything", sessions: [], waits: new Map(), workingSince: new Map(), news: null, away: true, put: new Set(), sending: null, failed: null,
+  shows: "everything", sessions: [], waits: new Map(), others: [], workingSince: new Map(), news: null, away: true, put: new Set(), busy: () => null, failed: null,
   projectName: () => "storefront", sessionTitle: (s) => s.title, muted: () => false, ...more,
 });
 const waiting = (ask: PendingAsk | null, more: Partial<IslandInput> = {}) => input({ sessions: [session("s", "waiting")], waits: new Map([["s/t", [wait(ask)]]]), ...more });
@@ -132,7 +132,7 @@ describe("what the island says", () => {
 
   it("keeps the pressed answer busy, and says when it was not used", () => {
     const card = requestCardId("s", wait(command("ls")));
-    expect(islandView(waiting(command("ls"), { sending: { card, choice: "allow" } })).view.card?.sending).toBe("allow");
+    expect(islandView(waiting(command("ls"), { busy: () => "allow" })).view.card?.sending).toBe("allow");
     expect(islandView(waiting(command("ls"), { failed: { card, late: false } })).view.card?.detail).toBe("Not sent. Try again, or open the session.");
     expect(islandView(waiting(command("ls"), { failed: { card, late: true } })).view.card?.detail).toMatch(/^Already closed\./);
   });

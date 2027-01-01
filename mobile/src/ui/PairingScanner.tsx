@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { CameraView } from "expo-camera";
@@ -96,9 +97,9 @@ export function PairingScanner({ enabled, onScan }: { enabled: boolean; onScan(e
 const styles = StyleSheet.create({
   guide: { flex: 1, justifyContent: "center", gap: 18, paddingHorizontal: 24 },
   title: { fontSize: 20, fontWeight: "600", textAlign: "center" },
-  detail: { fontSize: 15, lineHeight: 22, textAlign: "center" },
+  detail: { ...typography.support, textAlign: "center" },
   camera: { flex: 1, borderRadius: 18, overflow: "hidden", backgroundColor: "black" },
   overlay: { alignItems: "center", justifyContent: "center", gap: 20, paddingHorizontal: 16 },
   frame: { width: 230, height: 230, borderRadius: 14, borderWidth: 3, borderColor: "white" },
-  cameraHint: { color: "white", backgroundColor: "#00000099", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, textAlign: "center", fontSize: 15 },
+  cameraHint: { color: "white", backgroundColor: "#00000099", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, textAlign: "center", ...typography.support },
 });

@@ -21,7 +21,7 @@ it.each([
   // A fill says a thing can be pressed; a notice cannot.
   expect(page.styleOf(box()).backgroundColor).toBeUndefined();
   expect(page.icon(mark)!.getAttribute("data-color")).toBe(color);
-  expect(page.styleOf(page.byText("The code expired. Start device login again."))).toMatchObject({ color: "#ffffff", fontSize: 13, lineHeight: 19 });
+  expect(page.styleOf(page.byText("The code expired. Start device login again."))).toMatchObject({ color: "#ffffff", fontSize: 13, lineHeight: 18 });
   expect(box().getAttribute("role")).toBe(role);
 });
 

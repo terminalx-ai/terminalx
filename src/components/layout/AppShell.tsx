@@ -7,7 +7,7 @@ import { SettingsLeaveBoundaryContext, useSettingsLeaveBoundary } from "@/compon
 import { bootDataPrivacy } from "@/lib/dataPrivacy";
 import { bootSelfUi } from "@/lib/selfUi";
 import { SelfUiAccess } from "@/components/computer/SelfUiAccess";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { WorktreeCopyNotices } from "@/components/ui/WorktreeCopyNotices";
 import { onOpenOrganizationSettings, onOpenSettingRow, onStatsSettingsRequest, type OrganizationSettingsRow } from "@/lib/settingsLinks";
 import { onOpenCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
@@ -34,6 +34,7 @@ import { StartScreen } from "@/components/start/StartScreen";
 import { introDue, showIntro, useIntroOpen } from "@/lib/intro";
 import { closeQuickSetup, openQuickSetup, useQuickSetupOpen } from "@/lib/quickSetup";
 
+const DeskKeeper = lazy(() => import("@/lib/desk").then((m) => ({ default: m.DeskKeeper })));
 const NewSessionView = lazy(() => import("@/components/session/NewSessionView").then((m) => ({ default: m.NewSessionView })));
 const IntroScreen = lazy(() => import("@/components/start/IntroScreen").then((m) => ({ default: m.IntroScreen })));
 const SetupGuideDialog = lazy(() => import("@/components/start/SetupGuide").then((m) => ({ default: m.SetupGuideDialog })));
@@ -136,7 +137,8 @@ import { stepAttentionSession, stepVisibleSession } from "@/lib/sessionNavigatio
 import { WindowControls } from "./WindowControls";
 import { HEADER_ICON_BUTTON, HeaderPanelToggle } from "./HeaderChrome";
 import { AppMenu } from "./AppMenu";
-import { unscaledTitlebarInset } from "@/lib/appZoom";
+import { unscaledTitlebarInset, useAppZoom } from "@/lib/appZoom";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { NavigationButtons } from "./NavigationButtons";
 import { ZenModeBar } from "./ZenModeHint";
 import { bootNavigationHistory, recordSettingsClosed, recordSettingsNavigation, registerSettingsNavigation } from "@/lib/navigationHistory";
@@ -190,8 +192,8 @@ const ImageViewerHost = lazy(() => import("@/components/ui/ImageViewer").then((m
 const GENERAL_SETTINGS_TAB: SettingsTab = "general";
 const SettingsPage = lazy(() => import("@/components/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
 const statusBarFallback = <div aria-hidden className="h-(--chrome-bar-h) shrink-0 bg-transparent" />;
-const viewFallback = <div className="tx-late flex min-h-0 flex-1 select-none items-center justify-center text-xs text-faint">Loading…</div>;
-const settingsModalFallback = <div className="fixed inset-0 z-(--z-dialog) flex select-none items-center justify-center bg-(--scrim)"><span className="tx-late text-xs text-faint">Loading…</span></div>;
+const viewFallback = <div className="tx-late flex min-h-0 flex-1 select-none items-center justify-center text-support text-faint">Loading…</div>;
+const settingsModalFallback = <div className="fixed inset-0 z-(--z-dialog) flex select-none items-center justify-center bg-(--scrim)"><span className="tx-late text-support text-faint">Loading…</span></div>;
 
 /**
  * The main slot: as tall as the window row it sits in and never taller. What
@@ -316,7 +318,48 @@ export function AppShell() {
       .catch((e) => console.error("first send failed", e));
   }, []);
 
-  const toggleSidebar = useCallback(() => setPrefs({ sidebarOpen: !prefs.sidebarOpen }), [prefs.sidebarOpen]);
+  // Native zoom reduces the viewport in CSS pixels. Don't spend most of
+  // a magnified window on navigation, or rewrite the user's normal layout.
+  const zoom = useAppZoom();
+  const narrowWindow = useMediaQuery("(max-width: 759px)");
+  const compactNavigation = zoom > 1 && narrowWindow;
+  const [navigationShown, setNavigationShown] = useState(false);
+  const compactDrawerOpen = compactNavigation && navigationShown && !prefs.zenMode;
+  const wasCompactDrawerOpen = useRef(false);
+  useEffect(() => {
+    setNavigationShown(false);
+  }, [compactNavigation, store.view, store.selectedSessionId, settingsOpen]);
+  useEffect(() => {
+    if (!compactDrawerOpen) {
+      if (wasCompactDrawerOpen.current) {
+        wasCompactDrawerOpen.current = false;
+        requestAnimationFrame(() => {
+          document.querySelector<HTMLElement>("[data-inset-sheet-frame] [aria-label='Show sidebar']")?.focus();
+        });
+      }
+      return;
+    }
+    wasCompactDrawerOpen.current = true;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setNavigationShown(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    const frame = requestAnimationFrame(() => {
+      const aside = document.querySelector<HTMLElement>("[data-workspace-shell] [data-side='left'] [data-sidebar]");
+      const target = aside?.querySelector<HTMLElement>("button:not(:disabled), a[href], input:not(:disabled), [tabindex]:not([tabindex='-1'])");
+      target?.focus();
+    });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      cancelAnimationFrame(frame);
+    };
+  }, [compactDrawerOpen]);
+  const toggleSidebar = useCallback(() => {
+    if (compactNavigation) setNavigationShown((shown) => !shown);
+    else setPrefs({ sidebarOpen: !prefs.sidebarOpen });
+  }, [compactNavigation, prefs.sidebarOpen]);
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   // The general way in (the Settings button, the shortcut) names no section and opens Account,
   // whichever section was open last; an action that names one (Agent settings, the palette) gets it.
@@ -461,7 +504,7 @@ export function AppShell() {
   useShortcut("app.commandPalette", () => setPaletteOpen(true), { global: true });
 
   const zenMode = prefs.zenMode;
-  const sidebarOpen = prefs.sidebarOpen && !zenMode;
+  const sidebarOpen = (compactNavigation ? navigationShown : prefs.sidebarOpen) && !zenMode;
   const selected = store.sessions.find((s) => s.id === store.selectedSessionId) ?? null;
   const { bots } = useBotStore();
   // Every paired machine stays attached while the window is open (PRO-345). With none paired this reads
@@ -569,10 +612,15 @@ export function AppShell() {
     showRunView(selected.id, true);
   });
 
+  const activeWorkspaceView = opening && !behind ? opening.view : store.view;
+  const homeOpen = !intro && !settingsOpen && !machineSession && !cloudKey && !botView && !selected && !behind && !cloudWorkspace && (activeWorkspaceView === "home" || activeWorkspaceView === "welcome");
+  const deskNeeded = !intro && (homeOpen || sidebarOpen || (isMac && prefs.island !== "off"));
+
   return (
     <SettingsLeaveBoundaryContext.Provider value={settingsBoundary}>
     <div data-app-shell className="flex h-full w-full flex-col bg-(--surface-shell,var(--surface-chrome))">
       <SelfUiAccess />
+      {deskNeeded && <Suspense fallback={null}><DeskKeeper withReady={homeOpen} /></Suspense>}
       {/* All in-app notices and toasts (including update notices, merged-workspace clean-up, archive undo,
           close undo, errors, and status notices) club together into the bottom-right deck and expand upward
           on hover. Update notices come first so newer transient/urgent toasts stack in front of them; the
@@ -629,12 +677,21 @@ export function AppShell() {
           <>
             <div
               data-workspace-shell
+              data-compact-navigation={compactNavigation || undefined}
               aria-hidden={settingsOpen || undefined}
               inert={settingsOpen || undefined}
               // Settings has the window's buttons in its own corner. The scrim is see-through, so these would show as a second set.
               className={cn("flex min-h-0 min-w-0 flex-1", settingsDrawn && "[&_[data-testid='window-controls']]:invisible")}
             >
-            <PanelPresence side="left" open={sidebarOpen}>
+            {compactDrawerOpen && (
+              <div
+                aria-hidden="true"
+                data-testid="compact-navigation-backdrop"
+                onClick={() => setNavigationShown(false)}
+                className="absolute inset-0 z-15 bg-black/25"
+              />
+            )}
+            <PanelPresence side="left" open={sidebarOpen} modalLabel={compactDrawerOpen ? "Navigation" : undefined}>
             {sidebarOpen && (
               <ErrorBoundary label="the sidebar">
                 <Sidebar
@@ -656,6 +713,7 @@ export function AppShell() {
 
             <div
               data-inset-sheet-frame
+              inert={(compactNavigation && sidebarOpen) || undefined}
               className="flex min-h-0 min-w-0 flex-1"
             >
               <div
@@ -776,7 +834,10 @@ export function AppShell() {
         <NotificationsOffCard />
       </div>
 
-      <div className="flex shrink-0 items-center justify-end px-2 pb-1 empty:hidden">
+      <div
+        inert={compactDrawerOpen || undefined}
+        className="flex shrink-0 items-center justify-end px-2 pb-1 empty:hidden"
+      >
         {((statusBarVisible && !zenMode) || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
           <div className="min-w-0 flex-1">
             <ErrorBoundary label="the status bar" fallback={null}>
@@ -929,7 +990,7 @@ function UnselectedWorkspace({
           )}
           {(!sidebarOpen || (!startScreen && view !== "welcome")) && <NavigationButtons />}
           {/* The dashboard draws its own title, so the strip stays quiet for it. */}
-          <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium tracking-tight text-muted-foreground/90">
+          <span className="min-w-0 flex-1 truncate px-1 text-body font-medium tracking-tight text-muted-foreground/90">
             {view === "issues"
               ? "Issues"
               : view === "agents" || view === "portfolio" || view === "skills" || view === "project" || view === "projectSetup" || view === "bots" || view === "plans" || view === "automations" || view === "cloud"

@@ -70,7 +70,7 @@ const WORKSPACES: Record<string, ReturnType<typeof workspace>[]> = {
     // 25.10: running, and connected to over the fixture's own runtime (`live-workspace.ts`).
     workspace(ACME, LIVE_ID, "Search filters", "ready", 4, "acme/app", "search-filters", liveRole(), {}, "fixture-compute"),
   ],
-  [NORTHWIND]: [workspace(NORTHWIND, "ws-billing", "Billing export", "ready", 6, "northwind/api", "billing-export", "driver", { pendingApprovals: 1 })],
+  [NORTHWIND]: [workspace(NORTHWIND, "ws-billing", "Billing export", "ready", 6, "northwind/api", "billing-export", "driver", { pendingApprovals: Settings.get("fixtureDesk") === "calm" ? 0 : 1 })],
 };
 
 /** The stopped "Warm-up run": a reply, the reader's question, and two commands, as 22.06 draws it. */

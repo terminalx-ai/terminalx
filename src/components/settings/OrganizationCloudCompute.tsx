@@ -57,7 +57,7 @@ export function OrganizationCloudCompute({ organizationName, panels, initialTab 
   return (
     <section ref={root} className="flex flex-col gap-4" aria-label="Cloud compute" data-testid="organization-cloud-compute">
       {/* The page is titled Cloud compute; this says what it holds. */}
-      <p className="text-xs text-muted-foreground">Where {organizationName}'s cloud VMs run, and how many can run.</p>
+      <p className="text-support text-muted-foreground">Where {organizationName}'s cloud VMs run, and how many can run.</p>
       <div
         role="tablist"
         aria-label="Cloud compute"
@@ -85,7 +85,7 @@ export function OrganizationCloudCompute({ organizationName, panels, initialTab 
               tabIndex={selected ? 0 : -1}
               onClick={() => setTab(candidate.id)}
               className={cn(
-                "mr-5 flex h-9 shrink-0 items-center whitespace-nowrap border-b-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                "mr-5 flex h-9 shrink-0 items-center whitespace-nowrap border-b-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                 selected ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
               )}
             >

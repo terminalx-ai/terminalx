@@ -33,7 +33,7 @@ export function ComputeQuotaBanner({
     >
       <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
       <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <p className="text-sm text-foreground">{message}</p>
+        <p className="text-body text-foreground">{message}</p>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="secondary" onClick={() => (onViewBilling ? onViewBilling() : openOrganizationBilling(organizationId))}>
             View billing

@@ -10,6 +10,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { AccessCodeAnswer, AccessCodeRequest } from "../auth/access-code";
 import { beginSignIn, finishSignIn, forgetStoredSession, readSession, redeemHeldAccessCode, refreshStoredSession, signOut as revokeCloudSession, type SignInResult } from "../auth/native";
 import { AUTH_CONFIG, isAuthCallbackUrl, REDEEM_NOT_REACHED, revokeSession, type AccessHold, type CloudSession } from "../auth/protocol";
+import { onAnswered } from "../data/answered";
 import { HostApi, isSessionSummary, type SessionSummary } from "../data/host-api";
 import {
   handleNotificationEvent,
@@ -27,6 +28,7 @@ import {
 import {
   clearAllLiveActivities,
   clearHostLiveActivities,
+  forgetLiveActivityRequest,
   syncLiveActivitiesForSettings,
   setLiveActivityRefresher,
   syncLiveActivitiesFromSessions,
@@ -276,6 +278,11 @@ export function AppProvider({ children }: PropsWithChildren) {
         onSecondaryNotification: ({ hostId, event }) => {
           void handleNotificationEvent(hostId, event);
         },
+        // The Live Activity counts the sessions that the desk counts: those of every computer the phone is connected to.
+        onSecondarySessions: ({ host, sessions, at }) => {
+          void syncLiveActivitiesFromSessions({ hostId: host.id, hostName: hostDisplayName(host), sessions, heardAtMs: at });
+        },
+        onSecondaryGone: (hostId) => { void clearHostLiveActivities(hostId); },
       }),
     [api, device, foregroundProxy],
   );
@@ -891,6 +898,9 @@ export function AppProvider({ children }: PropsWithChildren) {
       void syncPushLockScreenShow(settings.lockScreen.show);
     });
   }, []);
+
+  // Answered on the desk, in the chat or from a notice: what the notice said is not said of the session's next request.
+  useEffect(() => onAnswered(({ sessionId }) => { void forgetLiveActivityRequest(sessionId); }), []);
 
   useEffect(() => {
     // Before what the activity shows runs out it asks the computer, and is renewed only by an answer.

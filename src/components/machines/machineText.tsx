@@ -3,8 +3,8 @@ import { cn } from "@/lib/cn";
 import { platformFamily, profileFor } from "@/lib/platform";
 import type { MachineOs, MachineRouteKind } from "@/types/machines";
 
-export const sectionLabel = "text-xs font-medium text-faint";
-export const soft = "text-xs leading-[19px] text-muted-foreground";
+export const sectionLabel = "text-body font-medium text-faint";
+export const soft = "text-support leading-[1.4] text-muted-foreground";
 
 /** "CEF4·2468·FE26·9E4B" as two lines of two groups (owner decision 1, 2026-11-15). */
 export function fingerprintLines(fingerprint: string): string[] {
@@ -23,7 +23,7 @@ export function FingerprintBox({ fingerprint, caption, className }: { fingerprin
           <span key={line} aria-hidden>{line}</span>
         ))}
       </div>
-      <div className="text-sm font-medium text-foreground">{caption}</div>
+      <div className="text-body font-medium text-foreground">{caption}</div>
     </div>
   );
 }

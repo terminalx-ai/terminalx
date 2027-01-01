@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Switch, Text, useColorScheme, useWindowDimensions, View } from "react-native";
 import { useRouter, type Href } from "expo-router";
@@ -324,9 +325,9 @@ const styles = StyleSheet.create({
   // A row that opens a page (22.07's Notifications): its mark, then its name in plain 16 pt.
   rowName: { fontSize: 16 },
   linkLabel: { fontSize: 16 },
-  themeLabel: { fontSize: 15, flexShrink: 1 },
-  value: { fontSize: 15 },
-  detail: { fontSize: 13, lineHeight: 18 },
+  themeLabel: { ...typography.body, flexShrink: 1 },
+  value: { ...typography.body },
+  detail: { ...typography.support },
   flex: { flex: 1 },
   themeGrid: { flexDirection: "row", gap: 8 },
   themeGridSplit: { flexWrap: "wrap" },

@@ -128,7 +128,7 @@ function Team({ known, allPaused, spend, error, onError }: { known: boolean; all
   return (
     <Page width="wide" className="gap-8 pt-2 @min-[640px]/page:pt-3" data-testid="bots-team">
       {!store.loaded && (
-        <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="bots-reading">
+        <p role="status" className="flex items-center gap-2 text-support text-muted-foreground" data-testid="bots-reading">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the bots…
         </p>
       )}
@@ -230,11 +230,11 @@ function BotRoleMemoryPage({ botId }: { botId: string }) {
       <header className="shrink-0 px-6 pt-5 pb-3" data-testid="bots-header">
         <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col items-start gap-2">
           <Button variant="ghost" size="sm" className="-ms-2.5" onClick={back} data-testid="bot-role-memory-back"><ChevronLeft aria-hidden /> Bots</Button>
-          <h1 className="max-w-full truncate text-2xl font-semibold tracking-tight text-foreground">{bot ? `${bot.name} · Role and memory` : "Role and memory"}</h1>
+          <h1 className="max-w-full truncate text-title text-foreground">{bot ? `${bot.name} · Role and memory` : "Role and memory"}</h1>
         </div>
       </header>
       {leaving && (
-        <div role="alertdialog" aria-label="Unsaved changes" className="mx-6 mt-3 flex flex-wrap items-center gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid="bot-role-leave">
+        <div role="alertdialog" aria-label="Unsaved changes" className="mx-6 mt-3 flex flex-wrap items-center gap-2 rounded-md bg-warning/10 px-3 py-2 text-body text-warning" data-testid="bot-role-leave">
           <span className="min-w-0 flex-1">The standing instructions have changes that are not saved.</span>
           <Button variant="outline" size="sm" autoFocus onClick={() => setLeaving(false)} data-testid="bot-role-leave-stay">Keep editing</Button>
           <Button variant="ghost" size="sm" onClick={() => { keepRoleDraft(botId, null); showBotsTeam(true); }} data-testid="bot-role-leave-discard">Leave and discard them</Button>
@@ -243,7 +243,7 @@ function BotRoleMemoryPage({ botId }: { botId: string }) {
       <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin">
         <div className="mx-auto w-full max-w-5xl">
           {bot ? <BotRoleMemory bot={bot} bots={store.bots} unreadable={store.unreadable} /> : (
-            <p className="px-6 py-6 text-xs text-faint" role={store.loaded ? "alert" : "status"}>
+            <p className="px-6 py-6 text-support text-faint" role={store.loaded ? "alert" : "status"}>
               {!store.loaded ? "Reading the bots…" : store.error ? `Couldn't read the bots: ${store.error}` : "This bot is no longer on the team."}
             </p>
           )}

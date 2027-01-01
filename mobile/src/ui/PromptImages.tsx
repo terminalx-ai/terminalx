@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { createContext, useContext, useEffect, useState } from "react";
 import { Image, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { ImageIcon } from "lucide-react-native";
@@ -87,7 +88,7 @@ const styles = StyleSheet.create({
   grid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 6 },
   thumb: { borderRadius: 14 },
   placeholder: { alignItems: "center", justifyContent: "center", gap: 6, padding: 10 },
-  name: { fontSize: 12, textAlign: "center" },
+  name: { ...typography.support, textAlign: "center" },
   viewer: { flex: 1, backgroundColor: "rgba(0,0,0,0.92)", justifyContent: "center" },
   full: { width: "100%", height: "85%" },
 });

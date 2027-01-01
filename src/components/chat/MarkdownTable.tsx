@@ -50,7 +50,7 @@ function TableActions({ table, disabled, floating = false, children }: { table: 
     data-chat-table-toolbar
     data-floating={floating ? "true" : undefined}
   >
-    {error && <span role="alert" className={cn("text-xs text-destructive", floating ? "px-1.5" : "mr-auto")}>{error}</span>}
+    {error && <span role="alert" className={cn("text-dense text-destructive", floating ? "px-1.5" : "mr-auto")}>{error}</span>}
     {([false, true] as const).map((download) => <DropdownMenu key={String(download)} modal={false}>
       <WithTooltip label={download ? "Download table" : "Copy table"}>
         <DropdownMenuTrigger asChild>

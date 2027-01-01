@@ -31,7 +31,7 @@ import { SETTINGS_CARD_CONTAINER_CLASS, SettingsFold } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
 const inputClass =
-  "tx-field h-8 w-full rounded-[10px] bg-transparent px-3 text-xs outline-none placeholder:text-faint disabled:opacity-50";
+  "tx-field h-8 w-full rounded-lg bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-50";
 
 function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -360,7 +360,7 @@ export function ExternalMcpSettings() {
     <SettingsFold title="Address, codes and log" note={status?.running ? "On" : "Off · for apps you set up by hand"} data-testid="external-mcp">
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-support text-muted-foreground">
           <StateWord tone={status?.running ? "done" : "neutral"}>{status?.running ? `On at 127.0.0.1:${cfg?.port ?? DEFAULT_EXTERNAL_MCP_PORT}` : "Off"}</StateWord>
           {status?.tunnelRunning && <StateWord tone="done">Public address on</StateWord>}
           <span>{isPublic ? "Anyone who has the public address can try to connect while this is on." : "Only this computer can reach it, until it has a public address."} An app that signs in there waits until you let it in here, or needs a one-time code or the token.</span>
@@ -369,12 +369,12 @@ export function ExternalMcpSettings() {
       </div>
 
       {(error || status?.lastError) && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-body text-destructive">
           {error ?? status?.lastError}
         </p>
       )}
       {notice && (
-        <p role="status" className="text-xs text-muted-foreground">
+        <p role="status" className="text-support text-muted-foreground">
           {notice}
         </p>
       )}
@@ -455,7 +455,7 @@ export function ExternalMcpSettings() {
           {/* Endpoint, Port & HTTPS Tunnel */}
           <div className="grid gap-3 sm:grid-cols-2">
             <RegisteredSetting setting="mcp.externalPort">
-              <label className="flex flex-col gap-1 text-xs">
+              <label className="flex flex-col gap-1 text-body">
                 <span className="font-medium text-foreground">Port on this computer</span>
                 <input
                   type="number"
@@ -471,7 +471,7 @@ export function ExternalMcpSettings() {
             </RegisteredSetting>
 
             <RegisteredSetting setting="mcp.externalPublicUrl">
-              <label className="flex flex-col gap-1 text-xs">
+              <label className="flex flex-col gap-1 text-body">
                 <span className="font-medium text-foreground">Custom HTTPS public URL (optional)</span>
                 <input
                   type="url"
@@ -525,7 +525,7 @@ export function ExternalMcpSettings() {
               </Button>
             )}
             {status && !status.cloudflaredAvailable && (
-              <span className="text-xs text-muted-foreground">
+              <span className="text-support text-muted-foreground">
                 Install <span className="font-mono text-foreground">cloudflared</span> to get a public address with one press, or enter your own above.
               </span>
             )}
@@ -535,8 +535,8 @@ export function ExternalMcpSettings() {
           <div className="tx-quiet flex flex-col gap-2 rounded-xl p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
-                <p className="text-xs font-medium text-foreground">Address to give the app</p>
-                <p className="truncate font-mono text-xs text-muted-foreground">{effectiveUrl}</p>
+                <p className="text-body font-medium text-foreground">Address to give the app</p>
+                <p className="truncate font-mono text-code text-muted-foreground">{effectiveUrl}</p>
               </div>
               <Button
                 size="sm"
@@ -548,7 +548,7 @@ export function ExternalMcpSettings() {
               </Button>
             </div>
             {!isHttps && (
-              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <p className="flex items-center gap-1.5 text-support text-muted-foreground">
                 <ShieldAlert aria-hidden className="size-3.5 shrink-0 text-warning" />
                 ChatGPT and Grok run elsewhere, so they need a public address.
               </p>
@@ -556,21 +556,21 @@ export function ExternalMcpSettings() {
 
             <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2.5">
               <div className="min-w-0">
-                <p className="text-xs font-medium text-foreground">One-time code</p>
+                <p className="text-body font-medium text-foreground">One-time code</p>
                 {activePin ? (
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     <span
                       data-testid="external-mcp-consent-pin"
-                      className="tx-quiet rounded px-2.5 py-1 font-mono text-base font-semibold tracking-widest text-foreground"
+                      className="tx-quiet rounded px-2.5 py-1 font-mono text-heading font-semibold tracking-widest text-foreground"
                     >
                       {formatPin(activePin.pin)}
                     </span>
-                    <span className="text-xs text-muted-foreground">
+                    <span className="text-support text-muted-foreground">
                       Expires in {formatRemaining(activePin.expiresAt, nowSecs)} · {activePin.remainingAttempts} attempts left
                     </span>
                   </div>
                 ) : (
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-support text-muted-foreground">
                     Only for a sign-in page that asks for it. Most let you press a number here instead.
                   </p>
                 )}
@@ -588,7 +588,7 @@ export function ExternalMcpSettings() {
           </div>
 
           {tokenAccess && (
-            <p className="text-xs text-muted-foreground">The token does not get what you let an app do: it {accessWords(tokenAccess).replace(/^./, (first) => first.toLowerCase())}. To give it more, switch that off and on again above.</p>
+            <p className="text-support text-muted-foreground">The token does not get what you let an app do: it {accessWords(tokenAccess).replace(/^./, (first) => first.toLowerCase())}. To give it more, switch that off and on again above.</p>
           )}
 
           {/* Static Bearer Token & Client Config Snippets */}
@@ -614,7 +614,7 @@ export function ExternalMcpSettings() {
             <button
               type="button"
               onClick={() => void handleToggleSnippets()}
-              className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+              className="ml-auto inline-flex items-center gap-1 text-body font-medium text-muted-foreground hover:text-foreground"
             >
               <ChevronRight
                 aria-hidden
@@ -628,7 +628,7 @@ export function ExternalMcpSettings() {
             <div className="grid gap-3 border-t border-hairline pt-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-foreground">Claude Desktop, Cursor, Muse</span>
+                  <span className="text-body font-medium text-foreground">Claude Desktop, Cursor, Muse</span>
                   <Button
                     size="sm"
                     variant="outline"
@@ -638,13 +638,13 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-xs text-foreground">
+                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-code text-foreground">
                   {snippets.stdioJson}
                 </pre>
               </div>
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-foreground">Cursor and apps elsewhere</span>
+                  <span className="text-body font-medium text-foreground">Cursor and apps elsewhere</span>
                   <Button
                     size="sm"
                     variant="outline"
@@ -654,13 +654,13 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-xs text-foreground">
+                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-code text-foreground">
                   {snippets.httpJson}
                 </pre>
               </div>
               <div className="flex flex-col gap-1.5 sm:col-span-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-foreground">Groq and the OpenAI API</span>
+                  <span className="text-body font-medium text-foreground">Groq and the OpenAI API</span>
                   <Button
                     size="sm"
                     variant="outline"
@@ -670,7 +670,7 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-xs text-foreground">
+                <pre className="tx-quiet max-h-40 overflow-auto rounded p-2 font-mono text-code text-foreground">
                   {snippets.responsesApiJson}
                 </pre>
               </div>
@@ -679,7 +679,7 @@ export function ExternalMcpSettings() {
 
           {(status?.authorizedClients.length ?? 0) > 1 && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
-              <p className="text-xs text-muted-foreground">{status!.authorizedClients.length} apps can connect at the address. They are listed above.</p>
+              <p className="text-support text-muted-foreground">{status!.authorizedClients.length} apps can connect at the address. They are listed above.</p>
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleRevokeAll()}><Trash2 aria-hidden className="size-3.5" />Disconnect all</Button>
             </div>
           )}
@@ -690,7 +690,7 @@ export function ExternalMcpSettings() {
               <button
                 type="button"
                 onClick={() => setAuditOpen((open) => !open)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:text-accent"
+                className="inline-flex items-center gap-1 text-body font-medium text-foreground hover:text-accent"
               >
                 <ChevronRight
                   aria-hidden
@@ -711,12 +711,12 @@ export function ExternalMcpSettings() {
             </div>
             {auditOpen && (
               (status?.recentAudit.length ?? 0) === 0 ? (
-                <p className="text-xs text-muted-foreground">
+                <p className="text-support text-muted-foreground">
                   Nothing yet. Your messages, passwords and files are never written down here.
                 </p>
               ) : (
                 <div className="tx-quiet max-h-56 overflow-auto rounded-md">
-                  <table className="w-full text-left text-xs" aria-label="External MCP audit log">
+                  <table className="w-full text-left text-body" aria-label="External MCP audit log">
                     <thead className="border-b border-hairline bg-veil-raised text-muted-foreground">
                       <tr>
                         <th className="px-2.5 py-1.5 font-medium">Time</th>

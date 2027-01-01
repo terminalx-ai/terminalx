@@ -29,9 +29,9 @@ export function MediaPreview({ data, svg, mime, name }: { data?: string; svg?: s
       return () => URL.revokeObjectURL(next);
     } catch { setError("The media revision could not be decoded."); }
   }, [data, svg, mime]);
-  if (error) return <p role="alert" className="p-3 text-xs text-destructive">Cannot preview {name}: {error}</p>;
-  if (mime === "application/pdf") return <Suspense fallback={<p role="status" className="tx-late p-3 text-xs">Loading PDF viewer…</p>}><PdfSurface data={data ?? ""} name={name} /></Suspense>;
-  return url ? <ImageSurface key={url} src={url} name={name} onError={() => setError("The image format is unsupported or the file is damaged.")} /> : <p role="status" className="tx-late p-3 text-xs">Loading {name}…</p>;
+  if (error) return <p role="alert" className="p-3 text-body text-destructive">Cannot preview {name}: {error}</p>;
+  if (mime === "application/pdf") return <Suspense fallback={<p role="status" className="tx-late p-3 text-body">Loading PDF viewer…</p>}><PdfSurface data={data ?? ""} name={name} /></Suspense>;
+  return url ? <ImageSurface key={url} src={url} name={name} onError={() => setError("The image format is unsupported or the file is damaged.")} /> : <p role="status" className="tx-late p-3 text-body">Loading {name}…</p>;
 }
 
 /** A media tab never mounts CodeMirror or registers a saveable buffer. */
@@ -51,11 +51,11 @@ function DirectImagePane({ entry, visible }: { entry: FileEditorEntry; visible: 
   const src = entry.previewSrc!;
   return (
     <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-background outline-none" data-testid="direct-media">
-      <div className="flex min-h-10 shrink-0 items-center gap-2 bg-background px-3 text-xs">
+      <div className="flex min-h-10 shrink-0 items-center gap-2 bg-background px-3 text-body">
         <span className="min-w-0 truncate text-muted-foreground" title={entry.rel}>{entry.name}</span>
       </div>
       {error ? (
-        <div role="alert" className="space-y-2 p-4 text-sm text-muted-foreground">
+        <div role="alert" className="space-y-2 p-4 text-body text-muted-foreground">
           <p>Cannot preview {entry.name}.</p>
           <p>{error}</p>
         </div>
@@ -128,7 +128,7 @@ function LocalMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); e.stopPropagation(); }
     }}>
       {entry.attachment ? <AttachmentToolbar path={entry.attachment.path} name={entry.name} sentAt={entry.attachment.sentAt} /> : (
-        <div className="@container/editor-toolbar flex min-h-8 shrink-0 items-center gap-2 px-3 text-xs">
+        <div className="@container/editor-toolbar flex min-h-8 shrink-0 items-center gap-2 px-3 text-body">
           <FileCrumb path={abs} relativePath={entry.rel} />
           <FileStatusBadge change={change} />
           <span className="ml-auto shrink-0 text-faint">Read-only</span>
@@ -136,12 +136,12 @@ function LocalMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
           <Button variant="ghost" size="icon-xs" aria-label="Reveal file" onClick={reveal}><FolderOpen /></Button>
         </div>
       )}
-      {changed && !error && <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-xs">
+      {changed && !error && <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-body">
         File changed on disk. Reload to view the latest version.
         <Button variant="outline" size="xs" onClick={reload}>Reload</Button>
       </div>}
-      {actionError && <p role="alert" className="px-3 py-2 text-xs text-destructive">{actionError}</p>}
-      {error ? <div role="alert" className="space-y-3 p-4 text-sm text-muted-foreground">
+      {actionError && <p role="alert" className="px-3 py-2 text-body text-destructive">{actionError}</p>}
+      {error ? <div role="alert" className="space-y-3 p-4 text-body text-muted-foreground">
         <p>Cannot preview {entry.name}.</p><p>{error}</p>
         <div className="flex gap-2">
           <Button variant="outline" size="sm" onClick={reload}>Retry</Button>
@@ -153,7 +153,7 @@ function LocalMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
       ) : (
         <PlaybackSurface key={media.token} src={media.url} name={entry.name} video={entry.kind === "video"} visible={visible && !changed}
           onError={() => setError("The format or codec is unsupported, the file is damaged, or it could not be loaded.")} />
-      ) : <p role="status" className="tx-late p-4 text-sm text-muted-foreground">Loading {entry.name}…</p>}
+      ) : <p role="status" className="tx-late p-4 text-body text-muted-foreground">Loading {entry.name}…</p>}
     </div>
   );
 }
@@ -221,18 +221,18 @@ function CloudMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
     <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-background outline-none" data-testid="cloud-media" onKeyDownCapture={(e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); e.stopPropagation(); }
     }}>
-      <div className="flex min-h-10 shrink-0 items-center gap-2 bg-background px-3 text-xs">
+      <div className="flex min-h-10 shrink-0 items-center gap-2 bg-background px-3 text-body">
         <span className="min-w-0 truncate text-muted-foreground" title={entry.rel}>{entry.rel}</span>
         <span className="ml-auto shrink-0 text-faint">Cloud · read-only</span>
         <Button variant="ghost" size="icon-xs" aria-label="Download media" disabled={!media} onClick={download}><Download /></Button>
         <Button variant="ghost" size="icon-xs" aria-label="Reload media" onClick={reload}><RotateCcw /></Button>
       </div>
-      {changed && !error && <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-xs">
+      {changed && !error && <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-body">
         File changed in the workspace. Reload to view the latest version.
         <Button variant="outline" size="xs" onClick={reload}>Reload</Button>
       </div>}
-      {!source ? <p role="status" className="p-4 text-sm text-muted-foreground">Open the cloud VM to view {entry.name}.</p>
-        : error ? <div role="alert" className="space-y-3 p-4 text-sm text-muted-foreground">
+      {!source ? <p role="status" className="p-4 text-body text-muted-foreground">Open the cloud VM to view {entry.name}.</p>
+        : error ? <div role="alert" className="space-y-3 p-4 text-body text-muted-foreground">
           <p>Cannot preview {entry.name}.</p><p>{error}</p>
           <Button variant="outline" size="sm" onClick={reload}>Retry</Button>
         </div> : media ? entry.kind === "image" ? (
@@ -240,7 +240,7 @@ function CloudMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
         ) : (
           <PlaybackSurface key={media.url} src={media.url} name={entry.name} video={entry.kind === "video"} visible={visible && !changed}
             onError={() => setError("The format or codec is unsupported, the file is damaged, or it could not be loaded.")} />
-        ) : <p role="status" className="tx-late p-4 text-sm text-muted-foreground">Loading {entry.name} from the workspace…</p>}
+        ) : <p role="status" className="tx-late p-4 text-body text-muted-foreground">Loading {entry.name} from the workspace…</p>}
     </div>
   );
 }
@@ -255,7 +255,7 @@ function ImageSurface({ src, name, onError }: { src: string; name: string; onErr
     setZoom((z) => Math.max(0.05, Math.min(8, (z ?? fit) * factor)));
   };
   return <>
-    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 bg-background px-2.5 py-1 text-xs">
+    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 bg-background px-2.5 py-1 text-body">
       <Button variant="ghost" size="xs" onClick={() => { setZoom(null); host.current?.scrollTo(0, 0); }}>Fit</Button>
       <Button variant="ghost" size="xs" onClick={() => setZoom(1)}>Actual size</Button>
       <Button variant="ghost" size="icon-xs" aria-label="Zoom out" disabled={!size} onClick={() => changeZoom(1 / 1.25)}><ZoomOut /></Button>
@@ -310,7 +310,7 @@ function PlaybackSurface({ src, name, video, visible, onError }: { src: string; 
     onPlay: () => { if (!visible || document.hidden) ref.current?.pause(); } };
   return <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-auto p-4 scrollbar-thin">
     {video ? <video {...props} playsInline className="max-h-full w-full bg-black" /> : <>
-      <p className="break-all text-sm text-muted-foreground">{name}</p>
+      <p className="break-all text-body text-muted-foreground">{name}</p>
       <audio {...props} className="w-full" />
     </>}
   </div>;

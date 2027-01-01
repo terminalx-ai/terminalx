@@ -11,8 +11,8 @@ import { useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { checkSummary, environmentErrorMessage, organizationEnvironment, type EnvironmentStatus } from "@/lib/organizationEnvironment";
 import { RecipeDetails } from "./EnvironmentRecipes";
 
-const inputClass = "h-7 min-w-0 rounded-md border border-hairline bg-background px-2 text-xs disabled:opacity-60";
-const areaClass = "min-h-16 rounded-md border border-hairline bg-background px-2 py-1 font-mono text-xs disabled:opacity-60";
+const inputClass = "h-7 min-w-0 rounded-md border border-hairline bg-background px-2 text-body disabled:opacity-60";
+const areaClass = "min-h-16 rounded-md border border-hairline bg-background px-2 py-1 font-mono text-code disabled:opacity-60";
 const MAX_REPOSITORIES = 5;
 const AGENT_LABEL: Record<string, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor" };
 
@@ -212,9 +212,9 @@ export function ConfigureEnvironmentWithAgent({
 
   return (
     <section className="mt-3 flex flex-col gap-1.5" aria-label="Configure with an agent">
-      <div className="text-xs font-medium text-muted-foreground">Configure with an agent</div>
+      <div className="text-body font-medium text-muted-foreground">Configure with an agent</div>
       {(error ?? runMessage) && (
-        <p className="text-xs text-destructive" role="alert">
+        <p className="text-body text-destructive" role="alert">
           {error ?? runMessage}
         </p>
       )}
@@ -228,27 +228,27 @@ export function ConfigureEnvironmentWithAgent({
 
       {stage.kind === "idle" && (
         <>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-support text-muted-foreground">
             An agent reads your repositories on a temporary machine and proposes the machine script and each repository's setup. TerminalX then runs the proposed install, lint, test, build and start commands itself and records how each ended. You review the result as a recipe; nothing changes until you apply it.
           </p>
           <div>
             <Button size="sm" variant="outline" className="h-7" disabled={busyElsewhere} onClick={() => void begin()}>
               Configure with an agent…
             </Button>
-            {busyElsewhere && <span className="ml-2 text-xs text-muted-foreground">{run.kind === "running" ? "A preparation run for another provider is in progress." : "A proposal for another provider is waiting to be saved or discarded there."}</span>}
+            {busyElsewhere && <span className="ml-2 text-support text-muted-foreground">{run.kind === "running" ? "A preparation run for another provider is in progress." : "A proposal for another provider is waiting to be saved or discarded there."}</span>}
           </div>
         </>
       )}
 
       {stage.kind === "offering" && (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2 text-support text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Checking the price and the running limit. Nothing is started yet.
         </div>
       )}
 
       {stage.kind === "confirm" && (
         <div className="tx-quiet flex flex-col gap-2 rounded-md p-2" aria-label="Before the machine starts">
-          <ul className="flex list-disc flex-col gap-0.5 pl-4 text-xs">
+          <ul className="flex list-disc flex-col gap-0.5 pl-4 text-body">
             <li>
               This starts a cloud machine on the organization's {name} account. {name} bills that account for it: about {formatMicros(stage.offer.quote.activeHourlyMicros, stage.offer.quote.currency)} an hour
               {stage.offer.quote.pricing === "estimate" ? " (an estimate)" : ""}, plus what the agent's own usage costs.
@@ -265,11 +265,11 @@ export function ConfigureEnvironmentWithAgent({
             <li>The organization's login for the agent you choose, and read access to the repositories you name, are placed on the machine for the agent to use.</li>
             <li>The agent runs with full access and reads whatever the repositories contain. Name only repositories you trust.</li>
           </ul>
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          <label className="flex flex-col gap-1 text-body text-muted-foreground">
             Repositories (one per line: owner/name, or owner/name@branch)
             <textarea aria-label="Repositories to prepare" className={areaClass} value={repositoryText} onChange={(event) => setRepositoryText(event.target.value)} />
           </label>
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <label className="flex items-center gap-2 text-body text-muted-foreground">
             Agent
             <select aria-label="Agent" className={inputClass} value={agent} onChange={(event) => setAgent(event.target.value as AgentLoginProvider)}>
               {stage.offer.agents.map((option) => (
@@ -284,7 +284,7 @@ export function ConfigureEnvironmentWithAgent({
               {showPrompt ? "Hide what the agent is asked" : "Show what the agent is asked"}
             </Button>
             {showPrompt && repositories && repositories.length > 0 && (
-              <pre className="mt-1 whitespace-pre-wrap break-words rounded-md bg-well px-2 py-1 font-mono text-xs" aria-label="What the agent is asked">
+              <pre className="mt-1 whitespace-pre-wrap break-words rounded-md bg-well px-2 py-1 font-mono text-code" aria-label="What the agent is asked">
                 {preparationPrompt(repositories, token, failure)}
               </pre>
             )}
@@ -296,7 +296,7 @@ export function ConfigureEnvironmentWithAgent({
             <Button size="sm" variant="ghost" className="h-7" onClick={() => setStage({ kind: "idle" })}>
               Cancel
             </Button>
-            {repositoryProblem && <span className="text-xs text-destructive">{repositoryProblem}</span>}
+            {repositoryProblem && <span className="text-body text-destructive">{repositoryProblem}</span>}
           </div>
         </div>
       )}
@@ -304,7 +304,7 @@ export function ConfigureEnvironmentWithAgent({
       {stage.kind === "running" && (
         <div className="tx-quiet flex flex-wrap items-center gap-2 rounded-md p-2" role="status">
           <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
-          <p className="min-w-0 flex-1 text-xs">{phaseText(stage.phase)}</p>
+          <p className="min-w-0 flex-1 text-body">{phaseText(stage.phase)}</p>
           <Button size="sm" variant="outline" disabled={stage.phase.step === "stopping"} onClick={cancelEnvironmentRun}>
             Cancel and stop the machine
           </Button>
@@ -313,13 +313,13 @@ export function ConfigureEnvironmentWithAgent({
 
       {stage.kind === "review" && (
         <div className="tx-quiet flex flex-col gap-3 rounded-md p-2" aria-label="Proposed recipe">
-          <p className="text-xs">
+          <p className="text-body">
             The agent's proposal, against the current template (revision {stage.baseRevision}). {machineSentence(stage.result.machine)} {checkSummary(stage.result.observations)}
           </p>
           {stage.result.sources
             .filter((source) => source.agentCheckout === "differs")
             .map((source) => (
-              <p key={`${source.owner}/${source.name}`} className="text-xs text-warning" role="note">
+              <p key={`${source.owner}/${source.name}`} className="text-body text-warning" role="note">
                 The agent's own copy of {source.owner}/{source.name} had commits or changed files that are not on GitHub. They were not checked: the results below are for {source.branch} as GitHub has it
                 {source.commit ? ` (${source.commit.slice(0, 12)})` : ""}.
               </p>
@@ -332,14 +332,14 @@ export function ConfigureEnvironmentWithAgent({
             <Button size="sm" variant="ghost" className="h-7" disabled={saving} onClick={clearEnvironmentRun}>
               Discard
             </Button>
-            <span className="min-w-0 flex-1 text-xs text-muted-foreground">Saving stores the proposal for review. It does not change the template and builds nothing.</span>
+            <span className="min-w-0 flex-1 text-support text-muted-foreground">Saving stores the proposal for review. It does not change the template and builds nothing.</span>
           </div>
         </div>
       )}
 
       {stage.kind === "saved" && (
         <div className="flex flex-wrap items-center gap-2">
-          <p className="min-w-0 flex-1 text-xs" role="status">
+          <p className="min-w-0 flex-1 text-body" role="status">
             Saved as a recipe below. Apply it to change the template, then build a version; each is its own step.
           </p>
           <Button size="sm" variant="ghost" onClick={() => setStage({ kind: "idle" })}>
@@ -354,7 +354,7 @@ export function ConfigureEnvironmentWithAgent({
             const expired = (workspace.preparation?.stopAfter ?? 0) <= Date.now();
             const running = workspace.state === "ready" || workspace.state === "provisioning";
             return (
-              <li key={workspace.id} className="tx-quiet rounded-md p-2 text-xs">
+              <li key={workspace.id} className="tx-quiet rounded-md p-2 text-body">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="min-w-0">
                     <span className="font-medium">Preparation machine</span>

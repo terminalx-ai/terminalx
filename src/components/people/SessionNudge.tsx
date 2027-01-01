@@ -63,15 +63,15 @@ function NudgeComposer({ session, userId, revision }: { session: NudgeSession; u
     <div className="mt-3 border-t border-hairline pt-3">
       {editing ? (
         <form onSubmit={(event) => { event.preventDefault(); void send(); }} className="space-y-2">
-          <p className="truncate text-xs text-muted-foreground">About {session.title}</p>
-          <textarea aria-label="Nudge message" className="tx-field min-h-14 w-full resize-y rounded-[10px] bg-transparent px-3 py-2 text-sm outline-none" value={text} onChange={(event) => setText(event.target.value)} disabled={sending} />
+          <p className="truncate text-support text-muted-foreground">About {session.title}</p>
+          <textarea aria-label="Nudge message" className="tx-field min-h-14 w-full resize-y rounded-lg bg-transparent px-3 py-2 text-body outline-none" value={text} onChange={(event) => setText(event.target.value)} disabled={sending} />
           <div className="flex gap-2">
             <Button type="submit" size="xs" disabled={!valid || sending}>Send nudge</Button>
             <Button type="button" size="xs" variant="ghost" disabled={sending} onClick={() => setEditing(false)}>Cancel</Button>
           </div>
         </form>
       ) : <Button size="xs" variant="secondary" onClick={() => { setNotice(null); setEditing(true); }}>Nudge</Button>}
-      {notice && <p role="status" className="mt-1 text-xs text-muted-foreground">{notice}</p>}
+      {notice && <p role="status" className="mt-1 text-support text-muted-foreground">{notice}</p>}
     </div>
   );
 }

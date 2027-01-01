@@ -786,7 +786,7 @@ export function notAttachedFolders(names: string[]): string {
 export function DropHint({ dragging, mentionFiles = true }: { dragging: boolean; mentionFiles?: boolean }) {
   if (!dragging) return null;
   return (
-    <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-composer text-sm text-muted-foreground">
+    <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-composer text-body text-muted-foreground">
       {mentionFiles ? "Drop files to attach" : "Drop images to attach"}
     </div>
   );

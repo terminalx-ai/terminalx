@@ -205,15 +205,15 @@ export function IssueStatusPicker({
         <DropdownMenuContent align="start" className="max-w-[18rem]">
           {mayMove && (
             <>
-              <p className="px-2 py-1 text-2xs leading-snug text-faint">Autopilot may move this issue to review when its pull request opens.</p>
+              <p className="px-2 py-1 text-support leading-snug text-faint">Autopilot may move this issue to review when its pull request opens.</p>
               <DropdownMenuSeparator />
             </>
           )}
           {capabilities.workflowStates ? (
             optionsError ? (
-              <p className="px-2 py-1 text-xs text-destructive">{optionsError}</p>
+              <p className="px-2 py-1 text-body text-destructive">{optionsError}</p>
             ) : !options ? (
-              <p className="tx-late flex items-center gap-1.5 px-2 py-1 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading states…</p>
+              <p className="tx-late flex items-center gap-1.5 px-2 py-1 text-support text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading states…</p>
             ) : (
               <DropdownMenuRadioGroup
                 value={currentId}

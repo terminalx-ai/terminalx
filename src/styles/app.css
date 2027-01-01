@@ -114,6 +114,7 @@
   --color-pill-neutral-fg: var(--pill-neutral-fg);
   --color-pill-neutral-border: var(--pill-neutral-border);
 
+  --radius-xs: 0.25rem;
   --radius-sm: var(--radius-sm);
   --radius-md: var(--radius-md);
   --radius-lg: var(--radius-lg);
@@ -128,11 +129,35 @@
 
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
-  --font-weight-book: var(--font-weight-book);
 
-  --text-3xs: var(--type-3xs);
-  --text-3xs--line-height: var(--type-3xs-leading);
-  --text-3xs--letter-spacing: var(--type-3xs-tracking);
+  --text-title: var(--type-title);
+  --text-title--line-height: var(--type-title-leading);
+  --text-title--letter-spacing: var(--type-title-tracking);
+  --text-title--font-weight: var(--type-title-weight);
+  --text-heading: var(--type-heading);
+  --text-heading--line-height: var(--type-heading-leading);
+  --text-heading--letter-spacing: var(--type-heading-tracking);
+  --text-heading--font-weight: var(--type-heading-weight);
+  --text-body: var(--type-body);
+  --text-body--line-height: var(--type-body-leading);
+  --text-body--letter-spacing: var(--type-body-tracking);
+  --text-body--font-weight: var(--type-body-weight);
+  --text-prose: var(--type-prose);
+  --text-prose--line-height: var(--type-prose-leading);
+  --text-prose--letter-spacing: var(--type-prose-tracking);
+  --text-prose--font-weight: var(--type-prose-weight);
+  --text-support: var(--type-support);
+  --text-support--line-height: var(--type-support-leading);
+  --text-support--letter-spacing: var(--type-support-tracking);
+  --text-support--font-weight: var(--type-support-weight);
+  --text-code: var(--type-code);
+  --text-code--line-height: var(--type-code-leading);
+  --text-code--letter-spacing: var(--type-code-tracking);
+  --text-code--font-weight: var(--type-code-weight);
+  --text-dense: var(--type-dense);
+  --text-dense--line-height: var(--type-dense-leading);
+  --text-dense--letter-spacing: var(--type-dense-tracking);
+  --text-dense--font-weight: var(--type-dense-weight);
   --text-2xs: var(--type-2xs);
   --text-2xs--line-height: var(--type-2xs-leading);
   --text-2xs--letter-spacing: var(--type-2xs-tracking);
@@ -282,7 +307,7 @@
   }
   body {
     font-family: var(--font-sans);
-    font-size: var(--type-body, 13.5px);
+    font-size: var(--type-body);
     line-height: 1.5;
     color: var(--foreground);
     background: linear-gradient(to bottom, var(--backdrop-top), var(--backdrop-bottom));
@@ -789,31 +814,42 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   animation: shimmer 1.8s linear infinite;
 }
 
+@layer base {
+  h1, h2, h3 { text-wrap: balance; }
+  time, output, table { font-variant-numeric: tabular-nums; }
+}
+
+@layer components {
+  .text-title, .text-heading { text-wrap: balance; }
+  .text-prose { text-wrap: pretty; max-width: 72ch; }
+}
+
 /* ---------- Transcript prose ---------- */
 .prose-chat {
-  /* Crisp 14px workbench prose with generous leading; bold, headings, and links stand out cleanly. */
-  font-size: var(--type-prose, 14px);
-  line-height: 1.65;
+  font-size: var(--type-prose);
+  line-height: var(--type-prose-leading);
+  font-weight: var(--type-prose-weight);
+  letter-spacing: var(--type-prose-tracking);
   overflow-wrap: anywhere;
   color: color-mix(in oklab, var(--foreground) 88%, transparent);
 }
-/* Pull request prose in the side panel (PRO-395, design 05.08): 12.5px, muted, not chat size. */
+/* Pull request prose in the side panel (PRO-395, design 05.08): dense, muted, not chat size. */
 .prose-pr .prose-chat {
-  font-size: 12.5px;
+  font-size: var(--type-dense);
   line-height: 1.6;
   color: var(--muted-foreground);
 }
 .prose-pr .prose-chat pre,
 .prose-pr .prose-chat table {
-  font-size: 12px;
+  font-size: var(--type-support);
 }
 /* A review thread's comments (PRO-392): 13px in the diff, beside 12px code, not the transcript's 15px. */
 .review-prose .prose-chat {
-  font-size: 13px;
+  font-size: var(--type-dense);
   line-height: 1.6;
 }
 .review-prose .prose-chat code:not(pre code) {
-  font-size: 12.5px;
+  font-size: var(--type-dense);
 }
 /* A line the eye can follow back: about 70 characters, not the column's 110. Tables and code keep the full width. */
 .prose-chat p,
@@ -889,7 +925,7 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   font-family: var(--font-code, var(--font-mono));
   font-feature-settings: var(--font-code-ligatures);
   font-variant-ligatures: var(--font-code-variant-ligatures);
-  font-size: 0.84em;
+  font-size: var(--type-code);
   color: color-mix(in oklab, var(--accent) 55%, var(--foreground));
   background: var(--veil-raised);
   border-radius: 5px;
@@ -904,8 +940,8 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   font-family: var(--font-code, var(--font-mono));
   font-feature-settings: var(--font-code-ligatures);
   font-variant-ligatures: var(--font-code-variant-ligatures);
-  font-size: 12.5px;
-  line-height: 1.5;
+  font-size: var(--type-code);
+  line-height: var(--type-code-leading);
 }
 .prose-chat blockquote {
   border-left: 2px solid var(--hairline-strong);
@@ -958,7 +994,7 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   border-collapse: collapse;
   width: max-content;
   min-width: 100%;
-  font-size: 13px;
+  font-size: var(--type-dense);
 }
 /* Rows, not a grid: a line under each row, none between columns or around the table. */
 .prose-chat th,
@@ -1003,7 +1039,7 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   background: transparent !important;
   color: var(--ink-muted) !important;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--type-support);
 }
 .prose-chat [data-streamdown="code-block"] > [data-streamdown="code-block-header"] + div:not([data-streamdown]) {
   margin-top: -28px !important;
@@ -1030,7 +1066,7 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   gap: 4px;
   padding: 2px 6px !important;
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: var(--type-support);
   color: var(--ink-muted);
 }
 .prose-chat [data-streamdown="code-block-copy-button"]::after {
@@ -1290,4 +1326,41 @@ body:has([role="alertdialog"]) [data-star-reminder] {
 .animate-panel-content { animation: panel-content-in var(--panel-content-duration) ease-out both; }
 @media (prefers-reduced-motion: reduce) {
   .animate-panel-in, .animate-panel-out, .animate-panel-content { animation-duration: 1ms; }
+}
+
+/* At high magnification an open sidebar can be wider than the viewport.
+   Let it take the space it needs and keep the page itself at full width. */
+[data-compact-navigation] {
+  position: relative;
+}
+[data-compact-navigation] > [data-side="left"] {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 20;
+  max-width: 100%;
+  background: var(--background);
+}
+[data-compact-navigation] [data-sidebar] {
+  max-width: 100vw;
+}
+
+/* A split leaves neither side readable at the smallest zoomed width.
+   Keep the chat mounted, and out of the tab order until Review closes. */
+@media (max-width: 560px) {
+  [data-compact-navigation] [data-testid="panel-presence"][data-side="right"] {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+  }
+  [data-compact-navigation] [data-right-panel] {
+    width: 100%;
+  }
+  [data-compact-navigation] [data-right-panel] > [role="separator"] {
+    display: none;
+  }
+  [data-compact-navigation] main:has(~ [data-side="right"]),
+  [data-compact-navigation] [data-conversation-column]:has(~ [data-side="right"]),
+  [data-compact-navigation] [data-testid="run-piece-column"]:has(~ [data-side="right"]) {
+    visibility: hidden;
+  }
 }

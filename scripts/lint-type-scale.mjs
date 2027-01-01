@@ -2,7 +2,7 @@
 /**
  * PRO-176 lint rule: reject arbitrary Tailwind text sizes (`text-[Npx]`,
  * `text-[Nrem]`, `text-[Nem]`) in non-test TSX files so components stay on the
- * shared type scale (`text-3xs` .. `text-5xl`).
+ * shared type scale (`text-2xs` .. `text-5xl`).
  *
  * Usage:
  *   node scripts/lint-type-scale.mjs [paths...]
@@ -28,6 +28,13 @@ export function findArbitraryTextSizes(source) {
     const px = unit === "px" ? value : value * 16;
     const suggestion = nearestTypeToken(px);
     violations.push({ line, column, match: raw, suggestion: `text-${suggestion.token}`, deltaPx: suggestion.diff });
+  }
+  for (const { index, 0: raw } of source.matchAll(/\b(?:text-3xs\b|leading-\[[\d.]+px\]|lineHeight:\s*["'`][\d.]+px["'`])/g)) {
+    const prefix = source.slice(0, index);
+    violations.push({
+      line: prefix.split("\n").length, column: index - prefix.lastIndexOf("\n"), match: raw,
+      suggestion: raw === "text-3xs" ? "text-support" : "role leading", deltaPx: 0,
+    });
   }
   return violations;
 }

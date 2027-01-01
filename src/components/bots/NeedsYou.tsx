@@ -1,3 +1,4 @@
+import { botRequestKey, giveAnswer, requestKey, useAnswerState } from "@/lib/requestAnswers";
 import { useLayoutEffect, useState, type FormEvent } from "react";
 import { CircleQuestionMark, MessageSquare, Play, RotateCw, Send, Split, TriangleAlert } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
@@ -66,7 +67,7 @@ function UndeliveredNote({ bot, entry }: { bot: Bot; entry: NeedsYouUndelivered 
     resendBotItem(bot.id, entry.number).catch((cause) => setError(errorMessage(cause))).finally(() => setBusy(false));
   };
   return (
-    <div role="alert" data-tone="attention" className="tx-notice flex min-w-0 items-start gap-3 rounded-xl px-4 py-2.5 text-xs text-foreground">
+    <div role="alert" data-tone="attention" className="tx-notice flex min-w-0 items-start gap-3 rounded-xl px-4 py-2.5 text-body text-foreground">
       <TriangleAlert className="mt-1 size-4 shrink-0 text-warning" />
       {/* In a narrow panel the button goes under the words, which would else run a letter to a line beside it. */}
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -77,11 +78,27 @@ function UndeliveredNote({ bot, entry }: { bot: Bot; entry: NeedsYouUndelivered 
   );
 }
 
+export function useItemAnswer(bot: Bot, item: BotItem) {
+  const question = item.question;
+  const id = question && questionKey(question);
+  const key = id == null ? null : botRequestKey(bot.id, item.number, id);
+  const { busy, reason, error } = useAnswerState(key);
+  const sendReply = async (choice: { answer: number } | { text: string }) => {
+    if (!key || !question || id == null) return false;
+    const selected = "answer" in choice ? { id: String(choice.answer), label: question.answers[choice.answer] ?? "Answered" } : { id: "reply", label: "Answered" };
+    return (await giveAnswer(key, selected, async () => {
+      await answerBotItem(bot.id, item.number, choice, id);
+      return "sent";
+    }).catch(() => null)) === "sent";
+  };
+  return { busy: busy !== null, blocked: !!reason, error, sendReply };
+}
+
 /** The answer buttons of an item's question, numbered in the bot's order with the recommended one accented, then "or reply…". */
 function Answers({ bot, item, compact }: { bot: Bot; item: BotItem; compact: boolean }) {
   const question = item.question;
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, blocked, error, sendReply } = useItemAnswer(bot, item);
+  const locked = busy || blocked;
   // A reply typed and not sent is kept across pages; the box is open again when one is kept.
   const [reply, setReply] = useBotItemDraft(replyDraftKey(bot.id, item.number, question));
   const [replying, setReplying] = useState(() => reply !== "");
@@ -89,15 +106,12 @@ function Answers({ bot, item, compact }: { bot: Bot; item: BotItem; compact: boo
   // In the bot's own order and numbered as it numbered them, so "You chose answer 2" is the button marked 2.
   const order = question.answers.map((_, index) => index);
   const send = (choice: { answer: number } | { text: string }) => {
-    setBusy(true);
-    setError(null);
-    answerBotItem(bot.id, item.number, choice, questionKey(question)).then(
-      () => {
+    void sendReply(choice).then((sent) => {
+      if (sent) {
         setReply("");
         setReplying(false);
-      },
-      (cause) => setError(errorMessage(cause)),
-    ).finally(() => setBusy(false));
+      }
+    });
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -113,20 +127,20 @@ function Answers({ bot, item, compact }: { bot: Bot; item: BotItem; compact: boo
               key={index}
               size={compact ? "xs" : "sm"}
               variant={recommended ? "accent" : "outline"}
-              disabled={busy}
+              disabled={locked}
               onClick={() => send({ answer: index })}
               data-testid="needs-you-answer"
               className="h-auto max-w-full py-1 text-left whitespace-normal"
             >
               {/* Whole, wrapped: the owner clicks what they read, never a label cut short. */}
-              <span className="shrink-0 font-mono text-xs opacity-70">{index + 1}</span>
+              <span className="shrink-0 font-mono text-code opacity-70">{index + 1}</span>
               <span className="min-w-0 break-words">{question.answers[index]}</span>
-              {recommended && <span className="text-xs font-normal opacity-75">recommended</span>}
+              {recommended && <span className="text-body font-normal opacity-75">recommended</span>}
             </Button>
           );
         })}
         {!compact && !replying && (
-          <button type="button" className="text-xs text-faint hover:text-foreground" onClick={() => setReplying(true)} disabled={busy}>
+          <button type="button" className="text-body text-faint hover:text-foreground" onClick={() => setReplying(true)} disabled={locked}>
             or reply…
           </button>
         )}
@@ -142,12 +156,12 @@ function Answers({ bot, item, compact }: { bot: Bot; item: BotItem; compact: boo
             onKeyDown={(event) => { if (event.key === "Escape") setReplying(false); }}
             placeholder={`Your answer to ${bot.name}`}
             aria-label={`Your answer to ${bot.name}`}
-            className="h-7 min-w-0 flex-1 rounded-md border border-border bg-transparent px-2 text-xs text-foreground outline-none focus:border-ring"
+            className="h-7 min-w-0 flex-1 rounded-md border border-border bg-transparent px-2 text-body text-foreground outline-none focus:border-ring"
           />
-          <Button size="sm" variant="outline" type="submit" disabled={busy || !reply.trim()}><Send /> Answer</Button>
+          <Button size="sm" variant="outline" type="submit" disabled={locked || !reply.trim()}><Send /> Answer</Button>
         </form>
       )}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
     </div>
   );
 }
@@ -163,16 +177,16 @@ export function ItemQuestionCard({ bot, item, onOpen }: { bot: Bot; item: BotIte
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex min-w-0 items-baseline gap-2">
           <QuestionText text={item.question.text} />
-          <span className="shrink-0 text-xs text-faint" title={item.question.asked}>{waited(item.question.asked)}</span>
+          <span className="shrink-0 text-support text-faint" title={item.question.asked}>{waited(item.question.asked)}</span>
         </div>
         {onOpen ? (
-          <button type="button" onClick={onOpen} className="w-fit max-w-full truncate text-left text-xs text-muted-foreground hover:text-foreground hover:underline">
+          <button type="button" onClick={onOpen} className="w-fit max-w-full truncate text-left text-body text-muted-foreground hover:text-foreground hover:underline">
             #{item.number} {item.title}
           </button>
         ) : null}
-        {item.summary && onOpen && <p className="line-clamp-2 text-xs whitespace-pre-wrap text-muted-foreground">{item.summary}</p>}
+        {item.summary && onOpen && <p className="line-clamp-2 text-support whitespace-pre-wrap text-muted-foreground">{item.summary}</p>}
         <Answers bot={bot} item={item} compact={false} />
-        {onOpen && plan && <p className="flex min-w-0 items-center gap-1.5 text-xs text-faint" data-testid="needs-you-run-plan"><Split className="size-3 shrink-0" /> <span className="truncate">Run plan · {runPlanLine(plan)}</span></p>}
+        {onOpen && plan && <p className="flex min-w-0 items-center gap-1.5 text-support text-faint" data-testid="needs-you-run-plan"><Split className="size-3 shrink-0" /> <span className="truncate">Run plan · {runPlanLine(plan)}</span></p>}
       </div>
     </article>
   );
@@ -204,9 +218,9 @@ function QuestionText({ text }: { text: string }) {
   const [ref, cut] = useCutOff<HTMLParagraphElement>(`${all}\u0000${text}`);
   return (
     <div className="min-w-0 flex-1">
-      <p ref={ref} className={cn("text-sm font-medium break-words whitespace-pre-wrap text-foreground", !all && "line-clamp-4")} data-testid="needs-you-question">{text}</p>
+      <p ref={ref} className={cn("text-body font-medium break-words whitespace-pre-wrap text-foreground", !all && "line-clamp-4")} data-testid="needs-you-question">{text}</p>
       {(cut !== false || all) && (
-        <button type="button" onClick={() => setAll((value) => !value)} className="text-xs text-faint hover:text-foreground" aria-expanded={all}>
+        <button type="button" onClick={() => setAll((value) => !value)} className="text-support text-faint hover:text-foreground" aria-expanded={all}>
           {all ? "Show less" : "Show all"}
         </button>
       )}
@@ -216,18 +230,17 @@ function QuestionText({ text }: { text: string }) {
 
 /** A question card open in one of the bot's sessions: answered here when it has one choice to make, else opened. */
 export function AgentQuestionCard({ bot, entry, compact = false }: { bot: Bot; entry: Extract<NeedsYouEntry, { kind: "agentQuestion" }>; compact?: boolean }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const key = requestKey(entry.sessionId, entry.tabId, entry.requestId);
+  const { busy, reason, error } = useAnswerState(key);
   const first = entry.questions[0];
   const simple = entry.questions.length === 1 && !!first && !first.multiSelect && (first.options?.length ?? 0) > 0;
   const choose = (label: string) => {
-    if (!first) return;
-    setBusy(true);
-    setError(null);
-    agent.answerQuestions(entry.sessionId, entry.tabId, entry.requestId, { [first.question]: label }).then(
-      () => refreshNeedsYou(),
-      (cause) => setError(errorMessage(cause)),
-    ).finally(() => setBusy(false));
+    if (!first?.options) return;
+    const id = String(first.options.findIndex((option) => option.label === label));
+    void giveAnswer(key, { id, label }, async () => {
+      await agent.answerQuestions(entry.sessionId, entry.tabId, entry.requestId, { [first.question]: label });
+      return "sent";
+    }).then(refreshNeedsYou, () => {});
   };
   const open = () => openTarget({ sessionId: entry.sessionId, tabId: entry.tabId });
   const title = first?.question ?? `${bot.name} asks a question`;
@@ -237,26 +250,26 @@ export function AgentQuestionCard({ bot, entry, compact = false }: { bot: Bot; e
       {compact ? <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} /> : <MessageSquare className="mt-0.5 size-4 shrink-0 text-warning" />}
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex min-w-0 items-baseline gap-2">
-          <p className="min-w-0 flex-1 truncate text-sm font-medium text-foreground" title={title}>{title}{more}</p>
-          {!compact && <span className="shrink-0 text-xs text-faint">{waited(entry.at)}</span>}
+          <p className="min-w-0 flex-1 truncate text-body font-medium text-foreground" title={title}>{title}{more}</p>
+          {!compact && <span className="shrink-0 text-support text-faint">{waited(entry.at)}</span>}
         </div>
-        <p className="truncate text-xs text-faint">{compact ? `${bot.name} · ` : ""}asked in {entry.sessionTitle || "a session"}</p>
+        <p className="truncate text-support text-faint">{compact ? `${bot.name} · ` : ""}asked in {entry.sessionTitle || "a session"}</p>
         {!compact && (
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {simple && first!.options!.map((option) => (
-              <Button key={option.label} size="sm" variant="outline" disabled={busy} title={option.description} onClick={() => choose(option.label)}>
+              <Button key={option.label} size="sm" variant="outline" disabled={!!busy || !!reason} title={option.description} onClick={() => choose(option.label)}>
                 <span className="truncate">{option.label}</span>
               </Button>
             ))}
             <Button size="sm" variant="ghost" onClick={open}>Open the session</Button>
           </div>
         )}
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-body text-destructive">{error}</p>}
       </div>
       {compact && (
         <div className="flex shrink-0 items-center gap-2">
           <Button size="xs" variant="ghost" onClick={open} data-testid="needs-you-open">Open</Button>
-          <span className="w-8 text-right text-xs text-faint">{waited(entry.at)}</span>
+          <span className="w-8 text-right text-support text-faint">{waited(entry.at)}</span>
         </div>
       )}
     </article>
@@ -268,17 +281,15 @@ export function AgentQuestionCard({ bot, entry, compact = false }: { bot: Bot; e
  * is on screen: a longer command is read, and answered, in its session.
  */
 export function PermissionCard({ bot, entry, compact = false }: { bot: Bot; entry: NeedsYouPermission; compact?: boolean }) {
-  const [busy, setBusy] = useState<"allow" | "deny" | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const key = requestKey(entry.sessionId, entry.tabId, entry.requestId);
+  const { busy, reason, error } = useAnswerState(key);
   const [detailRef, cutOff] = useCutOff<HTMLPreElement>(entry.detail);
   const whole = !entry.cut && cutOff === false && entry.options.includes("allow") && entry.options.includes("deny");
   const answer = (option: "allow" | "deny") => {
-    setBusy(option);
-    setError(null);
-    agent.respondPermission(entry.sessionId, entry.tabId, entry.requestId, option).then(
-      () => refreshNeedsYou(),
-      (cause) => setError(errorMessage(cause)),
-    ).finally(() => setBusy(null));
+    void giveAnswer(key, { id: option, label: option === "allow" ? "Allow" : "Deny" }, async () => {
+      await agent.respondPermission(entry.sessionId, entry.tabId, entry.requestId, option);
+      return "sent";
+    }).then(refreshNeedsYou, () => {});
   };
   const asks = `${bot.name} asks to ${entry.tool === "Bash" ? "run a command" : `use ${entry.tool}`}`;
   return (
@@ -286,17 +297,17 @@ export function PermissionCard({ bot, entry, compact = false }: { bot: Bot; entr
       {compact ? <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} /> : <CircleQuestionMark className="mt-0.5 size-4 shrink-0 text-warning" />}
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex min-w-0 items-baseline gap-2">
-          <p className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{asks}</p>
-          <span className="shrink-0 text-xs text-faint" title={entry.at}>{waited(entry.at)}</span>
+          <p className="min-w-0 flex-1 truncate text-body font-medium text-foreground">{asks}</p>
+          <span className="shrink-0 text-support text-faint" title={entry.at}>{waited(entry.at)}</span>
         </div>
-        <pre ref={detailRef} className="line-clamp-6 min-w-0 font-mono text-xs break-words whitespace-pre-wrap text-foreground" data-testid="needs-you-permission-detail">{entry.detail}</pre>
-        <p className="truncate text-xs text-faint">in {entry.sessionTitle || "a session"}</p>
+        <pre ref={detailRef} className="line-clamp-6 min-w-0 font-mono text-code break-words whitespace-pre-wrap text-foreground" data-testid="needs-you-permission-detail">{entry.detail}</pre>
+        <p className="truncate text-support text-faint">in {entry.sessionTitle || "a session"}</p>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {whole && <Button size="xs" variant="secondary" disabled={!!busy} busy={busy === "allow"} onClick={() => answer("allow")} data-testid="needs-you-allow">Allow once</Button>}
-          {whole && <Button size="xs" variant="ghost" disabled={!!busy} busy={busy === "deny"} onClick={() => answer("deny")} data-testid="needs-you-deny">Deny</Button>}
+          {whole && <Button size="xs" variant="secondary" disabled={!!busy || !!reason} busy={busy === "allow"} onClick={() => answer("allow")} data-testid="needs-you-allow">Allow once</Button>}
+          {whole && <Button size="xs" variant="ghost" disabled={!!busy || !!reason} busy={busy === "deny"} onClick={() => answer("deny")} data-testid="needs-you-deny">Deny</Button>}
           <Button size="xs" variant="ghost" onClick={() => openTarget({ sessionId: entry.sessionId, tabId: entry.tabId })} data-testid="needs-you-open">{whole ? "Open the session" : "Read it in the session"}</Button>
         </div>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-body text-destructive">{error}</p>}
       </div>
     </article>
   );
@@ -316,9 +327,9 @@ export function SuggestionNote({ bot, suggestion }: { bot: Bot; suggestion: Need
     <article className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg px-3 py-2" data-testid="needs-you-suggestion" aria-label={`${bot.name} suggests: ${suggestion.title}`}>
       <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} />
       <div className="min-w-[200px] flex-1">
-        <p className="text-sm break-words text-foreground">{suggestion.title}</p>
-        <p className="text-xs break-words text-muted-foreground">{bot.name} · {suggestion.why}</p>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        <p className="text-body break-words text-foreground">{suggestion.title}</p>
+        <p className="text-support break-words text-muted-foreground">{bot.name} · {suggestion.why}</p>
+        {error && <p role="alert" className="text-body text-destructive">{error}</p>}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <Button size="xs" variant="secondary" disabled={!!busy || !!bot.paused} busy={busy === "start"} title={bot.paused ? `${bot.name} is paused` : `Make it an item and tell ${bot.name} to start`} onClick={() => act("start")}><Play /> Start</Button>
@@ -341,13 +352,13 @@ function ItemRow({ bot, item }: { bot: Bot; item: BotItem }) {
     <article className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg px-3 py-2" data-testid="needs-you-row" data-bot={bot.id}>
       <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} />
       <div className="min-w-[200px] flex-1">
-        <p ref={questionRef} className="line-clamp-3 text-sm font-medium break-words whitespace-pre-wrap text-foreground" title={item.question?.text} data-testid="needs-you-question">{item.question?.text}</p>
-        <p className="truncate text-xs text-faint">{bot.name} · #{item.number} {item.title}</p>
+        <p ref={questionRef} className="line-clamp-3 text-body font-medium break-words whitespace-pre-wrap text-foreground" title={item.question?.text} data-testid="needs-you-question">{item.question?.text}</p>
+        <p className="truncate text-support text-faint">{bot.name} · #{item.number} {item.title}</p>
       </div>
       <div className="flex min-w-0 max-w-full items-center gap-2">
         <RecommendedOnly bot={bot} item={item} questionCut={questionCut !== false} />
         <Button size="xs" variant="ghost" onClick={() => openBotItem(bot.id, item.number, openBot)} data-testid="needs-you-open">Open</Button>
-        <span className="w-8 shrink-0 text-right text-xs text-faint" title={item.question?.asked}>{item.question ? waited(item.question.asked) : ""}</span>
+        <span className="w-8 shrink-0 text-right text-support text-faint" title={item.question?.asked}>{item.question ? waited(item.question.asked) : ""}</span>
       </div>
     </article>
   );
@@ -359,8 +370,7 @@ function ItemRow({ bot, item }: { bot: Bot; item: BotItem }) {
  */
 function RecommendedOnly({ bot, item, questionCut }: { bot: Bot; item: BotItem; questionCut: boolean }) {
   const question = item.question;
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, blocked, error, sendReply } = useItemAnswer(bot, item);
   const index = question?.recommended;
   const label = index == null ? "" : question?.answers[index] ?? "";
   // Measured on the answer button as laid out, which stays in the row (hidden while it is not offered) so a new label
@@ -368,15 +378,13 @@ function RecommendedOnly({ bot, item, questionCut }: { bot: Bot; item: BotItem; 
   const [labelRef, labelCut] = useCutOff<HTMLSpanElement>(label);
   if (!question) return null;
   if (index == null || !question.answers[index]) {
-    return <span className="shrink-0 text-xs text-faint" data-testid="needs-you-choose">{question.answers.length} answers · open to choose</span>;
+    return <span className="shrink-0 text-support text-faint" data-testid="needs-you-choose">{question.answers.length} answers · open to choose</span>;
   }
   // One click answers only what the row shows whole: a question its three lines cut, or an answer its button cuts,
   // is read on the item's page first.
   const whole = !questionCut && labelCut === false;
   const send = () => {
-    setBusy(true);
-    setError(null);
-    answerBotItem(bot.id, item.number, { answer: index }, questionKey(question)).catch((cause) => setError(errorMessage(cause))).finally(() => setBusy(false));
+    void sendReply({ answer: index });
   };
   return (
     <>
@@ -386,7 +394,8 @@ function RecommendedOnly({ bot, item, questionCut }: { bot: Bot; item: BotItem; 
         <Button
           size="xs"
           variant="secondary"
-          disabled={busy || !whole}
+          busy={busy}
+          disabled={busy || blocked || !whole}
           onClick={send}
           title={error ?? undefined}
           aria-hidden={!whole}
@@ -403,7 +412,7 @@ function RecommendedOnly({ bot, item, questionCut }: { bot: Bot; item: BotItem; 
           </Button>
         )}
       </span>
-      {error && <span role="alert" className="max-w-[200px] truncate text-xs text-destructive" title={error}>{error}</span>}
+      {error && <span role="alert" className="max-w-[200px] truncate text-body text-destructive" title={error}>{error}</span>}
     </>
   );
 }

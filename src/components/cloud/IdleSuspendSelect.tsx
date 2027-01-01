@@ -24,12 +24,12 @@ export function IdleSuspendSelect({
   const note = idleSuspendCapNote(cap, choices);
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
-      <div className="flex items-center justify-between gap-2 text-sm">
+      <div className="flex items-center justify-between gap-2 text-body">
         <span>Stop when idle</span>
         <OnyxSelect
           aria-label="Stop when idle"
           variant="pill"
-          className="h-8 min-w-28 px-3 text-xs text-foreground"
+          className="h-8 min-w-28 px-3 text-body text-foreground"
           value={String(value)}
           disabled={disabled}
           data-testid={testId}
@@ -41,7 +41,7 @@ export function IdleSuspendSelect({
         />
       </div>
       {note && (
-        <span className="text-xs text-muted-foreground" data-testid={`${testId}-cap`}>
+        <span className="text-support text-muted-foreground" data-testid={`${testId}-cap`}>
           {note}
         </span>
       )}

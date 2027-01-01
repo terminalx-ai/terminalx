@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { AtSign, Bookmark, Bot, FileText, Slash, Terminal, X } from "lucide-react-native";
 import type {
@@ -199,15 +200,15 @@ const styles = StyleSheet.create({
   card: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", maxHeight: 240 },
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   headerTitleRow: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1 },
-  headerTitle: { fontSize: 12, fontWeight: "600" },
+  headerTitle: { ...typography.support, fontWeight: "600" },
   queryBadge: { maxWidth: 140 },
-  queryText: { fontSize: 12, fontWeight: "500" },
-  statusText: { fontSize: 13, paddingHorizontal: 12, paddingVertical: 12 },
+  queryText: { ...typography.support, fontWeight: "500" },
+  statusText: { ...typography.body, paddingHorizontal: 12, paddingVertical: 12 },
   list: { maxHeight: 196 },
   row: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   rowText: { flex: 1, gap: 1 },
-  rowTitle: { fontSize: 15, fontWeight: "500" },
-  rowSub: { fontSize: 12 },
+  rowTitle: { ...typography.body, fontWeight: "500" },
+  rowSub: { ...typography.support },
   kindPill: {  },
-  kindText: { fontSize: 12, fontWeight: "600" },
+  kindText: { ...typography.support, fontWeight: "600" },
 });

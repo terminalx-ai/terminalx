@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Buffer } from "buffer";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -1687,7 +1688,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 17, fontWeight: "600", letterSpacing: -0.3 },
   subtitleRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  subtitle: { fontSize: 13, flex: 1 },
+  subtitle: { ...typography.support, flex: 1 },
   searchBar: {
     minHeight: 40,
     paddingHorizontal: 12,
@@ -1715,8 +1716,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  segmentLabel: { fontSize: 13, fontWeight: "600" },
-  countText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  segmentLabel: { ...typography.body, fontWeight: "600" },
+  countText: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   content: { padding: 16 },
   listHeaderStack: { gap: 14, marginBottom: 4 },
   listFooterStack: { gap: 16, marginTop: 14 },
@@ -1747,8 +1748,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  filterPillLabel: { fontSize: 13, fontWeight: "600" },
-  filterCountText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  filterPillLabel: { ...typography.body, fontWeight: "600" },
+  filterCountText: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   section: { gap: 8 },
   sectionHeader: {
     flexDirection: "row",
@@ -1756,8 +1757,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 4,
   },
-  sectionTitle: { fontSize: 15, fontWeight: "600" },
-  sectionMeta: { fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  sectionTitle: { ...typography.body, fontWeight: "600" },
+  sectionMeta: { ...typography.support, fontWeight: "500", fontVariant: ["tabular-nums"] },
   rowOuter: {
     paddingBottom: 2,
   },
@@ -1777,7 +1778,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   rowJumpButton: { minHeight: 28, justifyContent: "center" },
-  rowJumpText: { fontSize: 13, fontWeight: "500" },
+  rowJumpText: { ...typography.body, fontWeight: "500" },
   listRow: {
     paddingHorizontal: 14,
     paddingVertical: 13,
@@ -1796,7 +1797,7 @@ const styles = StyleSheet.create({
   },
   thumbImage: { width: "100%", height: "100%" },
   thumbFallback: { alignItems: "center", justifyContent: "center" },
-  thumbExt: { fontSize: 12, lineHeight: 14, fontWeight: "600" },
+  thumbExt: { ...typography.support, fontWeight: "600" },
   videoThumbFrame: {
     backgroundColor: "#000000",
     position: "relative",
@@ -1825,12 +1826,12 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   rowTitleLine: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
-  rowTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
-  rowSubtitle: { fontSize: 13, marginTop: 2, fontVariant: ["tabular-nums"] },
-  rowSnippet: { fontSize: 12, marginTop: 2 },
-  kindPillText: { fontSize: 12, fontWeight: "600" },
+  rowTitle: { ...typography.body, fontWeight: "600", flexShrink: 1 },
+  rowSubtitle: { ...typography.support, marginTop: 2, fontVariant: ["tabular-nums"] },
+  rowSnippet: { ...typography.support, marginTop: 2 },
+  kindPillText: { ...typography.support, fontWeight: "600" },
   cspChip: { alignSelf: "flex-start", marginTop: 6, flexDirection: "row", alignItems: "center", gap: 5 },
-  cspChipText: { fontSize: 12, fontWeight: "500" },
+  cspChipText: { ...typography.support, fontWeight: "500" },
   templateCard: {
     borderRadius: 14,
     borderWidth: 1,
@@ -1846,9 +1847,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  templateTitle: { fontSize: 15, fontWeight: "600" },
-  templateDesc: { fontSize: 13, lineHeight: 19, marginTop: 4 },
-  viewerHint: { fontSize: 12, textAlign: "center" },
+  templateTitle: { ...typography.body, fontWeight: "600" },
+  templateDesc: { ...typography.body, marginTop: 4 },
+  viewerHint: { ...typography.support, textAlign: "center" },
 });
 
 export default withTextSizePage(ArtifactsBrowserScreen);

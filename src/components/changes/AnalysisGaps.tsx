@@ -15,7 +15,7 @@ export function AnalysisGapsNotice({ gaps, className }: { gaps: readonly Analysi
   if (!gaps.length) return null;
   const more = gaps.length - NAMED;
   return (
-    <div role="note" data-testid="analysis-gaps" data-tone="attention" className={cn("tx-notice flex items-start gap-3 rounded-xl px-4 py-3 text-xs text-foreground", className)}>
+    <div role="note" data-testid="analysis-gaps" data-tone="attention" className={cn("tx-notice flex items-start gap-3 rounded-xl px-4 py-3 text-dense text-foreground", className)}>
       <TriangleAlert aria-hidden className="size-4 shrink-0 text-warning" />
       <div className="min-w-0">
         <p className="font-medium">{gaps.length === 1 ? "1 file is" : `${gaps.length} files are`} not in this analysis</p>

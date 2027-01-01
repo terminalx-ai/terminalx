@@ -58,7 +58,10 @@ export function planChecks(files, { rust = true, areas = {}, readers = [], nexte
   }
   if (areas.frontend || desktop.length) {
     add("Types", ["pnpm", "exec", "tsc", "--noEmit"]);
-    if (ui) add("Type scale", ["pnpm", "lint:type-scale"]);
+    if (ui) {
+      add("Type scale", ["pnpm", "lint:type-scale"]);
+      add("Spacing", ["pnpm", "lint:spacing"]);
+    }
     if (desktop.length) add("Tests that use the changed files", ["pnpm", "exec", "vitest", "related", "--run", "--passWithNoTests", ...desktop]);
   }
   if (phone.length) {

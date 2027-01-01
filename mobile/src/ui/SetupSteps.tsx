@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Check, ChevronRight, TriangleAlert } from "lucide-react-native";
 import { Card } from "./primitives";
@@ -60,10 +61,10 @@ function Mark({ state, number }: { state: SetupStepState; number: number }) {
 const styles = StyleSheet.create({
   row: { minHeight: 64, flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
   mark: { width: 26, height: 26, borderRadius: 13, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center", marginTop: 1 },
-  number: { fontSize: 13, fontWeight: "600" },
+  number: { ...typography.body, fontWeight: "600" },
   body: { flex: 1, minWidth: 0 },
   title: { fontSize: 16, lineHeight: 21 },
   strong: { fontWeight: "600" },
-  detail: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  detail: { ...typography.support, marginTop: 2 },
   trailing: { height: 21, justifyContent: "center" },
 });

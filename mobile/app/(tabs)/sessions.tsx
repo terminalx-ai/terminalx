@@ -1,13 +1,16 @@
+import { typography } from "@mobile/ui/typography";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, AppState, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
-import { ArrowRightLeft, CalendarClock, ChevronDown, ChevronRight, CircleDot, Layers, ListChecks, MoreHorizontal, Pin, Plus, RotateCw, Search, X } from "lucide-react-native";
+import { ArrowRightLeft, CalendarClock, ChevronDown, ChevronRight, CircleDot, Layers, ListChecks, MoreHorizontal, Moon, Pin, Plus, RotateCw, Search, X } from "lucide-react-native";
 import type { SessionDeletePreflight, SessionSummary } from "@mobile/data/host-api";
 import {
   chatRows,
   isCloudRow,
   isQuick,
+  ASIDE_SECTION,
   listSections,
+  sessionsAside,
   LIVE_STATUS_FILTERS,
   liveStatusCounts,
   liveStatusFromSectionKey,
@@ -88,7 +91,7 @@ const chosen: { filter: SessionListFilter; liveStatus: LiveStatusFilter; groupBy
   filter: "all",
   liveStatus: "all",
   groupBy: "project",
-  collapsed: new Set<string>(),
+  collapsed: new Set<string>([ASIDE_SECTION]),
 };
 const rememberFilter = (filter: SessionListFilter) => { chosen.filter = filter; };
 const rememberLiveStatus = (liveStatus: LiveStatusFilter) => { chosen.liveStatus = liveStatus; };
@@ -357,7 +360,34 @@ function SessionsScreen() {
   const [menuOpen, setMenuOpen] = useState(false);
   // Words typed in the search: results stay by project, pinned ones among them with their pin.
   const querying = query.trim().length > 0;
-  const rows = useMemo(() => chatRows(allSessions, query), [allSessions, query]);
+  // Wake only at the soonest upcoming set-aside deadline instead of polling every 30s forever.
+  const [asideClock, setAsideClock] = useState(() => Date.now());
+  const nextAsideAt = useMemo(() => {
+    let next = Infinity;
+    const scan = (list: readonly SessionSummary[]) => {
+      for (const session of list) {
+        const until = session.setAside?.until ? Date.parse(session.setAside.until) : NaN;
+        if (!Number.isNaN(until) && until > asideClock && until < next) next = until;
+      }
+    };
+    scan(allSessions);
+    for (const host of Object.values(poolSnapshot.hosts)) scan(host.sessions);
+    return next;
+  }, [allSessions, poolSnapshot.hosts, asideClock]);
+  useEffect(() => {
+    if (!Number.isFinite(nextAsideAt)) return;
+    const tick = () => setAsideClock(Date.now());
+    const timer = setTimeout(tick, Math.min(Math.max(0, nextAsideAt - Date.now()), 10 * 60_000));
+    const sub = AppState.addEventListener("change", (state) => { if (state === "active") tick(); });
+    return () => {
+      clearTimeout(timer);
+      sub.remove();
+    };
+  }, [nextAsideAt]);
+  const now = asideClock;
+  const asideNow = useMemo(() => [...sessionsAside(allSessions, now)].sort().join(" "), [allSessions, now]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `asideNow` says that the rows would be read differently by now
+  const rows = useMemo(() => chatRows(allSessions, query), [allSessions, asideNow, query]);
   const cloudRows = useMemo(() => pinnedCloudRows(snapshot, pins.cloud), [pins.cloud, snapshot]);
   const counts = useMemo(() => sessionFilterCounts(rows), [rows]);
   const liveCounts = useMemo(
@@ -508,6 +538,8 @@ function SessionsScreen() {
     return [...byId.values()];
   }, [app.activeHost, app.connectionStage, app.sessions, menu.machines.paired, menu.nameOf, poolSnapshot]);
 
+  const unifiedAside = useMemo(() => isUnified ? unifiedHostSources.map((source) =>
+    [...sessionsAside([...source.sessions], now)].sort().join(" ")).join("|") : "", [isUnified, unifiedHostSources, now]);
   const fullModel = useMemo(
     () =>
       isUnified
@@ -516,7 +548,8 @@ function SessionsScreen() {
             query,
           })
         : null,
-    [isUnified, query, snapshot, unifiedGroupBy, unifiedHostSources],
+    // A mark can expire while all paired computers are quiet.
+    [isUnified, query, snapshot, unifiedGroupBy, unifiedHostSources, unifiedAside],
   );
   const unifiedModel = useMemo(() => (fullModel && deskOn ? dashboardUnderDesk(fullModel, onDesk) : fullModel), [deskOn, fullModel, onDesk]);
 
@@ -965,7 +998,7 @@ function SessionsScreen() {
               </View>}
               <View style={styles.hostTitles}>
                 <View style={styles.nameLine}>
-                  <Text numberOfLines={1} style={[styles.hostText, { color: palette.ink }]}>All machines and cloud</Text>
+                  <Text numberOfLines={large ? 2 : 1} style={[styles.hostText, { color: palette.ink }]}>All machines and cloud</Text>
                   <ChevronDown size={16} color={palette.muted} strokeWidth={2} />
                 </View>
                 <View style={styles.unifiedSubtitle}>
@@ -1000,7 +1033,7 @@ function SessionsScreen() {
               {newInHeader && (state === "waiting" || state === "held") ? null : <MachineGlyph icon={current?.icon ?? "laptop"} color={palette.ink} size={21} />}
               <View style={styles.hostTitles}>
                 <View style={styles.nameLine}>
-                  <Text numberOfLines={1} style={[styles.hostText, { color: palette.ink }]}>{hostName}</Text>
+                  <Text numberOfLines={large ? 2 : 1} style={[styles.hostText, { color: palette.ink }]}>{hostName}</Text>
                   <ChevronDown size={16} color={palette.muted} strokeWidth={2} />
                 </View>
                 <ConnectionLine state={state} />
@@ -1214,20 +1247,22 @@ function SessionsScreen() {
                 </Pressable>
               );
             }
-            if (section.key === PINNED_SECTION) {
-              // Pinned, with a pin as the Mac's sidebar draws it (02.04).
+            if (section.key === PINNED_SECTION || section.key === ASIDE_SECTION) {
+              // Pinned, with a pin as the Mac's sidebar draws it (02.04); Set aside with its moon.
+              const pinned = section.key === PINNED_SECTION;
+              const Icon = pinned ? Pin : Moon;
               return (
                 <Pressable
-                  testID="section-header-pinned"
+                  testID={pinned ? "section-header-pinned" : "section-header-set-aside"}
                   accessibilityRole="button"
                   accessibilityState={{ expanded: !section.collapsed }}
-                  accessibilityLabel={`Pinned ${section.totalCount}`}
+                  accessibilityLabel={`${section.title} ${section.totalCount}`}
                   hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                   onPress={() => toggleSection(section.key)}
                   style={({ pressed }) => [styles.sectionLine, pressed && styles.sectionPressed]}
                 >
                   <Chevron size={14} color={palette.muted} strokeWidth={2} />
-                  <Pin size={12} color={palette.muted} strokeWidth={2} />
+                  <Icon size={12} color={palette.muted} strokeWidth={2} />
                   <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: palette.ink }]}>{section.title}</Text>
                   <Text style={[styles.sectionCount, { color: palette.faint }]}>{section.totalCount}</Text>
                 </Pressable>
@@ -1473,18 +1508,18 @@ const styles = StyleSheet.create({
   unifiedIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   unifiedSubtitle: { flexDirection: "row", alignItems: "center", gap: 5 },
   unifiedDot: { width: 7, height: 7, borderRadius: 3.5 },
-  unifiedSubtitleText: { flexShrink: 1, fontSize: 13, fontVariant: ["tabular-nums"] },
+  unifiedSubtitleText: { flexShrink: 1, ...typography.support, fontVariant: ["tabular-nums"] },
   chip: { alignSelf: "flex-start", minHeight: 32, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 10, paddingLeft: 12, paddingRight: 9 },
-  chipText: { fontSize: 15, fontWeight: "500" },
+  chipText: { ...typography.body, fontWeight: "500" },
   newWrap: { position: "absolute", right: 16, zIndex: 15 },
   search: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, borderRadius: 12, paddingHorizontal: 12 },
   searchInput: { flex: 1, fontSize: 16, paddingVertical: 8 },
   // A section's name over its card, in sentence case.
-  section: { fontSize: 15, fontWeight: "600", marginTop: 8, marginBottom: 8, marginHorizontal: 20 },
+  section: { ...typography.heading, fontWeight: "600", marginTop: 8, marginBottom: 8, marginHorizontal: 20 },
   sectionLine: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 32, marginTop: 6, marginBottom: 6, marginHorizontal: 20 },
   sectionPressed: { opacity: 0.65 },
   sectionText: { marginTop: 0, marginBottom: 0, marginHorizontal: 0, flexShrink: 1 },
-  sectionCount: { fontSize: 13, fontWeight: "400", fontVariant: ["tabular-nums"] },
+  sectionCount: { ...typography.support, fontWeight: "400", fontVariant: ["tabular-nums"] },
   // A cloud row sits in the card its section's other rows do.
   cloudRow: { marginHorizontal: 16 },
   sectionGap: { height: 10 },
@@ -1503,9 +1538,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  toastText: { flex: 1, fontSize: 13, fontWeight: "500" },
+  toastText: { flex: 1, ...typography.body, fontWeight: "500" },
   toastAction: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
-  toastActionText: { fontSize: 13, fontWeight: "600" },
+  toastActionText: { ...typography.body, fontWeight: "600" },
 });
 
 // Laid out again when the text size changes while the app is open (PRO-601).

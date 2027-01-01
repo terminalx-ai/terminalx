@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { askDetail, askQuestion, isSecretQuestion, verbFor } from "@/components/chat/askCardHelpers";
 import { Button } from "@/components/ui/button";
-import { loadTab, respondPermissionOnce, useTabLogEvents, type PermissionAnswerOutcome } from "@/lib/agentEvents";
-import { agent, errorMessage } from "@/lib/api";
+import { loadTab, respondPermissionOnce, useTabLogEvents } from "@/lib/agentEvents";
+import { agent } from "@/lib/api";
 import { approvalFiles } from "@/lib/approvalDiff";
 import { isCloudBrowserAsk } from "@/lib/cloudBrowser";
 import { isInFolder, trimTrailingSeparators } from "@/lib/paths";
+import { busyWith, giveAnswer, LATE_WORDS, requestKey, UNKNOWN_WORDS, useAnsweredTo, type Delivered } from "@/lib/requestAnswers";
 import { isSecretRequestAsk } from "@/lib/secretRequests";
 import { buildTranscript, type PendingAsk } from "@/lib/transcript";
 import type { SessionEntry } from "@/types/session";
@@ -165,53 +166,39 @@ export function askOpens(ask: PendingAsk | null): string {
   return ask.kind === "questions" ? "Answer" : "Review";
 }
 
-/** The runtime's own words for a request that somebody else answered, or that ended before the answer came. */
-const TOO_LATE = /no longer open|stopped waiting for that|request lapsed/i;
-
-/** Sends one answer. "already_answered": it came too late, and was not used. "sending": another place is just answering. */
-export async function sendAnswer({ sessionId, tabId, ask }: OpenAsk, { answer }: AskChoice): Promise<PermissionAnswerOutcome> {
-  try {
-    if ("option" in answer) return await respondPermissionOnce(sessionId, tabId, ask.requestId, () => agent.respondPermission(sessionId, tabId, ask.requestId, answer.option));
-    await agent.answerQuestions(sessionId, tabId, ask.requestId, { [answer.question]: answer.text });
-    return "sent";
-  } catch (cause) {
-    if (TOO_LATE.test(errorMessage(cause))) return "already_answered";
-    throw cause;
-  }
+/** Hands an answer to the agent of a chat on this computer. Not for a button: `sendAnswer` keeps a request to one answer. */
+export async function deliverHere({ sessionId, tabId, requestId }: { sessionId: string; tabId: string; requestId: string }, answer: AskChoice["answer"]): Promise<Delivered> {
+  // The guard its card in the chat uses, so that card and another place cannot both send.
+  if ("option" in answer) return respondPermissionOnce(sessionId, tabId, requestId, () => agent.respondPermission(sessionId, tabId, requestId, answer.option));
+  await agent.answerQuestions(sessionId, tabId, requestId, { [answer.question]: answer.text });
+  return "sent";
 }
 
-/** The answers of an open request, on the row or card that shows it. */
+/** By which every place in the window finds what was answered to a request of a chat on this computer. */
+export const openAskKey = ({ sessionId, tabId, ask }: OpenAsk): string => requestKey(sessionId, tabId, ask.requestId);
+
+/** Sends one answer. "already_answered": one was given before, or it came too late, and this one was not used. "sending": another place is just answering. */
+export const sendAnswer = (open: OpenAsk, choice: AskChoice): Promise<Delivered> =>
+  giveAnswer(openAskKey(open), choice, () => deliverHere({ ...open, requestId: open.ask.requestId }, choice.answer));
+
+/** The answers of an open request, on the row or card that shows it. An answer given in another place shows here too. */
 export function AskAnswers({ open, onOpen, className }: { open: OpenAsk; onOpen: () => void; className?: string }) {
-  const [sending, setSending] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [late, setLate] = useState(false);
   const { ask } = open;
   const choices = askChoices(ask);
-  const current = useRef(ask.requestId);
-  current.current = ask.requestId;
-  // The next request of the same session starts clean.
-  useEffect(() => { setSending(null); setError(null); setLate(false); }, [ask.requestId]);
+  const answered = useAnsweredTo(openAskKey(open));
   if (!choices) return <Button size="sm" variant="secondary" className={className} onClick={onOpen}>{askOpens(ask)}</Button>;
-  const send = (choice: AskChoice) => {
-    if (sending) return;
-    setSending(choice.id);
-    setError(null);
-    setLate(false);
-    const { requestId } = ask;
-    const still = (then: () => void) => { if (current.current === requestId) then(); };
-    sendAnswer(open, choice).then(
-      // Sent, the row stays busy until the session itself says that it goes on: only then is it answered.
-      (outcome) => still(() => { if (outcome !== "sent") setSending(null); setLate(outcome === "already_answered"); }),
-      (cause: unknown) => still(() => { setSending(null); setError(errorMessage(cause)); }),
-    );
-  };
+  // Sent, the row stays busy until the session itself says that it goes on: only then is it answered.
+  const busy = busyWith(answered);
+  const error = answered?.state === "failed" ? answered.why : null;
+  const closed = answered?.state === "late" || answered?.state === "unknown";
   return (
     <span className="flex min-w-0 max-w-full flex-wrap items-center gap-1" role="group" aria-label={ask.kind === "questions" ? "Answers" : "Permission"} title={error ?? undefined}>
-      {error && <span role="alert" className="text-xs text-destructive">Not sent. Try again, or open the session.</span>}
-      {late && <span role="alert" className="text-xs text-warning">Already closed. Your answer came too late and was not used.</span>}
-      {choices.map((choice, index) => (
-        <Button key={choice.id} size="sm" variant={ask.kind === "questions" || index > 0 ? "secondary" : "ghost"} busy={sending === choice.id}
-          disabled={sending !== null && sending !== choice.id} onClick={() => send(choice)}>{choice.label}</Button>
+      {error && <span role="alert" className="text-body text-destructive">Not sent. Try again, or open the session.</span>}
+      {answered?.state === "late" && <span role="alert" className="text-body text-warning">{LATE_WORDS}</span>}
+      {answered?.state === "unknown" && <span role="alert" className="text-body text-warning">{UNKNOWN_WORDS}</span>}
+      {closed ? <Button size="sm" variant="secondary" onClick={onOpen}>Open</Button> : choices.map((choice, index) => (
+        <Button key={choice.id} size="sm" variant={ask.kind === "questions" || index > 0 ? "secondary" : "ghost"} busy={busy === choice.id}
+          disabled={busy !== null && busy !== choice.id} onClick={() => { if (busy === null) void sendAnswer(open, choice).catch(() => {}); }}>{choice.label}</Button>
       ))}
     </span>
   );

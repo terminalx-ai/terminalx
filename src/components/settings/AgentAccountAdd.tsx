@@ -49,17 +49,17 @@ export function AgentAccountAdd({ harness, agentName, onAdded, onClose }: {
     <Segmented aria-label="Kind of account" value={kind} disabled={signIn.busy} onChange={(next) => { setKind(next); setMessage(null); }}
       options={[{ value: "subscription", label: subscription.title }, { value: "apiKey", label: "API key" }]} />
     {kind === "subscription" ? <div className="mt-3">
-      <p className="max-w-[60ch] text-xs text-muted-foreground">{subscription.how}</p>
+      <p className="max-w-[60ch] text-support text-muted-foreground">{subscription.how}</p>
       {signIn.busy
         ? <SignInProgress started={signIn.started} agentName={agentName} onCancel={signIn.cancel} />
         : <div className="mt-3 flex gap-1.5">
           <Button size="sm" variant="secondary" onClick={() => void start()}>Sign in</Button>
           <Button size="sm" variant="ghost" onClick={onClose}>Cancel</Button>
         </div>}
-      {harness === "claude" && <p className="mt-3 max-w-[60ch] text-xs text-faint">{CONSOLE_NOTE}</p>}
+      {harness === "claude" && <p className="mt-3 max-w-[60ch] text-support text-faint">{CONSOLE_NOTE}</p>}
     </div> : <KeyForm harness={harness} agentName={agentName} onAdded={(view) => onAdded(null, view)} onClose={onClose} />}
-    {message && <p role={message.tone === "problem" ? "alert" : "status"} className={cn("mt-2 text-xs", message.tone === "problem" ? "text-destructive" : "text-add")}>{message.text}</p>}
-    {harness === "claude" && <p className="mt-2 text-xs text-faint">{MCP_NOTE}</p>}
+    {message && <p role={message.tone === "problem" ? "alert" : "status"} className={cn("mt-2 text-body", message.tone === "problem" ? "text-destructive" : "text-add")}>{message.text}</p>}
+    {harness === "claude" && <p className="mt-2 text-support text-faint">{MCP_NOTE}</p>}
   </div>;
 }
 
@@ -85,17 +85,17 @@ function KeyForm({ harness, agentName, onAdded, onClose }: { harness: AgentAccou
     }
   };
   return <div className="mt-3 grid max-w-md gap-2">
-    <div className="tx-field flex h-9 min-w-0 items-center gap-1 rounded-[11px] ps-3 pe-1.5">
+    <div className="tx-field flex h-9 min-w-0 items-center gap-1 rounded-lg ps-3 pe-1.5">
       <input aria-label={KEY_LABEL[harness]} type={shown ? "text" : "password"} value={key} autoComplete="off" spellCheck={false} placeholder={KEY_PLACEHOLDER[harness]}
         onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(); }}
-        className="min-w-0 flex-1 bg-transparent font-mono text-sm outline-none placeholder:text-faint" />
+        className="min-w-0 flex-1 bg-transparent font-mono text-code outline-none placeholder:text-faint" />
       <WithTooltip label={shown ? "Hide the key" : "Show the key"}>
         <Button variant="ghost" size="icon-xs" aria-label={shown ? "Hide the key" : "Show the key"} onClick={() => setShown(!shown)}>{shown ? <EyeOff /> : <Eye />}</Button>
       </WithTooltip>
     </div>
     <TextField aria-label="Label (optional)" value={label} maxLength={60} placeholder="Label, such as Work key" onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(); }} />
-    <p className="text-xs text-muted-foreground">Kept in {secretStoreShort} as an account of its own. {agentName} gets it only in tabs started on this account.</p>
-    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    <p className="text-support text-muted-foreground">Kept in {secretStoreShort} as an account of its own. {agentName} gets it only in tabs started on this account.</p>
+    {error && <p role="alert" className="text-body text-destructive">{error}</p>}
     <div className="mt-1 flex gap-1.5">
       <Button size="sm" variant="secondary" disabled={saving || !key.trim()} onClick={() => void save()}>
         {saving ? <ProcessingMark size="icon" tone="current" decorative /> : null} Add key

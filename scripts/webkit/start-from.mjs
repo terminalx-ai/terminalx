@@ -114,7 +114,7 @@ try {
   const boxRect = await rect(box);
   assert.ok(boxRect.width >= 680 && boxRect.width <= 780, `the box is within the composer width (${boxRect.width})`);
   assert.ok(boxRect.bottom <= HEIGHT && boxRect.y > 0,`the box sits inside the viewport (${boxRect.y}..${boxRect.bottom})`);
-  assert.equal(await page.getByTestId("project-chip").evaluate((el) => getComputedStyle(el).fontSize), "13px", "the project is in the size of what explains (text-xs)");
+  assert.equal(await page.getByTestId("project-chip").evaluate((el) => getComputedStyle(el).fontSize), "14px", "the project picker uses the same body size as the prompt");
   assert.equal(await page.getByTestId("base-branch-chip").textContent(), "from main");
   for (const chip of ["project-chip", "base-branch-chip"]) assert.ok(within(await rect(page.getByTestId(chip)), await rect(header)), `${chip} sits in the header`);
   const create = page.getByTestId("create-button");

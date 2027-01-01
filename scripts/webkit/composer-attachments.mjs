@@ -175,7 +175,7 @@ try {
     assert.ok(layout.removesInside, `${label}: remove controls inside the composer`);
     assert.ok(layout.listHeight <= 241, `${label}: the list keeps to its height (${layout.listHeight})`);
     assert.equal(layout.summary, "10 attached · 1 refused · 4 not added", `${label}: summary line`);
-    assert.equal(layout.summarySize, "13px", `${label}: summary at 13px`);
+    assert.equal(layout.summarySize, "12px", `${label}: summary at 12px`);
     assert.equal(layout.summaryLines, 1, `${label}: summary on one line`);
     assert.ok(layout.rows >= (width <= 400 ? 4 : 2), `${label}: chips wrap onto rows (${layout.rows})`);
     assert.ok(layout.chipsInside && !layout.overlaps && layout.chipsAboveDraft, `${label}: chips inside the composer, apart, above the draft ${JSON.stringify(layout)}`);

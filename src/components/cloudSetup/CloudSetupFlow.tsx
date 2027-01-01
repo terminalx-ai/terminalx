@@ -153,20 +153,20 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
           style={{ paddingLeft: unscaledTitlebarInset(isMac ? 78 : 14) }}
         >
           <div className="flex min-w-0 items-center gap-2">
-            <span className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-foreground font-mono text-xs font-bold text-background" aria-hidden>
+            <span className="grid size-5 shrink-0 place-items-center rounded-sm bg-foreground font-mono text-code font-bold text-background" aria-hidden>
               {">_"}
             </span>
-            <span className="shrink-0 text-xs font-medium text-foreground">Cloud setup</span>
+            <span className="shrink-0 text-body font-medium text-foreground">Cloud setup</span>
             {organization && (
               <>
-                <span aria-hidden className="text-xs text-faint">
+                <span aria-hidden className="text-support text-faint">
                   /
                 </span>
-                <span className="min-w-0 truncate text-xs text-muted-foreground">{organization.name}</span>
+                <span className="min-w-0 truncate text-support text-muted-foreground">{organization.name}</span>
               </>
             )}
           </div>
-          <Button variant="ghost" size="sm" className="ml-auto h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground" onClick={finishLater}>
+          <Button variant="ghost" size="sm" className="ml-auto h-7 px-2.5 text-support text-muted-foreground hover:text-foreground" onClick={finishLater}>
             Finish later
           </Button>
           <WindowControls />
@@ -174,14 +174,14 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
 
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           <div className="flex shrink-0 items-center justify-between gap-3 px-4 py-2.5 md:hidden">
-            <span className="text-xs font-medium text-foreground">
+            <span className="text-body font-medium text-foreground">
               Step {stepIndex + 1} of {FLOW_STEPS.length} · {FLOW_LABELS[step]}
             </span>
-            <span className="text-xs text-muted-foreground tabular-nums">{doneCount} done</span>
+            <span className="text-support text-muted-foreground tabular-nums">{doneCount} done</span>
           </div>
 
           <aside className="hidden h-full min-h-0 w-[224px] shrink-0 flex-col border-r border-hairline md:flex lg:w-[248px]">
-            <p className="shrink-0 px-5 pt-6 pb-2 text-xs text-muted-foreground tabular-nums">{doneCount} of {FLOW_STEPS.length} done</p>
+            <p className="shrink-0 px-5 pt-6 pb-2 text-support text-muted-foreground tabular-nums">{doneCount} of {FLOW_STEPS.length} done</p>
             <nav aria-label="Setup steps" className="min-h-0 flex-1 overflow-y-auto px-3 scrollbar-thin">
               <ol className="grid gap-0.5">
                 {FLOW_STEPS.map((name, index) => {
@@ -198,22 +198,22 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
                         // Picked from the list, a step that never said it was finished is left for later, not done.
                         onClick={() => go(name, index > stepIndex && !passed.has(step) ? true : undefined)}
                         className={cn(
-                          "flex h-9 w-full items-center gap-2.5 rounded-lg px-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+                          "flex h-9 w-full items-center gap-2.5 rounded-lg px-2 text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
                           current ? "bg-(--control) font-medium text-foreground" : reachable ? "text-muted-foreground hover:bg-(--control) hover:text-foreground" : "text-muted-foreground",
                         )}
                       >
-                        <span className="grid size-5 shrink-0 place-items-center text-xs tabular-nums text-faint">
+                        <span className="grid size-5 shrink-0 place-items-center text-support tabular-nums text-faint">
                           {done ? <Check className="size-3.5 text-success" aria-label="done" /> : index + 1}
                         </span>
                         <span className="min-w-0 truncate">{FLOW_LABELS[name]}</span>
-                        {skipped && <span className="ml-auto text-xs font-normal text-faint">Later</span>}
+                        {skipped && <span className="ml-auto text-support font-normal text-faint">Later</span>}
                       </button>
                     </li>
                   );
                 })}
               </ol>
             </nav>
-            <p className="shrink-0 px-5 py-4 text-xs text-faint">Saved as you go. You can leave and come back to this step.</p>
+            <p className="shrink-0 px-5 py-4 text-support text-faint">Saved as you go. You can leave and come back to this step.</p>
           </aside>
 
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-8 md:px-10 md:py-10 lg:px-12 lg:py-12">
@@ -235,7 +235,7 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
                   </Notice>
                 </div>
               ) : (
-                <p role="status" className="mx-auto flex w-full max-w-2xl items-center gap-2 text-sm text-muted-foreground">
+                <p role="status" className="mx-auto flex w-full max-w-2xl items-center gap-2 text-body text-muted-foreground">
                   <ProcessingMark tone="current" decorative className="size-4" /> Opening {props.organization.name}…
                 </p>
               )

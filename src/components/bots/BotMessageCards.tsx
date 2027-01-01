@@ -82,7 +82,7 @@ export function handoffNoteHidden(note: HandoffNote): boolean {
 function At({ ts, className }: { ts?: string; className?: string }) {
   const time = messageTime(ts);
   if (!time) return null;
-  return <time dateTime={time.iso} title={time.full} className={cn("shrink-0 text-xs tabular-nums text-faint", className)} data-testid="bot-card-time">{time.short}</time>;
+  return <time dateTime={time.iso} title={time.full} className={cn("shrink-0 text-support tabular-nums text-faint", className)} data-testid="bot-card-time">{time.short}</time>;
 }
 
 function useBot(id: string | undefined): Bot | null {
@@ -119,12 +119,12 @@ function useNow(on: boolean): number {
   return now;
 }
 
-const linkChip = "h-auto min-h-6 max-w-full gap-1 rounded-md bg-transparent px-1.5 py-0.5 text-left text-xs font-normal text-muted-foreground @max-[28rem]/botcard:whitespace-normal";
+const linkChip = "h-auto min-h-6 max-w-full gap-1 rounded-md bg-transparent px-1.5 py-0.5 text-left text-support font-normal text-muted-foreground @max-[28rem]/botcard:whitespace-normal";
 
 /** "What Sentry's agent received": the toggle in a card's footer, closed until opened. */
 function ReceivedToggle({ open, onToggle, toName, className }: { open: boolean; onToggle: () => void; toName: string; className?: string }) {
   return (
-    <button type="button" aria-expanded={open} onClick={onToggle} className={cn("ml-auto flex min-h-6 items-center gap-1 rounded-md px-1 text-left text-xs text-faint hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-accent @max-[28rem]/botcard:ml-0 @max-[28rem]/botcard:basis-full", className)} data-testid="bot-card-received-toggle">
+    <button type="button" aria-expanded={open} onClick={onToggle} className={cn("ml-auto flex min-h-6 items-center gap-1 rounded-md px-1 text-left text-body text-faint hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-accent @max-[28rem]/botcard:ml-0 @max-[28rem]/botcard:basis-full", className)} data-testid="bot-card-received-toggle">
       {open ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
       What {toName}'s agent received
     </button>
@@ -135,8 +135,8 @@ function ReceivedToggle({ open, onToggle, toName, className }: { open: boolean; 
 function Received({ text, className }: { text: string; className?: string }) {
   return (
     <div className={cn("border-t border-hairline px-4 pt-2.5 pb-3 @max-[28rem]/botcard:px-3", className)} data-testid="bot-card-received">
-      <p className="text-xs text-faint">The text sent to the agent, as written. Nothing in it is hidden from the agent.</p>
-      <pre className="mt-2 select-text whitespace-pre-wrap break-words rounded-md bg-well px-3 py-2.5 font-mono text-xs leading-[17px] text-muted-foreground">{text}</pre>
+      <p className="text-support text-faint">The text sent to the agent, as written. Nothing in it is hidden from the agent.</p>
+      <pre className="mt-2 select-text whitespace-pre-wrap break-words rounded-md bg-well px-3 py-2.5 font-mono text-code leading-[1.4] text-muted-foreground">{text}</pre>
     </div>
   );
 }
@@ -145,7 +145,7 @@ function Received({ text, className }: { text: string; className?: string }) {
 function TerminalLine({ children, right, below, testId = "bot-terminalx-line", className }: { children: ReactNode; right?: ReactNode; below?: ReactNode; testId?: string; className?: string }) {
   return (
     <div className={cn("@container/botcard", className)} data-testid={testId}>
-      <div className="tx-quiet ml-10 rounded-lg text-xs @max-[28rem]/botcard:ml-0">
+      <div className="tx-quiet ml-10 rounded-lg text-body @max-[28rem]/botcard:ml-0">
         <div className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
           <AppWindow className="size-3.5 shrink-0 text-faint" />
           <span className="min-w-0 flex-1 basis-[10rem] break-words text-foreground"><span className="text-faint">TerminalX · </span>{children}</span>
@@ -169,7 +169,7 @@ export function BotMessageCard({ message, queued = false, className }: { message
   if (!card) return <LegacyCard message={message} ts={ts} className={className} />;
   if (card.kind === "checkin") {
     return (
-      <div className={cn("flex min-w-0 items-center gap-2 py-1 text-xs text-muted-foreground", className)} data-testid="bot-checkin-message">
+      <div className={cn("flex min-w-0 items-center gap-2 py-1 text-support text-muted-foreground", className)} data-testid="bot-checkin-message">
         <span className="min-w-0 flex-1 truncate">
           Checked in{card.title ? ` · ${card.title}` : ""}
         </span>
@@ -215,16 +215,16 @@ function IncomingCard({ card, text, seq, ts, queued, className }: { card: BotMes
       <div className="flex gap-3 @max-[28rem]/botcard:block">
         <Mark bot={from} className="@max-[28rem]/botcard:hidden" />
         <div className="min-w-0 flex-1">
-          <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body">
             <Mark bot={from} className="hidden @max-[28rem]/botcard:inline-flex" />
             <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 @max-[28rem]/botcard:flex-1 @max-[28rem]/botcard:flex-col">
-              <span className="break-words text-xs font-medium text-foreground" data-testid="bot-card-sender">{fromName}</span>
+              <span className="break-words text-body font-medium text-foreground" data-testid="bot-card-sender">{fromName}</span>
               <span className="break-words text-faint">
                 {from?.roleTitle}
                 <span className="hidden @max-[28rem]/botcard:inline">{from?.roleTitle && messageTime(ts) ? " · " : ""}<At ts={ts} /></span>
               </span>
             </span>
-            <span className="tx-quiet inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] px-1.5 text-xs text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
+            <span className="tx-quiet inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-sm px-1.5 text-support text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
               <CornerDownRight className="size-3 shrink-0 @max-[28rem]/botcard:mt-0.5" />
               <span className="min-w-0 break-words">{kindWords(card, toName)} · {BOT_WORDS}</span>
             </span>
@@ -235,21 +235,21 @@ function IncomingCard({ card, text, seq, ts, queued, className }: { card: BotMes
             <div className="px-4 pt-3 pb-3 @max-[28rem]/botcard:px-3">
               {(card.title || live || (card.kind === "answer" && card.failed)) && (
                 <div className="flex flex-wrap items-start gap-x-2 gap-y-1">
-                  {card.title && <h3 className="min-w-0 flex-1 basis-[12rem] break-words text-sm font-medium leading-5 text-foreground @max-[28rem]/botcard:basis-full" data-testid="bot-card-title">{card.title}</h3>}
+                  {card.title && <h3 className="min-w-0 flex-1 basis-[12rem] break-words text-body font-medium leading-5 text-foreground @max-[28rem]/botcard:basis-full" data-testid="bot-card-title">{card.title}</h3>}
                   {live && <StateChip handoff={live} toName={toName} toPaused={!!to?.paused} />}
                   {card.kind === "answer" && card.failed && <Chip className="shrink-0 text-destructive" data-testid="bot-card-failed">Could not do it</Chip>}
                 </div>
               )}
-              {card.due && <p className="mt-1 break-words text-xs text-faint" data-testid="bot-card-due">Answer due: {card.due}</p>}
-              {card.body && <p className={cn("select-text whitespace-pre-wrap break-words text-sm leading-[21px] text-foreground", (card.title || card.due) && "mt-1.5")} data-testid="bot-card-body">{card.body}</p>}
+              {card.due && <p className="mt-1 break-words text-support text-faint" data-testid="bot-card-due">Answer due: {card.due}</p>}
+              {card.body && <p className={cn("select-text whitespace-pre-wrap break-words text-body leading-[1.4] text-foreground", (card.title || card.due) && "mt-1.5")} data-testid="bot-card-body">{card.body}</p>}
               {relation && (
-                <p className="mt-2 flex items-start gap-1.5 text-xs leading-[18px] text-muted-foreground" data-testid="bot-card-relation"><UserCheck className="mt-[3px] size-3 shrink-0" /><span className="min-w-0 flex-1 break-words">{relation}</span></p>
+                <p className="mt-2 flex items-start gap-1.5 text-support leading-[1.4] text-muted-foreground" data-testid="bot-card-relation"><UserCheck className="mt-[3px] size-3 shrink-0" /><span className="min-w-0 flex-1 break-words">{relation}</span></p>
               )}
               {lower && (
                 <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="bot-card-access">
                   <Chip className="text-muted-foreground"><Eye className="size-3 shrink-0" />{fromName}: {accessLabel(card.fromAccess as BotAccess)}</Chip>
                   <Chip className="text-warning"><ShieldOff className="size-3 shrink-0" />{toName}: {accessLabel(card.toAccess as BotAccess)}</Chip>
-                  {lowerLine && <span className="min-w-0 basis-[16rem] grow break-words text-xs leading-[18px] text-muted-foreground" data-testid="bot-card-lower-access">{lowerLine}</span>}
+                  {lowerLine && <span className="min-w-0 basis-[16rem] grow break-words text-support leading-[1.4] text-muted-foreground" data-testid="bot-card-lower-access">{lowerLine}</span>}
                 </div>
               )}
             </div>
@@ -316,14 +316,14 @@ function OwnerHandedCard({ card, text, seq, ts, queued, className }: { card: Bot
           <div className="px-4 py-3 @max-[28rem]/botcard:px-3">
             {card.note && (
               <>
-                <p className="text-xs text-faint">Your note</p>
-                <p className="mt-0.5 select-text whitespace-pre-wrap break-words text-sm leading-[21px] text-foreground" data-testid="bot-card-note">{card.note}</p>
+                <p className="text-support text-faint">Your note</p>
+                <p className="mt-0.5 select-text whitespace-pre-wrap break-words text-body leading-[1.4] text-foreground" data-testid="bot-card-note">{card.note}</p>
                 <div className="my-2.5 border-t border-hairline" />
               </>
             )}
-            <p className="break-words text-xs text-faint" data-testid="bot-card-words-of">Item{card.fromItem !== undefined ? ` #${card.fromItem}` : ""} as {writerName} wrote it · {BOT_WORDS}</p>
-            {card.title && <h3 className="mt-0.5 break-words text-sm font-medium text-foreground" data-testid="bot-card-title">{card.title}</h3>}
-            {card.body && <p className="mt-1 select-text whitespace-pre-wrap break-words text-xs leading-[19px] text-muted-foreground" data-testid="bot-card-body">{card.body}</p>}
+            <p className="break-words text-support text-faint" data-testid="bot-card-words-of">Item{card.fromItem !== undefined ? ` #${card.fromItem}` : ""} as {writerName} wrote it · {BOT_WORDS}</p>
+            {card.title && <h3 className="mt-0.5 break-words text-body font-medium text-foreground" data-testid="bot-card-title">{card.title}</h3>}
+            {card.body && <p className="mt-1 select-text whitespace-pre-wrap break-words text-support leading-[1.4] text-muted-foreground" data-testid="bot-card-body">{card.body}</p>}
           </div>
           <footer className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 border-t border-hairline px-4 py-2 @max-[28rem]/botcard:px-3">
             {card.item !== undefined && (
@@ -363,16 +363,16 @@ function MentionCard({ card, source, text, seq, ts, queued, className }: { card:
       <div className="flex gap-3 @max-[28rem]/botcard:block">
         {mark("@max-[28rem]/botcard:hidden")}
         <div className="min-w-0 flex-1">
-          <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body">
             {mark("hidden @max-[28rem]/botcard:inline-flex")}
             <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 @max-[28rem]/botcard:flex-1 @max-[28rem]/botcard:flex-col">
-              <span className="break-words text-xs font-medium text-foreground" data-testid="bot-card-sender">{source.by}</span>
+              <span className="break-words text-body font-medium text-foreground" data-testid="bot-card-sender">{source.by}</span>
               <span className="break-words text-faint">
                 {service.on}
                 <span className="hidden @max-[28rem]/botcard:inline">{messageTime(ts) ? " · " : ""}<At ts={ts} /></span>
               </span>
             </span>
-            <span className="tx-quiet inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] px-1.5 text-xs text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
+            <span className="tx-quiet inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-sm px-1.5 text-support text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
               <CornerDownRight className="size-3 shrink-0 @max-[28rem]/botcard:mt-0.5" />
               <span className="min-w-0 break-words">mentioned {toName}{where ? ` (${where})` : ""} · {REQUEST_WORDS}</span>
             </span>
@@ -381,8 +381,8 @@ function MentionCard({ card, source, text, seq, ts, queued, className }: { card:
           </header>
           <div className="tx-quiet mt-1.5 rounded-xl">
             <div className="px-4 py-3 @max-[28rem]/botcard:px-3">
-              {source.title && <h3 className="mb-1 break-words text-xs text-faint" data-testid="bot-card-thread-title">{source.title}</h3>}
-              <p className="select-text whitespace-pre-wrap break-words text-sm leading-[21px] text-foreground" data-testid="bot-card-body">{card.body}</p>
+              {source.title && <h3 className="mb-1 break-words text-body text-faint" data-testid="bot-card-thread-title">{source.title}</h3>}
+              <p className="select-text whitespace-pre-wrap break-words text-body leading-[1.4] text-foreground" data-testid="bot-card-body">{card.body}</p>
             </div>
             <footer className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 border-t border-hairline px-4 py-2 @max-[28rem]/botcard:px-3">
               {source.place && <Chip className={linkChip} data-testid="bot-card-place"><Hash className="size-3 shrink-0" />{source.place}</Chip>}
@@ -393,7 +393,7 @@ function MentionCard({ card, source, text, seq, ts, queued, className }: { card:
               )}
               <ReceivedToggle open={open} onToggle={() => setOpen((value) => !value)} toName={toName} className={source.place || source.url ? undefined : "ml-0"} />
             </footer>
-            {failed && <p role="alert" className="border-t border-hairline px-4 py-2 text-xs text-destructive">Couldn't open it: {failed}</p>}
+            {failed && <p role="alert" className="border-t border-hairline px-4 py-2 text-body text-destructive">Couldn't open it: {failed}</p>}
             {open && <Received text={text} />}
           </div>
         </div>
@@ -452,8 +452,8 @@ function LegacyCard({ message, ts, className }: { message: CardMessage; ts?: str
           <Mark bot={bot} className="@max-[28rem]/botcard:mb-1" />
         )}
         <div className="min-w-0 flex-1">
-          <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-            <span className="tx-quiet inline-flex min-h-5 min-w-0 items-start gap-1 rounded-[5px] px-1.5 py-0.5 text-xs text-faint" data-testid="bot-card-label">
+          <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body">
+            <span className="tx-quiet inline-flex min-h-5 min-w-0 items-start gap-1 rounded-sm px-1.5 py-0.5 text-support text-faint" data-testid="bot-card-label">
               <CornerDownRight className="mt-0.5 size-3 shrink-0" />
               <span className="min-w-0 break-words">{message.author?.displayName}</span>
             </span>
@@ -461,7 +461,7 @@ function LegacyCard({ message, ts, className }: { message: CardMessage; ts?: str
           </header>
           <div className="tx-quiet mt-1.5 rounded-xl">
             <div className="flex px-4 py-2 @max-[28rem]/botcard:px-3">
-              <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="flex min-h-6 items-center gap-1 rounded-md px-1 text-left text-xs text-faint hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-accent" data-testid="bot-card-received-toggle">
+              <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="flex min-h-6 items-center gap-1 rounded-md px-1 text-left text-support text-faint hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-accent" data-testid="bot-card-received-toggle">
                 {open ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
                 What the agent received
               </button>
@@ -526,7 +526,7 @@ function HandedCard({ note, ts, className }: { note: HandoffNote; ts?: string; c
             <ArrowRight className="size-3 text-faint" />
             <Mark bot={to} size="xs" />
           </span>
-          <span className="min-w-0 flex-1 break-words text-xs text-muted-foreground @max-[28rem]/botcard:basis-full">Handed to <span className="font-medium text-foreground">{toName}</span></span>
+          <span className="min-w-0 flex-1 break-words text-support text-muted-foreground @max-[28rem]/botcard:basis-full">Handed to <span className="font-medium text-foreground">{toName}</span></span>
           {handoff && <StateChip handoff={handoff} toName={toName} toPaused={!!to?.paused} />}
           {handoff && handoffOpen(handoff) && (
             <Button size="xs" variant="outline" className="max-w-full shrink-0 @max-[28rem]/botcard:h-auto @max-[28rem]/botcard:min-h-6 @max-[28rem]/botcard:shrink @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5 @max-[28rem]/botcard:text-left" disabled={stopping} onClick={stop} aria-label={`Stop ${toName}'s work on hand-off ${note.number}`} title={`Stop ${toName}'s work on this hand-off`} data-testid="bot-handed-stop">
@@ -536,26 +536,26 @@ function HandedCard({ note, ts, className }: { note: HandoffNote; ts?: string; c
           <At ts={ts} />
         </header>
         <div className="px-4 py-2.5 @max-[28rem]/botcard:px-3">
-          {title && <h3 className="break-words text-sm font-medium text-foreground" data-testid="bot-card-title">{title}</h3>}
-          {handoff?.scope && <p className="mt-1 line-clamp-2 select-text whitespace-pre-wrap break-words text-xs leading-[19px] text-muted-foreground @max-[28rem]/botcard:line-clamp-none" data-testid="bot-handed-scope">{handoff.scope}</p>}
-          {waits && <p className="mt-1.5 text-xs text-faint" data-testid="bot-handed-waits">{waits}</p>}
+          {title && <h3 className="break-words text-body font-medium text-foreground" data-testid="bot-card-title">{title}</h3>}
+          {handoff?.scope && <p className="mt-1 line-clamp-2 select-text whitespace-pre-wrap break-words text-support leading-[1.4] text-muted-foreground @max-[28rem]/botcard:line-clamp-none" data-testid="bot-handed-scope">{handoff.scope}</p>}
+          {waits && <p className="mt-1.5 text-support text-faint" data-testid="bot-handed-waits">{waits}</p>}
           {answer && (
-            <p className={cn("mt-2 select-text whitespace-pre-wrap break-words border-l-2 pl-2.5 text-xs leading-[19px]", handoff?.state === "failed" ? "border-destructive/50 text-destructive" : "border-hairline-strong text-muted-foreground")} data-testid="bot-handed-answer">
+            <p className={cn("mt-2 select-text whitespace-pre-wrap break-words border-l-2 pl-2.5 text-body leading-[1.4]", handoff?.state === "failed" ? "border-destructive/50 text-destructive" : "border-hairline-strong text-muted-foreground")} data-testid="bot-handed-answer">
               <span className="font-medium text-foreground">{answer.by === TERMINALX ? "TerminalX:" : `${toName} · ${BOT_WORDS}:`}</span> {answer.text}
             </p>
           )}
           {retry && (
-            <p className="mt-2 flex items-start gap-1.5 break-words text-xs text-muted-foreground" data-testid="bot-handed-retry">
+            <p className="mt-2 flex items-start gap-1.5 break-words text-support text-muted-foreground" data-testid="bot-handed-retry">
               <RotateCw className="mt-0.5 size-3 shrink-0" />
               {fromName} handed it again as hand-off {retry.number}{list?.maxRetries !== undefined ? ` · try ${(retry.attempt ?? 0) + 1} of ${list.maxRetries + 1}` : ""}
             </p>
           )}
           {handoff?.state === "stopped" && handoff.stoppedBy === OWNER && (
-            <p className="mt-2 flex items-start gap-1.5 break-words text-xs text-muted-foreground" data-testid="bot-handed-stopped"><AppWindow className="mt-0.5 size-3 shrink-0" />TerminalX · You stopped hand-off {note.number}</p>
+            <p className="mt-2 flex items-start gap-1.5 break-words text-support text-muted-foreground" data-testid="bot-handed-stopped"><AppWindow className="mt-0.5 size-3 shrink-0" />TerminalX · You stopped hand-off {note.number}</p>
           )}
           {undelivered.map((message) => <UndeliveredRow key={message.id} message={message} />)}
           {stopError && <MachineHostError error={stopError} onRestarted={stop} onFailed={setStopError} className="mt-2" />}
-          {error && !list && <p role="alert" className="mt-2 break-words text-xs text-destructive" data-testid="bot-handed-error">Couldn't read {fromName}'s hand-offs: {error}</p>}
+          {error && !list && <p role="alert" className="mt-2 break-words text-body text-destructive" data-testid="bot-handed-error">Couldn't read {fromName}'s hand-offs: {error}</p>}
         </div>
         <footer className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 border-t border-hairline px-4 py-2 @max-[28rem]/botcard:px-3">
           <ChipButton className={linkChip} title={`Open hand-off ${note.number} in its thread`} onClick={() => showBotsHandoffs(note.number)} data-testid="bot-handed-number"><ArrowRightLeft className="size-3 shrink-0" />Hand-off {note.number}</ChipButton>
@@ -584,7 +584,7 @@ function UndeliveredRow({ message }: { message: UndeliveredMessage }) {
   };
   return (
     <div className="mt-2 flex flex-col gap-1" data-testid="bot-handed-undelivered">
-      <p className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning">
+      <p className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1 rounded-md bg-warning/10 px-2 py-1 text-body text-warning">
         <TriangleAlert className="mt-0.5 size-3 shrink-0" />
         <span className="min-w-0 flex-1 basis-[8rem] break-words">
           {KIND_WORD[message.kind] ?? "A message"} from {nameOf(message.from)} to {nameOf(message.to)} is not delivered{message.held ? " · it goes when that bot's chat starts" : ""}: {message.error}
@@ -617,7 +617,7 @@ function AnsweredLine({ note, text, ts, name, className }: { note: HandoffNote; 
   const answer = handoff?.answer;
   return (
     <div className={cn("@container/botcard", className)} data-testid="bot-answered-line" data-event={note.event}>
-      <div className="tx-quiet ml-10 rounded-lg text-xs @max-[28rem]/botcard:ml-0">
+      <div className="tx-quiet ml-10 rounded-lg text-body @max-[28rem]/botcard:ml-0">
         <div className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
           <span className="flex shrink-0 items-center gap-1" aria-label={`${toName} to ${fromName}`}>
             <Mark bot={to} size="xs" />
@@ -629,14 +629,14 @@ function AnsweredLine({ note, text, ts, name, className }: { note: HandoffNote; 
             {note.event === "answered" && reached ? ` · it reached ${fromName}'s chat` : ""}
           </span>
           {answer && (
-            <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="flex min-h-6 shrink-0 items-center gap-1 rounded-md px-1 text-xs text-faint hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-accent" data-testid="bot-answered-show">
+            <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="flex min-h-6 shrink-0 items-center gap-1 rounded-md px-1 text-support text-faint hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-accent" data-testid="bot-answered-show">
               {open ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
               Show the answer
             </button>
           )}
           <At ts={ts} />
         </div>
-        {open && answer && <p className="select-text whitespace-pre-wrap break-words border-t border-hairline px-3 py-2 text-xs leading-[19px] text-foreground" data-testid="bot-answered-text">{answer.text}</p>}
+        {open && answer && <p className="select-text whitespace-pre-wrap break-words border-t border-hairline px-3 py-2 text-body leading-[1.4] text-foreground" data-testid="bot-answered-text">{answer.text}</p>}
         {held.length > 0 && <div className="border-t border-hairline px-3 pb-2">{held.map((message) => <UndeliveredRow key={message.id} message={message} />)}</div>}
       </div>
     </div>

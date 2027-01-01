@@ -468,7 +468,7 @@ export function VisualAnnotatorOverlay({
     >
       {/* Toolbar. It lies on the live page, whose colours are not the app's: it needs a ground of its own. */}
       <div data-testid="visual-annotator-toolbar" className="flex h-9 shrink-0 items-center gap-2 bg-background/95 px-2.5 backdrop-blur-sm">
-        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-body font-medium text-foreground">
           <span className="flex size-5 items-center justify-center rounded-md bg-accent/15 text-accent">
             <Crosshair aria-hidden className="size-3.5" />
           </span>
@@ -479,25 +479,25 @@ export function VisualAnnotatorOverlay({
           <div className="flex min-w-0 items-center gap-1.5">
             <span
               data-testid="visual-annotator-hovered-badge"
-              className="tx-quiet max-w-72 truncate rounded-md px-1.5 py-0.5 font-mono text-2xs font-medium text-foreground"
+              className="tx-quiet max-w-72 truncate rounded-md px-1.5 py-0.5 font-mono text-support font-medium text-foreground"
               title={activeHeading}
             >
               {activeHeading}
             </span>
             {activeDimensions && (
-              <span className="hidden shrink-0 rounded bg-veil px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground @[540px]:inline">
+              <span className="hidden shrink-0 rounded bg-veil px-1.5 py-0.5 font-mono text-support tabular-nums text-muted-foreground @[540px]:inline">
                 {activeDimensions}
               </span>
             )}
           </div>
         ) : (
-          <span className="min-w-0 truncate text-2xs text-muted-foreground">
+          <span className="min-w-0 truncate text-support text-muted-foreground">
             Hover and click any element to inspect its React component &amp; source line
           </span>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          <span className="hidden items-center gap-1 text-2xs text-faint @[460px]:inline-flex">
-            <kbd className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-3xs text-muted-foreground">
+          <span className="hidden items-center gap-1 text-support text-faint @[460px]:inline-flex">
+            <kbd className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-support text-muted-foreground">
               Esc
             </kbd>
             <span>{draft ? "cancel" : "exit"}</span>
@@ -546,13 +546,13 @@ export function VisualAnnotatorOverlay({
               <div
                 data-testid="visual-annotator-floating-tag"
                 className={cn(
-                  "absolute left-0 flex max-w-80 items-center gap-1.5 rounded-md bg-accent px-1.5 py-0.5 font-mono text-2xs font-medium text-accent-foreground shadow-card ring-1 ring-background/70",
+                  "absolute left-0 flex max-w-80 items-center gap-1.5 rounded-md bg-accent px-1.5 py-0.5 font-mono text-support font-medium text-accent-foreground shadow-card ring-1 ring-background/70",
                   placeTagBelow ? "top-full mt-1" : "-top-6",
                 )}
               >
                 <span className="truncate">{activeHeading}</span>
                 {activeDimensions && (
-                  <span className="shrink-0 opacity-80 tabular-nums text-3xs">
+                  <span className="shrink-0 opacity-80 tabular-nums text-support">
                     {activeDimensions}
                   </span>
                 )}
@@ -597,7 +597,7 @@ export function VisualAnnotatorOverlay({
                     setDraft({ editingId: ann.id, target: ann.target, note: ann.note });
                   }}
                   className={cn(
-                    "absolute -translate-x-1/2 -translate-y-1/2 flex size-5 items-center justify-center rounded-full font-mono text-2xs font-semibold tabular-nums shadow-card ring-2 ring-background outline-none focus-visible:ring-accent",
+                    "absolute -translate-x-1/2 -translate-y-1/2 flex size-5 items-center justify-center rounded-full font-mono text-support font-semibold tabular-nums shadow-card ring-2 ring-background outline-none focus-visible:ring-accent",
                     !reducedMotion && "transition-transform duration-100 hover:scale-110",
                     isHighlighted
                       ? "z-10 scale-110 bg-accent text-accent-foreground"
@@ -619,14 +619,14 @@ export function VisualAnnotatorOverlay({
             >
               <div className="mb-2 flex items-start justify-between gap-2">
                 <div className="flex min-w-0 items-start gap-2">
-                  <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-accent font-mono text-2xs font-semibold tabular-nums text-accent-foreground">
+                  <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-accent font-mono text-support font-semibold tabular-nums text-accent-foreground">
                     {draftIndex}
                   </span>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1">
                       <div
                         data-testid="visual-annotator-editor-heading"
-                        className="truncate font-mono text-xs font-medium text-foreground"
+                        className="truncate font-mono text-code font-medium text-foreground"
                         title={formatTargetHeading(draft.target)}
                       >
                         {formatTargetHeading(draft.target)}
@@ -644,23 +644,23 @@ export function VisualAnnotatorOverlay({
                         )}
                       </button>
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-2xs text-muted-foreground">
-                      <span className="max-w-full truncate rounded bg-well px-1 py-0.5 text-3xs">
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-support text-muted-foreground">
+                      <span className="max-w-full truncate rounded bg-well px-1 py-0.5 text-support">
                         {draft.target.selector}
                       </span>
                       {draft.target.ariaRole && (
-                        <span className="truncate text-3xs text-faint">
+                        <span className="truncate text-support text-faint">
                           {draft.target.ariaRole}
                           {draft.target.ariaName ? ` "${draft.target.ariaName}"` : ""}
                         </span>
                       )}
                     </div>
                     {draft.target.ownerStack.length > 1 && (
-                      <div className="mt-1 flex items-center gap-1 text-2xs text-faint">
+                      <div className="mt-1 flex items-center gap-1 text-support text-faint">
                         <Layers aria-hidden className="size-3 shrink-0" />
                         <span
                           data-testid="visual-annotator-owner-stack"
-                          className="truncate font-mono text-3xs"
+                          className="truncate font-mono text-support"
                         >
                           {draft.target.ownerStack
                             .slice()
@@ -692,7 +692,7 @@ export function VisualAnnotatorOverlay({
                 onChange={(e) => setDraft((cur) => (cur ? { ...cur, note: e.target.value } : null))}
                 onKeyDown={handleNoteKeyDown}
                 placeholder="Describe the change you want on this component…"
-                className="w-full resize-none rounded-lg border border-hairline-strong bg-composer px-2.5 py-2 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/25"
+                className="w-full resize-none rounded-lg border border-hairline-strong bg-composer px-2.5 py-2 text-body text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/25"
               />
               {onReadStyles && onPreviewStyle && (
                 <div
@@ -700,7 +700,7 @@ export function VisualAnnotatorOverlay({
                   className="tx-quiet mt-2 rounded-lg p-2"
                 >
                   <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1 text-2xs font-medium text-foreground">
+                    <span className="flex items-center gap-1 text-support font-medium text-foreground">
                       <Palette className="size-3 text-muted-foreground" aria-hidden />
                       <span>Style tweaks</span>
                     </span>
@@ -709,18 +709,18 @@ export function VisualAnnotatorOverlay({
                       data-testid="visual-annotator-style-reset"
                       disabled={!styleDiffBlock}
                       onClick={handleResetStyles}
-                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-support font-medium text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-40"
                     >
                       <RotateCcw className="size-2.5" aria-hidden />
                       <span>Reset</span>
                     </button>
                   </div>
                   {stylesLoading ? (
-                    <div className="text-3xs text-muted-foreground">Reading computed styles…</div>
+                    <div className="text-support text-muted-foreground">Reading computed styles…</div>
                   ) : (
                     <div className="grid grid-cols-2 gap-1.5">
                       {STYLE_TWEAK_PROPS.map((prop) => (
-                        <label key={prop} className="flex items-center gap-1.5 text-3xs">
+                        <label key={prop} className="flex items-center gap-1.5 text-support">
                           <span className="w-20 shrink-0 truncate font-mono text-muted-foreground" title={prop}>
                             {prop}
                           </span>
@@ -730,7 +730,7 @@ export function VisualAnnotatorOverlay({
                             data-testid={`visual-annotator-style-${prop}`}
                             value={editedStyles[prop] ?? ""}
                             onChange={(e) => handleStyleChange(prop, e.target.value)}
-                            className="h-6 min-w-0 flex-1 rounded border border-hairline bg-card px-1.5 font-mono text-3xs text-foreground outline-none focus:border-ring"
+                            className="h-6 min-w-0 flex-1 rounded border border-hairline bg-card px-1.5 font-mono text-support text-foreground outline-none focus:border-ring"
                           />
                         </label>
                       ))}
@@ -739,7 +739,7 @@ export function VisualAnnotatorOverlay({
                 </div>
               )}
               <div className="mt-2 flex items-center justify-between gap-2">
-                <span className="hidden text-3xs text-faint @[460px]:inline">
+                <span className="hidden text-support text-faint @[460px]:inline">
                   Enter to save · Shift+Enter for newline
                 </span>
                 <div className="ml-auto flex items-center gap-1.5">
@@ -776,9 +776,9 @@ export function VisualAnnotatorOverlay({
           )}
         >
           <div className="flex h-9 shrink-0 items-center justify-between px-3">
-            <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+            <span className="flex items-center gap-1.5 text-body font-medium text-foreground">
               <span>Annotations</span>
-              <span className="rounded-[8px] bg-well px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
+              <span className="rounded-md bg-well px-1.5 py-0.5 font-mono text-support tabular-nums text-muted-foreground">
                 {annotations.length}
               </span>
             </span>
@@ -791,7 +791,7 @@ export function VisualAnnotatorOverlay({
                   setFocusedAnnotationId(null);
                   setDraft(null);
                 }}
-                className="text-2xs text-muted-foreground transition-colors hover:text-destructive"
+                className="text-support text-muted-foreground transition-colors hover:text-destructive"
               >
                 Clear all
               </button>
@@ -802,7 +802,7 @@ export function VisualAnnotatorOverlay({
             {annotations.length === 0 ? (
               <div className="tx-quiet flex flex-col items-center justify-center gap-1.5 rounded-lg px-3 py-5 text-center">
                 <Crosshair aria-hidden className="size-4 text-faint" />
-                <p className="text-2xs leading-relaxed text-muted-foreground">
+                <p className="text-support leading-relaxed text-muted-foreground">
                   Click an element in the preview to pin a React source annotation.
                 </p>
               </div>
@@ -820,7 +820,7 @@ export function VisualAnnotatorOverlay({
                         setFocusedAnnotationId((cur) => (cur === ann.id ? null : cur))
                       }
                       className={cn(
-                        "group rounded-lg border p-2 text-xs transition-colors",
+                        "group rounded-lg border p-2 text-body transition-colors",
                         isFocused
                           ? "border-accent/60 bg-selected"
                           : "border-hairline bg-card hover:border-hairline-strong",
@@ -829,7 +829,7 @@ export function VisualAnnotatorOverlay({
                       <div className="flex items-start gap-2">
                         <span
                           className={cn(
-                            "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full font-mono text-3xs font-semibold tabular-nums",
+                            "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full font-mono text-support font-semibold tabular-nums",
                             isFocused
                               ? "bg-accent text-accent-foreground"
                               : "bg-primary text-primary-foreground",
@@ -839,12 +839,12 @@ export function VisualAnnotatorOverlay({
                         </span>
                         <div className="min-w-0 flex-1">
                           <div
-                            className="truncate font-mono text-2xs font-medium text-foreground"
+                            className="truncate font-mono text-support font-medium text-foreground"
                             title={formatTargetHeading(ann.target)}
                           >
                             {formatTargetHeading(ann.target)}
                           </div>
-                          <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
+                          <p className="mt-1 whitespace-pre-wrap break-words text-support leading-relaxed text-muted-foreground">
                             {ann.note}
                           </p>
                         </div>
@@ -884,7 +884,7 @@ export function VisualAnnotatorOverlay({
 
           <div className="shrink-0 space-y-1.5 bg-background/60 p-2">
             {pageUrl && (
-              <div className="truncate font-mono text-3xs text-faint" title={pageUrl}>
+              <div className="truncate font-mono text-support text-faint" title={pageUrl}>
                 Target: {pageUrl}
               </div>
             )}

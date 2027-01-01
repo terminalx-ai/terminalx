@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GitCommitHorizontal, ListOrdered } from "lucide-react-native";
@@ -132,17 +133,17 @@ const styles = StyleSheet.create({
   headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   title: { fontSize: 17, fontWeight: "600" },
-  countMeta: { fontSize: 13, fontWeight: "500" },
-  empty: { fontSize: 15, textAlign: "center", paddingVertical: 18 },
+  countMeta: { ...typography.support, fontWeight: "500" },
+  empty: { ...typography.body, textAlign: "center", paddingVertical: 18 },
   list: { maxHeight: 400 },
   group: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   row: { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingHorizontal: 12, paddingVertical: 11 },
   numCol: { alignItems: "center", gap: 6, minWidth: 28, paddingTop: 2 },
-  turnNum: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  turnNum: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   rowBody: { flex: 1, gap: 5 },
-  preview: { fontSize: 15, lineHeight: 20, fontWeight: "500" },
+  preview: { ...typography.body, fontWeight: "500" },
   metaRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
-  metaText: { fontSize: 12, fontWeight: "500" },
+  metaText: { ...typography.support, fontWeight: "500" },
   badge: { flexDirection: "row", alignItems: "center", gap: 4 },
-  badgeText: { fontSize: 12, fontWeight: "600" },
+  badgeText: { ...typography.support, fontWeight: "600" },
 });

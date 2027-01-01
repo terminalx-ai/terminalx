@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
 import { quickAnswers, type WaitingAsk } from "@mobile/data/use-waiting-asks";
 import { shortTime, spokenTime, type ChatRow } from "@mobile/data/session-list";
@@ -169,18 +170,18 @@ const styles = StyleSheet.create({
   alone: { minHeight: 64 },
   from: { flexDirection: "row", alignItems: "center", gap: 7 },
   dot: { width: 6, height: 6, borderRadius: 3 },
-  name: { flex: 1, fontSize: 13, lineHeight: 18 },
-  time: { fontSize: 13, lineHeight: 18, fontVariant: ["tabular-nums"] },
-  question: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
-  subject: { fontSize: 13, lineHeight: 19, fontFamily: MONO },
+  name: { flex: 1, ...typography.body },
+  time: { ...typography.support, fontVariant: ["tabular-nums"] },
+  question: { ...typography.heading, fontWeight: "600" },
+  subject: { ...typography.code, fontFamily: MONO },
   folder: { fontFamily: MONO },
-  reason: { fontSize: 13, lineHeight: 19 },
+  reason: { ...typography.body },
   answers: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
   answer: { flex: 1, minWidth: 110, minHeight: 44 },
   choices: { gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
   choice: { minHeight: 48, justifyContent: "center", gap: 2, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10 },
   choiceLabel: { fontSize: 16, fontWeight: "600" },
-  choiceMeans: { fontSize: 13, lineHeight: 18 },
-  note: { fontSize: 13, lineHeight: 18, paddingHorizontal: 14, paddingBottom: 12 },
-  error: { fontSize: 13, lineHeight: 18, paddingHorizontal: 14, paddingBottom: 12 },
+  choiceMeans: { ...typography.support },
+  note: { ...typography.support, paddingHorizontal: 14, paddingBottom: 12 },
+  error: { ...typography.body, paddingHorizontal: 14, paddingBottom: 12 },
 });

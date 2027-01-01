@@ -115,7 +115,7 @@ export function SideQuestionDrawer({
         className,
       )}
     >
-      <header className="flex min-w-0 items-center gap-2 py-1.5 pr-1.5 pl-4 text-xs">
+      <header className="flex min-w-0 items-center gap-2 py-1.5 pr-1.5 pl-4 text-body">
         <h2 className="shrink-0 font-medium text-foreground">Side question</h2>
         <span className="min-w-0 truncate text-muted-foreground @max-[440px]/side-q:hidden">
           {mainTurnBusy ? "The agent keeps working" : "Stays out of the chat"}
@@ -146,7 +146,7 @@ export function SideQuestionDrawer({
         </div>
       </header>
 
-      <div data-testid="side-question-messages" className="max-h-64 space-y-3 overflow-y-auto scrollbar-thin px-4 pt-1 pb-3 text-sm">
+      <div data-testid="side-question-messages" className="max-h-64 space-y-3 overflow-y-auto scrollbar-thin px-4 pt-1 pb-3 text-body">
         {messages.length === 0 ? (
           <p className="text-muted-foreground" data-testid="side-question-empty">
             Ask about what is going on here without interrupting the agent. It answers from the chat so far, and you can put the answer in your message.
@@ -167,14 +167,14 @@ export function SideQuestionDrawer({
           ))
         )}
         {thinking && (
-          <div role="status" data-testid="side-question-thinking" className="flex items-center gap-2 text-xs text-muted-foreground">
+          <div role="status" data-testid="side-question-thinking" className="flex items-center gap-2 text-support text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" />
             <span>Answering…</span>
             <Button variant="ghost" size="xs" data-testid="side-question-cancel" onClick={handleCancel}>Stop</Button>
           </div>
         )}
         {thread?.error && (
-          <p role="alert" data-testid="side-question-error" className="text-xs text-destructive wrap-anywhere">
+          <p role="alert" data-testid="side-question-error" className="text-body text-destructive wrap-anywhere">
             {thread.error}
           </p>
         )}
@@ -182,7 +182,7 @@ export function SideQuestionDrawer({
 
       <form
         onSubmit={(event) => void submit(event)}
-        className="mx-3 mb-2 flex h-9 items-center gap-1.5 rounded-[10px] pr-1 pl-3 tx-field"
+        className="mx-3 mb-2 flex h-9 items-center gap-1.5 rounded-lg pr-1 pl-3 tx-field"
       >
         <input
           ref={inputRef}
@@ -194,7 +194,7 @@ export function SideQuestionDrawer({
           placeholder={messages.length ? "Ask something else" : "Ask a side question"}
           aria-label="Side question"
           data-testid="side-question-input"
-          className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-faint outline-none disabled:opacity-60"
+          className="min-w-0 flex-1 bg-transparent text-body text-foreground placeholder:text-faint outline-none disabled:opacity-60"
         />
         <Button
           type="submit"
@@ -218,7 +218,7 @@ export function SideQuestionDrawer({
               data-testid="side-question-snapshot-toggle"
               aria-expanded={showSnapshot}
               onClick={() => setShowSnapshot((prev) => !prev)}
-              className="flex min-w-0 items-center gap-1 rounded-md px-1 py-0.5 text-xs text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="flex min-w-0 items-center gap-1 rounded-md px-1 py-0.5 text-support text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
             >
               <ChevronRight aria-hidden className={cn("size-3 shrink-0 transition-transform duration-150", showSnapshot && "rotate-90")} />
               <span className="truncate">
@@ -232,7 +232,7 @@ export function SideQuestionDrawer({
             </WithTooltip>
           </div>
           <FoldBody open={showSnapshot} lazy>
-            <div data-testid="side-question-snapshot-preview" className="max-h-32 space-y-1 overflow-y-auto scrollbar-thin px-1 pt-1 text-xs text-muted-foreground">
+            <div data-testid="side-question-snapshot-preview" className="max-h-32 space-y-1 overflow-y-auto scrollbar-thin px-1 pt-1 text-support text-muted-foreground">
               {snapshot.turns.length === 0 ? "The answer will come without knowing this chat." : snapshot.turns.map((entry, index) => (
                 <div key={`${entry.turnSeq}-${entry.role}-${index}`} className="truncate">
                   <span className="font-medium text-foreground">{entry.role === "user" ? "You:" : "Agent:"}</span> {entry.text}

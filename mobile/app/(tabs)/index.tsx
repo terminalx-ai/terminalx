@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -693,10 +694,10 @@ const styles = StyleSheet.create({
   // The logo stands above the title, in the middle of the screen (PRO-578).
   logo: { alignItems: "center", paddingBottom: 8 },
   heroTitle: { fontSize: 28, lineHeight: 37, fontWeight: "600", letterSpacing: -0.8 },
-  heroDetail: { fontSize: 16, lineHeight: 23 },
-  detail: { fontSize: 15, lineHeight: 20 },
-  mono: { fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", fontSize: 13 },
-  rowDetail: { fontSize: 13, lineHeight: 18 },
+  heroDetail: { ...typography.body },
+  detail: { ...typography.body },
+  mono: { fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", ...typography.code },
+  rowDetail: { ...typography.support },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   rowCopy: { flex: 1, gap: 3 },
   // The row that connects and the options button are siblings, so each is its own accessibility element (a button inside a pressable row is hidden from VoiceOver).
@@ -706,10 +707,10 @@ const styles = StyleSheet.create({
   shrink: { flexShrink: 1 },
   nameLine: { flexDirection: "row", alignItems: "center", gap: 6 },
   pairButton: { minHeight: 34, borderRadius: 10, paddingHorizontal: 12, justifyContent: "center", marginRight: 2 },
-  pairLabel: { fontSize: 15, fontWeight: "600" },
-  note: { fontSize: 13, lineHeight: 19, paddingHorizontal: 4 },
+  pairLabel: { ...typography.body, fontWeight: "600" },
+  note: { ...typography.support, paddingHorizontal: 4 },
   link: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center", paddingHorizontal: 4, paddingVertical: 4 },
-  linkText: { fontSize: 15, fontWeight: "600" },
+  linkText: { ...typography.body, fontWeight: "600" },
   errorPanel: { padding: 16, gap: 8 },
   errorTitle: { fontSize: 17, fontWeight: "600" },
   actions: { flexDirection: "row", gap: 8, marginTop: 4 },
@@ -738,11 +739,11 @@ const styles = StyleSheet.create({
   detailToolbar: { paddingHorizontal: 16, paddingVertical: 10, gap: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   detailFilters: { flexDirection: "row", alignItems: "center", gap: 6 },
   detailFilterChip: { minHeight: 32, borderRadius: 10, paddingHorizontal: 11, paddingVertical: 6, flexDirection: "row", alignItems: "center", gap: 5 },
-  detailFilterText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  detailFilterText: { ...typography.body, fontWeight: "600", fontVariant: ["tabular-nums"] },
   detailSearch: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 38, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12 },
   detailSearchInput: { flex: 1, fontSize: 15, paddingVertical: 6 },
   detailSectionList: { paddingTop: 10, paddingBottom: 28 },
-  detailSectionHeading: { fontSize: 15, fontWeight: "600", marginHorizontal: 20, marginTop: 6, marginBottom: 8 },
+  detailSectionHeading: { ...typography.heading, fontWeight: "600", marginHorizontal: 20, marginTop: 6, marginBottom: 8 },
   detailEmptyWrap: { paddingHorizontal: 24, alignItems: "center", gap: 12 },
 });
 

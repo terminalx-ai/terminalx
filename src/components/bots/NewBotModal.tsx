@@ -405,13 +405,13 @@ export function NewBotModal({
           data-testid="bots-hire-form"
         >
           <div className="flex shrink-0 items-center justify-between gap-2 px-5 pt-4 pb-2">
-            <h2 id="new-bot-modal-title" className="text-base font-semibold text-foreground">New bot</h2>
+            <h2 id="new-bot-modal-title" className="text-heading font-semibold text-foreground">New bot</h2>
             <Button variant="ghost" size="icon-sm" disabled={busy} onClick={onClose} aria-label="Close" data-testid="new-bot-modal-close"><X /></Button>
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 pt-1 pb-4 scrollbar-thin">
             <div>
-              <label htmlFor="new-bot-purpose" className="mb-1.5 block text-sm font-medium text-foreground">What should it do?</label>
+              <label htmlFor="new-bot-purpose" className="mb-1.5 block text-body font-medium text-foreground">What should it do?</label>
               <textarea
                 ref={purposeRef}
                 id="new-bot-purpose"
@@ -422,27 +422,27 @@ export function NewBotModal({
                 placeholder="Read every pull request for security problems and tell me what it finds"
                 aria-invalid={purposeTooLong || purposeMissing || undefined}
                 rows={3}
-                className="tx-field block min-h-20 w-full resize-none rounded-[10px] bg-transparent px-3 py-2.5 text-sm leading-relaxed text-foreground outline-none placeholder:text-faint disabled:opacity-60"
+                className="tx-field block min-h-20 w-full resize-none rounded-lg bg-transparent px-3 py-2.5 text-body leading-relaxed text-foreground outline-none placeholder:text-faint disabled:opacity-60"
                 data-testid="new-bot-description"
               />
-              {purposeMissing && <p role="alert" className="mt-1.5 text-xs text-destructive" data-testid="new-bot-purpose-error">Say what it should do, or start from a role.</p>}
+              {purposeMissing && <p role="alert" className="mt-1.5 text-body text-destructive" data-testid="new-bot-purpose-error">Say what it should do, or start from a role.</p>}
               {description.length >= PURPOSE_COUNTER_FROM && (
-                <p className={cn("mt-1 text-right text-xs tabular-nums", purposeTooLong ? "text-destructive" : "text-faint")}>{description.length}/{BOT_PURPOSE_MAX_LENGTH}</p>
+                <p className={cn("mt-1 text-right text-support tabular-nums", purposeTooLong ? "text-destructive" : "text-faint")}>{description.length}/{BOT_PURPOSE_MAX_LENGTH}</p>
               )}
               <div className="mt-2 flex min-h-7 min-w-0 flex-wrap items-center gap-1.5">
                 {role ? (
-                  <span className="tx-unfold flex min-w-0 items-center gap-1 text-xs text-muted-foreground" data-testid="new-bot-applied-template" data-from={roleFrom}>
+                  <span className="tx-unfold flex min-w-0 items-center gap-1 text-support text-muted-foreground" data-testid="new-bot-applied-template" data-from={roleFrom}>
                     <span className="min-w-0 truncate">{roleFrom === "suggested" ? "Sounds like a " : "Role: "}<span className="font-medium text-foreground">{role.title}</span></span>
                     <Button variant="ghost" size="icon-xs" disabled={busy} aria-label="Take the role off" onClick={() => resetToBlankBot()}><X /></Button>
                   </span>
                 ) : templatesError && !templates ? (
-                  <p role="alert" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 text-xs text-destructive" data-testid="new-bot-roles-error">
+                  <p role="alert" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 text-body text-destructive" data-testid="new-bot-roles-error">
                     <span className="min-w-0 break-words">The roles could not be read: {templatesError.replace(/[.\s]+$/, "")}. You can still say what it should do.</span>
                     <Button variant="ghost" size="xs" disabled={busy} onClick={() => setTemplateReads((count) => count + 1)}>Try again</Button>
                   </p>
                 ) : (
                   <>
-                    <span className="me-0.5 text-xs text-muted-foreground">Or start from</span>
+                    <span className="me-0.5 text-support text-muted-foreground">Or start from</span>
                     {(templates ?? []).slice(0, ROLES_SHOWN).map((template) => (
                       <Button key={template.id} variant="secondary" size="xs" disabled={busy} title={template.description} onClick={() => applyTemplate(template)} data-testid="new-bot-role" data-role={template.id}>{template.title}</Button>
                     ))}
@@ -453,7 +453,7 @@ export function NewBotModal({
             </div>
 
             <div>
-              <label htmlFor="new-bot-name" className="mb-1.5 block text-sm font-medium text-foreground">Name</label>
+              <label htmlFor="new-bot-name" className="mb-1.5 block text-body font-medium text-foreground">Name</label>
               <div className="flex items-center gap-3">
                 <BotPicturePopover
                   open={openMenu === "avatar"}
@@ -492,12 +492,12 @@ export function NewBotModal({
                   aria-invalid={Boolean(nameError) || undefined}
                   spellCheck={false}
                   autoComplete="off"
-                  className="tx-field h-9 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint disabled:opacity-60"
+                  className="tx-field h-9 min-w-0 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint disabled:opacity-60"
                   data-testid="bots-hire-name"
                 />
               </div>
               {(nameError || nameSuggestion) && (
-                <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+                <p className="mt-1.5 flex flex-wrap items-center gap-2 text-body">
                   {nameError && <span role="alert" className="text-destructive" data-testid="new-bot-name-error">{nameError}</span>}
                   {nameSuggestion && (
                     <Button
@@ -519,7 +519,7 @@ export function NewBotModal({
             </div>
 
             <div>
-              <p id="new-bot-access" className="mb-1 text-sm font-medium text-foreground">What it may do without asking</p>
+              <p id="new-bot-access" className="mb-1 text-body font-medium text-foreground">What it may do without asking</p>
               <div role="radiogroup" aria-labelledby="new-bot-access" className="-mx-2 flex flex-col" onKeyDown={moveBetweenTiers}>
                 {ACCESS_TIERS.map((tier) => {
                   const chosen = access === tier.value;
@@ -542,10 +542,10 @@ export function NewBotModal({
                       <span aria-hidden className={cn("mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border", chosen ? "border-foreground" : "border-muted-foreground/60")}>
                         {chosen && <span className="size-2 rounded-full bg-foreground" />}
                       </span>
-                      <span className="min-w-0 text-sm text-foreground">
+                      <span className="min-w-0 text-body text-foreground">
                         {tier.title}
-                        {role && usualAccess(role) === tier.value && <span className="text-xs text-faint"> · usual for this role</span>}
-                        <span className="block text-xs text-muted-foreground">{tier.note}</span>
+                        {role && usualAccess(role) === tier.value && <span className="text-support text-faint"> · usual for this role</span>}
+                        <span className="block text-support text-muted-foreground">{tier.note}</span>
                       </span>
                     </button>
                   );
@@ -558,12 +558,12 @@ export function NewBotModal({
                 type="button"
                 aria-expanded={moreOpen}
                 onClick={() => setMoreOpen(!moreOpen)}
-                className="flex max-w-full items-center gap-1.5 rounded-lg pe-2 text-start text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+                className="flex max-w-full items-center gap-1.5 rounded-lg pe-2 text-start text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
                 data-testid="new-bot-more"
               >
                 <ChevronRight aria-hidden className={cn("size-4 shrink-0 text-faint transition-transform duration-150", moreOpen && "rotate-90")} />
                 <span className="shrink-0 font-medium">Where it runs</span>
-                {!moreOpen && <span className="min-w-0 truncate text-xs text-muted-foreground">{selectedHost.label}, {useDefaultAgent || !selectedHarness ? "the default agent" : sessions.harnesses.find((harness) => harness.id === selectedHarness)?.name ?? selectedHarness}{linkedProject ? `, ${linkedProject.name}` : ""}</span>}
+                {!moreOpen && <span className="min-w-0 truncate text-support text-muted-foreground">{selectedHost.label}, {useDefaultAgent || !selectedHarness ? "the default agent" : sessions.harnesses.find((harness) => harness.id === selectedHarness)?.name ?? selectedHarness}{linkedProject ? `, ${linkedProject.name}` : ""}</span>}
               </button>
               <FoldBody open={moreOpen} className="-mx-1 px-1">
                 <div className="flex flex-col gap-3 pt-3 pb-1">
@@ -637,7 +637,7 @@ export function NewBotModal({
           </div>
 
           <div className="flex shrink-0 items-center justify-end gap-3 px-5 py-3">
-            {moveStep && <span className="mr-auto text-xs text-muted-foreground" role="status">{MOVE_STEP_LABELS[moveStep]}</span>}
+            {moveStep && <span className="mr-auto text-support text-muted-foreground" role="status">{MOVE_STEP_LABELS[moveStep]}</span>}
             <Button type="submit" busy={busy} title={bindingText("mod+enter")} className="min-w-0" data-testid="bots-hire-submit">
               <span className="max-w-60 truncate">{trimmedName ? `Hire ${trimmedName}` : "Hire bot"}</span>
             </Button>

@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Play, Sparkles, X } from "lucide-react-native";
@@ -256,14 +257,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 9,
   },
-  feedbackText: { fontSize: 13, fontWeight: "500" },
+  feedbackText: { ...typography.body, fontWeight: "500" },
   item: { padding: 14, gap: 6 },
   itemHead: { flexDirection: "row", alignItems: "center", gap: 8 },
-  num: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "600" },
-  sourceLabel: { flex: 1, fontSize: 12 },
-  time: { fontSize: 12, fontVariant: ["tabular-nums"] },
+  num: { ...typography.code, fontFamily: MONO_FONT, fontWeight: "600" },
+  sourceLabel: { flex: 1, ...typography.support },
+  time: { ...typography.support, fontVariant: ["tabular-nums"] },
   title: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
-  why: { fontSize: 13, lineHeight: 18 },
+  why: { ...typography.body },
   actions: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 6 },
   startBtn: {
     flexDirection: "row",
@@ -273,7 +274,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     borderRadius: 10,
   },
-  startText: { fontSize: 13, fontWeight: "600" },
+  startText: { ...typography.body, fontWeight: "600" },
   dismissBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -283,7 +284,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  dismissText: { fontSize: 13, fontWeight: "600" },
+  dismissText: { ...typography.body, fontWeight: "600" },
   focusCard: { padding: 12 },
-  focusText: { fontSize: 13, lineHeight: 18 },
+  focusText: { ...typography.body },
 });

@@ -38,8 +38,8 @@ export function SurfaceState({ status, title, description, icon, action, seconda
         {status === "loading"
           ? <ProcessingMark decorative className="mb-1 size-4" />
           : Glyph && <Glyph aria-hidden className={cn("mb-1 size-4", status === "error" ? "text-destructive" : "text-muted-foreground")} />}
-        {title && <p className="text-sm font-medium text-foreground">{title}</p>}
-        {description && <p className="break-words text-xs text-muted-foreground">{description}</p>}
+        {title && <p className="text-body font-medium text-foreground">{title}</p>}
+        {description && <p className="break-words text-support text-muted-foreground">{description}</p>}
       </div>
       {(action || secondary) && <div className="flex flex-wrap justify-center gap-2">
         {action && <Button size="sm" variant={status === "error" ? "default" : "outline"} disabled={status === "loading" || action.disabled} onClick={action.onAction}>{action.label}</Button>}
@@ -68,7 +68,7 @@ export function SkeletonRows({ rows = 3, avatar = false, className }: { rows?: n
 /** An inline failure inside a surface: what failed, what is safe, and one retry. */
 export function InlineError({ children, retry, className }: { children: ReactNode; retry?: Action; className?: string }) {
   return (
-    <div role="alert" className={cn("flex items-start gap-2 rounded-md px-3 py-2 text-xs text-foreground bg-destructive/8", className)}>
+    <div role="alert" className={cn("flex items-start gap-2 rounded-md px-3 py-2 text-body text-foreground bg-destructive/8", className)}>
       <CircleX aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive" />
       <div className="min-w-0 flex-1 break-words">{children}</div>
       {retry && <Button size="xs" variant="outline" className="shrink-0" disabled={retry.disabled} onClick={retry.onAction}>{retry.label}</Button>}
@@ -79,7 +79,7 @@ export function InlineError({ children, retry, className }: { children: ReactNod
 /** One line that says what this person can't change and who can. */
 export function NoAccessNote({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <p className={cn("flex items-start gap-2 text-xs text-muted-foreground", className)}>
+    <p className={cn("flex items-start gap-2 text-support text-muted-foreground", className)}>
       <Lock aria-hidden className="mt-0.5 size-3.5 shrink-0" />
       <span className="min-w-0 break-words">{children}</span>
     </p>
@@ -89,7 +89,7 @@ export function NoAccessNote({ children, className }: { children: ReactNode; cla
 /** The offline band: one line, the last known content stays below it. */
 export function OfflineBand({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <p role="status" className={cn("flex items-center gap-2 border-y border-warning/30 px-3 py-1.5 text-xs text-warning", className)}>
+    <p role="status" className={cn("flex items-center gap-2 border-y border-warning/30 px-3 py-1.5 text-body text-warning", className)}>
       <WifiOff aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 break-words">{children}</span>
     </p>
@@ -101,7 +101,7 @@ export function SurfaceSection({ title, description, actions, children }: { titl
   return (
     <section aria-label={title} className="min-w-0 space-y-3 border-t border-hairline pt-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 space-y-1"><h2 className="break-words text-sm font-medium">{title}</h2>{description && <p className="break-words text-xs text-muted-foreground">{description}</p>}</div>
+        <div className="min-w-0 space-y-1"><h2 className="break-words text-body font-medium">{title}</h2>{description && <p className="break-words text-support text-muted-foreground">{description}</p>}</div>
         {actions}
       </header>
       {children}

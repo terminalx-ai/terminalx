@@ -64,7 +64,7 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
       <>
         {blocked && (
           <span
-            className="rounded-md bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning"
+            className="rounded-md bg-warning/15 px-1.5 py-0.5 text-body font-medium text-warning"
             data-testid={`org-requires-sso-${org.id}`}
           >
             Requires single sign-on
@@ -109,7 +109,7 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
         return <RegisteredSetting setting="organizations.organization" instance={org.id} key={org.id} label={organizationName(org)} description={`${org.role} · ${running ? `${running} running VM${running === 1 ? "" : "s"}` : "No running VMs"}${temporaryOrganization === org.id ? " · Shown while selected" : ""}`} control={
           <div className="flex items-center gap-3">
             {settingsButton(org)}
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <label className="flex items-center gap-2 text-body text-muted-foreground">
               Show in sidebar
               <Switch aria-label={`Show ${organizationName(org)} in sidebar`} checked={!prefs.hiddenOrganizations.includes(org.id)} disabled={prefs.organizationDisplay === "one"} onCheckedChange={(shown) => void setOrganizationHidden(org.id, !shown)} />
             </label>
@@ -127,15 +127,15 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
               <select aria-label="Organization in sidebar" value={selectedOrganization ?? ""} disabled={!switchTargets.length} onChange={(event) => {
                 if (switchingEnabled) switchOrganization(event.target.value);
                 else setPrefs({ selectedOrganization: event.target.value });
-              }} className="h-7 max-w-56 rounded-md border border-hairline bg-well px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+              }} className="h-7 max-w-56 rounded-md border border-hairline bg-well px-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
                 {switchTargets.map(({ id, org }) => <option key={id} value={id}>{org ? organizationName(org) : `Only ${thisComputer}`}</option>)}
               </select>
             )}
           </div>
         }
       />
-      <p className="px-4 py-3.5 text-xs text-muted-foreground">Needs you, notifications, and the dock badge include every organization. Working, Done, the command palette, and sidebar keyboard navigation follow the visible organizations; search can find hidden sessions by name. {switchingEnabled && prefs.organizationDisplay === "one" ? "Open sessions stay open when you switch." : "Opening a hidden session shows its organization while selected."} New cloud sessions can use any available organization.</p>
-      {prefs.organizationDisplay === "one" && <p className="px-4 py-3.5 text-xs text-muted-foreground">Show in sidebar toggles apply in All organizations mode. Switching back restores your choices.</p>}
+      <p className="px-4 py-2 text-support text-muted-foreground">Needs you, notifications, and the dock badge include every organization. Working, Done, the command palette, and sidebar keyboard navigation follow the visible organizations; search can find hidden sessions by name. {switchingEnabled && prefs.organizationDisplay === "one" ? "Open sessions stay open when you switch." : "Opening a hidden session shows its organization while selected."} New cloud sessions can use any available organization.</p>
+      {prefs.organizationDisplay === "one" && <p className="px-4 py-2 text-support text-muted-foreground">Show in sidebar toggles apply in All organizations mode. Switching back restores your choices.</p>}
         </div>
       </SettingsFold>
       <OrganizationDeleteBulk />

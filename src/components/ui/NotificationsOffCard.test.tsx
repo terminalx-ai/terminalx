@@ -35,7 +35,7 @@ describe("Notifications are off for TerminalX", () => {
     raise();
     const card = screen.getByRole("alert");
     expect(card.textContent).toContain("Notifications are off for TerminalX");
-    expect(card.textContent).toContain("“Show the diff inside edit approvals” needs your approval, but Linux blocks TerminalX notifications.");
+    expect(card.textContent).toContain("“Show the diff inside edit approvals” tried to notify you. Linux blocks TerminalX notifications.");
     // The bell-off icon is amber, as screen 17.12 draws it (PRO-400 kept the screen's colour over its table's).
     expect(card.querySelector("[data-notifications-off-icon]")!.getAttribute("class")).toContain("text-warning");
   });
@@ -90,11 +90,11 @@ describe("Notifications are off for TerminalX", () => {
     expect(screen.getByRole("alert").textContent).toContain("“Another session”");
   });
 
-  it("says what notifications are for while the system asks, and leaves the answer to the system", () => {
+  it("explains what notifications do without claiming the request is still open", () => {
     window.__TERMINALX_PLATFORM__ = "macos";
     render(<NotificationsOffCard />);
     act(() => showNotificationsOff({ sessionId: "s1", sessionTitle: "Fix login", asking: true }));
-    expect(screen.getByRole("status").textContent).toContain("“Fix login” needs you. Allow notifications");
+    expect(screen.getByRole("status").textContent).toContain("Allow notifications to hear when “Fix login” needs you");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: /Settings/ })).toBeNull();
   });
@@ -102,7 +102,7 @@ describe("Notifications are off for TerminalX", () => {
   it("speaks of a session without a title", () => {
     render(<NotificationsOffCard />);
     raise("  ");
-    expect(screen.getByRole("alert").textContent).toContain("“A session” needs your approval");
+    expect(screen.getByRole("alert").textContent).toContain("“A session” tried to notify you.");
   });
 });
 

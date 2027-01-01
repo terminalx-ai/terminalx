@@ -2,6 +2,7 @@
 import { deskWords } from "@terminalx/portable/desk";
 import { act, useCallback, useEffect, useMemo, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resetAnsweredForTests } from "@mobile/data/answered";
 import { buildDesk, NO_EXTRAS, type DeskThing } from "@mobile/data/desk";
 import type { HostApi, SessionSummary } from "@mobile/data/host-api";
 import type { BotsOverview } from "@mobile/data/bots";
@@ -21,7 +22,7 @@ vi.mock("lucide-react-native", async () => (await import("@mobile/ui/testing/kit
 
 const page = stage();
 let clock = 1_000_000;
-beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(clock); haptics.impactAsync.mockClear(); });
+beforeEach(() => { resetAnsweredForTests(); vi.useFakeTimers(); vi.setSystemTime(clock); haptics.impactAsync.mockClear(); });
 afterEach(() => { vi.useRealTimers(); clock += 1; });
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
@@ -163,6 +164,16 @@ it("answers a bot's question by the answer's place in the bot's own list, and op
   expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
+it("sends a bot's answer once for two taps that land before the page is drawn again", async () => {
+  const bots = { bots: { revision: 1, bots: [{ id: "ada", name: "Ada", roleTitle: "Billing" }], unreadable: 0 }, needsYou: { counts: [], entries: [{ kind: "item", botId: "ada", at: null, item: { number: 1, title: "Refunds", state: "needsYou", question: { id: "q", asked: "", text: "Refund?", answers: ["Yes", "No"] } } }] }, team: [] } as unknown as BotsOverview;
+  const api = host();
+  await page.show(<Desk api={api} sessions={[]} bots={bots} />);
+  await pass(STILL_FOR_MS);
+  const [yes, no] = [page.byId("answer-bot:ada#1:q-0")!, page.byId("answer-bot:ada#1:q-1")!];
+  await act(async () => { yes.click(); no.click(); });
+  expect(api.answerBot).toHaveBeenCalledTimes(1);
+});
+
 it("shows a bot's question, and offers no answer to it, on a phone that may only look", async () => {
   const bots = { bots: { revision: 1, bots: [{ id: "ada", name: "Ada", roleTitle: "Billing" }], unreadable: 0 }, needsYou: { counts: [], entries: [{ kind: "item", botId: "ada", at: null, item: { number: 1, title: "Refunds", state: "needsYou", question: { id: "q", asked: "", text: "Refund it?", answers: ["Yes", "No"] } } }] }, team: [] } as unknown as BotsOverview;
   await page.show(<Desk api={host()} sessions={[]} bots={bots} drives={false} />);
@@ -187,4 +198,17 @@ it("gives back the same rows while nothing changed", () => {
   const { things } = buildDesk({ hosts: [{ id: "h", name: "Studio", state: "read", sessions: [asking("a", 1)], extras: NO_EXTRAS }], now: 1 });
   const rows = nextRows([], things, 1);
   expect(nextRows(rows, things, 2)).toBe(rows);
+});
+
+it("offers to look at all machines beside the word that one was not looked at, and not before this one has answered", async () => {
+  const none = buildDesk({ hosts: [], now: clock });
+  const look = vi.fn();
+  const show = (loading: boolean) => page.show(<FrontDesk desk={{ ...none, loading, unread: [], off: [], others: true, placeOf: () => null, again: () => undefined, words: deskWords({ needs: [], ready: 0, loading, unread: [], unasked: ["build-01"] }) }}
+    hereId="h" readyShown={4} onReadyShown={() => undefined} actionsFor={() => []} onLongPress={() => undefined} onOpen={() => undefined} onOpenReady={() => undefined} onLookAgain={() => undefined} onLookAtAll={look} onAnswered={() => undefined} />);
+  await show(true);
+  expect(page.byId("desk-look-at-all")).toBeNull();
+  await show(false);
+  expect(page.byId("desk-note")!.textContent).toBe("build-01 was not looked at, so what waits there is not known.");
+  await page.press(page.byId("desk-look-at-all"));
+  expect(look).toHaveBeenCalledTimes(1);
 });

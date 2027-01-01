@@ -90,6 +90,6 @@ export const LinkedCode = memo(function LinkedCode({ code, language, mode, plugi
     {/* Laid out as Streamdown lays out its own blocks, so app.css dresses this one the same. */}
     <CodeBlockHeader language={language} />
     <div className="flex items-center justify-end"><div data-streamdown="code-block-actions" className="flex"><CodeBlockCopyButton code={code} /></div></div>
-    <pre className="max-h-96 overflow-auto px-4 py-3 font-mono text-xs leading-relaxed select-text"><code>{drawn}</code></pre>
+    <pre className="max-h-96 overflow-auto px-4 py-3 font-mono text-code leading-relaxed select-text"><code>{drawn}</code></pre>
   </CodeBlockContainer>;
 });

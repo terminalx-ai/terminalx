@@ -348,7 +348,7 @@ export function ModelSelectionDialog({
         data-testid={testId}
         onClick={() => setOpen(true)}
         className={cn(
-          "tx-control inline-flex min-w-0 items-center justify-between gap-2 rounded-md text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60",
+          "tx-control inline-flex min-w-0 items-center justify-between gap-2 rounded-md text-left text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60",
           compact ? "h-7 w-full flex-1 px-2" : "h-7 min-w-[11rem] max-w-[20rem] px-2.5",
         )}
       >
@@ -381,7 +381,7 @@ export function ModelSelectionDialog({
           title={`Reset to ${inheritLabel}`}
           onClick={() => onChange({ agent: null, model: null, effort: null })}
           className={cn(
-            "inline-flex shrink-0 items-center justify-center rounded-md text-2xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 outline-none",
+            "inline-flex shrink-0 items-center justify-center rounded-md text-support text-muted-foreground transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 outline-none",
             compact ? "size-7 border border-hairline bg-background" : "h-7 px-1.5",
           )}
         >
@@ -397,10 +397,10 @@ export function ModelSelectionDialog({
           className="gap-0"
         >
           <DialogHeader className="mb-3">
-            <DialogTitle className="text-sm font-semibold text-foreground">
+            <DialogTitle className="text-heading text-foreground">
               {title ?? label}
             </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
+            <DialogDescription className="text-support text-muted-foreground">
               {description ?? "Choose a provider, model, and reasoning effort."}
             </DialogDescription>
           </DialogHeader>
@@ -409,7 +409,7 @@ export function ModelSelectionDialog({
             {/* (a) Provider / Agent selector */}
             <section aria-label="Provider">
               <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-2xs font-medium text-faint">
+                <span className="text-support font-medium text-faint">
                   Provider
                 </span>
                 <button
@@ -417,7 +417,7 @@ export function ModelSelectionDialog({
                   onClick={handleRefresh}
                   disabled={refreshing}
                   data-testid={`${prefix}-refresh`}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-support text-muted-foreground transition-colors hover:bg-well hover:text-foreground disabled:opacity-50"
                 >
                   {refreshing ? <ProcessingMark size={12} tone="current" decorative /> : <RotateCw aria-hidden className="size-3" />}
                   {refreshing ? "Refreshing…" : "Refresh"}
@@ -448,8 +448,8 @@ export function ModelSelectionDialog({
                       >
                         <AgentMark id={provider.id} brand decorative className="size-4 shrink-0" />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs font-medium">{provider.name}</span>
-                          <span className="flex items-center gap-1 text-2xs text-muted-foreground">
+                          <span className="block truncate text-body font-medium">{provider.name}</span>
+                          <span className="flex items-center gap-1 text-support text-muted-foreground">
                             <span
                               aria-hidden
                               className={cn(
@@ -471,7 +471,7 @@ export function ModelSelectionDialog({
                   })}
                 </div>
               ) : (
-                <div className="tx-quiet rounded-lg px-3 py-2 text-xs text-muted-foreground">
+                <div className="tx-quiet rounded-lg px-3 py-2 text-support text-muted-foreground">
                   No providers detected yet. Refresh or enter a custom model ID below.
                 </div>
               )}
@@ -480,11 +480,11 @@ export function ModelSelectionDialog({
             {/* (b) Searchable Model list */}
             <section aria-label="Model" className="flex min-h-0 flex-1 flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-2xs font-medium text-faint">
+                <span className="text-support font-medium text-faint">
                   Model
                 </span>
                 {draftAgent && (
-                  <span className="text-2xs text-muted-foreground">
+                  <span className="text-support text-muted-foreground">
                     {providers.find((p) => p.id === draftAgent)?.name ?? agentName(draftAgent)}
                   </span>
                 )}
@@ -499,7 +499,7 @@ export function ModelSelectionDialog({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search models…"
-                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-faint outline-none"
+                  className="min-w-0 flex-1 bg-transparent text-body text-foreground placeholder:text-faint outline-none"
                 />
                 {searchQuery && (
                   <button
@@ -542,20 +542,20 @@ export function ModelSelectionDialog({
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className="flex items-baseline gap-1.5">
-                              <span className="truncate text-xs font-medium">{model.label}</span>
+                              <span className="truncate text-body font-medium">{model.label}</span>
                               {note && (
-                                <span className="shrink-0 text-2xs text-muted-foreground">
+                                <span className="shrink-0 text-support text-muted-foreground">
                                   {note}
                                 </span>
                               )}
                             </span>
-                            <span className="block truncate font-mono text-2xs text-muted-foreground">
+                            <span className="block truncate font-mono text-support text-muted-foreground">
                               {model.id}
                               {model.description ? ` · ${model.description}` : ""}
                             </span>
                           </span>
                           {model.isDefault && (
-                            <span className="shrink-0 rounded bg-well px-1.5 py-0.5 text-2xs text-muted-foreground">
+                            <span className="shrink-0 rounded bg-well px-1.5 py-0.5 text-support text-muted-foreground">
                               Default
                             </span>
                           )}
@@ -564,7 +564,7 @@ export function ModelSelectionDialog({
                     })}
                   </div>
                 ) : (
-                  <div className="flex flex-col items-center justify-center gap-1.5 py-6 text-center text-xs text-muted-foreground">
+                  <div className="flex flex-col items-center justify-center gap-1.5 py-6 text-center text-support text-muted-foreground">
                     <span>
                       {searchQuery.trim()
                         ? `No models matching “${searchQuery.trim()}”.`
@@ -576,7 +576,7 @@ export function ModelSelectionDialog({
 
               {allowCustomModel && (
                 <label className="flex flex-col gap-1 pt-0.5">
-                  <span className="text-2xs text-muted-foreground">
+                  <span className="text-support text-muted-foreground">
                     Custom model ID (for unlisted or preview models)
                   </span>
                   <input
@@ -592,7 +592,7 @@ export function ModelSelectionDialog({
                       }
                     }}
                     placeholder="e.g. claude-sonnet-4-6 or preview-model-id"
-                    className="h-7 w-full rounded-md border border-hairline bg-background px-2 font-mono text-xs text-foreground placeholder:text-faint outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                    className="h-7 w-full rounded-md border border-hairline bg-background px-2 font-mono text-code text-foreground placeholder:text-faint outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                   />
                 </label>
               )}
@@ -601,11 +601,11 @@ export function ModelSelectionDialog({
             {/* (c) Reasoning Effort segmented pill selector */}
             <section aria-label="Reasoning effort">
               <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-2xs font-medium text-faint">
+                <span className="text-support font-medium text-faint">
                   Reasoning effort
                 </span>
                 {selectedCatalogModel && selectedCatalogModel.efforts.length === 0 && (
-                  <span className="text-2xs text-muted-foreground">
+                  <span className="text-support text-muted-foreground">
                     Model uses built-in effort
                   </span>
                 )}
@@ -626,7 +626,7 @@ export function ModelSelectionDialog({
                       data-testid={`${prefix}-effort-${opt.value ?? "default"}`}
                       onClick={() => setDraftEffort(opt.value)}
                       className={cn(
-                        "inline-flex h-7 items-center rounded-md border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                        "inline-flex h-7 items-center rounded-md border px-2.5 text-body font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                         selected
                           ? "border-accent bg-accent/15 text-foreground"
                           : "border-hairline bg-background text-muted-foreground hover:bg-well hover:text-foreground",

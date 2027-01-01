@@ -84,8 +84,8 @@ function BulkDeletion() {
   };
 
   return <section className="my-3 rounded-lg p-3 bg-destructive/8" aria-label="Delete organizations">
-    <h3 className="text-sm font-medium">Delete organizations</h3>
-    <p className="mt-1 text-xs text-muted-foreground">Select organizations you own or administer, then type each organization's name separately to permanently delete it. Personal organizations are protected. Deletion includes private and archived cloud VMs.</p>
+    <h3 className="text-body font-medium">Delete organizations</h3>
+    <p className="mt-1 text-support text-muted-foreground">Select organizations you own or administer, then type each organization's name separately to permanently delete it. Personal organizations are protected. Deletion includes private and archived cloud VMs.</p>
     {!open ? <Button className="mt-2" size="sm" variant="outline" onClick={() => { setOpen(true); setResults([]); }}>Delete organizations…</Button> : <>
       {needsRefresh && <Button className="mt-2" size="sm" variant="outline" disabled={busy} onClick={() => {
         setBusy(true);
@@ -100,7 +100,7 @@ function BulkDeletion() {
         </div>
         {memberships.map((org) => {
           const unavailable = needsRefresh ? "Refresh your account before continuing." : desktopOrganizationDeleteReason(status, org);
-          return <label key={org.id} className="my-2 flex items-start gap-2 text-xs">
+          return <label key={org.id} className="my-2 flex items-start gap-2 text-body">
             <input type="checkbox" aria-label={`Select ${organizationName(org)} for deletion`} disabled={!!unavailable}
               checked={!unavailable && selected.includes(org.id)} onChange={(event) => setSelected((ids) => event.target.checked ? [...ids, org.id] : ids.filter((id) => id !== org.id))} />
             <span>{organizationName(org)}{unavailable && <span className="block text-muted-foreground">{unavailable}</span>}</span>
@@ -111,8 +111,8 @@ function BulkDeletion() {
           setSelected([]);
         }}>Review selected organizations</Button>
       </> : <div className="mt-3 flex flex-col gap-2">
-        <p role="status" className="text-xs">{queue.length} organization{queue.length === 1 ? "" : "s"} remaining. Confirm {current.name} individually.</p>
-        {reason && organization?.role !== "owner" && organization?.role !== "admin" && <p role="status" className="text-xs text-muted-foreground">{reason}</p>}
+        <p role="status" className="text-body">{queue.length} organization{queue.length === 1 ? "" : "s"} remaining. Confirm {current.name} individually.</p>
+        {reason && organization?.role !== "owner" && organization?.role !== "admin" && <p role="status" className="text-support text-muted-foreground">{reason}</p>}
         <OrganizationDelete key={current.id} organization={organization ?? current} contextRevision={status.context?.revision ?? ""}
           pending={busy} unavailableReason={reason || undefined} remove={remove} onDeleted={() => {}} />
         <Button size="sm" variant="outline" disabled={busy} onClick={() => {
@@ -124,7 +124,7 @@ function BulkDeletion() {
         setQueue([]); setSelected([]); setOpen(false);
       }}>{current ? "Cancel remaining deletions" : "Close deletion selection"}</Button>
     </>}
-    {results.length > 0 && <ul aria-label="Organization deletion results" className="mt-3 text-xs" aria-live="polite">
+    {results.length > 0 && <ul aria-label="Organization deletion results" className="mt-3 text-body" aria-live="polite">
       {results.map((result) => <li key={result.id}>{result.name}: {result.outcome}</li>)}
     </ul>}
   </section>;

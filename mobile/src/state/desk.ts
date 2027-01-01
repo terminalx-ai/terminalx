@@ -82,9 +82,9 @@ export function usePhoneDesk({ on, inSight, unified, foreground, pool, apiOf, pa
     for (const id of others?.orderedHostIds ?? []) {
       const entry = others!.hosts[id];
       if (!entry || id === foreground?.id) continue;
-      list.push({ id, name: paired.find((machine) => machine.id === id)?.name ?? entry.host.label, api: apiOf(id), connected: entry.stage === "connected", epoch: 0, sessions: entry.sessions, state: entry.error && !entry.listed ? "failed" : hostReadState(entry.stage, entry.listed) });
+      list.push({ id, name: paired.find((machine) => machine.id === id)?.name ?? entry.host.label, api: apiOf(id), connected: entry.stage === "connected", epoch: entry.epoch, sessions: entry.sessions, state: entry.error && !entry.listed ? "failed" : hostReadState(entry.stage, entry.listed) });
     }
-    for (const machine of paired) if (!list.some((host) => host.id === machine.id)) list.push({ id: machine.id, name: machine.name, api: null, connected: false, epoch: 0, sessions: [], state: machine.offline ? "off" : "failed" });
+    for (const machine of paired) if (!list.some((host) => host.id === machine.id)) list.push({ id: machine.id, name: machine.name, api: null, connected: false, epoch: 0, sessions: [], state: machine.offline ? "off" : "unasked" });
     return list;
   }, [apiOf, foreground, others, paired]);
 
@@ -117,11 +117,12 @@ export function usePhoneDesk({ on, inSight, unified, foreground, pool, apiOf, pa
     const late = new Set<string>(slow === asking ? JSON.parse(slow) as string[] : []);
     const unread = [...new Set(sources.filter((source) => source.state === "failed" || late.has(source.name)).map((source) => source.name))];
     const off = sources.filter((source) => source.state === "off").map((source) => source.name);
+    const unasked = sources.filter((source) => source.state === "unasked").map((source) => source.name);
     const loading = sources.some((source) => source.state === "asking" && !late.has(source.name));
     return {
       ...desk, loading, unread, off, placeOf, again,
       others: !unified && paired.some((machine) => machine.id !== foreground?.id && !machine.offline),
-      words: deskWords({ needs: desk.things.map((thing) => thing.kind), ready: desk.ready.length, loading, unread, off }),
+      words: deskWords({ needs: desk.things.map((thing) => thing.kind), ready: desk.ready.length, loading, unread, off, unasked }),
     };
   }, [again, asking, desk, foreground?.id, paired, placeOf, slow, sources, unified]);
 }

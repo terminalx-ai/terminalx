@@ -17,7 +17,7 @@ import { moveRepositoryEntry, validateAction, visibleActions, type RepositoryAct
 import { RepositoryFieldError, repositoryInputClass, useRepositoryMutation } from "./repositoryEditor";
 import { ScriptEditor } from "./ScriptEditor";
 
-const chipClass = "inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-xs leading-none [&_svg]:size-3";
+const chipClass = "inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-dense leading-none [&_svg]:size-3";
 
 /** Controlled editor: its parent owns persistence and publishes a successful save through `actions`. */
 export function RepositoryActionsSettings({ actions, onChange, onReset, sourceFile }: {
@@ -48,15 +48,15 @@ export function RepositoryActionsSettings({ actions, onChange, onReset, sourceFi
     <section aria-labelledby={`${errorId}-title`} className="flex flex-col gap-3">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <h4 id={`${errorId}-title`} className="text-sm font-semibold">Run actions</h4>
-          <p className="mt-1 text-xs text-muted-foreground">Shortcuts for quick commands such as the dev server or the test suite. The first visible one runs with {joinKeycaps(runKeys) || "the Run shortcut"}; with several, it opens the Run menu.</p>
+          <h4 id={`${errorId}-title`} className="text-body font-semibold">Run actions</h4>
+          <p className="mt-1 text-support text-muted-foreground">Shortcuts for quick commands such as the dev server or the test suite. The first visible one runs with {joinKeycaps(runKeys) || "the Run shortcut"}; with several, it opens the Run menu.</p>
         </div>
         <Button variant="outline" size="sm" className="shrink-0" aria-label="Add action" disabled={mutation.busy} onClick={() => {
           mutation.clearError();
           setEditing({ isNew: true, action: { id: crypto.randomUUID(), name: "", icon: "terminal", command: "", runAfterSetup: false, concurrent: false, hidden: false } });
         }}><Plus />Add</Button>
       </div>
-      {!actions.length ? <p className="tx-quiet rounded-lg px-4 py-3 text-xs text-muted-foreground">Add commands for this project, such as a dev server, tests or lint.</p> : (
+      {!actions.length ? <p className="tx-quiet rounded-lg px-4 py-3 text-support text-muted-foreground">Add commands for this project, such as a dev server, tests or lint.</p> : (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
           <SortableContext items={actions.map((action) => action.id)} strategy={verticalListSortingStrategy}>
             <ol aria-label="Saved actions" className="tx-quiet divide-y divide-hairline overflow-hidden rounded-lg">
@@ -77,7 +77,7 @@ export function RepositoryActionsSettings({ actions, onChange, onReset, sourceFi
         <Button variant="outline" size="sm" disabled={mutation.busy || !!editing} onClick={() => void mutation.run(onReset)}>
           <RotateCcw />Reset all actions to {sourceFile ?? "terminalx.json"}
         </Button>
-        <p className="text-xs text-muted-foreground">Replaces the entire action list with the repository file's actions, discarding local changes.</p>
+        <p className="text-support text-muted-foreground">Replaces the entire action list with the repository file's actions, discarding local changes.</p>
       </div>}
       {!editing && <RepositoryFieldError id={errorId} error={mutation.error} />}
       {editing && <ActionDialog
@@ -122,7 +122,7 @@ function ActionRow({ action, keys, sourceFile, disabled, onMove, onEdit }: {
   if (action.hidden) notes.push(<span key="hidden" className={cn(chipClass, "bg-warning/10 text-warning")}><EyeOff aria-hidden />Hidden</span>);
   return (
     <li ref={setNodeRef} style={{ transform: CSS.Translate.toString(transform), transition }} data-action-row={action.id}
-      className={cn("relative flex min-h-12 items-center gap-2.5 bg-background py-1.5 pl-2 pr-3", isDragging && "z-10 shadow-surface")}>
+      className={cn("relative flex min-h-12 items-center gap-2 bg-background py-1 pl-2 pr-3", isDragging && "z-10 shadow-surface")}>
       <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-roledescription="sortable" aria-label={`Reorder ${action.name}`}
         title="Drag to reorder, or press ↑ ↓" disabled={disabled}
         onKeyDown={(event) => {
@@ -136,10 +136,10 @@ function ActionRow({ action, keys, sourceFile, disabled, onMove, onEdit }: {
       <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-veil-strong text-muted-foreground"><RepositoryIcon value={action.icon} className="size-3.5" /></span>
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className={cn("truncate text-xs font-medium", action.hidden && "text-muted-foreground")}>{action.name}</span>
+          <span className={cn("truncate text-body font-medium", action.hidden && "text-muted-foreground")}>{action.name}</span>
           {notes}
         </span>
-        <span className="block truncate font-mono text-xs text-faint">{action.command}</span>
+        <span className="block truncate font-mono text-code text-faint">{action.command}</span>
       </span>
       <Button variant="outline" size="sm" aria-label={`Edit ${action.name}`} disabled={disabled} className="shrink-0" onClick={onEdit}>Edit</Button>
     </li>
@@ -181,8 +181,8 @@ function ActionDialog({ action, actions, isNew, busy, error, sourceFile, onClose
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent showClose={!busy} className="gap-0 p-0">
         <DialogHeader className="mb-0 px-5 pt-5">
-          <DialogTitle className="text-base font-semibold">{isNew ? "Add action" : "Edit action"}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">{description}</DialogDescription>
+          <DialogTitle className="text-heading font-semibold">{isNew ? "Add action" : "Edit action"}</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">{description}</DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => { event.preventDefault(); void submit(); }} onKeyDown={(event) => {
           if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !event.nativeEvent.isComposing) {
@@ -209,18 +209,18 @@ function ActionDialog({ action, actions, isNew, busy, error, sourceFile, onClose
                   </PopoverPrimitive.Portal>
                 </PopoverPrimitive.Root>
                 <label htmlFor={`${id}-name`} className="sr-only">Name</label>
-                <input id={`${id}-name`} autoFocus placeholder="Name" value={draft.name} aria-invalid={!!errors.name} aria-describedby={errors.name ? `${id}-name-error` : undefined} onChange={(event) => setDraft({ ...draft, name: event.target.value })} className={cn(repositoryInputClass, "h-8 py-0 text-xs")} />
+                <input id={`${id}-name`} autoFocus placeholder="Name" value={draft.name} aria-invalid={!!errors.name} aria-describedby={errors.name ? `${id}-name-error` : undefined} onChange={(event) => setDraft({ ...draft, name: event.target.value })} className={cn(repositoryInputClass, "h-8 py-0 text-body")} />
               </div>
               <RepositoryFieldError id={`${id}-name-error`} error={errors.name} />
             </div>
             <div>
-              <label htmlFor={`${id}-command`} className="mb-1.5 block text-xs font-medium">Command</label>
+              <label htmlFor={`${id}-command`} className="mb-1.5 block text-body font-medium">Command</label>
               <div className="tx-quiet rounded-md">
                 <ScriptEditor id={`${id}-command`} label="Command" value={draft.command} minLines={3} invalid={!!errors.command}
                   describedBy={errors.command ? `${id}-command-error` : `${id}-command-hint`} onChange={(command) => setDraft({ ...draft, command })} />
               </div>
               {errors.command ? <RepositoryFieldError id={`${id}-command-error`} error={errors.command} />
-                : <p id={`${id}-command-hint`} className="mt-1.5 text-xs text-faint">Runs in the workspace folder with your and the project's variables. {bindingText("mod+enter")} saves.</p>}
+                : <p id={`${id}-command-hint`} className="mt-1.5 text-support text-faint">Runs in the workspace folder with your and the project's variables. {bindingText("mod+enter")} saves.</p>}
             </div>
             <ActionSwitch id={`${id}-run-after-setup`} label="Run after setup" description="Starts once a new workspace finishes its setup script." checked={draft.runAfterSetup} onCheckedChange={(runAfterSetup) => setDraft({ ...draft, runAfterSetup })} />
             <ActionSwitch id={`${id}-concurrent`} label="Allow several at once" description="Off stops the running one before starting again." checked={draft.concurrent} onCheckedChange={(concurrent) => setDraft({ ...draft, concurrent })} />
@@ -233,7 +233,7 @@ function ActionDialog({ action, actions, isNew, busy, error, sourceFile, onClose
             </div>}
             <div className="ml-auto flex items-center gap-2">
               <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
-              <Button type="submit" size="sm" disabled={busy} aria-label={busy ? "Saving…" : "Save action"}>{busy ? "Saving…" : <>Save <kbd className="font-sans text-xs opacity-60">{bindingText("mod+enter")}</kbd></>}</Button>
+              <Button type="submit" size="sm" disabled={busy} aria-label={busy ? "Saving…" : "Save action"}>{busy ? "Saving…" : <>Save <kbd className="font-sans text-support opacity-60">{bindingText("mod+enter")}</kbd></>}</Button>
             </div>
           </DialogFooter>
         </form>
@@ -248,8 +248,8 @@ function ActionSwitch({ id, label, description, checked, onCheckedChange }: { id
   return (
     <div className="flex items-center justify-between gap-4">
       <div className="min-w-0">
-        <label htmlFor={id} className="block text-xs font-medium">{label}</label>
-        <p id={`${id}-description`} className="mt-0.5 text-xs text-muted-foreground">{description}</p>
+        <label htmlFor={id} className="block text-body font-medium">{label}</label>
+        <p id={`${id}-description`} className="mt-0.5 text-support text-muted-foreground">{description}</p>
       </div>
       <Switch id={id} aria-describedby={`${id}-description`} checked={checked} onCheckedChange={onCheckedChange} />
     </div>

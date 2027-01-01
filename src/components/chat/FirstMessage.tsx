@@ -16,7 +16,7 @@ export function FirstMessage({ message, session }: {
     <div data-testid="first-message" className="min-w-0">
       <SendingMessage message={message} cwd={session.cwd} failed={failed} />
       {failed && (
-        <p role="alert" className="mb-4 px-1 text-xs wrap-anywhere text-warning">Couldn't send the first message: {message.error}</p>
+        <p role="alert" className="mb-4 px-1 text-body wrap-anywhere text-warning">Couldn't send the first message: {message.error}</p>
       )}
     </div>
   );

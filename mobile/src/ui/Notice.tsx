@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import type { ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { CircleAlert, CircleCheck, Info } from "lucide-react-native";
@@ -44,7 +45,7 @@ const styles = StyleSheet.create({
   notice: { flexDirection: "row", alignItems: "flex-start", gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
   mark: { marginTop: 2 },
   body: { flex: 1, minWidth: 0, gap: 4 },
-  text: { fontSize: 13, lineHeight: 19 },
+  text: { ...typography.dense },
   title: { fontWeight: "600" },
   actions: { flexDirection: "row", gap: 8, marginTop: 6 },
 });

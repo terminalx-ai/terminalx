@@ -362,9 +362,9 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
     <section className="mt-6" aria-labelledby="ssh-fleet-hosts-heading" data-testid="ssh-fleet-section">
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 grow basis-64">
-          <h3 id="ssh-fleet-hosts-heading" className="text-sm font-semibold">
+          <h3 id="ssh-fleet-hosts-heading" className="text-body font-semibold">
             SSH hosts{" "}
-            <span className="font-mono text-xs font-normal text-muted-foreground">(~/.ssh/config)</span>
+            <span className="font-mono text-code font-normal text-muted-foreground">(~/.ssh/config)</span>
           </h3>
           <p className={cn(soft, "mt-0.5")}>
             Servers named in this computer’s SSH config. Connect installs TerminalX there if it is missing, and pairs it.
@@ -396,17 +396,17 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
       </div>
 
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-body text-destructive">
           {error}
         </p>
       )}
 
       {loading && hosts.length === 0 && !error && (
-        <p className="mt-2.5 text-xs text-faint">Scanning ~/.ssh/config…</p>
+        <p className="mt-2.5 text-support text-faint">Scanning ~/.ssh/config…</p>
       )}
 
       {!loading && hosts.length === 0 && !error && (
-        <p className="mt-2.5 text-xs text-faint" data-testid="ssh-fleet-empty">
+        <p className="mt-2.5 text-support text-faint" data-testid="ssh-fleet-empty">
           No SSH hosts found in ~/.ssh/config.
         </p>
       )}
@@ -430,8 +430,8 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
                 <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
                   <Server className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium text-foreground">{host.alias}</div>
-                    <div className="truncate font-mono text-xs text-faint">{hostEndpointLine(host)}</div>
+                    <div className="truncate text-body font-medium text-foreground">{host.alias}</div>
+                    <div className="truncate font-mono text-code text-faint">{hostEndpointLine(host)}</div>
                   </div>
                   <Button
                     size="sm"
@@ -502,7 +502,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
       )}
       {adHocTunnels.length > 0 && (
         <div className="mt-3" data-testid="ssh-active-tunnels">
-          <div className="mb-1.5 text-xs font-medium text-muted-foreground">Open SSH connections</div>
+          <div className="mb-1.5 text-body font-medium text-muted-foreground">Open SSH connections</div>
           <ul className="tx-rows -mx-2 flex min-w-0 flex-col" aria-label="Active SSH connections">
             {adHocTunnels.map((tunnel) => (
               <li
@@ -514,8 +514,8 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
                 <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
                   <Link2 className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium text-foreground">{tunnel.target}</div>
-                    <div className="truncate font-mono text-xs text-faint">
+                    <div className="truncate text-body font-medium text-foreground">{tunnel.target}</div>
+                    <div className="truncate font-mono text-code text-faint">
                       127.0.0.1:{tunnel.localPort} → :{tunnel.remotePort}
                       {tunnel.health.ok ? ` · Healthy (${tunnel.health.latencyMs}ms)` : " · Tunnel active"}
                       {tunnel.health.version ? ` · v${tunnel.health.version}` : ""}
@@ -595,10 +595,10 @@ function TunnelStatusRow({
   return (
     <div
       data-testid="ssh-tunnel-status"
-      className={cn("flex flex-wrap items-center gap-2 text-xs text-foreground", className)}
+      className={cn("flex flex-wrap items-center gap-2 text-body text-foreground", className)}
     >
       <Link2 className="size-3.5 shrink-0 text-add" aria-hidden />
-      <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+      <span className="min-w-0 flex-1 truncate font-mono text-code text-muted-foreground">
         127.0.0.1:{tunnel.localPort} → :{tunnel.remotePort}
         {tunnel.health.ok ? ` · Healthy (${tunnel.health.latencyMs}ms)` : " · Tunnel active"}
         {" · "}
@@ -610,7 +610,7 @@ function TunnelStatusRow({
         size="xs"
         onClick={onDisconnect}
         aria-label={`Disconnect ${tunnel.target}`}
-        className="h-6 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+        className="h-6 shrink-0 gap-1 px-2 text-support text-muted-foreground hover:text-foreground"
       >
         <Unplug className="size-3" /> Disconnect
       </Button>
@@ -661,7 +661,7 @@ function DeployStatusLine({
         role="status"
         data-testid="ssh-deploy-status"
         data-deploy-status="inspecting"
-        className="mt-2 flex items-center gap-1.5 pl-7 text-xs text-muted-foreground"
+        className="mt-2 flex items-center gap-1.5 pl-7 text-support text-muted-foreground"
       >
         <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
         <span>Checking host key for {host}…</span>
@@ -675,7 +675,7 @@ function DeployStatusLine({
         role="status"
         data-testid="ssh-deploy-status"
         data-deploy-status="deploying"
-        className="mt-2 flex items-center gap-1.5 pl-7 text-xs text-muted-foreground"
+        className="mt-2 flex items-center gap-1.5 pl-7 text-support text-muted-foreground"
       >
         <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
         <span>{state.detail ?? `Connecting to ${host} and staging terminalx-serve…`}</span>
@@ -689,7 +689,7 @@ function DeployStatusLine({
         role="alert"
         data-testid="ssh-deploy-status"
         data-deploy-status="error"
-        className="mt-2 flex items-start gap-1.5 pl-7 text-xs text-destructive"
+        className="mt-2 flex items-start gap-1.5 pl-7 text-body text-destructive"
       >
         <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
         <span className="min-w-0">
@@ -713,7 +713,7 @@ function DeployStatusLine({
         role="status"
         data-testid="ssh-deploy-status"
         data-deploy-status="needUpload"
-        className="mt-2 grid gap-1.5 pl-7 text-xs"
+        className="mt-2 grid gap-1.5 pl-7 text-body"
       >
         <div className="flex items-start gap-1.5 text-warning">
           <CloudUpload className="mt-0.5 size-3.5 shrink-0" aria-hidden />
@@ -722,7 +722,7 @@ function DeployStatusLine({
             <p className="mt-0.5 text-muted-foreground">{needUploadDetail(result.message)}</p>
           </div>
         </div>
-        <div className="tx-quiet flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-mono text-xs text-foreground">
+        <div className="tx-quiet flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-mono text-code text-foreground">
           <code className="min-w-0 flex-1 truncate" title={INSTALL_COMMAND}>{INSTALL_COMMAND}</code>
           <Button
             type="button"
@@ -730,7 +730,7 @@ function DeployStatusLine({
             size="xs"
             onClick={() => void copyInstallCommand()}
             aria-label={copied ? "Install command copied" : "Copy install command"}
-            className="h-6 shrink-0 gap-1 px-2 text-xs"
+            className="h-6 shrink-0 gap-1 px-2 text-dense"
           >
             {copied ? <Check className="size-3 text-add" /> : <Copy className="size-3" />}
             {copied ? "Copied" : "Copy"}
@@ -740,7 +740,7 @@ function DeployStatusLine({
             variant="outline"
             size="xs"
             onClick={onRetry}
-            className="h-6 shrink-0 gap-1 px-2 text-xs"
+            className="h-6 shrink-0 gap-1 px-2 text-dense"
           >
             <RefreshCw className="size-3" /> Retry
           </Button>
@@ -754,7 +754,7 @@ function DeployStatusLine({
       role={isError || tunnelError ? "alert" : "status"}
       data-testid="ssh-deploy-status"
       data-deploy-status={status}
-      className="mt-2 grid gap-1.5 pl-7 text-xs"
+      className="mt-2 grid gap-1.5 pl-7 text-body"
     >
       <div
         className={cn(
@@ -772,7 +772,7 @@ function DeployStatusLine({
         ) : null}
       </div>
       {details.length > 0 && (
-        <div className="truncate font-mono text-xs text-muted-foreground">{details.join(" · ")}</div>
+        <div className="truncate font-mono text-code text-muted-foreground">{details.join(" · ")}</div>
       )}
       {tunnel && onDisconnectTunnel && (
         <TunnelStatusRow
@@ -802,7 +802,7 @@ function DeployStatusLine({
             disabled={openingProject}
             onClick={onOpenProject}
             data-testid="ssh-fleet-open-project"
-            className="h-6 shrink-0 gap-1 px-2 text-xs"
+            className="h-6 shrink-0 gap-1 px-2 text-dense"
           >
             {openingProject ? <ProcessingMark tone="current" decorative className="size-3" /> : <FolderPlus className="size-3" />}
             Open project
@@ -812,7 +812,7 @@ function DeployStatusLine({
       {fallbackToManualPair && (
         <div
           data-testid="ssh-fleet-manual-pair-fallback"
-          className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground"
+          className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-body text-foreground"
         >
           <span className="min-w-0 flex-1 text-muted-foreground">
             {fallbackReason?.trim() || "Legacy terminalx-serve detected — paste a pairing code to finish pairing."}
@@ -824,7 +824,7 @@ function DeployStatusLine({
               size="xs"
               onClick={onManualPair}
               data-testid="ssh-fleet-manual-pair-button"
-              className="h-6 shrink-0 gap-1 px-2 text-xs"
+              className="h-6 shrink-0 gap-1 px-2 text-dense"
             >
               Paste pairing code
             </Button>
@@ -832,7 +832,7 @@ function DeployStatusLine({
         </div>
       )}
       {tunnelError && (
-        <div className="flex items-center gap-2 text-xs text-destructive">
+        <div className="flex items-center gap-2 text-body text-destructive">
           <span className="min-w-0 flex-1 break-words">SSH tunnel failed: {tunnelError}</span>
           {onRetryTunnel && (
             <Button
@@ -840,7 +840,7 @@ function DeployStatusLine({
               variant="outline"
               size="xs"
               onClick={onRetryTunnel}
-              className="h-6 shrink-0 gap-1 px-2 text-xs"
+              className="h-6 shrink-0 gap-1 px-2 text-dense"
             >
               <RefreshCw className="size-3" /> Retry tunnel
             </Button>

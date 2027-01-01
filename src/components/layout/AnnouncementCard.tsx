@@ -19,10 +19,10 @@ export function AnnouncementCard() {
   // The runtime drops any other link already; the card opens only validated https URLs in the browser.
   const link = announcement.link ? validateExternalWebUrl(announcement.link) : null;
   return (
-    <section aria-label="Announcement" data-testid="announcement-card" className="tx-notice mx-2 mb-2 shrink-0 rounded-xl px-3 py-2.5 text-xs">
+    <section aria-label="Announcement" data-testid="announcement-card" className="tx-notice mx-2 mb-2 shrink-0 rounded-xl px-3 py-2.5 text-body">
       <div className="flex items-start gap-2">
         {announcement.badge && <StateWord tone="working" className="mt-px shrink-0 font-medium">New</StateWord>}
-        <h2 className="min-w-0 flex-1 text-sm font-medium">{announcement.title}</h2>
+        <h2 className="min-w-0 flex-1 text-body font-medium">{announcement.title}</h2>
         <Button variant="ghost" size="icon-xs" aria-label="Close announcement" className="-mr-1 -mt-0.5 shrink-0" onClick={dismiss}><X /></Button>
       </div>
       <p className="mt-1 text-muted-foreground">{announcement.body}</p>

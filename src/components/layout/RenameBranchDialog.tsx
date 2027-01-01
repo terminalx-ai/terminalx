@@ -80,11 +80,11 @@ export function RenameBranchDialog({
             <Checkbox checked={alsoBranch} onChange={setAlsoBranch} label="Also rename branch" className="mt-3 gap-2 text-foreground">Rename the Git branch too</Checkbox>
           )}
           {renamingBranch && wanted && (
-            <p className="mt-1 truncate ps-5.5 font-mono text-xs text-muted-foreground" title={`${branch} → ${nextBranch}`}>
+            <p className="mt-1 truncate ps-5.5 font-mono text-code text-muted-foreground" title={`${branch} → ${nextBranch}`}>
               {branch} → {nextBranch}
             </p>
           )}
-          {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={!wanted || saving}>Rename</Button>

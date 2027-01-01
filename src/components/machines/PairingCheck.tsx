@@ -25,7 +25,7 @@ export function RouteChoice({ pairing, name }: { pairing: MachinePairing; name: 
   return (
     <Section fold title="Connection" note={ROUTE_OPTIONS.find((option) => option.value === route)!.label}>
       <Segmented aria-label={`How ${thisComputer} reaches it`} value={route} onChange={setRoute} options={ROUTE_OPTIONS} disabled={step.kind === "paired"} />
-      <p className="mt-2 text-xs text-muted-foreground">{routeHint(route, name)}</p>
+      <p className="mt-2 text-support text-muted-foreground">{routeHint(route, name)}</p>
     </Section>
   );
 }
@@ -38,8 +38,8 @@ export function MachineLine({ pairing }: { pairing: MachinePairing }) {
     <div className="flex items-center gap-3" data-testid="machine-card">
       <PlatformIcon platform={machine.os.family} className="size-5 shrink-0 text-muted-foreground" />
       <div className="min-w-0">
-        <div className="truncate text-sm font-medium">{machine.name}</div>
-        <div className="truncate text-xs text-muted-foreground">{machineSummary(machine.os, machine.version)}</div>
+        <div className="truncate text-body font-medium">{machine.name}</div>
+        <div className="truncate text-support text-muted-foreground">{machineSummary(machine.os, machine.version)}</div>
       </div>
     </div>
   );
@@ -65,7 +65,7 @@ export function PairingCheck({ pairing, name, answer, failureDetail, pairedNote 
       <div role="status" className="flex flex-col items-center gap-1 py-6 text-center">
         <CheckCircle2 className="mb-2 size-7 text-success" aria-hidden />
         <div className="text-base font-medium">Paired with {name}</div>
-        <p className="max-w-[46ch] text-sm text-muted-foreground">{pairedNote}</p>
+        <p className="max-w-[46ch] text-body text-muted-foreground">{pairedNote}</p>
         {routeError && <Notice tone="failed" className="mt-3 text-start">Paired, but the route was not saved: {routeError}</Notice>}
       </div>
     );
@@ -81,13 +81,13 @@ export function PairingCheck({ pairing, name, answer, failureDetail, pairedNote 
       ) : (
         <>
           <FingerprintBox fingerprint={inspected.fingerprint} caption={`Does ${name} show these same characters?`} />
-          <p className="text-sm text-muted-foreground">If they match, {answer} on {name}. If they differ, cancel: another computer answered.</p>
+          <p className="text-body text-muted-foreground">If they match, {answer} on {name}. If they differ, cancel: another computer answered.</p>
           {step.kind === "waiting" && (
             <div role="status"><StateWord tone="working" live>Waiting for approval on {name}…</StateWord></div>
           )}
         </>
       )}
-      {inspected.alreadyPaired && <p className="text-xs text-muted-foreground">{ThisComputer} is already paired with {name}. Pairing again replaces its credential.</p>}
+      {inspected.alreadyPaired && <p className="text-support text-muted-foreground">{ThisComputer} is already paired with {name}. Pairing again replaces its credential.</p>}
       <RouteChoice pairing={pairing} name={name} />
     </div>
   );
