@@ -102,19 +102,14 @@ fn default_empty_object() -> Value {
 // ------------------------------------------------------------------ wire types
 
 /// SkyCUA v1 inference mode (`types.py::InferenceMode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InferenceMode {
     SkycuaFast,
+    #[default]
     SkycuaDual,
     NativeThink,
     NativeNoThink,
-}
-
-impl Default for InferenceMode {
-    fn default() -> Self {
-        Self::SkycuaDual
-    }
 }
 
 impl InferenceMode {
@@ -136,19 +131,14 @@ impl InferenceMode {
 }
 
 /// SkyCUA v1 domain (`wire.py::DOMAINS`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkyCuaDomain {
     Grounding,
+    #[default]
     Desktop,
     Browser,
     Mobile,
-}
-
-impl Default for SkyCuaDomain {
-    fn default() -> Self {
-        Self::Desktop
-    }
 }
 
 impl SkyCuaDomain {
@@ -166,17 +156,12 @@ impl SkyCuaDomain {
 }
 
 /// SkyCUA v1 route (`types.py::RouteName`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RouteName {
+    #[default]
     Fast,
     Native,
-}
-
-impl Default for RouteName {
-    fn default() -> Self {
-        Self::Fast
-    }
 }
 
 /// SkyCUA v1 image encoding (`types.py::ImageEncoding`).
