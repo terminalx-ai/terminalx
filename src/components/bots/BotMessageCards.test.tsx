@@ -570,4 +570,17 @@ describe("mentions from outside TerminalX (23.17)", () => {
     expect(within(card).getByTestId("bot-card-received").querySelector("pre")?.textContent).toBe(text);
     expect(screen.queryByTestId("reader-message")).toBeNull();
   });
+
+  it("aligns the sender avatar to the top of incoming and legacy bot cards", () => {
+    draw([
+      botMessage({ kind: "tell", from: "b2", to: "b1", toName: "Atlas", body: "Status report." }, "Status report.", "Sentry", "bot:b2"),
+      event({ type: "user_message", text: "Older bot text", queued: false, author: { userId: "bot:b2", displayName: "Sentry" } }),
+    ]);
+    const cards = screen.getAllByTestId("bot-message-card");
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      expect(card.firstElementChild?.className).toContain("items-start");
+      expect(card.querySelector("header")?.className).toContain("min-h-7");
+    }
+  });
 });

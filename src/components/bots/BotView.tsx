@@ -568,7 +568,7 @@ function NeedsYouTopBar({
       // Answered in its session, on the tab that asks: this line can be cut, and a permission is given on the whole command.
       const prompt = entryAsks(entry, bot.name);
       return (
-        <div key={entry.requestId} className="flex min-w-0 flex-wrap items-center gap-2">
+        <div key={entry.requestId} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="min-w-0 flex-1 basis-40 truncate text-body text-foreground" title={prompt}>{prompt}</span>
           <span className="shrink-0 text-support text-faint">{waited(entry.at)}</span>
           <Button size="xs" variant={isLead ? "accent" : "secondary"} onClick={() => openTarget({ sessionId: entry.sessionId, tabId: entry.tabId })}>Answer</Button>
@@ -581,7 +581,7 @@ function NeedsYouTopBar({
     const recLabel = rec != null ? question?.answers[rec] : undefined;
     const key = `item-${item.number}`;
     return (
-      <div key={key} className="flex min-w-0 flex-wrap items-center gap-2">
+      <div key={key} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <span data-bot-question-text className="line-clamp-2 min-w-0 flex-1 basis-40 text-body text-foreground" title={`#${item.number} ${item.title}`}>{question?.text ?? item.title}</span>
         {question && <span className="shrink-0 text-support text-faint">{waited(question.asked)}</span>}
         {recLabel && rec != null && <QuickAnswer bot={bot} item={item} index={rec} label={recLabel} lead={isLead} onInspectItem={onInspectItem} />}
@@ -595,32 +595,39 @@ function NeedsYouTopBar({
       role="region"
       aria-label="Needs you"
       data-testid="bot-needs-you-bar"
-      className="flex max-h-[45%] shrink-0 flex-col gap-1.5 overflow-y-auto border-b border-hairline px-4 py-2 scrollbar-thin"
+      className="@container/needs-you flex max-h-[min(45%,calc(100%-16rem))] shrink-0 flex-col gap-2 overflow-y-auto border-b border-hairline px-4 py-2 scrollbar-thin [@media(max-height:600px)]:max-h-[30%]"
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="shrink-0"><StateWord tone="attention" className="font-medium">{entries.length === 1 ? "Needs you" : `${entries.length} need you`}</StateWord></span>
-        {collapsed ? (
-          <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">
-            {entryAsks(first, bot.name)}
-          </span>
-        ) : (
-          <div className="min-w-0 flex-1">{renderEntryRow(first, true)}</div>
-        )}
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          className="shrink-0"
+      <div className={cn("flex min-w-0 items-center gap-2", collapsed ? "flex-nowrap" : "flex-wrap @min-[30rem]/needs-you:flex-nowrap")}>
+        {/* Disclosure trigger comes first in DOM so keyboard Tab order matches visual order at every width. */}
+        <button
+          type="button"
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1.5 rounded-md py-0.5 text-left outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/50",
+            !collapsed && "w-full justify-between @min-[30rem]/needs-you:w-auto",
+          )}
           aria-expanded={!collapsed}
           aria-label={collapsed ? "Show what needs you" : "Fold what needs you"}
           onClick={() => setCollapsed((v) => !v)}
           data-testid="bot-needs-you-collapse"
         >
-          {collapsed ? <ChevronDown className="size-3.5" /> : <ChevronUp className="size-3.5" />}
-        </Button>
+          <StateWord tone="attention" className="font-medium">{entries.length === 1 ? "Needs you" : `${entries.length} need you`}</StateWord>
+          {collapsed ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" /> : <ChevronUp className="size-3.5 shrink-0 text-muted-foreground" />}
+        </button>
+        {collapsed ? (
+          <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">
+            {entryAsks(first, bot.name)}
+          </span>
+        ) : (
+          <div className="min-w-0 basis-full @min-[30rem]/needs-you:flex-1 @min-[30rem]/needs-you:basis-auto">{renderEntryRow(first, true)}</div>
+        )}
       </div>
       {!collapsed && entries.length > 1 && (
-        <div className="flex flex-col gap-1.5">
-          {entries.slice(1, all ? undefined : 3).map((entry) => renderEntryRow(entry, false))}
+        <div className="flex flex-col gap-2">
+          {entries.slice(1, all ? undefined : 3).map((entry) => (
+            <div key={entry.kind === "item" ? `extra-item-${entry.item.number}` : `extra-${entry.requestId}`} className="border-t border-hairline pt-2">
+              {renderEntryRow(entry, false)}
+            </div>
+          ))}
           {entries.length > 3 && (
             <Button size="xs" variant="ghost" className="w-fit" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show ${entries.length - 3} more`}</Button>
           )}
@@ -645,7 +652,7 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
     <div
       role="status"
       className={cn(
-        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2",
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-4 py-2",
       )}
     >
       <Pause className={cn("size-4 shrink-0", asked ? "text-warning" : "text-muted-foreground")} />
@@ -793,7 +800,7 @@ function QuickAnswer({ bot, item, index, label, lead, onInspectItem }: { bot: Bo
           const questionEl = row?.querySelector<HTMLElement>("[data-bot-question-text]");
           const labelEl = labelRef.current;
           const truncated = Boolean(
-            (questionEl && questionEl.scrollHeight > questionEl.clientHeight + 1)
+            (questionEl && (questionEl.scrollHeight > questionEl.clientHeight + 1 || questionEl.scrollWidth > questionEl.clientWidth + 1))
             || (labelEl && labelEl.scrollWidth > labelEl.clientWidth + 1),
           );
           if (truncated) {

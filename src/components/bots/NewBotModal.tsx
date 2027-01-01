@@ -68,21 +68,29 @@ function suggestFreeBotName(base: string, existingBots: readonly Bot[]): string 
   return `${clean} ${Date.now()}`;
 }
 
-export function NewBotModal({
-  open,
-  initialRoleId = null,
-  onClose,
-  onCreated,
-  onManageHosts,
-  onManageProjects,
-}: {
+export interface NewBotModalProps {
   open: boolean;
   initialRoleId?: string | null;
   onClose: () => void;
   onCreated?: (bot: Bot) => void;
   onManageHosts?: () => void;
   onManageProjects?: (projectPath?: string | null) => void;
-}) {
+}
+
+/** Skip store subscriptions and host/model work while the modal is closed. */
+export function NewBotModal(props: NewBotModalProps) {
+  if (!props.open || typeof document === "undefined") return null;
+  return <NewBotModalBody {...props} />;
+}
+
+function NewBotModalBody({
+  open,
+  initialRoleId = null,
+  onClose,
+  onCreated,
+  onManageHosts,
+  onManageProjects,
+}: NewBotModalProps) {
   const botStore = useBotStore();
   const sessions = useSessionStore();
   const allModels = useModels();
@@ -636,7 +644,7 @@ export function NewBotModal({
             {error && <MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} />}
           </div>
 
-          <div className="flex shrink-0 items-center justify-end gap-3 px-5 py-3">
+          <div className="flex shrink-0 items-center justify-end gap-3 border-t border-hairline px-5 py-3">
             {moveStep && <span className="mr-auto text-support text-muted-foreground" role="status">{MOVE_STEP_LABELS[moveStep]}</span>}
             <Button type="submit" busy={busy} title={bindingText("mod+enter")} className="min-w-0" data-testid="bots-hire-submit">
               <span className="max-w-60 truncate">{trimmedName ? `Hire ${trimmedName}` : "Hire bot"}</span>

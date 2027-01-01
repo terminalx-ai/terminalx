@@ -237,6 +237,7 @@ export function Composer({
   onDismissFastModeNotice,
   onApplyFavouriteSlot,
   onSwitchModel,
+  pickableProviders = null,
   onSwitchRunLocation,
   runLocationLock,
   planMode = true,
@@ -417,6 +418,8 @@ export function Composer({
   onApplyFavouriteSlot?: (slot: FavouriteModelSlot) => void;
   /** Unified model switch request from the shared AgentModelMenu (P6/P8). */
   onSwitchModel?: (req: ModelSwitchRequest) => void;
+  /** Optional allowlist of provider ids pickable from Favourites and the model menu (e.g. bot-supported agents). */
+  pickableProviders?: readonly string[] | null;
   /** Switch between local execution and vendor cloud (`claude` ↔ `claude-cloud`, `codex` ↔ `codex-cloud`). */
   onSwitchRunLocation?: (targetHarness: string) => void;
   /** Tooltip reason when the Local / Cloud picker is disabled. */
@@ -2545,6 +2548,7 @@ export function Composer({
                 models={noModels ? [] : models}
                 listedModelIds={listedModelIds}
                 allChoices={unifiedModelChoices}
+                pickableProviders={pickableProviders}
                 efforts={model ? efforts : []}
                 defaultEffort={model?.defaultEffort ?? null}
                 requestedModel={tab.requestedModel}

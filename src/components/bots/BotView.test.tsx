@@ -756,4 +756,27 @@ describe("the title row while a bot has no chat to show", () => {
     expect(container.querySelector("[data-sidebar-open]")!.getAttribute("data-sidebar-open")).toBe("false");
     expect(sidebarToggles()).toHaveLength(0);
   });
+
+  it("keeps Needs you disclosure before actions in DOM order and separates a paused banner with a hairline", () => {
+    const askingItem: BotItem = {
+      number: 14, title: "Move macOS CI", state: "needsYou", askedBy: "owner", addedBy: "b1",
+      created: "2026-11-20T09:00:00Z", modified: "2026-11-20T09:00:00Z", spentUsd: 1.25,
+      question: { id: "q14", text: "Approve runner migration?", answers: ["Not now", "Approve and start"], recommended: 1, asked: "2026-11-20T09:10:00Z" },
+    };
+    mocks.bots = { ...mocks.bots, bots: [{ ...mocks.bots.bots[0]!, paused: { at: "2026-11-20T09:00:00Z", by: "owner" } }] };
+    mocks.needs = { entries: [{ kind: "item", botId: "b1", at: "2026-11-20T09:10:00Z", item: askingItem }], counts: [{ botId: "b1", needsYou: 1, inProgress: 0 }] };
+    mocks.itemsByBot = { b1: { items: [askingItem], unreadable: 0 } };
+    view();
+    const bar = screen.getByTestId("bot-needs-you-bar");
+    expect(bar.className).toContain("@container/needs-you");
+    expect(bar.className).toContain("max-h-[min(45%,calc(100%-16rem))]");
+    const collapse = within(bar).getByTestId("bot-needs-you-collapse");
+    const quick = within(bar).getByTestId("bot-needs-you-quick-answer");
+    // Disclosure trigger precedes entry actions in DOM order (WCAG 2.4.3), with no CSS order flip.
+    expect(collapse.compareDocumentPosition(quick) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(collapse.className).not.toContain("order-");
+    const pausedBanner = screen.getByRole("status");
+    expect(pausedBanner.className).toContain("border-b");
+    expect(pausedBanner.className).toContain("border-hairline");
+  });
 });
