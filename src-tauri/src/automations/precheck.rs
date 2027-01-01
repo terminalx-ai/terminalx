@@ -725,7 +725,7 @@ pub(crate) fn run_now_of(app: &impl AutomationHost, automation: Automation) -> R
     Ok(run)
 }
 
-fn emit_removed(app: &impl AutomationHost, automation_id: &str, run_id: &str) {
+pub(super) fn emit_removed(app: &impl AutomationHost, automation_id: &str, run_id: &str) {
     app.sink().emit("automation_run_removed", &serde_json::json!({ "automationId": automation_id, "runId": run_id }));
 }
 

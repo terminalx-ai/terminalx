@@ -289,6 +289,24 @@ fn a_message_that_waits_is_not_queued_twice() {
 }
 
 #[test]
+fn scheduled_times_that_pass_while_a_message_waits_are_one_row() {
+    let _home = crate::store::temp_home();
+    let automation = automation("auto-1");
+    let chat = chat(std::slice::from_ref(&automation));
+    chat.person_says("Fix the build.");
+    let first = run_now(&chat, &automation);
+    let passed = || automation_store::list_runs(&automation.id).unwrap().into_iter().filter(|run| run.error.as_deref() == Some(STILL_WAITING)).map(|run| run.repeat_count).collect::<Vec<_>>();
+    for times in 1..=3 {
+        let counted = dispatch(&chat, &automation.id, AutomationTrigger::Scheduled, None).unwrap();
+        assert_eq!((passed(), counted.repeat_count), (vec![times], times));
+    }
+    // What a person started is not counted with them.
+    run_now(&chat, &automation);
+    assert_eq!(passed(), [1, 3]);
+    assert_eq!((now(&first).status, chat.waits()), (AutomationRunStatus::Pending, vec![PROMPT.to_string()]));
+}
+
+#[test]
 fn a_message_a_person_changes_or_takes_out_of_the_queue_still_decides_its_run() {
     let _home = crate::store::temp_home();
     let automation = automation("auto-1");

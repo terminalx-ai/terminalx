@@ -171,10 +171,9 @@ struct Fate {
 }
 
 fn fate_of(log: &Path, seq: u64) -> Fate {
-    use std::io::BufRead;
     let mut fate = Fate::default();
-    let Ok(file) = std::fs::File::open(log) else { return fate };
-    for line in std::io::BufReader::new(file).lines().map_while(std::result::Result::ok) {
+    let Ok(lines) = crate::store::log_lines(log, u64::MAX) else { return fate };
+    for line in lines {
         if !line.contains("\"promptSeq\"") { continue; }
         let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
         let payload = &event["payload"];
@@ -193,11 +192,9 @@ fn fate_of(log: &Path, seq: u64) -> Fate {
 /// The newest message of this text after `after` that the agent did not take:
 /// what a send that failed left in the chat.
 fn undelivered_since(log: &Path, after: u64, text: &str) -> Option<u64> {
-    use std::io::BufRead;
-    let file = std::fs::File::open(log).ok()?;
     let mut tried = Vec::new();
     let mut undelivered = None;
-    for line in std::io::BufReader::new(file).lines().map_while(std::result::Result::ok) {
+    for line in crate::store::log_lines(log, u64::MAX).ok()? {
         let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
         let payload = &event["payload"];
         match (payload["type"].as_str(), event["seq"].as_u64(), payload["promptSeq"].as_u64()) {
@@ -478,6 +475,24 @@ mod tests {
         store::append_line(&path, line(6, serde_json::json!({ "type": "prompt_joined", "promptSeq": 1, "intoSeq": 5 })).trim()).unwrap();
         assert!(fate_of(&path, 1).went_again);
         assert!(!fate_of(&path, 5).went_again);
+    }
+
+    #[test]
+    fn a_damaged_line_does_not_hide_that_a_message_went_again() {
+        let (_dir, path) = log(&[prompt(1, "A"), line(2, serde_json::json!({ "type": "prompt_withdrawn", "promptSeq": 1 }))]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"{\"seq\":3,\"text\":\"\xFF\n");
+        std::fs::write(&path, bytes).unwrap();
+        store::append_line(&path, prompt(4, "A").trim()).unwrap();
+        assert_eq!(undelivered_since(&path, 2, "A"), None);
+        store::append_line(&path, line(5, serde_json::json!({ "type": "prompt_withdrawn", "promptSeq": 4 })).trim()).unwrap();
+        store::append_line(&path, line(6, serde_json::json!({ "type": "prompt_joined", "promptSeq": 1, "intoSeq": 4 })).trim()).unwrap();
+        assert_eq!(undelivered_since(&path, 2, "A"), Some(4));
+        assert!(fate_of(&path, 1).went_again);
+        // Nor does a full disk: what waits to be saved counts as well.
+        assert!(!fate_of(&path, 4).went_again);
+        store::unsaved::keep(&path, line(7, serde_json::json!({ "type": "prompt_joined", "promptSeq": 4, "intoSeq": 6 })).trim(), true);
+        assert!(fate_of(&path, 4).went_again);
     }
 
     #[test]

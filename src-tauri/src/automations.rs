@@ -975,6 +975,35 @@ fn end_pending(app: &impl AutomationHost, automation_id: &str, run: AutomationRu
     Ok(run)
 }
 
+/// End a run for which there is no place yet: the message of the one before still waits. While a queue stays paused
+/// that comes again with every scheduled time, so it is one history row that counts them. What a person started keeps
+/// its own.
+fn put_by(app: &impl AutomationHost, automation: &Automation, run: AutomationRun) -> Result<AutomationRun> {
+    let id = &automation.id;
+    let before = if run.trigger == AutomationTrigger::Scheduled {
+        automation_store::list_runs(id)?.into_iter().find(|other| other.run_id != run.run_id).filter(|other| {
+            other.trigger == run.trigger && other.status == AutomationRunStatus::Cancelled && other.session_id.is_none()
+                && other.error.as_deref() == Some(continued::STILL_WAITING)
+        })
+    } else {
+        None
+    };
+    let Some(before) = before else {
+        return end_pending(app, id, run, AutomationRunStatus::Cancelled, continued::STILL_WAITING.into());
+    };
+    let now = index::now();
+    let counted = automation_store::replace_run(id, &before.run_id, |value| {
+        value.repeat_count += 1;
+        value.last_repeat_at = Some(now.clone());
+        Ok(())
+    })?;
+    automation_store::remove_run(id, &run.run_id)?;
+    precheck::emit_removed(app, id, &run.run_id);
+    emit_run(app, &counted);
+    update_summary_for_run(app, id, &counted, &now);
+    Ok(counted)
+}
+
 /// A scheduled time that passes without a run, as one history row: the same
 /// reason again counts as a repeat of the newest row (as missed runs do).
 pub(crate) fn record_skipped(app: &impl AutomationHost, automation: &Automation, scheduled_for: DateTime<Utc>, status: AutomationRunStatus, message: &str) -> Result<()> {
@@ -1367,7 +1396,7 @@ fn start_run(
     // It goes on in a conversation that is already there.
     let continues = !duty && continued::is_continued(automation);
     if continues && continued::one_waits(automation, &run)? {
-        return end_pending(app, &automation.id, run, AutomationRunStatus::Cancelled, continued::STILL_WAITING.into());
+        return put_by(app, automation, run);
     }
 
     // A duty whose bot was paused (or Bots switched off) while its session opened: why it sent nothing, or stopped.
