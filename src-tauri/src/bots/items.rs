@@ -25,9 +25,9 @@
 //! Records this build cannot read are kept as they are; unknown fields and
 //! states survive every save. Every list and log is bounded.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,90 @@ const LAUNCH_ITEMS: usize = 30;
 
 /// One change to any bot's list at a time: a read and its save are one step.
 static LOCK: Mutex<()> = Mutex::new(());
+
+/// Maximum number of per-bot `items.json` entries kept in memory so deleted bots
+/// never grow the cache without bound.
+const MAX_CACHE_ENTRIES: usize = 512;
+
+/// Metadata fingerprint from `symlink_metadata` so cache hits validate regular-file
+/// and size invariants and detect cross-process atomic renames in a single `lstat()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+struct CachedList {
+    stamp: FileStamp,
+    list: Arc<List>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct ListCache {
+    tick: u64,
+    by_path: HashMap<PathBuf, CachedList>,
+}
+
+static LIST_CACHE: LazyLock<Mutex<ListCache>> = LazyLock::new(Default::default);
+static EMPTY_LIST: LazyLock<Arc<List>> = LazyLock::new(|| Arc::new(List::default()));
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_DISK_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn invalidate_cache(path: &Path) {
+    LIST_CACHE.lock().unwrap_or_else(|error| error.into_inner()).by_path.remove(path);
+}
+
+fn insert_cache(path: PathBuf, stamp: FileStamp, list: Arc<List>) {
+    let mut cache = LIST_CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    if !cache.by_path.contains_key(&path) && cache.by_path.len() >= MAX_CACHE_ENTRIES {
+        if let Some(oldest) = cache.by_path.iter().min_by_key(|(_, entry)| entry.last_used).map(|(key, _)| key.clone()) {
+            cache.by_path.remove(&oldest);
+        }
+    }
+    cache.by_path.insert(path, CachedList { stamp, list, last_used: tick });
+}
+
+fn regular_file_stamp(path: &Path) -> Result<Option<FileStamp>> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("{} cannot be read; it is left as it is", path.display())),
+    };
+    anyhow::ensure!(meta.is_file(), "{} is not a regular file; it is left as it is", path.display());
+    anyhow::ensure!(meta.len() <= MAX_FILE_BYTES, "{} is larger than {} MB; it is left as it is", path.display(), MAX_FILE_BYTES / (1024 * 1024));
+    #[cfg(unix)]
+    let stamp = {
+        use std::os::unix::fs::MetadataExt;
+        FileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    };
+    #[cfg(not(unix))]
+    let stamp = FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    };
+    Ok(Some(stamp))
+}
 
 /// Where an item is. A state a newer build wrote is kept as [`ItemState::Other`],
 /// shown as itself and counted as open, never rewritten by another change.
@@ -384,6 +468,21 @@ fn first_number() -> u64 {
     1
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawItemFile {
+    #[serde(default = "first_version")]
+    #[allow(dead_code)]
+    version: u32,
+    #[serde(default = "first_number")]
+    #[allow(dead_code)]
+    next: u64,
+    #[serde(default)]
+    revision: u64,
+    #[serde(default)]
+    items: Vec<Box<serde_json::value::RawValue>>,
+}
+
 /// A bot's list as one read has it.
 #[derive(Debug, Clone, Default)]
 pub struct List {
@@ -395,30 +494,30 @@ pub struct List {
 
 fn folder(id: &str) -> Result<PathBuf> {
     // The id names a folder: it is checked as the bot store checks it.
-    crate::store::bots::home_dir(id)?;
-    Ok(crate::store::root()?.join(DIR).join(id))
+    let home = crate::store::bots::home_dir(id)?;
+    let root = home.parent().and_then(Path::parent).context("invalid bot home path")?;
+    Ok(root.join(DIR).join(id))
 }
 
 fn path(id: &str) -> Result<PathBuf> {
     Ok(folder(id)?.join(FILE))
 }
 
-fn read_file(id: &str) -> Result<ItemFile> {
-    let path = path(id)?;
-    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+fn read_file_at(path: &Path) -> Result<ItemFile> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
         anyhow::ensure!(meta.is_file(), "{} is not a regular file; it is left as it is", path.display());
         anyhow::ensure!(meta.len() <= MAX_FILE_BYTES, "{} is larger than {} MB; it is left as it is", path.display(), MAX_FILE_BYTES / (1024 * 1024));
     }
-    let mut file: ItemFile = crate::store::read_json(&path).with_context(|| format!("{} cannot be read; it is left as it is", path.display()))?.unwrap_or_default();
+    let mut file: ItemFile = crate::store::read_json(path).with_context(|| format!("{} cannot be read; it is left as it is", path.display()))?.unwrap_or_default();
     file.next = file.next.max(1);
     Ok(file)
 }
 
 fn split(records: Vec<Value>) -> (Vec<Item>, Vec<Value>) {
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(records.len());
     let mut unreadable = Vec::new();
     for record in records {
-        match serde_json::from_value::<Item>(record.clone()) {
+        match Item::deserialize(&record) {
             Ok(item) => items.push(item),
             Err(_) => unreadable.push(record),
         }
@@ -426,11 +525,69 @@ fn split(records: Vec<Value>) -> (Vec<Item>, Vec<Value>) {
     (items, unreadable)
 }
 
+/// Cached read of bot `id`'s work items, validated by `FileStamp` so unchanged
+/// polling reads avoid disk I/O, JSON parsing, and full vector clones while
+/// observing writes and external atomic replacements immediately.
+pub(crate) fn read_cached(id: &str) -> Result<Arc<List>> {
+    let path = path(id)?;
+    let current_stamp = match regular_file_stamp(&path) {
+        Ok(Some(stamp)) => stamp,
+        Ok(None) => {
+            invalidate_cache(&path);
+            return Ok(Arc::clone(&EMPTY_LIST));
+        }
+        Err(error) => {
+            invalidate_cache(&path);
+            return Err(error);
+        }
+    };
+    {
+        let mut cache = LIST_CACHE.lock().unwrap_or_else(|error| error.into_inner());
+        let hit = cache.by_path.get(&path).is_some_and(|entry| entry.stamp == current_stamp);
+        if hit {
+            cache.tick = cache.tick.wrapping_add(1);
+            let tick = cache.tick;
+            let entry = cache.by_path.get_mut(&path).unwrap();
+            entry.last_used = tick;
+            return Ok(Arc::clone(&entry.list));
+        }
+    }
+
+    #[cfg(test)]
+    TEST_DISK_READS.with(|reads| reads.set(reads.get() + 1));
+
+    let raw: RawItemFile = match crate::store::read_json(&path).with_context(|| format!("{} cannot be read; it is left as it is", path.display())) {
+        Ok(file) => file.unwrap_or_default(),
+        Err(error) => {
+            invalidate_cache(&path);
+            return Err(error);
+        }
+    };
+    let mut items = Vec::with_capacity(raw.items.len());
+    let mut unreadable = 0usize;
+    for record in raw.items {
+        match serde_json::from_str::<Item>(record.get()) {
+            Ok(item) => items.push(item),
+            Err(_) => unreadable += 1,
+        }
+    }
+    let list = if raw.revision == 0 && items.is_empty() && unreadable == 0 {
+        Arc::clone(&EMPTY_LIST)
+    } else {
+        Arc::new(List { revision: raw.revision, items, unreadable })
+    };
+    // Only populate the cache when no concurrent write changed the file mid-read.
+    if regular_file_stamp(&path).ok().flatten() == Some(current_stamp) {
+        insert_cache(path, current_stamp, Arc::clone(&list));
+    } else {
+        invalidate_cache(&path);
+    }
+    Ok(list)
+}
+
 /// Every item of bot `id`, as saved.
 pub fn read(id: &str) -> Result<List> {
-    let file = read_file(id)?;
-    let (items, unreadable) = split(file.items);
-    Ok(List { revision: file.revision, items, unreadable: unreadable.len() })
+    Ok((*read_cached(id)?).clone())
 }
 
 /// Read, change and save bot `id`'s list as one step, and announce it. Nothing is saved when `f` fails.
@@ -465,11 +622,20 @@ fn write_limit(limit: usize) -> usize {
 fn change_within<T>(sink: Option<&dyn EventSink>, id: &str, limit: usize, f: impl FnOnce(&mut Vec<Item>, &mut u64) -> Result<T>) -> Result<T> {
     let limit = write_limit(limit);
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let before = std::fs::metadata(path(id)?).map(|meta| meta.len() as usize).unwrap_or(0);
-    let mut file = read_file(id)?;
+    let dir = folder(id)?;
+    let file_path = dir.join(FILE);
+    let before = std::fs::metadata(&file_path).map(|meta| meta.len() as usize).unwrap_or(0);
+    let mut file = match read_file_at(&file_path) {
+        Ok(file) => file,
+        Err(error) => {
+            invalidate_cache(&file_path);
+            return Err(error);
+        }
+    };
     let (mut items, unreadable) = split(std::mem::take(&mut file.items));
     let out = f(&mut items, &mut file.next)?;
     trim_closed(&mut items);
+    let unreadable_count = unreadable.len();
     file.items = items.iter().map(serde_json::to_value).collect::<Result<_, _>>()?;
     file.items.extend(unreadable);
     file.revision += 1;
@@ -483,8 +649,15 @@ fn change_within<T>(sink: Option<&dyn EventSink>, id: &str, limit: usize, f: imp
             limit.div_ceil(1024 * 1024)
         )));
     }
-    crate::store::ensure_dir(folder(id)?)?;
-    crate::store::write_atomic(&path(id)?, &bytes)?;
+    crate::store::ensure_dir(dir)?;
+    if let Err(error) = crate::store::write_atomic(&file_path, &bytes) {
+        invalidate_cache(&file_path);
+        return Err(error);
+    }
+    match regular_file_stamp(&file_path) {
+        Ok(Some(stamp)) => insert_cache(file_path, stamp, Arc::new(List { revision: file.revision, items, unreadable: unreadable_count })),
+        Ok(None) | Err(_) => invalidate_cache(&file_path),
+    }
     if let Some(sink) = sink {
         sink.emit(EVENT, &json!({"botId": id, "revision": file.revision}));
     }
@@ -509,7 +682,9 @@ fn trim_closed(items: &mut Vec<Item>) {
 /// Move a deleted bot's list to the trash, beside its home. Nothing to move is not a failure.
 pub fn trash(id: &str) -> Result<()> {
     let from = folder(id)?;
+    let file_path = from.join(FILE);
     if !from.is_dir() {
+        invalidate_cache(&file_path);
         return Ok(());
     }
     let trash = crate::store::ensure_dir(crate::store::root()?.join("trash").join(DIR))?;
@@ -519,7 +694,9 @@ pub fn trash(id: &str) -> Result<()> {
         target = trash.join(format!("{id}-{copy}"));
         copy += 1;
     }
-    std::fs::rename(&from, &target).with_context(|| format!("move {} to {}", from.display(), target.display()))
+    let result = std::fs::rename(&from, &target).with_context(|| format!("move {} to {}", from.display(), target.display()));
+    invalidate_cache(&file_path);
+    result
 }
 
 // ---------------------------------------------------------------- text
@@ -1219,7 +1396,7 @@ fn sessions() -> Vec<SessionEntry> {
 
 /// Bot `id`'s list, newest first, as the Home tab and the CLI show it.
 pub fn listing(id: &str) -> Result<Value> {
-    let list = read(id)?;
+    let list = read_cached(id)?;
     let sessions = sessions();
     let mut items: Vec<&Item> = list.items.iter().collect();
     items.sort_by_key(|item| std::cmp::Reverse(item.number));
@@ -1227,7 +1404,7 @@ pub fn listing(id: &str) -> Result<Value> {
 }
 
 pub fn shown(id: &str, number: u64) -> Result<Value> {
-    let list = read(id)?;
+    let list = read_cached(id)?;
     let item = list.items.iter().find(|item| item.number == number).ok_or_else(|| refused(format!("No item #{number}.")))?;
     Ok(full(item, &sessions()))
 }
@@ -1256,7 +1433,7 @@ pub fn needs_you(manager: &crate::session::SessionManager, only: Option<&std::co
     let mut errors: BTreeMap<String, String> = BTreeMap::new();
     let mut undelivered: Vec<Value> = Vec::new();
     for bot in &bots {
-        let list = match read(&bot.id) {
+        let list = match read_cached(&bot.id) {
             Ok(list) => list,
             Err(error) => {
                 log::warn!("read the work items of bot {}: {error:#}", bot.id);
@@ -1364,7 +1541,7 @@ pub fn needs_you(manager: &crate::session::SessionManager, only: Option<&std::co
 
 /// What a launch of the bot's chat is told of its list: its open items, as its own notes.
 pub fn launch_note(bot: &Bot, place: &super::memory::Place) -> Option<String> {
-    let list = match read(&bot.id) {
+    let list = match read_cached(&bot.id) {
         Ok(list) => list,
         Err(error) => {
             log::warn!("bot {}: read its work items for a launch: {error:#}", bot.id);
@@ -1419,7 +1596,7 @@ fn delivery_lock(id: &str) -> std::sync::Arc<Mutex<()>> {
 /// Send what waits for bot `id` after its home chat started (`chat::launched`). Nothing is read past the list when
 /// nothing waits.
 pub fn deliver_waiting(manager: &crate::session::SessionManager, id: &str) {
-    let waits = read(id).is_ok_and(|list| list.items.iter().any(|item| !item.undelivered.is_empty()));
+    let waits = read_cached(id).is_ok_and(|list| list.items.iter().any(|item| !item.undelivered.is_empty()));
     if waits {
         let delivery = deliver(manager, id, None);
         log::info!("bot {id}'s home chat started; its owner's waiting messages: {delivery}");
@@ -1429,7 +1606,7 @@ pub fn deliver_waiting(manager: &crate::session::SessionManager, id: &str) {
 /// The scheduler's look (`upkeep`): the owner's messages that have not reached a bot are tried again by themselves.
 /// The question they answer is closed, so without this the bot waits for an answer its owner thinks it has.
 pub(super) fn upkeep(manager: &crate::session::SessionManager, bot: &Bot, now: chrono::DateTime<chrono::Utc>) {
-    let Ok(list) = read(&bot.id) else { return };
+    let Ok(list) = read_cached(&bot.id) else { return };
     let ready = list.items.iter().any(|item| {
         super::memory::place_of(bot, item.org.as_deref()) != super::memory::Place::Bot && item.undelivered.iter().any(|message| super::upkeep::may_try(message.tries.unwrap_or(1), message.tried.as_deref(), now))
     });
@@ -1519,7 +1696,7 @@ pub fn cli(sink: &dyn EventSink, bot: &Bot, session: Option<String>, place: Opti
     if let Some(place) = place {
         if !params["item"].is_null() {
             let number = number(params, "item")?;
-            let list = read(&bot.id)?;
+            let list = read_cached(&bot.id)?;
             if !list.items.iter().any(|item| item.number == number && in_place(bot, item, place)) {
                 return Err(refused(format!("No item #{number} on your list here: this conversation works in {}, and sees only that place's work.", place_label(place))));
             }
@@ -1660,7 +1837,7 @@ fn deliver(manager: &crate::session::SessionManager, id: &str, newest: Option<&s
     }
     let Ok(Some(bot)) = crate::store::bots::get(id) else { return json!({"sent": false, "kept": true, "error": "The bot could not be read, so this waits."}) };
     // Each message goes to a chat in its item's place (PRO-483).
-    let waiting: Vec<(String, u64, String, String, super::memory::Place)> = match read(id) {
+    let waiting: Vec<(String, u64, String, String, super::memory::Place)> = match read_cached(id) {
         Ok(list) => {
             let mut waiting: Vec<_> = list
                 .items
@@ -1761,7 +1938,7 @@ pub fn give(manager: &crate::session::SessionManager, bot: &Bot, title: &str, su
 /// Send what waits, then answer with the item as it now is and how the newest message fared.
 fn act(manager: &crate::session::SessionManager, id: &str, number: u64, newest: Option<String>) -> Value {
     let delivery = deliver(manager, id, newest.as_deref());
-    let item = read(id).ok().and_then(|list| list.items.into_iter().find(|item| item.number == number));
+    let item = read_cached(id).ok().and_then(|list| list.items.iter().find(|item| item.number == number).cloned());
     json!({"item": item.map(|item| full(&item, &sessions())), "delivery": delivery})
 }
 
@@ -1817,7 +1994,7 @@ fn owner_call(manager: &crate::session::SessionManager, operation: &str, params:
         _ => {
             // Stop this item: its sessions stop, then it is dropped. Only the bot's own sessions are linked.
             let number = number(params, "number")?;
-            let list = read(&bot.id)?;
+            let list = read_cached(&bot.id)?;
             let item = list.items.iter().find(|item| item.number == number).ok_or_else(|| refused(format!("No item #{number}.")))?;
             refuse_closed(item)?;
             let mut stopped = Vec::new();

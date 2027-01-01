@@ -37,9 +37,9 @@
 //! bot's home. Records this build cannot read are kept as they are; unknown
 //! fields and states survive every save.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,89 @@ const LAUNCH_HANDOFFS: usize = 20;
 static LOCK: Mutex<()> = Mutex::new(());
 /// One start of a waiting hand-off at a time, so a resume and a launch do not both make its chat.
 static STARTING: Mutex<()> = Mutex::new(());
+
+/// Maximum number of `bot-handoffs.json` store roots kept in memory (multi-home safe).
+const MAX_CACHE_ENTRIES: usize = 64;
+
+/// Metadata fingerprint from `symlink_metadata` so cache hits validate regular-file
+/// and size invariants and detect cross-process atomic renames in a single `lstat()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+struct CachedStore {
+    stamp: FileStamp,
+    store: Arc<Store>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct StoreCache {
+    tick: u64,
+    by_path: HashMap<PathBuf, CachedStore>,
+}
+
+static STORE_CACHE: LazyLock<Mutex<StoreCache>> = LazyLock::new(Default::default);
+static EMPTY_STORE: LazyLock<Arc<Store>> = LazyLock::new(|| Arc::new(Store { next: 1, ..Store::default() }));
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_DISK_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn invalidate_cache(path: &Path) {
+    STORE_CACHE.lock().unwrap_or_else(|error| error.into_inner()).by_path.remove(path);
+}
+
+fn insert_cache(path: PathBuf, stamp: FileStamp, store: Arc<Store>) {
+    let mut cache = STORE_CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    if !cache.by_path.contains_key(&path) && cache.by_path.len() >= MAX_CACHE_ENTRIES {
+        if let Some(oldest) = cache.by_path.iter().min_by_key(|(_, entry)| entry.last_used).map(|(key, _)| key.clone()) {
+            cache.by_path.remove(&oldest);
+        }
+    }
+    cache.by_path.insert(path, CachedStore { stamp, store, last_used: tick });
+}
+
+fn regular_file_stamp(path: &Path) -> Result<Option<FileStamp>> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("{} cannot be read; it is left as it is", path.display())),
+    };
+    anyhow::ensure!(meta.is_file(), "{} is not a regular file; it is left as it is", path.display());
+    anyhow::ensure!(meta.len() <= MAX_FILE_BYTES, "{} is larger than {} MB; it is left as it is", path.display(), MAX_FILE_BYTES / (1024 * 1024));
+    #[cfg(unix)]
+    let stamp = {
+        use std::os::unix::fs::MetadataExt;
+        FileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    };
+    #[cfg(not(unix))]
+    let stamp = FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    };
+    Ok(Some(stamp))
+}
 
 /// Where a hand-off is. A state a newer build wrote is kept as [`HandoffState::Other`], shown as itself and counted as open.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -323,6 +406,22 @@ fn first() -> u64 {
     1
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawHandoffFile {
+    #[serde(default = "one")]
+    #[allow(dead_code)]
+    version: u32,
+    #[serde(default = "first")]
+    next: u64,
+    #[serde(default)]
+    revision: u64,
+    #[serde(default)]
+    handoffs: Vec<Box<serde_json::value::RawValue>>,
+    #[serde(default)]
+    messages: Vec<Box<serde_json::value::RawValue>>,
+}
+
 /// The readable records, as one read has them.
 #[derive(Debug, Default, Clone)]
 pub struct Store {
@@ -340,22 +439,21 @@ fn path() -> Result<PathBuf> {
     Ok(crate::store::root()?.join(FILE))
 }
 
-fn read_file() -> Result<HandoffFile> {
-    let path = path()?;
-    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+fn read_file_at(path: &Path) -> Result<HandoffFile> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
         anyhow::ensure!(meta.is_file(), "{} is not a regular file; it is left as it is", path.display());
         anyhow::ensure!(meta.len() <= MAX_FILE_BYTES, "{} is larger than {} MB; it is left as it is", path.display(), MAX_FILE_BYTES / (1024 * 1024));
     }
-    let mut file: HandoffFile = crate::store::read_json(&path).with_context(|| format!("{} cannot be read; it is left as it is", path.display()))?.unwrap_or_default();
+    let mut file: HandoffFile = crate::store::read_json(path).with_context(|| format!("{} cannot be read; it is left as it is", path.display()))?.unwrap_or_default();
     file.next = file.next.max(1);
     Ok(file)
 }
 
 fn split<T: serde::de::DeserializeOwned>(records: Vec<Value>) -> (Vec<T>, Vec<Value>) {
-    let mut known = Vec::new();
+    let mut known = Vec::with_capacity(records.len());
     let mut unreadable = Vec::new();
     for record in records {
-        match serde_json::from_value::<T>(record.clone()) {
+        match T::deserialize(&record) {
             Ok(value) => known.push(value),
             Err(_) => unreadable.push(record),
         }
@@ -363,11 +461,78 @@ fn split<T: serde::de::DeserializeOwned>(records: Vec<Value>) -> (Vec<T>, Vec<Va
     (known, unreadable)
 }
 
+/// Cached read of `bot-handoffs.json`, validated by `FileStamp` so unchanged
+/// reads avoid disk I/O, JSON parsing, and full vector clones while observing
+/// writes and external atomic replacements immediately.
+pub(crate) fn read_cached() -> Result<Arc<Store>> {
+    let path = path()?;
+    let current_stamp = match regular_file_stamp(&path) {
+        Ok(Some(stamp)) => stamp,
+        Ok(None) => {
+            invalidate_cache(&path);
+            return Ok(Arc::clone(&EMPTY_STORE));
+        }
+        Err(error) => {
+            invalidate_cache(&path);
+            return Err(error);
+        }
+    };
+    {
+        let mut cache = STORE_CACHE.lock().unwrap_or_else(|error| error.into_inner());
+        let hit = cache.by_path.get(&path).is_some_and(|entry| entry.stamp == current_stamp);
+        if hit {
+            cache.tick = cache.tick.wrapping_add(1);
+            let tick = cache.tick;
+            let entry = cache.by_path.get_mut(&path).unwrap();
+            entry.last_used = tick;
+            return Ok(Arc::clone(&entry.store));
+        }
+    }
+
+    #[cfg(test)]
+    TEST_DISK_READS.with(|reads| reads.set(reads.get() + 1));
+
+    let raw: RawHandoffFile = match crate::store::read_json(&path).with_context(|| format!("{} cannot be read; it is left as it is", path.display())) {
+        Ok(file) => file.unwrap_or_default(),
+        Err(error) => {
+            invalidate_cache(&path);
+            return Err(error);
+        }
+    };
+    let next = raw.next.max(1);
+    let mut handoffs = Vec::with_capacity(raw.handoffs.len());
+    let mut unreadable_handoffs = 0usize;
+    for record in raw.handoffs {
+        match serde_json::from_str::<Handoff>(record.get()) {
+            Ok(handoff) => handoffs.push(handoff),
+            Err(_) => unreadable_handoffs += 1,
+        }
+    }
+    let mut messages = Vec::with_capacity(raw.messages.len());
+    let mut unreadable_messages = 0usize;
+    for record in raw.messages {
+        match serde_json::from_str::<Message>(record.get()) {
+            Ok(message) => messages.push(message),
+            Err(_) => unreadable_messages += 1,
+        }
+    }
+    let unreadable = unreadable_handoffs + unreadable_messages;
+    let store = if raw.revision == 0 && next == 1 && handoffs.is_empty() && messages.is_empty() && unreadable == 0 {
+        Arc::clone(&EMPTY_STORE)
+    } else {
+        Arc::new(Store { revision: raw.revision, next, handoffs, messages, unreadable, unreadable_handoffs })
+    };
+    // Only populate the cache when no concurrent write changed the file mid-read.
+    if regular_file_stamp(&path).ok().flatten() == Some(current_stamp) {
+        insert_cache(path, current_stamp, Arc::clone(&store));
+    } else {
+        invalidate_cache(&path);
+    }
+    Ok(store)
+}
+
 pub fn read() -> Result<Store> {
-    let file = read_file()?;
-    let (handoffs, lost_handoffs) = split::<Handoff>(file.handoffs);
-    let (messages, lost_messages) = split::<Message>(file.messages);
-    Ok(Store { revision: file.revision, next: file.next, handoffs, messages, unreadable: lost_handoffs.len() + lost_messages.len(), unreadable_handoffs: lost_handoffs.len() })
+    Ok((*read_cached()?).clone())
 }
 
 #[cfg(test)]
@@ -391,9 +556,17 @@ fn change<T>(sink: Option<&dyn EventSink>, limit: usize, f: impl FnOnce(&mut Sto
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let path = path()?;
     let before = std::fs::metadata(&path).map(|meta| meta.len() as usize).unwrap_or(0);
-    let mut file = read_file()?;
+    let mut file = match read_file_at(&path) {
+        Ok(file) => file,
+        Err(error) => {
+            invalidate_cache(&path);
+            return Err(error);
+        }
+    };
     let (handoffs, lost_handoffs) = split::<Handoff>(std::mem::take(&mut file.handoffs));
     let (messages, lost_messages) = split::<Message>(std::mem::take(&mut file.messages));
+    let unreadable_handoffs = lost_handoffs.len();
+    let unreadable = unreadable_handoffs + lost_messages.len();
     let mut store = Store { revision: file.revision, next: file.next, handoffs, messages, unreadable: 0, unreadable_handoffs: 0 };
     let out = f(&mut store)?;
     trim(&mut store);
@@ -423,7 +596,18 @@ fn change<T>(sink: Option<&dyn EventSink>, limit: usize, f: impl FnOnce(&mut Sto
             bytes.len().div_ceil(1024 * 1024)
         )));
     }
-    crate::store::write_atomic(&path, &bytes)?;
+    if let Err(error) = crate::store::write_atomic(&path, &bytes) {
+        invalidate_cache(&path);
+        return Err(error);
+    }
+    store.revision = file.revision;
+    store.next = file.next.max(1);
+    store.unreadable = unreadable;
+    store.unreadable_handoffs = unreadable_handoffs;
+    match regular_file_stamp(&path) {
+        Ok(Some(stamp)) => insert_cache(path, stamp, Arc::new(store)),
+        Ok(None) | Err(_) => invalidate_cache(&path),
+    }
     if let Some(sink) = sink {
         sink.emit(EVENT, &json!({"revision": file.revision}));
     }
@@ -1034,7 +1218,7 @@ fn work_key(title: &str) -> String {
 
 /// A failed hand-off handed again, at most [`MAX_RETRIES`] times. Only its sender retries it.
 pub fn retry(manager: &SessionManager, from: &Bot, session: Option<String>, number: u64) -> Result<Handoff> {
-    let store = read()?;
+    let store = read_cached()?;
     let failed = store.handoffs.iter().find(|handoff| handoff.number == number).ok_or_else(|| refused(format!("No hand-off {number}.")))?;
     if failed.from != from.id || failed.by == OWNER {
         return Err(refused(format!("Hand-off {number} is not one {} handed: only its sender retries it.", from.name)));
@@ -1142,7 +1326,7 @@ pub fn hand_item(manager: &SessionManager, from: &Bot, number: u64, to: &Bot, no
     }
     let note = text("Your note", note, TEXT_CHARS)?;
     let due = if due.trim().is_empty() { String::new() } else { one_line("When the answer is due", due, DUE_CHARS)? };
-    let list = super::items::read(&from.id)?;
+    let list = super::items::read_cached(&from.id)?;
     let item = list.items.iter().find(|item| item.number == number).ok_or_else(|| refused(format!("No item #{number}.")))?;
     if item.state.closed() {
         return Err(refused(format!("Item #{number} is {}: reopen it before handing it on.", item.state.as_str())));
@@ -1286,7 +1470,7 @@ pub fn work_sessions(handoff: &Handoff) -> Vec<SessionEntry> {
     let mut found = Vec::new();
     let mut sessions: Vec<String> = handoff.to_session.iter().cloned().collect();
     if let Some(number) = handoff.item {
-        if let Ok(list) = super::items::read(&handoff.to) {
+        if let Ok(list) = super::items::read_cached(&handoff.to) {
             if let Some(item) = list.items.iter().find(|item| item.number == number) {
                 sessions.extend(item.links.iter().filter(|link| link.kind == "session").map(|link| link.target.clone()));
             }
@@ -1314,12 +1498,12 @@ pub fn work_sessions(handoff: &Handoff) -> Vec<SessionEntry> {
 /// send what waits for it. The hand-off as it is then.
 fn start_and_deliver(manager: &SessionManager, number: u64, line: &str) -> Option<Handoff> {
     let started = start(manager, number);
-    let handoff = read().ok()?.handoffs.into_iter().find(|handoff| handoff.number == number)?;
+    let handoff = read_cached().ok()?.handoffs.iter().find(|handoff| handoff.number == number).cloned()?;
     status_lines(manager, &handoff, "handed", line);
     if started {
         deliver(manager, &handoff.to);
     }
-    read().ok()?.handoffs.into_iter().find(|handoff| handoff.number == number)
+    read_cached().ok()?.handoffs.iter().find(|handoff| handoff.number == number).cloned()
 }
 
 /// Give a waiting hand-off its chat and its item, and its message its text: it is worked on from now. A paused bot's
@@ -1511,7 +1695,7 @@ fn work_place(handoff: &Handoff, from: &Bot) -> Option<String> {
     use super::memory::{place_of, working_place, Place};
     let place = match (handoff.from_item, handoff.from_session.as_deref()) {
         (Some(number), _) => {
-            let org = super::items::read(&from.id).ok().and_then(|list| list.items.into_iter().find(|item| item.number == number)).and_then(|item| item.org);
+            let org = super::items::read_cached(&from.id).ok().and_then(|list| list.items.iter().find(|item| item.number == number).and_then(|item| item.org.clone()));
             place_of(from, org.as_deref())
         }
         (None, Some(session)) => index::get(session).map_or(Place::Bot, |entry| chat::session_place(from, &entry)),
@@ -1544,7 +1728,7 @@ fn discard_chat(sink: &dyn EventSink, id: &str) {
 /// Start what waits for `bot` while it is not paused, as far as [`MAX_RUNNING_WORK`] lets it: tried whenever one of
 /// its chats starts, it is resumed, or another of its hand-offs closes.
 fn start_waiting(manager: &SessionManager, bot: &str) -> bool {
-    let Ok(store) = read() else { return false };
+    let Ok(store) = read_cached() else { return false };
     let waiting: Vec<u64> = store.handoffs.iter().filter(|handoff| handoff.state == HandoffState::Waiting && handoff.to == bot).map(|handoff| handoff.number).collect();
     let mut any = false;
     for number in waiting {
@@ -1601,7 +1785,7 @@ pub fn resumed(manager: &SessionManager, bot: Option<&str>) {
     if !super::enabled() {
         return;
     }
-    let Ok(store) = read() else { return };
+    let Ok(store) = read_cached() else { return };
     let waiting: Vec<(u64, String)> = store.handoffs.iter().filter(|handoff| handoff.state == HandoffState::Waiting && bot.is_none_or(|bot| handoff.to == bot)).map(|handoff| (handoff.number, handoff.to.clone())).collect();
     for (number, _) in &waiting {
         start(manager, *number);
@@ -1719,7 +1903,7 @@ fn deliver_as(manager: &SessionManager, id: &str, with_held: bool) -> Value {
         Ok(None) => return json!({"sent": 0, "error": "the bot is no longer here"}),
         Err(error) => return json!({"sent": 0, "error": format!("{error:#}")}),
     };
-    let store = match read() {
+    let store = match read_cached() {
         Ok(store) => store,
         Err(error) => return json!({"sent": 0, "error": format!("{error:#}")}),
     };
@@ -1839,7 +2023,7 @@ fn deliver_as(manager: &SessionManager, id: &str, with_held: bool) -> Value {
             });
         }
     }
-    let held_now = read().map(|store| store.messages.iter().filter(|message| message.to == id && held(message)).count()).unwrap_or(0);
+    let held_now = read_cached().map(|store| store.messages.iter().filter(|message| message.to == id && held(message)).count()).unwrap_or(0);
     match failure {
         Some((_, error)) => json!({"sent": sent.len(), "error": error, "held": held_now}),
         None => json!({"sent": sent.len(), "held": held_now}),
@@ -1866,7 +2050,7 @@ pub fn resend(manager: &SessionManager, id: &str) -> Result<Value> {
 pub fn deliver_waiting(manager: &SessionManager, id: &str) {
     // A hand-off left waiting for this bot while it is not paused starts now.
     start_waiting(manager, id);
-    let waits = read().is_ok_and(|store| store.messages.iter().any(|message| message.pending && message.to == id));
+    let waits = read_cached().is_ok_and(|store| store.messages.iter().any(|message| message.pending && message.to == id));
     if waits {
         let delivery = deliver_as(manager, id, true);
         log::info!("a chat of bot {id} started; what other bots sent it: {delivery}");
@@ -1921,7 +2105,7 @@ fn passed(at: Option<&str>, long: chrono::TimeDelta, now: chrono::DateTime<chron
 /// off fails, one that waits starts, a message that waits is sent, and one whose bot stopped without answering is
 /// brought to an end. Nothing is written when there is nothing to do.
 pub(super) fn upkeep(manager: &SessionManager, bots: &[Bot], now: chrono::DateTime<chrono::Utc>) {
-    let Ok(store) = read() else { return };
+    let Ok(store) = read_cached() else { return };
     let here = |id: &str| bots.iter().any(|bot| bot.id == id);
     for handoff in store.handoffs.iter().filter(|handoff| handoff.state == HandoffState::Working && handoff.to_session.is_none() && passed(handoff.started.as_deref(), START_CUT_OFF, now)) {
         fail_cut_off(manager, handoff.number);
@@ -1983,8 +2167,17 @@ fn fail_cut_off(manager: &SessionManager, number: u64) {
 /// Whether the work of `handoff` waits for something that will bring its bot back: its owner's answer, a time or a
 /// report it set on the item, a hand-off it gave from there, a session it started that is at work, or a run it leads.
 fn waits_on_something(manager: &SessionManager, store: &Store, handoff: &Handoff, chat_id: &str) -> bool {
-    let item = handoff.item.and_then(|number| super::items::read(&handoff.to).ok()?.items.into_iter().find(|item| item.number == number));
-    let on_item = item.is_some_and(|item| item.question.is_some() || item.check_back.is_some() || item.snoozed_until.is_some() || item.state == super::items::ItemState::Waiting);
+    let on_item = handoff.item.is_some_and(|number| {
+        super::items::read_cached(&handoff.to)
+            .ok()
+            .and_then(|list| {
+                list.items
+                    .iter()
+                    .find(|item| item.number == number)
+                    .map(|item| item.question.is_some() || item.check_back.is_some() || item.snoozed_until.is_some() || item.state == super::items::ItemState::Waiting)
+            })
+            .unwrap_or(false)
+    });
     on_item
         || store.handoffs.iter().any(|other| other.from_session.as_deref() == Some(chat_id) && !other.state.closed())
         || crate::orchestration::store::list().unwrap_or_default().iter().any(|run| run.lead.session_id == chat_id && !run.state.ended())
@@ -2065,7 +2258,7 @@ fn remind(manager: &SessionManager, handoff: &Handoff, from: &Bot) {
 pub fn chat_deleted(manager: &SessionManager, entry: &SessionEntry) {
     let Some(bot) = chat::acting_bot(entry) else { return };
     let open_here = |handoff: &Handoff| handoff.to == bot && handoff.to_session.as_deref() == Some(entry.id.as_str()) && !handoff.state.closed();
-    if !read().is_ok_and(|store| store.handoffs.iter().any(open_here)) {
+    if !read_cached().is_ok_and(|store| store.handoffs.iter().any(open_here)) {
         return;
     }
     let sink = manager.sink();
@@ -2112,7 +2305,7 @@ pub fn chat_deleted(manager: &SessionManager, entry: &SessionEntry) {
 
 /// Before bot `id` is deleted: the work other bots do on hand-offs it gave them stops.
 pub fn before_delete(manager: &SessionManager, id: &str) {
-    let Ok(store) = read() else { return };
+    let Ok(store) = read_cached() else { return };
     for handoff in store.handoffs.iter().filter(|handoff| handoff.from == id && handoff.to != id && !handoff.state.closed()) {
         stop_work(manager, handoff);
     }
@@ -2183,13 +2376,13 @@ pub fn deliver_waiting_all(manager: &SessionManager) {
     if !super::enabled() {
         return;
     }
-    let Ok(store) = read() else { return };
+    let Ok(store) = read_cached() else { return };
     // A delete closes the hand-offs of the bot gone: room is made for what waited for the bots they went to.
     let waiting: BTreeSet<String> = store.handoffs.iter().filter(|handoff| handoff.state == HandoffState::Waiting).map(|handoff| handoff.to.clone()).collect();
     for id in &waiting {
         start_waiting(manager, id);
     }
-    let Ok(store) = read() else { return };
+    let Ok(store) = read_cached() else { return };
     let mut bots: BTreeSet<String> = store.messages.iter().filter(|message| message.pending).map(|message| message.to.clone()).collect();
     bots.extend(waiting);
     for id in bots {
@@ -2213,7 +2406,7 @@ fn shown(handoff: &Handoff, store: &Store) -> Value {
 /// `unreadable` counts every record this build cannot read; `unreadableHandoffs` and `unreadableMessages` say which
 /// (PRO-540). `maxDepth` and `maxRetries` are the bounds a hand-off's `depth` and `attempt` are counted against.
 pub fn listing(id: Option<&str>) -> Result<Value> {
-    let store = read()?;
+    let store = read_cached()?;
     let mut handoffs: Vec<&Handoff> = store.handoffs.iter().filter(|handoff| id.is_none_or(|id| handoff.from == id || handoff.to == id)).collect();
     handoffs.sort_by_key(|handoff| std::cmp::Reverse(handoff.number));
     let waiting = store.messages.iter().filter(|message| message.pending && id.is_none_or(|id| message.to == id)).count();
@@ -2273,7 +2466,7 @@ pub fn launch_note(bot: &Bot, in_plan: bool) -> Option<String> {
         rules.push(format!("Chains of hand-offs stop at {MAX_DEPTH}: never hand work back to a bot that handed you open work. Your owner may stop a hand-off; one they stopped is not yours to start again."));
     }
     text.push_str(&format!("\n\n{}", rules.iter().map(|rule| format!("- {rule}")).collect::<Vec<_>>().join("\n")));
-    if let Ok(store) = read() {
+    if let Ok(store) = read_cached() {
         let open: Vec<String> = store
             .handoffs
             .iter()

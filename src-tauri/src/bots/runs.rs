@@ -159,7 +159,7 @@ pub fn plan(sink: &dyn EventSink, bot: &Bot, number: u64, run: &str, note: Optio
 /// `terminalx bots items ask-merge ITEM [--run RUN]`: ask the owner whether the run they asked to hear about before
 /// it merges may merge now.
 pub fn ask_merge(sink: &dyn EventSink, bot: &Bot, number: u64, run: Option<&str>, note: Option<&str>) -> Result<Item> {
-    let list = items::read(&bot.id)?;
+    let list = items::read_cached(&bot.id)?;
     let item = list.items.iter().find(|item| item.number == number).ok_or_else(|| refused(format!("No item #{number}.")))?;
     let held: Vec<&ItemRun> = item.runs.iter().filter(|entry| entry.hold_merge && entry.merge_approved.is_none()).filter(|entry| run.is_none_or(|run| entry.run.starts_with(run.trim()))).collect();
     let id = match held.as_slice() {
@@ -242,7 +242,7 @@ pub fn start_awaits_owner(run: &Run, caller_bot: Option<&str>) -> Option<u64> {
         return None;
     }
     bots_of(run, caller_bot).iter().find_map(|bot| {
-        let list = items::read(bot).ok()?;
+        let list = items::read_cached(bot).ok()?;
         list.items.iter().find(|item| item.runs.iter().any(|entry| entry.run == run.id && !chose_start(entry))).map(|item| item.number)
     })
 }
@@ -259,7 +259,7 @@ fn chose_start(entry: &ItemRun) -> bool {
 pub fn started_from_run_view(sink: &dyn EventSink, run: &str) {
     let Ok(run) = runs_store::get(run) else { return };
     for bot in bots_of(&run, None) {
-        let Ok(list) = items::read(&bot) else { continue };
+        let Ok(list) = items::read_cached(&bot) else { continue };
         if !list.items.iter().any(|item| !item.state.closed() && item.runs.iter().any(|entry| entry.run == run.id && !chose_start(entry))) {
             continue;
         }
@@ -301,7 +301,7 @@ pub fn merge_held_for(run: &Run, caller_bot: Option<&str>) -> Option<u64> {
 }
 
 pub fn merge_held(bot: &str, run: &str) -> Option<u64> {
-    let list = items::read(bot).ok()?;
+    let list = items::read_cached(bot).ok()?;
     list.items.iter().find(|item| item.runs.iter().any(|entry| entry.run == run && entry.hold_merge && entry.merge_approved.is_none())).map(|item| item.number)
 }
 
@@ -311,7 +311,7 @@ pub fn merge_held(bot: &str, run: &str) -> Option<u64> {
 /// the plan and starts the run, as the Run view's Approve does. Refused, with the answer not recorded, when it
 /// cannot start. `None` for every other answer.
 pub(super) fn before_answer(manager: &SessionManager, bot: &Bot, number: u64, chosen: &Answer, seen: Option<&str>, by_person: bool) -> Result<Option<Value>> {
-    let list = items::read(&bot.id)?;
+    let list = items::read_cached(&bot.id)?;
     let Some(item) = list.items.iter().find(|item| item.number == number) else { return Ok(None) };
     let Some(question) = item.question.as_ref().filter(|question| question.purpose == PURPOSE_START_RUN) else { return Ok(None) };
     // A question asked since is not answered by this one: `items::answer` refuses it.
@@ -404,7 +404,7 @@ pub fn answer_starts_run(params: &Value) -> bool {
     let Some(answer) = answer else { return true };
     // Only a preview: the question may change before the answer is acted on, so the binding check is made again
     // under the list's lock (`items::answer_as`, with the person's proof passed down as `bots::BY_PERSON`).
-    let Ok(list) = items::read(id) else { return true };
+    let Ok(list) = items::read_cached(id) else { return true };
     list.items.iter().find(|item| item.number == number).and_then(|item| item.question.as_ref()).is_none_or(|question| approves(question, &Answer::Choice(answer as usize)))
 }
 
@@ -638,7 +638,7 @@ pub fn check_backs_due(manager: &SessionManager, now: DateTime<Utc>) {
     }
     let Ok(bots) = super::listing().map(|listing| listing.bots) else { return };
     for bot in bots.iter().filter(|bot| bot.paused.is_none()) {
-        let Ok(list) = items::read(&bot.id) else { continue };
+        let Ok(list) = items::read_cached(&bot.id) else { continue };
         let ready: Vec<(u64, bool)> = list.items.iter().filter(|item| !item.state.closed()).filter_map(|item| item.check_back.as_ref().filter(|check_back| due(check_back, now)).map(|check_back| (item.number, check_back.missed.is_some()))).collect();
         for (number, missed) in ready {
             fire(manager, bot, number, &if missed { Why::Missed } else { Why::Time(now) });
@@ -674,7 +674,7 @@ pub fn lead_told(manager: &SessionManager, run: &Run) {
     let (manager, run, lead) = (manager.clone(), run.id.clone(), run.lead.session_id.clone());
     let spawned = std::thread::Builder::new().name("bot-check-back".into()).spawn(move || {
         let Some(bot) = index::get(&lead).ok().as_ref().and_then(chat::acting_bot).and_then(|id| super::get(&id).ok()) else { return };
-        let Ok(list) = items::read(&bot.id) else { return };
+        let Ok(list) = items::read_cached(&bot.id) else { return };
         // One set from the lead's own chat is not woken by its run, which tells that chat itself.
         let waits = |check_back: &CheckBack| check_back.on_report && (bot.paused.is_none() || check_back.session.as_deref() != Some(lead.as_str()));
         let numbers: Vec<u64> = list.items.iter().filter(|item| !item.state.closed() && item.check_back.as_ref().is_some_and(waits) && run_ids(item).contains(&run)).map(|item| item.number).collect();
@@ -740,7 +740,7 @@ pub fn reported(manager: &SessionManager, session_id: &str, tab_id: Option<&str>
     };
     let bot_entry = if bot_of == session_id { Some(entry.clone()) } else { index::get(bot_of).ok() };
     let Some(bot) = bot_entry.as_ref().and_then(chat::acting_bot).and_then(|id| super::get(&id).ok()) else { return };
-    let Ok(list) = items::read(&bot.id) else { return };
+    let Ok(list) = items::read_cached(&bot.id) else { return };
     let parent = entry.parent.as_ref().map(|parent| parent.session_id.as_str());
     let numbers: Vec<u64> = list
         .items
@@ -855,7 +855,7 @@ const TOLD_KEY: &str = "botTold";
 pub(super) fn upkeep(manager: &SessionManager, bots: &[Bot], now: DateTime<Utc>) {
     let Ok(sessions) = index::stored() else { return };
     for bot in bots {
-        let Ok(list) = items::read(&bot.id) else { continue };
+        let Ok(list) = items::read_cached(&bot.id) else { continue };
         let lost: Vec<u64> = list.items.iter().filter(|item| !item.state.closed() && nothing_will_report(manager, item, &sessions, now)).map(|item| item.number).collect();
         for number in lost {
             fire(manager, bot, number, &Why::Nothing);

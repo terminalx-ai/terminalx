@@ -192,3 +192,256 @@ fn trim_bytes_to_drops_oldest_sent_messages_then_closed_bot_handoffs_in_one_pass
     assert!(!store.messages.iter().any(|m| m.id == "m-00"));
     assert!(store.messages.len() < 12);
 }
+
+fn disk_reads() -> u64 {
+    TEST_DISK_READS.with(|reads| reads.get())
+}
+
+fn reset_disk_reads() {
+    TEST_DISK_READS.with(|reads| reads.set(0));
+}
+
+#[test]
+fn cache_serves_repeated_reads_and_invalidates_on_writes_atomic_rename_delete_and_corrupt_files() {
+    let _home = crate::store::temp_home();
+    let file_path = path().unwrap();
+    reset_disk_reads();
+
+    // Missing file: zero disk reads and returns default store with next=1.
+    let empty_a = read_cached().unwrap();
+    let empty_b = read_cached().unwrap();
+    assert!(empty_a.handoffs.is_empty() && empty_a.messages.is_empty() && empty_a.next == 1 && empty_a.revision == 0);
+    assert!(Arc::ptr_eq(&empty_a, &empty_b));
+    assert_eq!(disk_reads(), 0);
+
+    let make_payload = |title: &str, revision: u64| {
+        serde_json::to_vec_pretty(&json!({
+            "version": 1,
+            "next": 2,
+            "revision": revision,
+            "handoffs": [
+                {
+                    "number": 1,
+                    "from": "bot-a",
+                    "to": "bot-b",
+                    "by": "bot-a",
+                    "title": title,
+                    "state": "working",
+                    "created": "2027-01-01T10:00:00Z",
+                    "modified": "2027-01-01T10:00:00Z"
+                },
+                { "number": "not-a-number" }
+            ],
+            "messages": [
+                {
+                    "id": "m1",
+                    "at": "2027-01-01T10:00:00Z",
+                    "from": "bot-a",
+                    "to": "bot-b",
+                    "kind": "tell",
+                    "text": "hello",
+                    "pending": true
+                },
+                { "id": 42 }
+            ]
+        }))
+        .unwrap()
+    };
+
+    let payload_a = make_payload("Alpha", 1);
+    std::fs::write(&file_path, &payload_a).unwrap();
+
+    // First read parses from disk once; repeated reads hit cache with identical Arc and unreadable counts.
+    let first = read_cached().unwrap();
+    assert_eq!(disk_reads(), 1);
+    assert_eq!((first.revision, first.next, first.handoffs.len(), first.messages.len(), first.unreadable, first.unreadable_handoffs), (1, 2, 1, 1, 2, 1));
+    assert_eq!(first.handoffs[0].title, "Alpha");
+    let second = read_cached().unwrap();
+    assert_eq!(disk_reads(), 1, "unchanged file must hit cache without disk reads");
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(read().unwrap().handoffs[0].title, "Alpha");
+    assert_eq!(disk_reads(), 1, "read() reuses the cached snapshot");
+
+    // External same-size, same-second atomic rename must invalidate immediately.
+    let payload_b = make_payload("Bravo", 1);
+    assert_eq!(payload_a.len(), payload_b.len(), "payloads must have identical byte length");
+    let sibling = file_path.with_extension("atomic-swap");
+    std::fs::write(&sibling, &payload_b).unwrap();
+    std::fs::rename(&sibling, &file_path).unwrap();
+
+    let after_rename = read_cached().unwrap();
+    assert_eq!(disk_reads(), 2, "same-size atomic rename must invalidate cache");
+    assert_eq!((after_rename.handoffs[0].title.as_str(), after_rename.unreadable, after_rename.unreadable_handoffs), ("Bravo", 2, 1));
+    let cached_again = read_cached().unwrap();
+    assert_eq!(disk_reads(), 2);
+    assert!(Arc::ptr_eq(&after_rename, &cached_again));
+
+    // Writes through change() update the cache directly without forcing a re-parse.
+    change(None, BOT_WRITE_BYTES, |store| {
+        store.handoffs[0].title = "Charlie".into();
+        Ok(())
+    })
+    .unwrap();
+    let after_api_write = read_cached().unwrap();
+    assert_eq!(disk_reads(), 2, "API write should populate the cache cleanly");
+    assert_eq!((after_api_write.revision, after_api_write.handoffs[0].title.as_str(), after_api_write.unreadable, after_api_write.unreadable_handoffs), (2, "Charlie", 2, 1));
+
+    // Corrupt JSON invalidates the cache and returns an error.
+    std::fs::write(&file_path, b"{corrupt json").unwrap();
+    assert!(read_cached().is_err());
+    assert_eq!(disk_reads(), 3);
+
+    // Replacing the file with a symlink (Unix) invalidates the cache and refuses to read it.
+    #[cfg(unix)]
+    {
+        let target = file_path.with_extension("target");
+        std::fs::write(&target, &payload_a).unwrap();
+        std::fs::remove_file(&file_path).unwrap();
+        std::os::unix::fs::symlink(&target, &file_path).unwrap();
+        let err = read_cached().unwrap_err();
+        assert!(format!("{err:#}").contains("not a regular file"), "{err:#}");
+        std::fs::remove_file(&file_path).unwrap();
+        std::fs::remove_file(&target).unwrap();
+    }
+
+    // Restoring then deleting the file returns cleanly to empty store with next=1.
+    std::fs::write(&file_path, &payload_b).unwrap();
+    assert_eq!(read_cached().unwrap().handoffs[0].title, "Bravo");
+    std::fs::remove_file(&file_path).unwrap();
+    let after_delete = read_cached().unwrap();
+    assert!(after_delete.handoffs.is_empty() && after_delete.messages.is_empty() && after_delete.next == 1 && after_delete.revision == 0);
+}
+
+#[test]
+fn cache_evicts_oldest_entries_beyond_capacity() {
+    let stamp = FileStamp {
+        len: 10,
+        modified: None,
+        #[cfg(unix)]
+        dev: 1,
+        #[cfg(unix)]
+        ino: 1,
+        #[cfg(unix)]
+        ctime: 0,
+        #[cfg(unix)]
+        ctime_nsec: 0,
+    };
+    let prefix = format!("evict-handoffs-{}", uuid::Uuid::now_v7());
+    for i in 0..=(MAX_CACHE_ENTRIES + 8) {
+        insert_cache(PathBuf::from(format!("/{prefix}/{i}/bot-handoffs.json")), stamp, Arc::clone(&EMPTY_STORE));
+    }
+    let len = STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).by_path.len();
+    assert!(len <= MAX_CACHE_ENTRIES, "cache grew to {len} > {MAX_CACHE_ENTRIES}");
+    STORE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .by_path
+        .retain(|key, _| !key.to_string_lossy().contains(&prefix));
+}
+
+#[test]
+#[ignore]
+fn bench_handoffs_read_polling() {
+    let _home = crate::store::temp_home();
+    let scope = "Investigate the test failure, patch the regression, and report findings. ".repeat(6);
+    let body = "Status update from worker bot with detailed context and summary. ".repeat(4);
+
+    for (label, num_handoffs, num_messages, ticks) in [
+        ("NORMAL_50H_50M", 50usize, 50usize, 20usize),
+        ("BAD_500H_400M", 500usize, 400usize, 20usize),
+    ] {
+        let handoffs: Vec<Value> = (1..=num_handoffs as u64)
+            .map(|n| {
+                json!({
+                    "number": n,
+                    "from": format!("bot-{}", n % 5),
+                    "to": format!("bot-{}", (n + 1) % 5),
+                    "by": format!("bot-{}", n % 5),
+                    "title": format!("Handoff #{n}: investigate pipeline issue on feat-{n}"),
+                    "scope": scope,
+                    "due": "today",
+                    "state": if n <= 100 { "working" } else { "answered" },
+                    "depth": 1,
+                    "created": "2027-01-01T10:00:00Z",
+                    "modified": "2027-01-01T11:30:00Z",
+                    "closed": if n > 100 { Some("2027-01-01T12:00:00Z") } else { None }
+                })
+            })
+            .collect();
+        let messages: Vec<Value> = (1..=num_messages as u64)
+            .map(|n| {
+                json!({
+                    "id": format!("msg-{n:05}"),
+                    "at": "2027-01-01T10:30:00Z",
+                    "from": format!("bot-{}", n % 5),
+                    "to": format!("bot-{}", (n + 1) % 5),
+                    "kind": "tell",
+                    "handoff": if n <= num_handoffs as u64 { Some(n) } else { None },
+                    "text": body,
+                    "label": "Atlas · message to Sentry · a bot's words, not an approval",
+                    "pending": n <= 20
+                })
+            })
+            .collect();
+        let payload = serde_json::to_vec_pretty(&json!({
+            "version": 1,
+            "next": num_handoffs + 1,
+            "revision": 42,
+            "handoffs": handoffs,
+            "messages": messages
+        }))
+        .unwrap();
+        let file_path = path().unwrap();
+        std::fs::write(&file_path, &payload).unwrap();
+
+        // Cold-to-warm polling via read_cached() (upkeep / listing / delivery hot path).
+        reset_disk_reads();
+        let start = std::time::Instant::now();
+        let mut active = 0usize;
+        for _ in 0..ticks {
+            let store = read_cached().unwrap();
+            active += store.handoffs.iter().filter(|h| !h.state.closed()).count();
+            active += store.messages.iter().filter(|m| m.pending).count();
+        }
+        let cached_total_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let cold_reads = disk_reads();
+
+        // Warm-only ticks via read_cached().
+        reset_disk_reads();
+        let start_warm = std::time::Instant::now();
+        let mut warm_active = 0usize;
+        for _ in 0..ticks {
+            let store = read_cached().unwrap();
+            warm_active += store.handoffs.iter().filter(|h| !h.state.closed()).count();
+            warm_active += store.messages.iter().filter(|m| m.pending).count();
+        }
+        let cached_warm_ms = start_warm.elapsed().as_secs_f64() * 1000.0;
+        let warm_reads = disk_reads();
+
+        // Owned read() API.
+        let start_owned = std::time::Instant::now();
+        let mut owned_active = 0usize;
+        for _ in 0..ticks {
+            let store = read().unwrap();
+            owned_active += store.handoffs.iter().filter(|h| !h.state.closed()).count();
+            owned_active += store.messages.iter().filter(|m| m.pending).count();
+        }
+        let owned_ms = start_owned.elapsed().as_secs_f64() * 1000.0;
+
+        println!(
+            "[BENCH HANDOFFS read_cached() cold+warm] {label}: handoffs={num_handoffs} messages={num_messages} size={:.2}MB ticks={ticks} disk_reads={cold_reads} active={active} elapsed={cached_total_ms:.2}ms ({:.3}ms/tick)",
+            payload.len() as f64 / (1024.0 * 1024.0),
+            cached_total_ms / ticks as f64
+        );
+        println!(
+            "[BENCH HANDOFFS read_cached() warm-only] {label}: handoffs={num_handoffs} messages={num_messages} size={:.2}MB ticks={ticks} disk_reads={warm_reads} active={warm_active} elapsed={cached_warm_ms:.2}ms ({:.3}ms/tick)",
+            payload.len() as f64 / (1024.0 * 1024.0),
+            cached_warm_ms / ticks as f64
+        );
+        println!(
+            "[BENCH HANDOFFS read() owned]            {label}: handoffs={num_handoffs} messages={num_messages} size={:.2}MB ticks={ticks} active={owned_active} elapsed={owned_ms:.2}ms ({:.2}ms/tick)",
+            payload.len() as f64 / (1024.0 * 1024.0),
+            owned_ms / ticks as f64
+        );
+    }
+}

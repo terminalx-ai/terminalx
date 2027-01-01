@@ -202,8 +202,8 @@ pub fn look(manager: &SessionManager, bot: Option<&str>) -> BTreeMap<String, Sto
     bots.iter()
         .filter(|candidate| candidate.paused.is_none() && bot.is_none_or(|id| id == candidate.id))
         .map(|candidate| {
-            let items = super::items::read(&candidate.id).ok();
-            (candidate.id.clone(), now_doing(manager, candidate, &sessions, items.as_ref()))
+            let items = super::items::read_cached(&candidate.id).ok();
+            (candidate.id.clone(), now_doing(manager, candidate, &sessions, items.as_deref()))
         })
         .collect()
 }
@@ -307,7 +307,7 @@ pub fn held(manager: &SessionManager) -> Result<Value> {
     }
 
     // Hand-offs and messages waiting for a paused bot (PRO-475): they start, and are sent, on resume.
-    match super::handoffs::read() {
+    match super::handoffs::read_cached() {
         Ok(store) => {
             for handoff in store.handoffs.iter().filter(|handoff| handoff.state == super::handoffs::HandoffState::Waiting && pause_of(&handoff.to).is_some()) {
                 entries.push(json!({"kind": "kept", "source": "handoff", "botId": handoff.to, "fromId": handoff.from, "by": handoff.by, "number": handoff.number, "title": handoff.title, "at": handoff.created}));
@@ -322,7 +322,7 @@ pub fn held(manager: &SessionManager) -> Result<Value> {
     // The owner's answers, comments and work on a paused bot's items: kept, and sent on resume.
     let mut asking: BTreeMap<String, usize> = BTreeMap::new();
     for bot in &paused {
-        match super::items::read(&bot.id) {
+        match super::items::read_cached(&bot.id) {
             Ok(list) => {
                 for item in &list.items {
                     if item.state == ItemState::NeedsYou && item.question.is_some() {
