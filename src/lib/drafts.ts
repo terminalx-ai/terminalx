@@ -8,8 +8,11 @@ const drafts = new Map<string, string>();
 const revisions = new Map<string, number>();
 let nextRevision = 0;
 const listeners = new Map<string, Set<() => void>>();
+/** Where a text comes from that was not written in this window: read back from where it was kept, or told by another window. */
+export type DraftOrigin = "kept" | "told";
 /** Told of every change, e.g. to keep a cloud tab's draft with its cache. */
-const changes = new Set<(tabId: string, text: string) => void>();
+const changes = new Set<(tabId: string, text: string, from?: DraftOrigin) => void>();
+const cleared = new Set<(tabId: string) => void>();
 const injectionListeners = new Map<string, Set<() => void>>();
 
 /** Notify the active composer for `tabId` that external content (e.g. diff review comments) was injected into its draft. */
@@ -54,12 +57,12 @@ export function getDraftRevision(tabId: string): number | undefined {
   return revisions.get(tabId);
 }
 
-export function setDraft(tabId: string, text: string): number {
+export function setDraft(tabId: string, text: string, from?: DraftOrigin): number {
   const revision = ++nextRevision;
   revisions.set(tabId, revision);
   drafts.set(tabId, text);
   for (const l of listeners.get(tabId) ?? []) l();
-  for (const change of changes) change(tabId, text);
+  for (const change of changes) change(tabId, text, from);
   return revision;
 }
 
@@ -69,13 +72,20 @@ export function clearDrafts(matches: (tabId: string) => boolean) {
     if (!matches(tabId)) continue;
     drafts.delete(tabId);
     revisions.delete(tabId);
+    for (const forget of cleared) forget(tabId);
     for (const l of listeners.get(tabId) ?? []) l();
   }
 }
 
-export function subscribeDrafts(change: (tabId: string, text: string) => void): () => void {
+export function subscribeDrafts(change: (tabId: string, text: string, from?: DraftOrigin) => void): () => void {
   changes.add(change);
   return () => changes.delete(change);
+}
+
+/** Told of every chat whose draft is forgotten. */
+export function clearedDrafts(forget: (tabId: string) => void): () => void {
+  cleared.add(forget);
+  return () => cleared.delete(forget);
 }
 
 /** Views can follow several tabs without treating cache eviction as a new write. */
