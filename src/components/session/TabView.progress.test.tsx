@@ -54,7 +54,7 @@ beforeEach(async () => {
   upsertSession(session);
   await refreshHarnesses();
 });
-afterEach(() => { cleanup(); resetRunsForTests(); resetExperimentalSettingsForTests(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); resetRunsForTests(); resetExperimentalSettingsForTests(); vi.unstubAllGlobals(); });
 
 describe("the standing line over the message box", () => {
   it("says what is done and what the agent is on, once, and unfolds to the steps", async () => {
@@ -77,6 +77,17 @@ describe("the standing line over the message box", () => {
     expect(spoken()).toBe("Ended · 1 of 3 done, 2 open · Next: Mend it");
     emit(says("How is it going?"), ended);
     expect(spoken()).toMatch(/^Ended · 1 of 3 done, 2 open · Next: Mend it · Steps unchanged since /);
+  });
+
+  it("names the day of an older change, also in a chat that stays open over midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: new Date(2026, 0, 5, 14, 5) });
+    session.tabs[0].status = "completed";
+    render(view());
+    await act(async () => {});
+    emit(says("Mend it"), ...steps(...PLAN), ended, says("How is it going?"), ended);
+    expect(spoken()).toMatch(/Steps unchanged since \d/);
+    act(() => { vi.setSystemTime(new Date(2026, 0, 6, 0, 1)); vi.advanceTimersByTime(60_000); });
+    expect(spoken()).toMatch(/Steps unchanged since yesterday at \d/);
   });
 
   it("offers Continue where the agent ended with steps open, and sends it once", async () => {

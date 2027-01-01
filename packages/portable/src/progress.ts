@@ -150,12 +150,40 @@ function branchFacts(branch: ProgressInput["branch"]): string[] {
   return [`${name} ${state}`, ...(work ? [work] : [])];
 }
 
+const dayFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** The calendar day of a moment in the reader's zone, and its number, counted without one: a day with a change of the clock is a day too. */
+function dayOf(ms: number, timeZone?: string): { year: number; number: number } {
+  let formatter = dayFormatters.get(timeZone ?? "");
+  if (!formatter) dayFormatters.set(timeZone ?? "", formatter = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "numeric", day: "numeric", timeZone }));
+  const [month, day, year] = formatter.format(ms).split("/").map(Number);
+  return { year, number: Date.UTC(year, month - 1, day) / (24 * 60 * 60_000) };
+}
+
+/**
+ * The time a line that is drawn again each minute goes by. One whose work is over says only on which day something
+ * was, so it keeps the time it has until the day is over.
+ */
+export const lineTime = (before: number, ticking: boolean, now = Date.now()): number => (ticking || dayOf(before).number !== dayOf(now).number ? now : before);
+
+/** When something was, in the middle of a sentence: "14:05" on the day itself, then "yesterday at 14:05", then "2 Jan at 14:05". */
+function whenOf(iso: string | undefined, now: number, locales?: string, timeZone?: string): { time: string; day?: string; dated?: boolean } | undefined {
+  const time = messageTime(iso, locales, timeZone)?.short;
+  if (!iso || !time) return undefined;
+  const then = dayOf(Date.parse(iso), timeZone);
+  const today = dayOf(now, timeZone);
+  if (then.number >= today.number) return { time };
+  if (then.number === today.number - 1) return { time, day: "yesterday" };
+  const date = new Intl.DateTimeFormat(locales, { month: "short", day: "numeric", ...(then.year === today.year ? {} : { year: "numeric" }), timeZone });
+  return { time, day: date.format(Date.parse(iso)), dated: true };
+}
+
 /** The line, or `null` when nothing is known that the chat does not already show. */
 export function progressOf(input: ProgressInput, locales?: string, timeZone?: string): Progress | null {
   const { scope } = input;
   // The main agent's turn is over while its agents go on: the work is not.
   const phase = scope && input.agents && input.phase === "ended" ? "working" : input.phase;
-  const time = (iso?: string) => messageTime(iso, locales, timeZone)?.short;
+  const when = (iso?: string) => whenOf(iso, input.now, locales, timeZone);
   const steps = input.steps?.items ?? [];
   const facts: string[] = [];
   let count: string | undefined;
@@ -167,7 +195,10 @@ export function progressOf(input: ProgressInput, locales?: string, timeZone?: st
     next = nextOf(steps, phase);
     const changed = Date.parse(input.steps?.changedAt ?? "");
     const until = phase === "working" || phase === "waiting" ? input.now : Date.parse(input.endedAt ?? "");
-    if (steps.some(isOpen) && Number.isFinite(changed) && (input.steps?.earlier || until - changed > STEPS_OLD_MS)) unchangedSince = time(input.steps?.changedAt);
+    if (steps.some(isOpen) && Number.isFinite(changed) && (input.steps?.earlier || until - changed > STEPS_OLD_MS)) {
+      const since = when(input.steps?.changedAt);
+      unchangedSince = since && (since.day ? `${since.day} at ${since.time}` : since.time);
+    }
   } else if (input.report) {
     count = `Step ${input.report.index} of ${input.report.total}`;
     next = { label: phase === "working" || phase === "waiting" ? "Now" : "Next", title: input.report.step };
@@ -179,9 +210,9 @@ export function progressOf(input: ProgressInput, locales?: string, timeZone?: st
   if (phase === "working" && input.files) facts.push(`${plural(input.files, "file")} edited`);
   facts.push(...branchFacts(input.branch));
   if (input.tests) {
-    const at = time(input.tests.at);
+    const at = when(input.tests.at);
     const said = { passed: "Tests passed", failed: "Tests failed", ran: "Tests ran" }[input.tests.outcome];
-    facts.push(`${said}${at ? ` at ${at}` : ""}${input.tests.edited ? ", before the last edit" : ""}`);
+    facts.push(`${said}${at ? `${at.dated ? " on" : ""}${at.day ? ` ${at.day}` : ""} at ${at.time}` : ""}${input.tests.edited ? ", before the last edit" : ""}`);
   }
   if (!count && !next && !facts.length) return null;
 

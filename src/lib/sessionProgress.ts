@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { withRun, withTeam } from "@terminalx/portable/groupProgress";
-import { progressInput, progressOf, type Progress } from "@terminalx/portable/progress";
+import { lineTime, progressInput, progressOf, type Progress } from "@terminalx/portable/progress";
 import type { Transcript } from "@/lib/transcript";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useRun } from "@/lib/orchestration";
@@ -9,15 +9,16 @@ import { useSessionSwarmInfo } from "@/lib/swarmCommand";
 import { useLiveSwarmBoard, type SwarmRpcClient } from "@/lib/swarmClient";
 import type { SessionEntry, TabEntry } from "@/types/session";
 
-/** Now, moving on by the minute while `ticking`: how old the steps are is said in minutes. */
-function useMinute(ticking: boolean): number {
+/** Now, for a line on screen: moving on by the minute while `ticking`, and with the day after that. */
+function useLineTime(shown: boolean, ticking: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    if (!shown) return;
+    const look = () => setNow((before) => lineTime(before, ticking));
+    look();
+    const timer = setInterval(look, 60_000);
     return () => clearInterval(timer);
-  }, [ticking]);
+  }, [shown, ticking]);
   return now;
 }
 
@@ -44,7 +45,7 @@ export function useSessionProgress({ transcript, session, tab, working, local, e
   const runsOn = useExperimentalSettings(enabled && local)?.orchestratorRuns === true;
   const found = useRun(session.id, enabled && local && (!!session.bot || runsOn));
   const run = found?.lead && (!found.lead.tabId || found.lead.tabId === tab.id) ? found : null;
-  const now = useMinute(enabled && (working || tab.status === "waiting"));
+  const now = useLineTime(enabled, working || tab.status === "waiting");
   // A chat that was cut off waits, but until it goes on by itself it needs nobody: at work, as its row says.
   const goesOn = useGoesOnSoon(tab.status === "waiting" ? tab.goesOnAt : null);
 

@@ -189,6 +189,19 @@ describe("the standing line over the message box", () => {
     await waitFor(() => expect(line()?.textContent).toMatch(/^1 of 3 done, 2 open · unchanged since .+ · Next: Mend it$/));
   });
 
+  it("names the day of an older change, also in a chat that stays open over midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: new Date(2026, 8, 15, 14, 5) });
+    try {
+      const today = (seq: number, payload: object) => ({ ...say(seq, payload), ts: new Date(2026, 8, 15, 14, seq).toISOString() });
+      mocks.app.sessions[0].tabs[0].status = "completed";
+      mocks.app.api.tail.mockResolvedValueOnce({ events: [...plan(2).map((event) => today(event.seq, event.payload)), today(4, { type: "turn_completed", status: "ok" }), today(5, { type: "user_message", text: "How is it going?", queued: false }), today(6, { type: "turn_completed", status: "ok" })], hasMore: false });
+      await render();
+      expect(line()?.textContent).toMatch(/ · unchanged since \d/);
+      await act(async () => { vi.setSystemTime(new Date(2026, 8, 16, 0, 1)); vi.advanceTimersByTime(60_000); });
+      expect(line()?.textContent).toMatch(/ · unchanged since yesterday at \d/);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("offers Continue where the agent ended with steps open, and a second tap is the same message", async () => {
     mocks.app.sessions[0].tabs[0].status = "completed";
     mocks.app.api.deviceScope = async () => "driver";

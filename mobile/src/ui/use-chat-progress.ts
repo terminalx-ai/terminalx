@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { withRun, withTeam } from "@terminalx/portable/groupProgress";
-import { progressInput, progressOf, type Progress, type ProgressInput, type ProgressPhase } from "@terminalx/portable/progress";
+import { lineTime, progressInput, progressOf, type Progress, type ProgressInput, type ProgressPhase } from "@terminalx/portable/progress";
 import type { Transcript } from "@terminalx/portable/transcript";
 import { selectPrimarySessionRun } from "@mobile/components/swarm/swarm-format";
 import type { SessionTeam } from "@mobile/data/use-session-team";
@@ -21,9 +21,10 @@ export function useChatProgress({ transcript, tabId, phase, branch, team }: {
   const ticking = phase === "working" || phase === "waiting";
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    // By the minute while it works, and with the day after that.
+    const look = () => setNow((before) => lineTime(before, ticking));
+    look();
+    const timer = setInterval(look, 60_000);
     return () => clearInterval(timer);
   }, [ticking]);
   return useMemo(() => {
