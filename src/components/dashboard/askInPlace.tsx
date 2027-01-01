@@ -1,3 +1,4 @@
+import { tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { useEffect, useMemo } from "react";
 import { askDetail, askQuestion, isSecretQuestion, verbFor } from "@/components/chat/askCardHelpers";
 import { Button } from "@/components/ui/button";
@@ -84,7 +85,7 @@ export function openWaits(events: Parameters<typeof buildTranscript>[0], session
 /** What a session waits for by its log: nothing while that is read, or when the log does not say. */
 export function useOpenWait(session: AskingSession | null): OpenWait {
   const sessionId = session?.id ?? "";
-  const tabId = session?.tabs.find((tab) => tab.status === "waiting")?.id ?? "";
+  const tabId = session?.tabs.find((tab) => tabNeedsPerson(tab))?.id ?? "";
   const cwd = session?.cwd;
   const { events } = useTabLogEvents(sessionId, tabId);
   useEffect(() => {

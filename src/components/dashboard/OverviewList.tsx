@@ -1,3 +1,4 @@
+import { tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { useState, type ReactNode } from "react";
 import { EllipsisVertical } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
@@ -40,9 +41,9 @@ export interface EntryContext {
 
 const isLocal = (session: OverviewSession): session is SessionEntry => !("kind" in session) || (session.kind !== "cloud" && session.kind !== "machine");
 /** Its waiting tab's log is on this computer, so its question can be read and answered here. */
-const localWaiting = (entry: OverviewEntry) => (entry.session && isLocal(entry.session) && entry.session.tabs.some((tab) => tab.status === "waiting") ? entry.session : null);
+const localWaiting = (entry: OverviewEntry) => (entry.session && isLocal(entry.session) && entry.session.tabs.some((tab) => tabNeedsPerson(tab)) ? entry.session : null);
 /** A remote (paired machine / SSH host or cloud VM) session with a waiting tab. */
-const remoteWaiting = (entry: OverviewEntry): RemoteSession | null => (entry.session && !isLocal(entry.session) && entry.session.tabs.some((tab) => tab.status === "waiting") ? entry.session as RemoteSession : null);
+const remoteWaiting = (entry: OverviewEntry): RemoteSession | null => (entry.session && !isLocal(entry.session) && entry.session.tabs.some((tab) => tabNeedsPerson(tab)) ? entry.session as RemoteSession : null);
 
 function useOverviewWait(entry: OverviewEntry): { ask: OpenAsk | null; terminal: string | null; remote: RemoteSession | null } {
   const local = localWaiting(entry);
@@ -61,7 +62,7 @@ function Where({ entry, context, lead, showNeedWhere = false }: { entry: Overvie
   const branch = session ? branchFact(session) : null;
   const project = session ? context.projectName(session) : ticketRepository(ticket.ticket)?.split("/").at(-1);
   const tab = showNeedWhere && session ? waitingTabLabel(session) : null;
-  const autopilot = showNeedWhere && session && !session.tabs.some((candidate) => candidate.status === "waiting") && session.pipeline?.group === "needs" ? "Autopilot" : null;
+  const autopilot = showNeedWhere && session && !session.tabs.some((candidate) => tabNeedsPerson(candidate)) && session.pipeline?.group === "needs" ? "Autopilot" : null;
   const parts = [
     lead,
     project,

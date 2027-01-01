@@ -8,7 +8,7 @@ import { buildPaletteIndex } from "./commandPalette";
 import { peerIsLive, peerShownStatus, peerStateWords, type PeerTab } from "./sessionTabs";
 import { sidebarStatusOf } from "./sidebarView";
 import { askingFor } from "@/components/dashboard/AutopilotCard";
-import { sessionLine, stateFact } from "@/components/dashboard/sessionFacts";
+import { sessionLine, stateFact, waitingTabLabel } from "@/components/dashboard/sessionFacts";
 
 // A chat whose turn was cut off waits until it goes on by itself: every place that counts or calls the person says that
 // it works, and once its time has run out, that it needs them.
@@ -39,6 +39,26 @@ describe("a chat that goes on by itself", () => {
     expect(botDoing([make()], "b1")?.state).toBe("waiting");
     expect(startedStateLine(make())).toBe("waits for you");
     expect(askingFor(make())).toBe("Needs you");
+  });
+
+  it("is at work also where its pipeline stopped before, as any turn at work is, until its time has run out", () => {
+    const pipeline = { group: "needs", headline: { label: "Checks failed", tone: "warning" }, note: "Checks failed on the last commit.", stages: [], pr: null, checks: null, issue: null, readAt: null };
+    const said = (of: SessionEntry) => {
+      const one = { ...of, pipeline } as never;
+      return [sessionColumn(one), sidebarStatusOf(of, null, pipeline as never), sessionLine(one, { lastReply: "Goes on with the fix", waitingOn: "its next step" } as never), stateFact(one)?.label ?? null];
+    };
+    expect(said(soon())).toEqual(["working", "running", "Goes on with the fix", null]);
+    expect(said(runOut())).toEqual(["needs", "needs_attention", "its next step", null]);
+    // Its turn is over, so the stop is what there is to say.
+    expect(said(session({ turnFailed: true })).slice(0, 3)).toEqual(["needs", "needs_attention", "Checks failed on the last commit."]);
+  });
+
+  it("is not named as the tab that waits beside one that asks", () => {
+    const both = soon();
+    both.tabs = [{ ...both.tabs[0], title: "Goes on" }, { ...asks().tabs[0], id: "t2", title: "Asks" }];
+    expect(waitingTabLabel(both)).toBe("Asks");
+    both.tabs = [both.tabs[0], { ...both.tabs[1], status: "idle" }];
+    expect(waitingTabLabel(both)).toBeNull();
   });
 
   it("does not hide another tab that asks", () => {

@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { basename } from "@/lib/paths";
 import { MultiOrgPresenceFaces, OwnerProfile, PresenceFaces, TEAM_VIEWS, ownerFilterText, useTeamOverview, type OwnerFilter } from "./TeamOverview";
 import { ThisComputer } from "@/lib/platform";
@@ -300,7 +301,7 @@ export function AgentDashboard() {
       if (!id) return [];
       const theirs = legacySessions.filter((session) => (cloudOwners.get(session.id)?.userId ?? session.ownerId) === id && !session.archived);
       const activeAt = theirs.map((session) => session.lastMessageAt ?? session.modified).sort().at(-1) ?? null;
-      return [{ id, name: owners.get(id) ?? team.owners?.get(id) ?? id, you: id === localOwner, activeAt, working: theirs.some((session) => session.tabs.some((tab) => tab.status === "in_progress")) }];
+      return [{ id, name: owners.get(id) ?? team.owners?.get(id) ?? id, you: id === localOwner, activeAt, working: theirs.some((session) => session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab))) }];
     }).sort((a, b) => Number(b.you) - Number(a.you) || a.name.localeCompare(b.name));
   }, [owners, team.owners, legacySessions, cloudOwners, localOwner]);
   const legacyOrgs = JSON.stringify([...new Set(visibleCloud.filter(usesLegacyPeople).map((session) => session.orgId))].sort());
@@ -343,8 +344,8 @@ export function AgentDashboard() {
     const additions = workspace ? workspace.branchAdditions ?? workspace.additions : null;
     const deletions = workspace ? workspace.branchDeletions ?? workspace.deletions : null;
     // A tab that waits on the reader says so itself; an active turn supersedes a pipeline stop until that turn ends.
-    const waits = session.tabs.some((tab) => tab.status === "waiting");
-    const works = !waits && session.tabs.some((tab) => tab.status === "in_progress");
+    const waits = session.tabs.some((tab) => tabNeedsPerson(tab));
+    const works = !waits && session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab));
     const pipeline = waits || (works && session.pipeline?.group === "needs") ? null : session.pipeline ?? null;
     return {
       id: session.id,
