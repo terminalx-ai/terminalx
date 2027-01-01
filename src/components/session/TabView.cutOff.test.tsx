@@ -391,7 +391,7 @@ describe("a turn on this computer that a restart cut off", () => {
     waits(Date.now() + 9_500);
     await settled();
     expect(screen.getByTestId("turn-failure")).toBeTruthy();
-    expect(screen.queryAllByText(/Auto-resuming in/)).toHaveLength(1);
+    expect(screen.queryAllByText(/Goes on in/)).toHaveLength(1);
   });
 
   it("shows a usage limit's timer once too, in its warning", async () => {
@@ -404,7 +404,7 @@ describe("a turn on this computer that a restart cut off", () => {
     waits();
     await settled();
     expect(screen.getByTestId("turn-failure")).toBeTruthy();
-    expect(screen.queryAllByText(/Auto-resuming in/)).toHaveLength(1);
+    expect(screen.queryAllByText(/Goes on (at|by itself)/)).toHaveLength(1);
     expect(cards()).toEqual([0, 1, 1]);
   });
 
