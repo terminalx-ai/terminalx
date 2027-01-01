@@ -92,6 +92,78 @@ for line in sys.stdin:
     }
 }
 
+/// The numbers of two Codex agents at work, one from each way a chat starts one over pipes, and the list their runtime
+/// kept of them. The runtime was killed in the middle of their turns, which both outlive.
+fn outlived_their_runtime(world: &AgentWorld) -> (PathBuf, [u32; 2]) {
+    install_fake_codex(world);
+    std::fs::write(world.project.join("hold-turn"), b"").unwrap();
+    let mut serve = Serve::start(shell_command(world), &world.data);
+    let at_work = || {
+        let said = world.project.join("native.pid");
+        let pid = wait_until("Codex working", || std::fs::read_to_string(&said).ok()?.parse::<u32>().ok());
+        std::fs::remove_file(said).unwrap();
+        pid
+    };
+    serve.control("sessions.create", json!({
+        "project": world.project, "agent": "codex", "prompt": "a long turn", "useWorktree": false,
+        "onMain": true, "mode": "auto", "experimentalCodexStdio": true,
+    }));
+    let native = at_work();
+    serve.control("runtime.attach", json!({"protocol": 1}));
+    let session = serve.control("runtime.session.create", json!({"req": {
+        "projectPath": world.project, "useWorktree": false, "onMain": true,
+        "tab": {"harness":"codex", "transport":"structuredStdio", "permissionMode":"bypassPermissions", "model":"gpt-6-astra"}
+    }}));
+    serve.control("send", json!({"target": session["tabs"][0]["id"], "text": "another long turn"}));
+    let agents = [native, at_work()];
+    let list = world.data.join("agents-running").join(format!("{}.json", serve.child.id()));
+    serve.kill();
+    assert!(agents.into_iter().all(runs), "nobody is left, so this shows nothing");
+    (list, agents)
+}
+
+fn shell_command(world: &AgentWorld) -> std::process::Command {
+    let mut command = world.command();
+    command.env("SHELL", "/bin/sh");
+    command
+}
+
+/// Whether process `pid` runs. One that ended and that nobody took note of yet does not.
+fn runs(pid: u32) -> bool {
+    let state = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+    let state = String::from_utf8_lossy(&state.stdout);
+    !state.trim().is_empty() && !state.trim_start().starts_with('Z')
+}
+
+/// A handover keeps what runs. A runtime that was killed handed nothing over, and its agents work on with nobody
+/// listening: the next one would start a second agent in the same conversation beside them.
+#[test]
+fn the_agents_a_killed_runtime_left_are_gone_before_the_next_one_answers() {
+    let world = AgentWorld::new();
+    let began = std::time::Instant::now();
+    let (list, agents) = outlived_their_runtime(&world);
+    let _next = Serve::start(shell_command(&world), &world.data);
+    assert_eq!(agents.map(runs), [false, false]);
+    assert!(began.elapsed() < std::time::Duration::from_secs(40), "the stand-ins end by themselves after 45 seconds, so this shows nothing");
+    assert!(!list.exists(), "the list is done with");
+    // So that what goes on with the turns ends with the test.
+    std::fs::remove_file(world.project.join("hold-turn")).unwrap();
+}
+
+/// The same, but the first of the two stands for a runtime that still runs, and the second for its agent.
+#[test]
+fn the_agents_of_a_runtime_that_still_runs_are_left_alone() {
+    let world = AgentWorld::new();
+    let (path, [runtime, agent]) = outlived_their_runtime(&world);
+    let list: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let listed = |pid: u32| list["agents"].as_array().unwrap().iter().find(|agent| agent["pid"] == pid).expect("the runtime listed it").clone();
+    std::fs::write(&path, json!({"runtime": listed(runtime), "agents": [listed(agent)]}).to_string()).unwrap();
+    let _next = Serve::start(shell_command(&world), &world.data);
+    assert_eq!([runtime, agent].map(runs), [true, true]);
+    assert!(path.exists(), "its list is its own");
+    std::fs::remove_file(world.project.join("hold-turn")).unwrap();
+}
+
 /// A structured chat has no PTY or tab child PID. Its provider connection
 /// must stay with the old runtime until the current turn finishes.
 #[test]
