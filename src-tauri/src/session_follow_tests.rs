@@ -1461,6 +1461,7 @@ fn phase2_collaboration_v2_actual_shell_adoption_and_safe_reports_never_authoriz
     assert!(!rig.typed(&pane).contains("must not"));
 }
 
+#[cfg(unix)]
 #[test]
 fn user_prompt_submit_clears_screen_prompt_state_and_emits_terminal_prompt_none() {
     let rig = Rig::new(json!([agent_tab("t1", "claude", CLAUDE_ID)]));
