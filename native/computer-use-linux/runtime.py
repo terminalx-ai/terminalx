@@ -6,6 +6,7 @@ AT-SPI adapter: read one JSON operation file, execute it in the user's desktop
 session, and print one JSON response.
 """
 
+import atexit
 import base64
 import ctypes
 import json
@@ -72,6 +73,19 @@ TOP_LEVEL_ANCESTOR_ROLES = frozenset({
     "dialog",
     "alert",
 })
+GENERIC_CONTAINER_ROLES = frozenset({"panel", "filler", "unknown", "section"})
+NON_VALUE_IFACE_ROLES = frozenset({
+    "panel",
+    "filler",
+    "section",
+    "label",
+    "static",
+    "static text",
+    "text",
+    "link",
+})
+_TAB_LINE_RE = re.compile(r"^\d+ (page tab|tab item|tab)($|[ (,])", re.IGNORECASE)
+_ELEM_INDEX_RE = re.compile(r"^(\d+)")
 CLIPBOARD_COMMAND_TIMEOUT_SECONDS = 2
 CLIPBOARD_OWNER_SETTLE_SECONDS = 0.05
 CLIPBOARD_PASTE_SETTLE_SECONDS = 0.15
@@ -378,14 +392,27 @@ def assert_query_allowed(query, own_app=None):
 
 
 def assert_no_protected_active_window(own_app=None):
+    is_wayland = os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+    if not is_wayland and os.environ.get("DISPLAY"):
+        active = x11_active_window()
+        if active is not None:
+            active_pid = int(active.get("pid") or 0)
+            active_names = list(active.get("names") or [])
+            if is_own_app_identity(pid=active_pid, names=active_names, own_app=own_app):
+                raise RuntimeError("own_app_protected: keyboard input was stopped because a TerminalX window has the keyboard focus")
+            if is_blocked_app_identity(active_names):
+                label = active_names[0] if active_names else str(active_pid)
+                raise RuntimeError(f'appBlocked("{label}")')
+            return
     for app in attempt(lambda: list(desktop_apps()), []) or []:
         for _, win in windows_for(app):
             if has_state(win, Atspi.StateType.ACTIVE):
-                names = [name_of(app), name_of(win)]
+                app_name = name_of(app)
+                names = [app_name, name_of(win)]
                 if is_own_app_identity(pid=pid_of(app), names=names, own_app=own_app):
                     raise RuntimeError("own_app_protected: keyboard input was stopped because a TerminalX window has the keyboard focus")
                 if is_blocked_app_identity(names):
-                    raise RuntimeError(f'appBlocked("{name_of(app)}")')
+                    raise RuntimeError(f'appBlocked("{app_name}")')
 
 
 def app_matches(app, query):
@@ -397,8 +424,14 @@ def app_matches(app, query):
         return requested_pid is not None and pid_of(app) == requested_pid
     if needle.isdigit() and int(needle) > 0 and pid_of(app) == int(needle):
         return True
-    haystacks = [name_of(app).lower()] + [name_of(window).lower() for _, window in windows_for(app)]
-    return any(value == needle or needle in value for value in haystacks)
+    app_name = name_of(app).lower()
+    if app_name == needle or needle in app_name:
+        return True
+    for _, window in windows_for(app):
+        win_name = name_of(window).lower()
+        if win_name == needle or needle in win_name:
+            return True
+    return False
 
 
 def parse_positive_pid(value):
@@ -415,20 +448,21 @@ def find_app(query, own_app=None):
 
 
 def reject_blocked_app(app, own_app=None):
-    haystacks = [name_of(app)] + [name_of(window) for _, window in windows_for(app)]
+    app_name = name_of(app)
+    haystacks = [app_name] + [name_of(window) for _, window in windows_for(app)]
     if is_own_app_identity(pid=pid_of(app), names=haystacks, own_app=own_app):
-        raise RuntimeError(f"own_app_protected: computer use cannot observe or operate {name_of(app)}")
+        raise RuntimeError(f"own_app_protected: computer use cannot observe or operate {app_name}")
     if is_blocked_app_identity(haystacks):
-        raise RuntimeError(f'appBlocked("{name_of(app)}")')
+        raise RuntimeError(f'appBlocked("{app_name}")')
 
 
 def action_labels(node):
     labels = []
     count = int(attempt(node.get_n_actions, 0) or 0)
     for index in range(count):
-        label = str(attempt(lambda i=index: node.get_action_name(i), "") or "")
-        description = str(attempt(lambda i=index: node.get_action_description(i), "") or "")
-        value = label or description
+        value = str(attempt(lambda i=index: node.get_action_name(i), "") or "")
+        if not value:
+            value = str(attempt(lambda i=index: node.get_action_description(i), "") or "")
         if value and value not in labels:
             labels.append(value)
     return labels
@@ -492,7 +526,7 @@ def is_text_node(node):
     return bool(result) if result is not None else text_iface(node) is not None
 
 
-def string_value(node, *, is_secure=None, is_text=None):
+def string_value(node, *, is_secure=None, is_text=None, role_key=None):
     if is_secure is None:
         is_secure = is_secure_node(node)
     if is_secure:
@@ -505,6 +539,8 @@ def string_value(node, *, is_secure=None, is_text=None):
         if iface is not None and count > 0:
             value = str(attempt(lambda: Atspi.Text.get_text(iface, 0, min(count, TEXT_LIMIT)), "") or "")
             return value + ("..." if count > TEXT_LIMIT else "")
+    if role_key in NON_VALUE_IFACE_ROLES:
+        return ""
     value_iface = attempt(node.get_value_iface)
     if value_iface is not None:
         current = attempt(lambda: Atspi.Value.get_current_value(value_iface))
@@ -607,7 +643,7 @@ def selected_text_from_node(node, *, is_secure=None):
     return text
 
 
-def render_accessibility_tree_with_focus(root, window_rect, root_path, compact_browser_tabs=False):
+def render_accessibility_tree_with_focus(root, window_rect, root_path, compact_browser_tabs=False, toolkit_name=None):
     records = []
     lines = []
     truncation = {"truncated": False, "maxNodes": MAX_NODES, "maxDepth": MAX_DEPTH, "maxDepthReached": False}
@@ -618,9 +654,15 @@ def render_accessibility_tree_with_focus(root, window_rect, root_path, compact_b
     plain_text_rejected = set()
     focused_state = getattr(Atspi.StateType, "FOCUSED", None)
     selected_state = getattr(Atspi.StateType, "SELECTED", None)
+    protected_state = getattr(Atspi.StateType, "PROTECTED", None)
     focused_entry = None
     focused_text_node = None
     focused_text_secure = False
+    cached_toolkit_name = (
+        str(toolkit_name)
+        if toolkit_name is not None
+        else str(attempt(root.get_toolkit_name, "") or "")
+    )
 
     def get_entry(node):
         key = id(node)
@@ -671,13 +713,19 @@ def render_accessibility_tree_with_focus(root, window_rect, root_path, compact_b
             )
         return ancestor_secure or entry["own_secure"]
 
-    def cached_value(node, ancestor_secure=False):
+    def cached_value(node, ancestor_secure=False, role_key=None):
         if ancestor_secure:
             return "[redacted]"
         entry = get_entry(node)
         if "value" not in entry:
             secure = cached_is_secure(node, ancestor_secure=False)
-            entry["value"] = string_value(node, is_secure=secure, is_text=cached_is_text(node))
+            rk = role_key if role_key is not None else cached_role(node).lower()
+            entry["value"] = string_value(
+                node,
+                is_secure=secure,
+                is_text=cached_is_text(node),
+                role_key=rk,
+            )
         return entry["value"]
 
     def cached_actions(node):
@@ -703,12 +751,19 @@ def render_accessibility_tree_with_focus(root, window_rect, root_path, compact_b
                 focused_text_node = node
                 focused_text_secure = cached_is_secure(node, ancestor_secure=ancestor_secure)
 
-    def cached_record(node, index, path, ancestor_secure=False):
-        role = cached_role(node)
-        name = cached_name(node)
-        acc_id = cached_accessible_id(node)
+    def cached_record(node, index, path, ancestor_secure=False, *, role=None, name=None, acc_id=None, value=None, actions=None):
+        if role is None:
+            role = cached_role(node)
+        if name is None:
+            name = cached_name(node)
+        if acc_id is None:
+            acc_id = cached_accessible_id(node)
         state_set = cached_state_set(node)
         rect = relative_rect(node, window_rect)
+        if value is None:
+            value = cached_value(node, ancestor_secure=ancestor_secure, role_key=role.lower())
+        if actions is None:
+            actions = cached_actions(node)
         return {
             "index": index,
             "runtimeId": path,
@@ -716,12 +771,12 @@ def render_accessibility_tree_with_focus(root, window_rect, root_path, compact_b
             "name": name,
             "controlType": role,
             "localizedControlType": role,
-            "className": str(attempt(node.get_toolkit_name, "") or ""),
-            "value": cached_value(node, ancestor_secure=ancestor_secure),
+            "className": cached_toolkit_name,
+            "value": value,
             "isSelected": state_set_contains(state_set, selected_state),
             "nativeWindowHandle": 0,
             "frame": rect.to_json() if rect else None,
-            "actions": cached_actions(node),
+            "actions": actions,
         }
 
     def collect_text_snippets(node, limit=6, max_depth=3, ancestor_secure=False):
@@ -735,14 +790,16 @@ def render_accessibility_tree_with_focus(root, window_rect, root_path, compact_b
             observe_focus(candidate, ancestor_secure=inherited_secure)
             role = cached_role(candidate).lower()
             if role in {"label", "static", "static text", "text", "link"}:
-                for raw in (cached_name(candidate), cached_value(candidate, ancestor_secure=node_secure)):
+                for raw in (cached_name(candidate), cached_value(candidate, ancestor_secure=node_secure, role_key=role)):
                     value = " ".join(str(raw or "").split())
                     if value and value not in seen:
                         seen.add(value)
                         values.append(value[:80])
                         if len(values) >= limit:
                             return
-            next_secure = node_secure if role not in TOP_LEVEL_ANCESTOR_ROLES else inherited_secure
+            next_secure = node_secure if role not in TOP_LEVEL_ANCESTOR_ROLES else (
+                inherited_secure or state_set_contains(cached_state_set(candidate), protected_state)
+            )
             for _, child in cached_children(candidate):
                 collect(child, depth + 1, next_secure)
                 if len(values) >= limit:
@@ -758,46 +815,55 @@ def render_accessibility_tree_with_focus(root, window_rect, root_path, compact_b
         values = []
         seen = set()
         saw_text = False
+        # Distinguish intrinsic rejection (disallowed descendant / meaningful action)
+        # from relative depth-limit cutoff so ancestors are safely memoized without
+        # falsely poisoning subtrees that fit within max_depth from a closer node.
+        PT_OK = 1
+        PT_DEPTH = 0
+        PT_REJECTED = -1
 
         def visit(candidate, depth, inherited_secure):
             nonlocal saw_text
-            if depth > max_depth or id(candidate) in plain_text_rejected:
-                return False
+            if id(candidate) in plain_text_rejected:
+                return PT_REJECTED
+            if depth > max_depth:
+                return PT_DEPTH
             node_secure = cached_is_secure(candidate, ancestor_secure=inherited_secure)
             observe_focus(candidate, ancestor_secure=inherited_secure)
             role = cached_role(candidate).lower()
             if role not in allowed:
                 plain_text_rejected.add(id(candidate))
-                return False
+                return PT_REJECTED
             if meaningful_actions(cached_actions(candidate)):
                 plain_text_rejected.add(id(candidate))
-                return False
+                return PT_REJECTED
             if role in {"label", "static", "static text", "text", "link"}:
                 saw_text = True
                 if len(values) < limit:
-                    for raw in (cached_name(candidate), cached_value(candidate, ancestor_secure=node_secure)):
+                    for raw in (cached_name(candidate), cached_value(candidate, ancestor_secure=node_secure, role_key=role)):
                         value = " ".join(str(raw or "").split())
                         if value and value not in seen:
                             seen.add(value)
                             values.append(value[:80])
                             if len(values) >= limit:
                                 break
-            next_secure = node_secure if role not in TOP_LEVEL_ANCESTOR_ROLES else inherited_secure
+            next_secure = node_secure if role not in TOP_LEVEL_ANCESTOR_ROLES else (
+                inherited_secure or state_set_contains(cached_state_set(candidate), protected_state)
+            )
             for _, child in cached_children(candidate):
-                if not visit(child, depth + 1, next_secure):
-                    return False
-            return True
+                status = visit(child, depth + 1, next_secure)
+                if status == PT_REJECTED:
+                    plain_text_rejected.add(id(candidate))
+                    return PT_REJECTED
+                if status == PT_DEPTH:
+                    return PT_DEPTH
+            return PT_OK
 
-        if not visit(node, 0, ancestor_secure) or not saw_text or len(values) < 2:
+        if visit(node, 0, ancestor_secure) != PT_OK or not saw_text or len(values) < 2:
             return None
         return " ".join(values)
 
-    def should_elide(item, child_count, summary):
-        role = (item["controlType"] or "").lower()
-        has_text = bool(item["name"] or item["automationId"] or item["value"])
-        return role in {"panel", "filler", "unknown", "section"} and not has_text and not meaningful_actions(item["actions"]) and summary is None and child_count <= 1
-
-    def walk(node, depth, path, ancestor_secure=False):
+    def walk(node, depth, path, ancestor_secure=False, parent_tab_lines=None):
         if len(records) >= MAX_NODES or depth > MAX_DEPTH:
             truncation["truncated"] = True
             if depth > MAX_DEPTH:
@@ -805,23 +871,48 @@ def render_accessibility_tree_with_focus(root, window_rect, root_path, compact_b
             return
         node_secure = cached_is_secure(node, ancestor_secure=ancestor_secure)
         observe_focus(node, ancestor_secure=ancestor_secure)
-        item = cached_record(node, len(records), path, ancestor_secure=ancestor_secure)
-        role_key = (item["controlType"] or "").lower()
+        role = cached_role(node)
+        role_key = role.lower()
         child_ancestor_secure = node_secure if role_key not in TOP_LEVEL_ANCESTOR_ROLES else (
-            ancestor_secure or state_set_contains(cached_state_set(node), getattr(Atspi.StateType, "PROTECTED", None))
+            ancestor_secure or state_set_contains(cached_state_set(node), protected_state)
         )
-        filtered_actions = meaningful_actions(item["actions"])
+        name = cached_name(node)
+        acc_id = cached_accessible_id(node)
         generic_summary = None
         child_items = None
-        if role_key in {"panel", "filler", "unknown", "section"} and not item["name"] and not item["value"]:
+        actions = None
+        filtered_actions = None
+        value = None
+
+        # Elide-before-record for unnamed generic wrappers: skip extents,
+        # selected-state, and record construction when the wrapper is elided.
+        if role_key in GENERIC_CONTAINER_ROLES and not name and not node_secure:
+            actions = cached_actions(node)
+            filtered_actions = meaningful_actions(actions)
             if not filtered_actions:
-                generic_summary = collect_plain_text_summary(node, limit=8, max_depth=4, ancestor_secure=child_ancestor_secure)
-            if generic_summary is None and not item["automationId"] and not filtered_actions:
-                child_items = cached_children(node)
-                if should_elide(item, len(child_items), generic_summary):
-                    for child_index, child in child_items:
-                        walk(child, depth, path + [child_index], child_ancestor_secure)
-                    return
+                value = "" if role_key == "filler" else cached_value(node, ancestor_secure=False, role_key=role_key)
+                if not value:
+                    generic_summary = collect_plain_text_summary(node, limit=8, max_depth=4, ancestor_secure=child_ancestor_secure)
+                    if generic_summary is None and not acc_id:
+                        child_items = cached_children(node)
+                        if len(child_items) <= 1:
+                            for child_index, child in child_items:
+                                walk(child, depth, path + [child_index], child_ancestor_secure, parent_tab_lines)
+                            return
+
+        item = cached_record(
+            node,
+            len(records),
+            path,
+            ancestor_secure=ancestor_secure,
+            role=role,
+            name=name,
+            acc_id=acc_id,
+            value=value,
+            actions=actions,
+        )
+        if filtered_actions is None:
+            filtered_actions = meaningful_actions(item["actions"])
         records.append(item)
         title = item["name"] or item["automationId"] or ""
         role_label = item["localizedControlType"] or item["controlType"]
@@ -835,18 +926,23 @@ def render_accessibility_tree_with_focus(root, window_rect, root_path, compact_b
                 line += ", Text: " + sanitize_text(row_summary)
         if filtered_actions:
             line += ", Secondary Actions: " + ", ".join(display_action(action) for action in filtered_actions)
-        lines.append(("\t" * depth) + line)
+        rendered_line = ("\t" * depth) + line
+        line_index = len(lines)
+        lines.append(rendered_line)
+        if parent_tab_lines is not None and is_direct_rendered_browser_tab_line(rendered_line, depth):
+            parent_tab_lines.append(line_index)
         if generic_summary or suppress_children(role_key, title, item["value"], generic_summary):
             return
         if child_items is None:
             child_items = cached_children(node)
         child_line_start = len(lines)
+        child_tab_lines = [] if compact_browser_tabs else None
         for child_index, child in child_items:
-            walk(child, depth + 1, path + [child_index], child_ancestor_secure)
-        if compact_browser_tabs:
-            compact_rendered_browser_tabs(records, lines, child_line_start, depth + 1)
+            walk(child, depth + 1, path + [child_index], child_ancestor_secure, child_tab_lines)
+        if compact_browser_tabs and child_tab_lines and len(child_tab_lines) >= 10:
+            compact_rendered_browser_tabs(records, lines, child_line_start, depth + 1, tab_line_indexes=child_tab_lines)
 
-    walk(root, 0, root_path, False)
+    walk(root, 0, root_path, False, None)
     focused_summary_text = None
     if focused_entry is not None:
         focused_node = focused_entry["node"]
@@ -856,7 +952,7 @@ def render_accessibility_tree_with_focus(root, window_rect, root_path, compact_b
         "selectedText": (
             selected_text_from_node(
                 focused_text_node,
-                is_secure=focused_text_secure or is_secure_node(focused_text_node),
+                is_secure=focused_text_secure,
             )
             if focused_text_node is not None
             else None
@@ -875,12 +971,13 @@ def render_accessibility_tree(root, window_rect, root_path, compact_browser_tabs
     return records, lines, truncation
 
 
-def compact_rendered_browser_tabs(records, lines, start_line, depth):
-    tab_line_indexes = [
-        line_index
-        for line_index in range(start_line, len(lines))
-        if is_direct_rendered_browser_tab_line(lines[line_index], depth)
-    ]
+def compact_rendered_browser_tabs(records, lines, start_line, depth, tab_line_indexes=None):
+    if tab_line_indexes is None:
+        tab_line_indexes = [
+            line_index
+            for line_index in range(start_line, len(lines))
+            if is_direct_rendered_browser_tab_line(lines[line_index], depth)
+        ]
     if len(tab_line_indexes) < 10:
         return
     records_by_index = {int(item["index"]): item for item in records}
@@ -916,7 +1013,7 @@ def is_direct_rendered_browser_tab_line(line, depth):
     text = line[len(indent):]
     if text.startswith("\t"):
         return False
-    return re.match(r"^\d+ (page tab|tab item|tab)($|[ (,])", text, re.IGNORECASE) is not None
+    return _TAB_LINE_RE.match(text) is not None
 
 
 def is_active_rendered_browser_tab_line(line, depth, records_by_index):
@@ -950,7 +1047,7 @@ def is_browser_app(query, app):
 
 def rendered_element_index(line, depth):
     text = line[len("\t" * depth):]
-    match = re.match(r"^(\d+)", text)
+    match = _ELEM_INDEX_RE.match(text)
     return int(match.group(1)) if match else None
 
 
@@ -968,7 +1065,7 @@ def capture_png(rect):
 
 
 def png_bytes(pixbuf):
-    ok, data = pixbuf.save_to_bufferv("png", [], [])
+    ok, data = pixbuf.save_to_bufferv("png", ["compression"], ["1"])
     return bytes(data) if ok else None
 
 
@@ -1129,10 +1226,17 @@ def make_snapshot(query, include_screenshot, window_id=None, window_index=None, 
 
 
 def list_apps_response():
+    entries = []
+    for app in desktop_apps():
+        app_name = name_of(app)
+        if not app_name:
+            continue
+        entries.append((app_name.lower(), pid_of(app), app_name, app))
+    entries.sort(key=lambda item: (item[0], item[1]))
     apps = []
-    for app in sorted(desktop_apps(), key=lambda value: (name_of(value).lower(), pid_of(value))):
+    for _, app_pid, app_name, app in entries:
         if windows_for(app):
-            apps.append({"name": name_of(app), "bundleIdentifier": name_of(app), "pid": pid_of(app)})
+            apps.append({"name": app_name, "bundleIdentifier": app_name, "pid": app_pid})
     return apps
 
 
@@ -1340,10 +1444,32 @@ def _x11_window_pid_and_names(x11, display, window_id, pid_atom, wm_class_atom, 
     return pid, names
 
 
-def x11_topmost_window_at_point(screen_x, screen_y):
-    """Return topmost X11 window metadata at `(screen_x, screen_y)` or None."""
-    px = int(round(screen_x))
-    py = int(round(screen_y))
+_X11_CACHE = None
+
+
+def _close_x11_session():
+    global _X11_CACHE
+    session = _X11_CACHE
+    _X11_CACHE = None
+    if session is not None and session.get("display"):
+        try:
+            session["x11"].XCloseDisplay(session["display"])
+        except Exception:
+            pass
+
+
+atexit.register(_close_x11_session)
+
+
+def _get_x11_session():
+    """Return a cached X11 display handle and interned atoms for the current DISPLAY."""
+    global _X11_CACHE
+    display_env = os.environ.get("DISPLAY")
+    if not display_env:
+        return None
+    if _X11_CACHE is not None and _X11_CACHE.get("display_env") == display_env:
+        return _X11_CACHE
+    _close_x11_session()
     try:
         x11 = ctypes.CDLL("libX11.so.6")
         x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -1373,54 +1499,111 @@ def x11_topmost_window_at_point(screen_x, screen_y):
         display = x11.XOpenDisplay(None)
         if not display:
             return None
-        try:
-            root = x11.XDefaultRootWindow(display)
-            pid_atom = x11.XInternAtom(display, b"_NET_WM_PID", 1)
-            wm_class_atom = x11.XInternAtom(display, b"WM_CLASS", 1)
-            net_wm_name_atom = x11.XInternAtom(display, b"_NET_WM_NAME", 1)
-            wm_name_atom = x11.XInternAtom(display, b"WM_NAME", 1)
+        root = x11.XDefaultRootWindow(display)
+        _X11_CACHE = {
+            "display_env": display_env,
+            "x11": x11,
+            "display": display,
+            "root": root,
+            "pid_atom": x11.XInternAtom(display, b"_NET_WM_PID", 1),
+            "wm_class_atom": x11.XInternAtom(display, b"WM_CLASS", 1),
+            "net_wm_name_atom": x11.XInternAtom(display, b"_NET_WM_NAME", 1),
+            "wm_name_atom": x11.XInternAtom(display, b"WM_NAME", 1),
+            "active_window_atom": x11.XInternAtom(display, b"_NET_ACTIVE_WINDOW", 1),
+        }
+        return _X11_CACHE
+    except Exception:
+        return None
 
-            chain = []
-            cur_win = root
-            cur_x, cur_y = px, py
-            for _ in range(32):
-                dest_x = ctypes.c_int(0)
-                dest_y = ctypes.c_int(0)
-                child = ctypes.c_ulong(0)
-                ok = x11.XTranslateCoordinates(
-                    display, cur_win, cur_win, cur_x, cur_y,
-                    ctypes.byref(dest_x), ctypes.byref(dest_y), ctypes.byref(child),
-                )
-                if not ok or child.value == 0:
-                    break
-                chain.append(int(child.value))
-                # Translate root (px, py) into child coordinates for next descent step
-                ok_child = x11.XTranslateCoordinates(
-                    display, root, child.value, px, py,
-                    ctypes.byref(dest_x), ctypes.byref(dest_y), ctypes.byref(ctypes.c_ulong(0)),
-                )
-                if not ok_child:
-                    break
-                cur_win = child.value
-                cur_x, cur_y = dest_x.value, dest_y.value
 
-            if not chain:
-                return None
+def x11_active_window():
+    """Return active X11 window metadata via _NET_ACTIVE_WINDOW or None if unavailable."""
+    session = _get_x11_session()
+    if session is None:
+        return None
+    try:
+        x11 = session["x11"]
+        display = session["display"]
+        active_atom = session["active_window_atom"]
+        if not active_atom:
+            return None
+        fmt, count, raw = _x11_window_property_bytes(x11, display, session["root"], active_atom)
+        if fmt != 32 or count < 1 or len(raw) < ctypes.sizeof(ctypes.c_ulong):
+            return None
+        wid = int(ctypes.c_ulong.from_buffer_copy(raw[: ctypes.sizeof(ctypes.c_ulong)]).value)
+        if wid <= 0:
+            return None
+        w_pid, w_names = _x11_window_pid_and_names(
+            x11,
+            display,
+            wid,
+            session["pid_atom"],
+            session["wm_class_atom"],
+            session["net_wm_name_atom"],
+            session["wm_name_atom"],
+        )
+        if w_pid <= 0 and not w_names:
+            return None
+        return {"window_id": wid, "pid": w_pid, "names": w_names}
+    except Exception:
+        return None
 
-            collected_names = []
-            resolved_pid = 0
-            resolved_wid = chain[-1]
-            for wid in reversed(chain):
-                w_pid, w_names = _x11_window_pid_and_names(
-                    x11, display, wid, pid_atom, wm_class_atom, net_wm_name_atom, wm_name_atom
-                )
-                collected_names.extend(w_names)
-                if w_pid > 0 and resolved_pid == 0:
-                    resolved_pid = w_pid
-                    resolved_wid = wid
-            return {"window_id": resolved_wid, "pid": resolved_pid, "names": collected_names}
-        finally:
-            x11.XCloseDisplay(display)
+
+def x11_topmost_window_at_point(screen_x, screen_y):
+    """Return topmost X11 window metadata at `(screen_x, screen_y)` or None."""
+    px = int(round(screen_x))
+    py = int(round(screen_y))
+    session = _get_x11_session()
+    if session is None:
+        return None
+    try:
+        x11 = session["x11"]
+        display = session["display"]
+        root = session["root"]
+        pid_atom = session["pid_atom"]
+        wm_class_atom = session["wm_class_atom"]
+        net_wm_name_atom = session["net_wm_name_atom"]
+        wm_name_atom = session["wm_name_atom"]
+
+        chain = []
+        cur_win = root
+        cur_x, cur_y = px, py
+        for _ in range(32):
+            dest_x = ctypes.c_int(0)
+            dest_y = ctypes.c_int(0)
+            child = ctypes.c_ulong(0)
+            ok = x11.XTranslateCoordinates(
+                display, cur_win, cur_win, cur_x, cur_y,
+                ctypes.byref(dest_x), ctypes.byref(dest_y), ctypes.byref(child),
+            )
+            if not ok or child.value == 0:
+                break
+            chain.append(int(child.value))
+            # Translate root (px, py) into child coordinates for next descent step
+            ok_child = x11.XTranslateCoordinates(
+                display, root, child.value, px, py,
+                ctypes.byref(dest_x), ctypes.byref(dest_y), ctypes.byref(ctypes.c_ulong(0)),
+            )
+            if not ok_child:
+                break
+            cur_win = child.value
+            cur_x, cur_y = dest_x.value, dest_y.value
+
+        if not chain:
+            return None
+
+        collected_names = []
+        resolved_pid = 0
+        resolved_wid = chain[-1]
+        for wid in reversed(chain):
+            w_pid, w_names = _x11_window_pid_and_names(
+                x11, display, wid, pid_atom, wm_class_atom, net_wm_name_atom, wm_name_atom
+            )
+            collected_names.extend(w_names)
+            if w_pid > 0 and resolved_pid == 0:
+                resolved_pid = w_pid
+                resolved_wid = wid
+        return {"window_id": resolved_wid, "pid": resolved_pid, "names": collected_names}
     except Exception:
         return None
 
@@ -1432,28 +1615,8 @@ def verify_pointer_target(app, window, window_rect, screen_x, screen_y, own_app=
     reject_blocked_app(app, own_app=own_app)
     target_pid = pid_of(app)
 
-    # Secondary AT-SPI check: reject if an active protected/blocked window covers this point.
-    for candidate_app in attempt(lambda: list(desktop_apps()), []) or []:
-        for _, candidate_win in windows_for(candidate_app):
-            if not has_state(candidate_win, Atspi.StateType.ACTIVE):
-                continue
-            c_rect = screen_rect(candidate_win)
-            if c_rect is None:
-                continue
-            if c_rect.x <= screen_x <= c_rect.x + c_rect.width and c_rect.y <= screen_y <= c_rect.y + c_rect.height:
-                c_names = [name_of(candidate_app), name_of(candidate_win)]
-                if is_own_app_identity(pid=pid_of(candidate_app), names=c_names, own_app=own_app):
-                    raise RuntimeError("own_app_protected: pointer input stopped because a TerminalX window owns this screen coordinate")
-                if is_blocked_app_identity(c_names):
-                    raise RuntimeError(f'appBlocked("{name_of(candidate_app)}")')
-
     is_wayland = os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
-    if is_wayland:
-        if not has_state(window, Atspi.StateType.ACTIVE):
-            raise RuntimeError("window_not_focused: pointer input on Wayland requires the target window to be active; bring it forward and retry")
-        return
-
-    if os.environ.get("DISPLAY"):
+    if not is_wayland and os.environ.get("DISPLAY"):
         hit = x11_topmost_window_at_point(screen_x, screen_y)
         if hit is None:
             raise RuntimeError(
@@ -1470,6 +1633,27 @@ def verify_pointer_target(app, window, window_rect, screen_x, screen_y, own_app=
                 raise RuntimeError(
                     f"window_not_focused: screen coordinate ({round(screen_x)}, {round(screen_y)}) is occluded by another window (pid {hit_pid}, expected pid {target_pid}); bring the target window forward and retry"
                 )
+        return
+
+    # AT-SPI fallback (Wayland or no DISPLAY): reject if an active protected/blocked window covers this point.
+    for candidate_app in attempt(lambda: list(desktop_apps()), []) or []:
+        for _, candidate_win in windows_for(candidate_app):
+            if not has_state(candidate_win, Atspi.StateType.ACTIVE):
+                continue
+            c_rect = screen_rect(candidate_win)
+            if c_rect is None:
+                continue
+            if c_rect.x <= screen_x <= c_rect.x + c_rect.width and c_rect.y <= screen_y <= c_rect.y + c_rect.height:
+                c_name = name_of(candidate_app)
+                c_names = [c_name, name_of(candidate_win)]
+                if is_own_app_identity(pid=pid_of(candidate_app), names=c_names, own_app=own_app):
+                    raise RuntimeError("own_app_protected: pointer input stopped because a TerminalX window owns this screen coordinate")
+                if is_blocked_app_identity(c_names):
+                    raise RuntimeError(f'appBlocked("{c_name}")')
+
+    if is_wayland:
+        if not has_state(window, Atspi.StateType.ACTIVE):
+            raise RuntimeError("window_not_focused: pointer input on Wayland requires the target window to be active; bring it forward and retry")
 
 
 def require_positive_integer(value, name):
@@ -1960,7 +2144,43 @@ def run_operation(operation):
     return {"ok": True, "action": action, "snapshot": snapshot}
 
 
+def run_worker_loop(in_stream=None, out_stream=None):
+    owned_out = False
+    if out_stream is None:
+        proto_fd = os.dup(1)
+        os.dup2(2, 1)
+        out_stream = os.fdopen(proto_fd, "wb", buffering=0)
+        sys.stdout = sys.stderr
+        owned_out = True
+    if in_stream is None:
+        in_stream = sys.stdin.buffer
+    try:
+        for raw_line in in_stream:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                ensure_desktop_bus()
+                operation = json.loads(line.decode("utf-8"))
+                result = run_operation(operation)
+            except Exception as exc:
+                result = {"ok": False, "error": str(exc)}
+            try:
+                out_stream.write(json.dumps(result, separators=(",", ":")).encode("utf-8") + b"\n")
+            except BrokenPipeError:
+                break
+    finally:
+        if owned_out:
+            try:
+                out_stream.close()
+            except OSError:
+                pass
+
+
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--worker":
+        run_worker_loop()
+        return
     try:
         ensure_desktop_bus()
         with open(sys.argv[1], "r", encoding="utf-8") as handle:
