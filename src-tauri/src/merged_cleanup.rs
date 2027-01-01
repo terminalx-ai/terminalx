@@ -428,6 +428,77 @@ struct Pass<'a> {
     snapshot: Option<SweepSnapshot>,
 }
 
+/// How a session in a no-PR zero-diff worktree affects stale cleanup timing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoPrSessionState {
+    /// Must not be removed as a stale no-PR worktree (pinned, running/pending
+    /// automation, pipeline-owned, or the retained latest run when
+    /// `keep_latest_run_visible` is on).
+    Preserve,
+    /// Archived or a completed non-preserved recurring automation run: eligible
+    /// for the short `grace_seconds` countdown.
+    ShortGrace,
+    /// Regular unarchived session, `ScheduleKind::Once`, or `person_wrote`
+    /// automation run: waits quietly for `stale_grace_seconds`.
+    StaleGrace,
+}
+
+fn classify_no_pr_session(session: &SessionEntry) -> NoPrSessionState {
+    if session.pinned {
+        return NoPrSessionState::Preserve;
+    }
+    if session.archived {
+        if let Some(auto_ref) = &session.automation {
+            if let Ok(runs) = crate::store::automations::list_runs(&auto_ref.id) {
+                if let Some(run) = runs.iter().find(|r| r.run_id == auto_ref.run_id) {
+                    if !run.status.is_terminal() || run.awaits_pipeline.is_some() {
+                        return NoPrSessionState::Preserve;
+                    }
+                }
+            }
+        }
+        return NoPrSessionState::ShortGrace;
+    }
+    let Some(auto_ref) = &session.automation else {
+        return NoPrSessionState::StaleGrace;
+    };
+    let Ok(automation) = crate::store::automations::get(&auto_ref.id) else {
+        return NoPrSessionState::StaleGrace;
+    };
+    let Ok(runs) = crate::store::automations::list_runs(&auto_ref.id) else {
+        return NoPrSessionState::StaleGrace;
+    };
+    let Some(run) = runs.iter().find(|r| r.run_id == auto_ref.run_id) else {
+        return NoPrSessionState::StaleGrace;
+    };
+    if !run.status.is_terminal()
+        || run.awaits_pipeline.is_some()
+        || automation.pipeline.as_ref().is_some_and(|options| options.automates())
+    {
+        return NoPrSessionState::Preserve;
+    }
+    if automation.keep_latest_run_visible && run.status == crate::automations::AutomationRunStatus::Completed {
+        let is_latest_completed = !runs.iter().any(|other| {
+            other.status == crate::automations::AutomationRunStatus::Completed
+                && other.run_number > run.run_number
+        });
+        if is_latest_completed {
+            return NoPrSessionState::Preserve;
+        }
+    }
+    let recurring = automation.schedule.kind != crate::automations::ScheduleKind::Once
+        || automation.issue_trigger.is_some()
+        || automation.event_trigger.is_some();
+    if run.person_wrote || !recurring {
+        return NoPrSessionState::StaleGrace;
+    }
+    if run.status == crate::automations::AutomationRunStatus::Completed {
+        NoPrSessionState::ShortGrace
+    } else {
+        NoPrSessionState::StaleGrace
+    }
+}
+
 impl Pass<'_> {
     fn ensure_snapshot(&mut self) -> Result<&SweepSnapshot, anyhow::Error> {
         if self.snapshot.is_none() {
@@ -557,19 +628,20 @@ impl Pass<'_> {
             return;
         }
         let host = self.run.host;
-        let (candidate, any_pinned, finished_or_archived) = {
+        let (candidate, preserved, finished_or_archived) = {
             let Ok(snapshot) = self.ensure_snapshot() else { return };
             let candidate = cleanup::inspect(host, &snapshot.roots, repository, entry, &snapshot.sessions, &snapshot.live, Activity::Engaged);
-            let ws_sessions: Vec<&SessionEntry> = snapshot
+            let states: Vec<NoPrSessionState> = snapshot
                 .sessions
                 .iter()
                 .filter(|s| candidate.sessions.iter().any(|c| c.id == s.id))
+                .map(classify_no_pr_session)
                 .collect();
-            let any_pinned = ws_sessions.iter().any(|s| s.pinned);
-            let finished_or_archived = ws_sessions.is_empty() || ws_sessions.iter().all(|s| s.archived || s.automation.is_some());
-            (candidate, any_pinned, finished_or_archived)
+            let preserved = states.contains(&NoPrSessionState::Preserve);
+            let finished_or_archived = states.is_empty() || states.iter().all(|&s| s == NoPrSessionState::ShortGrace);
+            (candidate, preserved, finished_or_archived)
         };
-        if any_pinned {
+        if preserved {
             return;
         }
         // Never adopt a dirty, active, unpushed, or ignored-data worktree that has no PR;
@@ -672,7 +744,7 @@ impl Pass<'_> {
                     .sessions
                     .iter()
                     .filter(|s| candidate.sessions.iter().any(|c| c.id == s.id))
-                    .all(|s| s.archived || s.automation.is_some());
+                    .all(|s| classify_no_pr_session(s) == NoPrSessionState::ShortGrace);
             (candidate, finished_or_archived)
         };
         let ids: Vec<String> = candidate.sessions.iter().map(|session| session.id.clone()).collect();
@@ -754,11 +826,16 @@ impl Pass<'_> {
         if candidate.branch.as_deref() != Some(branch) {
             return keep(self, ids, "its branch changed while it was being checked".into(), None);
         }
-        let ws_sessions: Vec<&SessionEntry> = sessions.iter().filter(|s| ids.contains(&s.id)).collect();
-        if kind == CleanupKind::StaleNoPr && ws_sessions.iter().any(|s| s.pinned) {
-            return keep(self, ids, "a session in it is pinned".into(), None);
+        let ws_states: Vec<NoPrSessionState> = sessions
+            .iter()
+            .filter(|s| ids.contains(&s.id))
+            .map(classify_no_pr_session)
+            .collect();
+        if kind == CleanupKind::StaleNoPr && ws_states.contains(&NoPrSessionState::Preserve) {
+            return keep(self, ids, "a session in it is protected".into(), None);
         }
-        let finished_or_archived = kind == CleanupKind::StaleNoPr && ws_sessions.iter().all(|s| s.archived || s.automation.is_some());
+        let finished_or_archived = kind == CleanupKind::StaleNoPr
+            && ws_states.iter().all(|&s| s == NoPrSessionState::ShortGrace);
         let (due, _) = due_of(&candidate, finished_or_archived);
         if self.run.now < due {
             return scheduled(self, due, ids);

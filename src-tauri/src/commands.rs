@@ -3982,11 +3982,24 @@ pub async fn set_session_archived(app: AppHandle, session_id: String, archived: 
 /// all of them, or none when one is not a session (#718).
 #[tauri::command]
 pub async fn set_sessions_archived(app: AppHandle, session_ids: Vec<String>, archived: bool) -> CmdResult<Vec<SessionEntry>> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let app_for_reclaim = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         crate::session_archive::set_archived(&app, &session_ids, archived, crate::session_archive::By::Person).map_err(err)
     })
     .await
-    .map_err(err)?
+    .map_err(err)??;
+    if archived && !result.is_empty() {
+        let ids: Vec<String> = result.iter().filter(|s| s.archived).map(|s| s.id.clone()).collect();
+        if !ids.is_empty() {
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = app_for_reclaim.state::<crate::AppState>();
+                if let Ok(sessions) = state.sessions() {
+                    let _ = sessions.workspace::<serde_json::Value>("reclaimArchivedSwarms", serde_json::json!({ "sessionIds": ids }));
+                }
+            });
+        }
+    }
+    Ok(result)
 }
 
 /// The session each window shows, by the window's label: the idle sweep

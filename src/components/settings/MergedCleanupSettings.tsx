@@ -292,24 +292,29 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
     </div>);
 
   const blockedKept = Object.values(statuses).filter(
-    (status) => status.phase === "kept" && !status.archiveBlocked && (!projectPath || status.projectPath === projectPath),
+    (status) =>
+      status.phase === "kept" &&
+      !status.archiveBlocked &&
+      (!projectPath || (status.hostId === LOCAL_HOST && status.projectPath === projectPath)),
   );
   const blockedSection = blockedKept.length > 0 ? (
     <div data-testid="merged-cleanup-blocked">
       <div className="mb-2 flex items-center justify-between gap-2">
-        <h3 className="text-body font-medium text-foreground">Kept after merge</h3>
+        <h3 className="text-body font-medium text-foreground">Kept by automatic cleanup</h3>
         {!projectPath ? (
           <Button size="xs" variant="outline" onClick={() => openWorktreeCleanup()}>
             Clean up worktrees…
           </Button>
         ) : null}
       </div>
-      <ul aria-label="Blocked merged workspaces" className="tx-quiet flex flex-col divide-y divide-hairline overflow-hidden rounded-xl">
+      <ul aria-label="Workspaces kept by automatic cleanup" className="tx-quiet flex flex-col divide-y divide-hairline overflow-hidden rounded-xl">
         {blockedKept.map((status) => (
           <li key={`${status.hostId}\n${status.path}`} className="flex items-start gap-3 px-4 py-3">
             <div className="min-w-0 flex-1">
               <div className="truncate text-body text-foreground">{status.name}</div>
-              <div className="truncate text-support text-warning">{status.reason ?? "it could not be checked"}</div>
+              <div className="truncate text-support text-warning">
+                {isStaleNoPr(status) ? "Idle workspace" : `PR #${status.pr.number} merged`} · {status.reason ?? "it could not be checked"}
+              </div>
             </div>
             {status.hostId === LOCAL_HOST ? (
               <Button size="xs" variant="outline" onClick={() => openWorkspaceRemove({ projectPath: status.projectPath, path: status.path, name: status.name, mode: "settle" })}>

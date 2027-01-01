@@ -312,9 +312,9 @@ describe("repository settings entry (PRO-123)", () => {
     ];
     await show();
 
-    const blocked = await screen.findByRole("list", { name: "Blocked merged workspaces" });
+    const blocked = await screen.findByRole("list", { name: "Workspaces kept by automatic cleanup" });
     expect(blocked.textContent).toContain("dirty-merged");
-    expect(blocked.textContent).toContain("2 uncommitted files");
+    expect(blocked.textContent).toContain("PR #62 merged · 2 uncommitted files");
     fireEvent.click(screen.getByRole("button", { name: "Clean up worktrees…" }));
     expect(mocks.openWorktreeCleanup).toHaveBeenCalledTimes(1);
 
@@ -332,6 +332,50 @@ describe("repository settings entry (PRO-123)", () => {
     const removedList = await screen.findByRole("list", { name: "Workspaces removed after their pull request merged" });
     expect(removedList.textContent).toContain("Idle workspace (no pull request)");
     expect(removedList.textContent).not.toContain("#0");
+
+    // A kept staleNoPr status renders as "Idle workspace" (not "PR #0 merged"),
+    // and per-repository settings exclude cloud VM statuses with matching paths.
+    cleanup();
+    resetMergedCleanupForTest();
+    settings.projects = { "cloud:org-1:ws-1": true };
+    mocks.clients.set("cloud:org-1:ws-1", {
+      hasCapability: () => true,
+      sweepMergedWorkspaces: async () => ({
+        statuses: [
+          {
+            ...record({ name: "cloud-shadow", projectPath: "/repos/app", path: "/repos/app/.raccoon/worktrees/cloud-shadow" }),
+            phase: "kept",
+            record: null,
+            due: null,
+            reason: "1 uncommitted file",
+            detail: null,
+            fresh: false,
+            sessions: [],
+          },
+        ],
+        unreadable: [],
+      }),
+      holdMergedWorkspace: async () => undefined,
+      removedWorkspaceRecords: async () => [],
+      restoreRemovedWorkspace: async () => ({ record: record({}), notes: [] }),
+    });
+    statuses = [
+      {
+        ...record({ name: "local-stale", projectPath: "/repos/app", path: "/repos/app/.raccoon/worktrees/local-stale", kind: "staleNoPr", pr: { number: 0, title: "", url: "", head: "a".repeat(40) } }),
+        phase: "kept",
+        record: null,
+        due: null,
+        reason: "a terminal is open",
+        detail: null,
+        fresh: false,
+        sessions: [],
+      },
+    ];
+    render(<MergedCleanupSettings projectPath="/repos/app" />);
+    const repoBlocked = await screen.findByRole("list", { name: "Workspaces kept by automatic cleanup" });
+    expect(repoBlocked.textContent).toContain("local-stale");
+    expect(repoBlocked.textContent).toContain("Idle workspace · a terminal is open");
+    expect(repoBlocked.textContent).not.toContain("cloud-shadow");
   });
 
   it("edits only the named repository using the existing override store", async () => {

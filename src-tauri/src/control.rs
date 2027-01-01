@@ -1226,6 +1226,9 @@ impl ControlService {
                 let by = archive_actor(sender.agent(), &ids, archived)?;
                 let sessions = crate::session_archive::set_archived(self.sink.as_ref(), &ids, archived, by)
                     .map_err(ControlError::internal)?;
+                if archived && !ids.is_empty() {
+                    crate::local_runtime::workspaces::reclaim_archived_swarms_async(&self.manager, ids);
+                }
                 Ok(json!({"sessions": sessions}))
             }
             "tabs.list" => {
@@ -6275,7 +6278,7 @@ fn runtime_reach(manager: &SessionManager, command: &str, params: &Value) -> Rea
                     _ => Reach::Unknown,
                 },
                 "restoreWorkspace" | "quickCwd" | "quickMove" | "relocate" => named(inner),
-                "remove" | "removeLeftovers" | "mergedSweep" => Reach::Unknown,
+                "remove" | "removeLeftovers" | "mergedSweep" | "reclaimArchivedSwarms" => Reach::Unknown,
                 _ => Reach::Nothing,
             },
             _ => Reach::Nothing,

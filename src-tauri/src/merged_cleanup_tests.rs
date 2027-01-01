@@ -1075,6 +1075,115 @@ fn clean_no_pr_ancestor_worktrees_are_reclaimed_after_idle_or_archive_grace() {
 }
 
 #[test]
+fn stale_no_pr_sweep_respects_automation_preservation_rules() {
+    let f = Fixture::new();
+    let keep_latest_wt = f.clean_no_pr_worktree("auto-keep-latest");
+    let older_wt = f.clean_no_pr_worktree("auto-older-superseded");
+    let person_wrote_wt = f.clean_no_pr_worktree("auto-person-wrote");
+    let once_wt = f.clean_no_pr_worktree("auto-once");
+    let pipeline_wt = f.clean_no_pr_worktree("auto-pipeline");
+
+    // 1. Recurring automation with keep_latest_run_visible = true: run 2 is latest, run 1 is older.
+    let auto_keep: crate::automations::Automation = serde_json::from_value(serde_json::json!({
+        "id": "auto-keep",
+        "name": "Nightly build",
+        "enabled": true,
+        "projectPath": f.alpha(),
+        "harness": "claude",
+        "prompt": "Check",
+        "workspace": "newWorktree",
+        "keepLatestRunVisible": true,
+        "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0, "timezone": "UTC", "dtstart": "2026-01-01T09:00:00Z" },
+        "nextRunAt": "2026-01-02T09:00:00Z",
+        "created": "2026-01-01T00:00:00Z",
+        "modified": "2026-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    // 2. One-off scheduled automation.
+    let auto_once: crate::automations::Automation = serde_json::from_value(serde_json::json!({
+        "id": "auto-once",
+        "name": "One-off audit",
+        "enabled": true,
+        "projectPath": f.alpha(),
+        "harness": "claude",
+        "prompt": "Audit",
+        "workspace": "newWorktree",
+        "schedule": { "kind": "once", "timezone": "UTC", "dtstart": "2026-01-01T09:00:00Z" },
+        "nextRunAt": "2026-01-01T09:00:00Z",
+        "created": "2026-01-01T00:00:00Z",
+        "modified": "2026-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    crate::store::automations::save(&[auto_keep, auto_once]).unwrap();
+
+    let insert_run = |auto_id: &str, run_id: &str, run_number: u64, person_wrote: bool, awaits_pipeline: Option<&str>| {
+        let run: crate::automations::AutomationRun = serde_json::from_value(serde_json::json!({
+            "runId": run_id,
+            "automationId": auto_id,
+            "runNumber": run_number,
+            "trigger": "scheduled",
+            "status": "completed",
+            "startedAt": "2026-01-01T09:00:00Z",
+            "endedAt": "2026-01-01T09:05:00Z",
+            "personWrote": person_wrote,
+            "awaitsPipeline": awaits_pipeline
+        }))
+        .unwrap();
+        crate::store::automations::append_run(&run).unwrap();
+    };
+    insert_run("auto-keep", "r1", 1, false, None);
+    insert_run("auto-keep", "r2", 2, false, None);
+    insert_run("auto-keep", "r3", 0, true, None);
+    insert_run("auto-keep", "r4", 0, false, Some("pipe-1"));
+    insert_run("auto-once", "r-once", 1, false, None);
+
+    let attach = |wt: &Path, auto_id: &str, run_id: &str, run_number: u64| {
+        let s = f.session(wt, TabStatus::Idle);
+        index::update(|sessions| {
+            let entry = sessions.iter_mut().find(|e| e.id == s.id).unwrap();
+            entry.modified = stamp(f.at(0));
+            entry.automation = Some(crate::store::index::AutomationRef {
+                id: auto_id.into(),
+                name: "Auto".into(),
+                run_id: run_id.into(),
+                run_number,
+            });
+            Ok(())
+        })
+        .unwrap();
+    };
+    attach(&older_wt, "auto-keep", "r1", 1);
+    attach(&keep_latest_wt, "auto-keep", "r2", 2);
+    attach(&person_wrote_wt, "auto-keep", "r3", 0);
+    attach(&pipeline_wt, "auto-keep", "r4", 0);
+    attach(&once_wt, "auto-once", "r-once", 1);
+
+    // 2h stale grace, 10m normal grace.
+    let scope = f.on_with_stale(2 * 3600);
+    let first = f.sweep_scope(&scope, 1);
+    // Only the older superseded recurring run enters the 10-minute fast countdown.
+    assert_eq!(of(&first, &older_wt).phase, Phase::Scheduled);
+    assert!(!first.iter().any(|s| Path::new(&s.path) == keep_latest_wt));
+    assert!(!first.iter().any(|s| Path::new(&s.path) == person_wrote_wt));
+    assert!(!first.iter().any(|s| Path::new(&s.path) == once_wt));
+    assert!(!first.iter().any(|s| Path::new(&s.path) == pipeline_wt));
+
+    // At t = 12: older superseded run is removed; all preserved/deferred runs stay.
+    f.sweep_scope(&scope, 12);
+    assert!(!older_wt.exists());
+    for kept in [&keep_latest_wt, &person_wrote_wt, &once_wt, &pipeline_wt] {
+        assert!(kept.exists(), "{} must not be deleted after 10 minutes", kept.display());
+    }
+
+    // Even well past stale_grace (t = 200): keep_latest_run_visible latest run and
+    // awaits_pipeline run are STILL preserved.
+    f.sweep_scope(&scope, 200);
+    f.sweep_scope(&scope, 212);
+    assert!(keep_latest_wt.exists(), "keep_latest_run_visible newest run must stay");
+    assert!(pipeline_wt.exists(), "awaits_pipeline run must stay");
+}
+
+#[test]
 fn turning_it_off_and_on_again_starts_the_grace_period_again() {
     let f = Fixture::new();
     let wt = f.worktree("off-and-on");

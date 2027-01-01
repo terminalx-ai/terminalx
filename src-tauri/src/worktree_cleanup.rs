@@ -372,10 +372,6 @@ pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     false
 }
 
-pub(crate) fn current_process_dirs() -> Vec<PathBuf> {
-    process_dirs()
-}
-
 /// The working directory of each process on this machine that can be read.
 #[cfg(target_os = "linux")]
 fn process_dirs() -> Vec<PathBuf> {
@@ -840,6 +836,26 @@ fn inspect_with_swarms(
             candidate.brief = Some(format!("agent team member @{} is working", swarm.worker_name));
             return (Verdict::Active, Some(format!("Agent team member @{} is currently working in it. Nothing is stopped to clean up.", swarm.worker_name)));
         }
+        // Local swarm worker tabs live inside the coordinator session and store
+        // their worktree path in `tab.cwd_override()`.
+        for session in all_sessions {
+            for tab in &session.tabs {
+                let Some(override_cwd) = tab.cwd_override() else { continue };
+                if !canonical(Path::new(override_cwd)).starts_with(&path) {
+                    continue;
+                }
+                let key = (session.id.clone(), tab.id.clone());
+                let idle_counts = activity == Activity::Anything;
+                let active = matches!(tab.status, TabStatus::InProgress | TabStatus::Waiting)
+                    || live.turns.contains(&key)
+                    || (idle_counts && live.tabs.contains(&key))
+                    || live.panes.iter().any(|(pane, _)| *pane == tab.pane_id());
+                if active {
+                    candidate.brief = Some(format!("an agent tab is active in \"{}\"", session.title));
+                    return (Verdict::Active, Some(format!("A tab of session \"{}\" is active in this worktree. Nothing is stopped to clean up.", session.title)));
+                }
+            }
+        }
         // An agent's own terminal (`tab:<id>`) is its CLI, and its processes
         // run in the worktree: both are covered by the session check above
         // when an idle agent counts, and are not in use when it does not. One
@@ -1293,9 +1309,12 @@ fn remove_one_in_repo(
     if let Err(error) = crate::workspaces::delete(&repository.root, &target, options) {
         return result(item, Outcome::Failed, format!("{error:#}"));
     }
-    if swarm_entry.is_some() {
+    if let Some(swarm) = swarm_entry {
         if let Some(parent) = target.parent() {
             let _ = std::fs::remove_dir(parent);
+            if let Some(swarm_dir) = parent.parent() {
+                crate::swarm_board::clear_removed_swarm_worktree(None, swarm_dir, &swarm.swarm_id, &swarm.worker_name, &target);
+            }
         }
     }
     let mut done = result(item, Outcome::Removed, None);

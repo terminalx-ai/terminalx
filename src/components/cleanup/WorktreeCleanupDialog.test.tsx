@@ -384,10 +384,10 @@ describe("WorktreeCleanupDialog", () => {
         candidates: [
           ...alpha.candidates,
           candidate("/Users/me/alpha", "worker-1", {
-            path: "/Users/me/.raccoon/swarms/swarm-1/worktrees/worker-1",
+            path: "/Users/me/.raccoon/swarms/swarm-12345678/worktrees/worker-1",
             branch: "swarm/12345678/worker-1",
             managed: false,
-            swarmId: "swarm-1",
+            swarmId: "swarm-12345678",
             swarmTitle: "Auth refactor",
           }),
         ],
@@ -404,5 +404,11 @@ describe("WorktreeCleanupDialog", () => {
 
     fireEvent.click(within(summary).getByRole("button", { name: "Select all safe (4)" }));
     expect(screen.getByRole("button", { name: /Review 4 worktrees/ })).toBeTruthy();
+
+    // Confirmation screen accurately distinguishes deleted swarm branches from kept regular branches.
+    fireEvent.click(screen.getByRole("button", { name: /Review 4 worktrees/ }));
+    expect(screen.getByText(/Agent team branch swarm\/12345678\/worker-1 is also deleted/)).toBeTruthy();
+    expect(screen.getByText(/Branch raccoon\/quiet-fox is kept/)).toBeTruthy();
+    expect(screen.getByText(/Regular branches are kept; agent team branches are deleted with their worktrees\./)).toBeTruthy();
   });
 });

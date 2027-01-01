@@ -36,6 +36,12 @@ function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+function deletesSwarmBranch(candidate: CleanupCandidate): boolean {
+  if (!candidate.swarmId || !candidate.branch) return false;
+  const short = Array.from(candidate.swarmId).slice(-8).join("");
+  return candidate.branch === `swarm/${short}/${candidate.name}`;
+}
+
 function sessionImpact(candidate: CleanupCandidate, deleteSessions: boolean): string {
   const count = candidate.sessions.length;
   if (!count) return "No sessions";
@@ -365,7 +371,12 @@ export function WorktreeCleanupDialog() {
                     </div>
                     <div className="truncate font-mono text-support text-faint" title={row.candidate.path}>{homeLike(row.candidate.path)}</div>
                     <div className="text-support text-muted-foreground">
-                      {row.candidate.branch ? `Branch ${row.candidate.branch} is kept` : "No branch (detached)"} · {sessionImpact(row.candidate, deleteSessions)}
+                      {!row.candidate.branch
+                        ? "No branch (detached)"
+                        : deletesSwarmBranch(row.candidate)
+                          ? `Agent team branch ${row.candidate.branch} is also deleted`
+                          : `Branch ${row.candidate.branch} is kept`}{" "}
+                      · {sessionImpact(row.candidate, deleteSessions)}
                     </div>
                     {row.candidate.sessions.length > 0 && <div className="truncate text-support text-muted-foreground">{row.candidate.sessions.map((session) => session.title).join(", ")}</div>}
                     {row.candidate.ignoredData.length > 0 && <div className="text-support text-warning">Ignored local files that will be deleted: {row.candidate.ignoredData.join(", ")}</div>}
@@ -375,7 +386,12 @@ export function WorktreeCleanupDialog() {
             </DialogScrollArea>
             <p className="mt-3 shrink-0 text-support leading-relaxed text-muted-foreground">
               {plural(chosen.length, "worktree", "worktrees")} will be deleted from disk ({unsized ? "at least " : ""}
-              {formatSize(chosenBytes)}); nothing is moved to the Trash. Branches are kept.{" "}
+              {formatSize(chosenBytes)}); nothing is moved to the Trash.{" "}
+              {chosen.every((row) => deletesSwarmBranch(row.candidate))
+                ? "Agent team branches are deleted with their worktrees. "
+                : chosen.some((row) => deletesSwarmBranch(row.candidate))
+                  ? "Regular branches are kept; agent team branches are deleted with their worktrees. "
+                  : "Branches are kept. "}
               {deleteSessions ? `${CONVERSATION_DELETION} ` : "Conversations are kept and stay under their project, marked as from a removed workspace. "}
               Main directories, their sessions and everything not listed here are left untouched.
             </p>

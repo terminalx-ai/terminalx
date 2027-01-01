@@ -2725,6 +2725,32 @@ pub(crate) fn cleanup_run_worktree(
     let Some(head) = checked.head.as_deref() else { return false };
     let _removing = admission::fence(admission::Kind::Refuse(admission::WORKSPACE_REMOVED), [admission::Scope::checkout(&wt_path)]);
     let Ok(sessions) = index::load() else { return false };
+    // Re-check session pin/worktree identity and latest automation run state
+    // after network I/O and admission fencing so a user pinning or messaging
+    // the session in the interim prevents removal.
+    let still_eligible_session = |sessions: &[index::SessionEntry]| {
+        sessions.iter().find(|entry| entry.id == session_id).is_some_and(|entry| {
+            !entry.worktree_removed
+                && !entry.pinned
+                && entry.worktree_name.as_deref() == Some(expected_wt_name)
+        })
+    };
+    let still_eligible_run = || -> bool {
+        let Ok(runs) = automation_store::list_runs(&automation.id) else {
+            return false;
+        };
+        match runs.iter().find(|candidate| candidate.run_id == run.run_id) {
+            Some(latest) => {
+                latest.status == AutomationRunStatus::Completed
+                    && !latest.person_wrote
+                    && latest.awaits_pipeline.is_none()
+            }
+            None => true,
+        }
+    };
+    if !still_eligible_session(&sessions) || !still_eligible_run() {
+        return false;
+    }
     let roots = Roots::of(host, &sessions);
     let live = (host.live)(&sessions);
     let candidate = cleanup::inspect(host, &roots, &repository, entry, &sessions, &live, Activity::Engaged);
@@ -2734,6 +2760,12 @@ pub(crate) fn cleanup_run_worktree(
     let expected: Vec<String> = candidate.sessions.iter().map(|s| s.id.clone()).collect();
     let guard = || -> std::result::Result<(), String> {
         let sessions = index::load().map_err(|error| format!("{error:#}"))?;
+        if !still_eligible_session(&sessions) {
+            return Err("the session was pinned or changed before removal".into());
+        }
+        if !still_eligible_run() {
+            return Err("the automation run was updated before removal".into());
+        }
         let roots = Roots::of(host, &sessions);
         let live = (host.live)(&sessions);
         let now = cleanup::inspect(host, &roots, &repository, entry, &sessions, &live, Activity::Anything);
@@ -5839,5 +5871,36 @@ mod tests {
         auto.keep_latest_run_visible = true;
         let selected = runs_to_clean_worktree(&auto, &[clean_run.clone(), committed_run.clone()], &committed_run);
         assert_eq!(selected.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(), vec!["run-1"]);
+
+        // Re-check after network I/O and admission fencing: pinning the session
+        // or recording `person_wrote = true` mid-flight prevents removal.
+        automation_store::save(std::slice::from_ref(&auto)).unwrap();
+        let (pinned_mid_run, pinned_mid_wt, pinned_mid_sid) = make_run(4, "auto-pinned-mid");
+        automation_store::append_run(&pinned_mid_run).unwrap();
+        let pin_mid_flight = |_: &Path, _: &[String]| {
+            index::update(|sessions| {
+                sessions.iter_mut().find(|s| s.id == pinned_mid_sid).unwrap().pinned = true;
+                Ok(())
+            })
+            .unwrap();
+            Ok(std::collections::HashMap::new())
+        };
+        assert!(!cleanup_run_worktree(&host, &sink, &stop, &pin_mid_flight, &auto, &pinned_mid_run));
+        assert!(pinned_mid_wt.exists(), "session pinned during network I/O must not be removed");
+
+        let (wrote_mid_run, wrote_mid_wt, _) = make_run(5, "auto-wrote-mid");
+        automation_store::append_run(&wrote_mid_run).unwrap();
+        let wrote_mid_id = wrote_mid_run.run_id.clone();
+        let auto_id = auto.id.clone();
+        let write_mid_flight = |_: &Path, _: &[String]| {
+            automation_store::replace_run(&auto_id, &wrote_mid_id, |r| {
+                r.person_wrote = true;
+                Ok(())
+            })
+            .unwrap();
+            Ok(std::collections::HashMap::new())
+        };
+        assert!(!cleanup_run_worktree(&host, &sink, &stop, &write_mid_flight, &auto, &wrote_mid_run));
+        assert!(wrote_mid_wt.exists(), "run with person_wrote set during network I/O must not be removed");
     }
 }
