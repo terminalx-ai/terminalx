@@ -102,7 +102,7 @@ fn default_empty_object() -> Value {
 // ------------------------------------------------------------------ wire types
 
 /// SkyCUA v1 inference mode (`types.py::InferenceMode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InferenceMode {
     SkycuaFast,
@@ -131,7 +131,7 @@ impl InferenceMode {
 }
 
 /// SkyCUA v1 domain (`wire.py::DOMAINS`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkyCuaDomain {
     Grounding,
@@ -156,7 +156,7 @@ impl SkyCuaDomain {
 }
 
 /// SkyCUA v1 route (`types.py::RouteName`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RouteName {
     #[default]

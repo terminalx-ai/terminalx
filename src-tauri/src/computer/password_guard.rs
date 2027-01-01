@@ -215,14 +215,14 @@ fn label_looks_sensitive(text: &str) -> bool {
 /// labels on the ~90% of nodes that are not input-like), and optionally
 /// records present `ATTR_CONTAINER_KEYS` submaps without extra `BTreeMap`
 /// lookups.
-type AttrContainerSlots<'a, 'b> = (&'b mut [Option<&'a serde_json::Map<String, Value>>; 4], &'b mut usize);
+type AttrContainerBuf<'a> = [Option<&'a serde_json::Map<String, Value>>; 4];
 
 fn scan_map_for_secure_signals<'a>(
     obj: &'a serde_json::Map<String, Value>,
     is_input_like: &mut bool,
     labels: &mut [&'a str; 16],
     label_count: &mut usize,
-    mut containers: Option<AttrContainerSlots<'a, '_>>,
+    mut containers: Option<(&mut AttrContainerBuf<'a>, &mut usize)>,
     has_nested: Option<&mut bool>,
 ) -> bool {
     let mut saw_nested = false;
