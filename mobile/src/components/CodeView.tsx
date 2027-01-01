@@ -8,7 +8,7 @@
  * numbers, and expandable context controls.
  */
 import { typography } from "@mobile/ui/typography";
-import { memo, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme } from "react-native";
 import { AlertTriangle, Check, RefreshCw } from "lucide-react-native";
 import { useTheme } from "../ui/theme";
@@ -345,13 +345,15 @@ function tint(color: string | undefined, alphaHex: string): string | undefined {
   return /^#[0-9a-fA-F]{6}$/.test(color) ? `${color}${alphaHex}` : color;
 }
 
+const codeRowKeyExtractor = (item: CodeRow, index: number) => item.id ?? String(index);
+
 /**
  * Renders file or diff rows with fixed-height virtualization, line numbers,
  * diff signs, syntax-highlighted tokens, expandable context rows, optional
  * inline diff review hooks, and optional PRO-635 Read/Edit mode with
  * unsaved-changes guard and external-edit conflict resolution.
  */
-export function CodeView({
+export const CodeView = memo(function CodeView({
   rows,
   palette,
   language,
@@ -380,8 +382,8 @@ export function CodeView({
   const hasSigns = useMemo(() => rows.some((row) => row.sign !== undefined), [rows]);
 
   const resolvedInitialText = useMemo(
-    () => (initialText !== undefined ? initialText : rows.map((r) => r.text).join("\n")),
-    [initialText, rows],
+    () => (canEdit ? (initialText !== undefined ? initialText : rows.map((r) => r.text).join("\n")) : ""),
+    [canEdit, initialText, rows],
   );
   const [viewMode, setViewMode] = useState<"read" | "edit">("read");
   const [draftText, setDraftText] = useState<string>(resolvedInitialText);
@@ -409,18 +411,22 @@ export function CodeView({
   const syntaxColors = isLight ? LIGHT_SYNTAX : DARK_SYNTAX;
 
   const offsets = useMemo(() => {
-    const out = [0];
-    for (const row of rows) {
-      out.push(out[out.length - 1] + (row.hunk || row.expandable ? HUNK_HEIGHT : ROW_HEIGHT));
+    const out = new Int32Array(rows.length + 1);
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      out[i + 1] = out[i] + (row.hunk || row.expandable ? HUNK_HEIGHT : ROW_HEIGHT);
     }
     return out;
   }, [rows]);
 
-  const getItemLayout = (_data: ArrayLike<CodeRow> | null | undefined, index: number) => ({
-    length: (offsets[index + 1] ?? offsets[offsets.length - 1]) - (offsets[index] ?? 0),
-    offset: offsets[index] ?? 0,
-    index,
-  });
+  const getItemLayout = useCallback(
+    (_data: ArrayLike<CodeRow> | null | undefined, index: number) => ({
+      length: (offsets[index + 1] ?? offsets[offsets.length - 1]) - (offsets[index] ?? 0),
+      offset: offsets[index] ?? 0,
+      index,
+    }),
+    [offsets],
+  );
 
   const handleRequestReadMode = () => {
     if (viewMode === "read") return;
@@ -472,40 +478,57 @@ export function CodeView({
     setPendingDiscardAction(null);
   };
 
-  const renderRow = ({ item }: { item: CodeRow }) => {
-    const after = renderAfterRow ? renderAfterRow(item) : null;
-    const lineNode = (
-      <CodeLineRow
-        row={item}
-        palette={mappedPalette}
-        syntaxColors={syntaxColors}
-        language={language}
-        hasSigns={hasSigns}
-        dualGutter={dualGutter}
-        wrap={wrap}
-        mutedColor={themePalette.muted}
-        borderColor={themePalette.border}
-        raisedColor={themePalette.raised}
-        accentColor={themePalette.accent}
-        onExpandGap={onExpandGap}
-        onPressLine={onPressLine}
-      />
-    );
-    if (!after) return lineNode;
-    return (
-      <View>
-        {lineNode}
-        {after}
-      </View>
-    );
-  };
+  const renderRow = useCallback(
+    ({ item }: { item: CodeRow }) => {
+      const after = renderAfterRow ? renderAfterRow(item) : null;
+      const lineNode = (
+        <CodeLineRow
+          row={item}
+          palette={mappedPalette}
+          syntaxColors={syntaxColors}
+          language={language}
+          hasSigns={hasSigns}
+          dualGutter={dualGutter}
+          wrap={wrap}
+          mutedColor={themePalette.muted}
+          borderColor={themePalette.border}
+          raisedColor={themePalette.raised}
+          accentColor={themePalette.accent}
+          onExpandGap={onExpandGap}
+          onPressLine={onPressLine}
+        />
+      );
+      if (!after) return lineNode;
+      return (
+        <View>
+          {lineNode}
+          {after}
+        </View>
+      );
+    },
+    [
+      renderAfterRow,
+      mappedPalette,
+      syntaxColors,
+      language,
+      hasSigns,
+      dualGutter,
+      wrap,
+      themePalette.muted,
+      themePalette.border,
+      themePalette.raised,
+      themePalette.accent,
+      onExpandGap,
+      onPressLine,
+    ],
+  );
 
   const readSurface = wrap ? (
     <FlatList
       accessibilityLabel={accessibilityLabel}
       style={styles.list}
       data={rows}
-      keyExtractor={(item, index) => item.id ?? String(index)}
+      keyExtractor={codeRowKeyExtractor}
       renderItem={renderRow}
       initialNumToRender={50}
       maxToRenderPerBatch={50}
@@ -517,7 +540,7 @@ export function CodeView({
       accessibilityLabel={accessibilityLabel}
       style={styles.list}
       data={rows}
-      keyExtractor={(item, index) => item.id ?? String(index)}
+      keyExtractor={codeRowKeyExtractor}
       renderItem={renderRow}
       initialNumToRender={50}
       maxToRenderPerBatch={50}
@@ -528,7 +551,7 @@ export function CodeView({
     <ScrollView horizontal accessibilityLabel={accessibilityLabel} style={styles.list}>
       <FlatList
         data={rows}
-        keyExtractor={(item, index) => item.id ?? String(index)}
+        keyExtractor={codeRowKeyExtractor}
         renderItem={renderRow}
         getItemLayout={getItemLayout}
         initialNumToRender={50}
@@ -761,7 +784,7 @@ export function CodeView({
       )}
     </View>
   );
-}
+});
 
 const CodeLineRow = memo(function CodeLineRow({
   row,
@@ -898,7 +921,13 @@ function HighlightedLine({
   syntaxColors: Record<SyntaxTokenKind, string>;
   language?: string | null;
 }) {
-  if (row.runs && palette && row.runs.length > 0) {
+  const hasRuns = Boolean(row.runs && palette && row.runs.length > 0);
+  const tokens = useMemo(
+    () => (hasRuns ? null : (row.tokens ?? tokenizeCodeLine(row.text, language))),
+    [hasRuns, row.tokens, row.text, language],
+  );
+
+  if (hasRuns && row.runs && palette) {
     return (
       <>
         {row.runs.map(([text, colorIndex], index) => (
@@ -910,10 +939,9 @@ function HighlightedLine({
     );
   }
 
-  const tokens = row.tokens ?? tokenizeCodeLine(row.text, language);
   return (
     <>
-      {tokens.map((token, index) => (
+      {(tokens ?? []).map((token, index) => (
         <Text key={index} style={{ color: syntaxColors[token.kind] }}>
           {token.text}
         </Text>
