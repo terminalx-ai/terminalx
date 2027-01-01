@@ -303,6 +303,14 @@ export function AppProvider({ children }: PropsWithChildren) {
     setSessionState(next);
   }, []);
   const signingOutRef = useRef(false);
+  const reauthenticatingRef = useRef(false);
+  /**
+   * Monotonic counter bumped on every session lifecycle transition (cold-boot
+   * hydration, sign-in, access-code acceptance, sign-out, and rejection teardown)
+   * so a stale in-flight background refresh can never overwrite a newer session
+   * or re-run teardown after a manual sign-out.
+   */
+  const sessionGenerationRef = useRef(0);
   const [hosts, setHosts] = useState<StoredHost[]>([]);
   // With more than one machine the work on all of them is shown, until the person looks at one.
   const dashboardMode: DashboardMode = chosenMode === undefined ? "host" : chosenMode ?? (hosts.length > 1 ? "all" : "host");
@@ -326,6 +334,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, []);
   const [activeHost, setActiveHost] = useState<StoredHost | null>(null);
   const activeHostRef = useRef<StoredHost | null>(null);
+  const connectingHostRef = useRef<StoredHost | null>(null);
   const selectionGeneration = useRef(0);
   const pendingCredentialHostRef = useRef<StoredHost | null>(null);
   const recoveringHostsRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -370,6 +379,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     // A sign-in again as someone else kept nothing: the screen that asked for it says so.
     if (result.status === "other-account" || result.status === "no-account") return;
     if (result.status === "signed-in") {
+      sessionGenerationRef.current++;
       held.current = null;
       setAccessCode(null);
       setSession(result.session);
@@ -434,42 +444,95 @@ export function AppProvider({ children }: PropsWithChildren) {
     adoptHost(await setHostNames(host.id, { hostName: name }));
   }, [adoptHost, api]);
 
+  const clearRejectedSession = useCallback(async (
+    stored: CloudSession,
+    expectedGeneration: number,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    if (signal?.aborted || signingOutRef.current || reauthenticatingRef.current || sessionGenerationRef.current !== expectedGeneration) return;
+    const teardownGeneration = ++sessionGenerationRef.current;
+    const active = activeHostRef.current;
+    const connecting = connectingHostRef.current;
+    const isAccountHost = (host: StoredHost | null) =>
+      host?.provenance.kind === "automatic" && host.provenance.userId === stored.user.userId;
+    // Explicit local pairings use their own device credentials, independent of cloud OAuth;
+    // keep an active or connecting explicit Mac intact when a cloud session is rejected.
+    const keepExplicitHost =
+      (active !== null && !isAccountHost(active)) ||
+      (active === null && connecting !== null && !isAccountHost(connecting));
+
+    if (isAccountHost(pendingCredentialHostRef.current) || !keepExplicitHost) {
+      pendingCredentialHostRef.current = null;
+    }
+
+    if (keepExplicitHost) {
+      // Keep the active explicit local Mac's connection, pending sends, and local
+      // storage encryption key intact; purge only cloud and automatic-host state.
+      setAccountHosts([]);
+      setInstallationState("ready");
+      forgetConversationState("cloud:");
+      const automaticHosts = (await readHosts()).filter((host) => isAccountHost(host));
+      for (const host of automaticHosts) {
+        forgetConversationState(JSON.stringify([host.id]).slice(0, -1) + ",");
+        await forgetPendingSends(host.id);
+        void clearHostLiveActivities(host.id);
+        await clearTranscriptCaches(host.id);
+      }
+      await unregisterCloudPushRegistration({ session: stored, remote: false }).catch(() => undefined);
+      await signOutPairing(stored);
+      if (signal?.aborted || sessionGenerationRef.current !== teardownGeneration) return;
+      setSession(null);
+      await loadHosts();
+      return;
+    }
+
+    selectionGeneration.current++;
+    connectingHostRef.current = null;
+    connection.stop();
+    activeHostRef.current = null;
+    setActiveHost(null);
+    forgetDashboardMode();
+    setSessions([]);
+    hostPool.syncHosts({ hosts: [], accountHosts: [], foregroundHostId: null });
+    api.resetConnection(true);
+    void clearAllLiveActivities();
+    setAccountHosts([]);
+    setInstallationState("ready");
+    forgetConversationState("");
+    await forgetPendingSends();
+    connectionLogStore.reset();
+    await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
+    await clearTranscriptCaches();
+    await clearLocalStorageKey();
+    await unregisterCloudPushRegistration({ session: stored, remote: false }).catch(() => undefined);
+    await signOutPairing(stored);
+    if (signal?.aborted || sessionGenerationRef.current !== teardownGeneration) return;
+    setSession(null);
+    await loadHosts();
+  }, [api, connection, forgetDashboardMode, hostPool, loadHosts, setAccountHosts, setInstallationState, setSession, setSessions]);
+
   const refreshCloudSession = useCallback(async (
     stored: CloudSession,
     options?: { force?: boolean; rejectedToken?: string },
   ): Promise<CloudSession | null> => {
+    if (signingOutRef.current) return null;
+    const startGeneration = sessionGenerationRef.current;
     // `stored` is this screen's copy; what is refreshed is the stored session, which a refresh elsewhere may have replaced (PRO-600).
     const outcome = options ? await refreshStoredSession(options) : await refreshStoredSession();
+    if (signingOutRef.current || sessionGenerationRef.current !== startGeneration) {
+      return sessionRef.current;
+    }
     if (outcome.status === "rejected") {
-      selectionGeneration.current++;
-      pendingCredentialHostRef.current = null;
-      connection.stop();
-      void clearAllLiveActivities();
-      activeHostRef.current = null;
-      setActiveHost(null);
-      forgetDashboardMode();
-      setSessions([]);
-      setAccountHosts([]);
-      hostPool.syncHosts({ hosts: [], accountHosts: [], foregroundHostId: null });
-      forgetConversationState("");
-      await forgetPendingSends();
-      connectionLogStore.reset();
-      await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
-      await clearTranscriptCaches();
-      await clearLocalStorageKey();
-      api.resetConnection(true);
-      await unregisterCloudPushRegistration({ session: stored, remote: false }).catch(() => undefined);
-      await signOutPairing(stored);
-      setSession(null);
-      await loadHosts();
+      await clearRejectedSession(stored, startGeneration);
       return null;
     }
     if (outcome.status === "unavailable" && !outcome.session) return stored;
     const nextSession = outcome.session ?? stored;
     // Refreshed here or elsewhere: the copy in state is the stored one again, or it would be refreshed with a spent token.
-    if (nextSession.accessToken !== stored.accessToken || nextSession.refreshToken !== stored.refreshToken) setSession(nextSession);
+    const current = sessionRef.current ?? stored;
+    if (nextSession.accessToken !== current.accessToken || nextSession.refreshToken !== current.refreshToken) setSession(nextSession);
     return nextSession;
-  }, [api, connection, hostPool, loadHosts, setAccountHosts, setSession, setSessions]);
+  }, [clearRejectedSession, setSession]);
 
   const restoringSessions = useRef<Promise<void> | null>(null);
   const summariesRun = useRef<Promise<void> | null>(null);
@@ -607,9 +670,11 @@ export function AppProvider({ children }: PropsWithChildren) {
   const connectHost = useCallback(async (host: StoredHost, signal?: AbortSignal) => {
     if (signal?.aborted) return false;
     const generation = ++selectionGeneration.current;
+    connectingHostRef.current = host;
     setError(null);
     takeBack(host.id);
     if (activeHostRef.current?.id === host.id) {
+      connectingHostRef.current = null;
       if (connectionStageRef.current === "connected") void refreshSessions();
       else if (!["connecting", "reconnecting"].includes(connectionStageRef.current)) connection.restart("the computer was chosen again", true);
       return true;
@@ -640,6 +705,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       pendingCredentialHostRef.current = null;
       api.resetConnection(true);
       activeHostRef.current = targetHost;
+      if (connectingHostRef.current?.id === host.id) connectingHostRef.current = null;
       setActiveHost(targetHost);
       setSessions([]);
       setSessionsRead(false);
@@ -665,6 +731,8 @@ export function AppProvider({ children }: PropsWithChildren) {
     } catch (cause) {
       if (!signal?.aborted && generation === selectionGeneration.current && !isTransportError(cause)) setError(readableError(cause));
       return false;
+    } finally {
+      if (generation === selectionGeneration.current) connectingHostRef.current = null;
     }
   }, [api, connection, recoverHostCredential, refreshSessions, setSessions]);
 
@@ -702,32 +770,32 @@ export function AppProvider({ children }: PropsWithChildren) {
     const startup = new AbortController();
     void readAccountMachinePrefs().then((prefs) => { if (!startup.signal.aborted) setAccountMachinePrefs(prefs); }).catch(() => undefined);
     void Promise.all([readSession(), readHosts(), AsyncStorage.getItem(LOG_KEY), readDashboardMode()]).then(async ([storedSession, storedHosts, rawLogs, storedMode]) => {
-      // A choice made while this was read is the newer one.
-      if (!startup.signal.aborted) setChosenMode((chosen) => (chosen === undefined ? storedMode : chosen));
-      let effectiveSession = storedSession;
-      if (storedSession) {
-        const outcome = await refreshStoredSession();
-        if (outcome.status === "rejected") {
-          void clearAllLiveActivities();
-          forgetConversationState("");
-          await forgetPendingSends();
-          connectionLogStore.reset();
-          await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
-          rawLogs = null;
-          await clearTranscriptCaches();
-          await clearLocalStorageKey();
-          api.resetConnection(true);
-          await unregisterCloudPushRegistration({ session: storedSession, remote: false }).catch(() => undefined);
-          await signOutPairing(storedSession);
-          effectiveSession = null;
-          storedHosts = await readHosts();
-        } else if (outcome.session) {
-          effectiveSession = outcome.session;
-        }
-      }
       if (startup.signal.aborted) return;
-      setSession(effectiveSession);
+      // A choice made while this was read is the newer one.
+      setChosenMode((chosen) => (chosen === undefined ? storedMode : chosen));
+      const startupSessionGeneration = ++sessionGenerationRef.current;
+      setSession(storedSession);
       setHosts(storedHosts);
+      if (storedSession) {
+        // Refresh the cloud session concurrently in the background so cold boot
+        // never blocks local paired-machine connections or UI readiness on slow
+        // or offline OAuth refresh requests (up to the 30 s network timeout).
+        void refreshStoredSession()
+          .then(async (outcome) => {
+            if (startup.signal.aborted || signingOutRef.current || sessionGenerationRef.current !== startupSessionGeneration) return;
+            if (outcome.status === "rejected") {
+              await clearRejectedSession(storedSession, startupSessionGeneration, startup.signal);
+              return;
+            }
+            if (outcome.status === "refreshed" || outcome.status === "fresh") {
+              const current = sessionRef.current;
+              if (!current || outcome.session.accessToken !== current.accessToken || outcome.session.refreshToken !== current.refreshToken) {
+                setSession(outcome.session);
+              }
+            }
+          })
+          .catch(() => undefined);
+      }
       void recoverPendingPairing({ device })
         .then(() => { if (!startup.signal.aborted) return loadHosts(); })
         // Finished in the background: a connection failure here is retried at the next open, not reported.
@@ -737,7 +805,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       }
       const initialUrl = await Linking.getInitialURL();
       if (startup.signal.aborted) return;
-      if (!effectiveSession && initialUrl && isAuthCallbackUrl(initialUrl)) {
+      if (!storedSession && initialUrl && isAuthCallbackUrl(initialUrl)) {
         setSigningIn(true);
         try { land(await finishSignIn(initialUrl)); } catch (cause) { setError(readableError(cause)); } finally { setSigningIn(false); }
       }
@@ -760,8 +828,8 @@ export function AppProvider({ children }: PropsWithChildren) {
       setSigningIn(true);
       void finishSignIn(url).then(land).catch((cause: unknown) => setError(readableError(cause))).finally(() => setSigningIn(false));
     });
-    return () => { startup.abort(); selectionGeneration.current++; restoringSessions.current = null; linking.remove(); };
-  }, [api, connectHost, device, land, loadHosts, setSession]);
+    return () => { startup.abort(); selectionGeneration.current++; connectingHostRef.current = null; restoringSessions.current = null; linking.remove(); };
+  }, [clearRejectedSession, connectHost, device, land, loadHosts, setSession]);
 
   useEffect(() => {
     const catchUp = () => {
@@ -1082,6 +1150,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     if (outcome.status !== "unanswered" || !REDEEM_NOT_REACHED.has(outcome.reason)) setOnline(true);
     else refreshNetwork();
     if (outcome.status === "accepted") {
+      sessionGenerationRef.current++;
       if (held.current === hold) held.current = null;
       setError(null);
       setSession(outcome.session);
@@ -1097,10 +1166,13 @@ export function AppProvider({ children }: PropsWithChildren) {
   const finishAccessCode = useCallback(() => setAccessCode(null), []);
 
   const endSession = useCallback(async (remote: boolean) => {
-    if (!session) return;
+    const targetSession = sessionRef.current ?? session;
+    if (!targetSession || signingOutRef.current) return;
+    sessionGenerationRef.current++;
     signingOutRef.current = true;
     try {
       selectionGeneration.current++;
+      connectingHostRef.current = null;
       pendingCredentialHostRef.current = null;
       connection.stop();
       void clearAllLiveActivities();
@@ -1115,14 +1187,14 @@ export function AppProvider({ children }: PropsWithChildren) {
       await clearLocalStorageKey();
       api.resetConnection(true);
       await unregisterCloudPushRegistration({
-        session,
+        session: targetSession,
         remote,
         ...(remote
           ? {
               onUnauthorized: async () => {
                 const outcome = await refreshStoredSession({
                   force: true,
-                  rejectedToken: session.accessToken,
+                  rejectedToken: targetSession.accessToken,
                 });
                 return outcome.status === "refreshed" || outcome.status === "fresh"
                   ? outcome.session.accessToken
@@ -1131,8 +1203,8 @@ export function AppProvider({ children }: PropsWithChildren) {
             }
           : {}),
       }).catch(() => undefined);
-      await signOutPairing(session, { remote });
-      if (remote) await revokeCloudSession(session);
+      await signOutPairing(targetSession, { remote });
+      if (remote) await revokeCloudSession(targetSession);
       else await forgetStoredSession();
       held.current = null;
       setAccessCode(null);
@@ -1149,17 +1221,22 @@ export function AppProvider({ children }: PropsWithChildren) {
   const forgetDeletedAccount = useCallback(() => endSession(false), [endSession]);
 
   const reauthenticate = useCallback(async (): Promise<"signed-in" | "closed" | "other-account" | "no-account"> => {
-    const before = session;
+    const before = sessionRef.current ?? session;
     if (!before) return "closed";
-    const result = await beginSignIn({ fresh: true, expectUserId: before.user.userId });
-    if (!result) return "closed";
-    if (result.status === "no-account") return "no-account";
-    if (result.status !== "signed-in") return "other-account";
-    land(result);
-    // The sign-in this replaced ends; the new one is already the stored one. The replaced one as it was stored: this
-    // copy's refresh token may be older than a refresh since, and the server would refuse it without a word.
-    void revokeSession(AUTH_CONFIG, result.replaced ?? before);
-    return "signed-in";
+    reauthenticatingRef.current = true;
+    try {
+      const result = await beginSignIn({ fresh: true, expectUserId: before.user.userId });
+      if (!result) return "closed";
+      if (result.status === "no-account") return "no-account";
+      if (result.status !== "signed-in") return "other-account";
+      land(result);
+      // The sign-in this replaced ends; the new one is already the stored one. The replaced one as it was stored: this
+      // copy's refresh token may be older than a refresh since, and the server would refuse it without a word.
+      void revokeSession(AUTH_CONFIG, result.replaced ?? before);
+      return "signed-in";
+    } finally {
+      reauthenticatingRef.current = false;
+    }
   }, [land, session]);
 
   const pairAvailable = useCallback(async (host: AccountHost) => {
@@ -1226,6 +1303,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     const previousHostId = activeHostRef.current?.id;
     if (previousHostId) setLetGo((ids) => new Set([...ids, previousHostId]));
     selectionGeneration.current++;
+    connectingHostRef.current = null;
     pendingCredentialHostRef.current = null;
     connection.stop();
     activeHostRef.current = null;
