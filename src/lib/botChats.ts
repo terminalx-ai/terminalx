@@ -1,5 +1,5 @@
 import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { botsApi } from "@/lib/api";
 import type { Automation } from "@/types/automations";
 import type { Bot } from "@/types/bots";
@@ -318,9 +318,28 @@ export function botLastActive(
   return latestIso;
 }
 
+/** Per-bot usage key across every session acting for that bot (`actingBotOf`), ignoring non-bot sessions. */
+function botSpendKeys(botIds: readonly string[], sessions: readonly SessionEntry[]): Record<string, string> {
+  const totals = new Map<string, number>();
+  for (const id of botIds) totals.set(id, 0);
+  for (const session of sessions) {
+    const owner = actingBotOf(session);
+    if (!owner || !totals.has(owner)) continue;
+    let total = totals.get(owner)!;
+    for (const tab of session.tabs) {
+      for (const model of tab.usage?.models ?? []) total += model.costUsd ?? 0;
+    }
+    totals.set(owner, total);
+  }
+  const keys: Record<string, string> = {};
+  for (const id of botIds) keys[id] = (totals.get(id) ?? 0).toFixed(6);
+  return keys;
+}
+
 /**
- * Fetches live `botsApi.spentToday(bot.id)` per bot keyed by `usageKey(sessions)` and the local day,
- * so Fleet rows and status strips show real spend instead of hardcoded dashes.
+ * Fetches live `botsApi.spentToday(bot.id)` per bot keyed by each bot's own sessions' usage and
+ * the local day, so non-bot turns never trigger fleet spend IPCs and single-bot turns only refresh
+ * that bot.
  */
 export function useFleetSpend(
   bots: readonly Bot[],
@@ -328,8 +347,14 @@ export function useFleetSpend(
 ): { total: number | null; byBot: Record<string, number | null> } {
   const [byBotMap, setByBotMap] = useState<Record<string, number | null>>({});
   const botIdsKey = useMemo(() => bots.map((bot) => bot.id).join("\0"), [bots]);
-  const spendKey = useMemo(() => usageKey(sessions), [sessions]);
+  const spendKeysSignature = useMemo(() => {
+    const ids = botIdsKey ? botIdsKey.split("\0") : [];
+    if (ids.length === 0) return "";
+    const keys = botSpendKeys(ids, sessions);
+    return ids.map((id) => `${id}\t${keys[id]}`).join("\0");
+  }, [botIdsKey, sessions]);
   const [day, setDay] = useState(() => new Date().toDateString());
+  const fetchedRef = useRef<{ day: string; keys: Record<string, string> }>({ day: "", keys: {} });
 
   useEffect(() => {
     const timer = globalThis.setInterval(() => setDay(new Date().toDateString()), 60_000);
@@ -338,10 +363,28 @@ export function useFleetSpend(
 
   useEffect(() => {
     const ids = botIdsKey ? botIdsKey.split("\0") : [];
-    if (ids.length === 0) return;
+    if (ids.length === 0) {
+      fetchedRef.current = { day: "", keys: {} };
+      return;
+    }
+    const currentKeys: Record<string, string> = {};
+    for (const entry of spendKeysSignature.split("\0")) {
+      const sep = entry.indexOf("\t");
+      if (sep > 0) currentKeys[entry.slice(0, sep)] = entry.slice(sep + 1);
+    }
+    const sameDay = fetchedRef.current.day === day;
+    if (sameDay) {
+      const listed = new Set(ids);
+      for (const key of Object.keys(fetchedRef.current.keys)) {
+        if (!listed.has(key)) delete fetchedRef.current.keys[key];
+      }
+    }
+    const prevKeys = sameDay ? fetchedRef.current.keys : {};
+    const staleIds = ids.filter((id) => !Object.prototype.hasOwnProperty.call(prevKeys, id) || prevKeys[id] !== currentKeys[id]);
+    if (staleIds.length === 0) return;
     let live = true;
     void Promise.all(
-      ids.map((id) =>
+      staleIds.map((id) =>
         Promise.resolve()
           .then(() => botsApi.spentToday(id))
           .then(
@@ -351,11 +394,30 @@ export function useFleetSpend(
       ),
     ).then((pairs) => {
       if (!live) return;
+      const nextFetched: Record<string, string> = {};
+      if (fetchedRef.current.day === day) {
+        for (const id of ids) {
+          if (Object.prototype.hasOwnProperty.call(fetchedRef.current.keys, id)) {
+            nextFetched[id] = fetchedRef.current.keys[id]!;
+          }
+        }
+      }
+      for (const [id] of pairs) nextFetched[id] = currentKeys[id] ?? "";
+      fetchedRef.current = { day, keys: nextFetched };
       setByBotMap((prev) => {
         const next: Record<string, number | null> = {};
+        for (const id of ids) {
+          if (sameDay && Object.prototype.hasOwnProperty.call(prev, id)) {
+            next[id] = prev[id]!;
+          }
+        }
         for (const [id, usd] of pairs) next[id] = usd;
-        const prevKeys = Object.keys(prev);
-        if (prevKeys.length === pairs.length && pairs.every(([id, usd]) => Object.prototype.hasOwnProperty.call(prev, id) && prev[id] === usd)) {
+        const prevKeysList = Object.keys(prev);
+        const nextKeysList = Object.keys(next);
+        if (
+          prevKeysList.length === nextKeysList.length &&
+          nextKeysList.every((id) => Object.prototype.hasOwnProperty.call(prev, id) && prev[id] === next[id])
+        ) {
           return prev;
         }
         return next;
@@ -364,7 +426,7 @@ export function useFleetSpend(
     return () => {
       live = false;
     };
-  }, [botIdsKey, spendKey, day]);
+  }, [botIdsKey, spendKeysSignature, day]);
 
   return useMemo(() => {
     const ids = botIdsKey ? botIdsKey.split("\0") : [];

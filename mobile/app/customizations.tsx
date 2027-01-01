@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -765,7 +766,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 17, fontWeight: "600", letterSpacing: -0.3 },
   subtitleRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  subtitle: { fontSize: 13, flex: 1 },
+  subtitle: { ...typography.support, flex: 1 },
   reprobePill: {
     minHeight: 36,
     paddingHorizontal: 12,
@@ -780,7 +781,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     justifyContent: "center",
   },
-  reprobeText: { fontSize: 13, fontWeight: "600" },
+  reprobeText: { ...typography.body, fontWeight: "600" },
   chipsRow: { gap: 6, paddingBottom: 2 },
   chip: {
     minHeight: 32,
@@ -790,7 +791,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  chipText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  chipText: { ...typography.body, fontWeight: "600", fontVariant: ["tabular-nums"] },
   content: { padding: 16, gap: 16 },
   budgetCard: { padding: 14, gap: 10 },
   budgetHeader: {
@@ -801,8 +802,8 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
   },
   budgetTitleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  budgetTitle: { fontSize: 15, fontWeight: "600" },
-  budgetNumbers: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  budgetTitle: { ...typography.body, fontWeight: "600" },
+  budgetNumbers: { ...typography.body, fontWeight: "600", fontVariant: ["tabular-nums"] },
   meterTrack: {
     width: "100%",
     height: 10,
@@ -815,9 +816,9 @@ const styles = StyleSheet.create({
   legendRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 6 },
   legendItem: { flexDirection: "row", alignItems: "center", gap: 5 },
   legendDot: { width: 8, height: 8, borderRadius: 4 },
-  legendText: { fontSize: 12, fontVariant: ["tabular-nums"] },
+  legendText: { ...typography.support, fontVariant: ["tabular-nums"] },
   legendSpacer: { flexGrow: 1, minWidth: 0 },
-  legendFree: { fontSize: 12, fontVariant: ["tabular-nums"] },
+  legendFree: { ...typography.support, fontVariant: ["tabular-nums"] },
   section: { gap: 8 },
   sectionHeader: {
     flexDirection: "row",
@@ -827,8 +828,8 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 4,
   },
-  sectionTitle: { fontSize: 15, fontWeight: "600" },
-  sectionMeta: { fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  sectionTitle: { ...typography.body, fontWeight: "600" },
+  sectionMeta: { ...typography.support, fontWeight: "500", fontVariant: ["tabular-nums"] },
   emptyCard: { padding: 14 },
   itemContainer: { padding: 14, gap: 10 },
   itemRow: { flexDirection: "row", alignItems: "center", gap: 12 },
@@ -842,13 +843,13 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   titleBadgeRow: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
-  itemName: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
-  rowSub: { fontSize: 13, lineHeight: 18, marginTop: 2, fontVariant: ["tabular-nums"] },
+  itemName: { ...typography.body, fontWeight: "600", flexShrink: 1 },
+  rowSub: { ...typography.body, marginTop: 2, fontVariant: ["tabular-nums"] },
   badge: { flexDirection: "row",
     alignItems: "center",
     gap: 4 },
   badgeDot: { width: 6, height: 6, borderRadius: 3 },
-  badgeText: { fontSize: 12, fontWeight: "600" },
+  badgeText: { ...typography.support, fontWeight: "600" },
   probeFooter: {
     paddingLeft: 50,
     flexDirection: "row",
@@ -856,7 +857,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  probeErrorText: { fontSize: 12, lineHeight: 16, flex: 1 },
+  probeErrorText: { ...typography.support, flex: 1 },
   inlineProbeBtn: {
     minHeight: 32,
     paddingHorizontal: 10,
@@ -866,7 +867,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 5,
   },
-  inlineProbeText: { fontSize: 12, fontWeight: "600" },
+  inlineProbeText: { ...typography.support, fontWeight: "600" },
   securityNoteRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -874,7 +875,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     paddingTop: 2,
   },
-  securityNoteText: { fontSize: 12, lineHeight: 17, flex: 1 },
+  securityNoteText: { ...typography.support, flex: 1 },
 });
 
 export default withTextSizePage(CustomizationsScreen);

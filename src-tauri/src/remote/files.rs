@@ -16,7 +16,7 @@
 //! so an edit made meanwhile (by an agent, or another device) is a
 //! `conflict` for the client to resolve, never silently overwritten.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -689,33 +689,178 @@ impl WorkspaceFiles {
         let files = Arc::downgrade(self);
         let mut debouncer = new_debouncer_opt::<_, Changes>(Config::default().with_timeout(Duration::from_millis(250)), move |result: DebounceEventResult| {
             let (Ok(events), Some(files)) = (result, files.upgrade()) else { return };
-            let mut paths: Vec<String> = events
-                .iter()
-                .filter(|event| files.visible(&event.path))
-                .filter_map(|event| {
-                    let base = files.base(&event.path)?;
-                    let inner = event.path.strip_prefix(&base).ok()?;
-                    (!inner.starts_with(".git")).then(|| files.relative(&event.path))
-                })
-                .filter(|path| !path.is_empty() && !is_staging_name(path))
-                .collect();
-            paths.sort();
-            paths.dedup();
-            if paths.is_empty() {
-                return;
+            match files.collect_changed_paths(events.iter().map(|event| event.path.as_path())) {
+                ChangedBatch::Empty => {}
+                ChangedBatch::Overflow => on_change(None),
+                ChangedBatch::Paths(paths) => on_change(Some(paths)),
             }
-            let bytes: usize = paths.iter().map(|path| path.len() + 4).sum();
-            on_change(if paths.len() > MAX_CHANGED_PATHS || bytes > CHANGED_PATHS_BYTES { None } else { Some(paths) });
         })
         .map_err(RpcError::internal)?;
         debouncer.watcher().watch(&path, RecursiveMode::Recursive).map_err(RpcError::internal)?;
         Ok((Box::new(debouncer), self.relative(&path)))
     }
+
+    /// Filter, confine, deduplicate, and bound one debounced batch of watcher
+    /// event paths. Lexical checks (root prefix, `.git/`, staging names, and
+    /// raw-path deduplication) run before any `symlink_metadata` or
+    /// `canonicalize` syscalls, ancestor directory checks are memoized across
+    /// the batch, and iteration short-circuits as soon as [`MAX_CHANGED_PATHS`]
+    /// or [`CHANGED_PATHS_BYTES`] is exceeded.
+    fn collect_changed_paths<'a>(&self, event_paths: impl IntoIterator<Item = &'a Path>) -> ChangedBatch {
+        let mut seen_raw: HashSet<&'a std::ffi::OsStr> = HashSet::new();
+        let mut seen_rel: HashSet<String> = HashSet::new();
+        let mut ancestor_ok: HashMap<PathBuf, bool> = HashMap::new();
+        let mut worktrees: Option<Vec<PathBuf>> = None;
+        let mut paths = Vec::new();
+        let mut bytes = 0usize;
+
+        for path in event_paths {
+            let (is_root, base, inner) = if let Ok(inner) = path.strip_prefix(&self.root) {
+                (true, std::borrow::Cow::Borrowed(self.root.as_path()), inner)
+            } else {
+                let valid = worktrees.get_or_insert_with(|| {
+                    self.worktrees
+                        .read()
+                        .unwrap()
+                        .iter()
+                        .filter(|worktree| worktree.is_current())
+                        .map(|worktree| worktree.path.clone())
+                        .collect()
+                });
+                let Some(worktree) = valid
+                    .iter()
+                    .filter(|worktree| path.starts_with(worktree))
+                    .max_by_key(|worktree| worktree.as_os_str().len())
+                    .cloned()
+                else {
+                    continue;
+                };
+                let Ok(inner) = path.strip_prefix(&worktree) else { continue };
+                (false, std::borrow::Cow::Owned(worktree), inner)
+            };
+
+            if is_root && inner.as_os_str().is_empty() {
+                continue;
+            }
+            if inner.starts_with(".git") {
+                continue;
+            }
+            if path.file_name().is_some_and(|name| is_staging_file_name(&name.to_string_lossy())) {
+                continue;
+            }
+            if !seen_raw.insert(path.as_os_str()) {
+                continue;
+            }
+            if !self.visible_in_batch(base.as_ref(), inner, path, &mut ancestor_ok, &mut worktrees) {
+                continue;
+            }
+            let relative = self.relative(path);
+            if relative.is_empty() || is_staging_name(&relative) {
+                continue;
+            }
+            if !seen_rel.insert(relative.clone()) {
+                continue;
+            }
+            bytes += relative.len() + 4;
+            paths.push(relative);
+            if paths.len() > MAX_CHANGED_PATHS || bytes > CHANGED_PATHS_BYTES {
+                return ChangedBatch::Overflow;
+            }
+        }
+
+        if paths.is_empty() {
+            return ChangedBatch::Empty;
+        }
+        paths.sort();
+        ChangedBatch::Paths(paths)
+    }
+
+    /// Batch-memoized equivalent of [`Self::visible`] when `base` and `inner`
+    /// are already stripped. Every component of `inner` must be normal, and no
+    /// strict ancestor below `base` may be a dangling or escaping symlink.
+    fn visible_in_batch(
+        &self,
+        base: &Path,
+        inner: &Path,
+        path: &Path,
+        ancestor_ok: &mut HashMap<PathBuf, bool>,
+        worktrees: &mut Option<Vec<PathBuf>>,
+    ) -> bool {
+        // Fast path: if the immediate parent directory was already checked in
+        // this batch and the leaf is a normal file name, skip component walking.
+        if let (Some(parent), Some(_)) = (path.parent(), path.file_name()) {
+            if let Some(&allowed) = ancestor_ok.get(parent) {
+                return allowed;
+            }
+        }
+        let mut components = inner.components().peekable();
+        let mut at = PathBuf::new();
+        while let Some(component) = components.next() {
+            let Component::Normal(part) = component else { return false };
+            // The final component itself may always be named (even if it is a
+            // dangling or escaping symlink); only strict ancestors are traversed.
+            if components.peek().is_none() {
+                return true;
+            }
+            if at.as_os_str().is_empty() {
+                at.push(base);
+            }
+            at.push(part);
+            if let Some(&allowed) = ancestor_ok.get(&at) {
+                if !allowed {
+                    return false;
+                }
+                continue;
+            }
+            match std::fs::symlink_metadata(&at) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    let allowed = crate::paths::canonicalize(&at).is_ok_and(|target| {
+                        target.starts_with(&self.root)
+                            || worktrees
+                                .get_or_insert_with(|| {
+                                    self.worktrees
+                                        .read()
+                                        .unwrap()
+                                        .iter()
+                                        .filter(|worktree| worktree.is_current())
+                                        .map(|worktree| worktree.path.clone())
+                                        .collect()
+                                })
+                                .iter()
+                                .any(|worktree| target.starts_with(worktree))
+                    });
+                    ancestor_ok.insert(at.clone(), allowed);
+                    if !allowed {
+                        return false;
+                    }
+                }
+                Ok(_) => {
+                    ancestor_ok.insert(at.clone(), true);
+                }
+                // Deleted meanwhile; all existing ancestors above this were valid,
+                // matching `Self::visible`, while still rejecting non-normal parts.
+                Err(_) => return components.all(|rest| matches!(rest, Component::Normal(_))),
+            }
+        }
+        true
+    }
+}
+
+/// Outcome of filtering and bounding one debounced batch of watcher events.
+#[derive(Debug, PartialEq, Eq)]
+enum ChangedBatch {
+    Empty,
+    Paths(Vec<String>),
+    Overflow,
+}
+
+fn is_staging_file_name(name: &str) -> bool {
+    name.starts_with('.') && name.contains(".terminalx-")
 }
 
 /// The temporary a write renames into place.
 fn is_staging_name(path: &str) -> bool {
-    path.rsplit('/').next().is_some_and(|name| name.starts_with('.') && name.contains(".terminalx-"))
+    path.rsplit('/').next().is_some_and(is_staging_file_name)
 }
 
 /// Removes the staged file however the commit ends.
@@ -810,3 +955,158 @@ pub fn stat_json(name: &str, meta: &std::fs::Metadata) -> Value {
 #[cfg(test)]
 #[path = "files_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod watcher_batch_tests {
+    use super::*;
+
+    fn reference_batch(files: &WorkspaceFiles, events: &[PathBuf]) -> ChangedBatch {
+        let mut paths: Vec<String> = events
+            .iter()
+            .filter(|path| files.visible(path))
+            .filter_map(|path| {
+                let base = files.base(path)?;
+                let inner = path.strip_prefix(&base).ok()?;
+                (!inner.starts_with(".git")).then(|| files.relative(path))
+            })
+            .filter(|path| !path.is_empty() && !is_staging_name(path))
+            .collect();
+        paths.sort();
+        paths.dedup();
+        if paths.is_empty() {
+            return ChangedBatch::Empty;
+        }
+        let bytes: usize = paths.iter().map(|path| path.len() + 4).sum();
+        if paths.len() > MAX_CHANGED_PATHS || bytes > CHANGED_PATHS_BYTES {
+            ChangedBatch::Overflow
+        } else {
+            ChangedBatch::Paths(paths)
+        }
+    }
+
+    #[test]
+    fn watcher_batch_skips_git_staging_and_deduplicates_matching_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::paths::canonicalize(dir.path()).unwrap();
+        let root = base.join("ws");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(root.join(".git/objects/ab")).unwrap();
+        std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+        std::fs::create_dir_all(root.join("src/nested")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("src/app.ts"), "export {};\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(root.join(".github/workflows/ci.yml"), "name: ci\n").unwrap();
+        std::fs::write(outside.join("secret.txt"), "nope\n").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+            std::os::unix::fs::symlink(root.join("src"), root.join("src-link")).unwrap();
+            std::os::unix::fs::symlink(root.join("missing-target"), root.join("dangling")).unwrap();
+        }
+
+        let files = WorkspaceFiles::new(root.clone());
+        let mut events = vec![
+            root.clone(),
+            root.join(".git"),
+            root.join(".git/HEAD"),
+            root.join(".git/objects/ab/123456"),
+            root.join(".gitignore"),
+            root.join(".github/workflows/ci.yml"),
+            root.join("src/.app.ts.terminalx-deadbeef"),
+            root.join("src/app.ts"),
+            root.join("src/app.ts"),
+            root.join("src/deleted/meanwhile.txt"),
+            root.join("src/../outside.txt"),
+            outside.join("secret.txt"),
+        ];
+        // Heavy duplicates of the same file must collapse cleanly.
+        for _ in 0..500 {
+            events.push(root.join("src/app.ts"));
+            events.push(root.join(".git/index.lock"));
+        }
+        #[cfg(unix)]
+        {
+            events.push(root.join("escape"));
+            events.push(root.join("escape/secret.txt"));
+            events.push(root.join("escape/deep/secret.txt"));
+            events.push(root.join("src-link/app.ts"));
+            events.push(root.join("dangling"));
+            events.push(root.join("dangling/child.txt"));
+        }
+
+        let got = files.collect_changed_paths(events.iter().map(PathBuf::as_path));
+        let expected = reference_batch(&files, &events);
+        assert_eq!(got, expected);
+
+        let ChangedBatch::Paths(paths) = got else {
+            panic!("expected normal path batch, got {got:?}");
+        };
+        assert!(paths.iter().all(|p| !p.starts_with(".git/") && p != ".git"));
+        assert!(paths.iter().all(|p| !is_staging_name(p)));
+        assert!(paths.contains(&".gitignore".to_string()));
+        assert!(paths.contains(&".github/workflows/ci.yml".to_string()));
+        assert!(paths.contains(&"src/app.ts".to_string()));
+        assert!(paths.contains(&"src/deleted/meanwhile.txt".to_string()));
+        #[cfg(unix)]
+        {
+            assert!(paths.contains(&"escape".to_string()), "the link itself may be named");
+            assert!(!paths.iter().any(|p| p.starts_with("escape/")), "nothing behind an escaping link: {paths:?}");
+            assert!(paths.contains(&"src-link/app.ts".to_string()));
+            assert!(paths.contains(&"dangling".to_string()));
+            assert!(!paths.iter().any(|p| p.starts_with("dangling/")), "{paths:?}");
+        }
+    }
+
+    #[test]
+    fn watcher_batch_returns_empty_when_only_git_and_staging_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonicalize(dir.path()).unwrap();
+        let files = WorkspaceFiles::new(root.clone());
+        let events = [
+            root.clone(),
+            root.join(".git/index"),
+            root.join(".git/objects/ff/001122"),
+            root.join(".notes.md.terminalx-123456"),
+        ];
+        assert_eq!(
+            files.collect_changed_paths(events.iter().map(PathBuf::as_path)),
+            ChangedBatch::Empty
+        );
+    }
+
+    #[test]
+    fn watcher_batch_short_circuits_on_count_and_byte_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonicalize(dir.path()).unwrap();
+        let files = WorkspaceFiles::new(root.clone());
+
+        // Exactly MAX_CHANGED_PATHS stays within budget.
+        let at_limit: Vec<PathBuf> = (0..MAX_CHANGED_PATHS)
+            .map(|i| root.join(format!("f_{i:04}.rs")))
+            .collect();
+        match files.collect_changed_paths(at_limit.iter().map(PathBuf::as_path)) {
+            ChangedBatch::Paths(paths) => assert_eq!(paths.len(), MAX_CHANGED_PATHS),
+            other => panic!("expected Paths({MAX_CHANGED_PATHS}), got {other:?}"),
+        }
+
+        // One more path triggers overflow immediately.
+        let mut over_count = at_limit;
+        over_count.push(root.join("overflow.rs"));
+        assert_eq!(
+            files.collect_changed_paths(over_count.iter().map(PathBuf::as_path)),
+            ChangedBatch::Overflow
+        );
+
+        // Fewer than MAX_CHANGED_PATHS long paths exceeding CHANGED_PATHS_BYTES triggers overflow.
+        let segment = "a".repeat(200);
+        let over_bytes: Vec<PathBuf> = (0..700)
+            .map(|i| root.join(format!("{segment}_{i:04}.rs")))
+            .collect();
+        assert!(over_bytes.len() < MAX_CHANGED_PATHS);
+        assert_eq!(
+            files.collect_changed_paths(over_bytes.iter().map(PathBuf::as_path)),
+            ChangedBatch::Overflow
+        );
+    }
+}

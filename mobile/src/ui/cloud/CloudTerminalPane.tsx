@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -790,16 +791,16 @@ const styles = StyleSheet.create({
   cloudBadge: { flexDirection: "row",
     alignItems: "center",
     gap: 5 },
-  cloudBadgeText: { fontSize: 12, fontWeight: "600" },
+  cloudBadgeText: { ...typography.support, fontWeight: "600" },
   leaseCopy: { flex: 1, minWidth: 0 },
   leaseTitleRow: { flexDirection: "row", alignItems: "center", gap: 5 },
-  leaseTitle: { fontSize: 13, fontWeight: "600", flexShrink: 1 },
+  leaseTitle: { ...typography.body, fontWeight: "600", flexShrink: 1 },
   leaseTimer: {
     fontSize: 12,
     fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
     fontVariant: ["tabular-nums"],
   },
-  leaseSubtitle: { fontSize: 12, marginTop: 1 },
+  leaseSubtitle: { ...typography.support, marginTop: 1 },
   leaseActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   leaseButton: {
     minHeight: 34,
@@ -810,7 +811,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  leaseButtonText: { fontSize: 12, fontWeight: "600" },
+  leaseButtonText: { ...typography.support, fontWeight: "600" },
   ptyStrip: { flexGrow: 0, borderBottomWidth: StyleSheet.hairlineWidth },
   ptyStripContent: { paddingHorizontal: 12, paddingVertical: 6, gap: 8 },
   ptyPill: {
@@ -821,7 +822,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
-  ptyPillText: { fontSize: 12, fontWeight: "600" },
+  ptyPillText: { ...typography.support, fontWeight: "600" },
   terminalOutput: { paddingHorizontal: 11, paddingVertical: 13 },
   terminalText: {
     fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
@@ -841,7 +842,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  terminalStatusText: { fontSize: 12, fontWeight: "500" },
+  terminalStatusText: { ...typography.support, fontWeight: "500" },
   problemCard: {
     position: "absolute",
     left: 16,
@@ -852,9 +853,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  problemTitle: { fontSize: 15, fontWeight: "600" },
-  problemDetail: { fontSize: 13, lineHeight: 19 },
-  refusal: { fontSize: 12, lineHeight: 17, paddingHorizontal: 16, paddingTop: 6 },
+  problemTitle: { ...typography.body, fontWeight: "600" },
+  problemDetail: { ...typography.support },
+  refusal: { ...typography.support, paddingHorizontal: 16, paddingTop: 6 },
   keysBar: { flexGrow: 0 },
   keysContent: { gap: 6, paddingHorizontal: 10, paddingTop: 8 },
   keyCap: {

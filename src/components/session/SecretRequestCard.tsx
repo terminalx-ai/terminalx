@@ -12,7 +12,7 @@ export type SecretRequestCardState = "pending" | "approved" | "denied" | "expire
  *
  * Raw secret values are forbidden at both the type level and runtime boundary:
  * resolved secrets flow directly from 1Password into an isolated child process
- * environment in Rust and never pass through React state, DOM, or agent context.
+ * environment in Rust and never pass through React state or the DOM.
  */
 export interface SecretRequestCardData {
   readonly requestId: string;
@@ -240,7 +240,7 @@ function escapeUntrusted(value: unknown): string {
 
 const STATUS_LABELS: Record<SecretRequestCardState, string> = {
   pending: "Waiting for approval",
-  approved: "Approved — bound for isolated child env injection",
+  approved: "Approved",
   denied: "Denied",
   expired: "Expired",
 };
@@ -322,20 +322,20 @@ export function SecretRequestCard({
   return (
     <section
       aria-labelledby={`${id}-title`}
-      aria-describedby={`${id}-disclosure`}
+      aria-describedby={state === "pending" || state === "approved" ? `${id}-disclosure` : undefined}
       data-ask-card
       data-testid="secret-request-card"
       data-secret-state={validState ?? "unavailable"}
       className="animate-fade-in overflow-hidden rounded-panel border border-border-control bg-popover shadow-elevated"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
-        <p className={cn("flex items-center gap-1.5 text-xs font-medium", pillClass)}>
+        <p className={cn("flex items-center gap-1.5 text-body font-medium", pillClass)}>
           <KeyRound className="size-3.5" aria-hidden="true" />
           1Password secret request
         </p>
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {meta && (
-            <span className="min-w-0 truncate text-xs text-faint" title={meta} data-testid="secret-request-meta">
+            <span className="min-w-0 truncate text-support text-faint" title={meta} data-testid="secret-request-meta">
               {meta}
             </span>
           )}
@@ -344,23 +344,23 @@ export function SecretRequestCard({
             className="max-w-full border-border-control bg-surface-subtle text-foreground"
           >
             <EyeOff className="size-3 shrink-0" aria-hidden="true" />
-            <span className="truncate">Hidden from agent context</span>
+            <span className="truncate">Not shown in the chat</span>
           </Chip>
         </div>
       </div>
 
       <div className="px-4 py-3.5">
-        <h3 id={`${id}-title`} className="text-sm font-medium leading-snug text-foreground">
-          Approve this secret request?
+        <h3 id={`${id}-title`} className="text-body font-medium leading-snug text-foreground">
+          {state === "pending" ? "Approve this secret request?" : "Secret request"}
         </h3>
-        <p role="status" aria-live="polite" className="mt-1 text-xs text-muted-foreground">
+        <p role="status" aria-live="polite" className="mt-1 text-support text-muted-foreground">
           {statusLabel}
         </p>
 
         {parsedUri && (
           <div
             data-testid="secret-ref-segments"
-            className="mt-3 flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground"
+            className="mt-3 flex flex-wrap items-center gap-1.5 text-support text-muted-foreground"
           >
             <SegmentPill label="Vault" value={parsedUri.vault} />
             <SegmentPill label="Item" value={parsedUri.item} />
@@ -369,7 +369,7 @@ export function SecretRequestCard({
           </div>
         )}
 
-        <dl className="mt-3 space-y-2.5 text-xs">
+        <dl className="mt-3 space-y-2.5 text-body">
           <DetailCode label="1Password reference" value={opUri} />
           <DetailCode label="Target environment variable" value={envVar} />
           <DetailCode label="Requesting command" value={command} />
@@ -394,7 +394,7 @@ export function SecretRequestCard({
                 {scopes.map((scope) => (
                   <span
                     key={scope}
-                    className="tx-quiet rounded-control px-2 py-0.5 font-mono text-2xs text-foreground"
+                    className="tx-quiet rounded-control px-2 py-0.5 font-mono text-support text-foreground"
                   >
                     {escapeUntrusted(scope)}
                   </span>
@@ -404,22 +404,26 @@ export function SecretRequestCard({
           )}
         </dl>
 
-        <p
-          id={`${id}-disclosure`}
-          className="tx-quiet mt-3.5 flex items-start gap-2 rounded-control px-3 py-2 text-xs leading-relaxed text-muted-foreground"
-        >
-          <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span>
-            Approving resolves this reference from 1Password into a short-lived, single-use handle
-            and injects <span className="font-mono">{envVar}</span> only into the authorized child
-            process environment with automatic <span className="font-mono">[REDACTED]</span> output
-            scrubbing. The raw secret value is never shown here, saved in transcripts, or exposed
-            to agent context.
-          </span>
-        </p>
+        {/* What approving does, while it is to be decided; after a yes, what stays true. How the agent gets it says the note below. */}
+        {(state === "pending" || state === "approved") && (
+          <p
+            id={`${id}-disclosure`}
+            className="tx-quiet mt-3.5 flex items-start gap-2 rounded-control px-3 py-2 text-support leading-relaxed text-muted-foreground"
+          >
+            <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span>
+              {state === "pending" && <>
+                Approving reads the secret from 1Password, for this chat only. The agent gets it
+                as <span className="font-mono">{envVar}</span> when you start it again within 5 minutes.{" "}
+              </>}
+              TerminalX does not show {state === "pending" ? "it" : "the secret"}, and puts <span className="font-mono">[REDACTED]</span> in its place
+              in what the agent prints.
+            </span>
+          </p>
+        )}
 
         {state === "pending" && !complete && (
-          <p className="mt-2.5 text-xs text-warning">
+          <p className="mt-2.5 text-body text-warning">
             {!validUri
               ? "Invalid 1Password reference URI. Expected op://<vault>/<item>[/<section>]/<field>."
               : !validEnvVar
@@ -455,7 +459,7 @@ export function SecretRequestCard({
         </div>
       )}
       {blocked && state === "pending" && (
-        <p className="border-t border-border-subtle px-4 py-2 text-xs text-muted-foreground" data-testid="answer-blocked">
+        <p className="border-t border-border-subtle px-4 py-2 text-support text-muted-foreground" data-testid="answer-blocked">
           {blockedReason}
         </p>
       )}
@@ -479,7 +483,7 @@ function DetailCode({ label, value }: { label: string; value: string }) {
       <dd className="mt-0.5">
         <code
           dir="ltr"
-          className="tx-quiet block whitespace-pre-wrap rounded-control px-2.5 py-1.5 font-mono text-xs text-foreground [overflow-wrap:anywhere] [unicode-bidi:isolate]"
+          className="tx-quiet block whitespace-pre-wrap rounded-control px-2.5 py-1.5 font-mono text-code text-foreground [overflow-wrap:anywhere] [unicode-bidi:isolate]"
         >
           {escapeUntrusted(value)}
         </code>

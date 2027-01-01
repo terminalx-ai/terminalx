@@ -283,7 +283,7 @@ function DiffEditorContent({
 
   return <div ref={diffRootRef} tabIndex={-1} onKeyDown={onDiffKeyDown} className="flex h-full min-h-0 flex-col outline-none" data-testid="diff-editor">
     {/* One row (design 05.04): the file, its +/−, the view, then one menu for the rest and Viewed. */}
-    <div className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto px-3 text-xs scrollbar-none">
+    <div className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto px-3 text-dense scrollbar-none">
       <PathChip path={entry.rel} size={tooLarge ? pair?.size : undefined} />
       {changedFile && <DiffStats additions={changedFile.additions} deletions={changedFile.deletions} />}
       <Segmented aria-label="Diff view" value={mode} onChange={(next) => void setDiffMode(entry.id, next)} options={modes} className="ml-1" />
@@ -296,20 +296,20 @@ function DiffEditorContent({
         title={!changedFile.blobHash ? "Viewed marks require file identities from the workspace. Update its runtime and reconnect." : viewedStatus.changed ? "Changed since viewed" : undefined}
         onChange={(on) => viewed.set(changedFile, on)}>Viewed</Checkbox>}
     </div>
-    {copied === "done" && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">Copied file</p>}
-    {copied === "failed" && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">Could not copy file. Try again.</p>}
+    {copied === "done" && <p role="status" className="px-3 py-1 text-support text-muted-foreground">Copied file</p>}
+    {copied === "failed" && <p role="status" className="px-3 py-1 text-support text-muted-foreground">Could not copy file. Try again.</p>}
     {canDiscard && <DiscardDialog source={source} file={discarding ? { path: entry.rel, oldPath, status: changedFile?.status, additions: changedFile?.additions, deletions: changedFile?.deletions } : null} base={uncommitted ? undefined : range?.base}
       onClose={() => setDiscarding(false)} onDiscarded={() => void refresh()} />}
-    {changed && <div role="status" className="shrink-0 bg-warning/10 px-3 py-2 text-xs">This file changed on disk or differs from this snapshot. Edit and media preview use the current file.</div>}
-    {error && <div role="alert" className="px-3 py-2 text-xs text-destructive">{error}</div>}
+    {changed && <div role="status" className="shrink-0 bg-warning/10 px-3 py-2 text-dense">This file changed on disk or differs from this snapshot. Edit and media preview use the current file.</div>}
+    {error && <div role="alert" className="px-3 py-2 text-dense text-destructive">{error}</div>}
     <div className="relative min-h-0 flex-1">
       {(["diff", ...(entire ? ["entire" as const] : [])] as const).map((surface) => <div key={surface} className={cn("absolute inset-0", mode !== surface && "hidden")}>
-        {!range ? <p className="p-4 text-sm text-muted-foreground">No snapshots are available for this turn. Open All changes in the Changes panel to review the workspace.</p>
+        {!range ? <p className="p-4 text-body text-muted-foreground">No snapshots are available for this turn. Open All changes in the Changes panel to review the workspace.</p>
           : tooLarge ? <TooLargeState path={entry.rel} size={pair?.size} onOpenFile={openWhole} />
           : surface === "diff" && !binary && (pair || (media && diffMediaKind(entry.rel))) ? <FileDiff chrome={false} source={source} path={entry.rel} oldPath={oldPath ?? pair?.originalPath} base={range.base} head={range.head} text={pair ?? undefined} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} />
-          : media || binary ? <p className="p-4 text-sm text-muted-foreground">Binary file changed.{kind !== "text" && " Choose Preview to view the current file."}</p>
+          : media || binary ? <p className="p-4 text-body text-muted-foreground">Binary file changed.{kind !== "text" && " Choose Preview to view the current file."}</p>
           : pair ? <DiffPane workspace={source.key} path={entry.rel} before={pair.before} after={pair.after} base={range.base} originalPath={oldPath ?? pair.originalPath} mode="entire" wrap={options.wrap} hideWhitespace={options.hideWhitespace} />
-          : !error && <p role="status" className="tx-late p-4 text-sm text-muted-foreground">Loading file diff…</p>}
+          : !error && <p role="status" className="tx-late p-4 text-body text-muted-foreground">Loading file diff…</p>}
       </div>)}
       {previewed && <div className={cn("absolute inset-0", mode !== "preview" && "hidden")}>
         {media ? <MediaPane entry={fileEntry} visible={visible && mode === "preview"} /> : <div className="h-full overflow-auto scrollbar-thin px-6 py-4 select-text"><Markdown text={pair?.after ?? ""} className="prose-chat" linkContext={editorLinkContext(entry)} webLinksOnly remoteImages={false} projectImages={projectImages} /></div>}

@@ -73,8 +73,8 @@ type CardSession = OverviewSession;
 function openCard(session: CardSession) {
   // A cloud card opens its session on the tab that wants the reader, and only looks: nothing wakes it.
   if (isCloudDashboardSession(session)) openCloudSession(session.key, attentionTab(session)?.tabId);
-  // A machine card opens its session in the machine's view.
-  else if (isMachineDashboardSession(session)) openMachineSession(session.key);
+  // A machine card opens its session in the machine's view, on the tab that wants the reader.
+  else if (isMachineDashboardSession(session)) openMachineSession(session.key, machineAttentionTab(session)?.tabId);
   else selectSession(session.id);
 }
 
@@ -342,8 +342,10 @@ export function AgentDashboard() {
     const recorded = [...(prs.get(session.id) ?? [])].sort((a, b) => a.number - b.number || a.url.localeCompare(b.url));
     const additions = workspace ? workspace.branchAdditions ?? workspace.additions : null;
     const deletions = workspace ? workspace.branchDeletions ?? workspace.deletions : null;
-    // A tab that waits on the reader says so itself; else a pipeline's own state is the news.
-    const pipeline = session.tabs.some((tab) => tab.status === "waiting") ? null : session.pipeline ?? null;
+    // A tab that waits on the reader says so itself; an active turn supersedes a pipeline stop until that turn ends.
+    const waits = session.tabs.some((tab) => tab.status === "waiting");
+    const works = !waits && session.tabs.some((tab) => tab.status === "in_progress");
+    const pipeline = waits || (works && session.pipeline?.group === "needs") ? null : session.pipeline ?? null;
     return {
       id: session.id,
       session,
@@ -365,7 +367,7 @@ export function AgentDashboard() {
       ownerCell: isCloudDashboardSession(session) ? (session.ownerId
         ? <OwnerProfile orgId={session.orgId} userId={session.ownerId} name={showPresence ? ownerName : owners.get(session.ownerId) ?? "Owner unavailable"} photoUrl={showPresence ? owner?.photoUrl : undefined} avatarOnly={showPresence} />
         : "Owner unavailable") : undefined,
-      locationCell: showPresence ? <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><Cloud aria-hidden className="size-[13px] shrink-0 text-info" /><span className="min-w-0 truncate">Cloud</span><PresenceFaces orgId={session.orgId} workspaceId={session.workspaceId} quiet /></span> : undefined,
+      locationCell: showPresence ? <span className="flex min-w-0 items-center gap-1.5 text-support text-muted-foreground"><Cloud aria-hidden className="size-[13px] shrink-0 text-info" /><span className="min-w-0 truncate">Cloud</span><PresenceFaces orgId={session.orgId} workspaceId={session.workspaceId} quiet /></span> : undefined,
       // A cloud row's last activity is its workspace's own lastActivityAt and nothing else:
       // absent or invalid stays unknown rather than borrowing another time (docs/PHASE2-PRESENCE-UI.md).
       updated: isCloudDashboardSession(session) ? cloudLastActive(catalog.orgs[session.orgId]?.workspaces.find((item) => item.workspace.id === session.workspaceId)?.workspace.lastActivityAt) : session.lastMessageAt ?? session.modified,
@@ -582,10 +584,10 @@ export function AgentDashboard() {
     <TeamArtifactsFrame>
     {/* The same scroll container for every view: when it stopped being one as the view changed, WebKit left the new board or table at its smallest height. */}
     <div ref={listRef} data-testid="overview" className="@container/page flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto scrollbar-gutter-stable scrollbar-thin">
-      <div className={cn("mx-auto flex w-full shrink-0 flex-col gap-4 px-4 pt-6 @min-[640px]/page:px-8 @min-[640px]/page:pt-8 [@media(max-height:560px)]:gap-2 [@media(max-height:560px)]:pt-3!", list ? "max-w-4xl" : "max-w-none")}>
+      <div className={cn("mx-auto flex w-full shrink-0 flex-col gap-4 px-4 pt-6 min-[900px]:px-6 @min-[640px]/page:pt-8 [@media(max-height:560px)]:gap-2 [@media(max-height:560px)]:pt-3!", list ? "max-w-4xl" : "max-w-none")}>
         <PageHeader title="Overview" lead={lead} actions={<><MultiOrgPresenceFaces orgIds={[...visibleIds]} />{showLegacyPeople && <ActiveNow people={people} />}</>} />
         {!nothingYet && (
-          <Toolbar searchRef={searchRef} search={query} onSearch={setQuery} searchLabel="Search sessions" placeholder="Search sessions, branches, PRs" filters={chips} onClear={clearFilters}>
+          <Toolbar searchRef={searchRef} search={query} onSearch={setQuery} searchLabel="Search sessions" placeholder="Search sessions" filters={chips} onClear={clearFilters}>
             <Segmented aria-label="Show as" value={preferences.view} onChange={(view) => setPreferences({ ...preferences, view })} options={[{ value: "list", label: "List" }, { value: "board", label: "Board" }, { value: "table", label: "Table" }]} />
             {preferences.view === "table" && !ticketsOnly && <TableOptions preferences={preferences} sort={sort} columns={columns} onChange={setPreferences} />}
             {filterMenu}
@@ -596,7 +598,7 @@ export function AgentDashboard() {
           {ticketsOnly && (allTickets.earlier > 0 || earlierDays) && <Button variant="link" size="xs" className="px-0" aria-pressed={earlierDays} onClick={() => setEarlierDays((on) => !on)}>{earlierDays ? "Only today" : `${allTickets.earlier} from earlier days`}</Button>}
         </TicketDay>}
         {hiddenWorkingAutomations && !ticketsOnly && archived !== "only" && (
-          <p className="text-xs text-muted-foreground">An automation is working too, and is hidden. <Button variant="link" size="xs" className="h-auto px-0" onClick={() => setFilters((f) => ({ ...f, automations: "show" }))}>Show automations</Button></p>
+          <p className="text-support text-muted-foreground">An automation is working too, and is hidden. <Button variant="link" size="xs" className="h-auto px-0" onClick={() => setFilters((f) => ({ ...f, automations: "show" }))}>Show automations</Button></p>
         )}
       </div>
       {preferences.view === "table" && !nothingYet ? (
@@ -608,16 +610,16 @@ export function AgentDashboard() {
               selectedId={cursor} onFocus={setCursor} onOpen={openRow} loading={loading} />}
         </div>
       ) : counted === 0 ? (
-        loading ? <div role="status" aria-label="Loading sessions" className="mx-auto mt-6 flex w-full max-w-4xl flex-col gap-2 px-4 @min-[640px]/page:px-8"><AgentCardSkeleton /><AgentCardSkeleton /></div>
+        loading ? <div role="status" aria-label="Loading sessions" className="mx-auto mt-6 flex w-full max-w-4xl flex-col gap-2 px-4 min-[900px]:px-6"><AgentCardSkeleton /><AgentCardSkeleton /></div>
           : nothingYet || !narrowed ? (
             <Blank icon={LayoutList} title={nothingYet ? "No sessions yet" : "Nothing to show"} action={<Button variant="accent" onClick={() => openNewSession()}>New session</Button>}>
               Every session you start is here, from every project. The ones that need you come first.
             </Blank>
           ) : <Blank title="No sessions match" action={<Button variant="secondary" onClick={() => { setQuery(""); clearFilters(); }}>Show all sessions</Button>}>Nothing fits this search and these filters.</Blank>
       ) : list ? (
-        <div className="mx-auto w-full max-w-4xl px-4 pt-6 pb-16 @min-[640px]/page:px-8"><OverviewList groups={groups} context={context} narrowed={narrowed} /></div>
+        <div className="mx-auto w-full max-w-4xl px-4 pt-6 pb-16 min-[900px]:px-6"><OverviewList groups={groups} context={context} narrowed={narrowed} /></div>
       ) : (
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-thin px-4 pt-2 pb-2 @min-[640px]/page:px-8 @min-[860px]/page:overflow-x-auto @min-[860px]/page:overflow-y-hidden" data-testid="overview-board">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-thin px-4 pt-2 pb-2 min-[900px]:px-6 @min-[860px]/page:overflow-x-auto @min-[860px]/page:overflow-y-hidden" data-testid="overview-board">
           <div className="flex flex-col gap-5 @min-[860px]/page:h-full @min-[860px]/page:flex-row @min-[860px]/page:gap-4">
             {boardColumns.map((c) => (
               <BoardColumn key={c.id} id={c.id} label={c.label} count={buckets[c.id].length}>
@@ -697,7 +699,7 @@ function PlaceItem({ label, icon, mark, count, selected, onSelect }: { label: st
       {icon}
       <span className="min-w-0 truncate">{label}</span>
       {mark}
-      <span className="ml-auto flex items-center gap-1.5 text-2xs text-faint tabular-nums">
+      <span className="ml-auto flex items-center gap-1.5 text-support text-faint tabular-nums">
         {count}
         <Check aria-hidden className={cn("size-3.5", !selected && "invisible")} />
       </span>

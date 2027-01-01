@@ -7,6 +7,8 @@
 
 @font-face {
   font-family: "Symbols Nerd Font Mono";
+  /* Match the 1em symbol advance to Geist Mono’s 0.6em terminal cell. */
+  size-adjust: 60%;
   src: url("../assets/fonts/SymbolsNerdFontMono-Regular.ttf") format("truetype");
   font-weight: 400;
   font-style: normal;
@@ -41,12 +43,13 @@
 :root {
   --app-zoom: 1;
   --font-code: var(--font-mono);
-  --font-terminal: "JetBrains Mono", "Geist Mono Variable", "Symbols Nerd Font Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-terminal: "Geist Mono Variable", "Symbols Nerd Font Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --font-code-ligatures: "liga" 0, "calt" 0;
   --font-code-variant-ligatures: none;
 }
 
 /* Code font and ligatures apply across editors, diffs, chat code blocks and previews. */
+.text-code,
 .cm-content,
 .cm-gutters,
 .cm-scroller,

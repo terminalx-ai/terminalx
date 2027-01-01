@@ -170,7 +170,7 @@ export function ShortcutsTab() {
       {/* PRO-138: filter by action/key name or press keys to find, with inline reset */}
       <div className="flex flex-col gap-2" data-testid="shortcuts-search-bar">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="tx-field flex h-8 min-w-44 flex-1 items-center gap-2 rounded-[10px] px-3">
+          <div className="tx-field flex h-8 min-w-44 flex-1 items-center gap-2 rounded-lg px-3">
             <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
             <input
               ref={searchInputRef}
@@ -186,7 +186,7 @@ export function ShortcutsTab() {
               aria-label="Filter shortcuts"
               autoComplete="off"
               spellCheck={false}
-              className="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint disabled:opacity-50"
+              className="h-7 min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-faint disabled:opacity-50"
             />
             {query && !keySearchOpen && (
               <Button
@@ -223,7 +223,7 @@ export function ShortcutsTab() {
           <RegisteredSetting setting="shortcuts.reset">
             <span className="flex shrink-0 items-center gap-1.5 empty:hidden">
               {confirmAll ? (
-                <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                <span className="flex shrink-0 items-center gap-1.5 text-support text-muted-foreground">
                   Reset every shortcut?
                   <Button
                     size="sm"
@@ -251,7 +251,7 @@ export function ShortcutsTab() {
 
         {keySearchOpen && (
           <div
-            className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-xs"
+            className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-body"
             data-testid="press-keys-to-find-bar"
           >
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -260,7 +260,7 @@ export function ShortcutsTab() {
                 type="button"
                 aria-label="Press keys to find a shortcut. Escape stops."
                 onKeyDown={onKeySearchKeyDown}
-                className="flex h-7 items-center gap-2 rounded-md bg-background px-2.5 text-xs text-muted-foreground outline-none ring-2 ring-ring/40 hairline"
+                className="flex h-7 items-center gap-2 rounded-md bg-background px-2.5 text-support text-muted-foreground outline-none ring-2 ring-ring/40 hairline"
               >
                 {keySearchChord ? (
                   <>
@@ -286,7 +286,7 @@ export function ShortcutsTab() {
         )}
 
         {filteringText && flatDisplayed.length > 0 && (
-          <p className="text-xs text-muted-foreground" data-testid="shortcuts-search-summary">
+          <p className="text-support text-muted-foreground" data-testid="shortcuts-search-summary">
             {flatDisplayed.length} {flatDisplayed.length === 1 ? "shortcut matches" : "shortcuts match"} “{query.trim()}” · ↑↓ to move · ↵ to change · esc clears
           </p>
         )}
@@ -331,7 +331,7 @@ export function ShortcutsTab() {
         })
       ) : (
         <div className="tx-quiet flex flex-col items-center gap-2 rounded-xl py-8 text-center" data-testid="shortcuts-no-match">
-          <p className="text-sm text-muted-foreground">
+          <p className="text-body text-muted-foreground">
             {filteringByKeys && keySearchChord
               ? `No shortcut uses ${bindingText(keySearchChord.chord || keySearchChord.physical)}.`
               : `0 of ${visibleActions.length} shortcuts match “${query.trim()}”`}
@@ -341,7 +341,7 @@ export function ShortcutsTab() {
           </Button>
         </div>
       )}
-      <p className="text-xs leading-relaxed text-muted-foreground">
+      <p className="text-support leading-relaxed text-muted-foreground">
         A terminal keeps the keys a shell needs, such as {isMac ? "⌃C and ⌃D" : "Ctrl+C and Ctrl+D"}: they cannot be used as shortcuts.
       </p>
       <span className="sr-only" role="status" aria-live="polite">
@@ -363,7 +363,7 @@ function DictationOffNote() {
     void dictationAvailable().then((ok) => { if (live) setAvailable(ok); });
     return () => { live = false; };
   }, []);
-  return available === false ? <span className="ml-2 text-xs text-muted-foreground">{isMac ? "Not available" : "macOS only"}</span> : null;
+  return available === false ? <span className="ml-2 text-support text-muted-foreground">{isMac ? "Not available" : "macOS only"}</span> : null;
 }
 
 function ShortcutRow({
@@ -417,14 +417,14 @@ function ShortcutRow({
   const item = (
     <li
       ref={row}
-      className={cn("group flex flex-col px-4 text-xs transition-colors hover:bg-veil-raised/40", highlighted && "bg-selected")}
+      className={cn("group flex flex-col px-4 text-body transition-colors hover:bg-veil-raised/40", highlighted && "bg-selected")}
       data-shortcut={action.id}
       data-unsaved-shortcut={unsaved ? "true" : undefined}
     >
       <div className="flex min-h-[35px] min-w-0 items-center gap-3 py-1">
         <span className="min-w-0 flex-1 text-foreground">
           {action.label}
-          {action.id === "composer.send" && <span className="ml-2 text-xs text-muted-foreground">Follows Send key in Chats</span>}
+          {action.id === "composer.send" && <span className="ml-2 text-support text-muted-foreground">Follows Send key in Chats</span>}
           {action.id === "composer.dictate" && <DictationOffNote />}
         </span>
         <span className="flex shrink-0 items-center gap-1.5">
@@ -439,16 +439,16 @@ function ShortcutRow({
                   <ChordCap key={binding} binding={binding} className="border-warning/50 text-foreground" />
                 ))
               ) : (
-                <span className="text-xs text-muted-foreground">No keys</span>
+                <span className="text-support text-muted-foreground">No keys</span>
               )}
-              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning">
+              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-body font-medium text-warning">
                 not saved
               </span>
             </>
           ) : (
             <>
               {custom && (
-                <Button variant="ghost" size="xs" className="text-xs" aria-label={`Reset ${action.label}`} onClick={() => reset(false)}>
+                <Button variant="ghost" size="xs" className="text-body" aria-label={`Reset ${action.label}`} onClick={() => reset(false)}>
                   Reset
                 </Button>
               )}
@@ -495,7 +495,7 @@ function ShortcutRow({
                   aria-expanded={slot === 0}
                   onClick={() => onEdit(slot === 0 ? null : 0)}
                   className={cn(
-                    "group/unset flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-faint outline-none transition-colors hover:bg-veil-raised hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "group/unset flex h-6 items-center gap-1 rounded-md px-1.5 text-body text-faint outline-none transition-colors hover:bg-veil-raised hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
                     slot === 0 && "bg-selected",
                   )}
                 >
@@ -509,7 +509,7 @@ function ShortcutRow({
       </div>
       {unsaved && (
         <div
-          className="mb-2 flex flex-col gap-2 rounded-md bg-well p-2.5 text-xs"
+          className="mb-2 flex flex-col gap-2 rounded-md bg-well p-2.5 text-body"
           role="alert"
           data-testid={`unsaved-shortcut-alert-${action.id}`}
         >
@@ -578,7 +578,7 @@ function ShortcutRow({
         </div>
       )}
       {resetConflict && (
-        <div className="mb-2 flex flex-wrap items-center justify-end gap-1.5 rounded-md bg-well p-2 text-xs" role="alert">
+        <div className="mb-2 flex flex-wrap items-center justify-end gap-1.5 rounded-md bg-well p-2 text-body" role="alert">
           <span className="min-w-0 text-warning">
             {bindingText(resetConflict.binding)} is used by “{resetConflict.owner.label}” now.
           </span>
@@ -750,7 +750,7 @@ function ShortcutEditor({
           onKeyDown={onKeyDown}
           onKeyUp={onKeyUp}
           className={cn(
-            "flex h-7 min-w-40 items-center justify-center rounded-md bg-background px-2 text-xs text-muted-foreground outline-none hairline",
+            "flex h-7 min-w-40 items-center justify-center rounded-md bg-background px-2 text-support text-muted-foreground outline-none hairline",
             recording && "ring-2 ring-ring/40",
           )}
         >
@@ -776,7 +776,7 @@ function ShortcutEditor({
       </div>
       {/* PRO-138: optional layout-independent physical key recording */}
       {capturedPhysical && holdCode(captured ?? "") == null && (
-        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+        <label className="flex cursor-pointer items-center gap-1.5 text-body text-muted-foreground">
           <input
             type="checkbox"
             checked={usePhysical}
@@ -784,20 +784,20 @@ function ShortcutEditor({
             className="accent-accent"
           />
           <span>
-            Use physical key{physicalTag ? <span className="ml-1 font-mono text-xs text-faint">({physicalTag})</span> : null}
+            Use physical key{physicalTag ? <span className="ml-1 font-mono text-code text-faint">({physicalTag})</span> : null}
           </span>
         </label>
       )}
       {problem ? (
-        <p className="text-right text-xs leading-relaxed text-destructive" role="alert">
+        <p className="text-right text-body leading-relaxed text-destructive" role="alert">
           {problem}
         </p>
       ) : conflict && effectiveCaptured != null ? (
-        <p className="text-right text-xs leading-relaxed text-warning" role="alert">
+        <p className="text-right text-body leading-relaxed text-warning" role="alert">
           {bindingText(effectiveCaptured)} is already used by “{conflict.label}”. Replace takes it from there; Cancel keeps both as they are.
         </p>
       ) : (
-        <p className="text-right text-xs leading-relaxed text-muted-foreground">{hint}</p>
+        <p className="text-right text-support leading-relaxed text-muted-foreground">{hint}</p>
       )}
     </div>
   );

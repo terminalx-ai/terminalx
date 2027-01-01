@@ -289,6 +289,16 @@ it("renders dynamic open-tabs-only header (never all 8 static legacy tabs) and o
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
 });
 
+it("releases a clicked tab's tooltip but leaves keyboard focus on the selected tab", () => {
+  render(<RightPanel cwd="/bots/b1" isGit={false} botPage={<p>Its work</p>} sessionId="bot-chat" />);
+  const tab = screen.getByTestId("panel-core-tab-bot");
+  act(() => tab.focus());
+  fireEvent.click(tab, { detail: 0 });
+  expect(document.activeElement).toBe(tab);
+  fireEvent.click(tab, { detail: 1 });
+  expect(document.activeElement).not.toBe(tab);
+});
+
 it("opens a bot's chat on the Bot tab, its first, and offers it again in the launcher once closed", () => {
   render(<RightPanel cwd="/bots/b1" isGit={false} gitNote="No repository here" botPage={<p>Its work</p>} browser terminals sessionId="bot-chat" />);
   const tabs = () => within(screen.getByRole("tablist", { name: "Panel views" })).getAllByRole("tab").map((item) => item.textContent);
@@ -1744,4 +1754,14 @@ it("updates hub overview incrementally across appended committed events without 
   expect(screen.getByTestId("hub-section-goals").textContent).toContain("Fresh history");
   expect(screen.getByTestId("hub-section-goals").textContent).not.toContain("Ship incremental panel");
   expect(screen.queryByTestId("hub-section-subagents")?.textContent ?? "").not.toContain("Verifier");
+});
+
+it("says so when an address from the launcher cannot be opened", async () => {
+  const { getErrorToasts, dismissError } = await import("@/lib/errorToasts");
+  openBrowserPageMock.mockRejectedValueOnce(new Error("the page process ended"));
+  render(<RightPanel cwd="/repo" isGit branch="main" terminals browser sessionId="session-open-url" />);
+  fireEvent.change(screen.getByTestId("hub-search-input"), { target: { value: "localhost:5173" } });
+  fireEvent.click(screen.getByTestId("hub-open-url"));
+  await waitFor(() => expect(getErrorToasts().map(({ action, cause }) => [action, cause])).toContainEqual(["Couldn’t open the page", expect.stringContaining("the page process ended")]));
+  for (const toast of getErrorToasts()) dismissError(toast.id);
 });

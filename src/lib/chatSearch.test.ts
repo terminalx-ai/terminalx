@@ -130,4 +130,97 @@ describe("transcript search", () => {
     expect(median(wall), `Wall times: ${wall.join(", ")} ms`).toBeLessThan(400);
     expect(searchTranscript(index, "o", options)).toHaveLength(MAX_CHAT_MATCHES);
   });
+
+  it("extracts visible text across GFM tables, code blocks, links, images, escapes, entities, and lists", () => {
+    expect(markdownSearchText("")).toBe("");
+    expect(markdownSearchText("   \n\t\n  ")).toBe("");
+    expect(markdownSearchText("# H1\n## Sub ##\nHeading\n===\nSubheading\n---")).toBe("H1 Sub Heading Subheading");
+    expect(markdownSearchText("*em* _em_ **strong** __strong__ ***both*** ~~strike~~ ~one~")).toBe("em em strong strong both strike one");
+    expect(markdownSearchText("foo_bar_baz and _italic_ and foo__bar__baz and 2 * 3 * 4")).toBe("foo_bar_baz and italic and foo__bar__baz and 2 * 3 * 4");
+    expect(markdownSearchText("This is **bold\nacross lines** and [a\nlink](https://hidden.test).")).toBe("This is bold across lines and a link.");
+    expect(markdownSearchText("\\*stars\\* \\[bracket\\] \\\\backslash C:\\Users\\dev")).toBe("*stars* [bracket] \\backslash C:\\Users\\dev");
+    expect(markdownSearchText("Use `foo *bar* &amp;` and `` `nested` `` and ` a `")).toBe("Use foo *bar* &amp; and `nested` and a");
+    expect(markdownSearchText("```ts\nconst a = *1*;\n// &amp;\n```\n\n~~~py\nx = 2\n~~~\n\n    indented()")).toBe("const a = *1*; // &amp; x = 2 indented()");
+    expect(markdownSearchText("> ```\n> quotedCode()\n> ```\n>\n> > nested quote")).toBe("quotedCode() nested quote");
+    expect(markdownSearchText("See [**bold** `code`](https://en.wikipedia.org/wiki/Foo_(bar) \"title\") and <https://auto.test> and <a@b.com>")).toBe("See bold code and https://auto.test and a@b.com");
+    expect(markdownSearchText("See [docs][d] and [short][] and [missing][x] and [file].\n\n[d]: https://hidden.test\n[short]: https://s.test")).toBe("See docs and short and [missing][x] and [file].");
+    expect(markdownSearchText("Before ![alt text](https://img.test/a.png) [![logo](logo.png) Home](https://home.test) after")).toBe("Before Home after");
+    expect(markdownSearchText("| **H1** | `H2` |\n| :--- | ---: |\n| 1 \\| 2 | ~~y~~ |\n\nCol1 | Col2\n--- | ---\nv1 | v2")).toBe("H1 H2 1 | 2 y Col1 Col2 v1 v2");
+    expect(markdownSearchText("- [x] done\n- [ ] todo\n1. first\n2) second")).toBe("done todo first second");
+    expect(markdownSearchText("A &amp; B &lt;tag&gt; &quot;hi&quot; &#38; &#x26; &mdash; &unknown; <span>in</span> <!-- comment -->")).toBe("A & B <tag> \"hi\" & & — &unknown; in");
+  });
+
+  it("extracts Codex file citation labels in prose while keeping them raw in code and links", () => {
+    expect(markdownSearchText('Check :codex-file-citation{path="/a/b/report_1.xlsx" sheet="Rev" range="C27" purpose="output"} now'))
+      .toBe("Check report_1.xlsx · Rev!C27 now");
+    expect(markdownSearchText('Open :codex-file-citation{path="https://docs.google.com/spreadsheets/d/123/edit" purpose="source"}'))
+      .toBe("Open Google Sheets file");
+    expect(markdownSearchText('`:codex-file-citation{path="/a/b/report.xlsx"}`'))
+      .toBe(':codex-file-citation{path="/a/b/report.xlsx"}');
+    expect(markdownSearchText('```\n:codex-file-citation{path="/a/b/report.xlsx"}\n```'))
+      .toBe(':codex-file-citation{path="/a/b/report.xlsx"}');
+    expect(markdownSearchText('[see :codex-file-citation{path="/a/b/report.xlsx"}](https://example.com)'))
+      .toBe('see :codex-file-citation{path="/a/b/report.xlsx"}');
+    expect(markdownSearchText("Bad :codex-file-citation{nope} text."))
+      .toBe("Bad :codex-file-citation{nope} text.");
+  });
+
+  it("reuses per-item cached sections across live-turn updates without serving stale mutated text", () => {
+    const prompt = { seq: 1, ts: "", text: "Investigate needle" };
+    const settledText = { kind: "text" as const, key: "a1", seq: 2, text: "First **settled** block." };
+    const settledReasoning = { kind: "reasoning" as const, key: "r1", seq: 3, text: "Thinking about needle" };
+    const toolResult = { isError: false, text: "tool\noutput\nneedle" };
+    const toolItem = {
+      kind: "tool" as const,
+      key: "c1",
+      call: { callId: "c1", seq: 4, name: "Read", toolType: "file_read", input: {}, result: toolResult },
+    };
+    const index = createChatSearchIndex();
+
+    const firstLiveTurn: Turn = {
+      ...turn("live"),
+      live: true,
+      prompt,
+      work: [settledText, settledReasoning, toolItem, { kind: "text", key: "a2", seq: 5, text: "Streaming **part 1**" }],
+    };
+    const before = index(transcript([firstLiveTurn]));
+
+    // Simulate a live streaming update: new Turn object and cloned ToolCall, while prior immutable items keep identity.
+    const nextLiveTurn: Turn = {
+      ...turn("live"),
+      live: true,
+      prompt,
+      work: [
+        settledText,
+        settledReasoning,
+        { kind: "tool", key: "c1", call: { ...toolItem.call } },
+        { kind: "text", key: "a2", seq: 5, text: "Streaming **part 1** and **part 2**" },
+      ],
+    };
+    const after = index(transcript([nextLiveTurn]));
+
+    expect(after[0]).toBe(before[0]); // prompt reused
+    expect(after[1]).toBe(before[1]); // settled text block reused
+    expect(after[2]).toBe(before[2]); // settled reasoning block reused
+    expect(after[3].text).toBe(before[3].text); // tool result normalized text reused
+    expect(after[4].text).toBe("Streaming part 1 and part 2");
+
+    // In-place text mutation on a reused object still invalidates the cached entry.
+    settledText.text = "Mutated **updated** block.";
+    const mutated = index(transcript([{ ...nextLiveTurn }]));
+    expect(mutated[1].text).toBe("Mutated updated block.");
+  });
+
+  it("handles adversarial Markdown inputs in linear time", () => {
+    const nestedEmphasis = "*_".repeat(200) + "needle" + "_*".repeat(200);
+    const unclosedBrackets = "[".repeat(500) + "needle" + "](https://x.test)".repeat(10);
+    const increasingBackticks = Array.from({ length: 80 }, (_, i) => "`".repeat(i + 1) + " ").join("") + "needle";
+    const hugeLine = ("alpha **beta** `gamma` [delta](https://hidden.test) ").repeat(1000) + "needle";
+    const started = performance.now();
+    for (const input of [nestedEmphasis, unclosedBrackets, increasingBackticks, hugeLine]) {
+      const out = markdownSearchText(input);
+      expect(out).toContain("needle");
+    }
+    expect(performance.now() - started).toBeLessThan(200);
+  });
 });

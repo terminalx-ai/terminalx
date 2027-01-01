@@ -193,6 +193,7 @@ describe("Adaptive List + Detail Split Layout (Tablets, iPad, Foldables & iPhone
       branched: true,
       needsYou: false,
       pinnedRank: null,
+      aside: false,
       manualStatus: null, bot: null,
       session: {
         id: "s-1",

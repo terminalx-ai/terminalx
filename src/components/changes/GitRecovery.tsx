@@ -15,9 +15,9 @@ const TerminalView = lazy(() => import("@/components/terminal/TerminalView").the
 export function CommandDetails({ details }: { details?: string | null }) {
   const [expanded, setExpanded] = useState(false);
   if (!details) return null;
-  return <div className="mt-2 text-xs text-muted-foreground">
+  return <div className="mt-2 text-support text-muted-foreground">
     <button type="button" className="underline underline-offset-2" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Hide details" : "Show details"}</button>
-    {expanded && <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-well p-2 font-mono text-xs">{details}</pre>}
+    {expanded && <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-well p-2 font-mono text-dense">{details}</pre>}
   </div>;
 }
 
@@ -56,14 +56,14 @@ function GitHubLogin({ hostname, onClose }: { hostname: string; onClose: () => v
   }, [hostname]);
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
     <DialogContent width="max-w-[52rem]" onInteractOutside={(event) => event.preventDefault()}>
-      <DialogTitle className="text-base font-medium">Connect GitHub</DialogTitle>
-      <DialogDescription className="mt-1 text-xs text-muted-foreground">Follow the prompts to connect to {hostname} and finish signing in in your browser. This panel refreshes after a successful sign-in or when you close it.</DialogDescription>
-      {failedExit && <div role="alert" className="mt-4 text-xs">
+      <DialogTitle className="text-heading font-medium">Connect GitHub</DialogTitle>
+      <DialogDescription className="mt-1 text-support text-muted-foreground">Follow the prompts to connect to {hostname} and finish signing in in your browser. This panel refreshes after a successful sign-in or when you close it.</DialogDescription>
+      {failedExit && <div role="alert" className="mt-4 text-dense">
         <p>GitHub sign-in did not finish. Check the command output before trying again.</p>
         <button type="button" className="mt-2 underline underline-offset-2" aria-expanded={showDetails} onClick={() => setShowDetails(!showDetails)}>{showDetails ? "Hide details" : "Show details"}</button>
       </div>}
-      {failure ? <div role="alert" className="mt-4 text-xs">Could not start GitHub sign-in.<CommandDetails details={failure} /></div> : <div hidden={failedExit && !showDetails} className="mt-4 h-80 overflow-hidden rounded-md bg-background p-2" aria-label="GitHub sign-in terminal">
-        {pane ? <Suspense fallback={<p className="text-xs">Opening terminal…</p>}><TerminalView id={pane} visible={!failedExit || showDetails} /></Suspense> : <p className="text-xs">Opening terminal…</p>}
+      {failure ? <div role="alert" className="mt-4 text-dense">Could not start GitHub sign-in.<CommandDetails details={failure} /></div> : <div hidden={failedExit && !showDetails} className="mt-4 h-80 overflow-hidden rounded-md bg-background p-2" aria-label="GitHub sign-in terminal">
+        {pane ? <Suspense fallback={<p className="text-dense">Opening terminal…</p>}><TerminalView id={pane} visible={!failedExit || showDetails} /></Suspense> : <p className="text-dense">Opening terminal…</p>}
       </div>}
       <div className="mt-3 flex justify-end"><Button size="sm" variant="ghost" onClick={onClose}>{failedExit || failure ? "Close sign-in" : "Cancel sign-in"}</Button></div>
     </DialogContent>
@@ -75,9 +75,9 @@ export function GitHubSetup({ status, onRefresh, onConnectingChange }: { status:
   const missing = status.state === "missing";
   const unavailable = status.state === "unavailable";
   const hostname = status.hostname ?? "github.com";
-  return <section aria-label="GitHub connection" className="tx-quiet m-3 rounded-lg p-5 text-center text-xs">
+  return <section aria-label="GitHub connection" className="tx-quiet m-3 rounded-lg p-5 text-center text-dense">
     <div className="mx-auto mb-3 grid size-9 place-items-center rounded-md bg-well"><GitPullRequest className="size-4" /></div>
-    <h3 className="text-sm font-medium">{missing ? "Install GitHub CLI" : unavailable ? "Could not check GitHub" : "Connect GitHub to see pull requests"}</h3>
+    <h3 className="text-body font-medium">{missing ? "Install GitHub CLI" : unavailable ? "Could not check GitHub" : "Connect GitHub to see pull requests"}</h3>
     <p className="mt-1 text-muted-foreground">{missing ? `Install the GitHub CLI to connect your account and work with pull requests.${ghInstallCommand() ? "" : " Its site has the package for your system."}` : unavailable ? `Check your connection to ${hostname} and try again.` : `Connect your account on ${hostname} through your browser using the GitHub CLI on this computer.`}</p>
     {missing && ghInstallCommand() && <p className="mt-2 text-muted-foreground">In a terminal: <code className="font-mono">{ghInstallCommand()}</code></p>}
     <div className="mt-3 flex flex-wrap justify-center gap-2">
@@ -101,9 +101,9 @@ export function GitLabSetup({ status, onRefresh }: { status: GitHubConnectionSta
   const missing = status.state === "missing";
   const unavailable = status.state === "unavailable";
   const host = status.hostname ? ` on ${status.hostname}` : "";
-  return <section aria-label="GitLab connection" className="tx-quiet m-3 rounded-lg p-5 text-center text-xs">
+  return <section aria-label="GitLab connection" className="tx-quiet m-3 rounded-lg p-5 text-center text-dense">
     <div className="mx-auto mb-3 grid size-9 place-items-center rounded-md bg-well"><GitPullRequest className="size-4" /></div>
-    <h3 className="text-sm font-medium">{missing ? "Install GitLab CLI" : unavailable ? "Could not check GitLab" : "Sign in to GitLab to see merge requests"}</h3>
+    <h3 className="text-body font-medium">{missing ? "Install GitLab CLI" : unavailable ? "Could not check GitLab" : "Sign in to GitLab to see merge requests"}</h3>
     <p className="mt-1 text-muted-foreground">{missing
       ? "Install the GitLab CLI (glab), then sign in with it, to work with merge requests."
       : unavailable ? "Check your connection to GitLab and try again." : `Sign in to your account${host} with the GitLab CLI on this computer.`}</p>
@@ -127,8 +127,8 @@ export function LocalGitLabConnection() {
     });
     return () => { cancelled = true; };
   }, [tick]);
-  if (!status) return <p role="status" className="mt-2 text-xs text-faint">Checking GitLab…</p>;
-  if (status.state === "connected") return <div className="mt-2 flex items-center gap-2 text-xs"><span role="status" className="text-add">{status.account ? `GitLab signed in as ${status.account}` : "GitLab signed in"}</span><Button size="xs" variant="ghost" onClick={() => setTick((value) => value + 1)}>Check again</Button></div>;
+  if (!status) return <p role="status" className="mt-2 text-support text-faint">Checking GitLab…</p>;
+  if (status.state === "connected") return <div className="mt-2 flex items-center gap-2 text-dense"><span role="status" className="text-add">{status.account ? `GitLab signed in as ${status.account}` : "GitLab signed in"}</span><Button size="xs" variant="ghost" onClick={() => setTick((value) => value + 1)}>Check again</Button></div>;
   return <GitLabSetup status={status} onRefresh={() => setTick((value) => value + 1)} />;
 }
 
@@ -144,8 +144,8 @@ export function LocalGitHubConnection() {
     });
     return () => { cancelled = true; };
   }, [tick]);
-  if (!status) return <p role="status" className="mt-2 text-xs text-faint">Checking GitHub…</p>;
-  if (status.state === "connected") return <div className="mt-2 flex items-center gap-2 text-xs"><span role="status" className="text-add">GitHub connected</span><Button size="xs" variant="ghost" onClick={() => setTick((value) => value + 1)}>Check again</Button></div>;
+  if (!status) return <p role="status" className="mt-2 text-support text-faint">Checking GitHub…</p>;
+  if (status.state === "connected") return <div className="mt-2 flex items-center gap-2 text-dense"><span role="status" className="text-add">GitHub connected</span><Button size="xs" variant="ghost" onClick={() => setTick((value) => value + 1)}>Check again</Button></div>;
   return <GitHubSetup status={status} onRefresh={() => setTick((value) => value + 1)} />;
 }
 
@@ -164,8 +164,8 @@ export function AddRemote({ source, details, onDone }: { source: GitSource; deta
     source.githubStatus?.().then((status) => { if (!cancelled) setConnected(status.state === "connected"); }).catch(() => {});
     return () => { cancelled = true; current.current = false; };
   }, [source]);
-  return <section aria-label="Remote setup" className="tx-quiet m-3 rounded-lg p-4 text-xs">
-    <h3 className="text-sm font-medium">{create ? "Create a GitHub repository" : "Add a remote"}</h3>
+  return <section aria-label="Remote setup" className="tx-quiet m-3 rounded-lg p-4 text-dense">
+    <h3 className="text-body font-medium">{create ? "Create a GitHub repository" : "Add a remote"}</h3>
     <p className="mt-1 text-muted-foreground">{create ? "Create a repository and connect it as origin. Then push when you’re ready." : "Choose where to push this repository. Add the URL of an existing repository as origin."}</p>
     <form className="mt-3 flex flex-col gap-2" onSubmit={(event) => {
       event.preventDefault();
@@ -176,7 +176,7 @@ export function AddRemote({ source, details, onDone }: { source: GitSource; deta
       void action?.then(() => { if (current.current) onDone(); }, (failure: unknown) => { if (current.current) setError(source.errorMessage(failure)); }).finally(() => { if (current.current) setBusy(false); });
     }}>
       <label className="flex flex-col gap-1">{create ? "Repository name" : "Remote URL"}
-        <input autoFocus spellCheck={false} value={create ? name : url} onChange={(event) => create ? setName(event.target.value) : setUrl(event.target.value)} placeholder={create ? "owner/repository" : "https://github.com/owner/repository.git"} className="h-8 min-w-0 rounded-md border border-hairline bg-transparent px-2 text-xs outline-none focus:border-ring" />
+        <input autoFocus spellCheck={false} value={create ? name : url} onChange={(event) => create ? setName(event.target.value) : setUrl(event.target.value)} placeholder={create ? "owner/repository" : "https://github.com/owner/repository.git"} className="h-8 min-w-0 rounded-md border border-hairline bg-transparent px-2 text-dense outline-none focus:border-ring" />
       </label>
       {create && <label className="flex items-center gap-2">Visibility<select value={privateRepo ? "private" : "public"} onChange={(event) => setPrivate(event.target.value === "private")} className="h-8 rounded-md border border-hairline bg-background px-2"><option value="private">Private</option><option value="public">Public</option></select></label>}
       {error && <div role="alert">{create ? "Could not create the repository. Check the name and your GitHub access before trying again." : "Could not add the remote. Check the URL and try again."}<CommandDetails key={error} details={error} /></div>}
@@ -196,7 +196,7 @@ export function PrLoadError({ kind, details, onRetry, onConnect }: { kind: PrErr
     timeout: { title: "Couldn't refresh PR info", text: "The last refresh timed out. What you see may be out of date.", action: "Retry", run: onRetry },
     offline: { title: "You're offline", text: "PR info refreshes when the connection is back.", action: undefined, run: undefined },
   }[kind];
-  return <div role="alert" data-testid={`pr-error-${kind}`} className="mx-3 my-2 rounded-md bg-destructive/10 p-2 text-xs">
+  return <div role="alert" data-testid={`pr-error-${kind}`} className="mx-3 my-2 rounded-md bg-destructive/10 p-2 text-dense">
     <p className="font-medium">{copy.title}</p>
     <p className="mt-1 text-muted-foreground">{copy.text}</p>
     {copy.action && copy.run && <Button size="xs" variant="outline" className="mt-2" onClick={copy.run}>{copy.action}</Button>}
@@ -208,7 +208,7 @@ export function GitError({ details, operation, onRetry, onConnect }: { details: 
   const kind = operation ? null : prErrorKind(details);
   if (kind) return <PrLoadError kind={kind} details={details} onRetry={onRetry} onConnect={onConnect} />;
   const denied = /permission denied|authentication failed|access denied|write access.*not granted|denied to|error: 403|returned error: 403|could not read username/i.test(details);
-  return <div role="alert" className="mx-3 my-2 rounded-md bg-destructive/10 p-2 text-xs">
+  return <div role="alert" className="mx-3 my-2 rounded-md bg-destructive/10 p-2 text-dense">
     <p className="font-medium">{denied ? "Repository access denied" : operation === "push" ? "Could not push" : "Could not complete Git operation"}</p>
     <p className="mt-1 text-muted-foreground">{denied ? "Check that your Git credentials have write access to this repository, then try again." : "Check the repository and your connection, then try again."}</p>
     {onRetry && <Button size="xs" variant="outline" className="mt-2" onClick={onRetry}>Retry</Button>}

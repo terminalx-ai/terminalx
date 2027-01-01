@@ -139,6 +139,8 @@ struct Inner {
     /// The watcher that keeps them in step with the listen setting runs.
     direct_watching: bool,
     last_error: Option<String>,
+    /// The list of paired phones could not be read at the start: said until a phone is paired again.
+    phones_error: Option<String>,
     /// Why the last registration in the account's machine list did not
     /// take, until one does or the account signs out (PRO-598).
     account_listing: Option<AccountListing>,
@@ -315,7 +317,22 @@ impl PairingManager {
             None => log::warn!("relay diagnostics unavailable (category=local-storage)"),
         }
         self.secrets.configure(app_identifier)?;
-        let unclaimed = self.registry.remove_unclaimed()?;
+        // A damaged list costs its phones, never the start of the app.
+        self.inner.lock().unwrap().phones_error = match self.registry.set_aside_unreadable() {
+            Ok(None) => None,
+            Ok(Some(aside)) => Some(format!(
+                "The list of paired phones was damaged, so no phone can connect until you pair it again. The damaged file was kept: {}",
+                aside.display()
+            )),
+            Err(error) => {
+                log::warn!("read the paired phones: {error:#}");
+                Some(format!("The list of paired phones could not be read, so no phone can connect: {error}"))
+            }
+        };
+        let unclaimed = self.registry.remove_unclaimed().unwrap_or_else(|error| {
+            log::warn!("remove pairings nobody finished: {error:#}");
+            Vec::new()
+        });
         if !unclaimed.is_empty() {
             // This runs on the main thread at launch; the Keychain is not
             // called from it. The devices are already gone from the registry,
@@ -422,7 +439,7 @@ impl PairingManager {
                 }
             }),
         );
-        if !self.registry.list()?.is_empty() && self.remote_control_enabled() {
+        if !self.registry.list().unwrap_or_default().is_empty() && self.remote_control_enabled() {
             // Tauri setup runs outside Tokio. Restore the listener on the
             // runtime so saved LAN pairings work without a new code or Relay.
             let manager = self.clone();
@@ -627,6 +644,7 @@ impl PairingManager {
             inner.active_pairing = Some(pairing);
             inner.pending_pairing_device = Some(device_id.clone());
             inner.last_error = None;
+            inner.phones_error = None;
         }
         self.emit();
         self.schedule_unclaimed_expiration(device_id, expires_at);
@@ -2059,7 +2077,7 @@ impl PairingManager {
             remote_control,
             keep_awake,
             guests_may_approve_permissions,
-            last_error: inner.last_error.clone(),
+            last_error: inner.last_error.clone().or_else(|| inner.phones_error.clone()),
             account_listing: account_listing(
                 inner.host.is_some(),
                 crate::data_privacy::enabled(),
@@ -3121,6 +3139,7 @@ mod tests {
         let _home = crate::store::temp_home();
         let root = crate::store::root().unwrap();
         let manager = PairingManager::with_secrets_for_test("com.terminalx.fixture", Arc::new(MemorySecrets::default()));
+        manager.account.use_store_root_for_test(root.clone());
         manager.account.set_context_for_test(Some(AccountContext {
             access_token: "fixture-token".into(), user_id: "u1".into(), email: "u1@example.invalid".into(),
             display_name: "U1".into(), profile_id: "profile".into(), organization_id: "org".into(),

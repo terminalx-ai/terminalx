@@ -83,7 +83,7 @@ function UsageWindows({ windows, now }: { windows: readonly UsageWindow[]; now: 
 /** "Full" beside an account automatic switching would move tabs off (#981). */
 function FullMark({ account, threshold, now }: { account: AccountUsage; threshold: number | null; now: number }) {
   if (threshold == null || !accountFull(account, threshold, now)) return null;
-  return <span className="ml-1.5 shrink-0 rounded-sm bg-warning/15 px-1 text-xs text-warning" title={`At or past ${threshold}% of a window`} data-testid="account-full">Full</span>;
+  return <span className="ml-1.5 shrink-0 rounded-sm bg-warning/15 px-1 text-body text-warning" title={`At or past ${threshold}% of a window`} data-testid="account-full">Full</span>;
 }
 
 function AccountDetails({ agent, local, accountId, settings }: { agent: string; local: boolean; accountId: string | null; settings: ReactNode }) {
@@ -120,7 +120,7 @@ function AccountDetails({ agent, local, accountId, settings }: { agent: string; 
     : account?.state === "signed_out" ? "Signed out"
       : [own?.label && own.accountId !== LOCAL_ACCOUNT ? own.label : account?.account ?? account?.loginMethod, plan].filter(Boolean).join(" · ") || "Unavailable";
   return <>
-    <section className="border-t border-hairline px-4 py-3 text-xs" aria-label={`${agentName(agent)} usage`}>
+    <section className="border-t border-hairline px-4 py-3 text-body" aria-label={`${agentName(agent)} usage`}>
       <div className="mb-1 flex items-baseline justify-between gap-3">
         <p className="font-medium">{own && own.accountId !== LOCAL_ACCOUNT ? `${agentName(agent)} usage · ${own.label}` : `${agentName(agent)} usage`}</p>
         {(plan || refreshed) && <p className="truncate text-faint">{[plan && `${plan.replace(/^(Claude|ChatGPT) /, "")} plan`, refreshed && `refreshed ${clock(refreshed)}`].filter(Boolean).join(" · ")}</p>}
@@ -129,7 +129,7 @@ function AccountDetails({ agent, local, accountId, settings }: { agent: string; 
       <UsageWindows windows={windows} now={now} />
       {close && <p role="status" className="mt-1.5 flex items-center gap-1.5 text-warning"><TriangleAlert className="size-3.5 shrink-0" />You're close to your {close.label.replace(/ window$/i, "")} limit.</p>}
     </section>
-    {accounts.length > 1 && <section className="border-t border-hairline px-4 py-3 text-xs" aria-label={`Other ${agentName(agent)} accounts`}>
+    {accounts.length > 1 && <section className="border-t border-hairline px-4 py-3 text-body" aria-label={`Other ${agentName(agent)} accounts`}>
       <p className="mb-1 font-medium">Other {agentName(agent)} accounts</p>
       {accounts.slice(1).map((other) => <section key={other.accountId} className="py-1" aria-label={other.label}>
         <p className="flex min-w-0 items-baseline text-muted-foreground" title={other.label}><span className="truncate">{other.label}</span><FullMark account={other} threshold={threshold} now={now} /></p>
@@ -137,11 +137,11 @@ function AccountDetails({ agent, local, accountId, settings }: { agent: string; 
         <UsageWindows windows={other.windows} now={now} />
       </section>)}
     </section>}
-    <dl className="border-t border-hairline px-4 py-2 text-xs">
+    <dl className="border-t border-hairline px-4 py-2 text-body">
       <Detail label="Signed in"><span className="inline-flex items-baseline">{signedIn}{own && <FullMark account={own} threshold={threshold} now={now} />}</span></Detail>
       {settings}
     </dl>
-    {newSessions && <p className="border-t border-hairline px-4 py-3 text-xs text-muted-foreground" data-testid="new-sessions-account">
+    {newSessions && <p className="border-t border-hairline px-4 py-3 text-support text-muted-foreground" data-testid="new-sessions-account">
       New sessions start on {newSessions}{moved?.reason ? `: ${moved.reason}.` : "."}
     </p>}
   </>;
@@ -217,21 +217,21 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
           : `Context ${estimated ? "about " : ""}${percent}% used${quotaPercent != null ? `, quota ${quotaPercent}% used` : ""}`
       } title={percent == null ? "No context data yet · Context and session details" : "Context and session details"}
         data-testid={showQuota ? "inline-context-quota-indicator" : undefined}
-        className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs tabular-nums text-muted-foreground outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">
+        className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-body tabular-nums text-muted-foreground outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">
         <svg viewBox="0 0 16 16" className="size-4 -rotate-90" aria-hidden="true">
           <circle cx="8" cy="8" r="6" fill="none" stroke="var(--hairline-strong)" strokeWidth="2" />
           <circle cx="8" cy="8" r="6" fill="none" stroke={ring} strokeWidth="2" strokeDasharray={`${((percent ?? 0) / 100) * 37.7} 37.7`} strokeLinecap="round" />
         </svg>
         {percentText && <span aria-hidden="true">{percentText}</span>}
         {quotaPercent != null && (
-          <span aria-hidden="true" className={cn("pl-0.5 text-2xs", quotaPercent >= HIGH_USAGE ? "text-warning" : "text-faint")}>
+          <span aria-hidden="true" className={cn("pl-0.5 text-support", quotaPercent >= HIGH_USAGE ? "text-warning" : "text-faint")}>
             · {quotaPercent}%
           </span>
         )}
       </button>
     </Popover.Trigger>
     <Popover.Portal><Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} side="top" align="end" sideOffset={8} collisionPadding={12} sticky="always" className={cn(panelBase, "w-[min(390px,calc(100vw-24px))]")} aria-label="Context and session details">
-      <section className="px-4 py-3 text-xs" aria-label="Context">
+      <section className="px-4 py-3 text-body" aria-label="Context">
         <div className="mb-2 flex items-baseline justify-between gap-3">
           <span className="font-medium">Context</span>
           <span className="font-mono tabular-nums text-muted-foreground">{used != null && max != null ? `${compact(used)} of ${compact(max)}${percentText ? ` · ${percentText}` : ""}` : "No context data yet"}</span>
@@ -286,8 +286,8 @@ export interface TurnFallback {
 
 function Tile({ value, label }: { value: string; label: string }) {
   return <div className="flex min-w-0 flex-col items-center rounded-lg bg-veil-raised px-1 py-2 text-center">
-    <span className="font-mono text-xs tabular-nums">{value}</span>
-    <span className="whitespace-nowrap text-xs text-muted-foreground">{label}</span>
+    <span className="font-mono text-code tabular-nums">{value}</span>
+    <span className="whitespace-nowrap text-support text-muted-foreground">{label}</span>
   </div>;
 }
 
@@ -310,20 +310,20 @@ export function TurnDetailsPopover({ turn, fallback, label, children }: { turn: 
   return <Popover.Root>
     <Popover.Trigger asChild><button type="button" aria-label={label ? `Turn details: ${label}` : "Turn details"} className="-ml-1 flex items-center gap-1.5 rounded-md px-1.5 py-1 outline-none hover:bg-veil-raised hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">{children}</button></Popover.Trigger>
     <Popover.Portal><Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} side="top" align="start" sideOffset={6} collisionPadding={12} sticky="always" className={cn(panelBase, "w-[min(320px,calc(100vw-24px))] p-4")} aria-label="Turn details">
-      <div className="flex min-w-0 items-center gap-2 text-xs font-medium">
+      <div className="flex min-w-0 items-center gap-2 text-body font-medium">
         {harness && <AgentMark id={harness} decorative className="size-4" />}
         <span className="truncate">{[harness ? cloudAgentLabel(harness) : "Agent", model ? modelLabel(harness, model) : null].filter(Boolean).join(" · ")}</span>
       </div>
       {/* A long time of day, or a second day, does not fit beside the first: the end then goes to a line of its own, whole. */}
-      {range ? <p className="mt-1 font-mono text-xs text-faint" title={model ?? undefined} data-testid="turn-range"><span className="inline-block">{range.began}</span>{range.ended && <> <span className="inline-block">{range.ended}</span></>}</p>
-        : model && <p className="mt-1 truncate font-mono text-xs text-faint" title={model}>{model}</p>}
-      <dl className="mt-3 border-t border-hairline pt-2 text-xs">
+      {range ? <p className="mt-1 font-mono text-code text-faint" title={model ?? undefined} data-testid="turn-range"><span className="inline-block">{range.began}</span>{range.ended && <> <span className="inline-block">{range.ended}</span></>}</p>
+        : model && <p className="mt-1 truncate font-mono text-code text-faint" title={model}>{model}</p>}
+      <dl className="mt-3 border-t border-hairline pt-2 text-body">
         <Detail label="Effort">{effort ? effortLabel(effort) : "Not recorded"}</Detail>
         <Detail label="Fast mode">{usage?.fast == null ? "Not recorded" : usage.fast ? "On" : "Off"}</Detail>
         <Detail label="Permission mode">{mode ? pickerMode(mode)?.label ?? mode : "Not recorded"}</Detail>
       </dl>
-      <div className="mt-2 border-t border-hairline pt-3 text-xs">
-        <p className="mb-1 text-xs font-medium text-faint">Tokens this turn</p>
+      <div className="mt-2 border-t border-hairline pt-3 text-body">
+        <p className="mb-1 text-body font-medium text-faint">Tokens this turn</p>
         <dl>
           <Detail label="Input">{count(input)}</Detail>
           <Detail label="Output">{count(usage?.outputTokens)}</Detail>
@@ -336,7 +336,7 @@ export function TurnDetailsPopover({ turn, fallback, label, children }: { turn: 
         <Tile value={speed} label="output tokens" />
         <Tile value={cost} label="estimated" />
       </div>
-      <p className="mt-3 text-xs text-muted-foreground">Cost is an estimate at API prices, not your bill.</p>
+      <p className="mt-3 text-support text-muted-foreground">Cost is an estimate at API prices, not your bill.</p>
     </Popover.Content></Popover.Portal>
   </Popover.Root>;
 }

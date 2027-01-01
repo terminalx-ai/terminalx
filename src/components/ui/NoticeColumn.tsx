@@ -386,7 +386,7 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
             <div
               aria-hidden="true"
               data-notice-overflow-badge=""
-              className="pointer-events-auto self-end rounded-full bg-popover px-2 py-0.5 text-2xs font-medium text-muted-foreground shadow-surface hairline"
+              className="pointer-events-auto self-end rounded-full bg-popover px-2 py-0.5 text-support font-medium text-muted-foreground shadow-surface hairline"
             >
               +{hiddenCount} more
             </div>

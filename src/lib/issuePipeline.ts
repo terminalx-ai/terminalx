@@ -19,10 +19,12 @@ import type { CiFixAction, CiFixRound, CiFixStop, IssueKind, IssuePipeline, Issu
  */
 interface State {
   loaded: boolean;
+  /** The last list could not be read: what is here may leave out a pipeline that waits. */
+  failed: boolean;
   pipelines: IssuePipeline[];
 }
 
-let state: State = { loaded: false, pipelines: [] };
+let state: State = { loaded: false, failed: false, pipelines: [] };
 const listeners = new Set<() => void>();
 
 function set(patch: Partial<State>) {
@@ -67,15 +69,26 @@ async function listPipelines(since: number) {
     const newer = (id: string) => (announcedAt.get(id) ?? 0) > since;
     const before = state.pipelines;
     const fresh = listed.filter((value) => !newer(value.id));
-    set({ pipelines: [...fresh, ...before.filter((value) => newer(value.id))], loaded: true });
+    set({ pipelines: [...fresh, ...before.filter((value) => newer(value.id))], loaded: true, failed: false });
     // One that came to rest during a gap in the live connection is still news.
     for (const pipeline of fresh) {
       const previous = before.find((value) => value.id === pipeline.id);
       if (previous && previous.state !== pipeline.state) notePipelineState(pipeline, previous);
     }
   } catch {
-    set({ loaded: true });
+    set({ loaded: true, failed: true });
   }
+}
+
+/** How the last list of this computer's pipelines went: a reader that says "nothing waits" has to know that it looked. */
+export function usePipelinesRead(): "asking" | "read" | "failed" {
+  const read = () => (state.failed ? "failed" : state.loaded ? "read" : "asking");
+  return useSyncExternalStore(subscribeIssuePipelines, read, read);
+}
+
+/** List them again, after a list that could not be read. */
+export function readPipelinesAgain() {
+  void listPipelines(announcements);
 }
 
 let combined: { local: IssuePipeline[]; cloud: IssuePipeline[]; all: IssuePipeline[] } | null = null;
@@ -680,10 +693,10 @@ const ROW_STATUS: Partial<Record<PipelineTone, string>> = { add: "ready_to_merge
  * A sidebar row's status by its session's run, for a session whose computer
  * tells nothing of the pull request; null where the session's own status is
  * the news. As on a card, an agent that waits comes before its run. So does
- * one at work after its run is over.
+ * one actively working when the run is over or paused on Needs you.
  */
 export function pipelineRowStatus(pipeline: PipelineSummary | null | undefined, agents: "waiting" | "in_progress" | "completed" | "idle"): StatusDescription | null {
-  if (!pipeline || agents === "waiting" || (agents === "in_progress" && pipeline.group === null)) return null;
+  if (!pipeline || agents === "waiting" || (agents === "in_progress" && pipeline.group !== "working")) return null;
   const mark = SESSION_STATUSES.find(({ id }) => id === ROW_STATUS[pipeline.headline.tone]);
   if (!mark) return null;
   const { label } = pipeline.headline;

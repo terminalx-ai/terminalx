@@ -230,7 +230,7 @@ export function SwarmConfigControl({
   };
 
   const selectClass =
-    "h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
+    "h-7 rounded-md border border-hairline bg-background px-2 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
 
   const keepOpenForDialog = (event: Event) => {
     const target = event.target as HTMLElement | null;
@@ -264,7 +264,7 @@ export function SwarmConfigControl({
             data-testid={testId}
             aria-pressed={resolved.enabled}
             className={cn(
-              "h-7 max-w-[200px] gap-1.5 rounded-[9px] px-2 text-xs font-medium transition-colors",
+              "h-7 max-w-[200px] gap-1.5 rounded-md px-2 text-body font-medium transition-colors",
               resolved.enabled
                 ? "bg-accent/15 text-accent hover:bg-accent/20"
                 : "text-muted-foreground hover:text-foreground",
@@ -279,7 +279,7 @@ export function SwarmConfigControl({
 
       <PopoverContent
         label="Team settings"
-        className="w-80 space-y-3 text-xs"
+        className="w-80 space-y-3 text-body"
         onInteractOutside={keepOpenForDialog}
         onPointerDownOutside={keepOpenForDialog}
         onFocusOutside={keepOpenForDialog}
@@ -291,7 +291,7 @@ export function SwarmConfigControl({
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="font-medium text-foreground">Split every task between several agents</div>
-            <div className="text-2xs text-muted-foreground">
+            <div className="text-support text-muted-foreground">
               {enabledScopeCopy(resolved.enabled, resolved.sources.enabled)}
             </div>
           </div>
@@ -308,7 +308,7 @@ export function SwarmConfigControl({
         {remote && !remoteSwarmSupported && (
           <div
             data-testid="swarm-config-remote-fallback-notice"
-            className="tx-quiet rounded-md px-2.5 py-1.5 text-2xs text-muted-foreground"
+            className="tx-quiet rounded-md px-2.5 py-1.5 text-support text-muted-foreground"
           >
             TerminalX on this machine is too old for teams. Your choices are kept here until it is updated.
           </div>
@@ -316,7 +316,7 @@ export function SwarmConfigControl({
 
         <div className="grid grid-cols-2 gap-2">
           <label className="flex flex-col gap-1">
-            <span className="flex items-center justify-between text-2xs text-muted-foreground">
+            <span className="flex items-center justify-between text-support text-muted-foreground">
               <span>Agents</span>
               <span>{sourceBadge(resolved.sources.workers)}</span>
             </span>
@@ -346,7 +346,7 @@ export function SwarmConfigControl({
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="flex items-center justify-between text-2xs text-muted-foreground">
+            <span className="flex items-center justify-between text-support text-muted-foreground">
               <span>Workspace</span>
               <span>{sourceBadge(resolved.sources.workspaceMode)}</span>
             </span>
@@ -375,7 +375,7 @@ export function SwarmConfigControl({
         </div>
 
         <div className="flex flex-col gap-1">
-          <span className="flex items-center justify-between text-2xs text-muted-foreground">
+          <span className="flex items-center justify-between text-support text-muted-foreground">
             <span>Main agent’s model</span>
             <span>{sourceBadge(coordSource)}</span>
           </span>
@@ -405,7 +405,7 @@ export function SwarmConfigControl({
         </div>
 
         <div className="flex flex-col gap-1">
-          <span className="flex items-center justify-between text-2xs text-muted-foreground">
+          <span className="flex items-center justify-between text-support text-muted-foreground">
             <span>Other agents’ model</span>
             <span>{sourceBadge(workerSource)}</span>
           </span>
@@ -435,7 +435,7 @@ export function SwarmConfigControl({
         </div>
 
         <label className="flex flex-col gap-1">
-          <span className="flex items-center justify-between text-2xs text-muted-foreground">
+          <span className="flex items-center justify-between text-support text-muted-foreground">
             <span>Target device</span>
             <span>{sourceBadge(resolved.sources.machineTarget)}</span>
           </span>
@@ -486,7 +486,7 @@ export function SwarmConfigControl({
           </select>
         </label>
 
-        <p className="text-2xs leading-snug text-muted-foreground">
+        <p className="text-support leading-snug text-muted-foreground">
           Task goals, titles, and <span className="font-mono">--dir</span> apply once per task; settings above carry forward.
         </p>
 
@@ -539,7 +539,7 @@ export function SwarmConfigControl({
           </Button>
         </div>
         {saveNotice && (
-          <div role="status" className="text-2xs text-muted-foreground">
+          <div role="status" className="text-support text-muted-foreground">
             {saveNotice}
           </div>
         )}

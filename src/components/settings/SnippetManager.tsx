@@ -34,11 +34,11 @@ export function SnippetManager() {
   const own = scope === "org" ? [] : prefs.promptSnippets;
   const shared = org && scope !== "me" ? orgSnippets : [];
   return <RegisteredSetting setting="general.snippets">
-    <section className="flex min-w-0 flex-col gap-2 px-4 py-3.5 outline-none">
+    <section className="flex min-w-0 flex-col gap-2 px-4 py-2 outline-none">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h4 className="text-sm font-medium">Saved prompts</h4>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Type / and a name in the composer to insert one. Use {"{{name}}"} for a value to fill in each time.</p>
+          <h4 className="text-body font-medium">Saved prompts</h4>
+          <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">Type / and a name in the composer to insert one. Use {"{{name}}"} for a value to fill in each time.</p>
         </div>
         <Button variant="secondary" size="sm" className="shrink-0" onClick={() => setEditing("new")}>New prompt</Button>
       </div>
@@ -53,14 +53,14 @@ export function SnippetManager() {
         <ul className="flex flex-col">
           {shared.map((snippet) => (
             <li key={snippet.id} className="flex min-w-0 items-center gap-2 py-1">
-              <span className="shrink-0 font-mono text-xs">/{snippet.keyword}</span>
-              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{snippet.body.split("\n")[0]}</span>
+              <span className="shrink-0 font-mono text-code">/{snippet.keyword}</span>
+              <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">{snippet.body.split("\n")[0]}</span>
               {confirming === snippet.id ? <>
-                <span className="shrink-0 text-xs">Delete for everyone?</span>
+                <span className="shrink-0 text-body">Delete for everyone?</span>
                 <Button variant="ghost" size="xs" onClick={() => setConfirming(null)}>Cancel</Button>
                 <Button variant="destructive" size="xs" onClick={() => void removeShared(snippet)}>Delete</Button>
               </> : <>
-                <span className="max-w-[10rem] shrink-0 truncate text-xs text-faint" title={org?.name}>{org?.name}</span>
+                <span className="max-w-[10rem] shrink-0 truncate text-support text-faint" title={org?.name}>{org?.name}</span>
                 {(org?.isAdmin || snippet.mine === true) && (
                   <Button variant="ghost" size="icon-xs" aria-label={`Delete /${snippet.keyword} from ${org?.name}`} onClick={() => setConfirming(snippet.id)}><Trash2 aria-hidden /></Button>
                 )}
@@ -69,8 +69,8 @@ export function SnippetManager() {
           ))}
           {own.map((snippet) => (
             <li key={snippet.id} className="flex min-w-0 items-center gap-2 py-1">
-              <span className="shrink-0 font-mono text-xs">/{snippet.name}</span>
-              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{snippet.text.split("\n")[0]}</span>
+              <span className="shrink-0 font-mono text-code">/{snippet.name}</span>
+              <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">{snippet.text.split("\n")[0]}</span>
               <Button variant="ghost" size="icon-xs" aria-label={`Edit /${snippet.name}`} onClick={() => setEditing(snippet)}><Pencil aria-hidden /></Button>
               <Button variant="ghost" size="icon-xs" aria-label={`Delete /${snippet.name}`} onClick={() => remove(snippet.id)}><Trash2 aria-hidden /></Button>
             </li>

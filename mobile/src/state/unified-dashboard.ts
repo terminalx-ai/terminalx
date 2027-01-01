@@ -4,6 +4,7 @@ import { sessionStatus, type SessionStatusInput, type StatusDescription } from "
 import type { CloudWorkspace, CloudWorkspaceItem } from "../cloud/api";
 import { deleteState } from "../cloud/launch";
 import { workspaceTitle, type CatalogSnapshot } from "../cloud/catalog";
+import { tabAsks } from "../data/goes-on";
 import type { SessionSummary } from "../data/host-api";
 import { chatRows, QUICK_CHATS, type ChatRow, type RowMark, type RowStatus } from "../data/session-list";
 import { hostDisplayName } from "../store/host-name";
@@ -245,9 +246,11 @@ export function classifyHostSessionLane(
     return { ...classifyHostSessionLane(session, rest), status };
   }
 
-  // As the desktop's board (`sessionColumn`): an agent that waits comes first, then what the session's pipeline is at.
+  // As the desktop's board (`sessionColumn`): an agent that waits comes first, then active work, then what the session's pipeline is at.
   const pipeline = session.pipeline ? pipelineGroup(session.pipeline) : null;
-  if (pipeline && !(NEEDS_YOU_STATUS_IDS.has(status.id) && status.id !== "merge_conflict")) {
+  const asks = (session.tabs ?? []).map((tab) => tabAsks(tab));
+  const activeTurn = asks.includes("working") && !asks.includes("needs");
+  if (pipeline && !(NEEDS_YOU_STATUS_IDS.has(status.id) && status.id !== "merge_conflict") && !(pipeline === "needs" && activeTurn)) {
     return pipeline === "needs"
       ? { lane: "needs_you", urgency: session.pipeline?.state === "readyToMerge" ? 2 : 1, status }
       : { lane: "working", urgency: 0, status };
@@ -579,6 +582,7 @@ export function buildUnifiedDashboard(
     const rows = chatRows([...source.sessions]);
     for (const row of rows) {
       if (row.archived && !includeArchived) continue;
+      if (row.aside && !queryWords.length) continue;
       allItems.push(hostItemFromRow(source, row));
     }
   }
@@ -746,4 +750,16 @@ function buildMachineSections(items: readonly UnifiedDashboardItem[]): UnifiedDa
     ...(group.connectionStage ? { connectionStage: group.connectionStage } : {}),
     data: [...group.data].sort(compareUnifiedItems),
   }));
+}
+
+/**
+ * The dashboard's lanes under the front desk, which has listed the items in `listed` already. What is left of "Needs
+ * you" there, a conflict or a merge nobody has asked for, is no question to anybody: it is with what is in review. An
+ * agent that could not start stays: there is nothing to review of it.
+ */
+export function dashboardUnderDesk(model: UnifiedDashboardModel, listed: ReadonlySet<string>): UnifiedDashboardModel {
+  const items = model.items.filter((item) => !listed.has(item.key))
+    .map((item): UnifiedDashboardItem => (item.lane === "needs_you" && item.hostRow?.status.status.id !== "setup_failed" ? { ...item, lane: "in_review" } : item))
+    .sort(compareUnifiedItems);
+  return { ...model, items, sections: buildStatusSections(items, false) };
 }

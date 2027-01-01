@@ -10,7 +10,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { clearCleanupRun, getCleanupRun, startCleanupRun, stopCleanupRun, useCleanupRun } from "@/lib/cleanupRun";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useCloudConnectionsVersion } from "@/lib/cloudConnections";
+import { homeLike } from "@/lib/homePath";
 import { closeWorktreeCleanup, useDialogs } from "@/lib/dialogs";
+import { errorMessage } from "@/lib/api";
+import { bootMergedCleanup, isStaleNoPr, saveMergedCleanupSettings, statusKey, useMergedCleanup } from "@/lib/mergedCleanup";
 import { relativeTime } from "@/lib/time";
 import { formatSize } from "@/lib/workspaceSizes";
 import { candidateKey, cleanupHosts, estimateSizes, scanHosts, selectable, type CleanupHost, type CleanupSelection, type HostScan } from "@/lib/worktreeCleanup";
@@ -31,6 +34,12 @@ type ReviewStage = "review" | "confirm";
 
 function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
+}
+
+function deletesSwarmBranch(candidate: CleanupCandidate): boolean {
+  if (!candidate.swarmId || !candidate.branch) return false;
+  const short = Array.from(candidate.swarmId).slice(-8).join("");
+  return candidate.branch === `swarm/${short}/${candidate.name}`;
 }
 
 function sessionImpact(candidate: CleanupCandidate, deleteSessions: boolean): string {
@@ -58,6 +67,9 @@ export function WorktreeCleanupDialog() {
   const catalog = useCloudCatalog();
   const connections = useCloudConnectionsVersion();
   const run = useCleanupRun();
+  const merged = useMergedCleanup();
+  const [enablingAuto, setEnablingAuto] = useState(false);
+  const [autoError, setAutoError] = useState<string | null>(null);
   const [reviewStage, setStage] = useState<ReviewStage>("review");
   const stage = run ? (run.status === "running" ? "running" : "done") : reviewStage;
   const [scans, setScans] = useState<HostScan[] | null>(null);
@@ -99,6 +111,8 @@ export function WorktreeCleanupDialog() {
     // Each opening starts from the safe defaults: neither switch is remembered.
     setIncludeIgnored(false);
     setDeleteSessions(false);
+    setAutoError(null);
+    void bootMergedCleanup();
     // A run that is under way, or finished and not read yet, is what is shown: nothing is scanned over it.
     if (!getCleanupRun()) void scan();
     return () => {
@@ -117,9 +131,23 @@ export function WorktreeCleanupDialog() {
     () => (scans ?? []).flatMap((entry) => (entry.projects ?? []).flatMap((project) => project.candidates.map((candidate) => ({ host: entry.host, candidate, key: candidateKey(entry.host.id, candidate.path) })))),
     [scans],
   );
+  const safeRows = useMemo(() => rows.filter((row) => selectable(row.candidate, includeIgnored)), [rows, includeIgnored]);
+  const blockedRows = useMemo(() => rows.filter((row) => row.candidate.verdict !== "protected" && !selectable(row.candidate, includeIgnored)), [rows, includeIgnored]);
+  const reclaimableBytes = safeRows.reduce((sum, row) => sum + (sizes[row.key] ?? 0), 0);
+  const blockedBytes = blockedRows.reduce((sum, row) => sum + (sizes[row.key] ?? 0), 0);
+  const autoCleanupAnywhere = merged.settings.enabled || Object.values(merged.settings.projects).some(Boolean);
   const chosen = rows.filter((row) => selected.has(row.key) && selectable(row.candidate, includeIgnored));
   const chosenBytes = chosen.reduce((sum, row) => sum + (sizes[row.key] ?? 0), 0);
   const unsized = chosen.filter((row) => sizes[row.key] === undefined).length;
+  const allSafeSelected = safeRows.length > 0 && safeRows.every((row) => selected.has(row.key));
+
+  const enableAutoCleanup = () => {
+    setEnablingAuto(true);
+    setAutoError(null);
+    saveMergedCleanupSettings({ enabled: true })
+      .catch((e: unknown) => setAutoError(errorMessage(e)))
+      .finally(() => setEnablingAuto(false));
+  };
 
   const setMany = (keys: string[], on: boolean) =>
     setSelected((current) => {
@@ -155,9 +183,9 @@ export function WorktreeCleanupDialog() {
     <Dialog open={open} onOpenChange={(next) => !next && close()}>
       <DialogContent width="max-w-[52rem]" layout="pinned" aria-describedby="worktree-cleanup-description">
         <DialogHeader>
-          <DialogTitle className="text-sm font-medium">Clean up worktrees</DialogTitle>
-          <DialogDescription id="worktree-cleanup-description" className="text-xs leading-relaxed text-muted-foreground">
-            {stage === "review" && "Worktrees of the projects that are open, on this computer and on connected cloud VMs. Scanning removes nothing. A project's main directory and its sessions are never removed."}
+          <DialogTitle className="text-heading">Clean up worktrees</DialogTitle>
+          <DialogDescription id="worktree-cleanup-description" className="text-support leading-relaxed text-muted-foreground">
+            {stage === "review" && "Worktrees of the projects that are open, agent team worktrees, and connected cloud VMs. Scanning removes nothing. A project's main directory and its sessions are never removed."}
             {stage === "confirm" && "This is exactly what will be removed. Each worktree is checked again on its own machine first; one that changed since this scan is left alone."}
             {stage === "running" && "Removing. Each worktree is checked again before it goes. You can hide this and keep working: the clean-up carries on, and shows in the corner of the window."}
             {stage === "done" && "What happened to each worktree you selected."}
@@ -166,7 +194,39 @@ export function WorktreeCleanupDialog() {
 
         {stage === "review" && (
           <>
-            <div className="mb-3 flex shrink-0 flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+            {scans && (safeRows.length > 0 || blockedRows.length > 0 || (merged.ready && !autoCleanupAnywhere)) && (
+              <div data-testid="cleanup-summary" className="tx-quiet mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl px-4 py-3">
+                <div className="min-w-0 flex-1 text-support leading-relaxed text-muted-foreground">
+                  {safeRows.length > 0 && (
+                    <span className="text-body font-medium tabular-nums text-foreground">
+                      {formatSize(reclaimableBytes)} reclaimable across {plural(safeRows.length, "safe worktree", "safe worktrees")}
+                    </span>
+                  )}
+                  {blockedRows.length > 0 && (
+                    <span className={safeRows.length > 0 ? "block tabular-nums" : "text-body font-medium tabular-nums text-foreground"}>
+                      {formatSize(blockedBytes)} held by {plural(blockedRows.length, "worktree", "worktrees")} that cannot be removed automatically
+                    </span>
+                  )}
+                  {merged.ready && !autoCleanupAnywhere && (
+                    <span className="block">Automatic cleanup is off. Turn it on to remove merged and idle workspaces automatically.</span>
+                  )}
+                  {autoError && <span role="alert" className="block text-destructive">{autoError}</span>}
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {safeRows.length > 0 && !allSafeSelected && (
+                    <Button variant="outline" size="xs" onClick={() => setMany(safeRows.map((row) => row.key), true)}>
+                      Select all safe ({safeRows.length})
+                    </Button>
+                  )}
+                  {merged.ready && !autoCleanupAnywhere && (
+                    <Button variant="outline" size="xs" disabled={enablingAuto} onClick={enableAutoCleanup}>
+                      {enablingAuto ? <ProcessingMark size="icon" tone="current" decorative /> : null} Turn on auto-cleanup
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+            <div className="mb-3 flex shrink-0 flex-wrap items-center gap-x-5 gap-y-2 text-body">
               <label className="flex items-center gap-2">
                 <Switch checked={includeIgnored} onCheckedChange={setIncludeIgnored} aria-label="Allow worktrees with ignored local files" />
                 <span>Allow worktrees with ignored local files (like .env)</span>
@@ -176,7 +236,7 @@ export function WorktreeCleanupDialog() {
                 <span>Also delete the conversation history of removed worktrees</span>
               </label>
             </div>
-            <div className="mb-2 flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+            <div className="mb-2 flex shrink-0 items-center gap-2 text-support text-muted-foreground">
               <Button variant="secondary" size="xs" disabled={!scans} onClick={() => void scan()}>
                 <RefreshCw /> Scan again
               </Button>
@@ -192,7 +252,7 @@ export function WorktreeCleanupDialog() {
             </div>
             <DialogScrollArea aria-label="Worktrees">
               {!scans && (
-                <div className="flex items-center gap-2 py-6 text-xs text-muted-foreground">
+                <div className="flex items-center gap-2 py-6 text-support text-muted-foreground">
                   <ProcessingMark tone="current" decorative className="size-3.5" /> Scanning worktrees…
                 </div>
               )}
@@ -203,37 +263,37 @@ export function WorktreeCleanupDialog() {
                   <section key={entry.host.id} aria-label={entry.host.name} className="mb-4">
                     <div className="flex items-center gap-2 border-b border-hairline pb-1">
                       {entry.host.kind === "cloud" ? <Cloud className="size-3.5 text-muted-foreground" /> : <Monitor className="size-3.5 text-muted-foreground" />}
-                      <h3 className="text-xs font-medium">{entry.host.name}</h3>
-                      {entry.host.kind === "cloud" && <span className="text-2xs text-faint">Cloud VM</span>}
+                      <h3 className="text-body font-medium">{entry.host.name}</h3>
+                      {entry.host.kind === "cloud" && <span className="text-support text-faint">Cloud VM</span>}
                       {hostKeys.length > 0 && (
-                        <label className="ml-auto flex items-center gap-1.5 text-2xs text-muted-foreground">
+                        <label className="ml-auto flex items-center gap-1.5 text-support text-muted-foreground">
                           <input type="checkbox" className="size-3.5 accent-foreground" checked={allOn} onChange={() => setMany(hostKeys, !allOn)} aria-label={`Select all safe worktrees on ${entry.host.name}`} />
                           All safe ({hostKeys.length})
                         </label>
                       )}
                     </div>
                     {entry.error && (
-                      <p role="status" className="mt-2 text-xs text-warning">
+                      <p role="status" className="mt-2 text-body text-warning">
                         Unverifiable: {entry.error}
                       </p>
                     )}
-                    {entry.projects?.length === 0 && <p className="mt-2 text-xs text-muted-foreground">No open projects.</p>}
+                    {entry.projects?.length === 0 && <p className="mt-2 text-support text-muted-foreground">No open projects.</p>}
                     {entry.projects?.map((project) => {
                       const projectKeys = project.candidates.filter((candidate) => selectable(candidate, includeIgnored)).map((candidate) => candidateKey(entry.host.id, candidate.path));
                       const projectOn = projectKeys.length > 0 && projectKeys.every((key) => selected.has(key));
                       return (
                         <div key={project.path} role="group" aria-label={`${entry.host.name}: ${project.name}`} className="mt-2">
                           <div className="flex items-baseline gap-2">
-                            <span className="text-xs font-medium">{project.name}</span>
-                            <span className="min-w-0 flex-1 truncate font-mono text-2xs text-faint">{project.path}</span>
+                            <span className="text-body font-medium">{project.name}</span>
+                            <span className="min-w-0 flex-1 truncate font-mono text-support text-faint" title={project.path}>{homeLike(project.path)}</span>
                             {projectKeys.length > 0 && (
-                              <label className="flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground">
+                              <label className="flex shrink-0 items-center gap-1.5 text-support text-muted-foreground">
                                 <input type="checkbox" className="size-3.5 accent-foreground" checked={projectOn} onChange={() => setMany(projectKeys, !projectOn)} aria-label={`Select all safe worktrees of ${project.name} on ${entry.host.name}`} />
                                 All safe
                               </label>
                             )}
                           </div>
-                          {project.note && <p className="mt-1 text-2xs text-muted-foreground">{project.note}</p>}
+                          {project.note && <p className="mt-1 text-support text-muted-foreground">{project.note}</p>}
                           {project.candidates.length > 0 && (
                             <ul className="mt-1 flex flex-col divide-y divide-hairline rounded-lg bg-well">
                               {project.candidates.map((candidate) => {
@@ -241,6 +301,7 @@ export function WorktreeCleanupDialog() {
                                 const can = selectable(candidate, includeIgnored);
                                 const inputId = `cleanup-${key}`;
                                 const size = sizes[key];
+                                const mergedStatus = merged.statuses[statusKey(entry.host.id, candidate.path)];
                                 return (
                                   <li key={key} className="flex items-start gap-3 px-3 py-2">
                                     {candidate.verdict === "protected" ? (
@@ -250,18 +311,29 @@ export function WorktreeCleanupDialog() {
                                     )}
                                     <label htmlFor={inputId} className="min-w-0 flex-1">
                                       <span className="flex items-baseline gap-2">
-                                        <span className="truncate text-xs text-foreground">{candidate.name}</span>
-                                        {candidate.branch && <span className="truncate font-mono text-2xs text-muted-foreground">{candidate.branch}</span>}
+                                        <span className="truncate text-body text-foreground">{candidate.name}</span>
+                                        {candidate.swarmId && (
+                                          <span className="shrink-0 text-support text-muted-foreground">
+                                            Agent team{candidate.swarmTitle ? ` · ${candidate.swarmTitle}` : ""}
+                                          </span>
+                                        )}
+                                        {candidate.branch && <span className="truncate font-mono text-support text-muted-foreground">{candidate.branch}</span>}
                                       </span>
-                                      <span className="block truncate font-mono text-2xs text-faint">{candidate.path}</span>
-                                      <span className="block text-2xs text-muted-foreground">
+                                      <span className="block truncate font-mono text-support text-faint" title={candidate.path}>{homeLike(candidate.path)}</span>
+                                      <span className="block text-support text-muted-foreground">
                                         <span className={can ? "text-foreground" : candidate.verdict === "protected" ? undefined : "text-warning"}>{VERDICT_LABEL[candidate.verdict]}</span>
+                                        {mergedStatus?.phase === "kept" && (
+                                          <span className="text-warning">
+                                            {isStaleNoPr(mergedStatus) ? " · idle workspace" : ` · PR #${mergedStatus.pr.number} merged`}
+                                            {mergedStatus.reason ? ` (${mergedStatus.reason})` : ""}
+                                          </span>
+                                        )}
                                         {candidate.lastActivity && ` · active ${relativeTime(candidate.lastActivity)}`}
                                         {candidate.verdict !== "protected" && ` · ${sessionImpact(candidate, deleteSessions)}`}
                                       </span>
-                                      {candidate.reason && <span className="block text-2xs text-muted-foreground">{candidate.reason}</span>}
+                                      {candidate.reason && <span className="block text-support text-muted-foreground">{candidate.reason}</span>}
                                     </label>
-                                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{candidate.verdict === "protected" ? "" : size === undefined ? (estimating ? "…" : "—") : formatSize(size)}</span>
+                                    <span className="shrink-0 text-support tabular-nums text-muted-foreground">{candidate.verdict === "protected" ? "" : size === undefined ? (estimating ? "…" : "—") : formatSize(size)}</span>
                                   </li>
                                 );
                               })}
@@ -293,23 +365,33 @@ export function WorktreeCleanupDialog() {
                 {chosen.map((row) => (
                   <li key={row.key} className="px-3 py-2">
                     <div className="flex items-baseline gap-2">
-                      <span className="text-xs text-foreground">{row.candidate.name}</span>
-                      <span className="text-2xs text-muted-foreground">on {row.host.name}</span>
-                      <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{sizes[row.key] === undefined ? "size not known" : formatSize(sizes[row.key]!)}</span>
+                      <span className="text-body text-foreground">{row.candidate.name}</span>
+                      <span className="text-support text-muted-foreground">on {row.host.name}</span>
+                      <span className="ml-auto shrink-0 text-support tabular-nums text-muted-foreground">{sizes[row.key] === undefined ? "size not known" : formatSize(sizes[row.key]!)}</span>
                     </div>
-                    <div className="truncate font-mono text-2xs text-faint">{row.candidate.path}</div>
-                    <div className="text-2xs text-muted-foreground">
-                      {row.candidate.branch ? `Branch ${row.candidate.branch} is kept` : "No branch (detached)"} · {sessionImpact(row.candidate, deleteSessions)}
+                    <div className="truncate font-mono text-support text-faint" title={row.candidate.path}>{homeLike(row.candidate.path)}</div>
+                    <div className="text-support text-muted-foreground">
+                      {!row.candidate.branch
+                        ? "No branch (detached)"
+                        : deletesSwarmBranch(row.candidate)
+                          ? `Agent team branch ${row.candidate.branch} is also deleted`
+                          : `Branch ${row.candidate.branch} is kept`}{" "}
+                      · {sessionImpact(row.candidate, deleteSessions)}
                     </div>
-                    {row.candidate.sessions.length > 0 && <div className="truncate text-2xs text-muted-foreground">{row.candidate.sessions.map((session) => session.title).join(", ")}</div>}
-                    {row.candidate.ignoredData.length > 0 && <div className="text-2xs text-warning">Ignored local files that will be deleted: {row.candidate.ignoredData.join(", ")}</div>}
+                    {row.candidate.sessions.length > 0 && <div className="truncate text-support text-muted-foreground">{row.candidate.sessions.map((session) => session.title).join(", ")}</div>}
+                    {row.candidate.ignoredData.length > 0 && <div className="text-support text-warning">Ignored local files that will be deleted: {row.candidate.ignoredData.join(", ")}</div>}
                   </li>
                 ))}
               </ul>
             </DialogScrollArea>
-            <p className="mt-3 shrink-0 text-xs leading-relaxed text-muted-foreground">
+            <p className="mt-3 shrink-0 text-support leading-relaxed text-muted-foreground">
               {plural(chosen.length, "worktree", "worktrees")} will be deleted from disk ({unsized ? "at least " : ""}
-              {formatSize(chosenBytes)}); nothing is moved to the Trash. Branches are kept.{" "}
+              {formatSize(chosenBytes)}); nothing is moved to the Trash.{" "}
+              {chosen.every((row) => deletesSwarmBranch(row.candidate))
+                ? "Agent team branches are deleted with their worktrees. "
+                : chosen.some((row) => deletesSwarmBranch(row.candidate))
+                  ? "Regular branches are kept; agent team branches are deleted with their worktrees. "
+                  : "Branches are kept. "}
               {deleteSessions ? `${CONVERSATION_DELETION} ` : "Conversations are kept and stay under their project, marked as from a removed workspace. "}
               Main directories, their sessions and everything not listed here are left untouched.
             </p>

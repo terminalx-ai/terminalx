@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox, TextField } from "@/components/ui/controls";
 import { StateWord } from "@/components/ui/page";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage, pty } from "@/lib/api";
 import { closeAgentHandoff, closeCloseTabs, closeRenameTab, useDialogs, type TabRequest } from "@/lib/dialogs";
-import { ContinuationDialog } from "./ContinuationDialog";
+const ContinuationDialog = lazy(() => import("./ContinuationDialog").then((m) => ({ default: m.ContinuationDialog })));
 import { useSessionStore } from "@/lib/sessions";
 import { paneRow, hasOwnTitle, isShellPeer, peerLabel, peerPaneId, peerShell, useTabRow, type PeerTab } from "@/lib/sessionTabs";
 import { BULK_CLOSE_LABEL, busyTabs, closeTabs, planBulkClose, renamePeer, type BulkClose } from "@/lib/tabActions";
@@ -26,7 +26,11 @@ export function TabDialogs() {
   const closing = sessions.find((session) => session.id === dialogs.closeTabs?.sessionId);
   return (
     <>
-      {dialogs.agentHandoff && <ContinuationDialog session={dialogs.agentHandoff.session} source={dialogs.agentHandoff.source} initialHarness={dialogs.agentHandoff.harness} initialModel={dialogs.agentHandoff.model} initialEffort={dialogs.agentHandoff.effort} reviewPrompt={dialogs.agentHandoff.reviewPrompt} retry={dialogs.agentHandoff.retry} attachments={dialogs.agentHandoff.attachments} onClose={closeAgentHandoff} />}
+      {dialogs.agentHandoff && (
+        <Suspense fallback={null}>
+          <ContinuationDialog session={dialogs.agentHandoff.session} source={dialogs.agentHandoff.source} initialHarness={dialogs.agentHandoff.harness} initialModel={dialogs.agentHandoff.model} initialEffort={dialogs.agentHandoff.effort} reviewPrompt={dialogs.agentHandoff.reviewPrompt} retry={dialogs.agentHandoff.retry} attachments={dialogs.agentHandoff.attachments} onClose={closeAgentHandoff} />
+        </Suspense>
+      )}
       {renaming && dialogs.renameTab && <RenameTabDialog key={dialogs.renameTab.tab} session={renaming} request={dialogs.renameTab} onClose={closeRenameTab} />}
       {closing && dialogs.closeTabs && <CloseTabsDialog session={closing} request={dialogs.closeTabs} onClose={closeCloseTabs} />}
     </>
@@ -90,7 +94,7 @@ function RenameTabDialog({ session, request, onClose }: { session: SessionEntry;
             maxLength={120}
             onChange={(e) => setTitle(e.target.value)}
           />
-          {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={!wanted || saving}>Rename</Button>
@@ -164,11 +168,11 @@ function CloseTabsDialog({ session, request, onClose }: { session: SessionEntry;
         </DialogHeader>
         {busy.length > 0 && (
           <>
-            <p className="mb-1 shrink-0 text-xs font-medium text-muted-foreground">{busy.length === 1 ? "One of them has something going on:" : `${busy.length} of them have something going on:`}</p>
+            <p className="mb-1 shrink-0 text-body font-medium text-muted-foreground">{busy.length === 1 ? "One of them has something going on:" : `${busy.length} of them have something going on:`}</p>
             <DialogScrollArea aria-label="Tabs with something going on" className="max-h-56 min-h-8">
               <ul className="flex flex-col gap-0.5" data-testid="close-tabs-busy">
                 {busy.map(({ tab, reasons }) => (
-                  <li key={tab.key} className="flex min-w-0 items-center gap-2 py-1 text-sm">
+                  <li key={tab.key} className="flex min-w-0 items-center gap-2 py-1 text-body">
                     <TabIcon tab={tab} />
                     <span className="min-w-0 flex-1 truncate">
                       {peerLabel(tab, row.layout, harnessName)}

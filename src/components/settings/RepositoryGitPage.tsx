@@ -16,8 +16,8 @@ import type { SettingsFileLayer } from "@/types/settingsSources";
 import { RegisteredSetting } from "./settingsRegistry";
 import { ValueSource } from "./ValueSource";
 
-const selectClass = "h-8 min-w-[13rem] rounded-md border border-border bg-well px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
-const inputClass = "h-8 w-48 rounded-md border border-border bg-well px-2.5 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const selectClass = "h-8 min-w-[13rem] rounded-md border border-border bg-well px-2.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const inputClass = "h-8 w-48 rounded-md border border-border bg-well px-2.5 font-mono text-code outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
 
 type PrefixChoice = "default" | "github" | "custom" | "none";
 
@@ -209,8 +209,8 @@ export function RepositoryGitPage({ project }: { project: Project }) {
   return (
     <div className="flex flex-col gap-6" data-testid="repository-git-page">
       <section aria-label="Branches and remote">
-        <h3 className="mb-2 text-xs font-medium text-foreground">Branches and remote</h3>
-        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>.border-hairline-strong]:border-b-0 [&>[data-setting-id]>.border-hairline-strong]:px-4 [&>[data-setting-id]>.border-hairline-strong]:py-3.5">
+        <h3 className="mb-2 text-body font-medium text-foreground">Branches and remote</h3>
+        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>.border-hairline-strong]:border-b-0 [&>[data-setting-id]>.border-hairline-strong]:px-4 [&>[data-setting-id]>.border-hairline-strong]:py-2">
           <RegisteredSetting
             setting="repositories.defaultBaseBranch"
             instance={project.path}
@@ -250,9 +250,9 @@ export function RepositoryGitPage({ project }: { project: Project }) {
           />
 
           <RegisteredSetting setting="repositories.branchPrefix" instance={project.path}>
-            <section className="flex flex-col gap-2.5 px-4 py-3.5" aria-labelledby={prefixGroupId}>
+            <section className="flex flex-col gap-2.5 px-4 py-2" aria-labelledby={prefixGroupId}>
               <div className="flex flex-wrap items-center gap-2">
-                <span id={prefixGroupId} className="text-sm font-medium text-foreground">Branch name prefix</span>
+                <span id={prefixGroupId} className="text-body font-medium text-foreground">Branch name prefix</span>
                 {prefixEntry && (
                   <ValueSource
                     value={prefixEntry}
@@ -263,7 +263,7 @@ export function RepositoryGitPage({ project }: { project: Project }) {
                   />
                 )}
               </div>
-          <p className="-mt-1 text-xs text-muted-foreground">Put in front of every new workspace branch in this repository.</p>
+          <p className="-mt-1 text-support text-muted-foreground">Put in front of every new workspace branch in this repository.</p>
           <div role="radiogroup" aria-labelledby={prefixGroupId} className="flex flex-col gap-1.5">
             {([
               ["default", "TerminalX default", defaultPrefix],
@@ -272,7 +272,7 @@ export function RepositoryGitPage({ project }: { project: Project }) {
               ["none", "None", null],
             ] as const).map(([option, title, shown]) => (
               <div key={option} className="flex flex-col gap-1.5">
-                <label className={cn("flex w-fit items-center gap-2.5 text-xs", (prefixLocked || (option === "github" && !login)) && "opacity-60")}>
+                <label className={cn("flex w-fit items-center gap-2.5 text-body", (prefixLocked || (option === "github" && !login)) && "opacity-60")}>
                   <input
                     type="radio"
                     name={prefixGroupId}
@@ -283,8 +283,8 @@ export function RepositoryGitPage({ project }: { project: Project }) {
                     onChange={() => choosePrefix(option)}
                   />
                   <span>{title}</span>
-                  {shown && <span className="font-mono text-xs text-faint">{shown}</span>}
-                  {option === "github" && !login && <span className="text-xs text-faint">not signed in</span>}
+                  {shown && <span className="font-mono text-code text-faint">{shown}</span>}
+                  {option === "github" && !login && <span className="text-support text-faint">not signed in</span>}
                 </label>
                 {option === "custom" && prefixChoice === "custom" && (
                   <div className="ml-6">
@@ -311,17 +311,17 @@ export function RepositoryGitPage({ project }: { project: Project }) {
               </div>
             ))}
           </div>
-          <p className="font-mono text-xs text-faint" aria-live="polite" data-testid="next-branch-preview">
+          <p className="font-mono text-code text-faint" aria-live="polite" data-testid="next-branch-preview">
             Next branch: {previewPrefix}{SAMPLE_BRANCH_SLUG}
           </p>
           {prefixEntry?.locked ? (
-            <p className="text-xs text-muted-foreground">Locked by managed configuration.</p>
+            <p className="text-support text-muted-foreground">Locked by managed configuration.</p>
           ) : (
             <div className="flex items-center gap-2 pt-0.5">
-              <label htmlFor={prefixLayerId} className="text-xs text-muted-foreground">Save to</label>
+              <label htmlFor={prefixLayerId} className="text-body text-muted-foreground">Save to</label>
               <select
                 id={prefixLayerId}
-                className="h-7 rounded-md border border-border bg-well px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
+                className="h-7 rounded-md border border-border bg-well px-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
                 value={prefixLayer}
                 disabled={prefixLocked}
                 onChange={(event) => setPrefixLayer(event.target.value as ConfigurationLayer)}
@@ -338,8 +338,8 @@ export function RepositoryGitPage({ project }: { project: Project }) {
       </section>
 
       <section aria-label="Workspace removal">
-        <h3 className="mb-2 text-xs font-medium text-foreground">Workspace removal</h3>
-        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>.border-hairline-strong]:border-b-0 [&>[data-setting-id]>.border-hairline-strong]:px-4 [&>[data-setting-id]>.border-hairline-strong]:py-3.5">
+        <h3 className="mb-2 text-body font-medium text-foreground">Workspace removal</h3>
+        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>.border-hairline-strong]:border-b-0 [&>[data-setting-id]>.border-hairline-strong]:px-4 [&>[data-setting-id]>.border-hairline-strong]:py-2">
           <RegisteredSetting
             setting="repositories.removeWorkspaceBehavior"
             instance={project.path}
@@ -368,11 +368,11 @@ export function RepositoryGitPage({ project }: { project: Project }) {
               </select>
             }
           />
-          {removeEntry?.locked && <p className="px-4 py-2.5 text-xs text-muted-foreground">Locked by managed configuration.</p>}
+          {removeEntry?.locked && <p className="px-4 py-2.5 text-support text-muted-foreground">Locked by managed configuration.</p>}
         </div>
       </section>
-      {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {notice && <p role="status" className="text-support text-muted-foreground">{notice}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
     </div>
   );
 }

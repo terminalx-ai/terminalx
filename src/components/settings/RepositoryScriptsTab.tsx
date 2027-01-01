@@ -32,7 +32,7 @@ const LOCAL_FILE = ".terminalx/settings.local.json";
 export function RepositoryScriptsTab({ projectPath }: { projectPath: string }) {
   const { projects } = useSessionStore();
   const project = projects.find((project) => project.path === projectPath && !project.archived && project.kind !== "folder");
-  if (!project) return <p className="text-sm text-muted-foreground">Open a repository to configure its scripts.</p>;
+  if (!project) return <p className="text-body text-muted-foreground">Open a repository to configure its scripts.</p>;
   return <RegisteredSetting setting="repositories.scripts" instance={project.path}><div className="min-w-0">
     <ScriptsPage key={project.path} project={project} />
   </div></RegisteredSetting>;
@@ -99,36 +99,36 @@ function ScriptsPage({ project }: { project: Project }) {
   // The project file is opened from the title bar's one Open button (PRO-388), not from here.
   return <section aria-label={`${project.name} scripts`} className="flex flex-col gap-6">
     <header className="min-w-0">
-      <h3 className="text-sm font-medium">Scripts</h3>
-      <p className="mt-0.5 text-xs text-muted-foreground">Commands that run when a workspace is set up, run or removed.</p>
+      <h3 className="text-body font-medium">Scripts</h3>
+      <p className="mt-0.5 text-support text-muted-foreground">Commands that run when a workspace is set up, run or removed.</p>
     </header>
     {(scriptsNeedTrust || otherKeys.length > 0) && !notNow && <div role="region" aria-label="Repository trust" className="-mt-2 flex items-center gap-3 rounded-lg bg-warning/5 px-4 py-3">
       <ShieldAlert className="size-4 shrink-0 self-start text-warning" aria-hidden />
-      <p className="min-w-0 flex-1 text-xs leading-5">{scriptsNeedTrust
+      <p className="min-w-0 flex-1 text-body leading-5">{scriptsNeedTrust
         ? <><span className="font-mono font-medium">{SHARED_FILE}</span> in this repository wants to run commands when a workspace is created or removed. Nothing runs until you trust it.</>
         : <>This project’s settings file sets <span className="break-words font-mono">{otherKeys.join(", ")}</span>. No work starts here until you trust the file, and that covers everything in it.</>}</p>
       <Button variant="outline" size="sm" className="shrink-0 whitespace-nowrap" disabled={trusting} onClick={() => setNotNow(true)}>Not now</Button>
       <Button size="sm" className="shrink-0 whitespace-nowrap" disabled={trusting} onClick={() => void review()}>{trusting ? "Reviewing…" : "Review and trust"}</Button>
     </div>}
-    {(error || actionError) && <p role="alert" className="text-xs text-destructive">{error || actionError}</p>}
-    {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
-    {resolved?.warnings.filter((warning) => /setupScript|archiveScript|archiveTimeoutMinutes/.test(warning)).map((warning) => <p key={warning} role="status" className="text-xs text-warning">{warning}</p>)}
+    {(error || actionError) && <p role="alert" className="text-body text-destructive">{error || actionError}</p>}
+    {notice && <p role="status" className="text-support text-muted-foreground">{notice}</p>}
+    {resolved?.warnings.filter((warning) => /setupScript|archiveScript|archiveTimeoutMinutes/.test(warning)).map((warning) => <p key={warning} role="status" className="text-body text-warning">{warning}</p>)}
     {resolved ? <div className="flex flex-col gap-4">
       <ScriptCard kind="setup" project={project} resolved={resolved} reload={reload} untrusted={untrusted("setup")} held={!!trust?.required} environmentId={environmentId} />
       <RunCard project={project} />
       <ScriptCard kind="archive" project={project} resolved={resolved} reload={reload} untrusted={untrusted("archive")} environmentId={environmentId} />
-      <p className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
+      <p className="flex items-start gap-2 text-support leading-5 text-muted-foreground">
         <Lock className="mt-0.5 size-3.5 shrink-0" aria-hidden />
         {committed
           ? <span>Scripts from <span className="font-mono">{SHARED_FILE}</span> are committed in the repository, so everyone on the project gets the same ones. Scripts from a newly cloned repository ask before they run.</span>
           : <span>Saved on this computer for this project as you leave each script. Leave one blank to skip it. Run is the first action in this project's Run menu.</span>}
       </p>
-    </div> : !error && <p role="status" className="tx-late text-xs text-muted-foreground">Loading scripts…</p>}
+    </div> : !error && <p role="status" className="tx-late text-support text-muted-foreground">Loading scripts…</p>}
     <section id={environmentId} aria-labelledby={`${environmentId}-title`} className="flex min-w-0 scroll-mt-6 flex-col gap-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 basis-56">
-          <h4 id={`${environmentId}-title`} className="text-sm font-semibold">Environment variables</h4>
-          <p className="mt-1 text-xs text-muted-foreground">Passed to scripts, agents and terminals in {project.name}, over your personal ones.</p>
+          <h4 id={`${environmentId}-title`} className="text-body font-semibold">Environment variables</h4>
+          <p className="mt-1 text-support text-muted-foreground">Passed to scripts, agents and terminals in {project.name}, over your personal ones.</p>
         </div>
         <div ref={setEnvSlot} className="flex flex-wrap justify-end gap-2 empty:hidden" />
       </div>
@@ -152,8 +152,8 @@ const CARD_HEADER = "flex min-h-10 items-center gap-2 border-b border-hairline p
 /** A script card's header: its name, what it does, and its controls on the right. */
 function CardHeader({ title, description, children }: { title: string; description: string; children?: ReactNode }) {
   return <div className={CARD_HEADER}>
-    <h4 className="shrink-0 text-xs font-semibold">{title}</h4>
-    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{description}</span>
+    <h4 className="shrink-0 text-body font-semibold">{title}</h4>
+    <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">{description}</span>
     {children}
   </div>;
 }
@@ -228,14 +228,14 @@ function ScriptCard({ kind, project, resolved, reload, untrusted, held = false, 
       <CardHeader title={kind === "setup" ? "Setup" : "Archive"} description={kind === "setup" ? "runs once when a worktree is created" : "runs before a worktree is removed"}>
         {!locked && (dirty || busy) && <Button size="sm" variant="outline" disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : `Save ${kind} script`}</Button>}
         {locked && <Lock className="size-3.5 shrink-0 text-warning" aria-label="Locked" />}
-        {chip && <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-mention/10 px-1.5 py-0.5 text-xs text-mention"><FileLock className="size-3" aria-hidden />{chip}</span>}
-        {kind === "setup" ? <SetupEnvironmentInfo projectPath={project.path} environmentId={environmentId} /> : <label className="flex shrink-0 items-center gap-2 text-xs text-faint" title="If it fails or times out, TerminalX asks before removing the worktree.">timeout
+        {chip && <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-mention/10 px-1.5 py-0.5 text-body text-mention"><FileLock className="size-3" aria-hidden />{chip}</span>}
+        {kind === "setup" ? <SetupEnvironmentInfo projectPath={project.path} environmentId={environmentId} /> : <label className="flex shrink-0 items-center gap-2 text-body text-faint" title="If it fails or times out, TerminalX asks before removing the worktree.">timeout
           <select aria-label="Archive timeout" disabled={busy || timeoutLocked} value={draftTimeout} onChange={(event) => {
             const minutes = Number(event.target.value);
             setEdited(true); setDraftTimeout(minutes); setMessage(null);
             void save({ minutes });
           }}
-            className="h-6 rounded-md border border-hairline-strong bg-transparent px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60">
+            className="h-6 rounded-md border border-hairline-strong bg-transparent px-2 text-dense text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60">
             {ARCHIVE_TIMEOUT_CHOICES.map((minutes) => <option key={minutes} value={minutes}>{minutes} minute{minutes === 1 ? "" : "s"}</option>)}
           </select>
         </label>}
@@ -246,7 +246,7 @@ function ScriptCard({ kind, project, resolved, reload, untrusted, held = false, 
       </div>
     </div>
     {(note || kind === "setup") && <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <p className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-muted-foreground">
+      <p className="flex min-w-0 flex-1 items-center gap-1.5 text-support text-muted-foreground">
         {source === "repositoryShared" && !overriding && <><Lock className="size-3.5 shrink-0 text-warning" aria-hidden />
           <span>Edits go in your own <span className="font-mono">{LOCAL_FILE}</span>, which git ignores.</span>
           <button type="button" className="whitespace-nowrap text-foreground underline underline-offset-2 hover:opacity-80" onClick={() => setOverriding(true)}>Override locally</button></>}
@@ -257,8 +257,8 @@ function ScriptCard({ kind, project, resolved, reload, untrusted, held = false, 
       </p>
       {kind === "setup" && <RunSetupNow project={project} disabled={dirty || busy || !value.trim() || untrusted || held} />}
     </div>}
-    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-    {message && <p role="status" className="text-xs text-muted-foreground">{message}</p>}
+    {error && <p role="alert" className="text-body text-destructive">{error}</p>}
+    {message && <p role="status" className="text-support text-muted-foreground">{message}</p>}
   </div>;
 }
 
@@ -312,17 +312,17 @@ function RunCard({ project }: { project: Project }) {
           onChange={(next) => { setDraft(next); setMessage(null); setError(null); }} />
       </div>
     </div>
-    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-    {message && <p role="status" className="text-xs text-muted-foreground">{message}</p>}
+    {error && <p role="alert" className="text-body text-destructive">{error}</p>}
+    {message && <p role="status" className="text-support text-muted-foreground">{message}</p>}
   </div>;
 }
 
 function SetupEnvironmentInfo({ projectPath, environmentId }: { projectPath: string; environmentId: string }) {
   const { enabled, scopeKey, target } = useEnvironmentInfoRuntime({ projectPath });
-  const trigger = <button type="button" className="tx-control flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-veil-raised">
+  const trigger = <button type="button" className="tx-control flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-body text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-veil-raised">
     <Info className="size-3.5" aria-hidden /> Environment info
   </button>;
-  const help = <ul className="flex list-disc flex-col gap-1.5 pl-4 text-xs leading-5 text-muted-foreground marker:text-faint">
+  const help = <ul className="flex list-disc flex-col gap-1.5 pl-4 text-support leading-5 text-muted-foreground marker:text-faint">
     <li>Runs in the new workspace’s folder, in a visible Setup tab.</li>
     <li>Loads <PopoverPrimitive.Close asChild><button type="button" className="text-foreground underline underline-offset-2 hover:opacity-80" onClick={() => document.getElementById(environmentId)?.scrollIntoView({ block: "start", behavior: "smooth" })}>your and the project’s variables</button></PopoverPrimitive.Close>.</li>
     <li><span className="font-mono">$TERMINALX_REPO_ROOT</span> is the project root; <span className="font-mono">$TERMINALX_WORKSPACE_PATH</span> the workspace.</li>
@@ -364,6 +364,6 @@ function RunSetupNow({ project, disabled }: { project: Project; disabled: boolea
         catch (cause) { setError(errorMessage(cause)); }
         finally { setBusy(false); }
       }}><Play /> {busy ? "Starting…" : active ? "Setup running" : "Run setup now"}</Button>
-    {(message || error) && <p role={error ? "alert" : "status"} className={`basis-full text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}>{error || message}</p>}
+    {(message || error) && <p role={error ? "alert" : "status"} className={`basis-full text-body ${error ? "text-destructive" : "text-muted-foreground"}`}>{error || message}</p>}
   </>;
 }

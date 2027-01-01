@@ -151,7 +151,7 @@ export function FindBar({ handle }: { handle: FindPanelHandle }) {
           : `${counts.total}${counts.capped ? "+" : ""}`;
 
   return (
-    <div className="flex flex-col gap-1.5 border-t border-hairline bg-background px-3 py-2 font-sans text-xs" onKeyDown={onKeyDown}>
+    <div className="flex flex-col gap-1.5 border-t border-hairline bg-background px-3 py-2 font-sans text-body" onKeyDown={onKeyDown}>
       <div className="flex items-center gap-1.5">
         {!readOnly && (
           <WithTooltip label={replaceOpen ? "Hide replace" : "Replace"}>
@@ -166,7 +166,7 @@ export function FindBar({ handle }: { handle: FindPanelHandle }) {
             </button>
           </WithTooltip>
         )}
-        <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[10px] bg-well px-3 shadow-hairline ring-ring/30 focus-within:ring-2">
+        <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-well px-3 shadow-hairline ring-ring/30 focus-within:ring-2">
           <Search className="size-3.5 shrink-0 text-faint" />
           <input
             ref={findInput}
@@ -177,7 +177,7 @@ export function FindBar({ handle }: { handle: FindPanelHandle }) {
             aria-label="Find"
             spellCheck={false}
             autoComplete="off"
-            className="min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:font-sans placeholder:text-faint"
+            className="min-w-0 flex-1 bg-transparent font-mono text-code text-foreground outline-none placeholder:font-sans placeholder:text-faint"
           />
           <span
             className={cn("shrink-0 tabular-nums", query.search && query.valid && counts.total === 0 ? "text-destructive" : "text-faint")}
@@ -213,7 +213,7 @@ export function FindBar({ handle }: { handle: FindPanelHandle }) {
       </div>
       {replaceOpen && !readOnly && (
         <div className="flex items-center gap-1.5 pl-[24px]">
-          <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[10px] bg-well px-3 shadow-hairline ring-ring/30 focus-within:ring-2">
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-well px-3 shadow-hairline ring-ring/30 focus-within:ring-2">
             <Replace className="size-3.5 shrink-0 text-faint" />
             <input
               ref={replaceInput}
@@ -223,7 +223,7 @@ export function FindBar({ handle }: { handle: FindPanelHandle }) {
               aria-label="Replace"
               spellCheck={false}
               autoComplete="off"
-              className="min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:font-sans placeholder:text-faint"
+              className="min-w-0 flex-1 bg-transparent font-mono text-code text-foreground outline-none placeholder:font-sans placeholder:text-faint"
             />
           </div>
           <WithTooltip label="Replace" keys={keycaps("enter")}>

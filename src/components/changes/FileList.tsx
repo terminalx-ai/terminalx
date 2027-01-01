@@ -47,7 +47,7 @@ export function FileList({
     for (const c of review?.comments ?? []) if (base && c.base === base && files.some((file) => file.path === c.path && (file.oldPath ?? file.path) === (c.originalPath ?? c.path))) result.set(c.path, (result.get(c.path) ?? 0) + 1);
     return result;
   }, [review?.comments, base, files]);
-  if (!files.length) return <div className="px-3 py-4 text-xs text-muted-foreground">{empty}</div>;
+  if (!files.length) return <div className="px-3 py-4 text-support text-muted-foreground">{empty}</div>;
   const row = (f: ChangedFile) => {
     const status = STATUS_LETTER[f.status];
     const isSelected = selected === f.path;
@@ -55,14 +55,14 @@ export function FileList({
     return <div key={f.path} className={cn("group relative flex h-8 min-w-0 items-center rounded-md transition-colors", leading && "pl-2", isSelected ? "bg-selected" : "hover:bg-raised")}>
       {leading?.(f)}
       <button type="button" title={`${status.word} · ${f.path}`} onClick={() => onSelect(f.path)}
-        className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
-        <span className={cn("w-3 shrink-0 font-mono text-xs", status.tone)} data-status={f.status}>
+        className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-dense outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
+        <span className={cn("w-3 shrink-0 font-mono text-dense", status.tone)} data-status={f.status}>
           <span aria-hidden>{status.letter}</span><span className="sr-only">{status.word}</span>
         </span>
         <span className={cn("min-w-0 shrink truncate font-mono", f.status === "deleted" && "text-muted-foreground line-through")}>{fileName(f.path)}</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint">{!folders && dirName(f.path)}</span>
-        {!!counts.get(f.path) && <span className="shrink-0 text-xs text-info">{counts.get(f.path)} {counts.get(f.path) === 1 ? "comment" : "comments"}</span>}
-        <span className="shrink-0 whitespace-nowrap font-mono text-xs tabular-nums">
+        <span className="min-w-0 flex-1 truncate font-mono text-dense text-faint">{!folders && dirName(f.path)}</span>
+        {!!counts.get(f.path) && <span className="shrink-0 text-dense text-info">{counts.get(f.path)} {counts.get(f.path) === 1 ? "comment" : "comments"}</span>}
+        <span className="shrink-0 whitespace-nowrap font-mono text-dense tabular-nums">
           {f.additions > 0 && <span className="text-add">+{f.additions}</span>}{f.additions > 0 && f.deletions > 0 && " "}
           {f.deletions > 0 && <span className="text-destructive">−{f.deletions}</span>}
         </span>
@@ -115,7 +115,7 @@ function Folder({ name, path, expandAll, children }: { name: string; path: strin
   const expanded = expandAll || open;
   return <div>
     <button type="button" aria-label={`Folder ${path}`} aria-expanded={expanded} onClick={() => setOpen(!open)}
-      className="flex w-full items-center gap-1 rounded-md px-2 py-1 text-left text-xs text-muted-foreground outline-none transition-colors hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
+      className="flex w-full items-center gap-1 rounded-md px-2 py-1 text-left text-dense text-muted-foreground outline-none transition-colors hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
       <ChevronRight className={cn("size-3 shrink-0 transition-transform", expanded && "rotate-90")} />
       <FileTypeIcon name={name} isDir size={14} /><span className="truncate">{name}</span>
     </button>

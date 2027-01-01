@@ -9,11 +9,13 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Blank, Notice, Page, PageHeader, Row, Rows, Section, StateWord, type Tone } from "@/components/ui/page";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { useMinute } from "@/lib/statusTime";
 import { api, errorMessage, type ProjectOverview as Overview } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { githubAvatarUrl, useGithubIdentity } from "@/lib/githubIdentity";
 import { useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
+import { homeShort, useHome } from "@/lib/homePath";
 import { basename } from "@/lib/paths";
 import { revealInFileManager } from "@/lib/platform";
 import { requestProjectSettings } from "@/lib/projectAdded";
@@ -36,6 +38,8 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
  * settings are one press away in the header.
  */
 export function ProjectOverview({ path }: { path: string }) {
+  useMinute();
+  const home = useHome();
   const store = useSessionStore();
   const project = store.projects.find((entry) => entry.path === path) ?? null;
   const git = project?.kind !== "folder";
@@ -94,8 +98,8 @@ export function ProjectOverview({ path }: { path: string }) {
           lead={<>
             {identity?.repo
               ? <button type="button" onClick={() => void openExternalWebUrl(`https://github.com/${identity.repo}`)} className="rounded hover:text-foreground">github.com/{identity.repo}</button>
-              : <span className="break-all font-mono text-xs" title={path}>{path.replace(/^\/(?:Users|home)\/[^/]+/, "~")}</span>}
-            {overview?.defaultBranch && <> · <span className="font-mono text-xs">{overview.defaultBranch}</span></>}
+              : <span className="break-all font-mono text-code" title={path}>{homeShort(path, home)}</span>}
+            {overview?.defaultBranch && <> · <span className="font-mono text-code">{overview.defaultBranch}</span></>}
           </>}
           actions={<>
             <Button variant="ghost" onClick={() => requestProjectSettings(path, "general")}><Settings />Settings</Button>
@@ -127,7 +131,7 @@ export function ProjectOverview({ path }: { path: string }) {
             <Rows label="Open pull requests">{open.map((pr) => <PrRow key={pr.number} pr={pr} />)}</Rows>
           </Section>
         )}
-        {overview?.pullRequestNote && <p className="text-xs text-muted-foreground">{overview.pullRequestNote}</p>}
+        {overview?.pullRequestNote && <p className="text-support text-muted-foreground">{overview.pullRequestNote}</p>}
 
         <div className="flex flex-col gap-3">
           {overview && overview.branches.length > 0 && (
@@ -151,10 +155,10 @@ export function ProjectOverview({ path }: { path: string }) {
                         <li key={person.email} className="grid grid-cols-[minmax(0,11rem)_minmax(0,1fr)_auto] items-center gap-5 py-2">
                           <span className="flex min-w-0 items-center gap-2.5">
                             <Avatar login={person.login} name={person.name} />
-                            <span className="truncate text-sm text-foreground" title={person.email}>{person.name}</span>
+                            <span className="truncate text-body text-foreground" title={person.email}>{person.name}</span>
                           </span>
                           <ActivityStrip days={person.days} tone={STRIP[index % STRIP.length]} />
-                          <span className="text-right text-xs tabular-nums text-muted-foreground">{count(person.commits, "commit")}</span>
+                          <span className="text-right text-support tabular-nums text-muted-foreground">{count(person.commits, "commit")}</span>
                         </li>
                       ))}
                     </ul>
@@ -185,6 +189,7 @@ const PR_STATE = ({ state, isDraft }: PullRequest): { label: string; tone: Tone 
   state === "MERGED" ? { label: "Merged", tone: "done" } : state === "CLOSED" ? { label: "Closed", tone: "neutral" } : isDraft ? { label: "Draft", tone: "neutral" } : { label: "Open", tone: "done" };
 
 function PrRow({ pr }: { pr: PullRequest }) {
+  useMinute();
   const { label, tone } = PR_STATE(pr);
   return <Row lead={<Avatar login={pr.author} name={pr.author} />} title={pr.title} note={`#${pr.number} by ${pr.author}`} state={<StateWord tone={tone}>{label}</StateWord>} meta={relativeTime(pr.at)} onOpen={() => void openExternalWebUrl(pr.url)} />;
 }
@@ -196,7 +201,7 @@ function Avatar({ login, name }: { login: string | null; name: string }) {
     return <PrivacyImage src={githubAvatarUrl(login, 24)} alt="" onError={() => setFailed(true)} className="size-6 shrink-0 rounded-full bg-well" />;
   }
   const initials = name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]!.toUpperCase()).join("") || "?";
-  return <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-veil-strong text-xs font-medium text-muted-foreground">{initials}</span>;
+  return <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-veil-strong text-body font-medium text-muted-foreground">{initials}</span>;
 }
 
 /** Commits a day over two weeks, today at the right: a dot a day, brighter for more. */

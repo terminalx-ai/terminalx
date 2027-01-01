@@ -555,6 +555,17 @@ describe("resting navigation", () => {
   });
 });
 
+it("takes the kept pastes of a deleted chat along, and leaves those of an archived one", async () => {
+  const drafts = await import("@/lib/composerDrafts");
+  const tab = { id: "tab-of-deleted", title: "", harness: "claude", model: "", permissionMode: "auto", status: "idle", created: "", modified: "" } as SessionEntry["tabs"][number];
+  sessions.upsertSession({ ...attached, id: "deleted", tabs: [tab] });
+  drafts.stashSessionDraft(tab.id, "Put aside");
+  sessions.patchSession("deleted", { archived: true });
+  expect(drafts.listSessionStashes(tab.id)).toHaveLength(1);
+  sessions.removeSessions(["deleted"]);
+  expect(drafts.listSessionStashes(tab.id)).toEqual([]);
+});
+
 it("retains newer message time when delayed metadata events and refreshes arrive", async () => {
   const latest = "2026-10-05T00:00:00Z";
   mocks.listeners.get("session_updated")?.({ payload: { ...attached, lastMessageAt: latest } });
@@ -718,6 +729,105 @@ describe("a new live connection", () => {
   });
 });
 
+describe("drafts set aside in a session that is deleted", () => {
+  it("go with it, those of its closed tabs too, and those of a tab that can be opened again stay", async () => {
+    const drafts = await import("./composerDrafts");
+    const layouts = await import("./tabLayouts");
+    drafts.resetComposerDraftsForTest();
+    const tab = attached.tabs[0];
+    const other = { ...attached, id: "other", tabs: [{ ...tab, id: "other-tab" }] };
+    sessions.upsertSession({ ...attached, tabs: [{ ...tab, id: "open" }, { ...tab, id: "closing" }] });
+    sessions.upsertSession(other);
+    layouts.resetTabLayouts({ workspaces: {}, closed: [{ sessionId: attached.id, tab: { ...tab, id: "closing" }, closedAt: "2026-09-05T00:00:00.000Z" }] } as unknown as Parameters<typeof layouts.resetTabLayouts>[0]);
+    for (const id of ["open", "closing", "other-tab"]) {
+      drafts.stashSessionDraft(id, `set aside in ${id}`);
+      drafts.saveSessionDraftSnapshot(id, `typed in ${id}`);
+    }
+    mocks.invoke.mockResolvedValue(undefined);
+    await sessions.removeTab(attached.id, "closing");
+    expect(drafts.listSessionStashes("closing")).toHaveLength(1);
+    sessions.removeSessions([attached.id]);
+    expect(["open", "closing", "other-tab"].map((id) => [drafts.listSessionStashes(id).length, !!drafts.loadSessionDraftSnapshot(id)]))
+      .toEqual([[0, false], [0, false], [1, true]]);
+    layouts.resetTabLayouts();
+  });
+});
+
+describe("a project list that cannot be read", () => {
+  const damaged = "parse projects.json: expected value at line 1 column 1";
+  const failing = (command: string) => mocks.invoke.mockImplementation(async (asked: string) => {
+    if (asked === command) throw new Error(damaged);
+    if (asked === "list_projects") return { projects: [{ path: projectPath, name: "Raccoon" }], lastSelected: projectPath };
+    if (asked === "list_sessions") return [attached];
+    if (asked === "list_harnesses") return [];
+    if (asked === "list_workspaces") return [main];
+    return undefined;
+  });
+
+  it("still lists the sessions at start, says so, and reads the projects again on request", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    failing("list_projects");
+    const fresh = await import("./sessions");
+    const toasts = await import("./errorToasts");
+    await fresh.bootSessions();
+    expect(fresh.getSessionStore()).toMatchObject({ loaded: true, projects: [] });
+    expect(fresh.getSessionStore().sessions.map((session) => session.id)).toEqual([attached.id]);
+    // The window goes on hearing of changes.
+    expect(mocks.listeners.has("session_deleted")).toBe(true);
+    const [toast] = toasts.getErrorToasts();
+    expect([toast.title, toast.cause]).toEqual(["Couldn't read your project list", damaged]);
+    expect(toast.action).toContain("Your chats are still here");
+    // Still damaged: the notice stays.
+    await toasts.runErrorAction(toast.id, toast.actions![0]);
+    expect(toasts.getErrorToasts()).toHaveLength(1);
+    failing("nothing");
+    await toasts.runErrorAction(toast.id, toasts.getErrorToasts()[0].actions![0]);
+    expect(fresh.getSessionStore().projects.map((project) => project.path)).toEqual([projectPath]);
+    expect(toasts.getErrorToasts()).toEqual([]);
+  });
+
+  it("can be started again after a start that read nothing", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    failing("list_sessions");
+    const fresh = await import("./sessions");
+    await expect(fresh.bootSessions()).rejects.toThrow(damaged);
+    failing("nothing");
+    await fresh.bootSessions();
+    expect(fresh.getSessionStore().sessions.map((session) => session.id)).toEqual([attached.id]);
+  });
+
+  it("does not hold back the sessions of a global refresh", async () => {
+    failing("list_projects");
+    const renamed = { ...attached, title: "Renamed" };
+    const listing = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string) => command === "list_sessions" ? [renamed] : listing(command));
+    await expect(sessions.refreshEverything()).rejects.toThrow(damaged);
+    expect(sessions.getSessionStore().sessions.map((session) => session.title)).toEqual(["Renamed"]);
+    expect(sessions.getSessionStore().projects.map((project) => project.path)).toEqual([projectPath]);
+  });
+});
+
+describe("closing a tab", () => {
+  it("keeps what its neighbour became, and a tab opened, while it was closing", async () => {
+    const tab = attached.tabs[0];
+    sessions.upsertSession({ ...attached, tabs: [{ ...tab, id: "closing" }, { ...tab, id: "neighbour", status: "in_progress" }], activeTab: "closing" });
+    let closed!: () => void;
+    const listing = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((command: string) => command === "remove_tab" ? new Promise<void>((resolve) => { closed = resolve; }) : listing(command));
+    const closing = sessions.removeTab(attached.id, "closing");
+    sessions.patchTab(attached.id, "neighbour", { status: "completed" });
+    const now = sessions.getSessionStore().sessions.find((session) => session.id === attached.id)!;
+    sessions.upsertSession({ ...now, tabs: [...now.tabs, { ...tab, id: "opened" }] });
+    closed();
+    await closing;
+    const after = sessions.getSessionStore().sessions.find((session) => session.id === attached.id)!;
+    expect(after.tabs.map((entry) => [entry.id, entry.status])).toEqual([["neighbour", "completed"], ["opened", tab.status]]);
+    expect(after.activeTab).toBe("neighbour");
+  });
+});
+
 describe("Home navigation (PRO-183)", () => {
   it.each([
     "session", "cloud session", "cloud workspace", "draft", "issues", "automation", "closed workspace",
@@ -849,6 +959,12 @@ describe("openNewSessionWithPrompt", () => {
     sessions.takeNewSessionPrompt(nonce);
     expect(sessions.getSessionStore().newSessionPrompt).toBeNull();
 
+    // "New team" is the same page with Team mode on: the page puts the command in front of what the box holds.
+    sessions.openNewTeam();
+    expect(sessions.getSessionStore()).toMatchObject({ view: "new", selectedSessionId: null, newSessionPrompt: { text: "/swarm ", team: true } });
+    sessions.openNewSessionWithPrompt("Plain");
+    expect(sessions.getSessionStore().newSessionPrompt).not.toHaveProperty("team");
+
     // Navigating away before consumption also clears any pending prompt.
     sessions.openNewSessionWithPrompt("Second draft");
     expect(sessions.getSessionStore().newSessionPrompt?.text).toBe("Second draft");
@@ -893,5 +1009,147 @@ describe("openNewSessionWithPrompt", () => {
     sessions.openNewSessionWithPrompt("Zero-project automation prompt");
     expect(sessions.getSessionStore()).toMatchObject({ view: "new", newSessionChat: true });
     expect(sessions.getSessionStore().newSessionPrompt?.text).toBe("Zero-project automation prompt");
+  });
+});
+
+describe("patchTab and archived state synchronization", () => {
+  it("skips redundant terminal-archive and tab-view sweeps on status-only patchTab, but still runs them on archive/unarchive and tab removal", async () => {
+    const terminal = await import("@/lib/terminal");
+    const tabViews = await import("@/lib/tabViews");
+    const setArchivedSpy = vi.spyOn(terminal, "setArchivedTerminalSessions");
+    const forgetViewsSpy = vi.spyOn(tabViews, "forgetClosedTabViews");
+
+    sessions.upsertSession({
+      ...attached,
+      id: "s-patch",
+      tabs: [
+        { ...attached.tabs[0], id: "tab-a", status: "idle" },
+        { ...attached.tabs[0], id: "tab-b", status: "idle" },
+      ],
+    });
+    setArchivedSpy.mockClear();
+    forgetViewsSpy.mockClear();
+
+    // Status-only patchTab updates tab status without rescanning archived sessions or removed tabs.
+    sessions.patchTab("s-patch", "tab-a", { status: "in_progress" });
+    expect(sessions.getSessionStore().sessions.find((s) => s.id === "s-patch")?.tabs[0].status).toBe("in_progress");
+    expect(setArchivedSpy).not.toHaveBeenCalled();
+    expect(forgetViewsSpy).not.toHaveBeenCalled();
+
+    // Archiving then unarchiving transitions still synchronize archived terminal sessions.
+    sessions.patchSession("s-patch", { archived: true });
+    expect(setArchivedSpy).toHaveBeenCalledWith(expect.arrayContaining(["s-patch"]));
+    setArchivedSpy.mockClear();
+
+    sessions.patchSession("s-patch", { archived: false });
+    expect(setArchivedSpy).toHaveBeenCalledTimes(1);
+    expect(setArchivedSpy.mock.calls[0][0]).not.toContain("s-patch");
+
+    // Removing a tab via upsertSession still forgets closed tab views without rescanning archived sessions.
+    const current = sessions.getSessionStore().sessions.find((s) => s.id === "s-patch")!;
+    setArchivedSpy.mockClear();
+    sessions.upsertSession({ ...current, tabs: [current.tabs[0]] });
+    expect(forgetViewsSpy).toHaveBeenCalledWith(["tab-b"]);
+    expect(setArchivedSpy).not.toHaveBeenCalled();
+
+    // Adding a tab without changing archived state skips both forgetClosedTabViews and setArchivedTerminalSessions.
+    forgetViewsSpy.mockClear();
+    setArchivedSpy.mockClear();
+    const afterRemove = sessions.getSessionStore().sessions.find((s) => s.id === "s-patch")!;
+    sessions.upsertSession({
+      ...afterRemove,
+      tabs: [...afterRemove.tabs, { ...attached.tabs[0], id: "tab-c", status: "idle" }],
+    });
+    expect(forgetViewsSpy).not.toHaveBeenCalled();
+    expect(setArchivedSpy).not.toHaveBeenCalled();
+
+    setArchivedSpy.mockRestore();
+    forgetViewsSpy.mockRestore();
+  });
+
+  it("batches upsertSessions into a single notification and handles archive, selection, tab removal, and duplicates", async () => {
+    const terminal = await import("@/lib/terminal");
+    const tabViews = await import("@/lib/tabViews");
+    const setArchivedSpy = vi.spyOn(terminal, "setArchivedTerminalSessions");
+    const forgetViewsSpy = vi.spyOn(tabViews, "forgetClosedTabViews");
+
+    const s1 = {
+      ...attached,
+      id: "batch-1",
+      archived: false,
+      tabs: [
+        { ...attached.tabs[0], id: "batch-1-t1", status: "idle" as const },
+        { ...attached.tabs[0], id: "batch-1-t2", status: "idle" as const },
+      ],
+    };
+    const s2 = {
+      ...attached,
+      id: "batch-2",
+      archived: false,
+      tabs: [{ ...attached.tabs[0], id: "batch-2-t1", status: "idle" as const }],
+    };
+    sessions.upsertSessions([s1, s2]);
+    sessions.selectSession("batch-1");
+    setArchivedSpy.mockClear();
+    forgetViewsSpy.mockClear();
+
+    let notifications = 0;
+    const unsubscribe = sessions.subscribeSessionStore(() => { notifications++; });
+    try {
+      // Single batch updates both sessions, drops a tab on batch-1, archives selected batch-1,
+      // and applies sequential duplicate entries for batch-2 in one store commit.
+      sessions.upsertSessions([
+        { ...s1, archived: true, tabs: [s1.tabs[0]] },
+        { ...s2, title: "Intermediate" },
+        { ...s2, title: "Final", archived: true },
+      ]);
+      expect(notifications).toBe(1);
+      expect(setArchivedSpy).toHaveBeenCalledTimes(1);
+      expect(setArchivedSpy.mock.calls[0][0]).toEqual(expect.arrayContaining(["batch-1", "batch-2"]));
+      expect(forgetViewsSpy).toHaveBeenCalledWith(["batch-1-t2"]);
+      expect(sessions.getSessionStore().selectedSessionId).toBeNull();
+      expect(sessions.getSessionStore().view).toBe("welcome");
+      expect(sessions.getSessionStore().sessions.find((s) => s.id === "batch-2")?.title).toBe("Final");
+
+      // Unarchiving both in a batch clears them from archived terminal sessions in one call.
+      notifications = 0;
+      setArchivedSpy.mockClear();
+      sessions.upsertSessions([
+        { ...s1, archived: false, tabs: [s1.tabs[0]] },
+        { ...s2, title: "Final", archived: false },
+      ]);
+      expect(notifications).toBe(1);
+      expect(setArchivedSpy).toHaveBeenCalledTimes(1);
+      expect(setArchivedSpy.mock.calls[0][0]).not.toContain("batch-1");
+      expect(setArchivedSpy.mock.calls[0][0]).not.toContain("batch-2");
+    } finally {
+      unsubscribe();
+      sessions.removeSessions(["batch-1", "batch-2"]);
+      setArchivedSpy.mockRestore();
+      forgetViewsSpy.mockRestore();
+    }
+  });
+});
+
+describe("harness list refresh semantics", () => {
+  it("uses the warm cache on boot and runtime reattach, and requests a fresh probe on explicit refresh", async () => {
+    const bootCalls = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "list_harnesses");
+    expect(bootCalls).toEqual([["list_harnesses"]]);
+
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: { generation: 3 } });
+    await vi.waitFor(() =>
+      expect(mocks.invoke.mock.calls.some(([cmd]) => cmd === "list_harnesses")).toBe(true),
+    );
+    const reattachCalls = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "list_harnesses");
+    expect(reattachCalls).toEqual([["list_harnesses"]]);
+
+    mocks.invoke.mockClear();
+    await sessions.refreshHarnesses();
+    expect(mocks.invoke).toHaveBeenCalledWith("list_harnesses", { refresh: true });
+
+    mocks.invoke.mockClear();
+    await sessions.refreshHarnesses(false);
+    expect(mocks.invoke).toHaveBeenCalledWith("list_harnesses");
   });
 });

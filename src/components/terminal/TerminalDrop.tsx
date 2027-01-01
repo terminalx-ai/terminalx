@@ -153,14 +153,14 @@ export function useTerminalDrop({
 export function TerminalDropHint({ drop }: { drop: TerminalDrop }) {
   if (drop.hint) {
     return (
-      <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-2xl bg-composer px-6 text-center text-sm text-muted-foreground ring-2 ring-ring/60">
+      <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-2xl bg-composer px-6 text-center text-body text-muted-foreground ring-2 ring-ring/60">
         {drop.hint}
       </div>
     );
   }
   if (!drop.refused) return null;
   return (
-    <div role="status" className="pointer-events-none absolute inset-x-3 bottom-3 z-20 rounded-lg bg-composer px-3 py-2 text-center text-xs text-muted-foreground shadow-surface hairline">
+    <div role="status" className="pointer-events-none absolute inset-x-3 bottom-3 z-20 rounded-lg bg-composer px-3 py-2 text-center text-support text-muted-foreground shadow-surface hairline">
       {drop.refused}
     </div>
   );

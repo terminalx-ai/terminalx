@@ -363,6 +363,8 @@ fn makes_way(data: &std::path::Path, manager: &crate::session::SessionManager) -
         && !manager.has_background_work()
         && crate::issue_pipeline::engine::holding() == 0
         && nothing_would_be_cut()
+        // What could not be saved yet is only here.
+        && !crate::store::has_unsaved()
 }
 
 #[cfg(unix)]
@@ -628,7 +630,8 @@ fn run(options: Options) -> Result<()> {
                             let snapshot = crate::local_runtime::idle::IdleRestSnapshot {
                                 open_desktop_windows: lifetime.window.available(),
                                 active_ptys: runtime.manager.has_active_ptys(),
-                                active_structured_agents: runtime.manager.has_active_structured_agents(),
+                                // What could not be saved yet is only here.
+                                active_structured_agents: runtime.manager.has_active_structured_agents() || crate::store::has_unsaved(),
                                 // An enabled schedule/automation or held issue pipeline is a
                                 // standing task, including between runs. Never abandon it.
                                 active_schedules_or_automations: crate::issue_pipeline::engine::holding() != 0
@@ -1596,6 +1599,10 @@ fn shutdown(runtime: &mut Runtime, data_dir: &std::path::Path) {
     } else {
         None
     };
+    // After every agent has ended: the last time that what could not be saved is tried.
+    if let Err(error) = crate::store::save_unsaved() {
+        log::error!("what waited to be saved is lost: {error:#}");
+    }
     if let Err(error) = crate::store::activity::shutdown() {
         log::error!("flush activity on exit: {error:#}");
     }

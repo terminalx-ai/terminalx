@@ -523,7 +523,7 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
         archived: false,
         archive: Default::default(),
         pinned: false,
-        manual_status: Default::default(),
+        manual_status: Default::default(), set_aside: None,
         active_tab: first_tab.as_ref().map(|tab| tab.id.clone()),
         link: None,
         parent: req.parent.clone(),
@@ -749,7 +749,7 @@ fn create_quick_chat_entry_marked(req: NewQuickChat, account: Option<&str>, mark
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             active_tab: first_tab.as_ref().map(|tab| tab.id.clone()),
             tabs: first_tab.into_iter().collect(),
             unknown: BTreeMap::new(),
@@ -956,7 +956,9 @@ pub(crate) fn sweep_idle_quick_chats_fallible(sink: &dyn EventSink, days: u32, b
         let set_aside = session.archived && !session.archive.auto_archived;
         // A bot's chat (PRO-468) stands as long as its bot does: retention never takes it.
         let bot = crate::bots::chat::session_bot(session).is_some();
-        session.is_quick() && !session.pinned && !bot && !set_aside && !working && last.is_some_and(|last| last < cutoff)
+        // Put aside until later, it stays that long, and then as long as any other.
+        let later = session.set_aside.as_ref().is_some_and(|aside| aside.lasts_past(cutoff));
+        session.is_quick() && !session.pinned && !later && !bot && !set_aside && !working && last.is_some_and(|last| last < cutoff)
     };
     let candidates: Vec<SessionEntry> = index::load().map_err(err)?.into_iter().filter(|session| idle(session) && !busy(session)).collect();
     if candidates.is_empty() {
@@ -1462,8 +1464,12 @@ pub(crate) enum SessionsFate {
 /// What the person confirmed before a workspace is removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Confirmation {
-    /// One confirmation: enough only for a workspace the check finds safe.
+    /// One confirmation: enough only for a workspace the check finds safe,
+    /// with no ignored file in it that nothing else has.
     Single,
+    /// The same from a dialog that may be older than this runtime. It listed
+    /// the ignored files, but does not know that it has to say so.
+    SingleShown,
     /// A second confirmation, given for exactly what was shown: the digest
     /// of the check the dialog displayed. If the workspace has changed since
     /// (more to lose, or less), the digest no longer matches and nothing is
@@ -1524,9 +1530,10 @@ pub(crate) const NEEDS_CONFIRMATION: &str = "This workspace needs a second confi
 pub(crate) const SESSIONS_CHANGED: &str = "The sessions in this workspace changed since it was shown";
 
 fn permitted(landed: &crate::landed::Landed, confirmation: &Confirmation) -> bool {
-    landed.safe
+    landed.loses_nothing()
         || match confirmation {
             Confirmation::Single => false,
+            Confirmation::SingleShown => landed.safe,
             Confirmation::Shown(digest) => *digest == landed.digest,
             Confirmation::Forced => true,
         }
@@ -1604,8 +1611,7 @@ pub(crate) fn remove_workspace_fallible(sink: &dyn EventSink, request: &Workspac
     crate::archive_script::before_removal(&project, &target, &affected, request.archive_failure, request.archive_retry, request.archive, request.archive_started.unwrap_or(&|| {})).map_err(err)?;
     // Read again now that nothing is running in it. The default branch was
     // fetched a moment ago, so this does not go to the network again.
-    let again = if before.fresh { crate::landed::Fetch::JustFetched } else { crate::landed::Fetch::Skip };
-    let after = crate::landed::check(&project, &target, again);
+    let after = crate::landed::check_again(&project, &target, &before);
     if !permitted(&after, &request.confirmation) {
         return Err(needs_confirmation(&after, &request.confirmation, "It changed while its sessions were being stopped. Nothing was removed; its sessions are stopped."));
     }
@@ -1748,11 +1754,14 @@ pub struct SessionPatch {
     /// What it names is changed; the rest of the choice stays.
     #[serde(default)]
     pub auto_pr: Option<crate::issue_pipeline::auto_pr::Choice>,
+    /// Set aside, or with `None` inside brought back. Only from this computer's own windows.
+    #[serde(skip)]
+    pub set_aside: Option<Option<index::SetAside>>,
 }
 
 impl SessionPatch {
     pub fn is_empty(&self) -> bool {
-        self.title.is_none() && self.pinned.is_none() && self.archived.is_none() && self.manual_status.is_none() && self.auto_pr.is_none()
+        self.title.is_none() && self.pinned.is_none() && self.archived.is_none() && self.manual_status.is_none() && self.auto_pr.is_none() && self.set_aside.is_none()
     }
 }
 
@@ -1770,7 +1779,7 @@ impl SessionPatch {
 /// one tab shows that tab's title, so the tab takes the name too unless the
 /// reader named it. `None` when nothing changes.
 pub(crate) fn adopt_agent_title(session_id: &str) -> Result<Option<SessionEntry>> {
-    let Some(session) = index::load().map_err(err)?.into_iter().find(|s| s.id == session_id) else { return Ok(None) };
+    let Some(session) = index::find(session_id).map_err(err)? else { return Ok(None) };
     if session.tabs.len() == 1 && session.tabs[0].follow.title_pinned {
         return Ok(None);
     }
@@ -1815,7 +1824,7 @@ pub(crate) fn adopt_agent_title(session_id: &str) -> Result<Option<SessionEntry>
 /// words of its request, or an earlier name), so it may be replaced. The
 /// tab strip, the sidebar and the phone then all read the same title.
 pub(crate) fn adopt_tab_titles(session_id: &str) -> Result<Option<SessionEntry>> {
-    let Some(session) = index::load().map_err(err)?.into_iter().find(|s| s.id == session_id) else { return Ok(None) };
+    let Some(session) = index::find(session_id).map_err(err)? else { return Ok(None) };
     let titles = crate::summaries::generated_tab_titles(&session);
     // Each name is for the conversation its tab held when it was made.
     let made: Vec<(String, Option<String>, String)> = session
@@ -1954,6 +1963,9 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
             s.auto_pr = s.auto_pr.with(choice);
             if let Some(from) = switched_on.clone() { crate::outside_code::keep_switched_on(s, from); }
         }
+        if let Some(set_aside) = &patch.set_aside {
+            s.set_aside = set_aside.clone();
+        }
         // A person's archive, as every other way in or out marks it (#718).
         if let Some(archived) = patch.archived {
             crate::session_archive::mark(s, archived, crate::session_archive::By::Person, &index::now());
@@ -2070,7 +2082,9 @@ fn insert_tab_entry(session_id: &str, tab: &NewTab, account: Option<&str>, mut t
 /// stops what the tab was running first.
 pub(crate) fn close_tab_entry(session_id: &str, tab_id: &str) -> Result<()> {
     let session = index::get(session_id).map_err(err)?;
-    let has_log = store::log_path(session_id, tab_id).ok().and_then(|path| std::fs::metadata(path).ok()).is_some_and(|meta| meta.len() > 0);
+    let has_log = store::log_path(session_id, tab_id).is_ok_and(|path| {
+        std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) || store::unsaved::waiting(&path).is_some()
+    });
     let keep = has_log || session.tab(tab_id).is_some_and(|tab| tab.provider_session_id.is_some());
     for (session_id, tab_id) in index::close_tab(session_id, tab_id, keep).map_err(err)? {
         if let Ok(path) = store::log_path(&session_id, &tab_id) {
@@ -3548,6 +3562,26 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn retention_leaves_a_quick_chat_that_is_set_aside() {
+        let _home = crate::store::temp_home();
+        let day = |days: i64| Some((chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339());
+        let [plain, waits, later, long_back] = std::array::from_fn(|_| quick_chat(None));
+        for session in [&plain, &waits, &later, &long_back] { aged(session, 90); }
+        index::update(|sessions| {
+            for (id, until) in [(&waits.id, None), (&later.id, day(1)), (&long_back.id, day(-40))] {
+                sessions.iter_mut().find(|s| &s.id == id).unwrap().set_aside = Some(index::SetAside { until, at: index::now() });
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut removed: Vec<String> = sweep_idle_quick_chats(&sink(), 30, &|_| false, &|_| {}).unwrap().into_iter().map(|s| s.id).collect();
+        removed.sort();
+        let mut expected = [plain.id, long_back.id];
+        expected.sort();
+        assert_eq!(removed, expected);
+    }
+
     /// A bot's chats stand as long as their bot (PRO-468): retention takes
     /// none, archived by the idle sweep or not, however long it was quiet.
     fn retention_never_takes_a_bots_chat() {
@@ -4072,6 +4106,36 @@ mod tests {
         assert!(!cwd.exists());
     }
 
+    fn a_confirmation_with_ignored_files_holds_where_nothing_can_be_fetched() {
+        let _home = crate::store::temp_home();
+        for offline in [false, true] {
+            let dir = repo();
+            let session = worktree_session(dir.path());
+            let cwd = Path::new(&session.cwd);
+            std::fs::write(dir.path().join(".git/info/exclude"), "/.raccoon/\n.env.local\n").unwrap();
+            std::fs::write(cwd.join(".env.local"), "KEY=1\n").unwrap();
+            if offline {
+                // A remote that is known here, and does not answer.
+                git::run(dir.path(), &["remote", "add", "origin", dir.path().join("gone").to_str().unwrap()]).unwrap();
+                git::run(dir.path(), &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+            }
+            let shown = crate::landed::check(dir.path(), cwd, crate::landed::Fetch::Fresh);
+            assert!(shown.losses.iter().any(|line| line.contains(".env.local")), "{:?}", shown.losses);
+            let mut removal = request(&session, SessionsFate::Delete, Confirmation::Shown(shown.digest), git::DirectDelete::Never);
+            removal.fetch = crate::landed::Fetch::Fresh;
+
+            // Another one since then was not shown.
+            std::fs::write(cwd.join(".env.local.2"), "x").unwrap();
+            std::fs::write(dir.path().join(".git/info/exclude"), "/.raccoon/\n.env.local*\n").unwrap();
+            assert!(remove_workspace(&sink(), &removal, &|_| {}).unwrap_err().starts_with(NEEDS_CONFIRMATION));
+            assert!(cwd.join(".env.local.2").exists());
+
+            std::fs::remove_file(cwd.join(".env.local.2")).unwrap();
+            remove_workspace(&sink(), &removal, &|_| {}).unwrap();
+            assert!(!cwd.exists(), "offline: {offline}");
+        }
+    }
+
     fn work_written_while_the_sessions_are_being_stopped_is_not_deleted() {
         let _home = crate::store::temp_home();
         let (dir, _remote) = repo_with_remote();
@@ -4457,6 +4521,7 @@ mod tests {
         keeping_workspaces_preserves_both_provider_resume_files_and_original_context();
         an_unsafe_workspace_is_left_alone_without_the_second_confirmation();
         a_second_confirmation_counts_only_for_what_was_shown();
+        a_confirmation_with_ignored_files_holds_where_nothing_can_be_fetched();
         work_written_while_the_sessions_are_being_stopped_is_not_deleted();
         a_session_added_since_the_dialog_opened_is_not_deleted_unnamed();
         a_session_started_while_the_workspace_was_being_checked_stops_the_removal();

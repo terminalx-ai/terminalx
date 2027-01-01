@@ -549,6 +549,11 @@ impl Sessions {
         self.tab("ensureStarted", session, tab, json!({}))
     }
 
+    /// See `SessionManager::restart_with_approvals`.
+    pub fn restart_with_approvals(&self, session: &str, tab: &str) -> Result<bool> {
+        self.tab("restartWithApprovals", session, tab, json!({}))
+    }
+
     /// The window showed the tab (`SessionManager::start_on_open`).
     pub fn start_on_open(&self, session: &str, tab: &str) -> Result<()> {
         self.tab("ensureStarted", session, tab, json!({"opened": true}))

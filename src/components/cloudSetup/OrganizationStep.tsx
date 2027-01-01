@@ -129,7 +129,7 @@ export function OrganizationStep({
           }
         }}
       />
-      {creation && <p className="mt-1.5 text-xs text-muted-foreground">{creation.name} was already asked for. Pressing the button again finishes that request; it never makes a second one.</p>}
+      {creation && <p className="mt-1.5 text-support text-muted-foreground">{creation.name} was already asked for. Pressing the button again finishes that request; it never makes a second one.</p>}
 
       <div className="mt-6">
         <StepFold title="Web address" answer={address ? `console.terminalx.ai/o/${address}` : "made from the name"}>
@@ -145,7 +145,7 @@ export function OrganizationStep({
             aria-describedby="cloud-setup-organization-id-help"
             onChange={(event) => setCustomSlug(event.target.value)}
           />
-          <p id="cloud-setup-organization-id-help" role="status" className={cn("mt-1.5 text-xs", slugUnavailable ? "text-destructive" : "text-muted-foreground")}>
+          <p id="cloud-setup-organization-id-help" role="status" className={cn("mt-1.5 text-body", slugUnavailable ? "text-destructive" : "text-muted-foreground")}>
             {slugInvalid ? "Use 3 to 40 lowercase letters, numbers and dashes."
               : trimmedSlug && checkingSlug ? "Checking whether it is free…"
               : trimmedSlug && availability?.available ? "Available"

@@ -102,7 +102,7 @@ interface SettingDefinition {
    * (lib/settingsSections.ts `settingOffered`). A whole section behind a
    * switch is `settingsSectionOffered`'s.
    */
-  requires?: "orchestratorRuns" | "localVmTasks" | "opencode" | "bots" | "intro";
+  requires?: "orchestratorRuns" | "localVmTasks" | "bots" | "intro";
   /** Only a Mac has it, so elsewhere neither its page nor Settings search offers it. */
   macOnly?: boolean;
 }
@@ -144,13 +144,13 @@ function defineSetting<const T extends SettingDefinition>(definition: T): T & Se
       <div className={cn(SETTING_ROW_CLASS, "gap-2 py-4", disabled && "opacity-60")}>
         <div className={cn("flex", stacked ? "flex-col gap-3" : "flex-wrap items-center justify-between gap-x-4 gap-y-2")}>
           <div className={cn("min-w-0", !stacked && "flex-1 basis-56")}>
-            <div className="min-w-0 text-sm font-medium leading-5 text-foreground">
+            <div className="min-w-0 text-body font-medium leading-5 text-foreground">
               <span id={labelId}>{label}</span>
               {accessory}
               {titleAccessory && <span className="ml-1.5 inline-flex align-middle">{titleAccessory}</span>}
               {!definition.hideRowMenu && <SettingRowActions id={definition.id as SettingId} title={definition.title} label={label} userKeys={keys.length ? keys : undefined} />}
             </div>
-            {description && <div className="mt-0.5 max-w-[62ch] text-xs leading-relaxed text-muted-foreground">{description}{definition.detail && <RowDetail text={definition.detail} />}</div>}
+            {description && <div className="mt-0.5 max-w-[62ch] text-support leading-relaxed text-muted-foreground">{description}{definition.detail && <RowDetail text={definition.detail} />}</div>}
           </div>
           <div className={cn("max-w-full", !stacked && "shrink-0")}>{labelledControl}</div>
         </div>
@@ -457,7 +457,6 @@ export const SETTINGS_ROWS = [
     description: "Where OpenCode gets its models: providers with their keys, and the models the composer offers from them.",
     searchTerms: ["opencode", "providers", "models", "api key", "openrouter", "ollama", "groq", "picker", "logs", "update"], scope: "user",
     storage: { kind: "file", location: "~/.local/share/opencode/auth.json, ~/.config/opencode/opencode.json" }, layout: "content",
-    requires: "opencode",
   }),
   defineSetting({
     id: "agents.updates", section: "agents", title: "Agent updates",
@@ -844,21 +843,7 @@ export const SETTINGS_ROWS = [
     description: "What each session has cost so far, in its header.",
     detail: "Counted from its tokens, model by model. On a subscription it is what the tokens would cost at API prices, not what you are billed.",
     searchTerms: ["experimental", "session", "cost", "tokens", "usage", "spend", "price"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.sessionCost" },
-  }),
-  defineSetting({
-    id: "experimental.opencode", section: "experimental", title: "OpenCode",
-    description: "Another agent to choose, with its own providers and models.",
-    detail: "It is set up in Settings → Agents and models. Tabs already on OpenCode run whether this is on or off.",
-    searchTerms: ["experimental", "opencode", "open code", "providers", "models", "agent"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.opencode" },
-  }),
-  defineSetting({
-    id: "experimental.cursor", section: "experimental", title: "Cursor",
-    description: "Cursor’s agent, beside Claude Code and Codex.",
-    detail: "Install cursor-agent and sign in to it yourself; TerminalX does not. Tabs already on Cursor run whether this is on or off.",
-    searchTerms: ["experimental", "cursor", "cursor-agent", "acp", "agent"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.cursor" },
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.showSessionCost" },
   }),
   defineSetting({
     id: "experimental.customAgents", section: "experimental", title: "Custom ACP agents",
@@ -1236,6 +1221,12 @@ export const SETTINGS_ROWS = [
     description: "When Autopilot has a pull request ready for you to merge.",
     searchTerms: ["notifications", "general", "autopilot", "pipeline", "merge", "pull request", "ready"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.readyToMergeNotifications" },
+  }),
+  defineSetting({
+    id: "notifications.island", section: "notifications", title: "Island at the top of the screen", macOnly: true,
+    description: "Shows what your agents do beside the notch, and opens instead of a banner when one needs you.",
+    searchTerms: ["notch", "dynamic island", "menu bar", "approve", "allow", "banner", "overlay"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.island" },
   }),
   defineSetting({
     id: "general.sounds", section: "notifications", title: "Sounds",
@@ -1724,6 +1715,18 @@ export const SETTINGS_ROWS = [
     description: "Permanently, with their attachments. Off keeps them under the project.",
     searchTerms: ["also delete its conversations", "storage", "also", "delete", "its", "conversations"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mergedCleanup.deleteConversations" },
+  }),
+  defineSetting({
+    id: "storage.cleanStaleNoPr", section: "storage", title: "Also delete idle workspaces with no pull request",
+    description: "Clean workspaces with zero commits ahead of the default branch go after the idle window.",
+    searchTerms: ["idle", "stale", "no pr", "no pull request", "zero diff", "automation", "storage", "disk space", "clean up"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mergedCleanup.cleanStaleNoPr" },
+  }),
+  defineSetting({
+    id: "storage.staleGraceHours", section: "storage", title: "Wait before deleting idle workspaces",
+    description: "How long an unarchived workspace with no pull request or local commits must sit idle first.",
+    searchTerms: ["idle", "stale", "grace", "hours", "days", "wait", "storage", "no pull request"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mergedCleanup.staleGraceHours" },
   }),
   defineSetting({
     id: "storage.projects", section: "storage", title: "Project cleanup overrides",

@@ -823,7 +823,7 @@ fn full_tool_definitions_raw() -> Vec<Value> {
                     "archiveOnComplete": { "type": "boolean", "description": "Archive each run's session when it completes." },
                     "keepLatestRunVisible": { "type": "boolean", "description": "Keep the newest completed run's session visible in the sidebar." },
                     "baseRef": { "type": "string", "description": "Optional git base ref for new worktrees." },
-                    "schedule": { "type": "object", "description": "Schedule object (`kind`: `preset`|`cron`|`once`, `preset`, `cron`, `hour`, `minute`, `weekdays`, `timezone`, `dtstart`). Auto-defaulted when `eventTrigger` or `issueTrigger` is provided." },
+                    "schedule": { "type": "object", "description": "Schedule object (`kind`: `preset`|`cron`|`once`, `preset`, `cron`, `hour`, `minute`, `weekdays`, `timezone`, `dtstart`). In `cron`, days of the week count from 1 (Sunday) to 7 (Saturday) and 0 is refused: write them as names, for example `0 9 * * MON-FRI`. Auto-defaulted when `eventTrigger` or `issueTrigger` is provided." },
                     "eventTrigger": { "type": "object", "description": "Event trigger (`source`: `{ kind: \"githubPullRequest\"|\"linearIssue\"|\"githubIssue\"|\"jiraIssue\", ... }`, `pollIntervalMinutes`, `maxRunsPerTick`, `maxRunsPerDay`)." },
                     "issueTrigger": { "type": "object", "description": "GitHub issue search trigger (`provider`: \"github\", `repo`, `query`, `pollIntervalMinutes`, `maxRunsPerTick`, `runOnExisting`, `report`, `maxRunsPerDay`)." },
                     "precheck": { "type": "object", "description": "Optional precheck command (`command`, `timeoutSeconds`)." },

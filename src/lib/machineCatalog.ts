@@ -54,6 +54,8 @@ export interface MachineSessionTab {
   status: TabStatus;
   unread: boolean;
   pendingApprovals: number;
+  /** What the agent waits on (the tool it asks to use), when known. */
+  waitingOn?: string | null;
   created?: string;
   lastMessageAt?: string | null;
   live: boolean;
@@ -345,7 +347,9 @@ function boot() {
 // ---- rows ------------------------------------------------------------------
 
 function tabRow(tab: RuntimeSession["tabs"][number], session: RuntimeSession, first: boolean, agent: CloudAgentTab | undefined, unread: readonly string[], live: boolean): MachineSessionTab {
-  const reported = (agent ? agent.info.status : tab.status) as TabStatus;
+  // Only trust the agents store over a live session list when the agent tab itself came from the live runtime.
+  const useAgent = !!agent && (!live || agent.source === "live");
+  const reported = (useAgent ? agent.info.status : tab.status) as TabStatus;
   // Only a machine that answers now says a turn is running: a saved "working" may long have ended there.
   // So the row mark, the sidebar's filters, the overview and the badge all read an unreachable machine's turn as idle.
   const pendingApprovals = agent?.info.pendingPermissions.length ?? 0;
@@ -354,6 +358,7 @@ function tabRow(tab: RuntimeSession["tabs"][number], session: RuntimeSession, fi
   const failed = !goesOn && !pendingApprovals && tabTurnFailed({ status: reported, turnFailed: tab.turnFailed });
   const status: TabStatus = goesOn ? "in_progress" : failed ? "completed" : reported === "in_progress" && !live ? "idle" : reported;
   const title = agent?.info.title ?? tab.title ?? null;
+  const pending = useAgent ? agent.info.pendingPermissions : [];
   return {
     tabId: tab.id,
     harness: agent?.info.harness || tab.harness,
@@ -361,6 +366,7 @@ function tabRow(tab: RuntimeSession["tabs"][number], session: RuntimeSession, fi
     status,
     unread: failed || (agent ? agent.unread : unread.includes(tab.id)),
     pendingApprovals,
+    waitingOn: pending[0]?.toolName ?? null,
     created: agent?.info.created ?? tab.created,
     lastMessageAt: newestMessageTime(agent?.info.lastMessageAt, tab.lastMessageAt),
     live: agent?.live ?? false,

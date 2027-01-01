@@ -285,7 +285,7 @@ export function OrganizationSetupSteps({
   // remaining steps and at completion. Not for a setup that went on with a login (or finished before the step).
   const missing = facts.logins ? LOGIN_AGENTS.filter((agent) => !facts.logins!.includes(agent.id)).map((agent) => agent.label) : [];
   const missingLogins = missing.length > 0 && record.logins === "later" && (step === "done" || reached("logins")) && (
-    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="organization-setup-missing-logins">
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-support text-muted-foreground" data-testid="organization-setup-missing-logins">
       <span>
         No agent login yet for {listedNames(missing)} in {organizationName}: {missing.length === 1 ? "its agent" : "their agents"} can't run in its cloud VMs until one
         is connected.
@@ -320,7 +320,7 @@ export function OrganizationSetupSteps({
   if (step === "done") {
     return (
       <div className="mt-3">
-        <p className="text-xs text-muted-foreground" data-testid="organization-setup-done">
+        <p className="text-support text-muted-foreground" data-testid="organization-setup-done">
           Cloud setup is complete{record.agent === "terminal-only" ? " (terminal only, no agent)" : ""}.
         </p>
         {missingLogins}
@@ -331,12 +331,12 @@ export function OrganizationSetupSteps({
   return (
     <div className="mt-3 border-t border-hairline pt-3" data-testid="organization-setup-steps">
       <div className="flex items-center justify-between gap-2">
-        <div className="text-xs font-medium">Finish cloud setup</div>
+        <div className="text-body font-medium">Finish cloud setup</div>
         <Button variant="ghost" size="sm" disabled={checking || busy} onClick={() => void check()}>
           {checking ? <ProcessingMark size="icon" tone="current" decorative /> : "Check again"}
         </Button>
       </div>
-      <ol className="mt-1 space-y-1 text-xs">
+      <ol className="mt-1 space-y-1 text-body">
         {SHOWN.filter((name) => name !== "agent" || record.agent === "required").map((name) => (
           <li key={name} className={reached(name) ? "text-muted-foreground" : name === step ? "text-foreground" : "text-faint"} aria-current={name === step ? "step" : undefined}>
             <span className="inline-flex w-4 justify-center">{reached(name) ? <Check className="size-3" aria-label="done" /> : name === step ? "→" : "·"}</span>{" "}
@@ -346,16 +346,16 @@ export function OrganizationSetupSteps({
       </ol>
 
       {/* The provider controls are drawn above these steps, in the same setup section; a change made there is read here. */}
-      {step === "compute" && !paused.length && !unavailable.length && <p className="mt-2 text-xs text-muted-foreground">Connect a compute provider above.</p>}
+      {step === "compute" && !paused.length && !unavailable.length && <p className="mt-2 text-support text-muted-foreground">Connect a compute provider above.</p>}
       {unavailable.length > 0 && (
-        <p className="mt-2 text-xs text-muted-foreground" data-testid="organization-setup-compute-unavailable">
+        <p className="mt-2 text-support text-muted-foreground" data-testid="organization-setup-compute-unavailable">
           {listedNames(unavailable.map((provider) => provider.displayName))} can't be used by {organizationName} right now. TerminalX provides{" "}
           {unavailable.length === 1 ? "it" : "them"}, so there is nothing to connect or repair here.{" "}
           {connectable ? "Check again later, or connect another compute provider above." : "Check again later, or contact TerminalX support."}
         </p>
       )}
       {step === "compute" && paused.length > 0 && (
-        <div className="mt-2 text-xs text-muted-foreground" data-testid="organization-setup-compute-paused">
+        <div className="mt-2 text-support text-muted-foreground" data-testid="organization-setup-compute-paused">
           <p>
             New machines are paused for {organizationName} on {listedNames(paused.map((provider) => provider.displayName))}.{" "}
             {paused.every(cloudProviderIsPlatform) ? "Nothing needs connecting" : "The connection is done"}; setup goes on once new machines are allowed.
@@ -376,7 +376,7 @@ export function OrganizationSetupSteps({
         </div>
       )}
       {step === "logins" && (
-        <div className="mt-2 text-xs text-muted-foreground" data-testid="organization-setup-logins">
+        <div className="mt-2 text-support text-muted-foreground" data-testid="organization-setup-logins">
           <p>
             Connect what the agents in {organizationName}'s cloud VMs sign in with: Claude Code (Log in with Claude or an API key), Codex (Log in
             with ChatGPT or an API key) or Cursor (an API key), or lend {thisComputer}'s sign-in. The logins belong to {organizationName} only. You can also set
@@ -405,7 +405,7 @@ export function OrganizationSetupSteps({
       {missingLogins}
       {/* GitHub is on the organization's own page (PRO-107), not in this section. */}
       {step === "repository" && (
-        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="organization-setup-repository">
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-support text-muted-foreground" data-testid="organization-setup-repository">
           <span>Connect GitHub and choose at least one repository on {organizationName}'s page in Settings → Organizations, under GitHub, then check again.</span>
           <Button size="xs" variant="outline" onClick={() => openOrganizationSettings(organizationId)}>
             Open {organizationName}'s GitHub settings
@@ -414,7 +414,7 @@ export function OrganizationSetupSteps({
       )}
 
       {step === "workspace" && unsent && (
-        <div className="mt-2 text-xs text-muted-foreground">
+        <div className="mt-2 text-support text-muted-foreground">
           <p>The setup VM was requested but not confirmed. Resuming sends the same request again: it cannot create a second VM.</p>
           <Button className="mt-2" size="sm" disabled={busy} onClick={() => void send(RESEND_FORM, unsent)}>
             {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Resume creating the setup VM"}
@@ -422,18 +422,18 @@ export function OrganizationSetupSteps({
         </div>
       )}
       {step === "workspace" && unsettled && (
-        <p className="mt-2 text-xs text-muted-foreground" data-testid="organization-setup-unsettled">
+        <p className="mt-2 text-support text-muted-foreground" data-testid="organization-setup-unsettled">
           {UNSETTLED}
         </p>
       )}
       {step === "workspace" && !unsent && !unsettled && !prepared && (
-        <div className="mt-2 text-xs text-muted-foreground">
+        <div className="mt-2 text-support text-muted-foreground">
           {record.workspace?.id && <p className="mb-1">The setup VM is no longer in this organization's list. Check again, or create a new one.</p>}
           <p>One small VM proves the setup works: it clones your first repository and an agent checks the environment. It runs on your provider and costs money while it runs; the price is shown before anything is created.</p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-1">
               Agent
-              <select aria-label="Setup agent" className="h-7 rounded-md border border-hairline bg-background px-1 text-xs" value={agent} disabled={busy} onChange={(event) => setAgent(event.target.value)}>
+              <select aria-label="Setup agent" className="h-7 rounded-md border border-hairline bg-background px-1 text-body" value={agent} disabled={busy} onChange={(event) => setAgent(event.target.value)}>
                 {AGENTS.map((option) => (
                   <option key={option.id} value={option.id}>
                     {option.label}
@@ -451,12 +451,12 @@ export function OrganizationSetupSteps({
         </div>
       )}
       {step === "workspace" && !unsent && !unsettled && prepared && (
-        <div className="mt-2 text-xs text-muted-foreground" data-testid="organization-setup-confirm">
+        <div className="mt-2 text-support text-muted-foreground" data-testid="organization-setup-confirm">
           <p>
             Create “{prepared.form.name}” from {prepared.form.repositories[0]?.fullName}: {formatMicros(prepared.quote.activeHourlyMicros, prepared.quote.currency)} per hour while it runs.
             {prepared.form.prompt ? ` ${AGENTS.find((option) => option.id === prepared.form.agent)?.label ?? prepared.form.agent} starts with this prompt:` : " No agent is started: you get a terminal."}
           </p>
-          {prepared.form.prompt && <pre className="tx-quiet mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-md p-2 text-xs">{prepared.form.prompt}</pre>}
+          {prepared.form.prompt && <pre className="tx-quiet mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-md p-2 text-code">{prepared.form.prompt}</pre>}
           <div className="mt-2 flex gap-2">
             <Button size="sm" disabled={busy} onClick={() => void send(prepared.form, prepared.pending)}>
               {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Create setup VM"}
@@ -469,12 +469,12 @@ export function OrganizationSetupSteps({
       )}
 
       {step === "runtime" && (
-        <p className="mt-2 text-xs text-muted-foreground">
+        <p className="mt-2 text-support text-muted-foreground">
           {item?.workspace.launch?.category ? failureMessage(item) : "The setup VM is starting and cloning the repository. This takes a few minutes; check again."}
         </p>
       )}
       {step === "agent" && (
-        <div className="mt-2 text-xs text-muted-foreground">
+        <div className="mt-2 text-support text-muted-foreground">
           <p>{item?.workspace.launch?.category ? failureMessage(item) : "The VM is running. Waiting for the agent to take the environment-check prompt; check again."}</p>
           <Button className="mt-2" variant="ghost" size="sm" disabled={busy} onClick={() => store(reconcileSetup({ ...current.current, agent: "terminal-only" }, facts))}>
             Finish without an agent (terminal only)
@@ -482,7 +482,7 @@ export function OrganizationSetupSteps({
         </div>
       )}
       {error && (
-        <p className="mt-2 text-xs text-destructive">
+        <p className="mt-2 text-body text-destructive">
           {error} <AgentLoginsLink message={error} organizationId={organizationId} className="ml-1 align-baseline text-foreground" />
         </p>
       )}

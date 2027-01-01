@@ -23,10 +23,13 @@ export function CutOffTurnNotice({ busy, onContinue, automatic = null }: { busy:
   const left = pending && automatic ? formatAutoResumeCountdown(automatic.entry.resumeAtMs, now) : null;
   const then = left ? (left === "now" ? " It goes on by itself now." : ` It goes on by itself in ${left}.`)
     : automatic?.entry.status === "exhausted" ? ` It went on by itself ${automatic.entry.attemptsUsed} times and was cut off again, so it waits for you.` : "";
+  // Not a restart: the person quit with "Stop All", and nothing they stopped goes on unasked.
+  const stopped = automatic?.entry.cancelReason === "all_stopped";
   return (
     <section aria-label="Answer cut off" data-testid="turn-cut-off"
-      className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel px-4 py-2.5 text-xs", goesOn ? "tx-quiet" : "bg-pill-waiting-bg")}>
-      <p className="min-w-0 flex-1 basis-48 text-foreground"><span role="status">{automatic?.entry.cutOff?.cause === "disconnected" ? "The connection was lost during this answer." : "A restart cut this answer off."}</span>{then}</p>
+      className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel px-4 py-2.5 text-body", goesOn ? "tx-quiet" : "bg-pill-waiting-bg")}>
+      <p className="min-w-0 flex-1 basis-48 text-foreground"><span role="status">{stopped ? "You stopped all agents. Send a message to go on."
+        : automatic?.entry.cutOff?.cause === "disconnected" ? "The connection was lost during this answer." : "A restart cut this answer off."}</span>{then}</p>
       {/* One item of the line, so a narrow chat moves both under the words and never one of them. */}
       <div className="flex shrink-0 items-center gap-2" data-testid="turn-cut-off-actions">
         {pending && automatic?.onCancel && (
@@ -50,7 +53,7 @@ export function CutOffTurnNotice({ busy, onContinue, automatic = null }: { busy:
 export function GoesOnSoonNotice({ busy, onStop }: { busy: boolean; onStop: () => void }) {
   return (
     <section aria-label="Answer cut off" data-testid="turn-goes-on-soon"
-      className="tx-quiet flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel px-4 py-2.5 text-xs">
+      className="tx-quiet flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel px-4 py-2.5 text-body">
       <p className="min-w-0 flex-1 basis-48 text-foreground" role="status">{GOES_ON_SOON.message}</p>
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onStop}>Stop session</Button>
     </section>

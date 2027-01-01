@@ -25,9 +25,20 @@ def opaque_bounds(image):
     return image.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0).getbbox()
 
 
+# 256-entry lookup tables matching `r > 220 and 70 < g < 150 and b < 70 and a > 200` for C-level scans.
+_ORANGE_R = [255 if value > 220 else 0 for value in range(256)]
+_ORANGE_G = [255 if 70 < value < 150 else 0 for value in range(256)]
+_ORANGE_B = [255 if value < 70 else 0 for value in range(256)]
+_ORANGE_A = [255 if value > 200 else 0 for value in range(256)]
+
+
 def orange_count(image):
-    return sum(r > 220 and 70 < g < 150 and b < 70 and a > 200
-               for r, g, b, a in image.getdata())
+    r, g, b, a = image.split()
+    mask = ImageChops.darker(
+        ImageChops.darker(r.point(_ORANGE_R), g.point(_ORANGE_G)),
+        ImageChops.darker(b.point(_ORANGE_B), a.point(_ORANGE_A)),
+    )
+    return mask.histogram()[255]
 
 
 # iconutil is Apple's ICNS decoder; retain this coverage in the macOS job.

@@ -179,10 +179,9 @@ struct PersistedState {
 /// Runtime callback that actually sends the auto-resume prompt to a tab or Swarm worker.
 pub trait AutoResumeDispatcher: Send + Sync + 'static {
     fn dispatch_auto_resume(&self, entry: &AutoResumeEntry, prompt: &str) -> Result<()>;
-
     /// The tab's timer was set, moved, taken away or used: [`AutoResumeWorker::goes_on_at`] may say something else.
-    /// Called with no lock of the worker held, and maybe with the tab's own.
-    fn timer_changed(&self, _session_id: &str, _tab_id: &str) {}
+    /// Called with no lock of the worker held, and maybe with the tab's own: it must not wait for a tab.
+    fn timer_changed(&self, _entry: &AutoResumeEntry) {}
 
     /// The timer of a turn that was cut off was set, or came to an end: `entry` says how. Called
     /// with the tab's lock held at times, so whoever needs more than a word does it elsewhere.
@@ -382,6 +381,7 @@ pub fn normalize_cancel_reason(raw: &str) -> &'static str {
         "session_stopped" => "session_stopped",
         "tab_closed" => "tab_closed",
         "superseded" => "superseded",
+        cut_off::ALL_STOPPED => cut_off::ALL_STOPPED,
         "restart_requires_confirmation" => "restart_requires_confirmation",
         _ => "user_cancelled",
     }
@@ -493,6 +493,8 @@ pub struct AutoResumeWorker {
     loop_started: AtomicBool,
     /// The runtime ends: see [`Self::runtime_ends`].
     ending: AtomicBool,
+    /// A person stopped all agents: see [`Self::all_stopped_by_a_person`].
+    all_stopped: AtomicBool,
 }
 
 impl AutoResumeWorker {
@@ -525,6 +527,7 @@ impl AutoResumeWorker {
             shutdown: AtomicBool::new(false),
             loop_started: AtomicBool::new(false),
             ending: AtomicBool::new(false),
+            all_stopped: AtomicBool::new(false),
         })
     }
 
@@ -593,7 +596,7 @@ impl AutoResumeWorker {
 
     fn emit(&self, action: &str, entry: &AutoResumeEntry) {
         let dispatcher = self.dispatcher.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(dispatcher) = dispatcher { dispatcher.timer_changed(&entry.session_id, &entry.tab_id); }
+        if let Some(dispatcher) = &dispatcher { dispatcher.timer_changed(entry); }
         let sink = self.sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(sink) = sink {
             sink.emit(
@@ -605,10 +608,7 @@ impl AutoResumeWorker {
             );
         }
         // Cleared after a turn that ended well, it says how an earlier one went.
-        if entry.cut_off.is_some() && action != "cleared" {
-            let dispatcher = self.dispatcher.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(dispatcher) = dispatcher { dispatcher.cut_off_timer(entry); }
-        }
+        if let Some(dispatcher) = dispatcher.filter(|_| entry.cut_off.is_some() && action != "cleared") { dispatcher.cut_off_timer(entry); }
     }
 
     /// Persist `snapshot` only if its revision is strictly newer than the last persisted

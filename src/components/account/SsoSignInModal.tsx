@@ -99,11 +99,11 @@ export function SsoSignInModal({ organization, onClose }: SsoSignInModalProps) {
     <Dialog open onOpenChange={(open) => { if (!open) void handleCancel(); }}>
       <DialogContent className="max-w-md" data-testid="sso-sign-in-modal">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-base">
+          <DialogTitle className="flex items-center gap-2 text-heading">
             <KeyRound className="size-4 text-accent" aria-hidden />
             {required ? `${orgName} requires single sign-on` : `Sign in to ${orgName}`}
           </DialogTitle>
-          <DialogDescription className="text-xs leading-relaxed">
+          <DialogDescription className="text-body leading-relaxed">
             {required
               ? `Required by an admin. Sign in through ${providerName} to open ${orgName}'s VMs.`
               : `Sign in through ${providerName} to connect your work identity for ${orgName}.`}
@@ -113,7 +113,7 @@ export function SsoSignInModal({ organization, onClose }: SsoSignInModalProps) {
         {errorBanner && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-lg px-3 py-2.5 text-xs text-destructive bg-destructive/8"
+            className="flex items-start gap-2 rounded-lg px-3 py-2.5 text-body text-destructive bg-destructive/8"
             data-testid="sso-provider-error"
           >
             <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
@@ -123,16 +123,16 @@ export function SsoSignInModal({ organization, onClose }: SsoSignInModalProps) {
 
         {waiting ? (
           <div className="space-y-3 rounded-lg bg-well px-3.5 py-3" data-testid="sso-waiting-step">
-            <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center justify-between gap-2 text-body">
               <span className="flex items-center gap-2 font-medium">
                 <ProcessingMark decorative className="size-3.5" />
                 Finish signing in in your browser
               </span>
-              <span className="font-mono text-xs text-muted-foreground" data-testid="sso-wait-timer">
+              <span className="font-mono text-code text-muted-foreground" data-testid="sso-wait-timer">
                 {formatTimer(remainingSeconds)}
               </span>
             </div>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-support text-muted-foreground">
               Complete authentication with {providerName}, then return to TerminalX.
             </p>
             <div className="flex flex-wrap gap-2 pt-1">

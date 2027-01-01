@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Check, CheckCheck, FileCode2, FileText, Film, Image as ImageIcon } from "lucide-react-native";
@@ -8,6 +9,7 @@ import type { MediaPreviewLoader } from "../data/use-transcript-tools";
 import { useConversationState } from "../state/conversation-state";
 import { useTranscriptReveal } from "./TranscriptList";
 import { agentNoteOf, askWords, isPlainTool } from "./asks";
+import { unreadable } from "./ask-reading";
 import { Button, Card } from "./primitives";
 import { useTheme } from "./theme";
 import { Markdown, MarkdownBlock } from "./Markdown";
@@ -67,11 +69,18 @@ function rowContainsQuery(row: TurnRow, query: string): boolean {
 /** The most of a call that is drawn before the person asks for all of it: a whole file can be very long. */
 const SENT_AT_ONCE = 2_000;
 
+/** Why Allow is not here, and what to do instead. */
+const NOT_HERE = {
+  cut: "Part of this request was too large to send to the phone, so it can’t be allowed here. Read all of it in TerminalX on your computer, and answer there.",
+  characters: "This request has characters that don’t show or that look like others, so what runs may not be what you read. Check it in TerminalX on your computer, and answer there.",
+} as const;
+
 /**
  * An agent waiting for approval, as a question: what it wants to do, the command or file it is about, and the
  * answers in one row a thumb reaches, Allow last. What else the call carries is never left out: beside a command or
  * something to read it is one tap away; for a change, or a tool only the agent knows, it is what is being approved
- * and shows at once. A long one says how much of it is still to be read.
+ * and shows at once. A long one says how much of it is still to be read. One that cannot be read here, because it was
+ * cut on its way or holds characters that read as others, can be denied, and is allowed on the computer.
  */
 export function PermissionCard({ ask, connected, answering, error, onRespond }: { ask: PendingAsk; connected: boolean; answering: boolean; error?: string; onRespond(optionId: string): void }) {
   const { palette } = useTheme();
@@ -82,9 +91,12 @@ export function PermissionCard({ ask, connected, answering, error, onRespond }: 
   const sent = words.rest ? JSON.stringify(words.rest, null, 2) : "";
   const open = all || !words.subject || !isPlainTool(ask.toolName);
   const left = all ? 0 : Math.max(0, sent.length - SENT_AT_ONCE);
-  const allow = options.find((option) => option.kind === "allow_once") ?? null;
+  // The whole of a long file is read for it, and the card is drawn again with each word of the chat.
+  const hidden = useMemo(() => unreadable(ask), [ask]);
   const deny = options.find((option) => option.kind === "deny") ?? null;
-  const others = options.filter((option) => option !== allow && option !== deny);
+  // Every yes is withheld with it: one that also holds for the next time allows more, not less.
+  const allow = hidden ? null : options.find((option) => option.kind === "allow_once") ?? null;
+  const others = hidden ? [] : options.filter((option) => option !== allow && option !== deny);
   const off = !connected || answering;
   return <Card style={[styles.permission, { borderColor: `${palette.warning}66` }]}>
     <View style={styles.askLabel}><View style={[styles.askDot, { backgroundColor: palette.warning }]} /><Text style={[styles.permissionLabel, { color: palette.warning }]}>Needs your approval</Text></View>
@@ -96,7 +108,9 @@ export function PermissionCard({ ask, connected, answering, error, onRespond }: 
       : ask.description ? <LinkedText style={[styles.askNote, { color: palette.muted }]}>{ask.description}</LinkedText> : null}
     {sent && open ? <LinkedText style={[styles.monoSmall, { color: palette.muted }]}>{left ? `${sent.slice(0, SENT_AT_ONCE)}…` : sent}</LinkedText> : null}
     {sent && (!open || left) ? <Pressable accessibilityRole="button" hitSlop={12} onPress={() => setAll(true)} style={styles.askMore}><Text style={[styles.askNote, { color: palette.link }]}>{open ? `Show the rest, ${left.toLocaleString("en-US")} more characters` : "Show everything it sends"}</Text></Pressable> : null}
-    {options.length ? <View style={styles.answers}>
+    {ask.cwd ? <Text testID="permission-folder" style={[styles.askNote, { color: palette.muted }]}>In <Text style={styles.folder}>{ask.cwd}</Text></Text> : null}
+    {hidden ? <Text testID="permission-not-here" style={[styles.askNote, { color: palette.warning }]}>{NOT_HERE[hidden]}</Text> : null}
+    {hidden && !deny ? null : options.length ? <View style={styles.answers}>
       {allow || deny ? <View style={styles.permissionActions}>
         {deny ? <Button label={deny.label} kind="secondary" disabled={off} onPress={() => onRespond(deny.id)} style={styles.permissionAction} /> : null}
         {allow ? <Button label={allow.label} disabled={off} onPress={() => onRespond(allow.id)} style={styles.permissionAction} /> : null}
@@ -230,7 +244,7 @@ export function ReaderBubble({ text, ts, note, steered, images, delivery }: { te
         ))}
       </View>
     ) : null}
-    {note ? <Text style={[styles.deliveryNote, { color: palette.warning }]}>{note}</Text> : null}
+    {note ? <Text accessibilityLiveRegion="polite" style={[styles.deliveryNote, { color: palette.warning }]}>{note}</Text> : null}
     <View style={styles.readerFoot}>
       <MessageTime ts={ts} align="right" />
       {delivery ? <DeliveryMark delivery={delivery} /> : null}
@@ -418,32 +432,32 @@ const styles = StyleSheet.create({
   turnStart: { paddingTop: 22 },
   reader: { alignSelf: "flex-end", maxWidth: "85%", alignItems: "flex-end", gap: 4 },
   promptBubble: { borderRadius: 18, borderBottomRightRadius: 8, paddingHorizontal: 16, paddingVertical: 11 },
-  deliveryNote: { fontSize: 13, lineHeight: 18, textAlign: "right" },
+  deliveryNote: { ...typography.support, textAlign: "right" },
   readerFoot: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 5 },
-  deliveryMark: { fontSize: 13, lineHeight: 18, paddingTop: 2 },
+  deliveryMark: { ...typography.body, paddingTop: 2 },
   tick: { paddingTop: 2 },
   work: { gap: 8, paddingHorizontal: 2 },
   errorBlock: { gap: 4 },
   body: { fontSize: 16, lineHeight: 23 },
-  reasoning: { fontSize: 13, lineHeight: 19 },
+  reasoning: { ...typography.body },
   thought: { borderLeftWidth: 2, paddingLeft: 10 },
-  thoughtText: { fontSize: 13, lineHeight: 19 },
-  compacting: { fontSize: 13, lineHeight: 19, paddingHorizontal: 3, paddingTop: 12 },
+  thoughtText: { ...typography.body },
+  compacting: { ...typography.body, paddingHorizontal: 3, paddingTop: 12 },
   time: { paddingTop: 2 },
-  timeText: { fontSize: 12 },
+  timeText: { ...typography.support },
   agentLabel: { fontWeight: "600" },
   permission: { padding: 16, gap: 10, marginTop: 12 },
   askLabel: { flexDirection: "row", alignItems: "center", gap: 6 },
   askDot: { width: 6, height: 6, borderRadius: 3 },
-  askNote: { fontSize: 15, lineHeight: 21 },
+  askNote: { ...typography.support },
   askSubject: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 },
   askMore: { alignSelf: "flex-start" },
   answers: { gap: 6, marginTop: 4 },
-  permissionLabel: { fontSize: 13, lineHeight: 18, fontWeight: "500" },
+  permissionLabel: { ...typography.body, fontWeight: "500" },
   // Deny, then Allow, side by side: the answer most often given is under the thumb.
   permissionActions: { flexDirection: "row", gap: 8 },
   permissionAction: { flex: 1 },
-  permissionHint: { fontSize: 12, lineHeight: 17 },
+  permissionHint: { ...typography.support },
   cardTitle: { fontSize: 17, lineHeight: 23, fontWeight: "600" },
   question: { gap: 8, marginTop: 4 },
   // A row is the whole touch target: 44 pt at least, taller with a description.
@@ -453,17 +467,18 @@ const styles = StyleSheet.create({
   choiceBox: { borderRadius: 8 },
   choiceDot: { width: 8, height: 8, borderRadius: 4 },
   choiceText: { flex: 1, gap: 2 },
-  choiceLabel: { fontSize: 15, lineHeight: 21, fontWeight: "600" },
-  choiceDescription: { fontSize: 13, lineHeight: 18 },
+  choiceLabel: { ...typography.prose, fontWeight: "600" },
+  choiceDescription: { ...typography.support },
   answerField: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
   questionAction: { minHeight: 44, flexGrow: 1 },
+  folder: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) },
   monoSmall: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12, lineHeight: 17 },
   activeHitRow: { borderLeftWidth: 3, borderRadius: 10, paddingLeft: 8, paddingRight: 4, paddingBottom: 4 },
   jumpHighlightedRow: { borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 6 },
   matchedHitRow: { borderRadius: 8, paddingHorizontal: 4, paddingBottom: 2 },
   checkpointWrap: { alignItems: "flex-end" },
   artifactCard: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
-  artifactMeta: { fontSize: 13, lineHeight: 18, fontVariant: ["tabular-nums"] },
+  artifactMeta: { ...typography.support, fontVariant: ["tabular-nums"] },
   artifactWords: { flex: 1, gap: 2 },
   artifactTitle: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
 });

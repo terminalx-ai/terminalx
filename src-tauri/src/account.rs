@@ -737,10 +737,16 @@ pub struct AccountManager {
     /// unreachable: no test asks the real one.
     #[cfg(test)]
     renewals: Mutex<Option<Renewals>>,
+    /// Tests: notified whenever [`Self::announce`] would emit [`STATUS_EVENT`].
+    #[cfg(test)]
+    on_announce: Mutex<Option<AnnounceHook>>,
 }
 
 #[cfg(test)]
 type Renewals = Box<dyn FnMut(&DesktopSession) -> Result<DesktopSession, CloudError> + Send>;
+
+#[cfg(test)]
+type AnnounceHook = Arc<dyn Fn(AccountStatus) + Send + Sync>;
 
 /// An access token the server refused before it was due to expire: its
 /// session ended there. Nothing is sent with it any more; it is renewed, or
@@ -774,7 +780,26 @@ fn refused_renew_wait(tries: u32) -> Duration {
 #[derive(Default)]
 struct RefreshActivity {
     active: bool,
+    bg_scheduled: bool,
     pauses: usize,
+}
+
+/// Clears [`RefreshActivity::bg_scheduled`] when a background status refresh
+/// finishes, panics, or fails to spawn.
+struct BackgroundRefreshSlot {
+    manager: Arc<AccountManager>,
+}
+
+impl Drop for BackgroundRefreshSlot {
+    fn drop(&mut self) {
+        let mut state = self
+            .manager
+            .refresh_activity
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.bg_scheduled = false;
+    }
 }
 
 /// Keeps new token refreshes paused while held (for example, while an updater
@@ -996,12 +1021,20 @@ impl AccountManager {
         let _ = self.app.set(app.clone());
     }
 
-    pub fn status(&self, app: &AppHandle) -> AccountStatus {
+    /// Return the current account status immediately without blocking on a
+    /// network token refresh. When the loaded session needs renewal, a single
+    /// deduplicated background refresh is started and announces the updated
+    /// snapshot via [`STATUS_EVENT`] once it completes.
+    pub fn status(self: &Arc<Self>, app: &AppHandle) -> AccountStatus {
         self.attach_app(app);
+        self.read_status()
+    }
+
+    fn read_status(self: &Arc<Self>) -> AccountStatus {
         self.ensure_loaded();
         self.adopt_runtime_rotation();
         self.retry_unsaved_store_if_needed(true);
-        self.refresh_if_needed();
+        self.spawn_refresh_if_needed();
         self.snapshot()
     }
 
@@ -2072,6 +2105,69 @@ impl AccountManager {
         })
     }
 
+    /// Whether the loaded session currently needs a token renewal.
+    fn needs_refresh(&self) -> bool {
+        if crate::data_privacy::enabled() || self.shutting_down.load(Ordering::Acquire) {
+            return false;
+        }
+        let inner = self.inner.lock().unwrap();
+        inner.session.as_ref().is_some_and(|session| {
+            should_refresh(session.expires_at, now_ms())
+                || inner.refused_renewal_due(&session.access_token, Instant::now())
+        })
+    }
+
+    /// Start at most one background token refresh when the loaded session is
+    /// due for renewal, returning immediately so status reads never stall on
+    /// slow or offline networks.
+    fn spawn_refresh_if_needed(self: &Arc<Self>) -> bool {
+        if !self.needs_refresh() {
+            return false;
+        }
+        {
+            let mut state = self
+                .refresh_activity
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.shutting_down.load(Ordering::Acquire)
+                || state.pauses > 0
+                || state.active
+                || state.bg_scheduled
+            {
+                return false;
+            }
+            state.bg_scheduled = true;
+        }
+        let slot = BackgroundRefreshSlot {
+            manager: Arc::clone(self),
+        };
+        if let Err(error) = std::thread::Builder::new()
+            .name("account-status-refresh".into())
+            .spawn(move || {
+                let manager = Arc::clone(&slot.manager);
+                let changed = if crate::data_privacy::enabled() {
+                    false
+                } else {
+                    manager.retry_unsaved_store_if_needed(false);
+                    manager
+                        .rotate_if_needed(None)
+                        .is_some_and(|(_, changed)| changed)
+                };
+                // Clear the in-flight background flag before announcing so a
+                // status read triggered by the event sees no stale slot.
+                drop(slot);
+                if changed {
+                    manager.announce();
+                }
+            })
+        {
+            log::warn!("could not spawn account-status-refresh thread: {error}");
+            return false;
+        }
+        true
+    }
+
     /// Rotate the tokens when they are about to expire; true when it asked.
     fn refresh_if_needed(&self) -> bool {
         if crate::data_privacy::enabled() { return false; }
@@ -2168,6 +2264,13 @@ impl AccountManager {
     fn announce(&self) {
         if let Some(app) = self.app.get() {
             self.emit(app);
+        }
+        #[cfg(test)]
+        {
+            let hook = self.on_announce.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook(self.snapshot());
+            }
         }
     }
 
@@ -2333,19 +2436,30 @@ impl AccountManager {
     // neither computer hosting nor an approved phone, the file is removed
     // after any rotation in it is taken.
 
-    /// Whether the runtime keeps a copy of the session.
-    fn runtime_copy_wanted() -> bool {
+    /// Whether the runtime keeps a copy of the session under `root`.
+    fn runtime_copy_wanted_in(root: &Path) -> bool {
         !crate::data_privacy::enabled()
-            && (crate::store::settings::load().machines.allow_operating
-                || crate::phone::registry::has_paired_phone().unwrap_or(false))
+            && (crate::store::settings::load_arc_in(root).machines.allow_operating
+                || crate::phone::registry::has_paired_phone_in(root).unwrap_or(false))
     }
 
     fn store_root(&self) -> Result<PathBuf> {
         #[cfg(test)]
-        if let Some(root) = self.store_root.get() {
-            return Ok(root.clone());
+        {
+            // Never fall back to global `crate::store::root()` in tests: an
+            // unisolated AccountManager would otherwise overwrite a live
+            // `$TERMINALX_HOME/account/session.json` (disconnecting a running
+            // SSHHost/runtime from Relay) or race with parallel `temp_home()`
+            // tests.
+            self.store_root
+                .get()
+                .cloned()
+                .ok_or_else(|| anyhow!("test AccountManager has no isolated store_root"))
         }
-        crate::store::root()
+        #[cfg(not(test))]
+        {
+            crate::store::root()
+        }
     }
 
     /// Take a rotation the runtime made, when its copy changed since the
@@ -2519,7 +2633,7 @@ impl AccountManager {
     /// A session that `terminalx-serve login` saved for another account stays.
     fn write_runtime_copy(&self, ended: Option<&DesktopSession>) {
         let Ok(root) = self.store_root() else { return };
-        self.write_runtime_copy_in(&root, Self::runtime_copy_wanted(), ended);
+        self.write_runtime_copy_in(&root, Self::runtime_copy_wanted_in(&root), ended);
     }
 
     fn write_runtime_copy_in(&self, root: &Path, wanted: bool, ended: Option<&DesktopSession>) {
@@ -5063,5 +5177,464 @@ mod tests {
         assert!(manager.retry_unsaved_store_at(Instant::now(), true));
         assert_eq!(manager.snapshot().last_error, None);
         assert_eq!(stored_session(&store).unwrap().refresh_token, "rotated-refresh");
+    }
+
+    fn expired_manager_with_store() -> (Arc<AccountManager>, MemorySecrets, tempfile::TempDir, i64) {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, store) = signed_in_with_store();
+        manager.use_store_root_for_test(dir.path().to_path_buf());
+        let expired = now_ms() - 60_000;
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            let session = inner.session.as_mut().unwrap();
+            session.access_token = "expired-access".into();
+            session.refresh_token = "drt_bg.token1".into();
+            session.expires_at = expired;
+            store
+                .set(TEST_SERVICE, KEYCHAIN_ACCOUNT, &serde_json::to_vec(session).unwrap())
+                .unwrap();
+            inner.revision = 1;
+            inner.stored_revision = 1;
+        }
+        (manager, store, dir, expired)
+    }
+
+    fn capture_announcements(manager: &AccountManager) -> mpsc::Receiver<AccountStatus> {
+        let (tx, rx) = mpsc::channel();
+        *manager.on_announce.lock().unwrap() = Some(Arc::new(move |status| {
+            let _ = tx.send(status);
+        }));
+        rx
+    }
+
+    #[test]
+    fn status_returns_cached_snapshot_immediately_and_announces_background_refresh() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let fresh = now_ms() + 3_600_000;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            // Simulate a slow network (2 s RTT) on the refresh endpoint.
+            std::thread::sleep(Duration::from_secs(2));
+            let body = serde_json::to_string(&json!({
+                "accessToken": "refreshed-access",
+                "refreshToken": "drt_bg.token2",
+                "expiresAt": fresh,
+                "cloud": {
+                    "cloudProfileId": "profile",
+                    "userId": "user",
+                    "email": "a@example.com",
+                    "displayName": "A",
+                    "activeOrgId": "org-a",
+                    "activeOrgName": "Test Organization",
+                    "linkedAt": 1
+                },
+                "organizations": [{ "orgId": "org-a", "name": "Acme", "role": "owner" }],
+                "capabilities": { "flags": {}, "refreshedAt": 1 }
+            }))
+            .unwrap();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let (manager, store, _dir, expired) = expired_manager_with_store();
+        let announced = capture_announcements(&manager);
+        let url = format!("http://{addr}{REFRESH_PATH}");
+        let agent = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).redirects(0).build();
+        *manager.renewals.lock().unwrap() = Some(Box::new(move |session| {
+            match agent
+                .post(&url)
+                .set("content-type", "application/json")
+                .send_json(json!({ "refreshToken": session.refresh_token }))
+            {
+                Ok(resp) => resp
+                    .into_json::<DesktopSession>()
+                    .map_err(|_| CloudError::InvalidSession)
+                    .and_then(normalize_session),
+                Err(ureq::Error::Status(code, _)) => Err(CloudError::Http(code)),
+                Err(ureq::Error::Transport(_)) => Err(CloudError::Transport),
+            }
+        }));
+
+        let start = Instant::now();
+        let initial = manager.read_status();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "status() must return immediately on slow network, took {elapsed:?}"
+        );
+        assert!(matches!(initial.state, AccountPhase::SignedIn));
+        assert_eq!(initial.expires_at, Some(expired));
+        assert_eq!(initial.identity.as_ref().map(|i| i.email.as_str()), Some("a@example.com"));
+
+        // Background refresh completes and emits STATUS_EVENT with the refreshed snapshot.
+        let updated = announced
+            .recv_timeout(Duration::from_secs(5))
+            .expect("background refresh must announce refreshed status");
+        assert!(matches!(updated.state, AccountPhase::SignedIn));
+        assert_eq!(updated.expires_at, Some(fresh));
+        assert_eq!(updated.last_error, None);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(manager.context().unwrap().access_token, "refreshed-access");
+        assert_eq!(stored_session(&store).unwrap().refresh_token, "drt_bg.token2");
+        server.join().unwrap();
+
+        // A dropped/failing refresh endpoint also returns immediately without signing out,
+        // announces the transient error, and clears the background slot for later retry.
+        let (failing_mgr, _store2, _dir2, _expired2) = expired_manager_with_store();
+        let failing_announced = capture_announcements(&failing_mgr);
+        let drop_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let drop_addr = drop_listener.local_addr().unwrap();
+        let drop_server = std::thread::spawn(move || {
+            let (stream, _) = drop_listener.accept().unwrap();
+            drop(stream);
+        });
+        let drop_url = format!("http://{drop_addr}{REFRESH_PATH}");
+        let drop_agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(2)).redirects(0).build();
+        *failing_mgr.renewals.lock().unwrap() = Some(Box::new(move |session| {
+            match drop_agent
+                .post(&drop_url)
+                .set("content-type", "application/json")
+                .send_json(json!({ "refreshToken": session.refresh_token }))
+            {
+                Ok(resp) => resp
+                    .into_json::<DesktopSession>()
+                    .map_err(|_| CloudError::InvalidSession)
+                    .and_then(normalize_session),
+                Err(ureq::Error::Status(code, _)) => Err(CloudError::Http(code)),
+                Err(ureq::Error::Transport(_)) => Err(CloudError::Transport),
+            }
+        }));
+        let start = Instant::now();
+        let snap = failing_mgr.read_status();
+        assert!(start.elapsed() < Duration::from_millis(50));
+        assert!(matches!(snap.state, AccountPhase::SignedIn));
+        let errored = failing_announced
+            .recv_timeout(Duration::from_secs(5))
+            .expect("failed background refresh must announce transient error");
+        assert!(matches!(errored.state, AccountPhase::SignedIn));
+        assert!(errored.last_error.is_some());
+        drop_server.join().unwrap();
+        assert!(
+            !failing_mgr.refresh_activity.0.lock().unwrap().bg_scheduled,
+            "background slot must clear before announce so retries can run"
+        );
+    }
+
+    #[test]
+    fn rapid_status_calls_coalesce_into_a_single_background_refresh() {
+        use std::sync::atomic::AtomicUsize;
+
+        let (manager, _store, _dir, _expired) = expired_manager_with_store();
+        let announced = capture_announcements(&manager);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let fresh = now_ms() + 3_600_000;
+        let hits_bg = Arc::clone(&hits);
+        *manager.renewals.lock().unwrap() = Some(Box::new(move |session| {
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+            let mut next = session.clone();
+            next.access_token = "coalesced-access".into();
+            next.refresh_token = "drt_bg.token2".into();
+            next.expires_at = fresh;
+            Ok(next)
+        }));
+
+        let barrier = Arc::new(std::sync::Barrier::new(20));
+        let mut handles = Vec::new();
+        for _ in 0..20 {
+            let mgr = Arc::clone(&manager);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                let start = Instant::now();
+                let status = mgr.read_status();
+                let elapsed = start.elapsed();
+                assert!(matches!(status.state, AccountPhase::SignedIn));
+                elapsed
+            }));
+        }
+        for h in handles {
+            let elapsed = h.join().unwrap();
+            assert!(
+                elapsed < Duration::from_millis(50),
+                "concurrent status() caller must not block, took {elapsed:?}"
+            );
+        }
+
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Additional rapid calls while refresh is in flight also coalesce.
+        for _ in 0..10 {
+            let start = Instant::now();
+            let status = manager.read_status();
+            assert!(start.elapsed() < Duration::from_millis(50));
+            assert!(matches!(status.state, AccountPhase::SignedIn));
+        }
+
+        release_tx.send(()).unwrap();
+        let updated = announced.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(updated.expires_at, Some(fresh));
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "burst must coalesce to exactly one refresh");
+        assert_eq!(manager.context().unwrap().access_token, "coalesced-access");
+    }
+
+    #[test]
+    fn background_refresh_revocation_and_rejection_transition_to_signed_out() {
+        use std::sync::atomic::AtomicUsize;
+
+        for (outcome, expected_org, expected_msg) in [
+            (
+                CloudError::AccessRevoked(Some("Acme Corp".into())),
+                Some("Acme Corp"),
+                "Your access to Acme Corp ended.",
+            ),
+            (
+                CloudError::SessionRejected,
+                None,
+                "Your TerminalX session expired. Sign in again.",
+            ),
+        ] {
+            let (manager, store, _dir, _expired) = expired_manager_with_store();
+            let announced = capture_announcements(&manager);
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_bg = Arc::clone(&hits);
+            let mut err = Some(outcome);
+            *manager.renewals.lock().unwrap() = Some(Box::new(move |_| {
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                Err(err.take().unwrap_or(CloudError::SessionRejected))
+            }));
+
+            let start = Instant::now();
+            let initial = manager.read_status();
+            assert!(start.elapsed() < Duration::from_millis(50));
+            assert!(matches!(initial.state, AccountPhase::SignedIn));
+
+            let revoked = announced
+                .recv_timeout(Duration::from_secs(5))
+                .expect("revocation/rejection must announce signed-out status");
+            assert!(matches!(revoked.state, AccountPhase::SignedOut));
+            assert_eq!(revoked.access_revoked_org.as_deref(), expected_org);
+            assert_eq!(revoked.last_error.as_deref(), Some(expected_msg));
+            assert!(stored_session(&store).is_none(), "revoked session must be removed from store");
+
+            let after = manager.read_status();
+            assert!(matches!(after.state, AccountPhase::SignedOut));
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn status_respects_pause_and_shutdown_for_background_refresh() {
+        use std::sync::atomic::AtomicUsize;
+
+        let (manager, _store, _dir, expired) = expired_manager_with_store();
+        let announced = capture_announcements(&manager);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let fresh = now_ms() + 3_600_000;
+        let hits_bg = Arc::clone(&hits);
+        *manager.renewals.lock().unwrap() = Some(Box::new(move |session| {
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let mut next = session.clone();
+            next.access_token = "resumed-bg-access".into();
+            next.refresh_token = "drt_bg.token2".into();
+            next.expires_at = fresh;
+            Ok(next)
+        }));
+
+        let pause = manager.pause_refreshes_and_flush();
+        let paused_status = manager.read_status();
+        assert!(matches!(paused_status.state, AccountPhase::SignedIn));
+        assert!(!manager.refresh_activity.0.lock().unwrap().bg_scheduled);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        drop(pause);
+        let _ = manager.read_status();
+        let updated = announced.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(updated.expires_at, Some(fresh));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Expire again and shut down: subsequent status reads must not spawn refreshes.
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            inner.session.as_mut().unwrap().expires_at = expired;
+        }
+        manager.shutdown();
+        let after_shutdown = manager.read_status();
+        assert!(matches!(after_shutdown.state, AccountPhase::SignedIn));
+        assert!(!manager.refresh_activity.0.lock().unwrap().bg_scheduled);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    /// Regression eval for SSHHost Relay disconnect caused by `cargo test`
+    /// running inside a live TerminalX agent session (`TERMINALX_HOME` set to
+    /// the running host's data directory with `machines.allowOperating: true`).
+    /// Verifies that unisolated `AccountManager` tests never overwrite or
+    /// delete the host's live `account/session.json`, both with and without
+    /// inherited parent runtime socket env vars.
+    #[test]
+    fn eval_account_tests_never_clobber_live_ssh_host_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let canary = dir.path().join("ssh-host-data");
+        std::fs::create_dir_all(canary.join("account")).unwrap();
+        std::fs::create_dir_all(canary.join("run")).unwrap();
+        std::fs::write(
+            canary.join("settings.json"),
+            r#"{"machines":{"allowOperating":true,"listen":"loopback"}}"#,
+        )
+        .unwrap();
+        let live_session = concat!(
+            r#"{"accessToken":"dat_live_ssh_host","refreshToken":"drt_live_family.1","#,
+            r#""expiresAt":1900000000000,"cloud":{"cloudProfileId":"live-profile","#,
+            r#""userId":"live-host-owner","email":"owner@example.invalid","#,
+            r#""displayName":"Live Owner","linkedAt":1},"capabilities":{"flags":{"relay.use":true}}}"#,
+        );
+        let session_file = canary.join("account/session.json");
+        let lock_file = canary.join("account/session.lock");
+        std::fs::write(&session_file, live_session).unwrap();
+        let canary_socket = canary.join("run/hooks-12345.sock");
+        std::fs::write(&canary_socket, b"").unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let culprit_tests = [
+            "account::tests::a_refused_token_is_renewed_after_growing_waits_while_the_service_cannot_answer",
+            "account::tests::refused_token_state_clears_on_sign_out_revocation_and_fresh_sign_in",
+            "account::tests::refresh_keeps_session_on_unstructured_400_401_403_and_only_signs_out_on_terminal_refusal",
+        ];
+
+        for with_live_sockets in [true, false] {
+            for test_name in culprit_tests {
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.arg("--exact")
+                    .arg(test_name)
+                    .env("TERMINALX_HOME", &canary)
+                    .env_remove("RACCOON_HOME")
+                    .env_remove(crate::hooks::CONTROL_SOCKET_ENV)
+                    .env_remove(crate::hooks::SOCKET_ENV);
+                if with_live_sockets {
+                    cmd.env(crate::hooks::CONTROL_SOCKET_ENV, &canary_socket)
+                        .env(crate::hooks::SOCKET_ENV, &canary_socket)
+                        .env("RACCOON_SESSION_ID", "eval-session")
+                        .env("RACCOON_TAB_ID", "eval-tab");
+                }
+                let output = cmd.output().unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success(),
+                    "{test_name} (with_live_sockets={with_live_sockets}) failed:\nstdout:\n{stdout}\nstderr:\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(
+                    stdout.contains("1 passed;"),
+                    "{test_name} (with_live_sockets={with_live_sockets}) ran 0 tests (missing or renamed):\nstdout:\n{stdout}"
+                );
+                let after = std::fs::read_to_string(&session_file)
+                    .expect("live account/session.json must still exist");
+                assert_eq!(
+                    after, live_session,
+                    "{test_name} (with_live_sockets={with_live_sockets}) clobbered live account/session.json"
+                );
+                assert!(
+                    !lock_file.exists(),
+                    "{test_name} (with_live_sockets={with_live_sockets}) must not lock or touch live account/session.lock"
+                );
+            }
+        }
+    }
+
+    /// Regression eval ensuring `AccountManager::runtime_copy_wanted_in` reads
+    /// `settings.json` and `devices.json` strictly from the manager's own
+    /// `store_root`, never leaking hosting or paired-phone state from a live
+    /// `$TERMINALX_HOME`.
+    #[test]
+    fn eval_isolated_account_manager_ignores_live_home_settings_and_devices() {
+        const CHILD_ENV: &str = "TERMINALX_TEST_ACCOUNT_ISOLATED_ROOT";
+        if let Ok(isolated) = std::env::var(CHILD_ENV) {
+            let isolated = PathBuf::from(isolated);
+            let (manager, _store) = signed_in_with_store();
+            manager.use_store_root_for_test(isolated.clone());
+
+            // Isolated root has default settings (`allowOperating: false`) and
+            // no paired phones, even though global `TERMINALX_HOME` has both.
+            manager.sync_runtime_copy();
+            assert!(
+                crate::machine_account::load(&isolated).unwrap().is_none(),
+                "must not inherit allowOperating/devices from global TERMINALX_HOME"
+            );
+
+            // Turning hosting on inside the isolated root writes only there.
+            std::fs::write(
+                isolated.join("settings.json"),
+                r#"{"machines":{"allowOperating":true}}"#,
+            )
+            .unwrap();
+            manager.sync_runtime_copy();
+            let written = crate::machine_account::load(&isolated)
+                .unwrap()
+                .expect("isolated root with allowOperating=true must receive runtime copy");
+            assert_eq!(written.cloud.user_id, "user");
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let live_home = dir.path().join("live-home");
+        let isolated = dir.path().join("isolated-root");
+        std::fs::create_dir_all(live_home.join("account")).unwrap();
+        std::fs::create_dir_all(&isolated).unwrap();
+        std::fs::write(
+            live_home.join("settings.json"),
+            r#"{"machines":{"allowOperating":true}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            live_home.join("devices.json"),
+            r#"{"devices":[{"id":"phone-1","label":"Phone","platform":"ios","token":"hash","scope":"driver","provenance":"explicit","bindingGeneration":0,"createdAt":"2026-11-01T00:00:00Z","approvedAt":"2026-11-01T00:00:00Z"}]}"#,
+        )
+        .unwrap();
+        let live_session = r#"{"accessToken":"dat_live","refreshToken":"drt_live.1","expiresAt":1900000000000,"cloud":{"cloudProfileId":"p","userId":"live-owner","email":"owner@example.invalid"}}"#;
+        std::fs::write(live_home.join("account/session.json"), live_session).unwrap();
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("account::tests::eval_isolated_account_manager_ignores_live_home_settings_and_devices")
+            .env("TERMINALX_HOME", &live_home)
+            .env(CHILD_ENV, &isolated)
+            .env_remove("RACCOON_HOME")
+            .env_remove(crate::hooks::CONTROL_SOCKET_ENV)
+            .env_remove(crate::hooks::SOCKET_ENV)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "isolated root eval failed:\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("1 passed;"),
+            "isolated root eval ran 0 tests:\nstdout:\n{stdout}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(live_home.join("account/session.json")).unwrap(),
+            live_session,
+            "live home session.json must remain untouched"
+        );
     }
 }

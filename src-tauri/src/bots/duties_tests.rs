@@ -179,6 +179,37 @@ fn home_chat(bot: &Bot) -> index::SessionEntry {
 
 #[test]
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_duty_hired_with_numbered_days_is_corrected_once_and_a_changed_one_never() {
+    let rig = rig();
+    let bot = rig.hire("chief-of-staff", "Atlas");
+    let write = |template: &str, cron: &str, checked: bool| {
+        let duty = duties_of(&bot.id).unwrap().into_iter().find(|duty| owner(duty).unwrap().template.as_deref() == Some(template)).unwrap();
+        automation_store::update(&duty.id, |duty| {
+            let mut owner = owner(duty).unwrap();
+            if !checked { owner.unknown.remove(DAYS_CHECKED); }
+            set_owner(duty, &owner);
+            duty.schedule.cron = Some(cron.into());
+            Ok(())
+        })
+        .unwrap()
+        .id
+    };
+    let cron = |id: &str| automation_store::get(id).unwrap().schedule.cron.unwrap();
+    // As an older TerminalX hired them; the second was changed by a person since.
+    let (old, changed) = (write("morning-brief", "0 8 * * 1-5", false), write("chase-quiet-work", "0 15 * * 2-6", false));
+    correct_days(rig.sink.as_ref()).unwrap();
+    assert_eq!((cron(&old).as_str(), cron(&changed).as_str()), ("0 8 * * MON-FRI", "0 15 * * 2-6"));
+    let next = automation_store::get(&old).unwrap().next_run_at.parse::<DateTime<Utc>>().unwrap();
+    assert!(next > Utc::now());
+
+    // From then on the numbers are what a person wrote.
+    write("morning-brief", "0 8 * * 1-5", true);
+    correct_days(rig.sink.as_ref()).unwrap();
+    assert_eq!(cron(&old), "0 8 * * 1-5");
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
 fn a_roles_scheduled_duties_arrive_switched_off_at_hire() {
     let mut rig = rig();
     let bot = rig.hire("watcher", "Argus");
@@ -1042,4 +1073,61 @@ fn a_codex_duty_runs_where_the_bots_gate_meets_every_call() {
     let entry = open_session(rig.sink.as_ref(), &duty, &run).unwrap();
     assert_eq!((entry.tabs[0].harness.as_str(), entry.tabs[0].transport), ("codex", index::AgentTransport::Pty));
     assert_eq!(entry.tabs[0].permission_mode, chat::permission_mode(&bot.access));
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn non_pty_bot_duty_selects_structured_stdio_transport() {
+    let rig = rig();
+    let bot = rig.hire("cto", "Atlas");
+    let bot = super::super::update(rig.sink.as_ref(), &bot.id, serde_json::from_value(json!({"harness": "antigravity"})).unwrap()).unwrap();
+    let duty = rig.add(&bot, None, false);
+    let run: AutomationRun = serde_json::from_value(json!({"runId": "r1", "automationId": duty.id, "runNumber": 1, "trigger": "manual", "status": "running"})).unwrap();
+    let entry = open_session(rig.sink.as_ref(), &duty, &run).unwrap();
+    assert_eq!(
+        (entry.tabs[0].harness.as_str(), entry.tabs[0].transport),
+        ("antigravity", index::AgentTransport::StructuredStdio)
+    );
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn timing_out_a_deferred_duty_run_clears_persisted_in_progress_status() {
+    let rig = rig();
+    let bot = rig.hire("cto", "Atlas");
+    let duty = rig.add(&bot, None, false);
+    let started = (Utc::now() - chrono::TimeDelta::minutes(90)).to_rfc3339();
+    let mut run: AutomationRun = serde_json::from_value(json!({
+        "runId": "r-timeout",
+        "automationId": duty.id,
+        "runNumber": 1,
+        "trigger": "manual",
+        "status": "running",
+        "startedAt": started,
+    }))
+    .unwrap();
+    let entry = open_session(rig.sink.as_ref(), &duty, &run).unwrap();
+    let session_id = entry.id.clone();
+    let tab_id = entry.tabs[0].id.clone();
+    run.session_id = Some(session_id.clone());
+    run.tab_id = Some(tab_id.clone());
+    run.deferred_completion = Some(crate::automations::DeferredCompletion {
+        message: Some("Waiting on background check".into()),
+        turn_generation: Some(1),
+        quiet_since: None,
+    });
+    crate::store::automations::append_run(&run).unwrap();
+    index::update_tab(&session_id, &tab_id, |tab| {
+        tab.status = index::TabStatus::InProgress;
+        Ok(())
+    })
+    .unwrap();
+
+    assert!(time_out(&rig.host(), &duty, &run, Utc::now(), chrono::TimeDelta::zero()));
+    let after = index::get(&session_id).unwrap();
+    assert_ne!(
+        after.tab(&tab_id).unwrap().status,
+        index::TabStatus::InProgress,
+        "timed-out deferred duty run must not leave TabStatus::InProgress stuck on disk"
+    );
 }

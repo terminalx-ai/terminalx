@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { ArrowDown, ArrowUp } from "@/icons";
 import { Button } from "@/components/ui/button";
 
-export const repositoryInputClass = "w-full rounded-md border border-border bg-well px-2.5 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+export const repositoryInputClass = "w-full rounded-md border border-border bg-well px-2.5 py-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
 
 /** One write at a time, including two submit events before React renders. */
 export function useRepositoryMutation() {
@@ -43,5 +43,5 @@ export function RepositoryOrderButtons({ name, index, count, disabled, onMove }:
 }
 
 export function RepositoryFieldError({ id, error }: { id: string; error?: string | null }) {
-  return error ? <p id={id} role="alert" className="mt-1 text-xs text-destructive">{error}</p> : null;
+  return error ? <p id={id} role="alert" className="mt-1 text-body text-destructive">{error}</p> : null;
 }

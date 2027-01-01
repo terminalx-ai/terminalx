@@ -23,11 +23,11 @@ import {
   parseDoneMarker,
   taskStateWord,
   workerStateWord,
+  workerWord,
   type SwarmGoalThread,
   type SwarmMessage,
   type SwarmOverview,
   type SwarmWorker,
-  type SwarmWorkerState,
 } from "@/lib/swarmBoard";
 import type { SwarmPlanTask } from "@/lib/swarmClient";
 
@@ -69,226 +69,13 @@ export interface SwarmHoneycombGraphProps {
   className?: string;
 }
 
-interface BeePalette {
-  bg: string;
-  body: string;
-  stripe: string;
-  wing: string;
-  accent: string;
-  tileBgClass: string;
-}
-
-const COORDINATOR_PALETTE: BeePalette = {
-  bg: "#231c15",
-  body: "#f2b84b",
-  stripe: "#2b2117",
-  wing: "#f7e3b5",
-  accent: "#ffd66b",
-  tileBgClass: "bg-warning/15 border-warning/35",
-};
-
-const WORKER_PALETTES: readonly BeePalette[] = [
-  {
-    bg: "#162038",
-    body: "#60a5fa",
-    stripe: "#172554",
-    wing: "#dbeafe",
-    accent: "#93c5fd",
-    tileBgClass: "bg-accent/15 border-accent/30",
-  },
-  {
-    bg: "#14291e",
-    body: "#4ade80",
-    stripe: "#14532d",
-    wing: "#dcfce7",
-    accent: "#86efac",
-    tileBgClass: "bg-add/15 border-add/30",
-  },
-  {
-    bg: "#1c1b36",
-    body: "#818cf8",
-    stripe: "#1e1b4b",
-    wing: "#e0e7ff",
-    accent: "#a5b4fc",
-    tileBgClass: "bg-accent/12 border-hairline-strong",
-  },
-  {
-    bg: "#13292b",
-    body: "#2dd4bf",
-    stripe: "#134e4a",
-    wing: "#ccfbf1",
-    accent: "#5eead4",
-    tileBgClass: "bg-add/12 border-hairline-strong",
-  },
-  {
-    bg: "#2b1929",
-    body: "#f472b6",
-    stripe: "#500724",
-    wing: "#fce7f3",
-    accent: "#f9a8d4",
-    tileBgClass: "bg-well border-hairline-strong",
-  },
-  {
-    bg: "#292018",
-    body: "#fb923c",
-    stripe: "#431407",
-    wing: "#ffedd5",
-    accent: "#fdba74",
-    tileBgClass: "bg-warning/12 border-hairline-strong",
-  },
-];
-
-function hashHandle(name: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < name.length; i++) {
-    h ^= name.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return Math.abs(h);
-}
-
-export function getBeePalette(name?: string, isCoordinator = false): BeePalette {
-  const handle = name ? normalizeHandle(name) : "";
-  if (isCoordinator || handle === "coordinator") return COORDINATOR_PALETTE;
-  if (!handle) return WORKER_PALETTES[0];
-  return WORKER_PALETTES[hashHandle(handle) % WORKER_PALETTES.length];
-}
-
-/** Pure SVG pixel-art bee glyph (16x16 viewBox) suitable for inline HTML and SVG canvases. */
-function PixelBeeGlyph({
-  palette,
-  isCoordinator = false,
-  x = 0,
-  y = 0,
-  size = 16,
-  sleeping = false,
-}: {
-  palette: BeePalette;
-  isCoordinator?: boolean;
-  x?: number;
-  y?: number;
-  size?: number;
-  sleeping?: boolean;
-}) {
-  const scale = size / 16;
-  return (
-    <g transform={`translate(${x.toFixed(1)}, ${y.toFixed(1)}) scale(${scale.toFixed(4)})`} shapeRendering="crispEdges">
-      {/* Wings */}
-      <rect x="4" y="2" width="3" height="2" fill={palette.wing} opacity={0.82} />
-      <rect x="9" y="2" width="3" height="2" fill={palette.wing} opacity={0.82} />
-      <rect x="5" y="4" width="2" height="1" fill={palette.wing} opacity={0.55} />
-      <rect x="9" y="4" width="2" height="1" fill={palette.wing} opacity={0.55} />
-      {/* Crown accent for coordinator */}
-      {isCoordinator && <rect x="7" y="1" width="2" height="1" fill={palette.accent} />}
-      {/* Antenna */}
-      <rect x="11" y="4" width="1" height="1" fill={palette.accent} />
-      <rect x="12" y="3" width="1" height="1" fill={palette.accent} />
-      {/* Body */}
-      <rect x="3" y="6" width="10" height="6" fill={palette.body} />
-      <rect x="4" y="5" width="8" height="1" fill={palette.body} />
-      <rect x="4" y="12" width="8" height="1" fill={palette.body} />
-      {/* Stripes */}
-      <rect x="5" y="5" width="2" height="8" fill={palette.stripe} />
-      <rect x="9" y="5" width="2" height="8" fill={palette.stripe} />
-      {/* Stinger & Eye */}
-      <rect x="2" y="8" width="1" height="2" fill={palette.stripe} />
-      <rect x="12" y="7" width="1" height="2" fill="#0f1115" />
-      {sleeping && (
-        <g opacity={0.75}>
-          <rect x="1" y="1" width="2" height="1" fill={palette.wing} />
-          <rect x="2" y="2" width="1" height="1" fill={palette.wing} />
-          <rect x="1" y="3" width="2" height="1" fill={palette.wing} />
-        </g>
-      )}
-    </g>
-  );
-}
-
-/**
- * Crisp pixel-art bee avatar tile used across Swarm Overview, Board, Members,
- * and header/drawer badges.
- */
-export function SwarmMascotAvatar({
-  name,
-  state,
-  isCoordinator = false,
-  size = 24,
-  variant = "tile",
-  className,
-}: {
-  name?: string;
-  state?: SwarmWorkerState;
-  isCoordinator?: boolean;
-  size?: number;
-  variant?: "tile" | "inline";
-  className?: string;
-}) {
-  const coord = isCoordinator || normalizeHandle(name ?? "") === "coordinator";
-  const palette = getBeePalette(name, coord);
-  const sleeping = state === "waiting" || state === "stopped";
-  const glyphSize =
-    variant === "inline" ? Math.max(12, size) : Math.max(12, Math.round(size * 0.72));
-
-  if (variant === "inline") {
-    return (
-      <svg
-        aria-hidden
-        viewBox="0 0 16 16"
-        width={glyphSize}
-        height={glyphSize}
-        className={cn("shrink-0", state === "killed" && "opacity-50 grayscale", className)}
-      >
-        <PixelBeeGlyph palette={palette} isCoordinator={coord} size={16} sleeping={sleeping} />
-      </svg>
-    );
-  }
-
-  return (
-    <span
-      aria-hidden
-      style={{
-        width: size,
-        height: size,
-        backgroundColor: palette.bg,
-      }}
-      className={cn(
-        "relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-hairline-strong/80",
-        state === "killed" && "opacity-50 grayscale",
-        className,
-      )}
-    >
-      <svg viewBox="0 0 16 16" width={glyphSize} height={glyphSize}>
-        <PixelBeeGlyph palette={palette} isCoordinator={coord} size={16} sleeping={sleeping} />
-      </svg>
-    </span>
-  );
-}
-
-/** 3-bee mini cluster tile for the "All" filter tile in Overview's "The team" section. */
-export function SwarmAllAvatar({
-  size = 44,
-  className,
-}: {
-  size?: number;
-  className?: string;
-}) {
-  return (
-    <span
-      aria-hidden
-      style={{ width: size, height: size }}
-      className={cn(
-        "tx-quiet inline-flex shrink-0 items-center justify-center overflow-hidden rounded-lg",
-        className,
-      )}
-    >
-      <svg viewBox="0 0 36 36" width={Math.round(size * 0.84)} height={Math.round(size * 0.84)}>
-        <PixelBeeGlyph palette={WORKER_PALETTES[0]} x={2} y={4} size={15} />
-        <PixelBeeGlyph palette={WORKER_PALETTES[1]} x={18} y={3} size={15} />
-        <PixelBeeGlyph palette={COORDINATOR_PALETTE} isCoordinator x={10} y={17} size={16} />
-      </svg>
-    </span>
-  );
-}
+import {
+  getBeePalette,
+  PixelBeeGlyph,
+  SwarmAllAvatar,
+  SwarmMascotAvatar,
+} from "./SwarmMascotAvatar";
+export { getBeePalette, SwarmAllAvatar, SwarmMascotAvatar };
 
 /** Resolve a mention handle against the roster (exact match or numbered group prefix like `@worker` -> `worker-1`). */
 function resolveMentionTargets(handle: string, rosterHandles: readonly string[]): string[] {
@@ -716,7 +503,7 @@ function buildHiveClusterCells(
       rawCells.push({
         id: `worker-${handle}`,
         title: handle === "coordinator" ? "Main agent" : `@${shortHandle(handle, 12)}`,
-        subtitle: workerStateWord(w.state),
+        subtitle: workerWord(w),
         // The green line counts finished work: how far a working agent is, nobody knows.
         progressRatio: w.state === "done" ? 1 : 0,
         isHub: handle === "coordinator",
@@ -926,7 +713,7 @@ export function SwarmHoneycombGraph({
       <div
         data-testid="swarm-honeycomb-empty"
         className={cn(
-          "tx-quiet flex h-full min-h-48 items-center justify-center rounded-xl p-6 text-xs text-muted-foreground",
+          "tx-quiet flex h-full min-h-48 items-center justify-center rounded-xl p-6 text-support text-muted-foreground",
           className,
         )}
       >
@@ -1327,12 +1114,12 @@ export function SwarmHoneycombGraph({
         return (
           <section
             data-testid="swarm-honeycomb-detail"
-            className="border-t border-hairline px-1 pt-2.5 text-xs"
+            className="border-t border-hairline px-1 pt-2.5 text-body"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate font-semibold text-foreground">{selectedCell.title}</span>
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                <span className="shrink-0 text-support tabular-nums text-muted-foreground">
                   {selectedCell.subtitle}
                 </span>
               </div>
@@ -1340,7 +1127,7 @@ export function SwarmHoneycombGraph({
                 type="button"
                 aria-label="Close thread details"
                 onClick={() => setSelectedCellId(null)}
-                className="inline-flex h-5 shrink-0 items-center rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+                className="inline-flex h-5 shrink-0 items-center rounded px-1.5 text-body text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
               >
                 Close
               </button>
@@ -1353,10 +1140,10 @@ export function SwarmHoneycombGraph({
                     key={`detail-w-${w.id}`}
                     type="button"
                     onClick={() => onSelectWorker?.(w)}
-                    className="tx-control inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-foreground transition-colors"
+                    className="tx-control inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-body text-foreground transition-colors"
                   >
                     <span className="font-mono">@{w.name}</span>
-                    <span className="text-muted-foreground">· {workerStateWord(w.state)}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""}</span>
+                    <span className="text-muted-foreground">· {workerWord(w)}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""}</span>
                   </button>
                 ))}
               </div>
@@ -1365,7 +1152,7 @@ export function SwarmHoneycombGraph({
             {cellTasks.length > 0 && (
               <ul className="mt-2 space-y-1 border-t border-hairline/70 pt-2">
                 {cellTasks.map((t) => (
-                  <li key={t.id} className="flex items-center justify-between gap-2 text-xs">
+                  <li key={t.id} className="flex items-center justify-between gap-2 text-body">
                     <span className="min-w-0 truncate text-foreground">{t.title}</span>
                     <span
                       className={cn(
@@ -1387,7 +1174,7 @@ export function SwarmHoneycombGraph({
             {recentEvents.length > 0 && (
               <div className="mt-2 space-y-1 border-t border-hairline/70 pt-2">
                 {recentEvents.map((m) => (
-                  <p key={m.seq} className="truncate text-xs text-muted-foreground">
+                  <p key={m.seq} className="truncate text-support text-muted-foreground">
                     <span className="font-mono text-foreground">@{m.sender}</span>{" "}
                     <span>{m.text}</span>
                   </p>
@@ -1399,13 +1186,13 @@ export function SwarmHoneycombGraph({
       })()}
 
       {/* Quiet bottom legend matching reference */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-support text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-[6px] bg-add" />
+          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-sm bg-add" />
           Tasks done
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-[6px] bg-accent" />
+          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-sm bg-accent" />
           Message just sent
         </span>
         <span className="inline-flex items-center gap-1.5">
@@ -1542,7 +1329,7 @@ export function SwarmHiveGraph({
       <div
         data-testid="swarm-hive-empty"
         className={cn(
-          "tx-quiet flex h-full min-h-48 items-center justify-center rounded-xl p-6 text-xs text-muted-foreground",
+          "tx-quiet flex h-full min-h-48 items-center justify-center rounded-xl p-6 text-support text-muted-foreground",
           className,
         )}
       >
@@ -1684,7 +1471,7 @@ export function SwarmHiveGraph({
                   onClick={() => onSelectWorker?.(node.worker)}
                 >
                   <title>
-                    @{node.worker.name} ({workerStateWord(node.worker.state)}
+                    @{node.worker.name} ({workerWord(node.worker)}
                     {effectiveModel ? ` · ${effectiveModel}` : ""}{placeOf?.(node.worker) ? ` · ${placeOf(node.worker)}` : ""})
                   </title>
 
@@ -1754,9 +1541,9 @@ export function SwarmHiveGraph({
       </div>
 
       {/* Quiet bottom legend matching 09_swarm_graph_mentions.png */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-support text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="font-mono text-xs leading-none">
+          <span aria-hidden className="font-mono text-code leading-none">
             →
           </span>
           @mention, width = count
@@ -1774,7 +1561,7 @@ export function SwarmHiveGraph({
         </span>
         {broadcastCount > 0 && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="rounded-[6px] bg-well px-1.5 py-0.5 font-mono text-xs font-medium text-foreground">
+            <span className="rounded-sm bg-well px-1.5 py-0.5 font-mono text-code font-medium text-foreground">
               @all {broadcastCount}
             </span>
             <span>@all posts{expandAll ? "" : ", drawn by Expand @all"}</span>

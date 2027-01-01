@@ -1,13 +1,13 @@
 import { localCommands } from "@/lib/localCommands";
-import { onDraftInjected } from "@/lib/drafts";
-import { captureReviewSend, markReviewsSent, pendingReviewCount, restoreReviewSend } from "@/lib/reviewComments";
+import { getDraft, onDraftInjected } from "@/lib/drafts";
+import { captureReviewSend, markReviewsSent, pendingReviews, removeReviewFromChat, restoreReviewSend } from "@/lib/reviewComments";
 import { SetupCheckCoach } from "@/components/cloudSetup/SetupCheckCoach";
 import { dismissSetupCheckCoach } from "@/lib/setupCheckDraft";
 import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArchiveRestore, ArrowUp, Bookmark, ChevronDown, ChevronUp, CircleAlert, Eye, FileText, FolderOpen, GitFork, Lock, Maximize2, MessageSquare, Square, X } from "@/icons";
+import { ArchiveRestore, ArrowUp, Bookmark, ChevronDown, ChevronUp, CircleAlert, Eye, FileText, FolderOpen, GitFork, Lock, Maximize2, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
@@ -63,8 +63,8 @@ import { useVoiceModeSession, VoiceModeTray } from "@/components/voice/VoiceMode
 import { PickerMenu, type PickerItem } from "./PickerMenu";
 import { APP_SLASH_COMMANDS, buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName } from "./slashCommands";
 import { useCommandChip } from "./CommandChip";
-import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
-import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
+import { useActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePluginsState";
+import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCommandMeta";
 import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
 import { LinkedDirsBar } from "./LinkedDirsBar";
 import { FastModeChip, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
@@ -83,6 +83,7 @@ import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
 import { CLAUDE_CLOUD_HARNESS, isVendorCloudHarness, localHarnessForCloud } from "@/lib/vendorCloud";
 import { composerPlaceholder } from "./composerPlaceholder";
 import { nextEffortChoice } from "./ModelPickerSearch";
+import { ReviewChips } from "./ReviewChips";
 import { RichComposerEditor } from "./RichComposerEditor";
 import { SnippetPickerDialog } from "./SnippetPickerDialog";
 import { SnippetEditorDialog } from "./SnippetEditorDialog";
@@ -113,7 +114,9 @@ import {
   loadSessionDraftSnapshot,
   popSessionStash,
   saveSessionDraftSnapshot,
+  stashRefusal,
   stashSessionDraft,
+  useComposerDraftsUnwritten,
   useSessionStashes,
 } from "@/lib/composerDrafts";
 import {
@@ -149,18 +152,8 @@ import { SideQuestionDrawer } from "./SideQuestionDrawer";
 const NO_COMMANDS: ComposerCommandList = { commands: [], note: null };
 
 /** Break the line at the caret, through the input event the draft is read from. */
-export function insertNewLine(el: HTMLTextAreaElement) {
-  const start = el.selectionStart ?? el.value.length;
-  const end = el.selectionEnd ?? start;
-  const next = el.value.slice(0, start) + "\n" + el.value.slice(end);
-  if (el instanceof HTMLTextAreaElement) {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(el, next);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  } else {
-    (el as { value: string }).value = next;
-  }
-  el.setSelectionRange(start + 1, start + 1);
-}
+export { insertNewLine } from "./composerTextarea";
+import { insertNewLine } from "./composerTextarea";
 // Matches the textarea's max-h-60: about ten lines before it scrolls.
 const MAX_HEIGHT = 240;
 const aiEditorOn = () => getPrefs().aiEditor;
@@ -244,6 +237,7 @@ export function Composer({
   onDismissFastModeNotice,
   onApplyFavouriteSlot,
   onSwitchModel,
+  pickableProviders = null,
   onSwitchRunLocation,
   runLocationLock,
   planMode = true,
@@ -295,6 +289,7 @@ export function Composer({
   onTurnTrackChange,
   canSteer,
   queuedCount = 0,
+  waitsForLimit = false,
   onSendWithTrack,
   pasteAsChip = false,
   threadLabels,
@@ -341,6 +336,8 @@ export function Composer({
   canSteer?: boolean;
   /** Optional count of queued/held follow-ups displayed on the Queue pill. */
   queuedCount?: number;
+  /** The chat waits for its plan's limit: a message sent now joins the queue, which shows it. */
+  waitsForLimit?: boolean;
   /** Optional track-aware send handler invoked when `busy` is true. */
   onSendWithTrack?: (track: TurnTrackMode, text: string, images: ImageInput[], files?: FileInput[]) => Promise<void> | void;
   /** Automatically turn large pasted plain-text snippets into expandable paste chips (PRO-611). */
@@ -421,6 +418,8 @@ export function Composer({
   onApplyFavouriteSlot?: (slot: FavouriteModelSlot) => void;
   /** Unified model switch request from the shared AgentModelMenu (P6/P8). */
   onSwitchModel?: (req: ModelSwitchRequest) => void;
+  /** Optional allowlist of provider ids pickable from Favourites and the model menu (e.g. bot-supported agents). */
+  pickableProviders?: readonly string[] | null;
   /** Switch between local execution and vendor cloud (`claude` ↔ `claude-cloud`, `codex` ↔ `codex-cloud`). */
   onSwitchRunLocation?: (targetHarness: string) => void;
   /** Tooltip reason when the Local / Cloud picker is disabled. */
@@ -485,7 +484,8 @@ export function Composer({
   /** Opens a Codex tab beside this one: offered when a `/goal` is typed to an agent without goals (PRO-380). */
   onOpenCodexTab?: () => void;
   /** Runs a TerminalX app slash command (/clear, /restart, /plan, /fast, /add-dir); return true if handled without sending to the CLI (PRO-211). */
-  onAppSlashCommand?: (command: AppSlashCommandName, args: string) => Promise<boolean> | boolean;
+  /** `{ send }`: the command is done, and these words of it are a message to send now. */
+  onAppSlashCommand?: (command: AppSlashCommandName, args: string) => Promise<boolean | { send: string }> | boolean | { send: string };
   /** Optional subset of TerminalX app commands to surface in the `/` menu (defaults to all supported for this harness). */
   availableAppCommands?: readonly AppSlashCommandName[];
   /** Enables `/swarm` in the slash menu and submission path for local sessions without switching away from chat. */
@@ -542,6 +542,7 @@ export function Composer({
   const [mentionRefused, setMentionRefused] = useState<MentionRefused | null>(null);
   const [oversizedText, setOversizedText] = useState<string | null>(null);
   const [checkingMentions, setCheckingMentions] = useState(false);
+  const runningAppCommandRef = useRef(false);
   const [highlight, setHighlight] = useState<{ list: string | null; row: number }>({ list: null, row: 0 });
   const [dismissedToken, setDismissedToken] = useState<string | null>(null);
   const sending = !!useComposerSend(sendScope).pending;
@@ -819,7 +820,7 @@ export function Composer({
     void loadSnippets();
   }, []);
   const marketplacePlugins = useMarketplacePlugins();
-  const pluginCommands = useMemo(() => getActivePluginSlashCommands(marketplacePlugins), [marketplacePlugins]);
+  const pluginCommands = useActivePluginSlashCommands(marketplacePlugins);
   const remoteSwarmClient = remote && modelClient?.hasCapability("swarm/1") ? modelClient : null;
   const swarmCommandShown = Boolean(allowSwarm || onSwarmCreated || remoteSwarmClient || (!remote && onAppSlashCommand));
   const hasAppCommands = !!onAppSlashCommand && (!availableAppCommands || availableAppCommands.length > 0);
@@ -1248,6 +1249,11 @@ export function Composer({
     setPasteChips(loadSessionDraftSnapshot(tab.id)?.pasteChips ?? []);
   }, [tab.id]);
 
+  const pastesUnwritten = useComposerDraftsUnwritten() && pasteChips.length > 0;
+  /** Why the draft in the field could not be stashed; it goes with the next change to it. */
+  const [stashRefused, setStashRefused] = useState<string | null>(null);
+  useEffect(() => setStashRefused(null), [tab.id, draft, pasteChips]);
+
   // Keep paste-as-chip snippets persisted across session switches & reloads.
   const hadPersistedPasteChips = useRef(false);
   useEffect(() => {
@@ -1282,7 +1288,7 @@ export function Composer({
   const stashCurrentDraft = useCallback(() => {
     if (disabled) return;
     const result = stashSessionDraft(tab.id, draft, pasteChips);
-    if (!result.ok) return;
+    if (!result.ok) return setStashRefused(stashRefusal(tab.id, result.reason));
     onDraftChange("");
     setPasteChips([]);
     setExpandedPasteId(null);
@@ -1338,8 +1344,11 @@ export function Composer({
 
   // `override`: the text to send when the draft state has not caught up with it yet.
   const send = useCallback(async (alternate = false, override?: string) => {
-    const rawText = override ?? draft;
-    const text = expandPasteChipsForSend(rawText, pasteChips).trim();
+    let rawText = override ?? draft;
+    let text = expandPasteChipsForSend(rawText, pasteChips).trim();
+    // What was typed while an app command ran: it stays when the command's words are sent.
+    let typedMeanwhile = "";
+    let expectedDraftAfterCommand: string | null = null;
     // Sending means the reader is done talking. The mic closes first and the
     // message goes once the recogniser has put its last words in the draft:
     // sent now, those words would be left out, or land in the cleared draft.
@@ -1349,7 +1358,7 @@ export function Composer({
       setSendAfterDictation({ alternate, stage: "waiting" });
       return;
     }
-    if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions) return;
+    if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions || runningAppCommandRef.current) return;
     if (remote && text && cloudUtf8Encoder.encode(text).length > CLOUD_MAX_MESSAGE_BYTES) {
       setOversizedText(text);
       return;
@@ -1358,12 +1367,24 @@ export function Composer({
     if (!sendable.length && !pasteChips.length && onAppSlashCommand) {
       const appCommand = parseAppSlashCommand(text);
       if (appCommand && (!availableAppCommands || availableAppCommands.includes(appCommand.name))) {
-        const handled = await onAppSlashCommand(appCommand.name, appCommand.args);
-        if (handled) {
-          onDraftChange("");
-          ref.current?.focus({ preventScroll: true });
-          return;
+        // Cleared before it runs: a restart takes seconds, and what is typed meanwhile is the next message.
+        onDraftChange("");
+        ref.current?.focus({ preventScroll: true });
+        runningAppCommandRef.current = true;
+        let handled: Awaited<ReturnType<typeof onAppSlashCommand>>;
+        try {
+          handled = await onAppSlashCommand(appCommand.name, appCommand.args);
+        } finally {
+          runningAppCommandRef.current = false;
         }
+        if (handled === true) return;
+        const now = mounted.current ? latestDraft.current : getDraft(tab.id);
+        typedMeanwhile = now === rawText ? "" : now;
+        if (handled) rawText = text = handled.send;
+        // Until it is sent it stands in the composer, as any message does.
+        const restored = withReturned(typedMeanwhile, rawText);
+        expectedDraftAfterCommand = restored;
+        onDraftChange(restored);
       }
     }
     const swarmLaunch = resolveSwarmTaskLaunch({
@@ -1456,13 +1477,13 @@ export function Composer({
           const msg = error instanceof Error ? error.message : String(error);
           if (!forceNewTask && /working|active/i.test(msg)) {
             showError(
-              "Agents of the last team are still working. Interrupt them to start the new task, or cancel to keep them running.",
+              "Agents of the last team are still working. Stop them to start the new task, or cancel to keep them running.",
               error,
               {
                 title: "The last team is still working",
                 copy: false,
                 key: `swarm-workers-active:${tab.id}`,
-                actions: [{ label: "Interrupt & start new task", run: () => { void launchSwarm(true); } }],
+                actions: [{ label: "Stop them and start the new task", run: () => { void launchSwarm(true); } }],
               },
             );
             return;
@@ -1533,7 +1554,8 @@ export function Composer({
         return;
       }
       // Typed into while the check ran: that newer draft is the reader's, not this send's.
-      if (override === undefined && expandPasteChipsForSend(latestDraft.current, pasteChips).trim() !== text) return;
+      const expectedDraft = expectedDraftAfterCommand !== null ? expectedDraftAfterCommand.trim() : text;
+      if (override === undefined && expandPasteChipsForSend(latestDraft.current, pasteChips).trim() !== expectedDraft) return;
     }
     setMentionRefused(null);
     const previews = sendable.flatMap((a) => (a.image && a.previewUrl ? [{ url: a.previewUrl, name: a.name }] : []));
@@ -1558,7 +1580,7 @@ export function Composer({
         });
     // Enqueued follow-ups go directly into HeldQueueTray rather than rendering a transient SendingMessage bubble.
     const pendingPayload =
-      busy && resolvedAction === "queue"
+      (busy && resolvedAction === "queue") || (!busy && waitsForLimit)
         ? null
         : { text, images: previews, ...(fileNames.length ? { files: fileNames } : {}), pressedAt: Date.now(), afterSeq };
     const operation = beginComposerSend(sendScope, pendingPayload, afterSeq);
@@ -1573,7 +1595,7 @@ export function Composer({
     // Bind this send's learnable correction before the draft is cleared.
     const learnOnSuccess = dictation.prepareSend(text);
     const sentPasteChips = pasteChips;
-    onDraftChange(completeHistory() ?? "");
+    onDraftChange(completeHistory() || typedMeanwhile);
     if (sentPasteChips.length > 0) {
       setPasteChips([]);
       setExpandedPasteId(null);
@@ -1625,7 +1647,7 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, swarmAllowed, effectiveSwarm, remoteSwarmClient, remoteSwarmProjectId, dictation.prepareSend, dictation.dictating, dictation.state.phase, dictation.stop, people, mentioning, peopleList, checkingMentions]);
+  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, waitsForLimit, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, swarmAllowed, effectiveSwarm, remoteSwarmClient, remoteSwarmProjectId, dictation.prepareSend, dictation.dictating, dictation.state.phase, dictation.stop, people, mentioning, peopleList, checkingMentions]);
 
   useEffect(() => {
     if (!sendAfterDictation || dictation.dictating) return;
@@ -1992,13 +2014,14 @@ export function Composer({
   const modelRowValue = noModels ? (noModelsFound ? NONE_FOUND : "Loading…") : modelName;
 
   // Review comments added from a diff wait in the draft (PRO-392): said above the box until they are sent or removed.
-  const reviewsReady = pendingReviewCount(tab.id, draft);
+  const reviews = pendingReviews(tab.id, draft);
+  const reviewsReady = reviews.length;
 
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
-    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 @max-[520px]:px-3.5" data-tab-composer={tab.id}>
+    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 max-[900px]:px-4" data-tab-composer={tab.id}>
       {disabledReason && (
-        <div className="mb-2 flex items-start gap-2 rounded-md px-3 py-2 text-xs text-warning bg-warning/8">
+        <div className="mb-2 flex items-start gap-2 rounded-md px-3 py-2 text-body text-warning bg-warning/8">
           <span className="min-w-0 flex-1">{disabledReason}</span>
           {onStopFirst && <Button size="xs" variant="outline" className="shrink-0" onClick={onStopFirst}>Stop session</Button>}
           {onDismissDisabledReason && (
@@ -2017,13 +2040,25 @@ export function Composer({
       <DictationStatus dictation={dictation} />
       <VoiceModeTray session={voiceMode} />
       {reviewsReady > 0 && (
-        <div data-testid="review-comments-ready" className="mb-2 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-          <MessageSquare aria-hidden className="size-3.5 shrink-0 text-mention" />
-          <span className="shrink-0">{reviewsReady} review {reviewsReady === 1 ? "comment" : "comments"} ready to send</span>
-          <span className="min-w-0 truncate text-faint">· {reviewsReady === 1 ? "it goes" : "they go"} to the agent as one message</span>
-        </div>
+        <ReviewChips
+          key={tab.id}
+          reviews={reviews}
+          onShow={({ from, to }) => {
+            const el = ref.current;
+            if (!el) return;
+            el.focus({ preventScroll: true });
+            el.setSelectionRange(from, to);
+            setCaret(to);
+            // The rich editor scrolls to its selection by itself; a plain text box does not.
+            if (el instanceof HTMLTextAreaElement && el.value.length) el.scrollTop = (el.scrollHeight * from) / el.value.length;
+          }}
+          onRemove={(review) => {
+            removeReviewFromChat(tab.id, review);
+            ref.current?.focus({ preventScroll: true });
+          }}
+        />
       )}
-      {reviewReceiptError && <div role="alert" className="mb-2 text-xs text-warning">Message accepted, but review comments could not be marked Sent: {reviewReceiptError.message} <button type="button" onClick={() => void reviewReceiptError.retry().then(() => setReviewReceiptError(null), (error) => setReviewReceiptError({ ...reviewReceiptError, message: String(error) }))}>Retry marking Sent</button></div>}
+      {reviewReceiptError && <div role="alert" className="mb-2 text-body text-warning">Message accepted, but review comments could not be marked Sent: {reviewReceiptError.message} <button type="button" onClick={() => void reviewReceiptError.retry().then(() => setReviewReceiptError(null), (error) => setReviewReceiptError({ ...reviewReceiptError, message: String(error) }))}>Retry marking Sent</button></div>}
       {confirmModel && <ModelSwitchConfirm model={labelOf(confirmModel)} onCancel={() => setConfirmModel(null)} onConfirm={confirmSwitch} />}
       <FastModeNoticeBar
         notice={tab.fastModeNotice}
@@ -2097,7 +2132,7 @@ export function Composer({
         {isPlanMode && canPlanMode && (
           <div
             data-testid="composer-plan-mode-banner"
-            className="mb-2 flex items-center justify-between gap-2 text-xs text-info"
+            className="mb-2 flex items-center justify-between gap-2 text-body text-info"
           >
             <span className="flex min-w-0 items-center gap-1.5 font-medium">
               <Eye aria-hidden className="size-3.5 shrink-0 text-info" />
@@ -2109,10 +2144,10 @@ export function Composer({
               disabled={!canExitPlanMode}
               title={modeLock ?? undefined}
               onClick={exitPlanMode}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-info/10 px-2 py-0.5 text-2xs font-medium text-info transition-colors outline-none hover:bg-info/18 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-info/10 px-2 py-0.5 text-support font-medium text-info transition-colors outline-none hover:bg-info/18 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
             >
               <span>Exit plan mode</span>
-              {planShortcutHint && <span className="font-mono text-2xs text-info/75">{planShortcutHint}</span>}
+              {planShortcutHint && <span className="font-mono text-support text-info/75">{planShortcutHint}</span>}
             </button>
           </div>
         )}
@@ -2127,7 +2162,7 @@ export function Composer({
             note={token?.kind === "slash" ? (commandList?.note ?? null) : null}
             highlight={token?.kind === "slash" || token?.kind === "snippet" ? token.query : undefined}
             emptyContent={terminalMenuExpanded && items.length === 0 ? (
-              <div className="space-y-2 px-2 py-2 text-xs text-muted-foreground" data-testid="terminal-output-empty">
+              <div className="space-y-2 px-2 py-2 text-support text-muted-foreground" data-testid="terminal-output-empty">
                 <div>No terminal output in this session yet.</div>
                 <div className="flex items-center gap-1.5">
                   {mentionExtras?.onNewTerminal && (
@@ -2163,7 +2198,7 @@ export function Composer({
                   onDraftChange(h.prompt);
                   requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                 }}
-                className="rounded-[6px] bg-veil-raised px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                className="rounded-sm bg-veil-raised px-2.5 py-0.5 text-body text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 {h.label}
               </button>
@@ -2180,7 +2215,7 @@ export function Composer({
                   <span
                     key={chip.id}
                     data-testid={`paste-chip-${chip.id}`}
-                    className="inline-flex max-w-full items-center gap-1 rounded-control bg-veil-strong px-2 py-0.5 text-xs text-foreground transition-colors"
+                    className="inline-flex max-w-full items-center gap-1 rounded-control bg-veil-strong px-2 py-0.5 text-body text-foreground transition-colors"
                   >
                     <FileText aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                     <button
@@ -2189,7 +2224,7 @@ export function Composer({
                       aria-expanded={isPreviewOpen}
                       data-testid={`paste-chip-preview-toggle-${chip.id}`}
                       title="Toggle snippet preview"
-                      className="max-w-[220px] truncate text-left font-mono text-2xs hover:underline outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 rounded"
+                      className="max-w-[220px] truncate text-left font-mono text-support hover:underline outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 rounded"
                     >
                       {chip.label}
                     </button>
@@ -2231,7 +2266,7 @@ export function Composer({
             {expandedPasteId && pasteChips.some((chip) => chip.id === expandedPasteId) && (
               <pre
                 data-testid="paste-chip-preview"
-                className="tx-quiet max-h-32 overflow-auto scrollbar-thin rounded-control p-2 font-mono text-2xs text-muted-foreground whitespace-pre-wrap break-words"
+                className="tx-quiet max-h-32 overflow-auto scrollbar-thin rounded-control p-2 font-mono text-support text-muted-foreground whitespace-pre-wrap break-words"
               >
                 {pasteChips.find((chip) => chip.id === expandedPasteId)?.preview}
               </pre>
@@ -2241,7 +2276,7 @@ export function Composer({
         {sessionStashes.length > 0 && !draft && pasteChips.length === 0 && !disabled && (
           <div
             data-testid="stashed-draft-banner"
-            className="mb-1.5 flex items-center gap-1.5 px-1 text-2xs text-muted-foreground"
+            className="mb-1.5 flex items-center gap-1.5 px-1 text-support text-muted-foreground"
           >
             <ArchiveRestore aria-hidden className="size-3 shrink-0" />
             <span className="min-w-0 truncate">
@@ -2264,7 +2299,7 @@ export function Composer({
                 key={dir}
                 title={dir}
                 data-testid="linked-dir-chip"
-                className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/15 px-2 py-0.5 text-xs text-info"
+                className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/15 px-2 py-0.5 text-body text-info"
               >
                 <FolderOpen aria-hidden className="size-3 shrink-0" />
                 <span className="truncate font-mono">Linked {dir}</span>
@@ -2291,13 +2326,18 @@ export function Composer({
           }}
         />
         {attach.notice && (
-          <div className="mb-1 px-1.5 text-xs text-warning" role="status" data-testid="attach-notice">
+          <div className="mb-1 px-1.5 text-body text-warning" role="status" data-testid="attach-notice">
             {attach.notice}
+          </div>
+        )}
+        {(stashRefused || pastesUnwritten) && (
+          <div className="mb-1 px-1.5 text-body text-warning" role="status" data-testid="composer-draft-unkept">
+            {stashRefused ?? "The pasted text can't be kept after TerminalX closes: its storage is full."}
           </div>
         )}
         {oversizedText !== null && (
           <div
-            className="mb-1 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-pill-waiting-fg bg-pill-waiting-bg"
+            className="mb-1 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-body text-pill-waiting-fg bg-pill-waiting-bg"
             role="alert"
             data-testid="composer-oversized-notice"
           >
@@ -2398,7 +2438,7 @@ export function Composer({
             rows={1}
             placeholder={placeholder}
             style={commandChip.textStyle}
-            className="block max-h-60 w-full resize-none overflow-y-hidden scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
+            className="block max-h-60 w-full resize-none overflow-y-hidden scrollbar-visible bg-transparent px-1.5 py-1 text-body leading-relaxed outline-none placeholder:text-faint"
           />
           </div>
         )}
@@ -2508,6 +2548,7 @@ export function Composer({
                 models={noModels ? [] : models}
                 listedModelIds={listedModelIds}
                 allChoices={unifiedModelChoices}
+                pickableProviders={pickableProviders}
                 efforts={model ? efforts : []}
                 defaultEffort={model?.defaultEffort ?? null}
                 requestedModel={tab.requestedModel}
@@ -2556,7 +2597,7 @@ export function Composer({
                       modelMenu.root.onOpenChange(false);
                       setSidekickLoadoutOpen(true);
                     }}
-                    className="gap-2 text-xs"
+                    className="gap-2 text-body"
                   >
                     <GitFork
                       aria-hidden
@@ -2566,7 +2607,7 @@ export function Composer({
                       )}
                     />
                     <span className="min-w-0 flex-1 truncate">Cheaper model for the legwork</span>
-                    <span className="ml-auto shrink-0 text-2xs text-faint">
+                    <span className="ml-auto shrink-0 text-support text-faint">
                       {sidekickSettings.enabled ? activeSidekickLabel : "Off"}
                     </span>
                   </DropdownMenuItem>
@@ -2598,7 +2639,7 @@ export function Composer({
                       : "Use a cheaper model for the legwork"
                   }
                   className={cn(
-                    "inline-flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-[9px] border px-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
+                    "inline-flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-md border px-2 text-support font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
                     sidekickSettings.enabled
                       ? "border-card-edge bg-veil-raised text-foreground hover:bg-veil-strong"
                       : "border-hairline bg-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -2753,12 +2794,12 @@ export function Composer({
         </div>
       </div>
       {goalMissing ? (
-        <div id={`${tab.id}-goal-missing`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-xs text-destructive" data-testid="goal-missing">
+        <div id={`${tab.id}-goal-missing`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-body text-destructive" data-testid="goal-missing">
           <CircleAlert aria-hidden className="size-3 shrink-0" />
           Type a goal after /goal, like “/goal ship saved views with tests”
         </div>
       ) : currentSwarmProblem ? (
-        <div id={`${tab.id}-swarm-problem`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-xs text-destructive" data-testid="swarm-problem">
+        <div id={`${tab.id}-swarm-problem`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-body text-destructive" data-testid="swarm-problem">
           <CircleAlert aria-hidden className="size-3 shrink-0" />
           {currentSwarmProblem === "invalid_workers"
             ? `The number of agents must be an integer between 1 and ${MAX_SWARM_WORKERS}.`
@@ -2810,7 +2851,7 @@ export function Composer({
         />
       )}
       {dictationFixOffer && draft.trim() && showAiEditor && aiEditor && !aiEditorOpen && (!aiApplied || aiApplied.after !== draft) && (
-        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-muted-foreground" data-testid="dictation-fix-offer">
+        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-support text-muted-foreground" data-testid="dictation-fix-offer">
           <span>Dictated text added.</span>
           <button
             type="button"
@@ -2830,7 +2871,7 @@ export function Composer({
         </div>
       )}
       {aiApplied && aiApplied.after === draft && (
-        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-muted-foreground" data-testid="ai-editor-applied">
+        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-support text-muted-foreground" data-testid="ai-editor-applied">
           {aiApplied.label}
           <button
             type="button"
@@ -2846,14 +2887,14 @@ export function Composer({
         </div>
       )}
       {switched && tab.requestedModel === switched.to && <ModelSwitchNotice model={labelOf(switched.to)} onUndo={undoSwitch} />}
-      {setupRunning && <div className="mt-1.5 px-2 text-xs text-muted-foreground" role="status">Setup running</div>}
+      {setupRunning && <div className="mt-1.5 px-2 text-support text-muted-foreground" role="status">Setup running</div>}
       {pendingNote && (
-        <div className="mt-1.5 px-2 text-xs text-muted-foreground" role="status" data-testid="composer-settings-pending">
+        <div className="mt-1.5 px-2 text-support text-muted-foreground" role="status" data-testid="composer-settings-pending">
           {pendingNote}
         </div>
       )}
       {settingsNote && (
-        <div className={cn("mt-1.5 px-2 text-xs", settingsNoteWarning ? "text-warning" : "text-muted-foreground")} role="status" data-testid="composer-settings-note">
+        <div className={cn("mt-1.5 px-2 text-body", settingsNoteWarning ? "text-warning" : "text-muted-foreground")} role="status" data-testid="composer-settings-note">
           {settingsNote}
         </div>
       )}

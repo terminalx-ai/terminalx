@@ -30,8 +30,8 @@ export function ProjectAgentAccounts({ projectPath }: { projectPath: string }) {
   if (!rows.length) return null;
   return (
     <section aria-labelledby="project-agent-accounts" className="border-b border-hairline py-4">
-      <h4 id="project-agent-accounts" className="text-sm font-medium">Agent accounts</h4>
-      <p className="text-xs text-muted-foreground">New sessions of this project start on these accounts. You can still choose another when you start one. Kept on {thisComputer} only.</p>
+      <h4 id="project-agent-accounts" className="text-body font-medium">Agent accounts</h4>
+      <p className="text-support text-muted-foreground">New sessions of this project start on these accounts. You can still choose another when you start one. Kept on {thisComputer} only.</p>
       <div className="mt-3 flex flex-col gap-2">
         {rows.map((agent) => (
           <ProjectAccountRow key={agent} agent={agent} agentName={harnesses.find((harness) => harness.id === agent)?.name ?? (agent === "claude" ? "Claude Code" : "Codex")}
@@ -76,7 +76,7 @@ function ProjectAccountRow({ agent, agentName, view, projectPath }: { agent: Age
   };
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 text-sm">
+      <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 text-body">
         <AgentMark id={agent} className="size-3.5" decorative brand />
         {agentName}
       </span>
@@ -92,13 +92,13 @@ function ProjectAccountRow({ agent, agentName, view, projectPath }: { agent: Age
           <DropdownMenuRadioGroup value={own ?? FOLLOW_AGENT} onValueChange={(value) => void choose(value)}>
             <DropdownMenuRadioItem value={FOLLOW_AGENT}>
               <span>Agent default</span>
-              <span className="ml-auto pl-3 text-xs text-faint">{agentDefault}</span>
+              <span className="ml-auto pl-3 text-support text-faint">{agentDefault}</span>
             </DropdownMenuRadioItem>
             <DropdownMenuSeparator />
             {view.accounts.map((account) => (
               <DropdownMenuRadioItem key={account.id} value={account.id} disabled={account.missing}>
                 <span className="min-w-0 truncate">{account.label}</span>
-                {account.missing ? <span className="ml-auto pl-3 text-xs text-faint">sign in again</span> : null}
+                {account.missing ? <span className="ml-auto pl-3 text-support text-faint">sign in again</span> : null}
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
@@ -108,7 +108,7 @@ function ProjectAccountRow({ agent, agentName, view, projectPath }: { agent: Age
       {view.autoSwitch?.offered && (own || never) && (
         <Checkbox label="Never switch accounts in this project" checked={never} disabled={busy} onChange={(on) => void neverSwitch(on)} className="basis-full gap-2 ps-5.5">Never switch accounts in this project</Checkbox>
       )}
-      {error && <p role="alert" className="basis-full text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="basis-full text-body text-destructive">{error}</p>}
     </div>
   );
 }

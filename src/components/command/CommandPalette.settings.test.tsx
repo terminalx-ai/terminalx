@@ -148,7 +148,7 @@ describe("settings in the command palette", () => {
   });
 
   it("finds a row behind an Experimental switch only while it is on, and at once when it turns on", async () => {
-    const switches = (orchestratorRuns: boolean) => noteExperimentalSettings({ nativeCodex: false, sessionCost: false, orchestratorRuns });
+    const switches = (orchestratorRuns: boolean) => noteExperimentalSettings({ nativeCodex: false, showSessionCost: false, orchestratorRuns });
     act(() => switches(false));
     try {
       const { input } = palette();
@@ -161,7 +161,7 @@ describe("settings in the command palette", () => {
       act(() => switches(false));
       await waitFor(() => expect(screen.queryByRole("option", { name: /^Runs/ })).toBeNull());
     } finally {
-      act(() => noteExperimentalSettings({ nativeCodex: false, sessionCost: false, orchestratorRuns: false }));
+      act(() => noteExperimentalSettings({ nativeCodex: false, showSessionCost: false, orchestratorRuns: false }));
     }
   });
 
@@ -294,7 +294,7 @@ describe("settings in the command palette", () => {
   it("renders a 16px opaque popover overlay with persistent thin scrollbar and bottom scroll fade", async () => {
     palette();
     const dialog = await screen.findByTestId("command-palette-dialog");
-    expect(dialog.className).toContain("rounded-[16px]");
+    expect(dialog.className).toContain("rounded-xl");
     expect(dialog.className).toContain("bg-popover");
     expect(dialog.className).not.toContain("bg-popover/95");
     expect(screen.getByRole("listbox", { name: "Results" }).className).toContain("scrollbar-thin");

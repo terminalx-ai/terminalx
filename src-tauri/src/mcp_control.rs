@@ -910,15 +910,15 @@ impl ControlService {
 
         match action {
             "status" => {
-                let snap = mgr.get_swarm_snapshot(&swarm_id).map_err(|err| {
+                let meta = mgr.get_swarm_meta(&swarm_id).map_err(|err| {
                     let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&format!("manage_swarm(status): {err:#}")));
                     ControlError::internal(err)
                 })?;
                 let _ = mgr.record_host_tool_event(&swarm_id, false, None);
-                let head = snap.messages.last().map_or(0, |m| m.seq);
+                let head = meta.head_seq;
                 // Briefs and killed members are opt-in: together they made each call huge.
                 let (include_briefs, include_killed) = Self::roster_flags(&params);
-                let roster: Vec<crate::swarm_board::SwarmMember> = snap
+                let roster: Vec<crate::swarm_board::SwarmMember> = meta
                     .workers
                     .into_iter()
                     .filter(|m| include_killed || m.is_live())
@@ -931,13 +931,13 @@ impl ControlService {
                     .collect();
                 Ok(json!({
                     "swarmId": swarm_id,
-                    "rootDir": snap.root_dir,
+                    "rootDir": meta.root_dir,
                     "member": member_name,
                     "role": if member_name == "coordinator" { "coordinator" } else { "worker" },
                     "head": head,
                     "roster": roster,
-                    "overview": snap.overview,
-                    "hostStats": snap.host_stats,
+                    "overview": meta.overview,
+                    "hostStats": meta.host_stats,
                     "swarmUrl": url,
                 }))
             }
@@ -1221,8 +1221,9 @@ impl ControlService {
                 }
                 match host.kill_worker_reported(&swarm_id, name) {
                     Ok(killed) => {
-                        let kept = killed.kept_worktree.as_ref().map(|path| {
-                            format!("@{} may still be running, so its worktree was kept: {path}", killed.member.name)
+                        let kept = killed.kept_worktree.as_ref().map(|path| match killed.kept_because {
+                            Some(why) => format!("@{} was stopped. Its worktree was kept, because {why}: {path}", killed.member.name),
+                            None => format!("@{} may still be running, so its worktree was kept: {path}", killed.member.name),
                         });
                         let kept = kept.or_else(|| {
                             killed.still_running.as_ref().filter(|_| !killed.member.machine_target.kind.is_local()).map(|why| {
@@ -1234,7 +1235,9 @@ impl ControlService {
                                 }
                             })
                         });
-                        let _ = mgr.record_host_tool_event(&swarm_id, kept.is_some(), kept.as_deref());
+                        // Work that is kept is no failure.
+                        let failed = kept.as_deref().filter(|_| killed.kept_because.is_none());
+                        let _ = mgr.record_host_tool_event(&swarm_id, failed.is_some(), failed);
                         let mut answer = json!({
                             "swarmId": swarm_id,
                             "member": killed.member,
@@ -1467,17 +1470,27 @@ impl ControlService {
             .ok_or_else(|| {
                 ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
-        let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
+        let since = params.get("since").and_then(Value::as_u64);
         let limit = params
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|n| (n as usize).clamp(1, 500));
+            .map_or(crate::swarm_board::SWARM_WAIT_CATCH_UP_LIMIT, |n| (n as usize).clamp(1, 500));
         let (include_briefs, include_killed) = Self::roster_flags(&params);
-        // Without a limit, at most as many as `swarm_wait` hands back; the rest stay unread.
-        let read = match limit {
-            Some(_) => mgr.read_for_member(&swarm_id, &member_name, since, limit),
-            None => mgr.read_for_member_keeping_rest(&swarm_id, &member_name, since, crate::swarm_board::SWARM_WAIT_CATCH_UP_LIMIT),
-        };
+        // Only what is handed over counts as read; the rest wakes it again. So it begins at the first one not read,
+        // also when the agent names a later place: it may take the head it was told for what it has read.
+        let mark = mgr.member_cursor(&swarm_id, &member_name).ok().flatten().map_or(0, |(_, seq)| seq);
+        let asked = since.filter(|since| *since > 0);
+        let read = mgr.read_for_member_keeping_rest(&swarm_id, &member_name, asked.map_or(mark, |since| since.min(mark)), limit)
+            // With no place named and nothing left to read, the newest.
+            .and_then(|read| if asked.is_none() && read.messages.is_empty() { mgr.newest_for_member(&swarm_id, &member_name, limit) } else { Ok(read) })
+            // From an old place one answer may end before what is new. That comes first; asked again, it gets the old ones.
+            .and_then(|read| {
+                if asked.is_some() && read.more && read.messages.last().is_some_and(|last| last.seq <= mark) {
+                    let unread = mgr.read_for_member_keeping_rest(&swarm_id, &member_name, mark, limit)?;
+                    if !unread.messages.is_empty() { return Ok(unread); }
+                }
+                Ok(read)
+            });
 
         match read {
             Ok(read) => {
@@ -1512,16 +1525,15 @@ impl ControlService {
                 ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
 
-        let snap = mgr.get_swarm_snapshot(&swarm_id).map_err(ControlError::internal)?;
-        let current_last_read = snap
-            .workers
-            .iter()
-            .find(|m| m.name == member_name)
-            .map_or(0, |m| m.last_read_seq);
+        let current_last_read = mgr
+            .member_cursor(&swarm_id, &member_name)
+            .map_err(ControlError::internal)?
+            .map_or(0, |(_, seq)| seq);
         let since = params
             .get("since")
             .and_then(Value::as_u64)
-            .unwrap_or(current_last_read);
+            // From what it has read: a message between that and a later place would wake it no more.
+            .map_or(current_last_read, |since| since.min(current_last_read));
 
         let mode = match params.get("mode").and_then(Value::as_str).map(str::trim) {
             Some(s) if s.eq_ignore_ascii_case("mentions") => crate::swarm_board::SwarmWakeMode::Mentions,
@@ -2225,6 +2237,34 @@ mod swarm_mcp_tests {
         assert!(!rest["messages"].as_array().unwrap().is_empty());
         let explicit = read(json!({"limit": cap + 10}));
         assert_eq!(explicit["messages"].as_array().unwrap().len(), cap + 10);
+
+        // Two more: what a limit leaves out stays unread, and who does not say from where gets what it has not read.
+        read(json!({"since": explicit["head"]}));
+        for n in 0..2 { mgr.post_message(&swarm_id, "user", format!("late {n}")).unwrap(); }
+        let texts = |answer: &serde_json::Value| answer["messages"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let first = read(json!({"since": explicit["head"], "limit": 1}));
+        assert_eq!((texts(&first), &first["more"]), (vec!["late 0".to_string()], &json!(true)));
+        let unread = || service.execute_for_tests("mcp.read_board", json!({"caller": caller})).unwrap();
+        assert_eq!(texts(&unread()), ["late 1"]);
+        let newest = texts(&unread());
+        assert_eq!((newest.len(), newest.last().map(String::as_str)), (cap, Some("late 1")), "all read: the newest ones");
+
+        // An agent that was given a part, and names the head it was told: the rest is still shown to it, and still wakes it.
+        for n in 0..3 { mgr.post_message(&swarm_id, "user", format!("@coordinator more {n}")).unwrap(); }
+        let part = read(json!({"since": 0, "limit": 1}));
+        assert_eq!((texts(&part), &part["more"]), (vec!["@coordinator more 0".to_string()], &json!(true)));
+        let waits = service.execute_for_tests("mcp.swarm_wait", json!({"since": part["head"], "caller": caller})).unwrap();
+        assert_eq!(waits["parked"], true, "{waits}");
+        let nudged = mgr.get_member(&swarm_id, "coordinator").unwrap().unwrap().last_nudged_seq;
+        assert_eq!(json!(nudged), part["head"], "it is woken for the rest at once");
+        assert_eq!(texts(&read(json!({"since": part["head"]}))), ["@coordinator more 1", "@coordinator more 2"]);
+
+        // From an old place, with more in between than one answer holds: first what it has not read, then the old ones.
+        mgr.post_message(&swarm_id, "user", "@coordinator the newest").unwrap();
+        assert_eq!(texts(&read(json!({"since": 5}))), ["@coordinator the newest"]);
+        let old = read(json!({"since": 5}));
+        assert_eq!((old["messages"].as_array().unwrap().len(), &old["more"]), (cap, &json!(true)));
+        assert!(old["messages"][0]["seq"].as_u64().unwrap() < 10, "{}", old["messages"][0]);
     }
 
     #[test]

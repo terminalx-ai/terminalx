@@ -246,10 +246,9 @@ pub(super) fn decoders(kind: CliKind) -> (tui::Decoder, tui::Marker) {
 /// the tab's log. `conversation` is the marker its events come under, absent
 /// for the conversation the tab began with.
 pub(crate) fn conversation_is_blank(log: &Path, conversation: Option<&str>) -> bool {
-    use std::io::BufRead;
-    let Ok(file) = std::fs::File::open(log) else { return true };
+    let Ok(lines) = crate::store::log_lines(log, u64::MAX) else { return true };
     let mut under: Option<String> = None;
-    for line in std::io::BufReader::new(file).lines().map_while(std::result::Result::ok) {
+    for line in lines {
         // Most of a log is neither: only these two kinds are parsed.
         let marker = line.contains(r#""type":"conversation""#);
         if !marker && !line.contains(r#""type":"user_message""#) {
@@ -324,10 +323,11 @@ impl SessionManager {
 
     /// The tab that lives in `pane`, with its session.
     pub(crate) fn tab_of_pane(&self, pane: &str) -> Option<(index::SessionEntry, TabEntry)> {
-        index::load().ok()?.into_iter().find_map(|session| {
-            let tab = session.tabs.iter().find(|tab| tab.pane_id() == pane)?.clone();
-            Some((session, tab))
-        })
+        let sessions = index::stored().ok()?;
+        let (session, at) = sessions.iter().find_map(|session| Some((session, session.tabs.iter().position(|tab| tab.pane_id() == pane)?)))?;
+        let session = sessions.whole(session).ok()?;
+        let tab = session.tabs[at].clone();
+        Some((session, tab))
     }
 
     fn agent_came(&self, pane: &str, agent: Agent) -> Result<()> {
@@ -420,7 +420,8 @@ impl SessionManager {
         ready.mark();
         let mode = index::get(session_id)?.tab(tab_id).map(|tab| tab.permission_mode.clone()).unwrap_or_default();
         rt.restart_claim = None;
-        rt.stopping_pid = None;
+        rt.stopping_process = None;
+        rt.stopping_child = None;
         rt.engine = Engine::Cli(CliTab {
             usage_account: None,
             harness: kind,
@@ -1205,9 +1206,18 @@ impl SessionManager {
             Engine::Cli(CliTab { by_hand: Some(by), pane_id, .. }) => (by.agent.clone(), pane_id.clone()),
             _ => return Ok(()),
         };
+        let waited = self.by_hand_processes(&pane, &agent);
+        #[cfg(unix)]
         crate::harness::host::terminate(agent.job);
+        // It may have ended since it was last seen, and its number may be another program's.
+        #[cfg(windows)]
+        if let Some(job) = self.terminals.pid(&pane).and_then(|shell| crate::foreground::windows::hold_job(shell, &agent)) {
+            if let Err(error) = crate::win::process::end_tree(&job, || {}) {
+                log::warn!("end the agent in {pane}: {error}");
+            }
+        }
         let deadline = Instant::now() + RESTART_WAIT;
-        while agent.pids.iter().any(|pid| crate::harness::host::is_alive(*pid)) {
+        while waited.iter().any(Awaited::alive) {
             if Instant::now() >= deadline {
                 bail!("Local process exit could not be confirmed. Retry Stop before resuming.");
             }
@@ -1219,6 +1229,47 @@ impl SessionManager {
         self.sink.emit(PANE_AGENT_EVENT, &PaneAgent { pane_id: pane.clone(), harness: None });
         self.agent_left(&pane);
         Ok(())
+    }
+
+    /// The processes of `agent`, seen in `pane` a while ago, that are still its own.
+    fn by_hand_processes(&self, pane: &str, agent: &Agent) -> Vec<Awaited> {
+        let processes: Vec<Awaited> = agent.pids.iter().filter_map(|pid| Awaited::of(*pid)).collect();
+        // On Windows a number can be another program's by now. They are held
+        // by this time, so what is seen in the terminal is about them. One
+        // whose parent has ended is no longer found below the shell, but it is
+        // still in the pane's job: it is waited for, never taken for ended. A
+        // pane without a job has no such list, and there it is not seen.
+        #[cfg(windows)]
+        if let Some(shell) = self.terminals.pid(pane) {
+            let below = crate::foreground::windows::processes_under(shell);
+            let members = crate::pty::pane_jobs::members(shell);
+            let in_pane = |pid: u32| match &members {
+                Some(Ok(members)) => members.contains(&pid),
+                // The job would not say, so none is known to be another's.
+                Some(Err(_)) => true,
+                None => false,
+            };
+            return processes
+                .into_iter()
+                .filter(|process| in_pane(process.pid()) || below.iter().any(|seen| seen.pid == process.pid() && seen.pgid == agent.job))
+                .collect();
+        }
+        #[cfg(not(windows))]
+        let _ = pane;
+        processes
+    }
+
+    /// The job of `agent` in `pane`, while it is still that agent's.
+    pub(super) fn job_by_hand(&self, pane: &str, agent: &Agent) -> Option<Awaited> {
+        #[cfg(windows)]
+        {
+            crate::foreground::windows::hold_job(self.terminals.pid(pane)?, agent).map(Awaited::held)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = pane;
+            Awaited::of(agent.job)
+        }
     }
 
     /// Use `locator` to find hand-started CLIs' conversations, and follow

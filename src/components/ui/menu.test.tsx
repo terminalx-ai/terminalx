@@ -46,7 +46,7 @@ describe("shared menu and popover viewport clamping & scrolling", () => {
     expect(rootMenu.className).toContain("overflow-y-auto");
     expect(rootMenu.className).toContain("overscroll-contain");
     expect(rootMenu.className).toContain("scrollbar-thin");
-    expect(rootMenu.className).toContain("max-h-[min(var(--radix-dropdown-menu-content-available-height),28rem,calc(100dvh-24px))]");
+    expect(rootMenu.className).toContain("max-h-[min(var(--radix-dropdown-menu-content-available-height),32rem,calc(100dvh-24px))]");
     expect(rootMenu.className).not.toContain("overflow-hidden");
 
     fireEvent.keyDown(screen.getByTestId("sub-trigger"), { key: "ArrowRight" });
@@ -110,7 +110,7 @@ describe("shared menu and popover viewport clamping & scrolling", () => {
     expect(ctxMenu.className).toContain("overflow-y-auto");
     expect(ctxMenu.className).toContain("overscroll-contain");
     expect(ctxMenu.className).toContain("scrollbar-thin");
-    expect(ctxMenu.className).toContain("max-h-[min(var(--radix-context-menu-content-available-height),28rem,calc(100dvh-24px))]");
+    expect(ctxMenu.className).toContain("max-h-[min(var(--radix-context-menu-content-available-height),32rem,calc(100dvh-24px))]");
     expect(ctxMenu.className).not.toContain("overflow-hidden");
 
     fireEvent.keyDown(screen.getByTestId("ctx-sub-trigger"), { key: "ArrowRight" });

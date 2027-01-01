@@ -95,12 +95,13 @@ describe("session controls on the phone", () => {
     expect(container.textContent).toBe("");
   });
 
-  it("stops and interrupts a working agent", async () => {
+  it("stops a working agent's turn, and its session, each by its own button", async () => {
     mocks.app.api.tabControls.mockResolvedValue({ harness: "claude", model: "opus", effort: "high", permissionMode: "auto", status: "in_progress" });
     await render();
-    await click("Interrupt");
-    expect(mocks.app.api.interrupt).toHaveBeenCalledWith("s", "t");
     await click("Stop");
+    expect(mocks.app.api.interrupt).toHaveBeenCalledWith("s", "t");
+    expect(mocks.app.api.stop).not.toHaveBeenCalled();
+    await click("Stop session");
     expect(mocks.app.api.stop).toHaveBeenCalledWith("s", "t");
   });
 
@@ -202,7 +203,7 @@ describe("session controls on the phone", () => {
     mocks.app.api.tabControls.mockResolvedValue({ harness: "claude", model: "opus", effort: "high", permissionMode: "auto", status: "in_progress" });
     mocks.app.api.stop.mockResolvedValue({ done: false, message: "This paired device is read-only." });
     await render();
-    await click("Stop");
+    await click("Stop session");
     expect(container.textContent).toContain("This paired device is read-only.");
   });
 });
@@ -334,9 +335,9 @@ describe("the controls while the phone is not connected (#983)", () => {
   it("does not claim the agent is working from what was saved", async () => {
     mocks.app.api.tabControls.mockResolvedValue({ harness: "claude", model: "opus", effort: "high", permissionMode: "auto", status: "in_progress" });
     await render();
-    expect(container.textContent).toContain("Interrupt");
+    expect(container.textContent).toContain("Stop session");
     await render([], 0, false);
-    expect(container.textContent).not.toContain("Interrupt");
+    expect(container.textContent).not.toContain("Stop");
   });
 });
 

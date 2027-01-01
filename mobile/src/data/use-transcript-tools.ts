@@ -231,6 +231,8 @@ export interface ChatFindController {
   clear(): void;
 }
 
+const EMPTY_SEARCH_HITS: TranscriptSearchHit[] = [];
+
 export function useChatFind(events: readonly AgentEvent[]): ChatFindController {
   const [open, setOpen] = useState(false);
   const [query, setQueryState] = useState("");
@@ -238,9 +240,10 @@ export function useChatFind(events: readonly AgentEvent[]): ChatFindController {
   const [includeToolOutput, setIncludeToolOutputState] = useState(true);
   const [selected, setSelected] = useState(0);
 
+  // Skip scanning all transcript events on every streaming tick while the Find bar is closed.
   const hits = useMemo(
-    () => (query.trim() ? buildTranscriptSearchHits(events, query, { matchCase, includeToolOutput }) : []),
-    [events, query, matchCase, includeToolOutput],
+    () => (open && query.trim() ? buildTranscriptSearchHits(events, query, { matchCase, includeToolOutput }) : EMPTY_SEARCH_HITS),
+    [open, events, query, matchCase, includeToolOutput],
   );
 
   const activeIndex = hits.length > 0 ? Math.min(selected, hits.length - 1) : -1;
@@ -282,30 +285,49 @@ export function useChatFind(events: readonly AgentEvent[]): ChatFindController {
   }, []);
 
   const counterLabel = useMemo(() => {
-    if (!query.trim()) return "";
+    if (!open || !query.trim()) return "";
     if (!hits.length) return "No matches";
     const capped = hits.length >= MAX_TRANSCRIPT_SEARCH_HITS ? "+" : "";
     return `${activeIndex + 1} / ${hits.length}${capped}`;
-  }, [query, hits.length, activeIndex]);
+  }, [open, query, hits.length, activeIndex]);
 
-  return {
-    open,
-    setOpen,
-    query,
-    setQuery,
-    matchCase,
-    setMatchCase,
-    includeToolOutput,
-    setIncludeToolOutput,
-    hits,
-    activeIndex,
-    activeHit,
-    counterLabel,
-    next,
-    prev,
-    jumpTo,
-    clear,
-  };
+  return useMemo(
+    () => ({
+      open,
+      setOpen,
+      query,
+      setQuery,
+      matchCase,
+      setMatchCase,
+      includeToolOutput,
+      setIncludeToolOutput,
+      hits,
+      activeIndex,
+      activeHit,
+      counterLabel,
+      next,
+      prev,
+      jumpTo,
+      clear,
+    }),
+    [
+      open,
+      query,
+      setQuery,
+      matchCase,
+      setMatchCase,
+      includeToolOutput,
+      setIncludeToolOutput,
+      hits,
+      activeIndex,
+      activeHit,
+      counterLabel,
+      next,
+      prev,
+      jumpTo,
+      clear,
+    ],
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -334,6 +356,11 @@ export interface BuildPromptMapOptions {
   hasPendingAsk?: boolean;
   /** Optional turn checkpoints to attach by prompt `seq`. */
   checkpoints?: readonly TurnCheckpointSummary[];
+  /**
+   * When `false`, skips scanning `events` until the Prompt map sheet (or Find) opens.
+   * Defaults to `true` so callers without visibility gating remain unchanged.
+   */
+  open?: boolean;
 }
 
 function truncatePreview(text: string, limit = 120): string {
@@ -411,18 +438,50 @@ export function buildPromptMap(
   });
 }
 
+const EMPTY_PROMPT_MAP: PromptMapEntry[] = [];
+
+/** Count top-level user prompts matching `buildPromptMap`, evaluated on demand when the menu opens. */
+export function countPromptTurns(events: readonly AgentEvent[]): number {
+  let count = 0;
+  for (let i = 0; i < events.length; i += 1) {
+    const event = events[i]!;
+    if (event.subagent) continue;
+    const payload = event.payload as Record<string, unknown>;
+    if (payload.type === "user_message" && typeof payload.text === "string" && payload.text.trim()) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** Find the latest top-level user prompt `seq` from the tail of `events` on demand. */
+export function latestPromptTurnSeq(events: readonly AgentEvent[]): number | null {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i]!;
+    if (event.subagent) continue;
+    const payload = event.payload as Record<string, unknown>;
+    if (payload.type === "user_message" && typeof payload.text === "string" && payload.text.trim()) {
+      return event.seq;
+    }
+  }
+  return null;
+}
+
 export function usePromptMap(events: readonly AgentEvent[], options: BuildPromptMapOptions = {}) {
-  const { isRunning, hasPendingAsk, checkpoints } = options;
+  const { isRunning, hasPendingAsk, checkpoints, open = true } = options;
   const entries = useMemo(
-    () => buildPromptMap(events, { isRunning, hasPendingAsk, checkpoints }),
-    [events, isRunning, hasPendingAsk, checkpoints],
+    () => (open ? buildPromptMap(events, { isRunning, hasPendingAsk, checkpoints }) : EMPTY_PROMPT_MAP),
+    [open, events, isRunning, hasPendingAsk, checkpoints],
   );
-  return {
-    entries,
-    /** Desktop shows the prompt map rail once a conversation has at least 2 prompts. */
-    hasMap: entries.length >= 2,
-    count: entries.length,
-  };
+  return useMemo(
+    () => ({
+      entries,
+      /** Desktop shows the prompt map rail once a conversation has at least 2 prompts. */
+      hasMap: entries.length >= 2,
+      count: entries.length,
+    }),
+    [entries],
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1447,7 +1506,10 @@ export function useMediaPreviewLoader(
     setThumbnails(new Map());
   }, [abortAllInFlight, releaseAllEntries]);
 
-  return { supported, get, load, getThumbnail, loadThumbnail, cancel, clear, retain };
+  return useMemo(
+    () => ({ supported, get, load, getThumbnail, loadThumbnail, cancel, clear, retain }),
+    [supported, get, load, getThumbnail, loadThumbnail, cancel, clear, retain],
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1577,8 +1639,10 @@ export function useCloudMediaPreviewLoader(
   useEffect(() => {
     inFlightRef.current = new Map();
     releaseAllEntries();
-    entriesRef.current = new Map();
-    setEntries(new Map());
+    if (entriesRef.current.size > 0) {
+      entriesRef.current = new Map();
+      setEntries(new Map());
+    }
   }, [client, releaseAllEntries]);
 
   useEffect(() => () => {
@@ -1756,5 +1820,8 @@ export function useCloudMediaPreviewLoader(
     if (entry?.status === "loading" || (entry?.status === "loaded" && entry.downloading)) setEntry(path, { status: "idle" });
   }, [setEntry]);
 
-  return { supported, get, load, clear, cancel, retain };
+  return useMemo(
+    () => ({ supported, get, load, clear, cancel, retain }),
+    [supported, get, load, clear, cancel, retain],
+  );
 }

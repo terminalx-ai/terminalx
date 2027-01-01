@@ -560,6 +560,25 @@ fn heterogeneous_multi_agent_cross_device_swarm_end_to_end() {
             false,
         )
         .expect("mark astra idle");
+
+    // One that could not do it is held up as well, and its message says so.
+    let failed_relay = bed
+        .relay
+        .relay_turn_completion(
+            &swarm_mgr,
+            &swarm_id,
+            "astra-cloud",
+            "[failed] @coordinator The library has no such call.",
+            SwarmTurnOutcome::Completed,
+        )
+        .expect("relay failed completion");
+    assert!(!failed_relay.detected_done && !failed_relay.detected_blocked);
+    assert!(failed_relay.mentioned_coordinator);
+    assert_eq!(failed_relay.member.state, SwarmMemberState::Blocked);
+    let failed_msg = failed_relay.posted_message.expect("failed message posted");
+    assert!(!failed_msg.is_done);
+    assert!(failed_msg.tags.contains(&"failed".to_string()));
+
     let blocked_relay = bed
         .relay
         .relay_turn_completion(
@@ -1001,7 +1020,7 @@ fn live_cross_device_handoff_anti_clobber_conflict_rollback_and_force_overwrite(
 
     // Seed Host B with an existing checkout of `demo-app` containing local dirty changes.
     let host_b_repo = bed.host_b_root.join("demo-app");
-    init_test_git_repo(&host_b_repo);
+    run_git(&bed.host_b_root, &["clone", "-q", bed.host_a_repo.to_str().unwrap(), "demo-app"]);
     fs::write(host_b_repo.join("README.md"), "# Host B Uncommitted Work\n").expect("dirty README");
     fs::write(host_b_repo.join("local-only.txt"), "do not lose me\n").expect("untracked file");
     let live_dest_fp =

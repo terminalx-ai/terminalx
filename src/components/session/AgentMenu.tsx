@@ -88,7 +88,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
       {PERMISSION_MODES.map((m) => (
         <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-col items-start gap-0">
           <span>{m.label}</span>
-          <span className="text-2xs text-faint">{m.hint}</span>
+          <span className="text-support text-faint">{m.hint}</span>
         </DropdownMenuRadioItem>
       ))}
     </DropdownMenuRadioGroup>
@@ -104,14 +104,14 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
           data-testid="agent-menu"
           aria-label={`${modelText}${effortText ? ` ${effortText}` : ""}${account ? ` on ${account.label}` : ""}${split ? "" : `, ${modeText}`}`}
           title={`${harness?.name ?? "Agent"}${account ? ` · ${account.label}` : ""} · ${modeText}`}
-          className={cn("flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-foreground transition-colors hover:bg-veil-raised disabled:opacity-50", split ? "text-xs" : "text-xs")}
+          className={cn("flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-foreground transition-colors hover:bg-veil-raised disabled:opacity-50", split ? "text-body" : "text-body")}
         >
           {harness && <AgentMark id={harness.id} className={split ? "size-[13px]" : "size-3.5"} decorative brand />}
           <span className={cn("truncate", split && "font-medium")} data-testid="agent-model">{modelText}</span>
           {effortText && <span className="shrink-0 text-muted-foreground" data-testid="agent-effort">{effortText}</span>}
-          {account && <span className="min-w-0 max-w-[9rem] truncate text-xs text-muted-foreground" data-testid="agent-account">{account.label}</span>}
+          {account && <span className="min-w-0 max-w-[9rem] truncate text-support text-muted-foreground" data-testid="agent-account">{account.label}</span>}
           {!split && (
-            <span data-testid="agent-mode" className={cn("flex shrink-0 items-center gap-1 text-xs", modeTone)} title={modeHint}>
+            <span data-testid="agent-mode" className={cn("flex shrink-0 items-center gap-1 text-body", modeTone)} title={modeHint}>
               <span aria-hidden className="text-faint">·</span>
               {bypass && <TriangleAlert className="size-3" aria-hidden />}
               {bypass ? modeLabel(BYPASS_MODE) : modeText}
@@ -165,7 +165,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
                 <span>Permissions</span>
-                <span className="ml-auto pl-3 text-2xs text-faint">{permission?.label ?? mode}</span>
+                <span className="ml-auto pl-3 text-support text-faint">{permission?.label ?? mode}</span>
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="min-w-[14rem]">{permissions}</DropdownMenuSubContent>
             </DropdownMenuSub>
@@ -182,7 +182,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
             data-testid="agent-mode"
             aria-label={`Permissions: ${modeText}`}
             title={modeHint}
-            className={cn("flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs transition-colors hover:bg-veil-raised disabled:opacity-50", modeTone)}
+            className={cn("flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-body transition-colors hover:bg-veil-raised disabled:opacity-50", modeTone)}
           >
             {bypass ? <TriangleAlert className="size-[13px]" aria-hidden /> : <ShieldCheck className="size-[13px]" aria-hidden />}
             {bypass ? modeLabel(BYPASS_MODE) : modeText}

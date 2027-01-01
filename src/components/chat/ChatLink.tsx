@@ -27,7 +27,7 @@ import { OpenInContextSubmenu } from "@/components/external/OpenInButton";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/menu";
 import { copyText } from "@/lib/clipboard";
 import { fileManager, isMac, revealInFileManager } from "@/lib/platform";
-import { citedFileKind, type CitedFileKind } from "@/lib/codexCitations";
+import { citedFileKind, type CitedFileKind } from "@/lib/citedFileKind";
 import { File, FileImage, FilePdf, FileSpreadsheet, FileText, Presentation } from "@/icons";
 import { SwarmBeeIcon } from "./SwarmBeeIcon";
 
@@ -181,7 +181,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
       target={undefined}
       rel={undefined}
       className={file
-        ? `inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 align-middle text-xs font-medium text-foreground bg-veil-raised transition-colors hover:bg-veil-strong ${className ?? ""}`
+        ? `inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 align-middle text-body font-medium text-foreground bg-veil-raised transition-colors hover:bg-veil-strong ${className ?? ""}`
         : isSwarmLink
           ? `inline-flex items-center gap-1 align-baseline font-medium text-info no-underline transition-colors hover:underline ${className ?? ""}`
           : `wrap-anywhere font-medium text-primary underline ${className ?? ""}`}
@@ -276,12 +276,12 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
               className="z-(--z-menu) flex max-w-[min(28rem,calc(100vw-16px))] flex-col gap-2 rounded-lg bg-popover p-3 text-popover-foreground shadow-surface hairline animate-fade-in"
               onClick={(event) => event.stopPropagation()}
             >
-              <p className="text-xs font-medium text-foreground">
+              <p className="text-body font-medium text-foreground">
                 {confirmOpen.kind === "directory"
                   ? `Open this folder in ${fileManager}?`
                   : "Open this file with its default application?"}
               </p>
-              <code className="break-all rounded bg-well px-2 py-1 font-mono text-2xs text-muted-foreground" data-testid="confirm-external-path">
+              <code className="break-all rounded bg-well px-2 py-1 font-mono text-support text-muted-foreground" data-testid="confirm-external-path">
                 {confirmOpen.path}
               </code>
               <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
@@ -319,7 +319,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
           )}
         </Popover.Portal>
       </Popover.Root>
-      {error && <span role="alert" className="ml-1 text-xs text-destructive">Could not open link: {error}</span>}
+      {error && <span role="alert" className="ml-1 text-body text-destructive">Could not open link: {error}</span>}
     </span>
   );
 }

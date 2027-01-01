@@ -36,7 +36,7 @@ export function StepRows({ steps, active = true }: { steps: readonly ProgressSte
       {steps.map((step, idx) => (
         <li
           key={`${idx}:${step.title}`}
-          className="flex min-w-0 items-start gap-3 text-sm leading-snug"
+          className="flex min-w-0 items-start gap-3 text-body leading-snug"
           data-step-status={step.status}
         >
           {step.status === "done" ? (
@@ -69,7 +69,7 @@ export function StepRows({ steps, active = true }: { steps: readonly ProgressSte
             )}
           >
             {step.status === "in_progress" && step.activeTitle ? step.activeTitle : step.title}
-            {step.by && <span className="ml-2 text-xs font-normal text-muted-foreground">{step.by}</span>}
+            {step.by && <span className="ml-2 text-support font-normal text-muted-foreground">{step.by}</span>}
           </span>
         </li>
       ))}
@@ -107,7 +107,7 @@ export function RunningStepsBox({
     >
       {summary && (
         <div
-          className="mb-2 flex items-baseline justify-between gap-2 text-xs"
+          className="mb-2 flex items-baseline justify-between gap-2 text-body"
           data-testid="running-steps-header"
         >
           <span className="font-medium text-foreground">{heading}</span>

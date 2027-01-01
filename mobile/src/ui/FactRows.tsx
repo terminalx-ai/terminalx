@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { Card } from "./primitives";
 import { useLargeText } from "./text-size";
@@ -41,12 +42,12 @@ export function FactRows({ facts, layout = "pairs", embedded, testID }: { facts:
 
 const styles = StyleSheet.create({
   pair: { flexDirection: "row", justifyContent: "space-between", gap: 12, paddingHorizontal: 14, paddingVertical: 9 },
-  pairLabel: { fontSize: 15, lineHeight: 20 },
-  pairValue: { flexShrink: 1, fontSize: 15, lineHeight: 20, textAlign: "right" },
+  pairLabel: { ...typography.body },
+  pairValue: { flexShrink: 1, ...typography.body, textAlign: "right" },
   sentence: { minHeight: 48, flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
-  sentenceLabel: { width: 74, fontSize: 15, lineHeight: 21 },
-  sentenceValue: { flex: 1, fontSize: 15, lineHeight: 21 },
-  mono: { fontSize: 13 },
+  sentenceLabel: { width: 74, ...typography.body },
+  sentenceValue: { flex: 1, ...typography.body },
+  mono: { ...typography.code },
   block: { paddingHorizontal: 14, paddingVertical: 9 },
-  blockValue: { fontSize: 15, lineHeight: 21, marginTop: 4 },
+  blockValue: { ...typography.body, marginTop: 4 },
 });

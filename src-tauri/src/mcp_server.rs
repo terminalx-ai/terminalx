@@ -541,7 +541,7 @@ fn publish_overview_schema() -> Value {
     });
     json!({
         "type": "object",
-        "description": "Structured overview payload (version 1) for `publish_overview`. Unknown fields are rejected. When a worker posts a `[done]` report, its open tasks move to `review` automatically; publishing again overrides that.",
+        "description": "Structured overview payload (version 1) for `publish_overview`. Unknown fields are rejected. When a worker posts a `[done]` report, its open tasks move to `review` automatically, and after a `[failed]` report the ones it has alone move to `failed`; publishing again overrides that.",
         "required": ["version"],
         "additionalProperties": false,
         "properties": {
@@ -870,7 +870,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "archiveOnComplete": { "type": "boolean", "description": "Archive each run's session when it completes." },
                     "keepLatestRunVisible": { "type": "boolean", "description": "Keep the newest completed run's session visible in the sidebar." },
                     "baseRef": { "type": "string", "description": "Optional git base ref for new worktrees." },
-                    "schedule": { "type": "object", "description": "Schedule object (`kind`: `preset`|`cron`|`once`, `preset`, `cron`, `hour`, `minute`, `weekdays`, `timezone`, `dtstart`). Auto-defaulted when `eventTrigger` or `issueTrigger` is provided." },
+                    "schedule": { "type": "object", "description": "Schedule object (`kind`: `preset`|`cron`|`once`, `preset`, `cron`, `hour`, `minute`, `weekdays`, `timezone`, `dtstart`). In `cron`, days of the week count from 1 (Sunday) to 7 (Saturday) and 0 is refused: write them as names, for example `0 9 * * MON-FRI`. Auto-defaulted when `eventTrigger` or `issueTrigger` is provided." },
                     "eventTrigger": { "type": "object", "description": "Event trigger (`source`: `{ kind: \"githubPullRequest\"|\"linearIssue\"|\"githubIssue\"|\"jiraIssue\", ... }`, `pollIntervalMinutes`, `maxRunsPerTick`, `maxRunsPerDay`)." },
                     "issueTrigger": { "type": "object", "description": "GitHub issue search trigger (`provider`: \"github\", `repo`, `query`, `pollIntervalMinutes`, `maxRunsPerTick`, `runOnExisting`, `report`, `maxRunsPerDay`)." },
                     "missedRunGraceMinutes": { "type": "integer", "minimum": 0, "description": "Grace window in minutes for missed scheduled runs (default 60)." },
@@ -1033,20 +1033,20 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "read_board",
-            "description": "Read visible messages from the shared swarm message board after `since`, advancing your read cursor through the current head and returning `{ messages, head, roster, killedCount, swarmUrl }`. By default `roster` is compact (live members only, omitting full `brief` text); pass `include_briefs: true` or `include_killed: true` when needed.",
+            "description": "Read visible messages from the shared swarm message board after `since`, oldest first, and return `{ messages, head, more, roster, killedCount, swarmUrl }`. Only what is returned counts as read. When `more` is true, call it again with `since` set to the last `seq` you got. By default `roster` is compact (live members only, omitting full `brief` text); pass `include_briefs: true` or `include_killed: true` when needed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "since": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Return messages with sequence number strictly greater than `since` (default 0)."
+                        "description": "Return messages with sequence number strictly greater than `since` (default: what you have not read yet, or the newest messages when you have read all). Messages you have not read come first, also when they are older than `since`."
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 500,
-                        "description": "Optional maximum number of messages to return."
+                        "description": "Optional maximum number of messages to return. Long messages can make it fewer."
                     },
                     "include_briefs": {
                         "type": "boolean",
@@ -2640,6 +2640,16 @@ mod tests {
             forwarded.sort_unstable();
             assert_eq!(offered, forwarded, "{tool}: the arguments it describes are the ones it passes on");
         }
+    }
+
+    #[test]
+    fn every_place_that_takes_a_cron_schedule_says_how_its_days_count() {
+        let ours = tool_definitions();
+        let described = ours.iter().find(|defined| defined["name"] == "automations_create").unwrap()["inputSchema"]["properties"]["schedule"]["description"].as_str().unwrap();
+        for text in [described, include_str!("mcp_full.rs"), include_str!("../../skill-guides/terminalx-cli.md")] {
+            assert!(text.contains("1 (Sunday) to 7 (Saturday)") && text.contains("0 9 * * MON-FRI"));
+        }
+        assert!(include_str!("cli.rs").contains("days count from Sunday = 1"));
     }
 
     #[test]

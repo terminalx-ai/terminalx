@@ -208,7 +208,7 @@ pub fn recoverable_codex_resume(error_message: &str) -> bool {
 /// Build the `codex app-server` command for structured JSON-RPC stdio.
 pub fn build_codex_app_server_command(config: &StructuredSessionConfig) -> Command {
     let binary = resolve_command_binary(config.binary.as_ref(), config.provider.default_binary());
-    let mut cmd = Command::new(&binary);
+    let mut cmd = crate::binpath::command_for(&binary);
     cmd.current_dir(&config.cwd);
     for arg in &config.extra_args {
         cmd.arg(arg);
@@ -673,6 +673,9 @@ pub struct CodexProtocol {
     effort: Option<String>,
     permission_mode: Option<String>,
     thread_id: Option<String>,
+    /// Monotonic counter incremented whenever `thread_id` changes so pooled
+    /// listeners can re-index O(1) routing without allocating on every frame.
+    thread_id_epoch: u64,
     active_turn_id: Option<String>,
     next_rpc_id: u64,
     shared_rpc_ids: Option<Arc<AtomicU64>>,
@@ -728,6 +731,7 @@ impl CodexProtocol {
             effort: config.effort.clone(),
             permission_mode: config.permission_mode.clone(),
             thread_id: config.provider_session_id.clone(),
+            thread_id_epoch: 0,
             active_turn_id: None,
             next_rpc_id: 1,
             shared_rpc_ids,
@@ -747,6 +751,14 @@ impl CodexProtocol {
 
     pub fn thread_id(&self) -> Option<&str> {
         self.thread_id.as_deref()
+    }
+
+    fn set_thread_id(&mut self, thread_id: Option<String>) {
+        let normalized = thread_id.filter(|t| !t.is_empty());
+        if self.thread_id != normalized {
+            self.thread_id = normalized;
+            self.thread_id_epoch = self.thread_id_epoch.wrapping_add(1);
+        }
     }
 
     /// Whether a conversation begun now, in the process this one has, would
@@ -813,6 +825,7 @@ impl CodexProtocol {
             effort: snap.effort,
             permission_mode: snap.permission_mode,
             thread_id: snap.thread_id,
+            thread_id_epoch: 0,
             active_turn_id: snap.active_turn_id,
             next_rpc_id: snap.next_rpc_id,
             shared_rpc_ids,
@@ -1091,7 +1104,7 @@ impl CodexProtocol {
                 && recoverable_codex_resume(&msg)
             {
                 // Automatic fresh-thread fallback when resuming a missing/corrupt thread!
-                self.thread_id = None;
+                self.set_thread_id(None);
                 if self.may_begin_anew() {
                     log::info!("Saved Codex thread could not be resumed; starting fresh thread");
                     out.outbound_frames.push(self.build_open_thread(None));
@@ -1135,7 +1148,7 @@ impl CodexProtocol {
                 if Some(id) == self.pending_thread_req_id {
                     self.pending_thread_req_id = None;
                     if let Some(tid) = v["result"]["thread"]["id"].as_str() {
-                        self.thread_id = Some(tid.to_string());
+                        self.set_thread_id(Some(tid.to_string()));
                         let model = v["result"]["model"].as_str().map(str::to_owned);
                         out.events.push(StructuredEvent::TurnStarted {
                             turn_id: None,
@@ -1586,7 +1599,285 @@ struct ServerInitState {
 
 /// None signals unexpected EOF after the last stdout frame was dispatched.
 type RpcListener = Arc<dyn Fn(Option<&Value>) + Send + Sync>;
-type RpcListenerMap = Arc<Mutex<HashMap<u64, RpcListener>>>;
+
+/// Extract the thread identifier used to route a Codex stdout notification or
+/// server request directly to its owning tab listener(s).
+///
+/// Matches the exact filtering paths in [`CodexProtocol::parse_frame`]
+/// (`params.threadId`, then `params.turn.threadId`) while returning `None`
+/// for top-level JSON-RPC error frames and responses (frames without a
+/// `method`) so request-id matching always sees them.
+fn frame_thread_id(v: &Value) -> Option<&str> {
+    if v.get("error").is_some_and(|e| !e.is_null()) {
+        return None;
+    }
+    v.get("method").and_then(Value::as_str)?;
+    let p = v.get("params")?;
+    p.get("threadId")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            p.get("turn")
+                .and_then(|t| t.get("threadId"))
+                .and_then(Value::as_str)
+        })
+        .filter(|tid| !tid.is_empty())
+}
+
+struct RpcListenerEntry {
+    cb: RpcListener,
+    thread_id: Option<String>,
+}
+
+#[derive(Default)]
+struct RpcListenerTable {
+    entries: HashMap<u64, RpcListenerEntry>,
+    by_thread: HashMap<String, Vec<u64>>,
+    unbound: Vec<u64>,
+}
+
+enum DispatchTargets {
+    None,
+    One(RpcListener),
+    Many(Vec<RpcListener>),
+}
+
+impl RpcListenerTable {
+    fn insert(&mut self, id: u64, thread_id: Option<String>, cb: RpcListener) {
+        if self.entries.contains_key(&id) {
+            self.remove(id);
+        }
+        let thread_id = thread_id.filter(|t| !t.is_empty());
+        if let Some(ref tid) = thread_id {
+            self.by_thread.entry(tid.clone()).or_default().push(id);
+        } else {
+            self.unbound.push(id);
+        }
+        self.entries.insert(id, RpcListenerEntry { cb, thread_id });
+    }
+
+    fn set_thread(&mut self, id: u64, new_thread_id: Option<String>) {
+        let new_thread_id = new_thread_id.filter(|t| !t.is_empty());
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        if entry.thread_id == new_thread_id {
+            return;
+        }
+        if let Some(old_tid) = entry.thread_id.take() {
+            if let Some(ids) = self.by_thread.get_mut(&old_tid) {
+                ids.retain(|&existing| existing != id);
+                if ids.is_empty() {
+                    self.by_thread.remove(&old_tid);
+                }
+            }
+        } else {
+            self.unbound.retain(|&existing| existing != id);
+        }
+        if let Some(ref tid) = new_thread_id {
+            self.by_thread.entry(tid.clone()).or_default().push(id);
+        } else {
+            self.unbound.push(id);
+        }
+        entry.thread_id = new_thread_id;
+    }
+
+    fn remove(&mut self, id: u64) {
+        let Some(entry) = self.entries.remove(&id) else {
+            return;
+        };
+        if let Some(old_tid) = entry.thread_id {
+            if let Some(ids) = self.by_thread.get_mut(&old_tid) {
+                ids.retain(|&existing| existing != id);
+                if ids.is_empty() {
+                    self.by_thread.remove(&old_tid);
+                }
+            }
+        } else {
+            self.unbound.retain(|&existing| existing != id);
+        }
+    }
+
+    fn drain_all(&mut self) -> Vec<RpcListener> {
+        self.by_thread.clear();
+        self.unbound.clear();
+        self.entries.drain().map(|(_, entry)| entry.cb).collect()
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.by_thread.clear();
+        self.unbound.clear();
+    }
+
+    fn collect_ids(&self, ids: &[u64]) -> DispatchTargets {
+        match ids {
+            [] => DispatchTargets::None,
+            [id] => match self.entries.get(id) {
+                Some(entry) => DispatchTargets::One(Arc::clone(&entry.cb)),
+                None => DispatchTargets::None,
+            },
+            many => {
+                let mut cbs = Vec::with_capacity(many.len());
+                for id in many {
+                    if let Some(entry) = self.entries.get(id) {
+                        cbs.push(Arc::clone(&entry.cb));
+                    }
+                }
+                match cbs.len() {
+                    0 => DispatchTargets::None,
+                    1 => DispatchTargets::One(cbs.pop().unwrap()),
+                    _ => DispatchTargets::Many(cbs),
+                }
+            }
+        }
+    }
+
+    fn collect_all(&self) -> DispatchTargets {
+        match self.entries.len() {
+            0 => DispatchTargets::None,
+            1 => match self.entries.values().next() {
+                Some(entry) => DispatchTargets::One(Arc::clone(&entry.cb)),
+                None => DispatchTargets::None,
+            },
+            n => {
+                let mut cbs = Vec::with_capacity(n);
+                for entry in self.entries.values() {
+                    cbs.push(Arc::clone(&entry.cb));
+                }
+                DispatchTargets::Many(cbs)
+            }
+        }
+    }
+
+    fn targets_for_frame(&self, frame: &Value) -> DispatchTargets {
+        if let Some(tid) = frame_thread_id(frame) {
+            if let Some(ids) = self.by_thread.get(tid) {
+                return self.collect_ids(ids);
+            }
+            // Thread ID is not yet registered in `by_thread`: deliver only to
+            // unbound subscribers (tabs still completing handshake or awaiting
+            // thread assignment). Tabs already bound to a different threadId
+            // would unconditionally drop this frame in `CodexProtocol::parse_frame`.
+            return self.collect_ids(&self.unbound);
+        }
+        self.collect_all()
+    }
+}
+
+#[derive(Default)]
+struct RpcListenerRegistry {
+    table: Mutex<RpcListenerTable>,
+}
+
+impl RpcListenerRegistry {
+    fn insert(&self, id: u64, thread_id: Option<String>, cb: RpcListener) {
+        self.table
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, thread_id, cb);
+    }
+
+    fn set_thread(&self, id: u64, thread_id: Option<String>) {
+        self.table
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_thread(id, thread_id);
+    }
+
+    fn remove(&self, id: u64) {
+        self.table
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+    }
+
+    fn clear(&self) {
+        self.table
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    fn dispatch_frame(&self, frame: &Value) {
+        let targets = {
+            let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+            table.targets_for_frame(frame)
+        };
+        match targets {
+            DispatchTargets::None => {}
+            DispatchTargets::One(cb) => cb(Some(frame)),
+            DispatchTargets::Many(cbs) => {
+                for cb in cbs {
+                    cb(Some(frame));
+                }
+            }
+        }
+    }
+
+    fn dispatch_eof(&self) {
+        let cbs = {
+            let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+            table.drain_all()
+        };
+        for cb in cbs {
+            cb(None);
+        }
+    }
+}
+
+fn handle_codex_stdout_line(
+    line: &str,
+    init_state: &Mutex<ServerInitState>,
+    stdin_slot: &Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>,
+    listeners: &RpcListenerRegistry,
+) {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    // Complete the one-time server `initialize` handshake (id == 1) and flush
+    // any frames queued by tabs opened while booting. Check stdin availability
+    // BEFORE dequeuing queued frames so nothing is ever dropped if stdin has
+    // not been installed yet.
+    if value["id"].as_u64() == Some(1) && value.get("method").is_none() {
+        if let Some(stdin) = stdin_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            let flushed = {
+                let mut st = init_state.lock().unwrap_or_else(|e| e.into_inner());
+                if !st.initialized {
+                    st.initialized = true;
+                    Some(std::mem::take(&mut st.queued))
+                } else {
+                    None
+                }
+            };
+            if let Some(queued) = flushed {
+                let _ = stdin.write_json(&json!({ "method": "initialized" }));
+                for (frame, cancel_flag) in queued {
+                    if cancel_flag
+                        .as_deref()
+                        .is_some_and(|flag| flag.load(Ordering::Acquire))
+                    {
+                        continue;
+                    }
+                    if cancel_flag.is_some() {
+                        let _ = stdin.write_json_guarded_with_cancel(
+                            &frame,
+                            None,
+                            cancel_flag,
+                        );
+                    } else {
+                        let _ = stdin.write_json(&frame);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    listeners.dispatch_frame(&value);
+}
 
 /// Shared live `codex app-server` child managed inside a [`CodexServerPool`].
 ///
@@ -1599,7 +1890,7 @@ pub struct SharedCodexServer {
     alive: Arc<AtomicBool>,
     init_state: Arc<Mutex<ServerInitState>>,
     rpc_ids: Arc<AtomicU64>,
-    listeners: RpcListenerMap,
+    listeners: Arc<RpcListenerRegistry>,
     next_listener_id: AtomicU64,
 }
 
@@ -1630,7 +1921,7 @@ impl SharedCodexServer {
             initialized: false,
             queued: Vec::new(),
         }));
-        let listeners: RpcListenerMap = Arc::new(Mutex::new(HashMap::new()));
+        let listeners = Arc::new(RpcListenerRegistry::default());
         let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
             Arc::new(Mutex::new(None));
 
@@ -1644,71 +1935,18 @@ impl SharedCodexServer {
             &mut cmd,
             sandbox_guard,
             move |line| {
-                let Ok(value) = serde_json::from_str::<Value>(&line) else {
-                    return;
-                };
-                // Complete the one-time server `initialize` handshake (id == 1)
-                // and flush any frames queued by tabs opened while booting.
-                // Check stdin availability BEFORE dequeuing queued frames so
-                // nothing is ever dropped if stdin has not been installed yet.
-                if value["id"].as_u64() == Some(1) && value.get("method").is_none() {
-                    if let Some(stdin) = stdin_for_reader
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone()
-                    {
-                        let flushed = {
-                            let mut st = init_for_reader.lock().unwrap_or_else(|e| e.into_inner());
-                            if !st.initialized {
-                                st.initialized = true;
-                                Some(std::mem::take(&mut st.queued))
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some(queued) = flushed {
-                            let _ = stdin.write_json(&json!({ "method": "initialized" }));
-                            for (frame, cancel_flag) in queued {
-                                if cancel_flag
-                                    .as_deref()
-                                    .is_some_and(|flag| flag.load(Ordering::Acquire))
-                                {
-                                    continue;
-                                }
-                                if cancel_flag.is_some() {
-                                    let _ = stdin.write_json_guarded_with_cancel(
-                                        &frame,
-                                        None,
-                                        cancel_flag,
-                                    );
-                                } else {
-                                    let _ = stdin.write_json(&frame);
-                                }
-                            }
-                        }
-                    }
-                    return;
-                }
-                let cbs: Vec<RpcListener> = listeners_for_reader
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .values()
-                    .cloned()
-                    .collect();
-                for cb in cbs {
-                    cb(Some(&value));
-                }
+                handle_codex_stdout_line(
+                    &line,
+                    &init_for_reader,
+                    &stdin_for_reader,
+                    &listeners_for_reader,
+                );
             },
             move |_code, _stderr| {
                 // Pool eviction may have observed process death and cleared
                 // alive before stdout drained. Still notify outstanding turns.
                 alive_for_exit.store(false, Ordering::SeqCst);
-                let listeners = std::mem::take(
-                    &mut *listeners_for_exit.lock().unwrap_or_else(|e| e.into_inner()),
-                );
-                for cb in listeners.into_values() {
-                    cb(None);
-                }
+                listeners_for_exit.dispatch_eof();
             },
         )?;
 
@@ -1768,7 +2006,7 @@ impl SharedCodexServer {
             initialized: snapshot.initialized,
             queued: snapshot.queued.into_iter().map(|f| (f, None)).collect(),
         }));
-        let listeners: RpcListenerMap = Arc::new(Mutex::new(HashMap::new()));
+        let listeners = Arc::new(RpcListenerRegistry::default());
         let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
             Arc::new(Mutex::new(None));
 
@@ -1781,65 +2019,16 @@ impl SharedCodexServer {
         let child = StdioChild::adopt_paused(
             pipes,
             move |line| {
-                let Ok(value) = serde_json::from_str::<Value>(&line) else {
-                    return;
-                };
-                if value["id"].as_u64() == Some(1) && value.get("method").is_none() {
-                    if let Some(stdin) = stdin_for_reader
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone()
-                    {
-                        let flushed = {
-                            let mut st = init_for_reader.lock().unwrap_or_else(|e| e.into_inner());
-                            if !st.initialized {
-                                st.initialized = true;
-                                Some(std::mem::take(&mut st.queued))
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some(queued) = flushed {
-                            let _ = stdin.write_json(&json!({ "method": "initialized" }));
-                            for (frame, cancel_flag) in queued {
-                                if cancel_flag
-                                    .as_deref()
-                                    .is_some_and(|flag| flag.load(Ordering::Acquire))
-                                {
-                                    continue;
-                                }
-                                if cancel_flag.is_some() {
-                                    let _ = stdin.write_json_guarded_with_cancel(
-                                        &frame,
-                                        None,
-                                        cancel_flag,
-                                    );
-                                } else {
-                                    let _ = stdin.write_json(&frame);
-                                }
-                            }
-                        }
-                    }
-                    return;
-                }
-                let cbs: Vec<RpcListener> = listeners_for_reader
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .values()
-                    .cloned()
-                    .collect();
-                for cb in cbs {
-                    cb(Some(&value));
-                }
+                handle_codex_stdout_line(
+                    &line,
+                    &init_for_reader,
+                    &stdin_for_reader,
+                    &listeners_for_reader,
+                );
             },
             move |_code, _stderr| {
                 alive_for_exit.store(false, Ordering::SeqCst);
-                let listeners = std::mem::take(
-                    &mut *listeners_for_exit.lock().unwrap_or_else(|e| e.into_inner()),
-                );
-                for cb in listeners.into_values() {
-                    cb(None);
-                }
+                listeners_for_exit.dispatch_eof();
             },
         )?;
 
@@ -1965,20 +2154,20 @@ impl SharedCodexServer {
         }
     }
 
-    fn subscribe(&self, cb: RpcListener) -> u64 {
-        let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
-        self.listeners
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, cb);
-        id
+    fn alloc_listener_id(&self) -> u64 {
+        self.next_listener_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn subscribe_with_id(&self, id: u64, thread_id: Option<String>, cb: RpcListener) {
+        self.listeners.insert(id, thread_id, cb);
+    }
+
+    fn set_listener_thread(&self, id: u64, thread_id: Option<String>) {
+        self.listeners.set_thread(id, thread_id);
     }
 
     pub fn unsubscribe(&self, id: u64) {
-        self.listeners
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
+        self.listeners.remove(id);
     }
 
     pub fn retire(&self) {
@@ -1989,7 +2178,7 @@ impl SharedCodexServer {
     pub fn retire_sync(&self, grace: Duration) {
         self.alive.store(false, Ordering::SeqCst);
         // Runtime shutdown is intentional, unlike eviction of a dead child.
-        self.listeners.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.listeners.clear();
         self.child.retire_sync(grace);
     }
 }
@@ -2075,95 +2264,19 @@ impl PooledCodexDriver {
             }
             anyhow::bail!("This project's Codex settings changed while the chat was starting. Send the message again.");
         }
+        let initial_thread_id = proto.thread_id().map(str::to_owned);
         let open_thread_frame = proto.build_open_thread(None);
         let protocol = Arc::new(Mutex::new(proto));
         let closed = Arc::new(AtomicBool::new(false));
-        let listener_slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let cancel_writes = Arc::new(AtomicBool::new(false));
-        let proto_for_cb = Arc::clone(&protocol);
-        let closed_for_cb = Arc::clone(&closed);
-        let cancel_for_cb = Arc::clone(&cancel_writes);
-        let slot_for_cb = Arc::clone(&listener_slot);
-        let server_for_cb = Arc::clone(&lease.server);
-        let on_event = Arc::new(on_event);
-
-        let listener_id = lease.server.subscribe(Arc::new(move |frame| {
-            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-            let events = {
-                let mut p = proto_for_cb.lock().unwrap_or_else(|e| e.into_inner());
-                // Synchronize outbound callback frames with `close()` under the
-                // protocol lock so a Stop racing with `thread/start` completion
-                // can never transmit a queued `turn/start` after close, while an
-                // already-submitted early `turn/start` is interrupted with zero gap.
-                if closed_for_cb.load(Ordering::SeqCst) {
-                    if p.interrupt_on_turn_start {
-                        let Some(val) = frame else {
-                            p.interrupt_on_turn_start = false;
-                            if let Some(id) =
-                                slot_for_cb.lock().unwrap_or_else(|e| e.into_inner()).take()
-                            {
-                                server_for_cb.unsubscribe(id);
-                            }
-                            return;
-                        };
-                        if let Some((thread_id, turn_id)) = Self::extract_early_turn_id(&p, val) {
-                            p.interrupt_on_turn_start = false;
-                            let req_id = server_for_cb.rpc_id_counter().fetch_add(1, Ordering::Relaxed);
-                            let _ = server_for_cb.send(&json!({
-                                "id": req_id,
-                                "method": "turn/interrupt",
-                                "params": {
-                                    "threadId": thread_id,
-                                    "turnId": turn_id,
-                                }
-                            }));
-                            if let Some(id) =
-                                slot_for_cb.lock().unwrap_or_else(|e| e.into_inner()).take()
-                            {
-                                server_for_cb.unsubscribe(id);
-                            }
-                        }
-                    }
-                    return;
-                }
-                let mut parsed = p.receive(frame, now_ms);
-                for out_frame in parsed.outbound_frames {
-                    let is_prompt_frame = matches!(
-                        out_frame.get("method").and_then(Value::as_str),
-                        Some("turn/start" | "turn/steer")
-                    );
-                    if is_prompt_frame {
-                        let pm_target = parsed
-                            .portfolio_guard_target
-                            .as_ref()
-                            .map(|(s, t)| (s.as_str(), t.as_str()));
-                        if let Err(err) = server_for_cb.send_guarded(
-                            &out_frame,
-                            pm_target,
-                            Some(Arc::clone(&cancel_for_cb)),
-                        ) {
-                            if let Some(req_id) = out_frame.get("id").and_then(Value::as_u64) {
-                                p.pending_turn_req_ids.remove(&req_id);
-                            }
-                            p.awaiting_completion = false;
-                            parsed.events.push(StructuredEvent::TurnCompleted {
-                                turn_id: None,
-                                status: StructuredTurnStatus::Interrupted,
-                                final_text: Some(err.to_string()),
-                                usage: None,
-                            });
-                        }
-                        continue;
-                    }
-                    let _ = server_for_cb.send(&out_frame);
-                }
-                parsed.events
-            };
-            for ev in events {
-                on_event(ev);
-            }
-        }));
-        *listener_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener_id);
+        let listener_id = Self::subscribe_protocol_listener(
+            &lease.server,
+            &protocol,
+            &closed,
+            &cancel_writes,
+            initial_thread_id,
+            on_event,
+        );
 
         // Eagerly open/resume the tab's thread right away (queued behind
         // `initialize` if the server is still booting) so the thread is
@@ -2194,90 +2307,18 @@ impl PooledCodexDriver {
         F: Fn(StructuredEvent) + Send + Sync + 'static,
     {
         let proto = CodexProtocol::from_snapshot(snapshot, Some(lease.server.rpc_id_counter()));
+        let initial_thread_id = proto.thread_id().map(str::to_owned);
         let protocol = Arc::new(Mutex::new(proto));
         let closed = Arc::new(AtomicBool::new(false));
-        let listener_slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let cancel_writes = Arc::new(AtomicBool::new(false));
-        let proto_for_cb = Arc::clone(&protocol);
-        let closed_for_cb = Arc::clone(&closed);
-        let cancel_for_cb = Arc::clone(&cancel_writes);
-        let slot_for_cb = Arc::clone(&listener_slot);
-        let server_for_cb = Arc::clone(&lease.server);
-        let on_event = Arc::new(on_event);
-
-        let listener_id = lease.server.subscribe(Arc::new(move |frame| {
-            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-            let events = {
-                let mut p = proto_for_cb.lock().unwrap_or_else(|e| e.into_inner());
-                if closed_for_cb.load(Ordering::SeqCst) {
-                    if p.interrupt_on_turn_start {
-                        let Some(val) = frame else {
-                            p.interrupt_on_turn_start = false;
-                            if let Some(id) =
-                                slot_for_cb.lock().unwrap_or_else(|e| e.into_inner()).take()
-                            {
-                                server_for_cb.unsubscribe(id);
-                            }
-                            return;
-                        };
-                        if let Some((thread_id, turn_id)) = Self::extract_early_turn_id(&p, val) {
-                            p.interrupt_on_turn_start = false;
-                            let req_id = server_for_cb.rpc_id_counter().fetch_add(1, Ordering::Relaxed);
-                            let _ = server_for_cb.send(&json!({
-                                "id": req_id,
-                                "method": "turn/interrupt",
-                                "params": {
-                                    "threadId": thread_id,
-                                    "turnId": turn_id,
-                                }
-                            }));
-                            if let Some(id) =
-                                slot_for_cb.lock().unwrap_or_else(|e| e.into_inner()).take()
-                            {
-                                server_for_cb.unsubscribe(id);
-                            }
-                        }
-                    }
-                    return;
-                }
-                let mut parsed = p.receive(frame, now_ms);
-                for out_frame in parsed.outbound_frames {
-                    let is_prompt_frame = matches!(
-                        out_frame.get("method").and_then(Value::as_str),
-                        Some("turn/start" | "turn/steer")
-                    );
-                    if is_prompt_frame {
-                        let pm_target = parsed
-                            .portfolio_guard_target
-                            .as_ref()
-                            .map(|(s, t)| (s.as_str(), t.as_str()));
-                        if let Err(err) = server_for_cb.send_guarded(
-                            &out_frame,
-                            pm_target,
-                            Some(Arc::clone(&cancel_for_cb)),
-                        ) {
-                            if let Some(req_id) = out_frame.get("id").and_then(Value::as_u64) {
-                                p.pending_turn_req_ids.remove(&req_id);
-                            }
-                            p.awaiting_completion = false;
-                            parsed.events.push(StructuredEvent::TurnCompleted {
-                                turn_id: None,
-                                status: StructuredTurnStatus::Interrupted,
-                                final_text: Some(err.to_string()),
-                                usage: None,
-                            });
-                        }
-                        continue;
-                    }
-                    let _ = server_for_cb.send(&out_frame);
-                }
-                parsed.events
-            };
-            for ev in events {
-                on_event(ev);
-            }
-        }));
-        *listener_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener_id);
+        let listener_id = Self::subscribe_protocol_listener(
+            &lease.server,
+            &protocol,
+            &closed,
+            &cancel_writes,
+            initial_thread_id,
+            on_event,
+        );
 
         Self {
             pool,
@@ -2288,6 +2329,112 @@ impl PooledCodexDriver {
             cancel_writes,
             dedicated: false,
         }
+    }
+
+    fn subscribe_protocol_listener<F>(
+        server: &Arc<SharedCodexServer>,
+        protocol: &Arc<Mutex<CodexProtocol>>,
+        closed: &Arc<AtomicBool>,
+        cancel_writes: &Arc<AtomicBool>,
+        initial_thread_id: Option<String>,
+        on_event: F,
+    ) -> u64
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+    {
+        let listener_id = server.alloc_listener_id();
+        let proto_for_cb = Arc::clone(protocol);
+        let closed_for_cb = Arc::clone(closed);
+        let cancel_for_cb = Arc::clone(cancel_writes);
+        let server_for_cb = Arc::clone(server);
+        let on_event = Arc::new(on_event);
+
+        server.subscribe_with_id(
+            listener_id,
+            initial_thread_id,
+            Arc::new(move |frame| {
+                let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                let (events, rebound_thread) = {
+                    let mut p = proto_for_cb.lock().unwrap_or_else(|e| e.into_inner());
+                    // Synchronize outbound callback frames with `close()` under the
+                    // protocol lock so a Stop racing with `thread/start` completion
+                    // can never transmit a queued `turn/start` after close, while an
+                    // already-submitted early `turn/start` is interrupted with zero gap.
+                    if closed_for_cb.load(Ordering::SeqCst) {
+                        if p.interrupt_on_turn_start {
+                            let Some(val) = frame else {
+                                p.interrupt_on_turn_start = false;
+                                drop(p);
+                                server_for_cb.unsubscribe(listener_id);
+                                return;
+                            };
+                            if let Some((thread_id, turn_id)) = Self::extract_early_turn_id(&p, val)
+                            {
+                                p.interrupt_on_turn_start = false;
+                                let req_id =
+                                    server_for_cb.rpc_id_counter().fetch_add(1, Ordering::Relaxed);
+                                let _ = server_for_cb.send(&json!({
+                                    "id": req_id,
+                                    "method": "turn/interrupt",
+                                    "params": {
+                                        "threadId": thread_id,
+                                        "turnId": turn_id,
+                                    }
+                                }));
+                                drop(p);
+                                server_for_cb.unsubscribe(listener_id);
+                            }
+                        }
+                        return;
+                    }
+                    let prev_tid_epoch = p.thread_id_epoch;
+                    let mut parsed = p.receive(frame, now_ms);
+                    let rebound_thread = if p.thread_id_epoch != prev_tid_epoch {
+                        Some(p.thread_id.clone())
+                    } else {
+                        None
+                    };
+                    for out_frame in parsed.outbound_frames {
+                        let is_prompt_frame = matches!(
+                            out_frame.get("method").and_then(Value::as_str),
+                            Some("turn/start" | "turn/steer")
+                        );
+                        if is_prompt_frame {
+                            let pm_target = parsed
+                                .portfolio_guard_target
+                                .as_ref()
+                                .map(|(s, t)| (s.as_str(), t.as_str()));
+                            if let Err(err) = server_for_cb.send_guarded(
+                                &out_frame,
+                                pm_target,
+                                Some(Arc::clone(&cancel_for_cb)),
+                            ) {
+                                if let Some(req_id) = out_frame.get("id").and_then(Value::as_u64) {
+                                    p.pending_turn_req_ids.remove(&req_id);
+                                }
+                                p.awaiting_completion = false;
+                                parsed.events.push(StructuredEvent::TurnCompleted {
+                                    turn_id: None,
+                                    status: StructuredTurnStatus::Interrupted,
+                                    final_text: Some(err.to_string()),
+                                    usage: None,
+                                });
+                            }
+                            continue;
+                        }
+                        let _ = server_for_cb.send(&out_frame);
+                    }
+                    (parsed.events, rebound_thread)
+                };
+                if let Some(new_tid) = rebound_thread {
+                    server_for_cb.set_listener_thread(listener_id, new_tid);
+                }
+                for ev in events {
+                    on_event(ev);
+                }
+            }),
+        );
+        listener_id
     }
 
     pub fn capabilities_static() -> ProviderCapabilities {
@@ -3616,6 +3763,588 @@ mod tests {
         assert_ne!(
             k_strict_a, k_strict_b,
             "sandboxed Codex server bound to workspace A must never be handed to workspace B"
+        );
+    }
+
+    #[test]
+    fn frame_thread_id_extracts_notification_and_request_threads_without_misrouting_responses() {
+        // Direct params.threadId on notifications and server requests.
+        assert_eq!(
+            frame_thread_id(&json!({
+                "method": "item/agentMessage/delta",
+                "params": { "threadId": "th-1", "itemId": "m1", "delta": "hi" }
+            })),
+            Some("th-1")
+        );
+        assert_eq!(
+            frame_thread_id(&json!({
+                "id": "appr-1",
+                "method": "item/commandExecution/requestApproval",
+                "params": { "threadId": "th-2", "itemId": "cmd-1" }
+            })),
+            Some("th-2")
+        );
+        // Nested params.turn.threadId fallback matching CodexProtocol::parse_frame.
+        assert_eq!(
+            frame_thread_id(&json!({
+                "method": "turn/started",
+                "params": { "turn": { "id": "turn-1", "threadId": "th-3" } }
+            })),
+            Some("th-3")
+        );
+        // Thread-scoped error notification (error is inside params, not top-level).
+        assert_eq!(
+            frame_thread_id(&json!({
+                "method": "error",
+                "params": { "threadId": "th-4", "error": { "message": "rate limit" } }
+            })),
+            Some("th-4")
+        );
+        // Empty threadId must fall back to broadcast rather than routing to "".
+        assert_eq!(
+            frame_thread_id(&json!({
+                "method": "item/agentMessage/delta",
+                "params": { "threadId": "", "turn": { "threadId": "th-5" } }
+            })),
+            None
+        );
+        // Threadless notifications and global server requests return None.
+        assert_eq!(
+            frame_thread_id(&json!({
+                "id": "time-1",
+                "method": "currentTime/read",
+                "params": {}
+            })),
+            None
+        );
+        assert_eq!(
+            frame_thread_id(&json!({
+                "method": "turn/started",
+                "params": { "turn": { "id": "turn-1" } }
+            })),
+            None
+        );
+        // JSON-RPC result and error responses must never route by params.threadId.
+        assert_eq!(
+            frame_thread_id(&json!({
+                "id": 7,
+                "result": { "thread": { "id": "th-7" } }
+            })),
+            None
+        );
+        assert_eq!(
+            frame_thread_id(&json!({
+                "id": 8,
+                "error": { "code": -32600, "message": "boom" },
+                "method": "ignored",
+                "params": { "threadId": "th-8" }
+            })),
+            None
+        );
+    }
+
+    #[test]
+    fn codex_listener_registry_routes_targeted_frames_only_to_owning_tab() {
+        let registry = RpcListenerRegistry::default();
+        let hits: Vec<Arc<AtomicU64>> = (0..16).map(|_| Arc::new(AtomicU64::new(0))).collect();
+
+        for (idx, counter) in hits.iter().enumerate() {
+            let c = Arc::clone(counter);
+            registry.insert(
+                (idx + 1) as u64,
+                Some(format!("th-{idx}")),
+                Arc::new(move |frame| {
+                    if frame.is_some() {
+                        c.fetch_add(1, Ordering::Relaxed);
+                    }
+                }),
+            );
+        }
+
+        // Targeted delta and turn.threadId frames hit ONLY tab 5 and tab 11.
+        registry.dispatch_frame(&json!({
+            "method": "item/agentMessage/delta",
+            "params": { "threadId": "th-5", "itemId": "m1", "delta": "hello" }
+        }));
+        registry.dispatch_frame(&json!({
+            "method": "turn/started",
+            "params": { "turn": { "id": "t-11", "threadId": "th-11" } }
+        }));
+
+        for (idx, counter) in hits.iter().enumerate() {
+            let expected = if idx == 5 || idx == 11 { 1 } else { 0 };
+            assert_eq!(
+                counter.load(Ordering::Relaxed),
+                expected,
+                "tab {idx} received unexpected targeted delivery"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_listener_registry_broadcasts_threadless_frames_and_eof_to_all_tabs() {
+        let registry = RpcListenerRegistry::default();
+        let frame_hits: Vec<Arc<AtomicU64>> = (0..8).map(|_| Arc::new(AtomicU64::new(0))).collect();
+        let eof_hits: Vec<Arc<AtomicU64>> = (0..8).map(|_| Arc::new(AtomicU64::new(0))).collect();
+
+        for idx in 0..8 {
+            let fh = Arc::clone(&frame_hits[idx]);
+            let eh = Arc::clone(&eof_hits[idx]);
+            let tid = if idx < 6 {
+                Some(format!("th-{idx}"))
+            } else {
+                None
+            };
+            registry.insert(
+                (idx + 1) as u64,
+                tid,
+                Arc::new(move |frame| {
+                    if frame.is_some() {
+                        fh.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        eh.fetch_add(1, Ordering::Relaxed);
+                    }
+                }),
+            );
+        }
+
+        // Global request, JSON-RPC response, and JSON-RPC error all reach every active tab.
+        registry.dispatch_frame(&json!({ "id": "t1", "method": "currentTime/read", "params": {} }));
+        registry.dispatch_frame(&json!({ "id": 9, "result": { "turn": { "id": "turn-9" } } }));
+        registry.dispatch_frame(&json!({ "id": 10, "error": { "message": "failed" } }));
+
+        for (idx, counter) in frame_hits.iter().enumerate() {
+            assert_eq!(counter.load(Ordering::Relaxed), 3, "tab {idx} missed broadcast frame");
+        }
+
+        // EOF wakes every tab once and drains the registry cleanly.
+        registry.dispatch_eof();
+        for (idx, counter) in eof_hits.iter().enumerate() {
+            assert_eq!(counter.load(Ordering::Relaxed), 1, "tab {idx} missed EOF");
+        }
+        let table = registry.table.lock().unwrap();
+        assert!(table.entries.is_empty());
+        assert!(table.by_thread.is_empty());
+        assert!(table.unbound.is_empty());
+    }
+
+    #[test]
+    fn codex_listener_registry_delivers_unknown_threads_to_unbound_tabs_and_rebinds_without_leaks() {
+        let registry = Arc::new(RpcListenerRegistry::default());
+        let bound_hits = Arc::new(AtomicU64::new(0));
+        let unbound_hits = Arc::new(AtomicU64::new(0));
+
+        let bh = Arc::clone(&bound_hits);
+        registry.insert(
+            1,
+            Some("th-bound".into()),
+            Arc::new(move |frame| {
+                if frame.is_some() {
+                    bh.fetch_add(1, Ordering::Relaxed);
+                }
+            }),
+        );
+
+        let uh = Arc::clone(&unbound_hits);
+        registry.insert(
+            2,
+            None,
+            Arc::new(move |frame| {
+                if frame.is_some() {
+                    uh.fetch_add(1, Ordering::Relaxed);
+                }
+            }),
+        );
+
+        // Unknown threadId reaches the unbound tab without waking unrelated bound tabs.
+        registry.dispatch_frame(&json!({
+            "method": "thread/started",
+            "params": { "threadId": "th-brand-new" }
+        }));
+        assert_eq!(bound_hits.load(Ordering::Relaxed), 0);
+        assert_eq!(unbound_hits.load(Ordering::Relaxed), 1);
+
+        // Binding tab 2 to "th-brand-new" removes it from unbound and indexes it under by_thread.
+        registry.set_thread(2, Some("th-brand-new".into()));
+        {
+            let table = registry.table.lock().unwrap();
+            assert!(table.unbound.is_empty());
+            assert_eq!(table.by_thread.get("th-brand-new").map(Vec::as_slice), Some(&[2][..]));
+        }
+
+        // Rebinding tab 2 from "th-brand-new" -> None -> "th-fresh" prunes the old key cleanly.
+        registry.set_thread(2, None);
+        {
+            let table = registry.table.lock().unwrap();
+            assert!(!table.by_thread.contains_key("th-brand-new"));
+            assert_eq!(table.unbound, vec![2]);
+        }
+        registry.set_thread(2, Some("th-fresh".into()));
+        {
+            let table = registry.table.lock().unwrap();
+            assert!(table.unbound.is_empty());
+            assert!(!table.by_thread.contains_key("th-brand-new"));
+            assert_eq!(table.by_thread.get("th-fresh").map(Vec::as_slice), Some(&[2][..]));
+        }
+
+        registry.dispatch_frame(&json!({
+            "method": "item/agentMessage/delta",
+            "params": { "threadId": "th-fresh", "itemId": "m1", "delta": "ok" }
+        }));
+        assert_eq!(bound_hits.load(Ordering::Relaxed), 0);
+        assert_eq!(unbound_hits.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn codex_listener_registry_handles_shared_thread_reentrant_churn_and_protocol_rebind() {
+        let registry = Arc::new(RpcListenerRegistry::default());
+        let shared_ids = Arc::new(AtomicU64::new(2));
+
+        // Two listeners temporarily observing the same threadId (e.g. closing tab awaiting
+        // early turn/interrupt + new tab attached to the same thread).
+        let tab_a_hits = Arc::new(AtomicU64::new(0));
+        let tab_b_hits = Arc::new(AtomicU64::new(0));
+        let reg_for_a = Arc::clone(&registry);
+        let ah = Arc::clone(&tab_a_hits);
+        registry.insert(
+            10,
+            Some("th-shared".into()),
+            Arc::new(move |frame| {
+                if frame.is_some() {
+                    ah.fetch_add(1, Ordering::Relaxed);
+                    // Re-entrant self-unsubscribe from inside dispatch must never deadlock.
+                    reg_for_a.remove(10);
+                }
+            }),
+        );
+        let bh = Arc::clone(&tab_b_hits);
+        registry.insert(
+            11,
+            Some("th-shared".into()),
+            Arc::new(move |frame| {
+                if frame.is_some() {
+                    bh.fetch_add(1, Ordering::Relaxed);
+                }
+            }),
+        );
+
+        let delta = json!({
+            "method": "item/agentMessage/delta",
+            "params": { "threadId": "th-shared", "itemId": "m1", "delta": "x" }
+        });
+        registry.dispatch_frame(&delta);
+        assert_eq!(tab_a_hits.load(Ordering::Relaxed), 1);
+        assert_eq!(tab_b_hits.load(Ordering::Relaxed), 1);
+
+        // After tab 10 self-unsubscribed, tab 11 continues receiving frames for th-shared.
+        registry.dispatch_frame(&delta);
+        assert_eq!(tab_a_hits.load(Ordering::Relaxed), 1);
+        assert_eq!(tab_b_hits.load(Ordering::Relaxed), 2);
+        registry.remove(11);
+        assert!(!registry.table.lock().unwrap().by_thread.contains_key("th-shared"));
+
+        // Full protocol rebind cycle: corrupt resume -> fresh thread -> targeted delta delivery,
+        // while an unrelated tab on th-other receives zero targeted deltas from this tab.
+        let mut cfg_rebind = identity_cfg("s1", "rebind", "tok", "20010", "/tmp");
+        cfg_rebind.provider_session_id = Some("th-corrupt".into());
+        let mut proto_rebind =
+            CodexProtocol::with_id_counter(&cfg_rebind, Some(Arc::clone(&shared_ids)));
+        proto_rebind.initialized = true;
+        let open_req = proto_rebind.build_open_thread(None);
+        let open_req_id = open_req["id"].as_u64().unwrap();
+        let proto_rebind = Arc::new(Mutex::new(proto_rebind));
+        let rebind_deltas = Arc::new(AtomicU64::new(0));
+
+        let mut cfg_other = identity_cfg("s1", "other", "tok", "20010", "/tmp");
+        cfg_other.provider_session_id = Some("th-other".into());
+        let mut proto_other =
+            CodexProtocol::with_id_counter(&cfg_other, Some(Arc::clone(&shared_ids)));
+        proto_other.initialized = true;
+        let proto_other = Arc::new(Mutex::new(proto_other));
+        let other_calls = Arc::new(AtomicU64::new(0));
+
+        let reg_cb = Arc::clone(&registry);
+        let pr_cb = Arc::clone(&proto_rebind);
+        let rd_cb = Arc::clone(&rebind_deltas);
+        registry.insert(
+            20,
+            Some("th-corrupt".into()),
+            Arc::new(move |frame| {
+                let rebound = {
+                    let mut p = pr_cb.lock().unwrap();
+                    let epoch = p.thread_id_epoch;
+                    let parsed = p.receive(frame, 100);
+                    for ev in parsed.events {
+                        if matches!(ev, StructuredEvent::TokenDelta { .. }) {
+                            rd_cb.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    (p.thread_id_epoch != epoch).then(|| p.thread_id.clone())
+                };
+                if let Some(new_tid) = rebound {
+                    reg_cb.set_thread(20, new_tid);
+                }
+            }),
+        );
+
+        let po_cb = Arc::clone(&proto_other);
+        let oc_cb = Arc::clone(&other_calls);
+        registry.insert(
+            21,
+            Some("th-other".into()),
+            Arc::new(move |frame| {
+                oc_cb.fetch_add(1, Ordering::Relaxed);
+                let _ = po_cb.lock().unwrap().receive(frame, 100);
+            }),
+        );
+
+        // 1) Corrupt thread resume error clears binding and starts fresh thread request.
+        registry.dispatch_frame(&json!({
+            "id": open_req_id,
+            "error": { "message": "Thread not found: th-corrupt" }
+        }));
+        let fresh_req_id = proto_rebind.lock().unwrap().pending_thread_req_id.unwrap();
+        assert!(!registry.table.lock().unwrap().by_thread.contains_key("th-corrupt"));
+        assert_eq!(registry.table.lock().unwrap().unbound, vec![20]);
+
+        // 2) Fresh thread/start response binds tab 20 to th-fresh.
+        registry.dispatch_frame(&json!({
+            "id": fresh_req_id,
+            "result": { "thread": { "id": "th-fresh" } }
+        }));
+        assert_eq!(
+            registry.table.lock().unwrap().by_thread.get("th-fresh").map(Vec::as_slice),
+            Some(&[20][..])
+        );
+
+        // 3) Targeted deltas for th-fresh go ONLY to tab 20; tab 21 is never called.
+        other_calls.store(0, Ordering::Relaxed);
+        for _ in 0..50 {
+            registry.dispatch_frame(&json!({
+                "method": "item/agentMessage/delta",
+                "params": { "threadId": "th-fresh", "itemId": "m1", "delta": "hi" }
+            }));
+        }
+        assert_eq!(rebind_deltas.load(Ordering::Relaxed), 50);
+        assert_eq!(other_calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn codex_listener_registry_survives_rapid_bind_rebind_and_unsubscribe_churn() {
+        let registry = Arc::new(RpcListenerRegistry::default());
+        let active_eof = Arc::new(AtomicU64::new(0));
+        let total_hits = Arc::new(AtomicU64::new(0));
+        for i in 0..32u64 {
+            let eof_c = Arc::clone(&active_eof);
+            let h_c = Arc::clone(&total_hits);
+            registry.insert(
+                i + 1,
+                Some(format!("th-{i}")),
+                Arc::new(move |frame| {
+                    if frame.is_some() {
+                        h_c.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        eof_c.fetch_add(1, Ordering::Relaxed);
+                    }
+                }),
+            );
+        }
+        let unbound_eof = Arc::clone(&active_eof);
+        let unbound_hits = Arc::new(AtomicU64::new(0));
+        let uh_c = Arc::clone(&unbound_hits);
+        registry.insert(
+            1000,
+            None,
+            Arc::new(move |frame| {
+                if frame.is_some() {
+                    uh_c.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    unbound_eof.fetch_add(1, Ordering::Relaxed);
+                }
+            }),
+        );
+
+        for step in 0..1_000usize {
+            let tid = format!("th-{}", step % 32);
+            registry.dispatch_frame(&json!({
+                "method": "item/agentMessage/delta",
+                "params": { "threadId": tid, "itemId": "m", "delta": "d" }
+            }));
+            if step % 25 == 0 {
+                let transient_id = 2000 + step as u64;
+                let h = Arc::clone(&total_hits);
+                registry.insert(
+                    transient_id,
+                    None,
+                    Arc::new(move |f| {
+                        if f.is_some() {
+                            h.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }),
+                );
+                registry.set_thread(transient_id, Some(format!("th-churn-{step}")));
+                registry.dispatch_frame(&json!({
+                    "method": "item/agentMessage/delta",
+                    "params": { "threadId": format!("th-churn-{step}"), "itemId": "m", "delta": "c" }
+                }));
+                registry.set_thread(transient_id, Some(format!("th-rebound-{step}")));
+                registry.dispatch_frame(&json!({
+                    "method": "item/agentMessage/delta",
+                    "params": { "threadId": format!("th-rebound-{step}"), "itemId": "m", "delta": "r" }
+                }));
+                registry.remove(transient_id);
+            }
+        }
+
+        {
+            let table = registry.table.lock().unwrap();
+            assert_eq!(table.entries.len(), 33);
+            assert_eq!(table.by_thread.len(), 32);
+            assert_eq!(table.unbound, vec![1000]);
+        }
+
+        registry.dispatch_eof();
+        assert_eq!(active_eof.load(Ordering::Relaxed), 33);
+        assert_eq!(unbound_hits.load(Ordering::Relaxed), 0);
+        assert_eq!(total_hits.load(Ordering::Relaxed), 1_080);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pooled_codex_driver_routes_rebound_threads_and_wakes_active_turn_on_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        // Minimal POSIX shell stand-in for `codex app-server`:
+        // 1) answers initialize (id=1)
+        // 2) refuses tab1's thread/resume (id=2) so tab1 falls back to thread/start (id=3 -> th-fresh)
+        // 3) answers tab2's thread/start (id=4 -> th-two)
+        // 4) on tab2's turn/start (id=5), streams deltas for both threads then exits (EOF)
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"id":1,"result":{}}'
+      ;;
+    *'"method":"thread/resume"'*)
+      printf '%s\n' '{"id":2,"error":{"message":"Thread not found: th-corrupt"}}'
+      ;;
+    *'"id":3'*'"method":"thread/start"'*)
+      printf '%s\n' '{"id":3,"result":{"thread":{"id":"th-fresh"}}}'
+      ;;
+    *'"id":4'*'"method":"thread/start"'*)
+      printf '%s\n' '{"id":4,"result":{"thread":{"id":"th-two"}}}'
+      ;;
+    *'"method":"turn/start"'*)
+      printf '%s\n' '{"method":"turn/started","params":{"threadId":"th-two","turn":{"id":"turn-2"}}}'
+      printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"th-fresh","itemId":"m1","delta":"only-tab-1"}}'
+      printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"th-two","itemId":"m2","delta":"only-tab-2"}}'
+      exit 0
+      ;;
+  esac
+done
+"#;
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script]);
+        let server = Arc::new(
+            SharedCodexServer::spawn_with_command_for_cwd(dir.path(), cmd).unwrap(),
+        );
+        let pool = Arc::new(CodexServerPool::<SharedCodexServer>::new(
+            4,
+            Duration::from_secs(60),
+        ));
+
+        let mut cfg1 = identity_cfg("s1", "t1", "tok", "20010", "/tmp");
+        cfg1.cwd = dir.path().to_path_buf();
+        cfg1.provider_session_id = Some("th-corrupt".into());
+        let key = CodexPoolKey::from_config(&cfg1);
+
+        let lease1 = PoolLease {
+            key: key.clone(),
+            server_id: 1,
+            server: Arc::clone(&server),
+            reused: false,
+        };
+        let tab1_events = Arc::new(Mutex::new(Vec::<StructuredEvent>::new()));
+        let t1e = Arc::clone(&tab1_events);
+        let driver1 = PooledCodexDriver::attach_lease(
+            Arc::clone(&pool),
+            lease1,
+            &cfg1,
+            move |ev| t1e.lock().unwrap().push(ev),
+            false,
+        )
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while driver1.provider_session_id().as_deref() != Some("th-fresh") {
+            assert!(Instant::now() < deadline, "tab1 did not rebind to th-fresh");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let mut cfg2 = cfg1.clone();
+        cfg2.tab_id = "t2".into();
+        cfg2.provider_session_id = None;
+        let lease2 = PoolLease {
+            key,
+            server_id: 1,
+            server: Arc::clone(&server),
+            reused: true,
+        };
+        let tab2_events = Arc::new(Mutex::new(Vec::<StructuredEvent>::new()));
+        let t2e = Arc::clone(&tab2_events);
+        let driver2 = PooledCodexDriver::attach_lease(
+            Arc::clone(&pool),
+            lease2,
+            &cfg2,
+            move |ev| t2e.lock().unwrap().push(ev),
+            false,
+        )
+        .unwrap();
+
+        while driver2.provider_session_id().as_deref() != Some("th-two") {
+            assert!(Instant::now() < deadline, "tab2 did not bind to th-two");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        {
+            let table = server.listeners.table.lock().unwrap();
+            assert!(!table.by_thread.contains_key("th-corrupt"));
+            assert!(table.by_thread.contains_key("th-fresh"));
+            assert!(table.by_thread.contains_key("th-two"));
+            assert!(table.unbound.is_empty());
+        }
+
+        driver2.send_prompt("hello").unwrap();
+
+        while !tab2_events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| matches!(ev, StructuredEvent::TurnFailed { .. }))
+        {
+            assert!(Instant::now() < deadline, "tab2 did not observe EOF TurnFailed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let e1 = tab1_events.lock().unwrap().clone();
+        let e2 = tab2_events.lock().unwrap().clone();
+        assert!(
+            e1.iter().any(|ev| matches!(ev, StructuredEvent::TokenDelta { text, .. } if text == "only-tab-1")),
+            "tab1 missed th-fresh delta: {e1:?}"
+        );
+        assert!(
+            !e1.iter().any(|ev| matches!(ev, StructuredEvent::TokenDelta { text, .. } if text == "only-tab-2")),
+            "tab1 received tab2 delta: {e1:?}"
+        );
+        assert!(
+            !e1.iter().any(|ev| matches!(ev, StructuredEvent::TurnFailed { .. })),
+            "idle tab1 should not fail on EOF: {e1:?}"
+        );
+        assert!(
+            e2.iter().any(|ev| matches!(ev, StructuredEvent::TokenDelta { text, .. } if text == "only-tab-2")),
+            "tab2 missed th-two delta: {e2:?}"
+        );
+        assert!(
+            !e2.iter().any(|ev| matches!(ev, StructuredEvent::TokenDelta { text, .. } if text == "only-tab-1")),
+            "tab2 received tab1 delta: {e2:?}"
         );
     }
 }

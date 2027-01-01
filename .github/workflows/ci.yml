@@ -4,19 +4,27 @@ name: CI
 # pull_request events). Every push to main selects only the jobs whose areas
 # changed via `macos-rust-changes`, while nightly and manual runs run everything.
 #
-# Key speedups over the previous ~95 min pipeline:
-# - Zero CI runs on pull requests (all PR triggers removed across workflows).
-# - CARGO_PROFILE_DEV_OPT_LEVEL=0 and CARGO_PROFILE_{DEV,TEST}_DEBUG=0 cut Rust
-#   compile/link time ~40-50% and eliminate 7 GB macOS runner swap thrashing.
-# - `linux-rust-build` compiles the library test binary once into a nextest
-#   archive; `linux-rust-tests` (4 shards + Secret Service keyring) runs from
-#   that archive with zero recompilation (saving ~40 min of duplicate builds).
+# Key speedups:
+# - Fast PR feedback runs in `.github/workflows/pr-ci.yml` (read-only caches,
+#   diff-selected Vitest + incremental tsc on ubuntu-24.04-arm). This workflow
+#   gates main pushes, nightly schedules, and manual dispatches.
+# - CARGO_INCREMENTAL=0, CARGO_PROFILE_DEV_OPT_LEVEL=0, and
+#   CARGO_PROFILE_{DEV,TEST}_DEBUG=0 cut Rust compile/link time and peak RAM.
+# - `linux-rust-build` and `serve-tests-build` compile test binaries ONCE into
+#   nextest archives; sharded test runners execute with zero recompilation.
+# - `clang` + `lld` fast linker across all hosted Linux Rust build jobs.
+# - `ubuntu-24.04-arm` for pure JS/TS/Python/gate jobs (faster multi-core CPU,
+#   separate runner pool, zero x64 queue pressure) and blobless `filter: blob:none`
+#   selector checkout.
+# - Incremental `tsc --noEmit --incremental` with main-persisted `.tsbuildinfo`
+#   cuts TypeScript checking from ~69s to ~6-10s warm.
+# - Tiny 1-second Linux checks folded into `frontend` (eliminating 2 VM setups).
 # - `macos-native` uses cargo-nextest (parallel processes, no temp_home mutex
 #   serialization), a single clippy pass, a stand-in dist/, and runs macOS
 #   platform filters on push (full macOS suite under nextest on nightly/manual).
 # - `desktop-platforms` (Windows) runs compile check + combined Windows-native
 #   tests + PowerShell render tests on push (full Windows suite nightly/manual).
-# - Explicit main-scoped pnpm store and Playwright WebKit caches cut setup time.
+# - Explicit main-scoped pnpm store, pip, tsc, and Playwright WebKit caches.
 
 on:
   push:
@@ -37,8 +45,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # Unoptimised, debuginfo-free CI builds cut Rust compile/link time and RAM
-  # dramatically (especially on 7 GB macOS runners) without changing behaviour.
+  # Unoptimised, debuginfo-free, non-incremental CI builds cut Rust compile/link
+  # time and peak RAM dramatically (especially on 7 GB macOS and 16 GB Linux
+  # runners) without changing behaviour: CI cleans this crate before caching.
+  CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_OPT_LEVEL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
@@ -48,7 +58,7 @@ env:
 
 jobs:
   macos-rust-changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
       required: ${{ steps.select.outputs.required }}
@@ -62,6 +72,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       # On push to main, select only the areas touched by the pushed commit range
       # (falling back to --all on force-push / unreachable base). Nightly and
       # manual runs always run everything.
@@ -85,32 +96,20 @@ jobs:
           PUSH_HEAD: ${{ github.sha }}
         run: python3 -I scripts/machine-e2e/relevant.py
 
-  legacy-runtime-probe:
-    strategy:
-      matrix:
-        os: [ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-      - name: Test legacy AppImage diagnostic
-        run: python3 scripts/linux-runtime-probe.test.py
-
-  # Never skipped: policy tests and icon checks always run; tsc + vite build run
-  # when the frontend changed. This is the one place `tsc` runs.
+  # Never skipped: policy tests, icon checks, and tiny Linux Python/script checks
+  # always run here (folded in to avoid separate VM allocations); incremental tsc
+  # + vite build run when the frontend changed. This is the one place `tsc` runs.
   frontend:
     needs: macos-rust-changes
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
+      - name: Note when the job started
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          filter: blob:none
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -118,11 +117,28 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
-      - name: Verify the CI policy
+      - name: Restore pip cache
+        id: pip-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip
+          key: ci-v1-pip-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-Pillow-11.1.0-PyYAML-6.0.2
+          restore-keys: |
+            ci-v1-pip-main-${{ runner.os }}-${{ runner.arch }}-Pillow-11.1.0-PyYAML-6.0.2
+      - name: Verify the CI policy and Linux diagnostic scripts
         run: |
-          python3 -m pip install Pillow==11.1.0 PyYAML==6.0.2
+          python3 -m pip install --quiet Pillow==11.1.0 PyYAML==6.0.2
           python3 -m unittest discover -s infra/ci-runners -p 'test_*.py'
           python3 -m unittest discover -s scripts/release -p 'test_desktop_feed.py'
+          python3 scripts/linux-runtime-probe.test.py
+          python3 native/computer-use-linux/runtime_render_test.py
+          python3 native/computer-use-linux/launcher_test.py
+      - name: Save pip cache
+        if: ${{ steps.pip-cache.outputs.cache-hit != 'true' && env.CI_CACHE_SCOPE == 'main' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ steps.pip-cache.outputs.cache-primary-key }}
       - name: Locate pnpm store
         id: pnpm-store
         run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
@@ -136,34 +152,59 @@ jobs:
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Save pnpm store cache
         if: ${{ !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.pnpm-store.outputs.dir }}
           key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
-      - name: Verify portable source icons
-        run: python3 scripts/test_icons.py
+      - name: Verify portable source icons and off-macOS helper no-op
+        run: |
+          python3 scripts/test_icons.py
+          pnpm build:computer-macos
+      - name: Restore TypeScript incremental cache
+        if: needs.macos-rust-changes.outputs.frontend == 'true'
+        id: tsc-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/terminalx-tsc
+          key: ci-v1-tsc-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tsconfig.json', 'tsconfig.node.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            ci-v1-tsc-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tsconfig.json', 'tsconfig.node.json', 'pnpm-lock.yaml') }}-
+            ci-v1-tsc-main-${{ runner.os }}-${{ runner.arch }}-
       - name: tsc
         if: needs.macos-rust-changes.outputs.frontend == 'true'
-        run: pnpm exec tsc --noEmit
+        run: |
+          mkdir -p ~/.cache/terminalx-tsc
+          pnpm exec tsc --noEmit --incremental --tsBuildInfoFile ~/.cache/terminalx-tsc/tsconfig.tsbuildinfo
+      - name: Save TypeScript incremental cache
+        if: ${{ needs.macos-rust-changes.outputs.frontend == 'true' && env.CI_CACHE_SCOPE == 'main' && steps.tsc-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/terminalx-tsc
+          key: ${{ steps.tsc-cache.outputs.cache-primary-key }}
       - name: Lint type scale
         if: needs.macos-rust-changes.outputs.frontend == 'true'
         run: pnpm lint:type-scale
       - name: Build the frontend
         if: needs.macos-rust-changes.outputs.frontend == 'true'
         run: pnpm exec vite build
+      - name: Check warm-cache duration budget
+        env:
+          WARM: ${{ endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) && (needs.macos-rust-changes.outputs.frontend != 'true' || steps.tsc-cache.outputs.cache-matched-key != '') }}
+        run: python3 infra/ci-runners/check_budget.py --job "frontend" --started "$JOB_STARTED" --budget 210 --warm "$WARM"
 
   phone-app:
     needs: macos-rust-changes
     if: needs.macos-rust-changes.outputs.phone == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          filter: blob:none
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -180,9 +221,26 @@ jobs:
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Restore TypeScript incremental cache (phone app)
+        id: tsc-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/terminalx-tsc-mobile
+          key: ci-v1-tsc-mobile-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/tsconfig.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            ci-v1-tsc-mobile-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/tsconfig.json', 'pnpm-lock.yaml') }}-
+            ci-v1-tsc-mobile-main-${{ runner.os }}-${{ runner.arch }}-
       - name: tsc (phone app)
-        run: pnpm --dir mobile exec tsc --noEmit
+        run: |
+          mkdir -p ~/.cache/terminalx-tsc-mobile
+          pnpm --dir mobile exec tsc --noEmit --incremental --tsBuildInfoFile ~/.cache/terminalx-tsc-mobile/tsconfig.tsbuildinfo
+      - name: Save TypeScript incremental cache (phone app)
+        if: ${{ env.CI_CACHE_SCOPE == 'main' && steps.tsc-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/terminalx-tsc-mobile
+          key: ${{ steps.tsc-cache.outputs.cache-primary-key }}
       - name: vitest (phone app)
         run: pnpm --dir mobile test
 
@@ -193,12 +251,13 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          filter: blob:none
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -215,7 +274,7 @@ jobs:
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Install shells used by the tests
         run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y zsh && command -v zsh
       - name: vitest
@@ -242,6 +301,7 @@ jobs:
         id: pnpm-store
         run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
       - name: Restore pnpm store cache
+        id: pnpm-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.pnpm-store.outputs.dir }}
@@ -250,7 +310,13 @@ jobs:
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Save pnpm store cache
+        if: ${{ matrix.part == 1 && !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
       - name: Build the frontend
         run: pnpm exec vite build
       - name: Restore Playwright WebKit cache
@@ -265,7 +331,7 @@ jobs:
         timeout-minutes: 10
         run: sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
       - name: Save Playwright WebKit cache
-        if: ${{ matrix.part == 1 && steps.pw-cache.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.part == 1 && env.CI_CACHE_SCOPE == 'main' && steps.pw-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ms-playwright
@@ -286,7 +352,7 @@ jobs:
   webkit-layout:
     if: always()
     needs: [macos-rust-changes, webkit-layout-linux]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - name: Require every Linux part to succeed
@@ -340,7 +406,7 @@ jobs:
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Save pnpm store cache
         if: ${{ !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -360,7 +426,7 @@ jobs:
       - name: Install WebKit for the layout checks
         run: pnpm exec playwright install webkit
       - name: Save Playwright WebKit cache
-        if: ${{ steps.pw-cache.outputs.cache-hit != 'true' }}
+        if: ${{ env.CI_CACHE_SCOPE == 'main' && steps.pw-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/Library/Caches/ms-playwright
@@ -406,10 +472,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v7-linux-rust-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v8-linux-rust-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v7-linux-rust-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v7-linux-rust-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v8-linux-rust-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v8-linux-rust-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: clippy
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
@@ -470,10 +536,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v7-linux-rust-tests-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v8-linux-rust-tests-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v8-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v8-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       # One rustc compiles the whole library with its tests and needs about
       # 15 GB, on a runner with 16 GB and 3 GB of swap. Without more it is
       # killed or runs into the time limit, and the library's tests are skipped.
@@ -556,7 +622,11 @@ jobs:
         if: matrix.part == 1
         working-directory: src-tauri
         timeout-minutes: 5
-        run: mkdir -p "$RUNNER_TEMP/nextest-keyring" && dbus-run-session -- sh -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo nextest run --archive-file "$RUNNER_TEMP/raccoon-lib-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/nextest-keyring" --extract-overwrite --profile ci --run-ignored only keychain::linux_store_tests'
+        run: |
+          junit="$RUNNER_TEMP/nextest-run/target/nextest/ci/junit.xml"
+          if [ -f "$junit" ]; then cp "$junit" "$RUNNER_TEMP/shard1-junit.xml"; fi
+          trap 'if [ -f "$RUNNER_TEMP/shard1-junit.xml" ]; then mv "$RUNNER_TEMP/shard1-junit.xml" "$junit"; fi' EXIT
+          dbus-run-session -- sh -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo nextest run --cargo-metadata "$RUNNER_TEMP/nextest-run/target/nextest/cargo-metadata.json" --binaries-metadata "$RUNNER_TEMP/nextest-run/target/nextest/binaries-metadata.json" --target-dir-remap "$RUNNER_TEMP/nextest-run/target" --workspace-remap . --profile ci --run-ignored only keychain::linux_store_tests'
       - name: Name the flaky and leaky tests in the summary
         if: ${{ !cancelled() }}
         run: |
@@ -610,10 +680,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v7-linux-rust-tests-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v8-${{ matrix.part == 'local-ui' && 'headless-serve' || 'linux-rust-tests' }}-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v8-${{ matrix.part == 'local-ui' && 'headless-serve' || 'linux-rust-tests' }}-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v8-${{ matrix.part == 'local-ui' && 'headless-serve' || 'linux-rust-tests' }}-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Build the other test binaries
         id: build
         if: matrix.part == 'binaries'
@@ -664,7 +734,7 @@ jobs:
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Save pnpm store cache
         if: ${{ !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -674,13 +744,31 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
+      - name: Restore pip cache
+        id: pip-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/Library/Caches/pip
+          key: ci-v1-pip-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-Pillow-11.1.0
+          restore-keys: |
+            ci-v1-pip-main-${{ runner.os }}-${{ runner.arch }}-Pillow-11.1.0
       - name: Verify source and compiled app icons
         run: |
-          python3 -m pip install Pillow==11.1.0
+          python3 -m pip install --quiet Pillow==11.1.0
           python3 scripts/test_icons.py
           python3 scripts/test_packaged_icons.py
           python3 scripts/test_compiled_icons.py
+      - name: Save pip cache
+        if: ${{ steps.pip-cache.outputs.cache-hit != 'true' && env.CI_CACHE_SCOPE == 'main' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/Library/Caches/pip
+          key: ${{ steps.pip-cache.outputs.cache-primary-key }}
       - name: Install ripgrep for the Rust security tests
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
         run: brew install ripgrep
       - name: Stand in for the frontend build
         run: mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
@@ -710,15 +798,35 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v7-macos-native-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v8-macos-native-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v7-macos-native-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v7-macos-native-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v8-macos-native-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v8-macos-native-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+      - name: Show the Swift toolchain
+        id: swift-toolchain
+        run: |
+          swift --version
+          echo "swift=$(swift --version | head -n 1 | tr -c '[:alnum:].\n' '-')" >> "$GITHUB_OUTPUT"
+      - name: Restore Swift build cache
+        id: swift-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: native/computer-use-macos/.build
+          key: ci-v1-swift-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.swift }}-${{ hashFiles('native/computer-use-macos/**', '!native/computer-use-macos/.build/**', '!native/computer-use-macos/.swiftpm/**') }}
+          restore-keys: |
+            ci-v1-swift-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.swift }}-${{ hashFiles('native/computer-use-macos/**', '!native/computer-use-macos/.build/**', '!native/computer-use-macos/.swiftpm/**') }}
+            ci-v1-swift-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.swift }}-
       - name: swift test (computer-use helper)
         run: swift test --package-path native/computer-use-macos
       - name: build the computer-use helper app
         id: helper
         run: node scripts/build-computer-macos.mjs
+      - name: Save Swift build cache
+        if: ${{ env.CI_CACHE_SCOPE == 'main' && steps.swift-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: native/computer-use-macos/.build
+          key: ${{ steps.swift-cache.outputs.cache-primary-key }}
       # A 7 GB macOS runner swaps heavily if `clippy --all-targets` compiles
       # `raccoon` lib and `raccoon` test in parallel. On push, check `--lib`
       # alone (one compiler, zero swap; `linux-rust` checks `--all-targets`).
@@ -790,10 +898,16 @@ jobs:
     if: needs.macos-rust-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          filter: blob:none
+      - name: Install fast linker for serve build
+        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y clang lld
       - name: Show the Rust toolchain
         id: toolchain
         run: |
@@ -808,10 +922,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v7-headless-serve-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v8-headless-serve-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v7-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v7-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v8-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v8-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Build terminalx-serve
         id: build
         working-directory: src-tauri/serve
@@ -827,6 +941,9 @@ jobs:
       - name: CLI issue starts in the shipped runtime (#786)
         working-directory: src-tauri/serve
         run: cargo test --locked --features local-ui --test local_issue_start
+      - name: cargo test (the serve test binaries without libtest's harness)
+        working-directory: src-tauri/serve
+        run: cargo test --locked --test local_supervisor
       - name: Self-test (start, shell PTY, clean exit)
         working-directory: src-tauri/serve
         run: ../target/debug/terminalx-serve --data-dir "$RUNNER_TEMP/serve" --project-root "$GITHUB_WORKSPACE" --runtime-kind cloud-workspace --self-test
@@ -850,25 +967,27 @@ jobs:
             src-tauri/target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-  serve-tests:
+  # Compiles terminalx-serve and all serve integration test binaries ONCE into a
+  # cargo-nextest archive so both serve-tests shards execute with zero compilation.
+  serve-tests-build:
     needs: macos-rust-changes
     if: needs.macos-rust-changes.outputs.rust == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Install the tools the tests run
-        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y zsh ripgrep
+          filter: blob:none
+      - name: Install fast linker for serve tests build
+        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y clang lld
       - name: Show the Rust toolchain
         id: toolchain
         run: |
-          rustup show && cargo --version && command -v rg && command -v zsh
+          rustup show && cargo --version
           echo "rustc=$(rustc --version | tr -c '[:alnum:].\n' '-')" >> "$GITHUB_OUTPUT"
       - name: Install cargo-nextest
         env:
@@ -888,14 +1007,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v7-headless-serve-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v8-headless-serve-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v7-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v7-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
-      - name: Build the runtime the tests start
-        working-directory: src-tauri/serve
-        run: cargo build --locked --bin terminalx-serve
-      - name: cargo nextest (every serve test binary without a job of its own, this part of two)
+            ci-v8-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v8-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+      - name: Archive the serve test binaries and runtime
         working-directory: src-tauri/serve
         run: |
           set -o pipefail
@@ -908,11 +1024,54 @@ jobs:
               *) tests+=(--test "$name") ;;
             esac
           done
-          cargo nextest run --locked --profile ci --bins "${tests[@]}" --partition count:${{ matrix.part }}/2 2>&1 | tee "$RUNNER_TEMP/nextest.log"
-      - name: cargo test (the serve test binaries without libtest's harness)
-        if: ${{ !cancelled() && matrix.part == 1 }}
-        working-directory: src-tauri/serve
-        run: cargo test --locked --test local_supervisor
+          cargo nextest archive --locked --bins "${tests[@]}" --archive-file "$RUNNER_TEMP/serve-tests.tar.zst"
+      - name: Upload the prebuilt serve test archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-serve-tests
+          path: ${{ runner.temp }}/serve-tests.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+  serve-tests:
+    needs: [macos-rust-changes, serve-tests-build]
+    if: needs.macos-rust-changes.outputs.rust == 'true' && needs.serve-tests-build.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          filter: blob:none
+      - name: Install the tools the tests run
+        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y zsh ripgrep
+      - name: Verify security test tools
+        run: command -v rg && command -v zsh
+      - name: Install cargo-nextest
+        env:
+          NEXTEST_VERSION: "0.9.152"
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/nextest.tar.gz" "https://get.nexte.st/$NEXTEST_VERSION/x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          cargo nextest --version
+      - name: Download the prebuilt serve test archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-serve-tests
+          path: ${{ runner.temp }}
+      - name: cargo nextest (every serve test binary without a job of its own, this part of two)
+        working-directory: src-tauri
+        run: |
+          set -o pipefail
+          # Extract into `src-tauri` itself so `target/debug/terminalx-serve`
+          # lands at the exact compile-time `env!("CARGO_BIN_EXE_terminalx-serve")` path.
+          cargo nextest run --archive-file "$RUNNER_TEMP/serve-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --profile ci --partition count:${{ matrix.part }}/2 2>&1 | tee "$RUNNER_TEMP/nextest.log"
       - name: Name the flaky and leaky tests in the summary
         if: ${{ !cancelled() }}
         run: |
@@ -959,10 +1118,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v7-machine-compat-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v8-machine-compat-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v7-machine-compat-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v7-machine-compat-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v8-machine-compat-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v8-machine-compat-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Fetch and verify the previous two released runtimes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -999,12 +1158,17 @@ jobs:
     timeout-minutes: 25
     env:
       TERMINALX_E2E_REQUIRE_LINUX: "1"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - name: Note when the job started
         run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          filter: blob:none
+      - name: Install fast linker for machines-e2e
+        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y clang lld
       - name: Show the Rust toolchain
         id: toolchain
         run: |
@@ -1019,10 +1183,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v7-machines-e2e-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v8-machines-e2e-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v7-machines-e2e-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v7-machines-e2e-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v8-machines-e2e-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v8-machines-e2e-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Two machines end to end (machines_e2e, machine_routes), timed
         run: python3 -I scripts/machine-e2e/run.py tests machines_e2e machine_routes
       - name: The job's run time, against its ten minutes
@@ -1059,7 +1223,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -1072,6 +1236,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          filter: blob:none
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -1092,7 +1257,7 @@ jobs:
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
             ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Save pnpm store cache
         if: ${{ runner.os == 'Windows' && !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1115,10 +1280,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v7-desktop-platforms-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v8-desktop-platforms-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v7-desktop-platforms-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v7-desktop-platforms-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v8-desktop-platforms-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v8-desktop-platforms-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Verify the off-macOS helper build is a no-op
         run: pnpm build:computer-macos
       - name: Stand in for the frontend build
@@ -1187,8 +1352,8 @@ jobs:
 
   check:
     if: always()
-    needs: [frontend, phone-app, vitest, webkit-layout-linux, webkit-layout, linux-rust, linux-rust-build, linux-rust-tests, linux-rust-extras, macos-rust-changes, headless-serve, serve-tests, machines-e2e, desktop-platforms, legacy-runtime-probe]
-    runs-on: ubuntu-latest
+    needs: [frontend, phone-app, vitest, webkit-layout-linux, webkit-layout, linux-rust, linux-rust-build, linux-rust-tests, linux-rust-extras, macos-rust-changes, headless-serve, serve-tests-build, serve-tests, machines-e2e, desktop-platforms]
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
       - name: Require every check to succeed
@@ -1197,7 +1362,7 @@ jobs:
         run: |
           echo "$RESULTS" | jq -e '
             {"linux-rust": "rust", "linux-rust-build": "rust", "linux-rust-tests": "rust", "linux-rust-extras": "rust",
-             "headless-serve": "rust", "serve-tests": "rust", "machines-e2e": "machines",
+             "headless-serve": "rust", "serve-tests-build": "rust", "serve-tests": "rust", "machines-e2e": "machines",
              "vitest": "frontend", "webkit-layout-linux": "frontend", "phone-app": "phone"} as $selected
             | .["macos-rust-changes"] as $selector
             | $selector.result == "success"
@@ -1211,7 +1376,7 @@ jobs:
   check-macos:
     if: always()
     needs: [check, macos-rust-changes, macos-native, machine-compat, webkit-mac-only]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
       - name: Require check and the selected macOS jobs to succeed

@@ -94,8 +94,8 @@ vi.mock("@/components/terminal/TerminalView", () => ({
   createTerminal: vi.fn(),
 }));
 
-import { applyLiveTabs, resetCloudAgents } from "@/lib/cloudAgents";
-import { useCloudSession } from "./cloudSession";
+import { applyLiveTabs, resetCloudAgents, type CloudAgentTab } from "@/lib/cloudAgents";
+import { tabEntry, useCloudSession } from "./cloudSession";
 import { cloudSessionBackend, resetCloudWakes } from "./sessionBackend";
 
 const scope = { organizationId: "org-1", workspaceId: "ws-1" };
@@ -536,5 +536,29 @@ describe("useCloudSession focus/wake recovery (S1) and repository discovery retr
       await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(attempts).toBe(1);
+  });
+});
+
+describe("tabEntry markedUnread preservation", () => {
+  it("preserves markedUnread from tab.unread even when statusShown is idle (asleep or exited)", () => {
+    const base: CloudAgentTab = {
+      tabId: "t-1",
+      info: tabInfo({ status: "idle", process: "exited" }),
+      source: "cache",
+      placeholder: false,
+      cursor: null,
+      checkpoint: null,
+      unread: true,
+      completed: true,
+      live: false,
+      historyRead: true,
+      pendingConfig: null,
+    };
+    const asleepEntry = tabEntry(base, true);
+    expect(asleepEntry.status).toBe("idle");
+    expect(asleepEntry.markedUnread).toBe(true);
+
+    const readEntry = tabEntry({ ...base, unread: false }, false);
+    expect(readEntry.markedUnread).toBe(false);
   });
 });

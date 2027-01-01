@@ -1,0 +1,183 @@
+import { describe, expect, it } from "vitest";
+import { requestCardId, islandView, newsCardId, type IslandInput, type IslandView, type IslandWait } from "./island";
+import type { PendingAsk } from "@/lib/transcript";
+import type { SessionEntry, TabStatus } from "@/types/session";
+import example from "./fixtures/islandView.json";
+
+const session = (id: string, status: TabStatus, more: Partial<SessionEntry> = {}): SessionEntry => ({
+  id, title: `Session ${id}`, projectPath: "/work/storefront", cwd: "/work/storefront", archived: false, parent: null, activeTab: "t",
+  tabs: [{ id: "t", harness: "codex", status }], ...more,
+} as unknown as SessionEntry);
+
+const command = (text: string, more: Partial<PendingAsk> = {}): PendingAsk => ({
+  requestId: "r1", toolUseId: "u1", seq: 1, kind: "permission", toolName: "Bash", input: { command: text },
+  options: [{ id: "yes", label: "Allow", kind: "allow_once" }, { id: "always", label: "Always allow", kind: "allow_always" }, { id: "no", label: "Deny", kind: "deny" }],
+  ...more,
+} as PendingAsk);
+
+const question = (labels: string[]): PendingAsk => ({
+  requestId: "q1", toolUseId: "u1", seq: 1, kind: "questions",
+  questions: [{ question: "Which total?", header: "Total", multiSelect: false, options: labels.map((label) => ({ label, description: "" })) }],
+} as unknown as PendingAsk);
+
+const wait = (ask: PendingAsk | null, since = 1, terminal: string | null = null): IslandWait => ({
+  tabId: "t", since, terminal, ask: ask ? { sessionId: "s", tabId: "t", ask } : null,
+});
+
+const input = (more: Partial<IslandInput>): IslandInput => ({
+  shows: "everything", sessions: [], waits: new Map(), others: [], workingSince: new Map(), news: null, away: true, put: new Set(), busy: () => null, failed: null,
+  projectName: () => "storefront", sessionTitle: (s) => s.title, muted: () => false, ...more,
+});
+const waiting = (ask: PendingAsk | null, more: Partial<IslandInput> = {}) => input({ sessions: [session("s", "waiting")], waits: new Map([["s/t", [wait(ask)]]]), ...more });
+const text = (view: IslandView) => JSON.stringify(view);
+
+describe("what the island says", () => {
+  it("says nothing while nothing runs, and while it is off", () => {
+    expect(islandView(input({ sessions: [session("s", "idle"), session("old", "waiting", { archived: true })] })).view).toEqual({});
+    expect(islandView(waiting(command("ls"), { shows: "off" })).view).toEqual({});
+  });
+
+  it("counts the sessions a person follows, not the helpers they started", () => {
+    const sessions = [session("a", "in_progress"), session("b", "in_progress"), session("c", "in_progress", { parent: { sessionId: "a" } } as unknown as Partial<SessionEntry>)];
+    expect(islandView(input({ sessions })).view).toMatchObject({ mark: "working", count: 2, list: { word: "2 working" } });
+  });
+
+  it("offers the narrowest yes for a command, beside the whole of it", () => {
+    const { view, request } = islandView(waiting(command("pnpm vitest run cart-drawer")));
+    expect(view.card).toMatchObject({ word: "Needs you", title: "Run a command?", command: "pnpm vitest run cart-drawer" });
+    expect(view.card?.buttons).toEqual([{ id: "deny", label: "Deny" }, { id: "allow", label: "Allow", solid: true }]);
+    expect(request?.choices?.find((choice) => choice.id === "allow")?.answer).toEqual({ option: "yes" });
+  });
+
+  it.each([
+    ["a command too long to read whole", command("x".repeat(241))],
+    ["a command that runs in a folder it does not show", command("ls", { input: { command: "ls", cwd: "/elsewhere" } } as Partial<PendingAsk>)],
+    ["a command with a safety reason to read", command("ls", { reason: "It writes outside the workspace." })],
+    ["an edit", command("", { toolName: "Edit", input: { file_path: "a.ts" } } as Partial<PendingAsk>)],
+    ["a plan", command("", { toolName: "ExitPlanMode", input: { plan: "1. Do it" } } as Partial<PendingAsk>)],
+    ["a question with an answer longer than a line", question(["Items", "I".repeat(45)])],
+  ])("opens the session for %s and offers no answer", (_, ask) => {
+    const { view, request } = islandView(waiting(ask));
+    expect(view.card?.buttons?.map((button) => button.id)).toEqual(["open"]);
+    expect(view.card?.command).toBeUndefined();
+    expect(request?.choices).toBeNull();
+  });
+
+  it("stacks the answers of one short question", () => {
+    const { view } = islandView(waiting(question(["Items only", "Items and shipping"])));
+    expect(view.card).toMatchObject({ title: "Which total?", stacked: true, buttons: [{ label: "Items only" }, { label: "Items and shipping" }] });
+  });
+
+  it("shows no more than the reader chose", () => {
+    const secret = command("deploy --token hunter2");
+    const others = [
+      { id: "remote:1", agent: "claude", title: "Remote task", project: "api · dev-server", since: 1, failed: false, state: "Needs approval" },
+      { id: "auto:1", agent: "claude", title: "Auto PR", project: "api · Autopilot", since: 2, failed: true, state: "Ready to merge" },
+    ];
+    const name = islandView(waiting(secret, { shows: "sessionName", others })).view;
+    expect(text(name)).toContain("Session s");
+    expect(text(name)).not.toMatch(/hunter2|Run a command|Needs approval|Ready to merge/);
+    expect(name.list?.rows.find((row) => row.id === "desk:remote:1")?.state).toBe("Needs you");
+    expect(name.list?.rows.find((row) => row.id === "desk:auto:1")?.state).toBe("Stopped");
+    const full = islandView(waiting(secret, { shows: "everything", others })).view;
+    expect(full.list?.rows.find((row) => row.id === "desk:remote:1")?.state).toBe("Needs approval");
+    expect(full.list?.rows.find((row) => row.id === "desk:auto:1")?.state).toBe("Ready to merge");
+    const nothing = islandView(waiting(secret, { shows: "nothing", others })).view;
+    expect(text(nothing)).not.toMatch(/hunter2|Session s\b|storefront|Ready to merge/);
+    expect(nothing.list).toBeUndefined();
+    const news = { sessionId: "s", tabId: "t", at: 5, tookMs: null };
+    expect(text(islandView(input({ shows: "nothing", sessions: [session("s", "completed")], news })).view)).not.toMatch(/Session s\b|storefront/);
+  });
+
+  it("opens the oldest request first and says how many wait", () => {
+    const sessions = [session("new", "waiting"), session("old", "waiting")];
+    const waits = new Map([["new/t", [wait(command("ls"), 20)]], ["old/t", [wait(command("pwd"), 10)]]]);
+    const { view } = islandView(input({ sessions, waits }));
+    expect(view.card).toMatchObject({ note: "1 of 2", command: "pwd" });
+    const put = new Set([requestCardId("old", waits.get("old/t")![0])]);
+    expect(islandView(input({ sessions, waits, put })).view.card).toMatchObject({ command: "ls" });
+  });
+
+  it("opens nothing in front of the app itself or for what was folded away, but keeps its mark", () => {
+    const put = new Set([requestCardId("s", wait(command("ls")))]);
+    for (const more of [{ away: false }, { put }]) {
+      const { view, request } = islandView(waiting(command("ls"), more));
+      expect(view.card).toBeUndefined();
+      expect(request).toBeNull();
+      expect(view).toMatchObject({ mark: "waiting", count: 1 });
+    }
+  });
+
+  it("tells of a finished turn once, and lets a request go first", () => {
+    const news = { sessionId: "done", tabId: "t", at: 5, tookMs: 12 * 60_000 };
+    const sessions = [session("done", "completed"), session("s", "waiting")];
+    expect(islandView(input({ sessions: sessions.slice(0, 1), news })).view).toMatchObject({ mark: "done", card: { word: "Done", note: "12m", leavesAfterMs: 5000 } });
+    expect(islandView(input({ sessions, news, waits: new Map([["s/t", [wait(command("ls"))]]]) })).view.card?.word).toBe("Needs you");
+    expect(islandView(input({ sessions: sessions.slice(0, 1), news, put: new Set([newsCardId(news)]) })).view).toEqual({});
+  });
+
+  it("lets no folded request hide another, in the same tab or in another tab of its session", () => {
+    const two = session("s", "waiting", { tabs: [{ id: "t", harness: "codex", status: "waiting" }, { id: "u", harness: "claude", status: "waiting" }] } as unknown as Partial<SessionEntry>);
+    const first = wait(command("ls"));
+    const next = wait(command("pwd", { requestId: "r2" }));
+    const other = { ...wait(command("whoami", { requestId: "r3" }), 2), tabId: "u" };
+    const waits = new Map([["s/t", [first, next]], ["s/u", [other]]]);
+    const shown = (...folded: IslandWait[]) => islandView(input({ sessions: [two], waits, put: new Set(folded.map((one) => requestCardId("s", one))) }));
+    expect(shown().view.card).toMatchObject({ command: "ls", note: "1 of 3" });
+    expect(shown(first).view.card).toMatchObject({ command: "pwd", note: "1 of 2" });
+    expect(shown(first, next).view.card).toMatchObject({ command: "whoami", agent: "claude" });
+    expect([...shown(first, next).told]).toEqual(["s/u"]);
+    // It is still one session that needs the reader.
+    expect(shown().view.count).toBe(1);
+  });
+
+  it("names the folder a command runs in when that is not the session's own", () => {
+    const { view } = islandView(waiting({ ...command("rm -rf build"), folder: "/work/other" } as PendingAsk));
+    expect(view.card).toMatchObject({ title: "Run a command in /work/other?", command: "rm -rf build" });
+    // One that reads as another folder than it is has to be opened.
+    const disguised = islandView(waiting({ ...command("rm -rf build"), folder: "/work/s\u0430fe" } as PendingAsk));
+    expect(disguised.view.card?.buttons?.map((button) => button.id)).toEqual(["open"]);
+  });
+
+  it("keeps the pressed answer busy, and says when it was not used", () => {
+    const card = requestCardId("s", wait(command("ls")));
+    expect(islandView(waiting(command("ls"), { busy: () => "allow" })).view.card?.sending).toBe("allow");
+    expect(islandView(waiting(command("ls"), { failed: { card, late: false } })).view.card?.detail).toBe("Not sent. Try again, or open the session.");
+    expect(islandView(waiting(command("ls"), { failed: { card, late: true } })).view.card?.detail).toMatch(/^Already closed\./);
+  });
+
+  it("names a broken setup as one", () => {
+    const broken = session("s", "waiting", { rowStatus: { tabs: [{ status: "waiting", activity: "setup_failed" }] } } as Partial<SessionEntry>);
+    expect(islandView(input({ sessions: [broken], waits: new Map([["s/t", [wait(null)]]]) })).view).toMatchObject({ mark: "failed", card: { tone: "failed", word: "Setup failed" }, list: { rows: [{ state: "Setup failed" }] } });
+  });
+
+  it("sends all waiting rows beyond five so the native list can scroll through them", () => {
+    const sessions = Array.from({ length: 8 }, (_, index) => session(`s${index}`, "waiting"));
+    const { view } = islandView(input({ sessions }));
+    expect(view.count).toBe(8);
+    expect(view.list?.word).toBe("8 need you");
+    expect(view.list?.rows).toHaveLength(8);
+    expect(view.list?.rows.map((row) => row.title)).toEqual(sessions.map((item) => item.title));
+  });
+
+  it("names the waiting tab in a multi-tab local session", () => {
+    const multi = session("s", "waiting", {
+      tabs: [
+        { id: "a", harness: "codex", status: "in_progress", title: "Build" },
+        { id: "b", harness: "claude", status: "waiting", title: "Review auth" },
+      ],
+    } as unknown as Partial<SessionEntry>);
+    const { view } = islandView(input({ sessions: [multi] }));
+    expect(view.list?.rows[0]?.project).toBe("storefront · Review auth");
+  });
+
+  it("sends the fields the native side reads", () => {
+    const sessions = [session("s", "waiting"), session("w", "in_progress")];
+    const { view } = islandView(input({ sessions, waits: new Map([["s/t", [wait(command("pnpm vitest run cart-drawer"))]]]) }));
+    const keys = (value: object) => Object.keys(value).sort();
+    expect(keys(view)).toEqual(keys(example));
+    expect(keys(view.card!)).toEqual(keys(example.card));
+    expect(keys(view.list!)).toEqual(keys(example.list));
+    expect(keys(view.list!.rows[0])).toEqual(keys(example.list.rows[0]));
+  });
+});

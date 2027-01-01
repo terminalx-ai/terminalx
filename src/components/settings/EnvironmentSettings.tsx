@@ -36,9 +36,9 @@ import {
 import { isLocalKey } from "@/types/target";
 import { WithTooltip } from "@/components/ui/tooltip";
 
-const inputClass = "w-full rounded-md border border-hairline bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring/40";
+const inputClass = "w-full rounded-md border border-hairline bg-background px-3 py-2 text-body outline-none focus:ring-2 focus:ring-ring/40";
 /** Faint column and field labels (design 10.06). */
-const kicker = "text-xs font-medium text-faint";
+const kicker = "text-body font-medium text-faint";
 const checkboxClass = "size-3.5 shrink-0 accent-accent disabled:opacity-50";
 
 /** Local projects whose variables can be set: Git repositories on this computer. */
@@ -189,12 +189,12 @@ function ProxiedSecretsSection({ projects }: { projects: { name: string; path: s
       }
     >
       <div className="flex flex-col gap-2">
-        {error && !draft && <p role="alert" className="text-xs text-destructive">{error}</p>}
-        {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
+        {error && !draft && <p role="alert" className="text-body text-destructive">{error}</p>}
+        {notice && <p role="status" className="text-support text-muted-foreground">{notice}</p>}
         {rules === null ? (
-          <p className="tx-late text-xs text-muted-foreground">Loading secrets…</p>
+          <p className="tx-late text-support text-muted-foreground">Loading secrets…</p>
         ) : rules.length === 0 ? (
-          <p className="py-2 text-xs text-muted-foreground">No secrets yet. Add a secret to let agents call an API without reading the key.</p>
+          <p className="py-2 text-support text-muted-foreground">No secrets yet. Add a secret to let agents call an API without reading the key.</p>
         ) : (
           <Rows label="Secrets agents can use but not see">
             {rules.map((rule) => (
@@ -345,7 +345,7 @@ function ProxiedSecretDialog({
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex flex-col gap-3">
           <div className="flex flex-col gap-1.5">
-            <label htmlFor={envNameId} className="text-sm">Environment variable name</label>
+            <label htmlFor={envNameId} className="text-body">Environment variable name</label>
             <input
               id={envNameId}
               autoFocus={!draft.id}
@@ -359,7 +359,7 @@ function ProxiedSecretDialog({
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label htmlFor={sourceId} className="text-sm">Where the secret lives</label>
+            <label htmlFor={sourceId} className="text-body">Where the secret lives</label>
             <select
               id={sourceId}
               className={inputClass}
@@ -374,7 +374,7 @@ function ProxiedSecretDialog({
 
           {draft.sourceKind === "keychain" ? (
             <div className="flex flex-col gap-1.5">
-              <label htmlFor={secretValueId} className="text-sm">Secret value</label>
+              <label htmlFor={secretValueId} className="text-body">Secret value</label>
               <input
                 id={secretValueId}
                 type="password"
@@ -385,7 +385,7 @@ function ProxiedSecretDialog({
                 value={draft.secretValue}
                 onChange={(e) => setDraft({ ...draft, secretValue: e.target.value })}
               />
-              <p className="text-xs text-muted-foreground">
+              <p className="text-support text-muted-foreground">
                 {needsSecretValue
                   ? `Stored in ${secretStoreShort}, never in a file or shown to agents.`
                   : `Kept in ${secretStoreShort}. Leave blank to keep the current value.`}
@@ -393,7 +393,7 @@ function ProxiedSecretDialog({
             </div>
           ) : (
             <div className="flex flex-col gap-1.5">
-              <label htmlFor={opUriId} className="text-sm">1Password reference</label>
+              <label htmlFor={opUriId} className="text-body">1Password reference</label>
               <input
                 id={opUriId}
                 autoComplete="off"
@@ -407,7 +407,7 @@ function ProxiedSecretDialog({
           )}
 
           <div className="flex flex-col gap-1.5">
-            <label htmlFor={hostsId} className="text-sm">Allowed sites</label>
+            <label htmlFor={hostsId} className="text-body">Allowed sites</label>
             <input
               id={hostsId}
               autoComplete="off"
@@ -417,13 +417,13 @@ function ProxiedSecretDialog({
               value={draft.hostsText}
               onChange={(e) => setDraft({ ...draft, hostsText: e.target.value })}
             />
-            <p className="text-xs text-muted-foreground">Exact host names, separated by commas. No wildcards, IP addresses, or localhost.</p>
+            <p className="text-support text-muted-foreground">Exact host names, separated by commas. No wildcards, IP addresses, or localhost.</p>
           </div>
 
           {projects.length > 0 && (
             <fieldset className="flex flex-col gap-1.5">
-              <legend className="text-sm">Projects</legend>
-              <label className="flex items-center gap-2 text-xs">
+              <legend className="text-body">Projects</legend>
+              <label className="flex items-center gap-2 text-body">
                 <input
                   type="checkbox"
                   className={checkboxClass}
@@ -435,7 +435,7 @@ function ProxiedSecretDialog({
               {!draft.allProjects && (
                 <div className="flex flex-col gap-1 pl-5">
                   {projects.map((p) => (
-                    <label key={p.path} className="flex items-center gap-2 text-xs">
+                    <label key={p.path} className="flex items-center gap-2 text-body">
                       <input
                         type="checkbox"
                         className={checkboxClass}
@@ -450,52 +450,52 @@ function ProxiedSecretDialog({
             </fieldset>
           )}
 
-          <details className="group text-xs">
+          <details className="group text-body">
             <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-md py-1 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
               <ChevronRight aria-hidden className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
               <span>Header and value prefix</span>
             </summary>
             <div className="mt-2 flex flex-col gap-2.5 pl-5">
               <div className="flex flex-col gap-1">
-                <label htmlFor={headerNameId} className="text-xs text-muted-foreground">Header name</label>
+                <label htmlFor={headerNameId} className="text-body text-muted-foreground">Header name</label>
                 <input
                   id={headerNameId}
                   autoComplete="off"
                   spellCheck={false}
-                  className={`${inputClass} font-mono text-xs`}
+                  className={`${inputClass} font-mono text-code`}
                   value={draft.headerName}
                   onChange={(e) => setDraft({ ...draft, headerName: e.target.value })}
                 />
               </div>
               <div className="flex flex-col gap-1">
-                <label htmlFor={headerPrefixId} className="text-xs text-muted-foreground">Header prefix</label>
+                <label htmlFor={headerPrefixId} className="text-body text-muted-foreground">Header prefix</label>
                 <input
                   id={headerPrefixId}
                   autoComplete="off"
                   spellCheck={false}
-                  className={`${inputClass} font-mono text-xs`}
+                  className={`${inputClass} font-mono text-code`}
                   value={draft.headerPrefix}
                   onChange={(e) => setDraft({ ...draft, headerPrefix: e.target.value })}
                 />
               </div>
               <div className="flex flex-col gap-1">
-                <label htmlFor={valuePrefixesId} className="text-xs text-muted-foreground">Value prefixes (optional)</label>
+                <label htmlFor={valuePrefixesId} className="text-body text-muted-foreground">Value prefixes (optional)</label>
                 <input
                   id={valuePrefixesId}
                   autoComplete="off"
                   spellCheck={false}
                   placeholder="rk_test_, sk_test_"
-                  className={`${inputClass} font-mono text-xs`}
+                  className={`${inputClass} font-mono text-code`}
                   value={draft.valuePrefixesText}
                   onChange={(e) => setDraft({ ...draft, valuePrefixesText: e.target.value })}
                 />
-                <p className="text-xs text-muted-foreground">Kept on the placeholder value so CLIs that check a key prefix still pass.</p>
+                <p className="text-support text-muted-foreground">Kept on the placeholder value so CLIs that check a key prefix still pass.</p>
               </div>
             </div>
           </details>
 
-          {validationError && <p role="alert" className="text-xs text-destructive">{validationError}</p>}
-          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+          {validationError && <p role="alert" className="text-body text-destructive">{validationError}</p>}
+          {error && <p role="alert" className="text-body text-destructive">{error}</p>}
 
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
@@ -510,14 +510,14 @@ function ProxiedSecretDialog({
 /** What TerminalX itself sets, so nobody tries to set (or wonders about) these. A quiet disclosure row, not a box. */
 export function TerminalXVariables() {
   return (
-    <details className="group text-xs">
+    <details className="group text-body">
       <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-md py-1 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
         <ChevronRight aria-hidden className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
         <span>Variables TerminalX sets itself <span className="text-faint">({TERMINALX_VARIABLES.length})</span></span>
       </summary>
       <div className="pl-5">
-        <p className="my-2 text-xs text-muted-foreground">These are managed by TerminalX. Values depend on the launch; credentials are never shown here.</p>
-        <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-4 gap-y-2 break-words text-xs">
+        <p className="my-2 text-support text-muted-foreground">These are managed by TerminalX. Values depend on the launch; credentials are never shown here.</p>
+        <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-4 gap-y-2 break-words text-body">
           {TERMINALX_VARIABLES.map(({ names, description }) => (
             <div key={names} className="contents">
               <dt className="font-mono">{names}</dt>
@@ -525,7 +525,7 @@ export function TerminalXVariables() {
             </div>
           ))}
         </dl>
-        <p className="mt-2 text-xs text-muted-foreground">The workspace path is the process working directory. Each workspace keeps its own block of ports while it exists. HOME, LD_PRELOAD, DYLD_*, TERMINALX_* and RACCOON_* names are reserved.</p>
+        <p className="mt-2 text-support text-muted-foreground">The workspace path is the process working directory. Each workspace keeps its own block of ports while it exists. HOME, LD_PRELOAD, DYLD_*, TERMINALX_* and RACCOON_* names are reserved.</p>
       </div>
     </details>
   );
@@ -638,14 +638,14 @@ export function EnvironmentTable({
   const body = (
     <div className="flex flex-col gap-3">
       {!section && <SettingsHeaderActions>{buttons}</SettingsHeaderActions>}
-      {error && !sheet && paste === null && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
+      {error && !sheet && paste === null && <p role="alert" className="text-body text-destructive">{error}</p>}
+      {notice && <p role="status" className="text-support text-muted-foreground">{notice}</p>}
       {/* Narrow columns (a 720 px window) show Applies to under the name instead of in its own column. */}
       {shown === null || rows === null ? (
-        <p className="tx-late text-xs text-muted-foreground">Loading variables…</p>
+        <p className="tx-late text-support text-muted-foreground">Loading variables…</p>
       ) : (
         <div className="tx-quiet @container overflow-x-auto rounded-lg">
-          <table className="w-full table-fixed text-left text-xs" aria-label="Environment variables">
+          <table className="w-full table-fixed text-left text-body" aria-label="Environment variables">
             <colgroup>
               <col className="w-[40%] @xl:w-[30%]" />
               <col />
@@ -677,7 +677,7 @@ export function EnvironmentTable({
               ))}
             </tbody>
           </table>
-          {!shown.length && <p className="p-4 text-xs text-muted-foreground">{emptyText}</p>}
+          {!shown.length && <p className="p-4 text-support text-muted-foreground">{emptyText}</p>}
         </div>
       )}
       {sheet && (
@@ -688,12 +688,12 @@ export function EnvironmentTable({
               <DialogDescription>Applies to {where.toLowerCase()} · {secretFor(sheet) ? `kept in ${secretStoreShort}` : "stored in TerminalX's settings"}</DialogDescription>
             </DialogHeader>
             <form onSubmit={(e) => { e.preventDefault(); if (!busy && !nameError) saveInputs([{ name: sheet.name, value: sheet.value, secret: secretFor(sheet) }], sheet.previous, () => setSheet(null)); }}>
-              <label className="mb-3 flex flex-col gap-2 text-sm">Name<input autoFocus={!sheet.name} autoComplete="off" spellCheck={false} className={`${inputClass} font-mono`} value={sheet.name} onChange={(e) => setSheet({ ...sheet, name: e.target.value })} /></label>
-              <label className="flex flex-col gap-2 text-sm">Value<input autoFocus={!!sheet.name} type="password" autoComplete="new-password" spellCheck={false} className={inputClass} value={sheet.value} onChange={(e) => setSheet({ ...sheet, value: e.target.value })} /></label>
-              <p className="mt-2 text-xs text-muted-foreground">An empty value sets the variable to an empty string.</p>
+              <label className="mb-3 flex flex-col gap-2 text-body">Name<input autoFocus={!sheet.name} autoComplete="off" spellCheck={false} className={`${inputClass} font-mono`} value={sheet.name} onChange={(e) => setSheet({ ...sheet, name: e.target.value })} /></label>
+              <label className="flex flex-col gap-2 text-body">Value<input autoFocus={!!sheet.name} type="password" autoComplete="new-password" spellCheck={false} className={inputClass} value={sheet.value} onChange={(e) => setSheet({ ...sheet, value: e.target.value })} /></label>
+              <p className="mt-2 text-support text-muted-foreground">An empty value sets the variable to an empty string.</p>
               <KeychainCheckbox checked={keepSecrets} disabled={busy} onChange={chooseKeepSecrets} />
-              {sheet.name && nameError && <p role="alert" className="mt-2 text-xs text-destructive">{nameError}</p>}
-              {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+              {sheet.name && nameError && <p role="alert" className="mt-2 text-body text-destructive">{nameError}</p>}
+              {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
               <DialogFooter>
                 <Button type="button" variant="outline" disabled={busy} onClick={() => setSheet(null)}>Cancel</Button>
                 <Button type="submit" disabled={busy || !!nameError}>Save variable</Button>
@@ -758,9 +758,9 @@ function PasteSheet({ paste, setPaste, existing, project, projects, busy, error,
         </DialogHeader>
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 scrollbar-thin">
           <div className="flex flex-col gap-2">
-            <label htmlFor={textId} className="text-xs font-medium text-muted-foreground">Variables</label>
-            <textarea id={textId} autoFocus autoComplete="off" spellCheck={false} placeholder="NAME=value" className={`${inputClass} h-28 resize-y font-mono text-xs leading-5`} value={paste.text} onChange={(e) => setPaste({ ...paste, text: e.target.value })} />
-            <p className="text-xs text-muted-foreground">{lines.length ? `Detected ${parsed.inputs.length} ${parsed.inputs.length === 1 ? "variable" : "variables"} from the pasted text.` : "Paste NAME=value lines. Quotes and export prefixes are accepted; values are literal, and nothing is expanded or run."}</p>
+            <label htmlFor={textId} className="text-body font-medium text-muted-foreground">Variables</label>
+            <textarea id={textId} autoFocus autoComplete="off" spellCheck={false} placeholder="NAME=value" className={`${inputClass} h-28 resize-y font-mono text-code leading-5`} value={paste.text} onChange={(e) => setPaste({ ...paste, text: e.target.value })} />
+            <p className="text-support text-muted-foreground">{lines.length ? `Detected ${parsed.inputs.length} ${parsed.inputs.length === 1 ? "variable" : "variables"} from the pasted text.` : "Paste NAME=value lines. Quotes and export prefixes are accepted; values are literal, and nothing is expanded or run."}</p>
           </div>
           {lines.length > 0 && (
             <ul aria-label="Detected variables" className="tx-quiet flex flex-col rounded-lg py-1">
@@ -769,33 +769,33 @@ function PasteSheet({ paste, setPaste, existing, project, projects, busy, error,
                   <li key={`ok:${line.name}`}>
                     <label className="flex h-8 cursor-pointer items-center gap-2.5 px-3">
                       <input type="checkbox" aria-label={line.name} className={checkboxClass} disabled={busy} checked={!paste.unticked.includes(line.name)} onChange={(e) => setPaste({ ...paste, unticked: e.target.checked ? paste.unticked.filter((n) => n !== line.name) : [...paste.unticked, line.name] })} />
-                      <span className="min-w-0 flex-1 truncate font-mono text-xs">{line.name}</span>
-                      {secret.has(line.name) && <span className="shrink-0 text-xs text-faint">secret</span>}
+                      <span className="min-w-0 flex-1 truncate font-mono text-code">{line.name}</span>
+                      {secret.has(line.name) && <span className="shrink-0 text-support text-faint">secret</span>}
                     </label>
                   </li>
                 )
                 : (
                   <li key={`skip:${line.line}`} className="flex h-8 items-center gap-2.5 px-3 text-destructive">
                     <input type="checkbox" className={checkboxClass} disabled checked={false} aria-label={`Line ${line.line} skipped`} />
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs">{line.name}</span>
-                    <span className="shrink-0 text-xs">line {line.line}: {line.reason}</span>
+                    <span className="min-w-0 flex-1 truncate font-mono text-code">{line.name}</span>
+                    <span className="shrink-0 text-body">line {line.line}: {line.reason}</span>
                   </li>
                 ))}
             </ul>
           )}
           <div className="flex flex-col gap-2">
-            <label htmlFor={scopeId} className="text-xs font-medium text-muted-foreground">Applies to</label>
+            <label htmlFor={scopeId} className="text-body font-medium text-muted-foreground">Applies to</label>
             <select id={scopeId} className={inputClass} value={paste.scope ?? ""} disabled={busy} onChange={(e) => setPaste({ ...paste, scope: e.target.value || null })}>
               <option value="">All projects</option>
               {scopes.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
             </select>
           </div>
           <KeychainCheckbox className="" checked={keepSecrets} disabled={busy} onChange={onKeepSecrets} />
-          <p className="text-xs text-faint">An empty value sets the variable to an empty string.</p>
-          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+          <p className="text-support text-faint">An empty value sets the variable to an empty string.</p>
+          {error && <p role="alert" className="text-body text-destructive">{error}</p>}
         </div>
         <DialogFooter className="mt-0 items-center border-t border-hairline px-5 py-3">
-          {skipped > 0 && <p role="status" className="mr-auto text-xs text-destructive">{skipped} {skipped === 1 ? "line" : "lines"} skipped</p>}
+          {skipped > 0 && <p role="status" className="mr-auto text-body text-destructive">{skipped} {skipped === 1 ? "line" : "lines"} skipped</p>}
           <Button variant="outline" disabled={busy} onClick={close}>Cancel</Button>
           <Button disabled={busy || existing === null || !chosen.length} onClick={() => save(chosen, paste.scope)}>Add {chosen.length} {chosen.length === 1 ? "variable" : "variables"}</Button>
         </DialogFooter>
@@ -810,9 +810,9 @@ function KeychainCheckbox({ checked, disabled, onChange, className = "mt-3" }: {
   return (
     <div className={`flex items-start gap-2.5 ${className}`}>
       <input type="checkbox" id={id} aria-describedby={`${id}-hint`} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} className={`${checkboxClass} mt-[3px]`} />
-      <div className="min-w-0 text-xs">
+      <div className="min-w-0 text-body">
         <label htmlFor={id}>Keep values that look like secrets in {secretStoreShort}</label>
-        <p id={`${id}-hint`} className="mt-0.5 text-xs text-muted-foreground">Names with KEY, TOKEN, SECRET or PASSWORD, credential shapes and long random strings. {checked ? "Other values are stored plainly in TerminalX's settings." : "Unticked: every value is stored plainly in TerminalX's settings."}</p>
+        <p id={`${id}-hint`} className="mt-0.5 text-support text-muted-foreground">Names with KEY, TOKEN, SECRET or PASSWORD, credential shapes and long random strings. {checked ? "Other values are stored plainly in TerminalX's settings." : "Unticked: every value is stored plainly in TerminalX's settings."}</p>
       </div>
     </div>
   );
@@ -826,13 +826,13 @@ function KeychainCheckbox({ checked, disabled, onChange, className = "mt-3" }: {
 function AppliesTo({ row, label }: { row: EnvironmentRow; label: string }): ReactNode {
   const source = <Source row={row} label={label} />;
   if (!row.overridden) return source;
-  return <span className="flex min-w-0 items-center gap-1.5">{source}<span title="Another source sets this name, so this value is not used." className="shrink-0 rounded-md bg-warning/12 px-1.5 py-0.5 text-xs text-warning">Overridden</span></span>;
+  return <span className="flex min-w-0 items-center gap-1.5">{source}<span title="Another source sets this name, so this value is not used." className="shrink-0 rounded-md bg-warning/12 px-1.5 py-0.5 text-body text-warning">Overridden</span></span>;
 }
 
 /** A chip for an override or a repository file, plain text otherwise. */
 function Source({ row, label }: { row: EnvironmentRow; label: string }): ReactNode {
-  if (row.scope === "repositoryShared" || row.scope === "repositoryLocal") return <span title={label} className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/12 px-1.5 py-0.5 text-xs text-info"><FileText aria-hidden className="size-3 shrink-0" /><span className="truncate">{label}</span></span>;
-  if (/overrid/.test(label)) return <span title={label} className="tx-quiet inline-flex max-w-full rounded-md px-1.5 py-0.5 text-xs text-muted-foreground"><span className="truncate">{label}</span></span>;
+  if (row.scope === "repositoryShared" || row.scope === "repositoryLocal") return <span title={label} className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/12 px-1.5 py-0.5 text-body text-info"><FileText aria-hidden className="size-3 shrink-0" /><span className="truncate">{label}</span></span>;
+  if (/overrid/.test(label)) return <span title={label} className="tx-quiet inline-flex max-w-full rounded-md px-1.5 py-0.5 text-support text-muted-foreground"><span className="truncate">{label}</span></span>;
   return <span title={label} className="block truncate">{label}</span>;
 }
 
@@ -853,7 +853,7 @@ function VariableRow({ row, label, project, editable, disabled, reset, run, edit
     <tr className="h-10 border-b border-hairline last:border-0">
       <td className="px-3 py-1.5 align-middle">
         <span className="flex min-w-0 items-center gap-1.5"><span className="truncate font-mono" title={row.name}>{row.name}</span>{own && secret && <Lock role="img" aria-label={`Kept in ${secretStoreShort}`} className="size-3 shrink-0 text-faint" />}</span>
-        <span aria-hidden className="block truncate text-xs text-muted-foreground @xl:hidden">{label}{row.overridden && " · Overridden"}</span>
+        <span aria-hidden className="block truncate text-support text-muted-foreground @xl:hidden">{label}{row.overridden && " · Overridden"}</span>
       </td>
       <td className={`truncate px-3 py-1.5 align-middle ${own ? "font-mono" : "text-muted-foreground"}`} title={own && !masked ? row.value : undefined}>{shown}</td>
       <td className="hidden px-3 py-1.5 align-middle text-muted-foreground @xl:table-cell"><AppliesTo row={row} label={label} /></td>

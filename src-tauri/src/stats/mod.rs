@@ -14,8 +14,9 @@ pub use saved::{StatsUsageState, StatsUsageStore};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -647,7 +648,6 @@ fn read_lines_from_offset(
 }
 
 fn file_prefix_hash(path: &Path) -> Result<u64> {
-    use std::io::Read;
     let mut file = File::open(path)?;
     let mut buf = [0u8; 256];
     let n = file.read(&mut buf)?;
@@ -769,18 +769,279 @@ fn parse_file_incremental(
     }
 }
 
+const COST_HEAD: usize = 1024;
+/// Transcripts retained in the incremental per-day cost cache; past this limit
+/// the single least-recently-used entry is evicted so memory stays bounded.
+const COST_CACHE_KEPT: usize = 2048;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum CostKind {
+    Claude { filtered: bool },
+    Codex,
+}
+
+/// What names a transcript's file on this computer: its volume and its number there. A file put in its place has
+/// another. `None` where that cannot be told, and then the file is read from its beginning.
+type CostFileIdentity = Option<(u64, u64)>;
+
+fn cost_file_identity(file: &File, meta: &fs::Metadata) -> CostFileIdentity {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = file;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        crate::win::fs::file_id(file).ok()
+    }
+}
+
+/// Captures the active local timezone rules so a timezone change invalidates
+/// cached local-day cost buckets without invalidating across normal DST dates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LocalTzFingerprint {
+    tz_env: Option<std::ffi::OsString>,
+    jan_offset_secs: Option<i32>,
+    jul_offset_secs: Option<i32>,
+}
+
+fn local_tz_fingerprint() -> LocalTzFingerprint {
+    use chrono::TimeZone;
+    // Fixed winter (2026-01-01T00:00:00Z) and summer (2026-07-01T00:00:00Z) instants.
+    let jan_offset_secs = Local
+        .timestamp_opt(1_767_225_600, 0)
+        .single()
+        .map(|dt| dt.offset().local_minus_utc());
+    let jul_offset_secs = Local
+        .timestamp_opt(1_782_864_000, 0)
+        .single()
+        .map(|dt| dt.offset().local_minus_utc());
+    LocalTzFingerprint {
+        tz_env: std::env::var_os("TZ"),
+        jan_offset_secs,
+        jul_offset_secs,
+    }
+}
+
+#[derive(Debug, Clone)]
+enum CostParserState {
+    Claude {
+        parser: ClaudeParser,
+        skip: HashSet<String>,
+    },
+    Codex(CodexParser),
+}
+
+#[derive(Debug, Clone)]
+struct FollowedCost {
+    /// Bytes of complete `\n`-terminated lines committed to `state` and `cost_by_day`.
+    offset: u64,
+    /// First `head_len` bytes observed on the file, to detect in-place rewrites.
+    head: [u8; COST_HEAD],
+    head_len: usize,
+    file_id: CostFileIdentity,
+    tz: LocalTzFingerprint,
+    cost_by_day: BTreeMap<String, f64>,
+    last_used: u64,
+    state: CostParserState,
+}
+
+#[derive(Default)]
+struct CostCache {
+    tick: u64,
+    entries: HashMap<(PathBuf, CostKind), FollowedCost>,
+}
+
+static COST_CACHE: Mutex<Option<CostCache>> = Mutex::new(None);
+
+fn feed_cost_line(entry: &mut FollowedCost, line: &str, skip: &HashSet<String>) {
+    match &mut entry.state {
+        CostParserState::Claude { parser, .. } => {
+            parser.line_cost(line, skip, &mut entry.cost_by_day);
+        }
+        CostParserState::Codex(parser) => {
+            parser.line_cost(line, &mut entry.cost_by_day);
+        }
+    }
+}
+
+fn trailing_cost_delta(entry: &FollowedCost, line: &str, skip: &HashSet<String>, day: &str) -> f64 {
+    match &entry.state {
+        CostParserState::Claude { parser, .. } => parser.trailing_cost_delta(line, skip, day),
+        CostParserState::Codex(parser) => parser.trailing_cost_delta(line, day),
+    }
+}
+
+fn parse_trailing_utf8<'a>(raw: &'a [u8], path: &Path) -> Result<Option<&'a str>> {
+    match std::str::from_utf8(raw) {
+        Ok(text) => Ok(Some(text.trim_end_matches('\r'))),
+        // Truncated multi-byte UTF-8 sequence at EOF (in-flight write): leave offset untouched.
+        Err(err) if err.error_len().is_none() => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("read usage transcript {}", path.display())),
+    }
+}
+
+fn feed_cost_bytes(
+    entry: &mut FollowedCost,
+    bytes: &[u8],
+    skip: &HashSet<String>,
+    day: &str,
+    path: &Path,
+) -> Result<f64> {
+    let trailing = if let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') {
+        for raw in bytes[..end].split(|byte| *byte == b'\n') {
+            let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+            let line = std::str::from_utf8(raw)
+                .with_context(|| format!("read usage transcript {}", path.display()))?;
+            feed_cost_line(entry, line, skip);
+        }
+        entry.offset = entry.offset.saturating_add(end as u64 + 1);
+        &bytes[end + 1..]
+    } else {
+        bytes
+    };
+    if trailing.is_empty() {
+        return Ok(0.0);
+    }
+    Ok(match parse_trailing_utf8(trailing, path)? {
+        Some(line) => trailing_cost_delta(entry, line, skip, day),
+        None => 0.0,
+    })
+}
+
+fn follow_cost(path: &Path, kind: CostKind, skip: &HashSet<String>, day: &str) -> Result<f64> {
+    let key = (path.to_path_buf(), kind);
+    let held = COST_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(CostCache::default)
+        .entries
+        .remove(&key);
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
+    let len = meta.len();
+    let file_id = cost_file_identity(&file, &meta);
+    let mut head = [0u8; COST_HEAD];
+    let head_len = COST_HEAD.min(len as usize);
+    if head_len > 0 {
+        file.read_exact(&mut head[..head_len])?;
+    }
+    let tz = local_tz_fingerprint();
+    let reusable = held.filter(|entry| {
+        entry.offset <= len
+            && file_id.is_some()
+            && entry.file_id == file_id
+            && entry.tz == tz
+            && entry.head_len <= head_len
+            && head[..entry.head_len] == entry.head[..entry.head_len]
+            && match &entry.state {
+                CostParserState::Claude { skip: cached_skip, .. } => cached_skip == skip,
+                CostParserState::Codex(_) => true,
+            }
+    });
+    let mut entry = match reusable {
+        Some(mut entry) => {
+            if entry.head_len < head_len {
+                entry.head[..head_len].copy_from_slice(&head[..head_len]);
+                entry.head_len = head_len;
+            }
+            entry
+        }
+        None => FollowedCost {
+            offset: 0,
+            head,
+            head_len,
+            file_id,
+            tz,
+            cost_by_day: BTreeMap::new(),
+            last_used: 0,
+            state: match kind {
+                CostKind::Claude { .. } => CostParserState::Claude {
+                    parser: ClaudeParser::new(path),
+                    skip: skip.clone(),
+                },
+                CostKind::Codex => CostParserState::Codex(CodexParser::new(path)),
+            },
+        },
+    };
+    let mut trailing_delta = 0.0;
+    if entry.offset < len {
+        let remaining = len - entry.offset;
+        if entry.offset == 0 && len <= COST_HEAD as u64 {
+            trailing_delta = feed_cost_bytes(&mut entry, &head[..head_len], skip, day, path)?;
+        } else {
+            file.seek(SeekFrom::Start(entry.offset))?;
+            let cap = (remaining as usize).clamp(4 * 1024, 64 * 1024);
+            let mut reader = BufReader::with_capacity(cap, file.take(remaining));
+            let mut line_buf = Vec::with_capacity((remaining as usize).min(4 * 1024));
+            loop {
+                line_buf.clear();
+                let n = reader
+                    .read_until(b'\n', &mut line_buf)
+                    .with_context(|| format!("read usage transcript {}", path.display()))?;
+                if n == 0 {
+                    break;
+                }
+                if line_buf.ends_with(b"\n") {
+                    let raw = line_buf.strip_suffix(b"\n").unwrap_or(&line_buf);
+                    let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+                    let line = std::str::from_utf8(raw)
+                        .with_context(|| format!("read usage transcript {}", path.display()))?;
+                    feed_cost_line(&mut entry, line, skip);
+                    entry.offset = entry.offset.saturating_add(n as u64);
+                } else {
+                    if let Some(line) = parse_trailing_utf8(&line_buf, path)? {
+                        trailing_delta = trailing_cost_delta(&entry, line, skip, day);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    let answer = (entry.cost_by_day.get(day).copied().unwrap_or(0.0) + trailing_delta).max(0.0);
+    let mut guard = COST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = guard.get_or_insert_with(CostCache::default);
+    cache.tick = cache.tick.wrapping_add(1);
+    entry.last_used = cache.tick;
+    if !cache.entries.contains_key(&key) && cache.entries.len() >= COST_CACHE_KEPT {
+        if let Some(oldest) = cache
+            .entries
+            .iter()
+            .min_by_key(|(_, cached)| cached.last_used)
+            .map(|(k, _)| k.clone())
+        {
+            cache.entries.remove(&oldest);
+        }
+    }
+    cache.entries.insert(key, entry);
+    Ok(answer)
+}
+
+#[cfg(test)]
+fn cost_cache_offset(path: &Path, kind: CostKind) -> Option<u64> {
+    let guard = COST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()?
+        .entries
+        .get(&(path.to_path_buf(), kind))
+        .map(|entry| entry.offset)
+}
+
 /// What the requests of one Claude transcript (records in `skip` left to the
 /// conversation they were forked from) cost on local `day` (`%Y-%m-%d`), at
 /// Stats' prices (PRO-468: a bot's spend today). Unpriced requests count nothing.
 pub(crate) fn claude_cost_on(path: &Path, skip: &HashSet<String>, day: &str) -> Result<f64> {
-    Ok(cost_on(parse_claude(path, skip)?, day))
+    follow_cost(path, CostKind::Claude { filtered: !skip.is_empty() }, skip, day)
 }
 
 /// [`claude_cost_on`] for a Codex rollout.
 pub(crate) fn codex_cost_on(path: &Path, day: &str) -> Result<f64> {
-    Ok(cost_on(parse_codex(path)?, day))
+    follow_cost(path, CostKind::Codex, &HashSet::new(), day)
 }
 
+#[cfg(test)]
 fn cost_on(events: Vec<UsageEvent>, day: &str) -> f64 {
     events.iter().filter(|event| event.day == day).filter_map(event_cost).sum()
 }
@@ -874,32 +1135,60 @@ pub(crate) struct ClaudeParser {
     by_key: HashMap<String, usize>,
 }
 
+fn merge_claude_fields(prior: &mut UsageEvent, event: &UsageEvent) {
+    prior.new_input_tokens = prior.new_input_tokens.max(event.new_input_tokens);
+    prior.output_tokens = prior.output_tokens.max(event.output_tokens);
+    prior.cache_read_tokens = prior.cache_read_tokens.max(event.cache_read_tokens);
+    prior.cache_write_tokens = prior.cache_write_tokens.max(event.cache_write_tokens);
+    prior.cache_write_hour_tokens = prior
+        .cache_write_hour_tokens
+        .max(event.cache_write_hour_tokens);
+    prior.unpriced |= event.unpriced;
+    prior.cache_tokens = prior
+        .cache_read_tokens
+        .saturating_add(prior.cache_write_tokens);
+    prior.total_tokens = prior
+        .new_input_tokens
+        .saturating_add(prior.output_tokens)
+        .saturating_add(prior.cache_tokens);
+}
+
+fn adjust_day_cost(
+    costs: &mut BTreeMap<String, f64>,
+    day: &str,
+    old_cost: Option<f64>,
+    new_cost: Option<f64>,
+) {
+    let delta = new_cost.unwrap_or(0.0) - old_cost.unwrap_or(0.0);
+    if delta == 0.0 {
+        return;
+    }
+    let entry = costs.entry(day.to_string()).or_default();
+    *entry += delta;
+    if *entry < 0.0 {
+        *entry = 0.0;
+    }
+}
+
 impl ClaudeParser {
     fn new(path: &Path) -> Self {
         let fallback_session = path.file_stem().and_then(|name| name.to_str()).unwrap_or("unknown").to_string();
         Self { fallback_session, ..Default::default() }
     }
 
-    /// Take one line. Records whose uuid is in `skip` are left out.
-    fn line(&mut self, line: &str, skip: &HashSet<String>) {
+    fn parse_line(&self, line: &str, skip: &HashSet<String>) -> Option<UsageEvent> {
         if !line.contains("assistant") || !line.contains("usage") {
-            return;
+            return None;
         }
-        let Ok(record) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
+        let record = serde_json::from_str::<Value>(line).ok()?;
         if record.get("type").and_then(Value::as_str) != Some("assistant") {
-            return;
+            return None;
         }
         if record["uuid"].as_str().is_some_and(|uuid| skip.contains(uuid)) {
-            return;
+            return None;
         }
-        let Some(timestamp) = record.get("timestamp").and_then(Value::as_str) else {
-            return;
-        };
-        let Some((timestamp_ms, day)) = time_parts(timestamp) else {
-            return;
-        };
+        let timestamp = record.get("timestamp").and_then(Value::as_str)?;
+        let (timestamp_ms, day) = time_parts(timestamp)?;
         let usage = &record["message"]["usage"];
         let input = number(&usage["input_tokens"]);
         let output = number(&usage["output_tokens"]);
@@ -911,7 +1200,7 @@ impl ClaudeParser {
             .saturating_add(cache_write)
             == 0
         {
-            return;
+            return None;
         }
         let session_id = record
             .get("sessionId")
@@ -938,7 +1227,7 @@ impl ClaudeParser {
             (None, _, Some(uuid)) => Some(format!("uuid:{uuid}")),
             _ => None,
         };
-        let event = UsageEvent {
+        Some(UsageEvent {
             provider: Provider::Claude,
             session_id,
             timestamp: timestamp.to_string(),
@@ -947,7 +1236,7 @@ impl ClaudeParser {
             model,
             cwd: cwd.map(str::to_string),
             project: project_label(cwd),
-            event_key: event_key.clone(),
+            event_key,
             new_input_tokens: input,
             output_tokens: output,
             cache_read_tokens: cache_read,
@@ -969,34 +1258,94 @@ impl ClaudeParser {
                 .saturating_add(output)
                 .saturating_add(cache_read)
                 .saturating_add(cache_write),
-        };
+        })
+    }
 
-        if let Some(key) = event_key {
+    fn push_event(
+        &mut self,
+        mut event: UsageEvent,
+        cost_by_day: Option<&mut BTreeMap<String, f64>>,
+        compact: bool,
+    ) {
+        if let Some(key) = event.event_key.clone() {
             if let Some(index) = self.by_key.get(&key).copied() {
                 let prior = &mut self.events[index];
-                prior.new_input_tokens = prior.new_input_tokens.max(event.new_input_tokens);
-                prior.output_tokens = prior.output_tokens.max(event.output_tokens);
-                prior.cache_read_tokens = prior.cache_read_tokens.max(event.cache_read_tokens);
-                prior.cache_write_tokens = prior.cache_write_tokens.max(event.cache_write_tokens);
-                prior.cache_write_hour_tokens = prior
-                    .cache_write_hour_tokens
-                    .max(event.cache_write_hour_tokens);
-                prior.unpriced |= event.unpriced;
-                prior.cache_tokens = prior
-                    .cache_read_tokens
-                    .saturating_add(prior.cache_write_tokens);
-                prior.total_tokens = prior
-                    .new_input_tokens
-                    .saturating_add(prior.output_tokens)
-                    .saturating_add(prior.cache_tokens);
+                let old_cost = cost_by_day.as_ref().and_then(|_| event_cost(prior));
+                merge_claude_fields(prior, &event);
+                if let Some(costs) = cost_by_day {
+                    let new_cost = event_cost(prior);
+                    adjust_day_cost(costs, &prior.day, old_cost, new_cost);
+                }
                 return;
             }
             self.by_key.insert(key, self.events.len());
+            if let Some(costs) = cost_by_day {
+                if let Some(cost) = event_cost(&event) {
+                    *costs.entry(event.day.clone()).or_default() += cost;
+                }
+            }
+            if compact {
+                // Fields never consulted by dedup or `event_cost`.
+                event.session_id = String::new();
+                event.timestamp = String::new();
+                event.cwd = None;
+                event.project = String::new();
+                event.event_key = None;
+            }
+            self.events.push(event);
+            return;
         }
-        self.events.push(event);
+        if let Some(costs) = cost_by_day {
+            if let Some(cost) = event_cost(&event) {
+                *costs.entry(event.day.clone()).or_default() += cost;
+            }
+        }
+        if !compact {
+            self.events.push(event);
+        }
+    }
+
+    /// Take one line. Records whose uuid is in `skip` are left out.
+    fn line(&mut self, line: &str, skip: &HashSet<String>) {
+        if let Some(event) = self.parse_line(line, skip) {
+            self.push_event(event, None, false);
+        }
+    }
+
+    /// Take one line and update `cost_by_day` incrementally while keeping only
+    /// fields needed for deduplication and pricing.
+    fn line_cost(&mut self, line: &str, skip: &HashSet<String>, cost_by_day: &mut BTreeMap<String, f64>) {
+        if let Some(event) = self.parse_line(line, skip) {
+            self.push_event(event, Some(cost_by_day), true);
+        }
+    }
+
+    /// Cost delta of an uncommitted trailing line (no `\n` yet) for `day`,
+    /// evaluated without mutating parser state.
+    fn trailing_cost_delta(&self, line: &str, skip: &HashSet<String>, day: &str) -> f64 {
+        let Some(event) = self.parse_line(line, skip) else {
+            return 0.0;
+        };
+        if let Some(key) = event.event_key.as_ref() {
+            if let Some(index) = self.by_key.get(key).copied() {
+                let prior = &self.events[index];
+                if prior.day != day {
+                    return 0.0;
+                }
+                let mut merged = prior.clone();
+                merge_claude_fields(&mut merged, &event);
+                return event_cost(&merged).unwrap_or(0.0) - event_cost(prior).unwrap_or(0.0);
+            }
+        }
+        if event.day == day {
+            event_cost(&event).unwrap_or(0.0)
+        } else {
+            0.0
+        }
     }
 }
 
+#[cfg(test)]
 fn parse_claude(path: &Path, skip: &HashSet<String>) -> Result<Vec<UsageEvent>> {
     let file = File::open(path)?;
     let mut parser = ClaudeParser::new(path);
@@ -1186,7 +1535,80 @@ impl CodexParser {
         }
     }
 
-    fn line(&mut self, line: &str) {
+    fn preview_token_count(
+        &self,
+        record: &Value,
+        payload: &Value,
+    ) -> Option<(String, Option<RawUsage>, Option<UsageEvent>)> {
+        let timestamp = record.get("timestamp").and_then(Value::as_str)?;
+        let (timestamp_ms, day) = time_parts(timestamp)?;
+        let info = payload.get("info").and_then(Value::as_object)?;
+        let total = info.get("total_token_usage").and_then(raw_usage);
+        let last = info.get("last_token_usage").and_then(raw_usage);
+        let event_key = format!("{}|{}|{}", timestamp, usage_tuple(total), usage_tuple(last));
+        // Replayed records must not rewind the cumulative baseline.
+        if self.seen_records.contains(&event_key) {
+            return None;
+        }
+        let repeated = total
+            .zip(self.previous_totals)
+            .is_some_and(|(total, previous)| same_counts(total, previous));
+        let base_totals = if self.turn_opened && last.is_some() && total.is_some() && !repeated {
+            None
+        } else {
+            self.previous_totals
+        };
+        let Some(resolved) = codex_delta(total, last, base_totals) else {
+            return Some((event_key, base_totals, None));
+        };
+        let Delta::Event(mut delta, next) = resolved;
+        delta.cached_input = delta.cached_input.min(delta.input);
+        if delta.input == 0
+            && delta.cached_input == 0
+            && delta.output == 0
+            && delta.reasoning == 0
+            && delta.total == 0
+        {
+            // A zero-valued reset still advances the cumulative baseline.
+            return Some((event_key, next, None));
+        }
+        let model = extract_model(payload).or_else(|| self.current_model.clone());
+        let cwd = self.current_cwd.clone().or_else(|| self.session_cwd.clone());
+        let project = project_label(cwd.as_deref());
+        let event = UsageEvent {
+            provider: Provider::Codex,
+            session_id: self.session_id.clone(),
+            timestamp: timestamp.to_string(),
+            timestamp_ms,
+            day,
+            model,
+            cwd,
+            project,
+            event_key: Some(event_key.clone()),
+            new_input_tokens: delta.input.saturating_sub(delta.cached_input),
+            output_tokens: delta.output,
+            cache_read_tokens: delta.cached_input,
+            cache_write_tokens: 0,
+            cache_write_hour_tokens: 0,
+            unpriced: self.unpriced_tier
+                || nonstandard_tier(payload)
+                || nonstandard_tier(&payload["info"])
+                || last.is_none_or(|last| !same_counts(last, delta))
+                || number(&payload["info"]["last_token_usage"]["cache_creation_input_tokens"]) > 0
+                || number(&payload["info"]["last_token_usage"]["cache_write_tokens"]) > 0,
+            cache_tokens: delta.cached_input,
+            reasoning_tokens: delta.reasoning,
+            total_tokens: delta.input.saturating_add(delta.output),
+        };
+        Some((event_key, next, Some(event)))
+    }
+
+    fn line_inner(
+        &mut self,
+        line: &str,
+        cost_by_day: Option<&mut BTreeMap<String, f64>>,
+        compact: bool,
+    ) {
         let interesting = line.contains("session_meta")
             || line.contains("turn_context")
             || line.contains("token_count");
@@ -1227,78 +1649,62 @@ impl CodexParser {
             Some("event_msg")
                 if payload.get("type").and_then(Value::as_str) == Some("token_count") =>
             {
-                let Some(timestamp) = record.get("timestamp").and_then(Value::as_str) else {
+                let Some((event_key, next_totals, event)) =
+                    self.preview_token_count(&record, payload)
+                else {
                     return;
                 };
-                let Some((timestamp_ms, day)) = time_parts(timestamp) else {
-                    return;
-                };
-                let Some(info) = payload.get("info").and_then(Value::as_object) else {
-                    return;
-                };
-                let total = info.get("total_token_usage").and_then(raw_usage);
-                let last = info.get("last_token_usage").and_then(raw_usage);
-                let event_key =
-                    format!("{}|{}|{}", timestamp, usage_tuple(total), usage_tuple(last));
-                // Replayed records must not rewind the cumulative baseline.
-                if !self.seen_records.insert(event_key.clone()) {
-                    return;
+                self.seen_records.insert(event_key);
+                self.turn_opened = false;
+                self.previous_totals = next_totals;
+                if let Some(event) = event {
+                    if let Some(costs) = cost_by_day {
+                        if let Some(cost) = event_cost(&event) {
+                            *costs.entry(event.day.clone()).or_default() += cost;
+                        }
+                    }
+                    if !compact {
+                        self.events.push(event);
+                    }
                 }
-                let repeated = total.zip(self.previous_totals).is_some_and(|(total, previous)| same_counts(total, previous));
-                if std::mem::take(&mut self.turn_opened) && last.is_some() && total.is_some() && !repeated {
-                    self.previous_totals = None;
-                }
-                let Some(resolved) = codex_delta(total, last, self.previous_totals) else {
-                    return;
-                };
-                let Delta::Event(mut delta, next) = resolved;
-                // A zero-valued reset still advances the cumulative baseline.
-                self.previous_totals = next;
-                delta.cached_input = delta.cached_input.min(delta.input);
-                if delta.input == 0
-                    && delta.cached_input == 0
-                    && delta.output == 0
-                    && delta.reasoning == 0
-                    && delta.total == 0
-                {
-                    return;
-                }
-                let model = extract_model(payload).or_else(|| self.current_model.clone());
-                let cwd = self.current_cwd.clone().or_else(|| self.session_cwd.clone());
-                let project = project_label(cwd.as_deref());
-                self.events.push(UsageEvent {
-                    provider: Provider::Codex,
-                    session_id: self.session_id.clone(),
-                    timestamp: timestamp.to_string(),
-                    timestamp_ms,
-                    day,
-                    model: model.clone(),
-                    cwd,
-                    project,
-                    event_key: Some(event_key),
-                    new_input_tokens: delta.input.saturating_sub(delta.cached_input),
-                    output_tokens: delta.output,
-                    cache_read_tokens: delta.cached_input,
-                    cache_write_tokens: 0,
-                    cache_write_hour_tokens: 0,
-                    unpriced: self.unpriced_tier
-                        || nonstandard_tier(payload)
-                        || nonstandard_tier(&payload["info"])
-                        || last.is_none_or(|last| !same_counts(last, delta))
-                        || number(
-                            &payload["info"]["last_token_usage"]["cache_creation_input_tokens"],
-                        ) > 0
-                        || number(&payload["info"]["last_token_usage"]["cache_write_tokens"]) > 0,
-                    cache_tokens: delta.cached_input,
-                    reasoning_tokens: delta.reasoning,
-                    total_tokens: delta.input.saturating_add(delta.output),
-                });
             }
             _ => {}
         }
     }
+
+    fn line(&mut self, line: &str) {
+        self.line_inner(line, None, false);
+    }
+
+    fn line_cost(&mut self, line: &str, cost_by_day: &mut BTreeMap<String, f64>) {
+        self.line_inner(line, Some(cost_by_day), true);
+    }
+
+    fn trailing_cost_delta(&self, line: &str, day: &str) -> f64 {
+        if !line.contains("token_count") {
+            return 0.0;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            return 0.0;
+        };
+        let payload = &record["payload"];
+        if record.get("type").and_then(Value::as_str) != Some("event_msg")
+            || payload.get("type").and_then(Value::as_str) != Some("token_count")
+        {
+            return 0.0;
+        }
+        let Some((_, _, Some(event))) = self.preview_token_count(&record, payload) else {
+            return 0.0;
+        };
+        if event.day == day {
+            event_cost(&event).unwrap_or(0.0)
+        } else {
+            0.0
+        }
+    }
 }
 
+#[cfg(test)]
 fn parse_codex(path: &Path) -> Result<Vec<UsageEvent>> {
     let file = File::open(path)?;
     let mut parser = CodexParser::new(path);
@@ -2358,5 +2764,298 @@ mod tests {
         drop(f);
         let snap3 = scan_snapshot_with(&store, sources, inputs).unwrap();
         assert_eq!(snap3.total_tokens, 80);
+    }
+
+    fn local_rfc3339(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> String {
+        use chrono::TimeZone;
+        Local
+            .with_ymd_and_hms(year, month, day, hour, min, sec)
+            .earliest()
+            .expect("valid local datetime")
+            .to_rfc3339()
+    }
+
+    fn claude_row(ts: &str, uuid: &str, msg_id: &str, req_id: &str, input: u64, output: u64, tier: Option<&str>) -> String {
+        let mut usage = serde_json::json!({
+            "input_tokens": input,
+            "output_tokens": output,
+            "cache_read_input_tokens": 200,
+            "cache_creation_input_tokens": 50
+        });
+        if let Some(tier) = tier {
+            usage["service_tier"] = serde_json::json!(tier);
+        }
+        serde_json::json!({
+            "type": "assistant",
+            "uuid": uuid,
+            "sessionId": "s-cost",
+            "timestamp": ts,
+            "cwd": "/work/repo",
+            "requestId": req_id,
+            "message": {
+                "id": msg_id,
+                "model": "claude-sonnet-4-6",
+                "usage": usage
+            }
+        })
+        .to_string()
+    }
+
+    fn assert_cost_close(actual: f64, expected: f64, label: &str) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "{label}: incremental {actual:.12} != fresh {expected:.12}"
+        );
+    }
+
+    #[test]
+    fn claude_cost_on_matches_fresh_parse_across_appends_dedup_multiday_partial_and_truncation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claude-inc.jsonl");
+        let empty = HashSet::new();
+        let day1 = "2026-11-20";
+        let day2 = "2026-11-21";
+        let ts1_a = local_rfc3339(2026, 11, 20, 23, 50, 0);
+        let ts1_b = local_rfc3339(2026, 11, 20, 23, 58, 0);
+        let ts2_a = local_rfc3339(2026, 11, 21, 0, 2, 0);
+        let ts2_b = local_rfc3339(2026, 11, 21, 0, 10, 0);
+
+        let check_both_days = |skip: &HashSet<String>, label: &str| {
+            for day in [day1, day2, "2026-11-19"] {
+                let inc = claude_cost_on(&path, skip, day).unwrap();
+                let fresh = cost_on(parse_claude(&path, skip).unwrap(), day);
+                assert_cost_close(inc, fresh, &format!("{label} ({day})"));
+            }
+        };
+
+        // Initial write: two requests on day1, with chunk 1 of m-dedup.
+        let r1 = claude_row(&ts1_a, "u1", "m1", "req1", 1_000, 100, None);
+        let r_dedup_1 = claude_row(&ts1_b, "u2", "m-dedup", "req-dedup", 2_000, 40, None);
+        fs::write(&path, format!("{r1}\n{r_dedup_1}\n")).unwrap();
+        check_both_days(&empty, "initial");
+        assert!(claude_cost_on(&path, &empty, day1).unwrap() > 0.0);
+        assert_eq!(claude_cost_on(&path, &empty, day2).unwrap(), 0.0);
+        let off1 = cost_cache_offset(&path, CostKind::Claude { filtered: false }).unwrap();
+        assert_eq!(off1 as usize, r1.len() + 1 + r_dedup_1.len() + 1);
+
+        // Append duplicate chunk of m-dedup with higher output and day2 timestamp:
+        // must update day1's event cost (not day2), plus add a genuine day2 event.
+        let r_dedup_2 = claude_row(&ts2_a, "u3", "m-dedup", "req-dedup", 2_000, 400, None);
+        let r2 = claude_row(&ts2_b, "u4", "m2", "req2", 3_000, 250, None);
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(f, "{r_dedup_2}").unwrap();
+            writeln!(f, "{r2}").unwrap();
+        }
+        check_both_days(&empty, "after dedup + midnight append");
+        assert!(claude_cost_on(&path, &empty, day2).unwrap() > 0.0);
+
+        // Partial trailing line written in two chunks: offset must wait until `\n`.
+        let r3 = claude_row(&ts2_b, "u5", "m3", "req3", 1_500, 300, None);
+        let split_at = r3.len() / 2;
+        let off_before_partial = cost_cache_offset(&path, CostKind::Claude { filtered: false }).unwrap();
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(&r3.as_bytes()[..split_at]).unwrap();
+        }
+        check_both_days(&empty, "mid-partial-line");
+        assert_eq!(cost_cache_offset(&path, CostKind::Claude { filtered: false }).unwrap(), off_before_partial, "offset must not pass partial line");
+
+        // Finish writing the line WITHOUT trailing `\n`: still exact, offset still waits.
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(&r3.as_bytes()[split_at..]).unwrap();
+        }
+        check_both_days(&empty, "complete-line-without-newline");
+        assert_eq!(cost_cache_offset(&path, CostKind::Claude { filtered: false }).unwrap(), off_before_partial);
+
+        // Now append `\n`: commits once, never double-counts.
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(b"\n").unwrap();
+        }
+        check_both_days(&empty, "after-newline-commit");
+        assert_eq!(cost_cache_offset(&path, CostKind::Claude { filtered: false }).unwrap(), off_before_partial + r3.len() as u64 + 1);
+
+        // Dedup chunk flipping an earlier event to unpriced (`service_tier: "priority"`).
+        let r_unpriced = claude_row(&ts2_b, "u6", "m3", "req3", 1_500, 300, Some("priority"));
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(f, "{r_unpriced}").unwrap();
+        }
+        check_both_days(&empty, "after-unpriced-dedup");
+
+        // Skip-set filtering: filtered vs unfiltered vs changed skip set.
+        let skip_u1: HashSet<String> = ["u1".to_string()].into_iter().collect();
+        let skip_u1_u4: HashSet<String> = ["u1".to_string(), "u4".to_string()].into_iter().collect();
+        check_both_days(&skip_u1, "skip-u1");
+        check_both_days(&skip_u1_u4, "skip-u1-u4");
+        check_both_days(&empty, "unfiltered-again");
+
+        // Truncation (shorter file): must reset offset and match byte-0 parse.
+        let short = format!("{r2}\n");
+        fs::write(&path, &short).unwrap();
+        check_both_days(&empty, "after-truncation");
+        assert_eq!(cost_cache_offset(&path, CostKind::Claude { filtered: false }).unwrap(), short.len() as u64);
+
+        // Atomic replacement via rename (same prefix, different tail, another file).
+        let pad = format!("{}\n", serde_json::json!({"type": "user", "text": "x".repeat(1200)}));
+        let v1 = format!("{pad}{r1}\n");
+        fs::write(&path, &v1).unwrap();
+        check_both_days(&empty, "before-atomic-replace");
+        let tmp_path = dir.path().join("claude-inc.tmp");
+        let v2 = format!("{pad}{r2}\n{r3}\n");
+        fs::write(&tmp_path, &v2).unwrap();
+        fs::rename(&tmp_path, &path).unwrap();
+        check_both_days(&empty, "after-atomic-replace");
+
+        // Invalid UTF-8 complete line returns Err, matching `parse_claude`.
+        let bad = dir.path().join("claude-bad-utf8.jsonl");
+        fs::write(&bad, [0xff, 0xfe, b'\n']).unwrap();
+        assert!(claude_cost_on(&bad, &empty, day1).is_err());
+    }
+
+    #[test]
+    fn codex_cost_on_matches_fresh_parse_across_appends_deltas_multiday_partial_and_truncation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("codex-inc.jsonl");
+        let day1 = "2026-11-20";
+        let day2 = "2026-11-21";
+        let ts1_a = local_rfc3339(2026, 11, 20, 23, 52, 0);
+        let ts1_b = local_rfc3339(2026, 11, 20, 23, 59, 0);
+        let ts2_a = local_rfc3339(2026, 11, 21, 0, 1, 0);
+        let ts2_b = local_rfc3339(2026, 11, 21, 0, 8, 0);
+
+        let meta = serde_json::json!({"type": "session_meta", "payload": {"id": "c-inc", "cwd": "/work/repo"}}).to_string();
+        let turn = serde_json::json!({"type": "turn_context", "payload": {"model": "gpt-5.6-sol"}}).to_string();
+        let reading = |at: &str, total: (u64, u64, u64), last: (u64, u64, u64)| {
+            serde_json::json!({
+                "timestamp": at,
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {"input_tokens": total.0, "cached_input_tokens": total.1, "output_tokens": total.2},
+                        "last_token_usage": {"input_tokens": last.0, "cached_input_tokens": last.1, "output_tokens": last.2}
+                    }
+                }
+            })
+            .to_string()
+        };
+
+        let check_both_days = |label: &str| {
+            for day in [day1, day2, "2026-11-19"] {
+                let inc = codex_cost_on(&path, day).unwrap();
+                let fresh = cost_on(parse_codex(&path).unwrap(), day);
+                assert_cost_close(inc, fresh, &format!("{label} ({day})"));
+            }
+        };
+
+        // Turn 1 on day1 with two monotonic cumulative readings.
+        let r1 = reading(&ts1_a, (1_000, 400, 50), (1_000, 400, 50));
+        let r2 = reading(&ts1_b, (2_500, 1_400, 120), (1_500, 1_000, 70));
+        fs::write(&path, format!("{meta}\n{turn}\n{r1}\n{r2}\n")).unwrap();
+        check_both_days("initial");
+        assert!(codex_cost_on(&path, day1).unwrap() > 0.0);
+        assert_eq!(codex_cost_on(&path, day2).unwrap(), 0.0);
+
+        // Turn 2 crossing midnight: opens by repeating previous total (0 cost), then new delta, plus replayed r2.
+        let r_repeat = reading(&ts2_a, (2_500, 1_400, 120), (1_500, 1_000, 70));
+        let r3 = reading(&ts2_a, (4_500, 3_000, 220), (2_000, 1_600, 100));
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(f, "{turn}").unwrap();
+            writeln!(f, "{r_repeat}").unwrap();
+            writeln!(f, "{r3}").unwrap();
+            writeln!(f, "{r2}").unwrap();
+        }
+        check_both_days("after-midnight-and-replay");
+        assert!(codex_cost_on(&path, day2).unwrap() > 0.0);
+
+        // Turn 3 with restarted counter split across a partial trailing line write.
+        let r4 = reading(&ts2_b, (5_000, 3_500, 200), (5_000, 3_500, 200));
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(f, "{turn}").unwrap();
+        }
+        check_both_days("after-turn-context");
+        let off_before_partial = cost_cache_offset(&path, CostKind::Codex).unwrap();
+        let split_at = r4.len() / 2;
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(&r4.as_bytes()[..split_at]).unwrap();
+        }
+        check_both_days("mid-partial-line");
+        assert_eq!(cost_cache_offset(&path, CostKind::Codex).unwrap(), off_before_partial);
+
+        // Finish writing r4 without `\n`, then add `\n`.
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(&r4.as_bytes()[split_at..]).unwrap();
+        }
+        check_both_days("complete-without-newline");
+        assert_eq!(cost_cache_offset(&path, CostKind::Codex).unwrap(), off_before_partial);
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(b"\n").unwrap();
+        }
+        check_both_days("after-newline");
+        assert_eq!(cost_cache_offset(&path, CostKind::Codex).unwrap(), off_before_partial + r4.len() as u64 + 1);
+
+        // Truncation resets cleanly.
+        fs::write(&path, format!("{meta}\n{turn}\n{r1}\n")).unwrap();
+        check_both_days("after-truncation");
+    }
+
+    #[test]
+    fn incremental_cost_on_does_not_reread_earlier_bytes_on_warm_or_append_calls() {
+        use std::io::Seek;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("no-reread.jsonl");
+        let empty = HashSet::new();
+        let day = "2026-11-20";
+        let ts = local_rfc3339(2026, 11, 20, 12, 0, 0);
+
+        // Header > COST_HEAD (1024 bytes) so the first usage line sits strictly past the head check.
+        let header = format!("{}\n", serde_json::json!({"type": "user", "text": "a".repeat(1500)}));
+        let row1 = claude_row(&ts, "u1", "m1", "req1", 1000, 100, None);
+        let initial = format!("{header}{row1}\n");
+        fs::write(&path, &initial).unwrap();
+
+        let cost1 = claude_cost_on(&path, &empty, day).unwrap();
+        assert!(cost1 > 0.0);
+        assert_eq!(cost_cache_offset(&path, CostKind::Claude { filtered: false }).unwrap(), initial.len() as u64);
+
+        // Mutate bytes strictly between COST_HEAD and offset with the exact same byte length
+        // (preserving inode, file length, and first 1024 bytes). If `claude_cost_on` re-read
+        // from byte 0, the corrupted JSON at `header.len()` would drop `cost1` to 0.
+        {
+            let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.seek(SeekFrom::Start(header.len() as u64)).unwrap();
+            f.write_all(&vec![b' '; row1.len()]).unwrap();
+        }
+
+        // Warm unchanged call must NOT re-read earlier bytes.
+        assert_cost_close(claude_cost_on(&path, &empty, day).unwrap(), cost1, "warm no-reread");
+
+        // Incremental append must ONLY parse the newly appended line and add its cost.
+        let row2 = claude_row(&ts, "u2", "m2", "req2", 2000, 200, None);
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(f, "{row2}").unwrap();
+        }
+        let expected_row2 = cost_on(
+            {
+                let mut p = ClaudeParser::new(&path);
+                p.line(&row2, &empty);
+                p.events
+            },
+            day,
+        );
+        assert_cost_close(
+            claude_cost_on(&path, &empty, day).unwrap(),
+            cost1 + expected_row2,
+            "append no-reread",
+        );
     }
 }

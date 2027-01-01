@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { NewSessionView } from "@/components/session/NewSessionView";
 import { Button } from "@/components/ui/button";
 import { errorMessage, type FileInput, type ImageInput } from "@/lib/api";
@@ -11,19 +11,20 @@ import { sendHeldFirstMessage } from "@/lib/sessionBackend";
 import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
 import { openQuickSetup, shouldPromptQuickSetup, useSetupGuideHeld } from "@/lib/quickSetup";
 import { usePrefs } from "@/lib/prefs";
+import { FrontDesk, type DeskBox } from "@/components/desk/FrontDesk";
 import { HomeProjects } from "./HomeProjects";
 import { SetupGuidePage } from "./SetupGuide";
 
 /**
- * Unified Home / Start screen: renders the same calm centered emblem, heading,
- * and bottom-pinned 2-layer composer as New Session. When no projects exist yet,
- * the project pill in the composer tray offers Add project (open local folder,
- * clone from GitHub, or quick start). Dropping a folder anywhere on the screen
- * attaches it directly as a project. Under the composer, quietly, the recent projects and (while there are few) the
- * repositories the agents already work in, each a click from its new-session view.
+ * Home: the front desk (`FrontDesk`), what waits for this person and what is finished, over the same composer as New
+ * Session. The composer stands at the bottom and stays there, whatever the desk has to show. When no projects exist
+ * yet, the project pill in the composer tray offers Add project (open local folder, clone from GitHub, or quick
+ * start). Dropping a folder anywhere on the screen attaches it directly as a project. At the end of the desk, quietly,
+ * the recent projects and (while there are few) the repositories the agents already work in, each a click from its
+ * new-session view.
  *
- * On a first run the setup guide takes its place until it is finished or skipped. Skipped, one quiet line under the
- * composer leads back to it while there is nothing here to work on.
+ * On a first run the setup guide takes its place until it is finished or skipped. Skipped, one quiet line leads back
+ * to it while there is nothing here to work on.
  */
 export function StartScreen({ onOpenSettings, hasCloud = false }: {
   onOpenSettings: (tab?: "agents" | "machines" | "shortcuts") => void;
@@ -81,6 +82,18 @@ export function StartScreen({ onOpenSettings, hasCloud = false }: {
     });
   }, [noAgent]);
 
+  const setUpMore = prefs.onboardingStatus === "dismissed" && store.loaded && store.projects.length === 0 && !hasCloud;
+  const desk = useCallback((greeting: ReactNode, box: DeskBox) => (
+    <FrontDesk greeting={greeting} box={box}>
+      <HomeProjects onError={setDropError} />
+      {setUpMore && (
+        <div className="mt-6 flex justify-center">
+          <Button variant="ghost" size="sm" data-testid="start-setup-guide-btn" onClick={openQuickSetup}>Continue setting up</Button>
+        </div>
+      )}
+    </FrontDesk>
+  ), [setUpMore]);
+
   return (
     <div ref={root} data-testid="start-screen" className="relative flex h-full min-h-0 flex-col overflow-hidden">
       {guide ? <SetupGuidePage onOpenSettings={onOpenSettings} /> : (
@@ -88,20 +101,13 @@ export function StartScreen({ onOpenSettings, hasCloud = false }: {
           onCreated={onCreated}
           onOpenSettings={onOpenSettings}
           externalError={dropError}
-          footer={<>
-            <HomeProjects onError={setDropError} />
-            {prefs.onboardingStatus === "dismissed" && store.loaded && store.projects.length === 0 && !hasCloud && (
-              <div className="mt-6 flex justify-center">
-                <Button variant="ghost" size="sm" data-testid="start-setup-guide-btn" onClick={openQuickSetup}>Continue setting up</Button>
-              </div>
-            )}
-          </>}
+          desk={desk}
         />
       )}
       <div
         aria-hidden
         className={cn(
-          "pointer-events-none absolute inset-3 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-background/90 text-sm font-medium transition-opacity",
+          "pointer-events-none absolute inset-3 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-background/90 text-body font-medium transition-opacity",
           dragging ? "opacity-100" : "opacity-0",
         )}
       >

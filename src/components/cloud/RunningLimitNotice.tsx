@@ -18,7 +18,7 @@ export function RunningLimitNotice({ orgId, exceptId }: { orgId: string; exceptI
   const running = runningWorkspaces(orgId, catalog, exceptId);
   if (!running.length) return null;
   return (
-    <div className="tx-quiet mt-2 rounded-md px-3 py-2 text-xs" role="group" aria-label="Running cloud VMs" data-testid="running-limit-notice">
+    <div className="tx-quiet mt-2 rounded-md px-3 py-2 text-body" role="group" aria-label="Running cloud VMs" data-testid="running-limit-notice">
       <div className="mb-1 text-muted-foreground">Running now:</div>
       <ul className="flex flex-col gap-1">
         {running.map((item) => (

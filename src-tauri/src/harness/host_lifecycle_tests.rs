@@ -65,7 +65,7 @@ fn partial_start_rollback_reaps_process_and_joins_each_started_reader() {
     // Exercise the exact rollback used after stdout/stderr/wait Builder failure.
     // The shell is a local pipe fixture, never a provider.
     for reader_count in 0..=2 {
-        let mut command = Command::new("/bin/sh");
+        let mut command = std::process::Command::new("/bin/sh");
         command.args(["-c", "read line"]).process_group(0)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = command.spawn().unwrap();
@@ -98,7 +98,7 @@ fn leader_exit_cannot_publish_terminal_receipt_before_reader_join() {
     }).unwrap().begin();
     ready.recv_timeout(REACHED).unwrap();
     let stderr = start_reader("drain-err".into(), || ReaderEnd::Eof).unwrap().begin();
-    let live = Arc::new(LiveChild { pid: 41, epoch: 7, stdin: Mutex::new(None), frame: Mutex::new(()), terminal: Arc::new(Mutex::new(None)) });
+    let live = Arc::new(LiveChild { pid: 41, epoch: 7, stdin: Mutex::new(None), frame: Mutex::new(()), terminal: Arc::new(Mutex::new(None)), #[cfg(windows)] held: None });
     let terminal = live.terminal.clone();
     let (at_join, reached_join) = mpsc::channel();
     let (resume, proceed) = mpsc::channel();
@@ -153,7 +153,7 @@ fn assert_panic_receipt(stdout: JoinHandle<ReaderEnd>, exit_payload: Option<Arc<
     ready.recv_timeout(REACHED).unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let sink = ExitSink { calls: calls.clone(), panic_drop: exit_payload };
-    let live = Arc::new(LiveChild { pid: 42, epoch: 8, stdin: Mutex::new(None), frame: Mutex::new(()), terminal: Arc::new(Mutex::new(None)) });
+    let live = Arc::new(LiveChild { pid: 42, epoch: 8, stdin: Mutex::new(None), frame: Mutex::new(()), terminal: Arc::new(Mutex::new(None)), #[cfg(windows)] held: None });
     let terminal = live.terminal.clone();
     let (at_join, reached_join) = mpsc::channel();
     let (resume, proceed) = mpsc::channel();

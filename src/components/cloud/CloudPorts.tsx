@@ -638,7 +638,7 @@ export function PortInput({ model, autoFocus, className, onDone }: { model: Port
       }}
       data-testid="cloud-port-input"
     >
-      <div className="tx-quiet flex h-9 items-center gap-2 rounded-md pl-2.5 pr-1.5 text-xs">
+      <div className="tx-quiet flex h-9 items-center gap-2 rounded-md pl-2.5 pr-1.5 text-body">
         <Hash className="size-[13px] shrink-0 text-faint" aria-hidden />
         <input
           aria-label={fieldLabel}
@@ -699,14 +699,14 @@ export function PortRows({ model, rows, forwardingOff = false }: { model: PortsM
 export function PortsEmpty({ model }: { model: PortsModel }) {
   if (model.listening === null) {
     return (
-      <p className="flex items-center gap-1.5 px-3.5 py-2 text-xs text-muted-foreground" data-testid="cloud-ports-looking">
+      <p className="flex items-center gap-1.5 px-3.5 py-2 text-support text-muted-foreground" data-testid="cloud-ports-looking">
         <ProcessingMark size={12} tone="current" decorative />
         Looking for ports that listen {model.where}…
       </p>
     );
   }
   return (
-    <p className="px-3.5 py-2 text-xs text-muted-foreground" data-testid="cloud-ports-empty">
+    <p className="px-3.5 py-2 text-support text-muted-foreground" data-testid="cloud-ports-empty">
       {model.detected
         ? `Nothing is listening ${model.where} yet. Start your application there, or enter its port below.`
         : `${model.machine ? model.machine.name : "This VM"} cannot list its listening ports. Enter the port your application uses.`}
@@ -720,7 +720,7 @@ function PortsUnavailable({ model, workspaceKey, state, mayOpen }: { model: Port
   if (!model.connected) {
     const { text, restarting } = machine ? { text: machine.status, restarting: connectionText(state).restarting } : connectionText(state);
     return (
-      <div className="px-3.5 py-2 text-xs text-muted-foreground" data-testid={restarting ? "cloud-ports-restarting" : "cloud-ports-stopped"}>
+      <div className="px-3.5 py-2 text-support text-muted-foreground" data-testid={restarting ? "cloud-ports-restarting" : "cloud-ports-stopped"}>
         <p className="flex items-center gap-1.5">
           {restarting && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
           {text}
@@ -735,7 +735,7 @@ function PortsUnavailable({ model, workspaceKey, state, mayOpen }: { model: Port
   }
   if (!model.supported) {
     return (
-      <p className="px-3.5 py-2 text-xs text-muted-foreground" data-testid="cloud-ports-unsupported">
+      <p className="px-3.5 py-2 text-support text-muted-foreground" data-testid="cloud-ports-unsupported">
         {machine
           ? `The TerminalX on ${machine.name} does not forward ports yet. It will after ${machine.name} is updated.`
           : "This VM's runtime does not offer previews yet. It will after the VM's next runtime update."}
@@ -744,7 +744,7 @@ function PortsUnavailable({ model, workspaceKey, state, mayOpen }: { model: Port
   }
   if (!mayOpen) {
     return (
-      <p className="px-3.5 py-2 text-xs text-muted-foreground" data-testid="cloud-ports-forbidden">
+      <p className="px-3.5 py-2 text-support text-muted-foreground" data-testid="cloud-ports-forbidden">
         {machine
           ? `Forwarding a port needs the right to manage ${machine.name}: a forward reaches whatever listens on its local ports, as a terminal does.`
           : "Opening a preview needs the right to approve permissions, or to manage the VM: a preview reaches whatever listens on the VM's local ports, as a terminal does. Ask an admin."}
@@ -802,11 +802,11 @@ export function CloudPortsView(props: PortsInputs) {
   const model = usePorts(props);
   const { machine } = model;
   const header = (
-    <div className="flex shrink-0 items-center gap-2 px-3.5 py-2.5 text-xs">
+    <div className="flex shrink-0 items-center gap-2 px-3.5 py-2.5 text-body">
       <PlugZap className="size-[15px] shrink-0 text-add" aria-hidden />
       <span className="font-medium text-foreground">Ports and previews</span>
       {(model.usable || model.awayWithForwards) && (
-        <label className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+        <label className="ml-auto flex items-center gap-2 text-body text-muted-foreground">
           Forwarding
           <Switch aria-label="Forwarding" checked={model.settings.enabled} onCheckedChange={(enabled) => model.setSettings({ enabled })} />
         </label>
@@ -816,7 +816,7 @@ export function CloudPortsView(props: PortsInputs) {
   const unavailable = <PortsUnavailable model={model} workspaceKey={workspaceKey} state={state} mayOpen={mayOpen} />;
   if (!model.usable && !model.awayWithForwards) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col text-xs" data-testid="cloud-ports-unavailable" data-unified-bridge={unifiedClient ? "active" : undefined}>
+      <div className="flex min-h-0 flex-1 flex-col text-body" data-testid="cloud-ports-unavailable" data-unified-bridge={unifiedClient ? "active" : undefined}>
         {header}
         {unavailable}
       </div>
@@ -826,7 +826,7 @@ export function CloudPortsView(props: PortsInputs) {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-auto scrollbar-thin" data-testid="cloud-ports" data-unified-bridge={unifiedClient ? "active" : undefined}>
       {header}
-      <label className="flex shrink-0 items-center gap-2 px-3.5 py-2 text-xs text-foreground">
+      <label className="flex shrink-0 items-center gap-2 px-3.5 py-2 text-body text-foreground">
         <ChevronsRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         Forward new ports automatically
         <span className="ml-auto flex items-center">
@@ -840,12 +840,12 @@ export function CloudPortsView(props: PortsInputs) {
       </label>
       {!model.connected && unavailable}
       {model.previewCopiedToast && (
-        <p className="tx-quiet mx-3.5 mt-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-foreground" role="status" data-testid="preview-link-copied-toast">
+        <p className="tx-quiet mx-3.5 mt-2 rounded-md px-2.5 py-1.5 text-body font-medium text-foreground" role="status" data-testid="preview-link-copied-toast">
           {PREVIEW_LINK_COPIED_TOAST}
         </p>
       )}
       {model.error && (
-        <p className="px-3.5 pt-2 text-xs text-destructive" role="alert">
+        <p className="px-3.5 pt-2 text-body text-destructive" role="alert">
           {model.rangeExhausted ? <RangeExhaustedError from={model.rangeExhausted.from} to={model.rangeExhausted.to} /> : model.error}
         </p>
       )}
@@ -865,17 +865,17 @@ export function CloudPortsView(props: PortsInputs) {
       {model.connected && !anyRows && <PortsEmpty model={model} />}
       {model.connected && <PortInput model={model} className="mx-3.5 mt-2" />}
       {model.previewLinksEnabled && (
-        <p className="mx-3.5 mt-3 text-xs leading-4 text-muted-foreground" data-testid="preview-links-note">
+        <p className="mx-3.5 mt-3 text-support leading-4 text-muted-foreground" data-testid="preview-links-note">
           {PREVIEW_LINK_EXPLANATORY_NOTE}
         </p>
       )}
-      <p className="mx-3.5 mt-3 mb-2 text-xs leading-4 text-faint">
+      <p className="mx-3.5 mt-3 mb-2 text-support leading-4 text-faint">
         A forward opens {machine ? `a port of ${machine.name}` : "a VM port"} at <span className="font-mono">127.0.0.1</span> on {thisComputer}, over your encrypted connection to {machine ? machine.name : "the VM"}; it has no public address. While a forward is open, other programs on {thisComputer} can reach it, and it shares cookies with anything else on 127.0.0.1.
       </p>
       {!machine && (
         <button
           type="button"
-          className="mx-3.5 mb-3 self-start text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
+          className="mx-3.5 mb-3 self-start text-support text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
           onClick={() => openSettingRow("integrations.portForwardingStrategy")}
         >
           Manage in Settings → Connections

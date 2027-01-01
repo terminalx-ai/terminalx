@@ -284,6 +284,14 @@ describe("the cloud workspace view", () => {
     expect(screen.getAllByTestId("cloud-terminal-tab")).toHaveLength(1);
   });
 
+  it("says in words that a terminal could not be opened, never the server's code", async () => {
+    await openReady();
+    client.createPty.mockRejectedValueOnce(Object.assign(new Error("at most 16 terminals may run at once"), { code: "unavailable" }));
+    act(() => emit(connectedState()));
+    const line = await screen.findByTestId("cloud-terminal-error");
+    expect(line.textContent).toBe("Couldn't open a terminal. 16 are open in this VM, which is the most. Close one, then try again.");
+  });
+
   it("resumes terminals already running in the workspace instead of creating one", async () => {
     listed = [info(), info({ ptyId: "remote-pty-2", number: 2 })];
     await openReady();

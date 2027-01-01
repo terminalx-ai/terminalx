@@ -57,15 +57,25 @@ export interface StatusDescription {
 
 type Rule = (typeof rules)[number];
 type Condition = { path: string; values: unknown[] };
+/** The paths taken apart once: every list of sessions goes through the rules for each of them, and again with each change. */
+const compiled = rules.map((rule) => ({ rule, when: (rule.when as Condition[][]).map((all) => all.map(({ path, values }) => ({ path: path.split("."), values }))) }));
 function description({ id, label, detail, icon, color, tooltip }: Rule, pr: number | null = null): StatusDescription {
   return { id, label, detail, icon, color, tooltip, pr };
 }
 
-function valuesAt(value: unknown, path: string[]): unknown[] {
-  if (!path.length) return [value];
-  const [key, ...rest] = path;
-  if (key === "*") return Array.isArray(value) ? value.flatMap((item) => valuesAt(item, rest)) : [];
-  return valuesAt(value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined, rest);
+/** Whether what is at `path` (`*`: any member of a list), from step `at` on, is one of `values`. */
+function holds(value: unknown, path: readonly string[], at: number, values: readonly unknown[]): boolean {
+  for (let step = at; step < path.length; step += 1) {
+    const key = path[step]!;
+    if (key === "*") {
+      if (!Array.isArray(value)) return false;
+      for (const item of value) if (holds(item, path, step + 1, values)) return true;
+      return false;
+    }
+    value = value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+  }
+  for (const pattern of values) if (matches(value, pattern)) return true;
+  return false;
 }
 
 function matches(value: unknown, pattern: unknown): boolean {
@@ -82,7 +92,7 @@ function facts(input: SessionStatusInput) {
 
 function select(input: SessionStatusInput): StatusDescription {
   const known = facts(input);
-  const rule = rules.find((rule) => (rule.when as Condition[][]).some((all) => all.every(({ path, values }) => valuesAt(known, path.split(".")).some((value) => values.some((pattern) => matches(value, pattern))))))!;
+  const { rule } = compiled.find(({ when }) => when.some((all) => all.every(({ path, values }) => holds(known, path, 0, values))))!;
   return description(rule, "showsPr" in rule && rule.showsPr ? known.branchStatus?.pr?.number ?? null : null);
 }
 

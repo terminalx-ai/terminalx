@@ -246,6 +246,7 @@ impl WorkspaceRpc {
             .map_err(RpcError::internal)?;
         let pin = BranchCommit::new(branch.trim(), head.trim()).map_err(RpcError::internal)?;
         let log = crate::store::log_path(session_id, tab_id).map_err(RpcError::internal)?;
+        crate::store::unsaved::save_log(&log).map_err(RpcError::internal)?;
         let transcript = bundle::transcript_file(&log, MAX_TRANSCRIPT_BYTES).map_err(|error| {
             if error.is::<bundle::TransferTooLarge>() {
                 RpcError::new(

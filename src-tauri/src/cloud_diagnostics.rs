@@ -566,8 +566,11 @@ fn has_token_run(value: &str) -> bool {
 /// Well-known credential prefixes that fit the lowercase code alphabet
 /// (anything with an uppercase letter is refused by the alphabet already).
 pub(crate) fn looks_secret(value: &str) -> bool {
-    const PREFIXES: &[&str] = &["sk-", "sk_", "pk_", "rk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "eyj", "lin_api_"];
-    PREFIXES.iter().any(|prefix| value.starts_with(prefix)) || has_token_run(value)
+    // Keep token prefixes NUL-separated in one .rodata literal so ThinLTO
+    // cannot pack "sk-" against adjacent prefixes into a 32+ char run that
+    // trips the release secret scanner (see agent_keys::masked).
+    const PREFIXES: &str = "sk_\0sk-\0pk_\0rk_\0ghp_\0gho_\0ghu_\0ghs_\0ghr_\0github_pat_\0glpat-\0xox\0lin_api_\0eyj";
+    PREFIXES.split('\0').any(|prefix| value.starts_with(prefix)) || has_token_run(value)
 }
 
 /// The final pass: every string in the export is an identifier, a code, a

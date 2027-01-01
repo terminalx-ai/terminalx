@@ -20,15 +20,18 @@ import { GrokBuildAgentDetailDialog, GrokBuildStatusWord } from "./GrokBuildAgen
  * The Grok Build agents on the Cloud VMs page, below the VMs of the organization.
  * Shown when the account service advertises `cloud.agents.grok-build.v1`.
  */
-export function GrokBuildAgentsSection({
-  organizationId,
-  enabled,
-  onOpenComputeSettings,
-}: {
+export function GrokBuildAgentsSection(props: SectionProps) {
+  // Nothing of one organization is kept, or arrives late, under another: its agents, its choices and its open agent.
+  return <OrganizationAgents key={props.organizationId ?? ""} {...props} />;
+}
+
+interface SectionProps {
   organizationId: string | null;
   enabled: boolean;
   onOpenComputeSettings?: () => void;
-}) {
+}
+
+function OrganizationAgents({ organizationId, enabled, onOpenComputeSettings }: SectionProps) {
   const [provider, setProvider] = useState<GrokBuildProviderSummary | null>(null);
   const [agents, setAgents] = useState<GrokBuildAgent[]>([]);
   const [loading, setLoading] = useState(false);
@@ -105,14 +108,14 @@ export function GrokBuildAgentsSection({
         {!provider ? (
           loading && <div role="status" aria-label="Loading Grok Build agents"><SkeletonRows rows={2} /></div>
         ) : !connected ? (
-          <p className="text-sm text-muted-foreground" data-testid="grok-build-not-connected">
+          <p className="text-body text-muted-foreground" data-testid="grok-build-not-connected">
             {needsAttention
               ? "The organization's Grok Build key no longer works. Check or replace it in Settings → Organizations → Compute."
               : "Connect a Grok Build key in Settings → Organizations → Compute to start agents here."}
           </p>
         ) : agents.length === 0 ? (
           !loading && !error && (
-            <p className="text-sm text-muted-foreground" data-testid="grok-build-empty">
+            <p className="text-body text-muted-foreground" data-testid="grok-build-empty">
               None yet. Start one to build, test or record an app on a system this computer does not have.
             </p>
           )
@@ -146,6 +149,7 @@ export function GrokBuildAgentsSection({
         onOpenChange={setLaunchOpen}
         organizationId={organizationId}
         platforms={provider?.platforms}
+        onUncertain={() => void load()}
         onLaunched={({ agent }) => {
           setAgents((prev) => [agent, ...prev.filter((item) => item.id !== agent.id)]);
           setSelectedAgent(agent);

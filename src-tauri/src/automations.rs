@@ -36,6 +36,19 @@ pub trait AutomationHost: Clone + Send + Sync + 'static {
     fn stop_session_tab(&self, session_id: &str, tab_id: &str) -> Result<()> {
         self.sessions()?.stop(session_id, tab_id)
     }
+    /// A tab's last event and the messages that wait in its queue.
+    fn queue_of(&self, session_id: &str, tab_id: &str) -> Result<(u64, crate::session::held::Queue)> {
+        self.sessions()?.held_queue_snapshot(session_id, tab_id)
+    }
+    /// Change a tab's queue, or send in it when its agent is idle, as an automation: no person did it.
+    fn change_queue(&self, session_id: &str, tab_id: &str, change: crate::session::held::Change) -> Result<crate::session::SendOutcome> {
+        self.sessions()?.change_held_by(session_id, tab_id, change, false)
+    }
+    /// Whether the agent there waits until a person answers or approves something; `None` while that cannot be told.
+    fn waits_for_person(&self, session_id: &str, tab_id: &str) -> Option<bool> {
+        let sessions = self.sessions().ok()?;
+        Some(sessions.pending_permissions_now().iter().any(|ask| ask.session_id == session_id && ask.tab_id == tab_id))
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -60,6 +73,7 @@ impl AutomationHost for RuntimeHost {
 
 use crate::store::{automations as automation_store, index};
 
+mod continued;
 pub(crate) mod manage;
 pub(crate) mod readiness;
 pub(crate) mod sources;
@@ -201,6 +215,9 @@ fn default_poll_interval() -> u32 {
 
 /// The most issue runs one poll may start; the editor offers the same.
 const MAX_RUNS_PER_TICK: u32 = 50;
+/// Keys of a run's record: since when it waits for its owner, and how many seconds it waited before that.
+const WAITING_SINCE: &str = "waitingSince";
+const WAITED_SECONDS: &str = "waitedSeconds";
 
 fn default_max_runs() -> u32 {
     3
@@ -763,7 +780,27 @@ fn cron_of(schedule: &AutomationSchedule) -> Result<cron::Schedule> {
         bail!("cron must have five fields");
     }
     // `cron` includes seconds; the product contract deliberately does not.
-    cron::Schedule::from_str(&format!("0 {expression}")).context("invalid cron expression")
+    cron::Schedule::from_str(&format!("0 {expression}")).with_context(|| {
+        // Sunday in most other crons.
+        let zero = expression.split_whitespace().last().is_some_and(|days| days.split([',', '-', '/']).any(|day| day == "0"));
+        if zero {
+            "invalid cron expression: days of the week count from 1 (Sunday) to 7 (Saturday), so 0 is none. Write names, for example SUN or MON-FRI"
+        } else {
+            "invalid cron expression"
+        }
+    })
+}
+
+/// The days of the week a cron schedule runs on, by name, when it names some: numbers are easily taken for other days.
+pub(crate) fn cron_days(schedule: &AutomationSchedule) -> Option<Vec<&'static str>> {
+    use cron::TimeUnitSpec;
+    const NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    if schedule.kind != ScheduleKind::Cron {
+        return None;
+    }
+    let parsed = cron_of(schedule).ok()?;
+    let days: Vec<&str> = (1..=7).filter(|day| parsed.days_of_week().includes(*day)).map(|day| NAMES[day as usize - 1]).collect();
+    (days.len() < 7).then_some(days)
 }
 
 fn next_cron(
@@ -864,17 +901,17 @@ fn local_after(
     after: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
     let local = date.and_time(time);
-    let candidates = match timezone.from_local_datetime(&local) {
-        LocalResult::Single(value) => vec![value.with_timezone(&Utc)],
-        LocalResult::Ambiguous(first, second) => {
-            vec![first.with_timezone(&Utc), second.with_timezone(&Utc)]
-        }
-        LocalResult::None => Vec::new(),
+    let found = match timezone.from_local_datetime(&local) {
+        LocalResult::Single(value) => Some(value),
+        // The clocks go back over it: it comes twice, and the first is the day's run.
+        LocalResult::Ambiguous(first, _) => Some(first),
+        // The clocks go forward over it: the day's run is at the first minute there is after it.
+        LocalResult::None => (1..24 * 60)
+            .map(|minutes| local + chrono::TimeDelta::minutes(minutes))
+            .take_while(|later| later.date() == date)
+            .find_map(|later| timezone.from_local_datetime(&later).earliest()),
     };
-    candidates
-        .into_iter()
-        .filter(|candidate| *candidate > after)
-        .min()
+    found.map(|value| value.with_timezone(&Utc)).filter(|value| *value > after)
 }
 
 pub(crate) fn new_run(
@@ -936,6 +973,35 @@ fn end_pending(app: &impl AutomationHost, automation_id: &str, run: AutomationRu
     let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
     update_summary_for_run(app, automation_id, &run, &ended_at);
     Ok(run)
+}
+
+/// End a run for which there is no place yet: the message of the one before still waits. While a queue stays paused
+/// that comes again with every scheduled time, so it is one history row that counts them. What a person started keeps
+/// its own.
+fn put_by(app: &impl AutomationHost, automation: &Automation, run: AutomationRun) -> Result<AutomationRun> {
+    let id = &automation.id;
+    let before = if run.trigger == AutomationTrigger::Scheduled {
+        automation_store::list_runs(id)?.into_iter().find(|other| other.run_id != run.run_id).filter(|other| {
+            other.trigger == run.trigger && other.status == AutomationRunStatus::Cancelled && other.session_id.is_none()
+                && other.error.as_deref() == Some(continued::STILL_WAITING)
+        })
+    } else {
+        None
+    };
+    let Some(before) = before else {
+        return end_pending(app, id, run, AutomationRunStatus::Cancelled, continued::STILL_WAITING.into());
+    };
+    let now = index::now();
+    let counted = automation_store::replace_run(id, &before.run_id, |value| {
+        value.repeat_count += 1;
+        value.last_repeat_at = Some(now.clone());
+        Ok(())
+    })?;
+    automation_store::remove_run(id, &run.run_id)?;
+    precheck::emit_removed(app, id, &run.run_id);
+    emit_run(app, &counted);
+    update_summary_for_run(app, id, &counted, &now);
+    Ok(counted)
 }
 
 /// A scheduled time that passes without a run, as one history row: the same
@@ -1267,6 +1333,27 @@ fn run_tab(automation: &Automation) -> crate::session_ops::NewTab {
     }
 }
 
+/// What an automation with Autopilot adds to its prompt.
+fn with_autopilot_brief(mut prompt: String, of_a_ticket: bool) -> String {
+    prompt.push_str("\n\n");
+    // Unattended automations never receive direct `gh pr merge` permission.
+    let brief = crate::issue_pipeline::prompts::author_brief_with(false);
+    prompt.push_str(&if of_a_ticket { crate::issue_pipeline::prompts::for_ticket(&brief) } else { brief });
+    prompt
+}
+
+/// Start the Autopilot run an automation asks for on the tab its prompt goes to.
+fn start_autopilot(app: &impl AutomationHost, automation: &Automation, session_id: &str, tab_id: &str) -> Result<()> {
+    let Some(options) = automation.pipeline.as_ref().filter(|options| options.automates()) else { return Ok(()) };
+    let host = crate::issue_pipeline::host::LocalHost::new(app.sink(), app.sessions()?);
+    let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, session_id, tab_id,
+        crate::issue_pipeline::Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks, standby: false, issue_kind: options.issue_kind }, None, &crate::issue_pipeline::SwitchActor::Person)?;
+    crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts)?;
+    // The saved prompt: the one that is sent has the issue's text filled in.
+    crate::issue_pipeline::engine::keep_task(&host, &pipeline.id, &automation.prompt)?;
+    Ok(())
+}
+
 fn start_run(
     app: &impl AutomationHost,
     automation: &Automation,
@@ -1306,6 +1393,12 @@ fn start_run(
         }
     }
 
+    // It goes on in a conversation that is already there.
+    let continues = !duty && continued::is_continued(automation);
+    if continues && continued::one_waits(automation, &run)? {
+        return put_by(app, automation, run);
+    }
+
     // A duty whose bot was paused (or Bots switched off) while its session opened: why it sent nothing, or stopped.
     let mut held: Option<(index::SessionEntry, String, bool)> = None;
     let result = (|| -> Result<()> {
@@ -1313,7 +1406,10 @@ fn start_run(
         if outside.as_ref().is_some_and(|source| !source.approved) {
             crate::outside_work::check_agent(&automation.harness)?;
         }
-        let available = if duty {
+        let available = if continues {
+            // The agent of that conversation answers, whichever the automation names.
+            true
+        } else if duty {
             crate::bots::duties::agent_ready(&automation.harness)
         } else {
             crate::harness::offered()
@@ -1346,6 +1442,23 @@ fn start_run(
                 held = Some((entry, why, true));
             }
             return Ok(());
+        }
+        if continues {
+            if outside.is_some() {
+                bail!("Work that a ticket or a pull request starts needs a new worktree for each run.");
+            }
+            let (entry, tab) = continued::target(automation)?;
+            run = automation_store::replace_run(&automation.id, &run.run_id, |value| {
+                value.session_id = Some(entry.id.clone());
+                value.tab_id = Some(tab.clone());
+                Ok(())
+            })?;
+            emit_run(app, &run);
+            // Autopilot started by an earlier run goes on in that conversation. Else it starts with the run's own turn:
+            // before that, the turn there is someone else's work.
+            let autopilot = automation.pipeline.as_ref().is_some_and(|options| options.automates()) && !crate::issue_pipeline::store::takes_part(&entry.id, &tab);
+            let prompt = if autopilot { with_autopilot_brief(prompt, false) } else { prompt };
+            return continued::send(app, &run, &entry.id, &tab, prompt, autopilot);
         }
         // Written before the session is there: from here on its mark answers.
         run = automation_store::replace_run(&automation.id, &run.run_id, |value| {
@@ -1408,19 +1521,12 @@ fn start_run(
         emit_run(app, &run);
         crate::store::environment::prepare_unattended(&entry.cwd, None)?;
         let manager = app.sessions()?;
-        let mut prompt = prompt;
-        if let Some(options) = automation.pipeline.as_ref().filter(|options| options.automates()) {
-            let host = crate::issue_pipeline::host::LocalHost::new(app.sink(), manager.clone());
-            let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
-                crate::issue_pipeline::Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks, standby: false, issue_kind: options.issue_kind }, None, &crate::issue_pipeline::SwitchActor::Person)?;
-            crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts)?;
-            // The saved prompt: `prompt` has the issue's text filled in.
-            crate::issue_pipeline::engine::keep_task(&host, &pipeline.id, &automation.prompt)?;
-            prompt.push_str("\n\n");
-            // Unattended automations never receive direct `gh pr merge` permission.
-            let brief = crate::issue_pipeline::prompts::author_brief_with(false);
-            prompt.push_str(&if outside.is_some() { crate::issue_pipeline::prompts::for_ticket(&brief) } else { brief });
-        }
+        let prompt = if automation.pipeline.as_ref().is_some_and(|options| options.automates()) {
+            start_autopilot(app, automation, &entry.id, &tab.id)?;
+            with_autopilot_brief(prompt, outside.is_some())
+        } else {
+            prompt
+        };
         manager.send(&entry.id, &tab.id, prompt, Vec::new())?;
         Ok(())
     })();
@@ -1683,6 +1789,10 @@ fn session_automation(
     tab_id: &str,
 ) -> Option<(index::SessionEntry, index::AutomationRef)> {
     let entry = index::get(session_id).ok()?;
+    // The session may be one an earlier run of some automation made: the run whose message began this turn comes first.
+    if let Some(stamp) = continued::run_in(session_id, tab_id) {
+        return Some((entry, stamp));
+    }
     if entry.tabs.first().map(|tab| tab.id.as_str()) != Some(tab_id) {
         return None;
     }
@@ -1693,15 +1803,26 @@ fn session_automation(
 /// turn left running.
 pub(crate) fn waits_for_work_left_running(session_id: &str, tab_id: &str) -> bool {
     let Some((_, stamp)) = session_automation(session_id, tab_id) else { return false };
-    automation_store::list_runs(&stamp.id).unwrap_or_default().iter()
+    automation_store::list_active_runs(&stamp.id).unwrap_or_default().iter()
         .any(|run| run.run_id == stamp.run_id && !run.status.is_terminal() && run.deferred_completion.is_some())
 }
 
 pub fn mark_running_from_hook(app: &impl AutomationHost, session_id: &str, tab_id: &str) {
-    let Some((_, stamp)) = session_automation(session_id, tab_id) else {
+    if let Some(stamp) = continued::turn_began(app, session_id, tab_id) {
+        mark_running(app, &stamp.id, &stamp.run_id);
         return;
-    };
-    let Ok(run) = automation_store::replace_run(&stamp.id, &stamp.run_id, |run| {
+    }
+    let Ok(entry) = index::get(session_id) else { return };
+    if entry.tabs.first().map(|tab| tab.id.as_str()) != Some(tab_id) {
+        return;
+    }
+    if let Some(stamp) = entry.automation {
+        mark_running(app, &stamp.id, &stamp.run_id);
+    }
+}
+
+fn mark_running(app: &impl AutomationHost, automation_id: &str, run_id: &str) {
+    let Ok(run) = automation_store::replace_run(automation_id, run_id, |run| {
         if run.status == AutomationRunStatus::Pending {
             run.status = AutomationRunStatus::Running;
             run.started_at = Some(index::now());
@@ -1713,7 +1834,7 @@ pub fn mark_running_from_hook(app: &impl AutomationHost, session_id: &str, tab_i
     emit_run(app, &run);
     if run.status == AutomationRunStatus::Running {
         let started_at = run.started_at.clone().unwrap_or_else(index::now);
-        update_summary_for_run(app, &stamp.id, &run, &started_at);
+        update_summary_for_run(app, automation_id, &run, &started_at);
     }
 }
 
@@ -2268,8 +2389,10 @@ fn finish_from_hook(
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
         update_summary_for_run(app, &stamp.id, &run, &ended_at);
         archive_finished_run(app, &run);
+        cleanup_finished_run_worktrees(app, &run);
         crate::bots::duties::ended(app, &run);
         upkeep::ended(app, &run);
+        continued::completed(app, &run);
         if run.awaits_pipeline.is_some() {
             // The first turn is not the end of the work: its issue hears when Autopilot is done with it.
             track_carried(&stamp.id, &stamp.run_id);
@@ -2328,10 +2451,11 @@ fn active_deferred_runs() -> Result<Vec<(String, String)>> {
         }
     }
     let mut seeded = std::collections::HashSet::new();
-    for automation in automation_store::list()? {
-        for run in automation_store::list_runs(&automation.id)? {
-            if !run.status.is_terminal() && run.deferred_completion.is_some() {
-                seeded.insert((automation.id.clone(), run.run_id));
+    let (store_root, automations) = automation_store::list_cached_with_root()?;
+    for automation in automations.iter() {
+        for run in automation_store::list_active_runs_in(&store_root, &automation.id)?.iter() {
+            if run.deferred_completion.is_some() {
+                seeded.insert((automation.id.clone(), run.run_id.clone()));
             }
         }
     }
@@ -2343,6 +2467,27 @@ fn active_deferred_runs() -> Result<Vec<(String, String)>> {
         tracker.active = seeded;
     }
     Ok(tracker.active.iter().cloned().collect())
+}
+
+/// Clear deferred `InProgress` status on `(session, tab)` unless another
+/// non-terminal run with active deferred completion now owns that tab (such as
+/// a newer run on a `reuse_session` automation).
+fn clear_deferred_status_if_unowned(
+    app: &impl AutomationHost,
+    session: &str,
+    tab: &str,
+    run_id: &str,
+) {
+    let owned_by_other_deferred = session_automation(session, tab).is_some_and(|(_, stamp)| {
+        stamp.run_id != run_id
+            && automation_store::list_runs(&stamp.id)
+                .ok()
+                .and_then(|list| list.into_iter().find(|r| r.run_id == stamp.run_id))
+                .is_some_and(|r| !r.status.is_terminal() && r.deferred_completion.is_some())
+    });
+    if !owned_by_other_deferred {
+        app.deferred_status(session, tab, false);
+    }
 }
 
 fn reconcile_deferred(app: &impl AutomationHost, now: DateTime<Utc>) -> Result<()> {
@@ -2362,6 +2507,9 @@ fn reconcile_deferred(app: &impl AutomationHost, now: DateTime<Utc>) -> Result<(
                 continue;
             };
             if run.status.is_terminal() || run.deferred_completion.is_none() {
+                if let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) {
+                    clear_deferred_status_if_unowned(app, session, tab, &run.run_id);
+                }
                 untrack_deferred(&automation_id, &run_id);
                 continue;
             }
@@ -2375,6 +2523,8 @@ fn reconcile_deferred(app: &impl AutomationHost, now: DateTime<Utc>) -> Result<(
             };
             if session_automation(session, tab).is_none_or(|(_, stamp)| stamp.run_id != run.run_id)
             {
+                clear_deferred_status_if_unowned(app, session, tab, &run.run_id);
+                untrack_deferred(&automation_id, &run_id);
                 continue;
             }
             let busy = app.execution_continues(session, tab);
@@ -2450,10 +2600,236 @@ fn archive_finished_run(app: &impl AutomationHost, finished: &AutomationRun) {
     }
 }
 
+/// Completed recurring automation runs whose fresh worktrees may be reclaimed
+/// when clean and ancestor of the remote default branch. When
+/// `keep_latest_run_visible` is on, the newest completed run keeps its worktree
+/// and older completed runs are reclaimed.
+fn runs_to_clean_worktree(automation: &Automation, runs: &[AutomationRun], finished: &AutomationRun) -> Vec<AutomationRun> {
+    let pipeline = automation.pipeline.as_ref().is_some_and(|options| options.automates());
+    let recurring = automation.schedule.kind != ScheduleKind::Once
+        || automation.issue_trigger.is_some()
+        || automation.event_trigger.is_some();
+    if automation.workspace != AutomationWorkspace::NewWorktree
+        || automation.reuse_session
+        || pipeline
+        || !recurring
+        || finished.status != AutomationRunStatus::Completed
+        || finished.awaits_pipeline.is_some()
+    {
+        return Vec::new();
+    }
+    let mut candidates = Vec::new();
+    if !automation.keep_latest_run_visible && !finished.person_wrote && finished.worktree_name.is_some() {
+        candidates.push(finished.clone());
+    }
+    for run in runs {
+        if run.run_id == finished.run_id {
+            continue;
+        }
+        if run.status == AutomationRunStatus::Completed
+            && run.run_number < finished.run_number
+            && !run.person_wrote
+            && run.awaits_pipeline.is_none()
+            && run.worktree_name.is_some()
+        {
+            candidates.push(run.clone());
+        }
+    }
+    candidates
+}
+
+/// Reclaim one completed automation run's fresh worktree if it is clean,
+/// inactive, has no open pull request, and its HEAD is already an ancestor of
+/// `origin/<default-branch>` (0 unpushed or unmerged commits). The run's
+/// conversation is always kept and filed under the project.
+#[allow(clippy::type_complexity)]
+pub(crate) fn cleanup_run_worktree(
+    host: &crate::worktree_cleanup::Host<'_>,
+    sink: &dyn EventSink,
+    stop: &dyn Fn(&index::SessionEntry) -> std::result::Result<(), String>,
+    pull_requests: &dyn Fn(&Path, &[String]) -> Result<std::collections::HashMap<String, crate::github::BranchPr>>,
+    automation: &Automation,
+    run: &AutomationRun,
+) -> bool {
+    use crate::issue_pipeline::admission;
+    use crate::landed::{self, Fetch, MergedBy};
+    use crate::session_ops::{self, Confirmation, SessionsFate, WorkspaceRemoval};
+    use crate::worktree_cleanup::{self as cleanup, Activity, Repository, Roots, Verdict};
+
+    if run.status != AutomationRunStatus::Completed || run.person_wrote || run.awaits_pipeline.is_some() {
+        return false;
+    }
+    let Some(session_id) = run.session_id.as_deref() else { return false };
+    let Some(expected_wt_name) = run.worktree_name.as_deref() else { return false };
+    let Ok(sessions) = index::load() else { return false };
+    let Some(session) = sessions.iter().find(|entry| entry.id == session_id) else { return false };
+    if session.worktree_removed || session.pinned || session.worktree_name.as_deref() != Some(expected_wt_name) {
+        return false;
+    }
+    let project_path = Path::new(&automation.project_path);
+    let wt_path = cleanup::canonical(Path::new(&session.cwd));
+    let managed_root = cleanup::canonical(&crate::git::worktree_root(project_path));
+    if wt_path.parent() != Some(managed_root.as_path()) || !wt_path.is_dir() {
+        return false;
+    }
+    let project_canon = cleanup::canonical(project_path);
+    let Some(project) = host
+        .projects
+        .iter()
+        .find(|project| cleanup::same_dir(&cleanup::canonical(Path::new(&project.path)), &project_canon))
+    else {
+        return false;
+    };
+    let Ok(repository) = Repository::open(project, host.fetch) else { return false };
+    let Some(entry) = repository
+        .listed
+        .iter()
+        .find(|listed| !listed.prunable && cleanup::same_dir(&cleanup::canonical(Path::new(&listed.path)), &wt_path))
+    else {
+        return false;
+    };
+    let default_branch = crate::git::default_branch(&repository.root);
+    let Some(branch) = entry
+        .branch
+        .as_deref()
+        .filter(|b| default_branch.as_deref() != Some(*b))
+    else {
+        return false;
+    };
+    if cleanup::pending_pr_creation(&wt_path).is_some() {
+        return false;
+    }
+    let roots = Roots::of(host, &sessions);
+    let live = (host.live)(&sessions);
+    let candidate = cleanup::inspect(host, &roots, &repository, entry, &sessions, &live, Activity::Engaged);
+    if candidate.verdict != Verdict::Eligible || candidate.branch.as_deref() != Some(branch) {
+        return false;
+    }
+    let checked = landed::check(&repository.root, &wt_path, Fetch::Fresh);
+    if !checked.loses_nothing() || checked.merged != Some(MergedBy::Ancestor) {
+        return false;
+    }
+    // Check GitHub for an open PR on this branch before deleting. If the branch
+    // was pushed to origin and GitHub cannot be reached, fail closed.
+    let pushed_to_origin = crate::git::run(
+        &repository.root,
+        &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{branch}")],
+    )
+    .is_ok();
+    match pull_requests(&repository.root, &[branch.to_string()]) {
+        Ok(prs) if prs.get(branch).is_some_and(|pr| pr.state == "OPEN") => return false,
+        Err(_) if pushed_to_origin => return false,
+        _ => {}
+    }
+
+    let Some(head) = checked.head.as_deref() else { return false };
+    let _removing = admission::fence(admission::Kind::Refuse(admission::WORKSPACE_REMOVED), [admission::Scope::checkout(&wt_path)]);
+    let Ok(sessions) = index::load() else { return false };
+    // Re-check session pin/worktree identity and latest automation run state
+    // after network I/O and admission fencing so a user pinning or messaging
+    // the session in the interim prevents removal.
+    let still_eligible_session = |sessions: &[index::SessionEntry]| {
+        sessions.iter().find(|entry| entry.id == session_id).is_some_and(|entry| {
+            !entry.worktree_removed
+                && !entry.pinned
+                && entry.worktree_name.as_deref() == Some(expected_wt_name)
+        })
+    };
+    let still_eligible_run = || -> bool {
+        let Ok(runs) = automation_store::list_runs(&automation.id) else {
+            return false;
+        };
+        match runs.iter().find(|candidate| candidate.run_id == run.run_id) {
+            Some(latest) => {
+                latest.status == AutomationRunStatus::Completed
+                    && !latest.person_wrote
+                    && latest.awaits_pipeline.is_none()
+            }
+            None => true,
+        }
+    };
+    if !still_eligible_session(&sessions) || !still_eligible_run() {
+        return false;
+    }
+    let roots = Roots::of(host, &sessions);
+    let live = (host.live)(&sessions);
+    let candidate = cleanup::inspect(host, &roots, &repository, entry, &sessions, &live, Activity::Engaged);
+    if candidate.verdict != Verdict::Eligible || candidate.branch.as_deref() != Some(branch) {
+        return false;
+    }
+    let expected: Vec<String> = candidate.sessions.iter().map(|s| s.id.clone()).collect();
+    let guard = || -> std::result::Result<(), String> {
+        let sessions = index::load().map_err(|error| format!("{error:#}"))?;
+        if !still_eligible_session(&sessions) {
+            return Err("the session was pinned or changed before removal".into());
+        }
+        if !still_eligible_run() {
+            return Err("the automation run was updated before removal".into());
+        }
+        let roots = Roots::of(host, &sessions);
+        let live = (host.live)(&sessions);
+        let now = cleanup::inspect(host, &roots, &repository, entry, &sessions, &live, Activity::Anything);
+        if now.verdict != Verdict::Eligible {
+            return Err(now.reason.unwrap_or_else(|| "it is not eligible".into()));
+        }
+        if now.head.as_deref() != Some(head) || now.branch.as_deref() != Some(branch) {
+            return Err("it changed while it was being checked".into());
+        }
+        Ok(())
+    };
+    let request = WorkspaceRemoval {
+        project_path: &repository.project.path,
+        path: &candidate.path,
+        sessions: SessionsFate::Keep,
+        delete_branch: true,
+        confirmation: Confirmation::Single,
+        expected_sessions: Some(&expected),
+        direct: crate::git::DirectDelete::Never,
+        fetch: Fetch::JustFetched,
+        guard: Some(&guard),
+        archive: host.archive.map(|runner| crate::archive_script::Runner { unattended: true, ..runner }),
+        archive_failure: None,
+        archive_retry: None,
+        archive_started: None,
+    };
+    session_ops::remove_workspace_fallible(sink, &request, stop).is_ok()
+}
+
+/// Reclaim clean zero-diff worktrees for completed recurring automation runs
+/// off the turn-completion thread so hooks never block on Git or GitHub I/O.
+fn cleanup_finished_run_worktrees(app: &impl AutomationHost, finished: &AutomationRun) {
+    let Ok(automation) = automation_store::get(&finished.automation_id) else {
+        return;
+    };
+    let runs = automation_store::list_runs(&automation.id).unwrap_or_default();
+    let to_clean = runs_to_clean_worktree(&automation, &runs, finished);
+    if to_clean.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _request = crate::github_process::scope();
+        let Ok(manager) = app.sessions() else { return };
+        let sink = app.sink();
+        let stop = |entry: &index::SessionEntry| manager.stop_session_confirmed(entry).map_err(|error| format!("{error:#}"));
+        let pull_requests = |cwd: &Path, branches: &[String]| crate::github::branch_prs(cwd, branches);
+        let _ = crate::local_runtime::workspaces::host(&manager, |host| {
+            for run in &to_clean {
+                cleanup_run_worktree(host, sink.as_ref(), &stop, &pull_requests, &automation, run);
+            }
+            Ok(())
+        });
+    });
+}
+
 /// The message a run began with is held at something its agent's terminal
 /// shows (`why`), and the run has no Autopilot, which would ask a person. Its
 /// turn never began, so nothing else would end the run.
 pub fn message_held(app: &impl AutomationHost, session_id: &str, tab_id: &str, why: &str) {
+    // In a conversation that was already there it waits as any message held there does, and so does its run.
+    if continued::held_back(session_id, tab_id) {
+        return;
+    }
     if !crate::issue_pipeline::store::takes_part(session_id, tab_id) {
         fail_from_hook(app, session_id, tab_id, &format!("{why}, so the message for the agent was held, not sent."));
     }
@@ -2468,11 +2844,20 @@ pub fn fail_from_hook(app: &impl AutomationHost, session_id: &str, tab_id: &str,
 /// still end, or every tick would find it going and time it out again
 /// (PRO-492). Its agent is stopped by the caller.
 pub(crate) fn time_out_run(app: &impl AutomationHost, automation_id: &str, run_id: &str, message: &str) {
-    let entry = automation_store::list_runs(automation_id)
+    let session_id = automation_store::list_active_runs(automation_id)
         .ok()
-        .and_then(|runs| runs.into_iter().find(|run| run.run_id == run_id))
-        .and_then(|run| run.session_id)
-        .and_then(|session| index::get(&session).ok());
+        .and_then(|runs| {
+            runs.iter()
+                .find(|run| run.run_id == run_id)
+                .and_then(|run| run.session_id.clone())
+        })
+        .or_else(|| {
+            automation_store::list_runs(automation_id)
+                .ok()
+                .and_then(|runs| runs.into_iter().find(|run| run.run_id == run_id))
+                .and_then(|run| run.session_id)
+        });
+    let entry = session_id.and_then(|session| index::get(&session).ok());
     end_run(app, automation_id, run_id, entry, message, AutomationRunStatus::TimedOut);
 }
 
@@ -2493,12 +2878,14 @@ pub(crate) fn end_run(app: &impl AutomationHost, automation_id: &str, run_id: &s
     let head = sources::left_head(automation_id, run_id, entry.as_ref().map(|entry| Path::new(&entry.cwd)));
     let carried = carried_after(automation_id, run_id);
     let mut transitioned = false;
+    let mut had_deferred = false;
     let Ok(run) = automation_store::replace_run(automation_id, run_id, |run| {
         if matches!(
             run.status,
             AutomationRunStatus::Pending | AutomationRunStatus::Running
         ) {
             transitioned = true;
+            had_deferred = run.deferred_completion.is_some();
             run.status = status;
             run.deferred_completion = None;
             run.ended_at = Some(index::now());
@@ -2513,8 +2900,14 @@ pub(crate) fn end_run(app: &impl AutomationHost, automation_id: &str, run_id: &s
     emit_run(app, &run);
     if transitioned {
         untrack_deferred(automation_id, run_id);
+        if had_deferred {
+            if let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) {
+                clear_deferred_status_if_unowned(app, session, tab, &run.run_id);
+            }
+        }
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
         update_summary_for_run(app, automation_id, &run, &ended_at);
+        continued::leave_autopilot(app, &run);
         crate::bots::duties::ended(app, &run);
         if run.awaits_pipeline.is_some() {
             // Its Autopilot run is there to be taken up again: no second one starts beside it.
@@ -2860,18 +3253,18 @@ pub(crate) fn evaluate(app: &impl AutomationHost) -> Result<()> {
             crate::bots::upkeep::tick(&manager, now);
         }
     }
-    for automation in automation_store::list()? {
+    for automation in automation_store::list_cached()?.iter() {
         // A bot's duty wakes only while Bots is on and its bot is listed and
         // not paused; a paused bot's due runs are skipped, not run late (PRO-471).
-        if crate::bots::duties::is_duty(&automation) && !crate::bots::duties::may_wake(app, &automation, now) {
+        if crate::bots::duties::is_duty(automation) && !crate::bots::duties::may_wake(app, automation, now) {
             continue;
         }
         // One with a first check is evaluated on a thread of its own, so its
         // check never holds up the others (PRO-484).
-        if precheck::evaluate_apart(app, &automation, now) {
+        if precheck::evaluate_apart(app, automation, now) {
             continue;
         }
-        evaluate_automation(app, &automation, now)?;
+        evaluate_automation(app, automation, now)?;
     }
     Ok(())
 }
@@ -2939,7 +3332,9 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
         };
         let ended = |run: &AutomationRun| !run.status.is_terminal() && !run.session_id.as_ref().is_some_and(|session| going_on.contains(session));
         for open in runs.into_iter().filter(ended) {
+            continued::take_back(app, &open);
             let mut transitioned = false;
+            let mut had_deferred = false;
             // The head its pull request run left, from its session's folder, written with the ending (PRO-490).
             let folder = open.session_id.as_deref().and_then(|id| index::get(id).ok()).map(|entry| PathBuf::from(entry.cwd));
             let head = sources::left_head(&automation.id, &open.run_id, folder.as_deref());
@@ -2947,6 +3342,7 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
             let Ok(run) = automation_store::replace_run(&automation.id, &open.run_id, |run| {
                 if run.status.is_terminal() { return Ok(()); }
                 transitioned = true;
+                had_deferred = run.deferred_completion.is_some();
                 run.status = AutomationRunStatus::Failed;
                 run.deferred_completion = None;
                 run.ended_at = Some(index::now());
@@ -2959,6 +3355,11 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
             };
             if !transitioned { continue; }
             untrack_deferred(&automation.id, &open.run_id);
+            if had_deferred {
+                if let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) {
+                    clear_deferred_status_if_unowned(app, session, tab, &run.run_id);
+                }
+            }
             emit_run(app, &run);
             let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
             update_summary_for_run(app, &automation.id, &run, &ended_at);
@@ -2980,35 +3381,62 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
     }
 }
 
+/// Whether `run` waits for its owner now (its agent asked them a question, or for a permission), and how long it has
+/// waited in all, which is not time it worked. Kept on the run's record as the wait begins and ends, so a run is
+/// never stopped with its question still open, nor right after the answer for the time the answer took.
+pub(crate) fn waits_for_owner(app: &impl AutomationHost, run: &AutomationRun, now: DateTime<Utc>) -> (bool, chrono::TimeDelta) {
+    let waited = chrono::TimeDelta::seconds(run.unknown.get(WAITED_SECONDS).and_then(serde_json::Value::as_i64).unwrap_or(0).max(0));
+    let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) else { return (false, waited) };
+    let Some(waiting) = app.waits_for_person(session, tab) else { return (false, waited) };
+    let since = run.unknown.get(WAITING_SINCE).and_then(serde_json::Value::as_str).and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc));
+    let total = waited + since.map_or(chrono::TimeDelta::zero(), |since| now.signed_duration_since(since).max(chrono::TimeDelta::zero()));
+    if waiting != since.is_some() {
+        let kept = automation_store::replace_run(&run.automation_id, &run.run_id, |run| {
+            if waiting {
+                run.unknown.insert(WAITING_SINCE.into(), serde_json::json!(now.to_rfc3339()));
+            } else {
+                run.unknown.remove(WAITING_SINCE);
+                run.unknown.insert(WAITED_SECONDS.into(), serde_json::json!(total.num_seconds()));
+            }
+            Ok(())
+        });
+        if let Err(error) = kept {
+            log::warn!("automation {}: note that its run waits for its owner: {error:#}", run.automation_id);
+        }
+    }
+    (waiting, total)
+}
+
 /// Stop active runs of local automations that have exceeded their configured
-/// `run_timeout_minutes` and mark them `TimedOut`. Bot duties enforce their
+/// `run_timeout_minutes`, the time they waited for their owner aside, and mark them `TimedOut`. Bot duties enforce their
 /// own timeout in `crate::bots::duties`.
 pub(crate) fn enforce_run_timeouts(
     app: &impl AutomationHost,
     now: DateTime<Utc>,
 ) -> Result<Vec<(String, String)>> {
     let mut timed_out = Vec::new();
-    for automation in automation_store::list()? {
-        if crate::bots::duties::is_duty(&automation) {
+    let (root, automations) = automation_store::list_cached_with_root()?;
+    for automation in automations.iter() {
+        if crate::bots::duties::is_duty(automation) {
             continue;
         }
         let Some(limit) = automation.run_timeout_minutes.filter(|minutes| *minutes > 0) else {
             continue;
         };
-        let threshold = chrono::TimeDelta::minutes(i64::from(limit));
-        let Ok(runs) = automation_store::list_runs(&automation.id) else {
+        let Ok(active_runs) = automation_store::list_active_runs_in(&root, &automation.id) else {
             continue;
         };
-        for run in runs.into_iter().filter(|run| !run.status.is_terminal()) {
-            let Some(started) = run
-                .started_at
-                .as_deref()
-                .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-                .map(|at| at.with_timezone(&Utc))
-            else {
+        // One whose message still waits in a session's queue has not begun, and the turn there is not its own to stop.
+        for run in active_runs.iter().filter(|run| !continued::waiting(run)) {
+            let Some(started) = run.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else {
                 continue;
             };
-            if now.signed_duration_since(started) < threshold {
+            let (waiting, waited) = waits_for_owner(app, run, now);
+            if waiting || now.signed_duration_since(started) - waited < chrono::TimeDelta::minutes(i64::from(limit)) {
+                continue;
+            }
+            // Its own turn ended and another goes on in the conversation: that one is not stopped for it.
+            if continued::ended_before(app, run) {
                 continue;
             }
             let message = format!(
@@ -3018,9 +3446,6 @@ pub(crate) fn enforce_run_timeouts(
             // Transition the run first so any stop hook sees it already TimedOut.
             time_out_run(app, &automation.id, &run.run_id, &message);
             if let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) {
-                if run.deferred_completion.is_some() {
-                    app.deferred_status(session, tab, false);
-                }
                 if let Err(error) = app.stop_session_tab(session, tab) {
                     log::warn!(
                         "automation {} run {}: stop timed-out session tab: {error:#}",
@@ -3029,7 +3454,7 @@ pub(crate) fn enforce_run_timeouts(
                     );
                 }
             }
-            timed_out.push((automation.id.clone(), run.run_id));
+            timed_out.push((automation.id.clone(), run.run_id.clone()));
         }
     }
     Ok(timed_out)
@@ -3042,6 +3467,9 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost, taken_up: Vec<
     std::thread::Builder::new()
         .name("automation-scheduler".into())
         .spawn(move || {
+            if let Err(error) = crate::bots::duties::correct_days(app.sink().as_ref()) {
+                log::warn!("the days of duties hired from a role: {error:#}");
+            }
             match automation_store::list() {
                 Ok(automations) => upkeep::recover(&app, &automations),
                 Err(error) => log::warn!("tickets of runs from before the restart: {error:#}"),
@@ -3073,6 +3501,9 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost, taken_up: Vec<
                 if let Err(error) = reconcile_deferred(&app, now) {
                     log::warn!("automation reconciliation: {error:#}");
                 }
+                if let Err(error) = continued::settle(&app) {
+                    log::warn!("runs that go on in a conversation: {error:#}");
+                }
                 if let Err(error) = enforce_run_timeouts(&app, now) {
                     log::warn!("automation timeout enforcement: {error:#}");
                 }
@@ -3090,6 +3521,45 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost, taken_up: Vec<
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn a_preset_runs_once_on_the_days_the_clocks_change() {
+        let mut schedule: AutomationSchedule = serde_json::from_value(serde_json::json!({
+            "kind": "preset", "preset": "daily", "hour": 1, "minute": 30, "timezone": "America/New_York", "dtstart": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        // 1 November 2026: 01:30 comes at 05:30 and at 06:30 UTC.
+        let first = next_run_after(&schedule, at("2026-10-31T12:00:00Z")).unwrap();
+        assert_eq!(first, at("2026-11-01T05:30:00Z"));
+        assert_eq!(next_run_after(&schedule, first).unwrap(), at("2026-11-02T06:30:00Z"));
+        assert_eq!(next_run_after(&schedule, at("2026-11-01T06:00:00Z")).unwrap(), at("2026-11-02T06:30:00Z"));
+
+        // 8 March 2026: there is no 02:30, and 03:00 is the first minute after it.
+        schedule.hour = Some(2);
+        let spring = next_run_after(&schedule, at("2026-03-07T12:00:00Z")).unwrap();
+        assert_eq!(spring, at("2026-03-08T07:00:00Z"));
+        assert_eq!(next_run_after(&schedule, spring).unwrap(), at("2026-03-09T06:30:00Z"));
+        // A weekly one keeps its week.
+        schedule.preset = Some(SchedulePreset::Weekly);
+        schedule.weekdays = vec!["SU".into()];
+        assert_eq!(next_run_after(&schedule, at("2026-03-02T00:00:00Z")).unwrap(), at("2026-03-08T07:00:00Z"));
+    }
+
+    #[test]
+    fn a_cron_schedule_says_its_days_and_why_zero_is_refused() {
+        let schedule = |cron: &str| -> AutomationSchedule {
+            serde_json::from_value(serde_json::json!({"kind": "cron", "cron": cron, "timezone": "UTC", "dtstart": "2026-01-01T00:00:00Z"})).unwrap()
+        };
+        assert_eq!(cron_days(&schedule("0 9 * * 1-5")).unwrap(), ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday"]);
+        assert_eq!(cron_days(&schedule("0 9 * * MON-FRI")).unwrap(), ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
+        assert_eq!(cron_days(&schedule("0 9 1 * *")), None);
+        for zero in ["0 9 * * 0", "0 9 * * 0-4", "0 9 * * 0,6"] {
+            let error = next_run_after(&schedule(zero), at("2026-01-02T00:00:00Z")).unwrap_err().to_string();
+            assert!(error.contains("from 1 (Sunday) to 7 (Saturday)"), "{zero}: {error}");
+        }
+        let other = next_run_after(&schedule("0 99 * * *"), at("2026-01-02T00:00:00Z")).unwrap_err().to_string();
+        assert_eq!(other, "invalid cron expression");
+    }
 
     #[test]
     fn labels_after_a_report_keep_the_rest_and_ignore_case() {
@@ -3711,6 +4181,7 @@ mod tests {
         Arc<AtomicBool>,
         Arc<std::sync::atomic::AtomicU64>,
         Arc<Mutex<Vec<(String, String)>>>,
+        Arc<AtomicBool>,
     );
 
     impl AutomationHost for EndHost {
@@ -3739,6 +4210,9 @@ mod tests {
                 .push((session_id.to_owned(), tab_id.to_owned()));
             Ok(())
         }
+        fn waits_for_person(&self, _: &str, _: &str) -> Option<bool> {
+            Some(self.6.load(Ordering::SeqCst))
+        }
     }
 
     fn end_host() -> EndHost {
@@ -3747,6 +4221,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Arc::default(),
             Arc::new(AtomicBool::new(false)),
+            Arc::default(),
             Arc::default(),
             Arc::default(),
         )
@@ -4692,6 +5167,46 @@ mod tests {
     }
 
     #[test]
+    fn the_time_a_run_waits_for_an_answer_does_not_count() {
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let start = at("2026-12-08T12:00:00Z");
+        let after = |minutes: i64| start + chrono::TimeDelta::minutes(minutes);
+        let mut automation = automation();
+        automation.run_timeout_minutes = Some(15);
+        automation_store::save(&[automation.clone()]).unwrap();
+        let (run, ..) = running_run(&automation);
+        automation_store::replace_run(&automation.id, &run.run_id, |run| {
+            run.started_at = Some(start.to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+        let kept = || automation_store::list_runs(&automation.id).unwrap().remove(0).unknown;
+        let before = kept();
+        let timed_out = |minutes: i64| enforce_run_timeouts(&host, after(minutes)).unwrap().len();
+
+        assert_eq!(timed_out(10), 0);
+        assert_eq!(kept(), before, "nothing is written while it only works");
+        // It asks something after ten minutes, and the person answers after two hours.
+        host.6.store(true, Ordering::SeqCst);
+        assert_eq!(timed_out(10), 0);
+        let noted = kept();
+        assert!(noted.contains_key(WAITING_SINCE));
+        assert_eq!(timed_out(100), 0);
+        assert_eq!(kept(), noted, "written when the wait begins, not at every look");
+        host.6.store(false, Ordering::SeqCst);
+        assert_eq!(timed_out(130), 0);
+        assert_eq!((kept().get(WAITING_SINCE), kept()[WAITED_SECONDS].as_i64()), (None, Some(120 * 60)));
+        // Five minutes of its own time are left, and a second question stops the clock again.
+        assert_eq!(timed_out(134), 0);
+        host.6.store(true, Ordering::SeqCst);
+        assert_eq!(timed_out(134), 0);
+        host.6.store(false, Ordering::SeqCst);
+        assert_eq!(timed_out(144), 0);
+        assert_eq!(timed_out(145), 1);
+    }
+
+    #[test]
     fn once_schedule_validates_dtstart_and_computes_single_occurrence() {
         let now = at("2026-12-08T10:00:00Z");
         let target = "2026-12-15T14:30:00Z";
@@ -4947,5 +5462,445 @@ mod tests {
             automation_store::get(&automation.id).unwrap().last_outcome,
             Some(AutomationRunStatus::Completed)
         );
+    }
+
+    #[test]
+    fn ending_or_orphaning_a_deferred_run_always_clears_deferred_status() {
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let automation = archiving();
+
+        // 1. A deferred run that times out via time_out_run/end_run must clear deferred_status(false).
+        host.1.store(true, Ordering::SeqCst);
+        let (run1, session1, tab1) = running_run(&automation);
+        complete_from_turn(&host, &session1, &tab1, Some("Waiting for child".into()), 0);
+        assert_eq!(*host.2.lock().unwrap(), vec![true]);
+        time_out_run(&host, &automation.id, &run1.run_id, "Timed out.");
+        assert_eq!(*host.2.lock().unwrap(), vec![true, false]);
+
+        // 2. A tracked deferred run whose session stamp was removed must clear deferred_status(false)
+        //    and untrack cleanly inside reconcile_deferred.
+        host.2.lock().unwrap().clear();
+        let (_run2, session2, tab2) = running_run(&automation);
+        complete_from_turn(&host, &session2, &tab2, Some("Waiting".into()), 0);
+        assert_eq!(*host.2.lock().unwrap(), vec![true]);
+        index::update_session(&session2, |entry| {
+            entry.automation = None;
+            Ok(())
+        })
+        .unwrap();
+        reconcile_deferred(&host, Utc::now()).unwrap();
+        assert_eq!(*host.2.lock().unwrap(), vec![true, false]);
+
+        // 3. A tracked deferred run already marked terminal on disk also clears deferred_status(false).
+        host.2.lock().unwrap().clear();
+        let (run3, session3, tab3) = running_run(&automation);
+        complete_from_turn(&host, &session3, &tab3, Some("Waiting".into()), 0);
+        assert_eq!(*host.2.lock().unwrap(), vec![true]);
+        automation_store::replace_run(&automation.id, &run3.run_id, |r| {
+            r.status = AutomationRunStatus::Failed;
+            Ok(())
+        })
+        .unwrap();
+        reconcile_deferred(&host, Utc::now()).unwrap();
+        assert_eq!(*host.2.lock().unwrap(), vec![true, false]);
+
+        // 4. Ending an older deferred run via end_run/time_out_run must NOT clear
+        //    deferred status when a newer non-terminal deferred run owns the reused tab.
+        host.2.lock().unwrap().clear();
+        let (older, shared_session, shared_tab) = running_run(&automation);
+        complete_from_turn(&host, &shared_session, &shared_tab, Some("Older deferred".into()), 0);
+        assert_eq!(*host.2.lock().unwrap(), vec![true]);
+
+        // Start Run 2 on the same reused session/tab and put it in deferred completion too.
+        let newer = AutomationRun {
+            run_id: format!("run-newer-{}", uuid::Uuid::now_v7()),
+            run_number: older.run_number + 1,
+            status: AutomationRunStatus::Running,
+            started_at: Some(index::now()),
+            ended_at: None,
+            session_id: Some(shared_session.clone()),
+            tab_id: Some(shared_tab.clone()),
+            deferred_completion: Some(DeferredCompletion {
+                message: Some("Newer deferred".into()),
+                turn_generation: Some(2),
+                quiet_since: None,
+            }),
+            ..older.clone()
+        };
+        automation_store::append_run(&newer).unwrap();
+        index::update_session(&shared_session, |entry| {
+            entry.automation = Some(index::AutomationRef {
+                id: automation.id.clone(),
+                name: automation.name.clone(),
+                run_id: newer.run_id.clone(),
+                run_number: newer.run_number,
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        host.2.lock().unwrap().clear();
+        time_out_run(&host, &automation.id, &older.run_id, "Older run timed out.");
+        assert!(
+            host.2.lock().unwrap().is_empty(),
+            "ending older deferred run must not clobber newer deferred run's InProgress status"
+        );
+    }
+
+    #[test]
+    fn enforce_run_timeouts_skips_disk_reads_when_idle_and_detects_external_edits() {
+        use std::io::Write;
+
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let now = at("2026-12-08T12:00:00Z");
+        let root = crate::store::root().unwrap();
+
+        let mut timed_one = automation();
+        timed_one.id = "auto-timed-1".into();
+        timed_one.run_timeout_minutes = Some(30);
+
+        let mut timed_two = automation();
+        timed_two.id = "auto-timed-2".into();
+        timed_two.run_timeout_minutes = Some(30);
+
+        let mut unlimited = automation();
+        unlimited.id = "auto-unlimited".into();
+        unlimited.run_timeout_minutes = None;
+
+        automation_store::save(&[timed_one.clone(), timed_two.clone(), unlimited.clone()]).unwrap();
+
+        for auto in [&timed_one, &timed_two, &unlimited] {
+            for number in 1..=5u64 {
+                let mut completed = new_run(
+                    &auto.id,
+                    AutomationTrigger::Scheduled,
+                    Some(now - chrono::TimeDelta::hours(number as i64)),
+                    AutomationRunStatus::Completed,
+                );
+                completed.run_id = format!("done-{}-{number}", auto.id);
+                completed.run_number = number;
+                completed.started_at = Some((now - chrono::TimeDelta::hours(number as i64)).to_rfc3339());
+                completed.ended_at = Some((now - chrono::TimeDelta::hours(number as i64) + chrono::TimeDelta::minutes(1)).to_rfc3339());
+                automation_store::append_run(&completed).unwrap();
+            }
+        }
+
+        let def_reads = || automation_store::TEST_DEFINITIONS_READS.with(|c| c.get());
+        let run_reads = || automation_store::TEST_ACTIVE_RUNS_READS.with(|c| c.get());
+        automation_store::TEST_DEFINITIONS_READS.with(|c| c.set(0));
+        automation_store::TEST_ACTIVE_RUNS_READS.with(|c| c.set(0));
+
+        // First tick warms definitions (1 read) and the 2 timed automations' runs.jsonl (not unlimited).
+        assert!(enforce_run_timeouts(&host, now).unwrap().is_empty());
+        assert_eq!(def_reads(), 1);
+        assert_eq!(run_reads(), 2);
+
+        // Repeated idle ticks perform zero disk reads for definitions or runs.jsonl.
+        for tick in 1..=5 {
+            assert!(enforce_run_timeouts(&host, now + chrono::TimeDelta::seconds(5 * tick)).unwrap().is_empty());
+        }
+        assert_eq!(def_reads(), 1, "unchanged automations.json must not be re-read on idle ticks");
+        assert_eq!(run_reads(), 2, "unchanged runs.jsonl files must not be re-read on idle ticks");
+
+        // External cross-process append to timed_one's runs.jsonl is observed on the very next tick,
+        // and only timed_one's runs.jsonl is re-read (timed_two stays cached).
+        let mut external_run = new_run(
+            &timed_one.id,
+            AutomationTrigger::Manual,
+            None,
+            AutomationRunStatus::Running,
+        );
+        external_run.run_id = "run-external-expired".into();
+        external_run.run_number = 6;
+        external_run.started_at = Some((now - chrono::TimeDelta::minutes(35)).to_rfc3339());
+        let timed_one_runs = root.join("automations").join(&timed_one.id).join("runs.jsonl");
+        let mut file = std::fs::OpenOptions::new().append(true).open(&timed_one_runs).unwrap();
+        writeln!(file, "{}", serde_json::to_string(&external_run).unwrap()).unwrap();
+        file.flush().unwrap();
+
+        let timed_out = enforce_run_timeouts(&host, now).unwrap();
+        assert_eq!(timed_out, vec![(timed_one.id.clone(), external_run.run_id.clone())]);
+        assert_eq!(run_reads(), 3, "only the modified runs.jsonl should be re-read");
+
+        // Next tick re-warms timed_one after timeout transition, and the tick after is again zero-read.
+        assert!(enforce_run_timeouts(&host, now + chrono::TimeDelta::seconds(5)).unwrap().is_empty());
+        let defs_after_warm = def_reads();
+        let runs_after_warm = run_reads();
+        assert!(enforce_run_timeouts(&host, now + chrono::TimeDelta::seconds(10)).unwrap().is_empty());
+        assert_eq!(def_reads(), defs_after_warm);
+        assert_eq!(run_reads(), runs_after_warm);
+
+        // External edit to automations.json enabling a timeout on `unlimited` and removing `timed_two`
+        // is observed immediately on the next tick.
+        let (unlimited_run, _, _) = running_run(&unlimited);
+        automation_store::replace_run(&unlimited.id, &unlimited_run.run_id, |run| {
+            run.started_at = Some((now - chrono::TimeDelta::minutes(10)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+        assert!(enforce_run_timeouts(&host, now).unwrap().is_empty());
+
+        let mut unlimited_now_timed = unlimited.clone();
+        unlimited_now_timed.run_timeout_minutes = Some(5);
+        let payload = serde_json::json!({
+            "automations": [timed_one, unlimited_now_timed],
+        });
+        std::fs::write(
+            root.join("automations.json"),
+            serde_json::to_vec_pretty(&payload).unwrap(),
+        )
+        .unwrap();
+
+        let timed_out = enforce_run_timeouts(&host, now).unwrap();
+        assert_eq!(timed_out, vec![(unlimited.id.clone(), unlimited_run.run_id)]);
+    }
+
+    #[test]
+    fn enforce_run_timeouts_handles_active_expiration_and_corrupt_trailing_jsonl() {
+        use std::io::Write;
+
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let start = at("2026-12-08T12:00:00Z");
+        let root = crate::store::root().unwrap();
+
+        let mut auto = automation();
+        auto.id = "auto-exp".into();
+        auto.run_timeout_minutes = Some(15);
+        automation_store::save(std::slice::from_ref(&auto)).unwrap();
+
+        let (run, _, _) = running_run(&auto);
+        automation_store::replace_run(&auto.id, &run.run_id, |r| {
+            r.started_at = Some(start.to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+
+        // Warm the cache while the active run is within its timeout limit.
+        assert!(enforce_run_timeouts(&host, start + chrono::TimeDelta::minutes(5)).unwrap().is_empty());
+        automation_store::TEST_DEFINITIONS_READS.with(|c| c.set(0));
+        automation_store::TEST_ACTIVE_RUNS_READS.with(|c| c.set(0));
+
+        // Repeated ticks while active still perform zero disk reads and time out at the exact threshold.
+        assert!(enforce_run_timeouts(&host, start + chrono::TimeDelta::minutes(14)).unwrap().is_empty());
+        assert_eq!(automation_store::TEST_DEFINITIONS_READS.with(|c| c.get()), 0);
+        assert_eq!(automation_store::TEST_ACTIVE_RUNS_READS.with(|c| c.get()), 0);
+
+        let expired = enforce_run_timeouts(&host, start + chrono::TimeDelta::minutes(15)).unwrap();
+        assert_eq!(expired, vec![(auto.id.clone(), run.run_id.clone())]);
+        assert_eq!(automation_store::TEST_ACTIVE_RUNS_READS.with(|c| c.get()), 0);
+
+        // Append a valid active run followed by a corrupt/truncated trailing JSONL fragment.
+        let (second_run, _, _) = running_run(&auto);
+        automation_store::replace_run(&auto.id, &second_run.run_id, |r| {
+            r.started_at = Some((start + chrono::TimeDelta::minutes(20)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+        let runs_path = root.join("automations").join(&auto.id).join("runs.jsonl");
+        let mut file = std::fs::OpenOptions::new().append(true).open(&runs_path).unwrap();
+        file.write_all(br#"{"runId":"corrupt-partial","status":"runn"#).unwrap();
+        file.flush().unwrap();
+
+        // Corrupt trailing line is skipped cleanly; valid active run still times out at +35m.
+        assert!(enforce_run_timeouts(&host, start + chrono::TimeDelta::minutes(30)).unwrap().is_empty());
+        let expired_second = enforce_run_timeouts(&host, start + chrono::TimeDelta::minutes(35)).unwrap();
+        assert_eq!(expired_second, vec![(auto.id.clone(), second_run.run_id)]);
+    }
+
+    #[test]
+    fn enforce_run_timeouts_isolates_cache_across_terminalx_home_switches() {
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let now = at("2026-12-08T12:00:00Z");
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let dir_c = tempfile::tempdir().unwrap();
+
+        // Home A: automation `auto-shared` has a running run within its 10m timeout.
+        std::env::set_var("TERMINALX_HOME", dir_a.path());
+        let mut auto = automation();
+        auto.id = "auto-shared".into();
+        auto.run_timeout_minutes = Some(10);
+        automation_store::save(std::slice::from_ref(&auto)).unwrap();
+        let (run_a, _, _) = running_run(&auto);
+        automation_store::replace_run(&auto.id, &run_a.run_id, |r| {
+            r.started_at = Some((now - chrono::TimeDelta::minutes(2)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+        assert!(enforce_run_timeouts(&host, now).unwrap().is_empty());
+
+        // Home B: same automation ID `auto-shared`, but its run is already expired (20m > 10m).
+        std::env::set_var("TERMINALX_HOME", dir_b.path());
+        automation_store::save(std::slice::from_ref(&auto)).unwrap();
+        let (run_b, _, _) = running_run(&auto);
+        automation_store::replace_run(&auto.id, &run_b.run_id, |r| {
+            r.started_at = Some((now - chrono::TimeDelta::minutes(20)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+        let timed_out_b = enforce_run_timeouts(&host, now).unwrap();
+        assert_eq!(timed_out_b, vec![(auto.id.clone(), run_b.run_id)]);
+
+        // Home C: empty home with no automations.json returns empty without leaking Home A or B.
+        std::env::set_var("TERMINALX_HOME", dir_c.path());
+        assert!(enforce_run_timeouts(&host, now).unwrap().is_empty());
+
+        // Back to Home A: its run is still Running and not affected by Home B.
+        std::env::set_var("TERMINALX_HOME", dir_a.path());
+        assert!(enforce_run_timeouts(&host, now).unwrap().is_empty());
+        let stored_a = automation_store::list_runs(&auto.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run_id == run_a.run_id)
+            .unwrap();
+        assert_eq!(stored_a.status, AutomationRunStatus::Running);
+    }
+
+    #[test]
+    fn recurring_automation_cleans_up_clean_zero_diff_worktree_and_keeps_work_with_commits_or_open_pr() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::paths::canonicalize(dir.path()).unwrap();
+        let remote = base.join("repo.git");
+        std::fs::create_dir_all(&remote).unwrap();
+        let sh = |cwd: &Path, args: &[&str]| {
+            crate::git::run(cwd, args).unwrap_or_else(|e| panic!("git {args:?}: {e:#}"))
+        };
+        sh(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        sh(&repo, &["config", "user.email", "t@example.com"]);
+        sh(&repo, &["config", "user.name", "T"]);
+        std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-q", "-m", "init"]);
+        sh(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        sh(&repo, &["push", "-q", "-u", "origin", "main"]);
+
+        let mut auto = automation();
+        auto.project_path = repo.to_string_lossy().into_owned();
+        auto.workspace = AutomationWorkspace::NewWorktree;
+
+        let make_run = |run_number: u64, wt_name: &str| {
+            let wt = PathBuf::from(crate::git::create_worktree(&repo, wt_name, Some("main")).unwrap().path);
+            let wt = crate::paths::canonicalize(wt).unwrap();
+            let sid = format!("sess-{wt_name}");
+            let session: index::SessionEntry = serde_json::from_value(serde_json::json!({
+                "id": sid,
+                "projectPath": repo,
+                "cwd": wt,
+                "worktreeName": wt_name,
+                "title": wt_name,
+                "created": index::now(),
+                "modified": index::now(),
+                "automation": { "id": auto.id, "name": auto.name, "runId": format!("run-{run_number}"), "runNumber": run_number },
+                "tabs": []
+            }))
+            .unwrap();
+            index::update(|sessions| {
+                sessions.push(session);
+                Ok(())
+            })
+            .unwrap();
+            let mut run = new_run(&auto.id, AutomationTrigger::Scheduled, None, AutomationRunStatus::Completed);
+            run.run_id = format!("run-{run_number}");
+            run.run_number = run_number;
+            run.session_id = Some(sid.clone());
+            run.worktree_name = Some(wt_name.into());
+            (run, wt, sid)
+        };
+
+        let (clean_run, clean_wt, clean_sid) = make_run(1, "auto-build-clean");
+        let (committed_run, committed_wt, _) = make_run(2, "auto-build-committed");
+        std::fs::write(committed_wt.join("change.txt"), "x").unwrap();
+        sh(&committed_wt, &["add", "."]);
+        sh(&committed_wt, &["commit", "-q", "-m", "work"]);
+        let (open_pr_run, open_pr_wt, _) = make_run(3, "auto-build-open-pr");
+        let open_branch = crate::git::worktree_branch_for(&repo, "auto-build-open-pr").unwrap();
+
+        let project: crate::store::projects::Project = serde_json::from_value(serde_json::json!({
+            "path": repo,
+            "name": "repo"
+        }))
+        .unwrap();
+        let projects = vec![project];
+        let live = |_: &[index::SessionEntry]| crate::worktree_cleanup::Live::default();
+        let host = crate::worktree_cleanup::Host {
+            projects: &projects,
+            protected: &[],
+            confine: None,
+            live: &live,
+            fetch: crate::landed::Fetch::Fresh,
+            stop_agents: None,
+            archive: None,
+        };
+        let sink = crate::sink::BroadcastSink::new(16);
+        let stop = |_: &index::SessionEntry| Ok(());
+        let no_prs = |_: &Path, _: &[String]| Ok(std::collections::HashMap::new());
+        let open_pr = |_: &Path, _: &[String]| {
+            let mut map = std::collections::HashMap::new();
+            map.insert(
+                open_branch.clone(),
+                crate::github::BranchPr {
+                    number: 42,
+                    state: "OPEN".into(),
+                    base: "main".into(),
+                    ..Default::default()
+                },
+            );
+            Ok(map)
+        };
+
+        assert!(cleanup_run_worktree(&host, &sink, &stop, &no_prs, &auto, &clean_run));
+        assert!(!clean_wt.exists(), "clean zero-diff automation worktree is removed");
+        assert!(index::get(&clean_sid).unwrap().worktree_removed, "conversation is kept and filed under project");
+
+        assert!(!cleanup_run_worktree(&host, &sink, &stop, &no_prs, &auto, &committed_run));
+        assert!(committed_wt.exists(), "automation worktree with unmerged commits stays");
+
+        assert!(!cleanup_run_worktree(&host, &sink, &stop, &open_pr, &auto, &open_pr_run));
+        assert!(open_pr_wt.exists(), "automation worktree with an open PR stays");
+
+        // With `keep_latest_run_visible`, the newest completed run is retained while older ones are targeted.
+        auto.keep_latest_run_visible = true;
+        let selected = runs_to_clean_worktree(&auto, &[clean_run.clone(), committed_run.clone()], &committed_run);
+        assert_eq!(selected.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(), vec!["run-1"]);
+
+        // Re-check after network I/O and admission fencing: pinning the session
+        // or recording `person_wrote = true` mid-flight prevents removal.
+        automation_store::save(std::slice::from_ref(&auto)).unwrap();
+        let (pinned_mid_run, pinned_mid_wt, pinned_mid_sid) = make_run(4, "auto-pinned-mid");
+        automation_store::append_run(&pinned_mid_run).unwrap();
+        let pin_mid_flight = |_: &Path, _: &[String]| {
+            index::update(|sessions| {
+                sessions.iter_mut().find(|s| s.id == pinned_mid_sid).unwrap().pinned = true;
+                Ok(())
+            })
+            .unwrap();
+            Ok(std::collections::HashMap::new())
+        };
+        assert!(!cleanup_run_worktree(&host, &sink, &stop, &pin_mid_flight, &auto, &pinned_mid_run));
+        assert!(pinned_mid_wt.exists(), "session pinned during network I/O must not be removed");
+
+        let (wrote_mid_run, wrote_mid_wt, _) = make_run(5, "auto-wrote-mid");
+        automation_store::append_run(&wrote_mid_run).unwrap();
+        let wrote_mid_id = wrote_mid_run.run_id.clone();
+        let auto_id = auto.id.clone();
+        let write_mid_flight = |_: &Path, _: &[String]| {
+            automation_store::replace_run(&auto_id, &wrote_mid_id, |r| {
+                r.person_wrote = true;
+                Ok(())
+            })
+            .unwrap();
+            Ok(std::collections::HashMap::new())
+        };
+        assert!(!cleanup_run_worktree(&host, &sink, &stop, &write_mid_flight, &auto, &wrote_mid_run));
+        assert!(wrote_mid_wt.exists(), "run with person_wrote set during network I/O must not be removed");
     }
 }

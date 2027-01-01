@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { nativeMedia } from "../../../modules/tx-media";
 import NativeDocumentActions from "../../ui/transcript-tools/NativeDocumentActions";
 import { lazy, Suspense, useMemo, useState } from "react";
@@ -1111,10 +1112,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  title: { fontSize: 15, fontWeight: "600" },
+  title: { ...typography.body, fontWeight: "600" },
   metaRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2, flexWrap: "wrap" },
-  kindPillText: { fontSize: 12, fontWeight: "600" },
-  metaText: { fontSize: 12, lineHeight: 17 },
+  kindPillText: { ...typography.support, fontWeight: "600" },
+  metaText: { ...typography.support },
   versionPill: {
     minHeight: 34,
     paddingHorizontal: 10,
@@ -1124,7 +1125,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 5,
   },
-  versionText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  versionText: { ...typography.body, fontWeight: "600", fontVariant: ["tabular-nums"] },
   versionDrawer: {
     paddingHorizontal: 10,
     paddingVertical: 8,
@@ -1140,7 +1141,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  versionOptionTitle: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  versionOptionTitle: { ...typography.body, fontWeight: "600", fontVariant: ["tabular-nums"] },
   teamNoteBar: {
     paddingHorizontal: 14,
     paddingVertical: 8,
@@ -1158,8 +1159,8 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  sandboxTitle: { fontSize: 13, fontWeight: "600" },
-  sandboxDetail: { fontSize: 12, marginTop: 1 },
+  sandboxTitle: { ...typography.body, fontWeight: "600" },
+  sandboxDetail: { ...typography.support, marginTop: 1 },
   cspBox: {
     paddingHorizontal: 11,
     paddingVertical: 9,
@@ -1167,8 +1168,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     gap: 4,
   },
-  cspLabel: { fontSize: 12, fontWeight: "600" },
-  cspValue: { fontFamily: MONO, fontSize: 12, lineHeight: 16 },
+  cspLabel: { ...typography.support, fontWeight: "600" },
+  cspValue: { fontFamily: MONO, ...typography.code },
   htmlSummaryCard: {
     padding: 12,
     borderRadius: 10,
@@ -1181,7 +1182,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   codeScrollContent: { padding: 12 },
-  codeText: { fontFamily: MONO, fontSize: 12, lineHeight: 18, color: "#e6e6eb" },
+  codeText: { fontFamily: MONO, ...typography.code, color: "#e6e6eb" },
   imageFrame: {
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1204,7 +1205,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  videoPlaceholderText: { color: "#b4b4bc", fontSize: 13, fontWeight: "500" },
+  videoPlaceholderText: { color: "#b4b4bc", ...typography.body, fontWeight: "500" },
   originBar: {
     paddingHorizontal: 14,
     paddingVertical: 9,
@@ -1222,10 +1223,10 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 140,
   },
-  senderText: { fontSize: 13, fontWeight: "500" },
-  originSnippet: { fontSize: 13, flex: 1 },
+  senderText: { ...typography.body, fontWeight: "500" },
+  originSnippet: { ...typography.body, flex: 1 },
   goToMessageBtn: { minHeight: 28, justifyContent: "center" },
-  goToMessageText: { fontSize: 13, fontWeight: "500" },
+  goToMessageText: { ...typography.body, fontWeight: "500" },
   fullscreenVideoWrap: {
     flex: 1,
     width: "100%",
@@ -1246,7 +1247,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 5,
   },
-  imageOverlayText: { fontSize: 12, fontWeight: "600" },
+  imageOverlayText: { ...typography.support, fontWeight: "600" },
   pdfCard: {
     padding: 12,
     borderRadius: 12,
@@ -1263,7 +1264,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  pdfTitle: { fontSize: 15, fontWeight: "600", marginBottom: 2 },
+  pdfTitle: { ...typography.body, fontWeight: "600", marginBottom: 2 },
   footer: {
     paddingHorizontal: 14,
     paddingVertical: 12,
@@ -1280,7 +1281,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  smallPillText: { fontSize: 13, fontWeight: "600" },
+  smallPillText: { ...typography.body, fontWeight: "600" },
   pushRight: { marginLeft: "auto" },
   templateCtaWrap: { paddingTop: 2 },
   fullscreenRoot: { flex: 1 },

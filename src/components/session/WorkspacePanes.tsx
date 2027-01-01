@@ -37,7 +37,7 @@ import {
 } from "@/icons";
 import type { TabEntry } from "@/types/session";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
-import { runTerminalOpen } from "@/lib/errorToasts";
+import { reportError, runTerminalOpen } from "@/lib/errorToasts";
 import { openTerminal, selectSessionTab, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
 import { setActiveTab } from "@/lib/sessions";
 import { appendToDraftAndFocus } from "@/lib/drafts";
@@ -226,7 +226,7 @@ export function SplitPaneMenuItems({ workspace, remote = false, initialKind = "c
         <>
           <DropdownMenuLabel className="flex items-center justify-between gap-2">
             <span>Workbench split</span>
-            <span className="tx-quiet rounded-[9px] px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
+            <span className="tx-quiet rounded-md px-2 py-0.5 font-mono text-support tabular-nums text-muted-foreground">
               {leafCount} {leafCount === 1 ? "pane" : "panes"}
             </span>
           </DropdownMenuLabel>
@@ -321,7 +321,7 @@ export function SplitPaneMenuButton({ className, ...start }: SplitPaneStart & { 
           title={splitTree ? `Split pane (${leafCount} panes)` : "Split pane"}
           aria-pressed={splitTree !== null}
           className={cn(
-            "relative flex h-7 items-center justify-center rounded-md px-1.5 text-xs text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+            "relative flex h-7 items-center justify-center rounded-md px-1.5 text-body text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
             splitTree !== null && "bg-veil-strong text-foreground",
             className,
           )}
@@ -375,7 +375,7 @@ function SplitDiffPaneBody({
     [readOnly, targetTabId, session.id, session.activeTab, remote],
   );
   return (
-    <Suspense fallback={<div className="tx-late p-3 text-xs text-muted-foreground">Loading diff…</div>}>
+    <Suspense fallback={<div className="tx-late p-3 text-support text-muted-foreground">Loading diff…</div>}>
       <ChangesPanel
         sessionId={session.id}
         cwd={remote ? remote.cloud.root : session.cwd}
@@ -422,14 +422,14 @@ function SplitTerminalPaneBody({
   return (
     <div
       data-testid={`split-terminal-empty-${leaf.id}`}
-      className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center text-xs text-muted-foreground"
+      className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center text-support text-muted-foreground"
     >
       <span className="flex size-9 items-center justify-center rounded-lg border border-hairline bg-well text-faint shadow-surface">
         <SquareTerminal className="size-4" aria-hidden />
       </span>
       <div className="space-y-0.5">
         <p className="font-medium text-foreground">No shell terminal attached</p>
-        <p className="text-2xs text-muted-foreground">Start a shell in this workspace to run commands side by side.</p>
+        <p className="text-support text-muted-foreground">Start a shell in this workspace to run commands side by side.</p>
       </div>
       {!remote ? (
         <Button
@@ -461,7 +461,7 @@ function SplitTerminalPaneBody({
           onClick={() => {
             setOpening(true);
             void remote.cloud.openTerminal({ wake: remote.cloud.canWakeForTerminal })
-              .catch(() => {})
+              .catch(reportError("Couldn't open a terminal"))
               .finally(() => setOpening(false));
           }}
         >
@@ -495,7 +495,7 @@ function SplitPreviewPaneBody({
 
   if (page) {
     return (
-      <Suspense fallback={<div className="tx-late p-3 text-xs text-muted-foreground">Loading preview…</div>}>
+      <Suspense fallback={<div className="tx-late p-3 text-support text-muted-foreground">Loading preview…</div>}>
         <BrowserView session={session} page={page} active compact />
       </Suspense>
     );
@@ -504,14 +504,14 @@ function SplitPreviewPaneBody({
   return (
     <div
       data-testid={`split-preview-empty-${leaf.id}`}
-      className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center text-xs text-muted-foreground"
+      className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center text-support text-muted-foreground"
     >
       <span className="flex size-9 items-center justify-center rounded-lg border border-hairline bg-well text-faint shadow-surface">
         <Globe className="size-4" aria-hidden />
       </span>
       <div className="space-y-0.5">
         <p className="font-medium text-foreground">No live preview open</p>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-support text-muted-foreground">
           {remote
             ? "Open a forwarded port from the right panel to preview this cloud VM."
             : "Launch an embedded preview pane to inspect UI changes alongside your chat."}
@@ -532,7 +532,7 @@ function SplitPreviewPaneBody({
                   payload: { pageId },
                 });
               })
-              .catch(() => {})
+              .catch(reportError("Couldn't open the preview"))
               .finally(() => setOpening(false));
           }}
         >
@@ -552,7 +552,7 @@ function SplitSwarmPaneBody({ leaf, sessionId }: { leaf: PaneLeafNode; sessionId
       data-testid={`split-swarm-pane-${leaf.id}`}
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-chat p-2.5"
     >
-      <Suspense fallback={<div className="tx-late p-3 text-xs text-muted-foreground">Loading the team…</div>}>
+      <Suspense fallback={<div className="tx-late p-3 text-support text-muted-foreground">Loading the team…</div>}>
         <LiveSwarmBoard key={boundSwarmId ?? "none"} swarmId={boundSwarmId} sessionId={sessionId} className="min-h-0 flex-1" />
       </Suspense>
     </div>
@@ -578,7 +578,7 @@ export function TerminalViewSwitch({ session, tab, onToggle }: { session: Sessio
   return (
     <button type="button" data-testid="strip-terminal-view" aria-label={label} title={label} aria-pressed={on} disabled={!!views.switching[tab.id]}
       onClick={() => (onToggle ? onToggle() : void toggleTabView(session, tab))}
-      className={cn("flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 text-xs text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60")}>
+      className={cn("flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 text-body text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60")}>
       {on ? <MessageSquare className="size-3.5" aria-hidden />
         : <>{keys.length > 0 && <Kbd>{joinKeycaps(keys)}</Kbd>}<SquareTerminal className="size-3.5" aria-hidden /></>}
     </button>
@@ -831,7 +831,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
               ctx.onToggleZoom();
             }}
             className={cn(
-              "@container/pane-header flex h-9 shrink-0 select-none items-center gap-2 px-3 text-xs",
+              "@container/pane-header flex h-9 shrink-0 select-none items-center gap-2 px-3 text-body",
               !reducedMotion && "transition-colors duration-150",
               ctx.isFocused
                 ? "text-foreground"
@@ -1051,7 +1051,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     e.stopPropagation();
                     setWorkspaceSplitTree(row.workspace, null);
                   }}
-                  className="tx-control rounded-[8px] px-2.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="tx-control rounded-md px-2.5 py-0.5 text-support font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   Exit split
                 </button>
@@ -1199,7 +1199,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
             <span
               aria-hidden
               className={cn(
-                "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-[9px] border border-hairline-strong bg-popover opacity-0 shadow-surface",
+                "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-md border border-hairline-strong bg-popover opacity-0 shadow-surface",
                 !reducedMotion && "transition-opacity duration-150",
                 resizing !== null
                   ? "border-accent bg-accent opacity-100"
@@ -1247,7 +1247,7 @@ function RemoteTerminal({ cloud, id, active }: { cloud: CloudSessionModel; id: s
       <>
         <TerminalView id={localPane.id} visible={active} shell />
         {localPane.exited && (
-          <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">
+          <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-support text-muted-foreground hairline">
             Process exited{localPane.exitCode != null ? ` (${localPane.exitCode})` : ""}.
           </div>
         )}
@@ -1258,13 +1258,13 @@ function RemoteTerminal({ cloud, id, active }: { cloud: CloudSessionModel; id: s
     return (
       <div
         data-testid="remote-terminal-offline"
-        className="flex flex-1 flex-col items-center justify-center gap-1.5 p-6 text-center text-xs text-muted-foreground"
+        className="flex flex-1 flex-col items-center justify-center gap-1.5 p-6 text-center text-support text-muted-foreground"
       >
         <SquareTerminal className="size-4 text-faint" aria-hidden />
         <p className="font-medium text-foreground">
           {cloud.comingUp ? "VM is starting" : cloud.asleep ? "VM is asleep" : "Terminal disconnected"}
         </p>
-        <p className="max-w-64 text-2xs text-muted-foreground">
+        <p className="max-w-64 text-support text-muted-foreground">
           {cloud.comingUp
             ? "The terminal reconnects once it runs."
             : cloud.asleep

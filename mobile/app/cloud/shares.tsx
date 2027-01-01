@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Alert, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
@@ -155,14 +156,14 @@ function Shares({ catalog, orgId, workspaceId }: { catalog: CloudCatalog; orgId:
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  notice: { fontSize: 13, lineHeight: 18, paddingHorizontal: 3 },
+  notice: { ...typography.body, paddingHorizontal: 3 },
   card: { padding: 14, gap: 8 },
   name: { fontSize: 16, fontWeight: "600" },
-  meta: { fontSize: 13, lineHeight: 18 },
+  meta: { ...typography.support },
   roles: { flexDirection: "row", gap: 8 },
   // One under the other: two labelled buttons side by side do not fit a small phone.
   add: { gap: 8 },
   role: { flex: 1, minHeight: 44, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, alignItems: "center", justifyContent: "center" },
-  roleText: { fontSize: 15, fontWeight: "600" },
+  roleText: { ...typography.body, fontWeight: "600" },
   approve: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44 },
 });

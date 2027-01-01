@@ -1,3 +1,4 @@
+import { TerminalXMark } from "@/components/ui/TerminalXMark";
 import { midSentence } from "@/lib/midSentence";
 import { basename } from "@/lib/paths";
 import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
@@ -10,7 +11,7 @@ import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { useClaudeStandbyPrewarm } from "@/lib/claudePrewarm";
 import { automates, launchOptions, usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
-import { useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
 import { ArrowUp, AtSign, Bug, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, FileText, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Network, Paperclip, Plus, Settings, ShieldCheck, SlashSquare, X, Zap } from "@/icons";
 import { compareProjectNames, focusProjectSearchOnArrowUp, keepProjectSearchFocus as keepSearchFocus, ProjectPickerSearch } from "./ProjectPickerSearch";
@@ -29,8 +30,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { DictationStatus, MicButton, NEW_SESSION_TARGET, useDictationInto, useDictationShortcuts } from "@/components/chat/Dictation";
-import { ComposerAiEditor } from "@/components/chat/ComposerAiEditor";
-import { insertNewLine } from "@/components/chat/Composer";
+const ComposerAiEditor = lazy(() => import("@/components/chat/ComposerAiEditor").then((m) => ({ default: m.ComposerAiEditor })));
+import { insertNewLine } from "@/components/chat/composerTextarea";
 import { ComposerPermissionMenu } from "@/components/chat/ComposerPermissionMenu";
 import { RunLocationPicker } from "@/components/chat/RunLocationPicker";
 import {
@@ -71,7 +72,7 @@ import { rememberedRuntimeReading, useCloudModelClient, useRuntimeModels } from 
 import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { chooseMode } from "@/lib/dialogs";
 import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
-import { useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
+import { sayNoFavourite, useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, runningModelName, useModels } from "@/lib/models";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
@@ -82,20 +83,23 @@ import { AgentSetupNotice } from "./AgentSetup";
 import { AccountRadioItems } from "./SessionAgentControls";
 import { StartFromPicker, type BranchTarget, type StartFromTab } from "./StartFromPicker";
 import { BaseBranchMenu } from "./BaseBranchMenu";
+import type { DeskBox } from "@/components/desk/FrontDesk";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { usePrMention } from "@/components/chat/usePrMention";
 import { CaretPopover } from "@/components/chat/CaretPopover";
 import { PickerMenu, type PickerItem } from "@/components/chat/PickerMenu";
 import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName, type SlashIconSource } from "@/components/chat/slashCommands";
 import { useCommandChip } from "@/components/chat/CommandChip";
-import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
-import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
+import { useActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePluginsState";
+import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCommandMeta";
 import { useNewSessionPicker } from "./useNewSessionPicker";
-import { COMMANDS_RESTRICTED_NOTE, remoteProjectFiles, type ComposerCommandList, type ComposerCommands, type ComposerFiles } from "@/lib/cloudComposer";
+import { COMMANDS_RESTRICTED_NOTE, CloudImageError, remoteProjectFiles, type ComposerCommandList, type ComposerCommands, type ComposerFiles } from "@/lib/cloudComposer";
 import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, useSnippets } from "@/lib/snippets";
 import { createSwarm, type SwarmRpcClient, type SwarmSnapshot } from "@/lib/swarmClient";
-import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
+import { cloudWorkspaceKey, machineProjectKey, parseCloudWorkspaceKey } from "@/types/target";
+import { getMachineAutomations, subscribeMachineAutomations, subscribeMachinePipelines } from "@/lib/machineAutomations";
 import {
   buildSwarmCoordinatorPrompt,
   deriveSwarmTitle,
@@ -126,7 +130,7 @@ import { cn } from "@/lib/cn";
 import { ORCHESTRATE_TITLE, orchestratePrompt, useOrchestrateOffered } from "@/lib/orchestrateStart";
 import { showRunView } from "@/lib/orchestration";
 import { WithTooltip } from "@/components/ui/tooltip";
-import type { SessionEntry, WorkStatus } from "@/types/session";
+import type { BranchInfo, SessionEntry, WorkStatus } from "@/types/session";
 import { cloudPlacementError, cloudStartError, quoteText, useCloudDraft, useCloudIdleOptions, useCloudProjectChoices } from "./CloudNewSession";
 import { CloudResumeStatus } from "@/components/cloud/CloudResumeStatus";
 import { CloudStartSession, useCloudStart } from "./CloudStartSession";
@@ -151,6 +155,9 @@ import { MachineBranchMenu, MachineFormLine, MachineProjectMenu, WhereMenu, take
 
 /** Why a create on a machine did not happen, in words; a lost answer says pressing Create again is safe. */
 export function machineStartError(error: unknown, name: string): string {
+  if (error instanceof CloudImageError) {
+    return error.message;
+  }
   if (error instanceof WorkspaceRpcError) {
     const message = typeof error.message === "string" ? error.message.trim() : "";
     return message ? message.slice(0, 300) : `${name} refused the new session (${error.code}).`;
@@ -158,43 +165,21 @@ export function machineStartError(error: unknown, name: string): string {
   return `${name} stopped answering before it confirmed the session. Press Create again: it does not start a second one.`;
 }
 
+/** Map a cloud VM's advertised repository directory to the `git.branches` repo name. */
+function cloudBranchesRepo(directory: string | null | undefined): string | null {
+  if (!directory) return null;
+  const trimmed = directory.replace(/\/+$/, "");
+  for (const prefix of ["/var/lib/terminalx/workspace/", "/srv/terminalx/state/workspace/"]) {
+    if (trimmed.startsWith(prefix)) return trimmed.slice(prefix.length) || ".";
+  }
+  if (trimmed === "/var/lib/terminalx/workspace" || trimmed === "/srv/terminalx/state/workspace") return ".";
+  return trimmed.startsWith("/") ? null : trimmed;
+}
+
 /** The first line of a setup script, with a mark when there is more, or null when none is saved. */
 function setupScriptSummary(script: string | undefined): string | null {
   const lines = (script ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
   return lines.length ? lines[0] + (lines.length > 1 ? " …" : "") : null;
-}
-
-/** Solid monochrome TerminalX geometric mark centered above the Home / New Session heading. */
-function TerminalXEmblem({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 64 64"
-      fill="none"
-      aria-hidden="true"
-      data-testid="home-emblem"
-      className={cn("size-16 text-foreground", className)}
-    >
-      <path
-        d="M12 19L27 32L12 45"
-        stroke="currentColor"
-        strokeWidth="5.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M36 21L52 37M52 21L36 37"
-        stroke="currentColor"
-        strokeWidth="5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M36 45H52"
-        stroke="currentColor"
-        strokeWidth="4.5"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
 }
 
 const STARTER_ICONS: Record<StarterTask["id"], typeof FileCode2> = {
@@ -206,10 +191,10 @@ const STARTER_ICONS: Record<StarterTask["id"], typeof FileCode2> = {
 function PlusRow({ icon: Icon, label, hint, on, className, ...props }: { icon: typeof FileCode2; label: string; hint?: string; on?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button type="button" aria-pressed={on} {...props}
-      className={cn("flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-xs outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50", className)}>
+      className={cn("flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50", className)}>
       <Icon className={cn("size-4 shrink-0", on ? "text-foreground" : "text-muted-foreground")} aria-hidden />
       <span className="min-w-0 flex-1">{label}</span>
-      {hint && <span className="font-mono text-xs text-faint">{hint}</span>}
+      {hint && <span className="font-mono text-code text-faint">{hint}</span>}
       {on && <Check className="size-3.5 shrink-0" aria-hidden />}
     </button>
   );
@@ -350,7 +335,7 @@ function useNewSessionSlashPicker({
   }, [commandSource]);
 
   const marketplacePlugins = useMarketplacePlugins();
-  const pluginCommands = useMemo(() => getActivePluginSlashCommands(marketplacePlugins), [marketplacePlugins]);
+  const pluginCommands = useActivePluginSlashCommands(marketplacePlugins);
   const commands = commandList?.commands ?? [];
   const open = enabled && isSlash && key !== null && key !== dismissed;
 
@@ -512,7 +497,7 @@ export function NewSessionView({
   modal = false,
   onOpenSettings,
   externalError,
-  footer,
+  desk,
 }: {
   /** `files`: attached files besides images (PRO-290), passed only when there are any, to be stored once the session exists. */
   onCreated?: (sessionId: string, tabId: string, firstPrompt: string, images: ImageInput[], files?: FileInput[]) => void;
@@ -528,8 +513,12 @@ export function NewSessionView({
   onOpenSettings?: (tab?: "agents" | "shortcuts") => void;
   /** Optional host-level error banner (e.g. invalid folder drop on Home). */
   externalError?: string | null;
-  /** Quiet content under the composer (Home's recent and found projects). */
-  footer?: import("react").ReactNode;
+  /**
+   * Home's page above the composer, given the greeting to show while it is calm. It scrolls by itself and the composer
+   * stands under it, so that nothing it loads ever moves the box somebody types in. Keep the function the same between
+   * renders: the page is drawn anew when it changes, and not for each letter typed.
+   */
+  desk?: (greeting: import("react").ReactNode, box: DeskBox) => import("react").ReactNode;
 }) {
   const store = useSessionStore();
   const quick = quickOverride ?? false;
@@ -543,6 +532,8 @@ export function NewSessionView({
   }, [modal, text]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The page was opened to start a team, and where it runs now has none. */
+  const [teamWanted, setTeamWanted] = useState(false);
   const [swarmError, setSwarmError] = useState<"empty" | "invalid_workers" | null>(null);
   useEffect(() => {
     preloadChatChunks();
@@ -569,14 +560,21 @@ export function NewSessionView({
   const [addingMachine, setAddingMachine] = useState(false);
   /** The branch a machine session's worktree is cut from; null is its project's default. */
   const [machineBase, setMachineBase] = useState<string | null>(null);
+  /** User override for "Work on a copy" on a paired machine; null follows the machine draft default. */
+  const [machineUseWorktree, setMachineUseWorktree] = useState<boolean | null>(null);
+  /** The branch a cloud VM session's worktree is cut from; null is the repo's default. */
+  const [cloudBase, setCloudBase] = useState<string | null>(null);
+  const [cloudDefaultBranch, setCloudDefaultBranch] = useState<string | null>(null);
   /** The create's idempotency id, kept across a Create pressed again after a lost answer. */
   const [machineAttempt] = useState(() => new CreateAttempt(() => crypto.randomUUID()));
   const machineKey = machine ? `${machine.machineId}:${machine.project?.projectId ?? ""}` : null;
   useEffect(() => {
     // Another machine or project, or This Mac again: nothing of the last one carries over.
     setMachineBase(null);
+    setMachineUseWorktree(null);
     machineAttempt.reset();
-  }, [machineKey, machineAttempt]);
+  }, [machineKey, machine?.useWorktree, machineAttempt]);
+  const cloudProjectKey = cloud?.project?.key ?? null;
   // An issue's start or a handoff opened the form on a machine with something in it: taken once.
   const seed = useNewSessionSeed();
   const pendingPrompt = store.newSessionPrompt ?? null;
@@ -688,8 +686,12 @@ export function NewSessionView({
   const project = projectless ? null : (store.projects.find((p) => p.path === wanted) ?? (preset ? null : store.projects[0]) ?? null);
   // A projectless chat cuts no worktree, whatever the folder it is pointed at.
   const isGit = projectless ? false : machine ? machine.project?.kind !== "folder" : cloud ? true : project?.kind !== "folder";
-  // On a machine a session gets a new worktree beside its project there, unless a fresh transfer preserved uncommitted edits in place.
-  const useWorktree = isGit && ((machine ? machine.useWorktree !== false : false) || !!pullRequest || !!preset?.fromBranch || (controlledUseWorktree ?? localUseWorktree));
+  // On a machine a session defaults to a new worktree unless a fresh transfer preserved uncommitted edits in place, and the user may toggle it.
+  const useWorktree = isGit && (
+    machine
+      ? (machineUseWorktree ?? (machine.useWorktree !== false))
+      : (!!pullRequest || !!preset?.fromBranch || (controlledUseWorktree ?? localUseWorktree))
+  );
   const defaultCloudPlan = cloud?.project && cloud.mayStart ? planCloudStart(cloud.project) : null;
   const [placementChoice, setPlacementChoice] = useState<PlacementChoice | null>(null);
   const [visibility, setVisibility] = useState<{ orgId: string; mode: CloudCreatePlacement["accessMode"] } | null>(null);
@@ -761,6 +763,16 @@ export function NewSessionView({
     idleChoice,
   });
   const cloudPlan = placement.startsNew ? { kind: "create" as const } : defaultCloudPlan;
+  const cloudReuseWorkspaceId = cloudPlan?.kind === "reuse" ? cloudPlan.node.item.workspace.id : null;
+  useEffect(() => {
+    setCloudBase(null);
+    setCloudDefaultBranch(null);
+  }, [cloudProjectKey, cloudReuseWorkspaceId]);
+  const cloudFallbackBranch = cloudPlan?.kind === "reuse"
+    ? (cloudDefaultBranch?.trim()
+      || cloudPlan.node.item.workspace.repositories?.find((r) => r.targetDirectory === cloudPlan.repository?.directory)?.ref?.trim()
+      || "main")
+    : "main";
   // A reused or woken workspace keeps its own idle window.
   const legacyIdleOptions = useCloudIdleOptions(!placement.readyHere && cloudPlan?.kind === "create" ? cloud?.project?.orgId ?? null : null);
   const idleOptions = placement.startsNew ? placement.idleOptions : legacyIdleOptions;
@@ -768,13 +780,54 @@ export function NewSessionView({
     : idleOptions ? initialIdleSuspend(idleOptions.choices, idleOptions.defaultMinutes, idleChoice) : null;
   // Only with several accounts does a start name one; with one, the request is as it always was.
   const onAccount = accountId ? { account: accountId } : {};
-  const pipelineLaunch = usePipelineLaunch(machine ? null : cloud?.project?.key ?? project?.path ?? null,
-    cloud?.project ? cloudPipelineSettings(cloud.project.key) : pipelineSettings(project),
-    projectless ? "Attach a Git project to automate this session." : !isGit || (!useWorktree && !preset?.cwd) ? "Start on a worktree branch to automate this session." : cloudPlan?.kind === "create" ? "The first cloud session starts on the base branch. Automate a worktree session after the VM starts." : undefined,
+  // Subscribe to a paired machine's per-project Autopilot settings only when targeting a machine.
+  const subscribeMachineAutopilot = useCallback(
+    (listener: () => void) => {
+      if (!machine) return () => {};
+      try {
+        return subscribeMachineAutomations(listener);
+      } catch {
+        return subscribeMachinePipelines(listener);
+      }
+    },
+    [!!machine], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const machineAutomations = useSyncExternalStore(
+    subscribeMachineAutopilot,
+    () => (machine ? getMachineAutomations() : null),
+    () => (machine ? getMachineAutomations() : null),
+  );
+  const machinePipeline = machine?.project
+    ? pipelineSettings({ issuePipeline: machineAutomations?.machines[machine.machineId]?.autopilot[machine.project.projectId] ?? null })
+    : pipelineSettings(null);
+  const pipelineUnavailable = projectless
+    ? "Attach a Git project to automate this session."
+    : machine && !machine.project
+      ? "Choose a project to automate this session."
+      : machine && !machine.client
+        ? "Connect to the machine to automate this session."
+        : machine && machine.client && !machine.client.hasCapability("pipeline/1")
+          ? "Update TerminalX on this machine to use Auto PR."
+          : !isGit || (!useWorktree && !preset?.cwd)
+            ? "Start on a worktree branch to automate this session."
+            : cloudPlan?.kind === "create"
+              ? "The first cloud session starts on the base branch. Automate a worktree session after the VM starts."
+              : undefined;
+  const pipelineLaunch = usePipelineLaunch(
+    machine
+      ? (machine.project ? machineProjectKey(machine.machineId, machine.project.projectId) : null)
+      : cloud?.project?.key ?? project?.path ?? null,
+    machine
+      ? machinePipeline
+      : cloud?.project
+        ? cloudPipelineSettings(cloud.project.key)
+        : pipelineSettings(project),
+    pipelineUnavailable,
     cloud ? "Cloud VMs require a person to merge." : undefined,
     // A picked issue makes this a session started from an issue: switches nobody touched follow it.
-    // On by default only where the session's chat has the menu to see it and turn it off: a cloud chat has none yet.
-    issue ? "issue" : cloud ? "unattended" : outsideCode ? "outside" : "session");
+    // On by default only where the session's chat has the menu to see it and turn it off.
+    issue ? "issue" : (cloud || machine) ? "unattended" : outsideCode ? "outside" : "session",
+  );
   // Orchestrate (PRO-337): a session of a local git project can lead a run; a cloud draft, a chat or the compact window cannot.
   const orchestrateShown = useOrchestrateOffered({ local: !projectless && !remote && !!project, git: isGit, cloud: remote, quick: projectless, compact });
   // A cloud session runs the agent installed on the workspace, not on this computer.
@@ -907,10 +960,13 @@ export function NewSessionView({
   useEffect(() => {
     if (!pendingPrompt) return;
     takeNewSessionPrompt?.(pendingPrompt.nonce);
-    setText(pendingPrompt.text);
-    const end = pendingPrompt.text.length;
+    // "New team" turns Team mode on over what is in the box already, and types no command where there are no teams.
+    setTeamWanted(!!pendingPrompt.team);
+    const next = !pendingPrompt.team ? pendingPrompt.text : !swarmAllowed || parseSwarmCommand(text) !== null ? text : toggleSwarmSlashPrefix(text);
+    setText(next);
+    const end = next.length;
     // A prompt with a part left to fill in, <like this>, arrives with that part selected.
-    const blank = /<[^<>\n]+>/.exec(pendingPrompt.text);
+    const blank = pendingPrompt.team ? null : /<[^<>\n]+>/.exec(next);
     setCaret(blank ? blank.index + blank[0].length : end);
     const focusComposer = () => {
       const field = ref.current;
@@ -997,20 +1053,50 @@ export function NewSessionView({
       },
     };
   }, [remote, busy, harness?.id, machine, machineFilesClient, cloud?.project?.key, cloudModelClient]);
+  const machineAttachAllowed = !!machine && !!machine.client && machine.client.hasCapability("composer/3");
+  const machineAttachAnyFile = machineAttachAllowed && !!machine?.client?.hasCapability("composer/4");
+  const cloudReuseConnected = cloudPlan?.kind === "reuse" && cloudModelClient?.connection.state === "connected";
+  const cloudAttachAllowed = !!cloud && (
+    cloudPlan?.kind === "wake" ||
+    (cloudPlan?.kind === "reuse" && (!cloudReuseConnected || !!cloudModelClient?.hasCapability("composer/3")))
+  );
+  const cloudAttachAnyFile = !!cloud && (
+    cloudPlan?.kind === "wake" ||
+    (cloudPlan?.kind === "reuse" && (!cloudReuseConnected || !!cloudModelClient?.hasCapability("composer/4")))
+  );
+  const attachAllowed = !remote || machineAttachAllowed || cloudAttachAllowed;
+  const attachAnyFile = !remote || machineAttachAnyFile || cloudAttachAnyFile;
+  const attachDisabledReason = !remote
+    ? null
+    : machine
+      ? !machine.client
+        ? `Connect to ${machine.name} before attaching files or images.`
+        : !machine.client.hasCapability("composer/3")
+          ? `${machine.name} runs an older TerminalX that does not support attachments. Update it to attach files or images.`
+          : null
+      : cloudPlan?.kind === "create" || !cloudPlan
+        ? "Attachments can be added once the new cloud VM starts."
+        : cloudReuseConnected && !cloudModelClient?.hasCapability("composer/3")
+          ? "This cloud VM runs an older TerminalX that does not support attachments. Update it to attach files or images."
+          : null;
   const attach = useAttachments({
     textareaRef: ref,
     draft: text,
     onDraftChange: setText,
     mentionFiles: !remote,
-    anyFile: !remote,
-    disabledReason: remote ? "Attachments can be added once the cloud session starts." : null,
+    anyFile: attachAnyFile,
+    disabledReason: attachDisabledReason,
   });
-  // Drop any local attachments if the target switches to a cloud/remote workspace so Create is never silently disabled.
+  // Drop queued or refused attachments that the newly chosen target cannot accept so Create is never silently blocked.
   useEffect(() => {
-    if (remote && (attach.images.length > 0 || attach.files.length > 0)) {
+    if (!attachAllowed && attach.attachments.length > 0) {
       attach.clear();
+    } else if (attachAllowed && !attachAnyFile && attach.files.length > 0) {
+      for (const item of attach.attachments) {
+        if (item.file) attach.remove(item.id);
+      }
     }
-  }, [remote, attach]);
+  }, [attachAllowed, attachAnyFile, attach]);
   // Refused chips are never sent, and alone make no prompt.
   const hasImages = attach.images.length + attach.files.length > 0;
   const currentSwarmProblem = swarmError ? swarmCommandProblem(text, hasImages) : null;
@@ -1151,17 +1237,19 @@ export function NewSessionView({
   const canSend = useMemo(
     () =>
       machine
-        ? !!machine.client && !!machine.project && !!harness && (text.trim().length > 0 || !!issue) && !hasImages && !busy && machineSignIn !== "signedOut"
+        ? !!machine.client && !!machine.project && !!harness && (text.trim().length > 0 || (attachAllowed && hasImages) || !!issue) && !busy && machineSignIn !== "signedOut"
         : cloud
-        ? !!cloud.project && !!harness && text.trim().length > 0 && !hasImages && !busy && cloud.project.selected && cloud.mayStart === true && (!placement.blocked || retryingCloudCreate)
+        ? !!cloud.project && !!harness && (text.trim().length > 0 || (attachAllowed && hasImages)) && !busy && cloud.project.selected && cloud.mayStart === true && (!placement.blocked || retryingCloudCreate)
         : projectless
           ? !!harness && available && (text.trim().length > 0 || hasImages) && !busy
           : !!project && !!harness && available && (text.trim().length > 0 || hasImages || !!issue || !!pullRequest) && !busy && !prMention.attaching,
-    [machine, machineSignIn, cloud, projectless, project, harness, available, text, hasImages, issue, pullRequest, busy, prMention.attaching, placement.blocked, retryingCloudCreate],
+    [machine, machineSignIn, cloud, projectless, project, harness, available, text, attachAllowed, hasImages, issue, pullRequest, busy, prMention.attaching, placement.blocked, retryingCloudCreate],
   );
 
   const cloudRequest = (promptOverride?: string): CloudSessionRequest => {
     const effectiveAgent = vendorCloudActive && vendorCloudChoice ? vendorCloudChoice : harness!.id;
+    const images = attachAllowed ? [...attach.images] : [];
+    const files = attachAllowed ? [...attach.files] : [];
     return {
       agent: effectiveAgent,
       model: effectiveAgent === CLAUDE_CLOUD_HARNESS ? "" : modelId,
@@ -1170,7 +1258,10 @@ export function NewSessionView({
       // The person's own words: a retry compares them, and the shared prompts are added once, as the request leaves (cloudNewSession).
       prompt: promptOverride ?? text,
       useWorktree,
-      ...(automates(pipelineLaunch.value) && pipelineLaunch.value.resolveConflicts ? { pipeline: launchOptions(pipelineLaunch.value), pipelineSettings: pipelineLaunch.settings } : {}),
+      ...(useWorktree && cloudBase ? { baseRef: cloudBase } : {}),
+      ...(automates(pipelineLaunch.value) ? { pipeline: { ...launchOptions(pipelineLaunch.value), on: true }, pipelineSettings: pipelineLaunch.settings } : {}),
+      ...(images.length ? { images } : {}),
+      ...(files.length ? { files } : {}),
       ...(idleMinutes !== null ? { idleSuspendMinutes: idleMinutes } : {}),
     };
   };
@@ -1209,9 +1300,13 @@ export function NewSessionView({
     let held = false;
     try {
       if (plan.kind === "create") {
+        const request = cloudRequest(promptOverride);
+        if (request.images?.length || request.files?.length) {
+          setError("Attachments can be added once the new cloud VM starts.");
+          return;
+        }
         // The limits are still checked first; the wait reads as one step, the create the person asked for.
         setStarting("Creating the VM…");
-        const request = cloudRequest(promptOverride);
         const prepared = pending && retryingCloudCreate ? pending
           : placement.startsNew && placement.quote && placement.idleOptions ? await prepareCloudCreate(project, request, {
             quote: placement.quote, defaultIdleSuspendMinutes: placement.idleOptions.defaultMinutes, accessMode,
@@ -1286,6 +1381,7 @@ export function NewSessionView({
           promoteSessionStickyToNewSession(swarmScopeKey, createdSessionId, remoteSwarmClient);
         }
         setText("");
+        attach.clear();
       }
     } catch (e) {
       // The person stopped waiting: their message is still here, and there is nothing to report.
@@ -1369,8 +1465,29 @@ export function NewSessionView({
     const effectiveAgent = vendorCloudActive && vendorCloudChoice ? vendorCloudChoice : harness.id;
     const effectiveModel = effectiveAgent === CLAUDE_CLOUD_HARNESS ? "" : modelId;
     const effectiveEffort = effectiveAgent === CLAUDE_CLOUD_HARNESS ? null : effort;
+    const images = attachAllowed ? [...attach.images] : [];
+    const files = attachAllowed ? [...attach.files] : [];
+    const pipelineActive = !issue && automates(pipelineLaunch.value);
+    const issuePipeline = issue
+      ? (issue.provider !== "jira" && !pipelineLaunch.unavailable && pipelineLaunch.settings.enabled && pipelineLaunch.value.on !== false)
+      : false;
+    const machinePipelineOptions = pipelineActive || (issuePipeline && pipelineLaunch.chosen) ? launchOptions(pipelineLaunch.value) : null;
+    const queuedAttachmentIds = attachAllowed ? attach.attachments.filter((item) => !item.refused).map((item) => item.id) : [];
     // The id follows what the person asked for, not the prompt read below: an issue's comments may change between tries.
-    const id = machineAttempt.idFor({ machine: machine.machineId, projectId, agent: effectiveAgent, model: effectiveModel, effort: effectiveEffort, mode, text: draftText, issue: issue?.id ?? null, baseRef, useWorktree });
+    const id = machineAttempt.idFor({
+      machine: machine.machineId,
+      projectId,
+      agent: effectiveAgent,
+      model: effectiveModel,
+      effort: effectiveEffort,
+      mode,
+      text: draftText,
+      issue: issue?.id ?? null,
+      baseRef,
+      useWorktree,
+      pipeline: pipelineActive ? machinePipelineOptions : issuePipeline ? (machinePipelineOptions ?? true) : false,
+      attachments: queuedAttachmentIds.length ? queuedAttachmentIds : undefined,
+    });
     setBusy(true);
     setError(null);
     try {
@@ -1413,7 +1530,11 @@ export function NewSessionView({
         useWorktree,
         worktreeName: issue ? issueWorktreeName(issue.identifier, issue.title) : null,
         baseRef,
-        issue: issue ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: issue.provider !== "jira" && pipelineLaunch.value.on !== false } : null,
+        issue: issue ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: issuePipeline } : null,
+        ...(pipelineActive ? { pipeline: true, pipelineOptions: machinePipelineOptions!, pipelineSettings: pipelineLaunch.settings } : {}),
+        ...(issuePipeline && machinePipelineOptions ? { pipelineOptions: machinePipelineOptions } : {}),
+        ...(images.length ? { images } : {}),
+        ...(files.length ? { files } : {}),
         nativeCodex,
       }, id);
       if (launchedMachineSwarm && made.key) {
@@ -1427,6 +1548,7 @@ export function NewSessionView({
       }
       machineAttempt.settle(null);
       setText("");
+      attach.clear();
       setIssue(null);
       setIssueSource(null);
       // The session is there and open; a first prompt that did not go says why in its transcript too.
@@ -1981,32 +2103,32 @@ export function NewSessionView({
       onAddMachine={() => setAddingMachine(true)}
     />
   ) : null;
-  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
+  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-body text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const createLabel = projectless ? "Ask" : machine ? `Create on ${machine.name}` : placement.readyHere ? "Create in cloud" : "Create";
   const localGit = !projectless && !remote && isGit && !!project;
   const repoDefaultBase = project?.repositorySettings?.defaultBaseBranch?.trim() || status?.defaultBranch;
   const launchProgress = useCloudStart(undefined, launching?.projectKey === launchProjectKey ? launching : null);
   const hasProject = !!project || !!cloud || !!machine;
   const branchInfo = projectless || !hasProject ? null : cloud ? (whereShown ? null : (
-    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-xs text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud VM of the organization, not on this computer.">
+    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-support text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud VM of the organization, not on this computer.">
       <Cloud className="size-3.5 shrink-0" /> {cloud.orgName} cloud
     </span>
   )) : !isGit ? (
-    <span className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
+    <span className="flex items-center gap-1.5 px-2 text-support text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
       <FolderOpen className="size-3.5" /> No Git
     </span>
   ) : preset?.cwd ? (
-    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground">
+    <span className="flex min-w-0 items-center gap-1.5 px-2 text-support text-muted-foreground">
       <GitBranch className="size-3.5 shrink-0" />
       <span className="truncate font-mono">{workspace?.name ?? basename(preset.cwd)}</span>
     </span>
   ) : useWorktree ? (
-    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}, so it never touches your other work.`}>
+    <span className="flex min-w-0 items-center gap-1.5 px-2 text-support text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}, so it never touches your other work.`}>
       <GitBranch className="size-3.5 shrink-0" />
       <span className="truncate">New branch</span>
     </span>
   ) : (
-    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground">
+    <span className="flex min-w-0 items-center gap-1.5 px-2 text-support text-muted-foreground">
       <GitBranch className="size-3.5 shrink-0" />
       <span className="truncate font-mono">{status?.branch ?? "current branch"}</span>
     </span>
@@ -2058,7 +2180,7 @@ export function NewSessionView({
   useFavouriteModelShortcuts((index) => {
     if (ref.current?.closest('[inert], [aria-hidden="true"]')) return;
     const favourite = getFavourites()[index];
-    if (!favourite) return false;
+    if (!favourite) return sayNoFavourite(index);
     pickModelChoice({ provider: favourite.provider, model: favourite.model, effort: favourite.effort, fast: favourite.fast, source: "shortcut" });
   }, { enabled: !busy && !launchProgress, priority: modal ? 1 : undefined });
   const modelText = menuSelection.unavailableModel
@@ -2069,7 +2191,15 @@ export function NewSessionView({
   const effortText = menuSelection.effort ? (EFFORT_LABEL[menuSelection.effort] ?? menuSelection.effort) : null;
   const permission = PERMISSION_MODES.find((m) => m.id === menuSelection.mode);
   const modeText = permission?.label ?? menuSelection.mode;
-  const swarmDraftActive = parseSwarmCommand(text) !== null;
+  const teamDraft = parseSwarmCommand(text);
+  const swarmDraftActive = teamDraft !== null;
+  const teamUndescribed = swarmAllowed && teamDraft?.goal === "" && !hasImages;
+  // Asked for on a machine or a VM without teams, Team mode comes on once the reader picks a place that has them.
+  useEffect(() => {
+    if (!teamWanted || !swarmAllowed) return;
+    setTeamWanted(false);
+    setText((now) => (parseSwarmCommand(now) !== null ? now : toggleSwarmSlashPrefix(now)));
+  }, [teamWanted, swarmAllowed]);
 
   const firstName = account.state === "signed-in"
     ? (account.identity?.name?.trim().split(/\s+/)[0] || null)
@@ -2102,27 +2232,47 @@ export function NewSessionView({
     });
   };
 
+  // Centered monochrome emblem + greeting in full-screen Home / New Session view.
+  const greeted = !compact && !modal;
+  const greeting = useMemo(() => greeted && (
+    <header className={cn("flex flex-col items-center text-center", !desk && "mb-7")} data-testid="new-session-heading">
+      <TerminalXMark testId="home-emblem" className="mb-3 text-foreground" />
+      <h1 className="text-title text-balance text-foreground">
+        {homeGreeting}
+      </h1>
+    </header>
+  ), [greeted, homeGreeting, desk]);
+  // In a low window the box is one line until somebody presses it or writes, while the desk has something to show: the
+  // room is needed for that. That it has the focus from the start says nothing, it always has.
+  const lowWindow = useMediaQuery("(max-height: 640px)");
+  const [boxPressed, setBoxPressed] = useState(false);
+  const [deskBusy, setDeskBusy] = useState(false);
+  // In a very low page the desk and the box scroll as one, and the field that takes the focus as it is drawn has just
+  // scrolled itself into sight. The page opens at its first sentence.
+  const page = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (page.current) page.current.scrollTop = 0; }, []);
+  const oneLine = deskBusy && lowWindow && !boxPressed && !text && !busy && !picked && !hasImages;
+  const deskPage = useMemo(() => desk?.(greeting, { field: ref, onBusy: setDeskBusy }), [desk, greeting]);
+
   if (launchProgress) return <div className={cn("flex min-h-64 flex-col", !modal && "h-full")}><CloudStartSession start={launchProgress} /></div>;
 
   return (
-    <div className={cn("relative flex min-h-0 flex-col", !modal && "h-full overflow-hidden")} data-quick-start={quick ? "" : undefined}>
+    <div ref={page} className={cn("relative flex min-h-0 flex-col", !modal && "h-full overflow-hidden", desk && "[@media(max-height:420px)]:overflow-y-auto")} data-quick-start={quick ? "" : undefined}>
+      {deskPage}
       <div
         className={cn(
-          "@container relative flex min-h-0 flex-1 flex-col",
+          "@container relative flex min-h-0 flex-col",
+          // Under the desk it is as high as it needs to be, up to most of a low window, where it scrolls.
+          desk ? "max-h-[75%] shrink-0 [@media(max-height:420px)]:max-h-none [@media(max-height:420px)]:overflow-visible" : "flex-1",
+          // There the page and the box scroll as one, and the field's own focus would open the page at its end: as one
+          // line the box stays in sight instead.
+          oneLine && "[@media(max-height:420px)]:sticky [@media(max-height:420px)]:bottom-0 [@media(max-height:420px)]:z-10 [@media(max-height:420px)]:bg-background",
           !modal && "overflow-y-scroll scrollbar-gutter-stable scrollbar-visible",
           modal ? "" : compact ? "justify-center p-3" : "",
         )}
       >
-        <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)]", !compact && !modal && "my-auto px-6 py-8 @max-[520px]:px-3.5")}>
-          {/* Centered monochrome emblem + greeting in full-screen Home / New Session view. */}
-          {!compact && !modal && (
-            <header className="mb-7 flex flex-col items-center text-center" data-testid="new-session-heading">
-              <TerminalXEmblem className="mb-3 size-10 text-foreground" />
-              <h1 className="text-2xl font-semibold tracking-tight text-balance text-foreground">
-                {homeGreeting}
-              </h1>
-            </header>
-          )}
+        <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)]", !compact && !modal && (desk ? "px-6 pt-2 pb-4 max-[900px]:px-4" : "my-auto px-6 py-8 max-[900px]:px-4"))}>
+          {!desk && greeting}
           <DictationStatus dictation={dictation} />
 
           {/* One surface: where it runs at the top, the prompt, then how it runs. Only spacing keeps them apart. */}
@@ -2133,17 +2283,32 @@ export function NewSessionView({
               attach.dragging && "border-accent/60 ring-2 ring-inset ring-accent/35",
             )}
             data-composer-box
+            data-one-line={oneLine || undefined}
+            onClick={oneLine ? () => setBoxPressed(true) : undefined}
             {...attach.dropZoneProps}
           >
-            <DropHint dragging={attach.dragging} />
+            <DropHint dragging={attach.dragging} mentionFiles={attachAnyFile} />
 
             {/* Where: the computer, the project, the branch it starts from, and what was picked to start from. */}
-            <div className="flex min-h-9 flex-wrap items-center gap-0.5 px-2 pt-2" data-testid="new-session-header">
+            <div className={cn("flex min-h-9 flex-wrap items-center gap-0.5 px-2 pt-2", oneLine && "hidden")} data-testid="new-session-header">
               {whereMenu}
               {machine ? (
                 <>
                   <MachineProjectMenu draft={machine} disabled={busy} />
-                  <MachineBranchMenu draft={machine} base={machineBase} onBase={setMachineBase} disabled={busy} />
+                  {!isGit ? (
+                    machine.project ? (
+                      <span className="flex items-center gap-1.5 px-2 text-support text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
+                        <FolderOpen className="size-3.5" /> No Git
+                      </span>
+                    ) : null
+                  ) : useWorktree ? (
+                    <MachineBranchMenu draft={machine} base={machineBase} onBase={setMachineBase} disabled={busy} />
+                  ) : (
+                    <span className="flex min-w-0 items-center gap-1.5 px-2 text-support text-muted-foreground" data-testid="machine-current-branch">
+                      <GitBranch className="size-3.5 shrink-0" />
+                      <span className="truncate font-mono">{machine.project?.defaultBranch ?? "current branch"}</span>
+                    </span>
+                  )}
                 </>
               ) : projectless ? (
                 <DropdownMenu {...folderMenu.root}>
@@ -2159,13 +2324,13 @@ export function NewSessionView({
                     <DropdownMenuItem onSelect={() => setQuickCwd(null)}>
                       <MessageCircle />
                       <span>{defaultFolder}</span>
-                      <span className="ml-auto pl-3 text-2xs text-faint">default</span>
+                      <span className="ml-auto pl-3 text-support text-faint">default</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => void pickQuickFolder()}>
                       <FolderOpen />
                       <span>Choose folder…</span>
                     </DropdownMenuItem>
-                    <div role="note" className="px-2 pb-1 pt-1 text-2xs leading-snug text-muted-foreground">
+                    <div role="note" className="px-2 pb-1 pt-1 text-support leading-snug text-muted-foreground">
                       A folder you choose is used as it is. It is not added as a project.
                     </div>
                   </DropdownMenuContent>
@@ -2230,7 +2395,7 @@ export function NewSessionView({
                         {/* A member's cloud projects are listed but not startable: the server keeps new cloud sessions for owners and admins. */}
                         {section.mayStart === false && (
                           // Helper text, not a section header: sentence case, as the reason reads everywhere else.
-                          <div role="note" className="max-w-64 px-2 pb-1 text-2xs leading-snug text-muted-foreground" data-testid="cloud-start-locked">
+                          <div role="note" className="max-w-64 px-2 pb-1 text-support leading-snug text-muted-foreground" data-testid="cloud-start-locked">
                             {NEW_SESSION_ADMIN_REASON}.
                           </div>
                         )}
@@ -2245,14 +2410,14 @@ export function NewSessionView({
                           >
                             <Cloud className={cn(choice.key === cloud?.project?.key && "text-foreground")} />
                             <span className="truncate">{choice.fullName}</span>
-                            {choice.blank && <span className="ml-auto pl-3 text-2xs text-faint">no repo</span>}
+                            {choice.blank && <span className="ml-auto pl-3 text-support text-faint">no repo</span>}
                           </DropdownMenuItem>
                         ))}
                         {section.projects.length === 0 && <DropdownMenuItem disabled>No cloud projects yet</DropdownMenuItem>}
                       </DropdownMenuGroup>
                     ))}
                     {trimmedProjectQuery && filteredLocalProjects.length === 0 && filteredCloudChoices.length === 0 && (
-                      <p className="px-2.5 py-2 text-xs text-muted-foreground" data-testid="project-picker-empty">No matching projects.</p>
+                      <p className="px-2.5 py-2 text-support text-muted-foreground" data-testid="project-picker-empty">No matching projects.</p>
                     )}
                     {(filteredLocalProjects.length > 0 || filteredCloudChoices.length > 0 || Boolean(trimmedProjectQuery)) && <DropdownMenuSeparator />}
                     <DropdownMenuItem onPointerLeave={keepProjectSearchFocus} onSelect={pickProject}>
@@ -2279,7 +2444,37 @@ export function NewSessionView({
                   onChange={(branch) => startSessionIn(project.path, null, branch)}
                   disabled={busy}
                 />
-              ) : localGit && (pullRequest || checkoutBranch) ? null : (
+              ) : localGit && (pullRequest || checkoutBranch) ? null : cloud && !projectless && !cloud.project?.blank && isGit && useWorktree && cloudPlan?.kind === "reuse" && !!cloudPlan.repository && cloudReuseConnected && cloudModelClient?.hasCapability("git/1") && cloudModelClient?.hasCapability("session-base/1") ? (
+                <>
+                  {branchInfo}
+                  <BaseBranchMenu
+                    projectPath=""
+                    value={cloudBase ?? cloudFallbackBranch}
+                    defaultBranch={cloudFallbackBranch}
+                    onChange={(branch) => setCloudBase(branch === cloudFallbackBranch ? null : branch)}
+                    disabled={busy}
+                    loadBranches={async () => {
+                      const only = (name: string): BranchInfo => ({ name, current: false, remote: false });
+                      if (!cloudModelClient) return [only(cloudFallbackBranch)];
+                      const repo = cloudBranchesRepo(cloudPlan.repository?.directory);
+                      let result: { branches: BranchInfo[]; current: string | null; defaultBranch: string | null };
+                      try {
+                        result = await cloudModelClient.call("git.branches", repo ? { repo } : {});
+                      } catch (err) {
+                        if (repo) result = await cloudModelClient.call("git.branches", {});
+                        else throw err;
+                      }
+                      const listedDefault = result.defaultBranch?.trim() || null;
+                      const listed = listedDefault ?? cloudFallbackBranch;
+                      setCloudDefaultBranch(listedDefault);
+                      const localBranches = result.branches.filter((branch) => !branch.remote);
+                      return localBranches.some((branch) => branch.name === listed) ? localBranches : [only(listed), ...localBranches];
+                    }}
+                    title="The branch the new worktree is made from"
+                    testId="cloud-branch"
+                  />
+                </>
+              ) : (
                 branchInfo
               )}
               {placement.startsNew && cloud?.project && <CloudPlacementChips
@@ -2295,7 +2490,7 @@ export function NewSessionView({
                 <div className={cn("flex min-w-0 items-center gap-1.5", (picked || (orchestrateAgain && orchestrateShown)) && "ml-auto")}>
                   {orchestrateAgain && orchestrateShown && (
                     // An Orchestrate start that failed came back: Create orchestrates again until this is removed.
-                    <div className="flex h-7 shrink-0 items-center rounded-md bg-info/10 text-xs text-info" data-testid="picked-orchestrate" title={ORCHESTRATE_TITLE}>
+                    <div className="flex h-7 shrink-0 items-center rounded-md bg-info/10 text-body text-info" data-testid="picked-orchestrate" title={ORCHESTRATE_TITLE}>
                       <span className="flex h-full items-center gap-1.5 pl-2 pr-1">
                         <Zap className="size-[13px] shrink-0" aria-hidden />
                         Plan a run
@@ -2318,7 +2513,7 @@ export function NewSessionView({
                     disabled={busy}
                     picked={
                       picked ? (
-                        <div className="flex h-7 min-w-0 max-w-[17rem] items-center rounded-md bg-info/10 text-xs text-info" data-start-pick data-testid={picked.testId}>
+                        <div className="flex h-7 min-w-0 max-w-[17rem] items-center rounded-md bg-info/10 text-body text-info" data-start-pick data-testid={picked.testId}>
                           <button type="button" aria-label="Start from" title={picked.text} disabled={busy} onClick={() => openStartFrom("prs")} className="flex h-full min-w-0 items-center gap-1.5 rounded-l-md pl-2 pr-1 outline-none hover:bg-info/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
                             {picked.icon}
                             <span className="min-w-0 truncate">{picked.text}</span>
@@ -2335,8 +2530,20 @@ export function NewSessionView({
             </div>
 
             {outsideCode && !remote && (
-              <p role="note" data-testid="outside-code-start" className="px-4 pb-1.5 text-xs text-muted-foreground">
+              <p role="note" data-testid="outside-code-start" className="px-4 pb-1.5 text-support text-muted-foreground">
                 This is code from <span className="text-foreground">{outsideCode}</span>. Setup, Git hooks, the project's Claude and Codex settings and private files wait until you run the setup there, the agent asks before it acts, and Auto PR starts off.
+              </p>
+            )}
+
+            {teamWanted && !swarmAllowed ? (
+              <p role="status" data-testid="new-team-unavailable" className="px-4 pt-1.5 text-support text-muted-foreground">
+                There are no teams {machine ? `on ${machine.name}` : "in this VM"} yet. Pick a project on this computer to start one.
+              </p>
+            ) : teamUndescribed && (
+              <p role="note" data-testid="new-team-hint" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-1.5 text-support text-muted-foreground">
+                {projectless && !quickCwd
+                  ? <>A team works in a project. Add one first.<Button type="button" size="xs" variant="secondary" disabled={busy} onClick={() => void pickProject()}>Add a project…</Button></>
+                  : "A main agent splits the task and starts the others."}
               </p>
             )}
 
@@ -2347,24 +2554,31 @@ export function NewSessionView({
                 {picker.menu}
                 <AttachmentChips attach={attach} />
                 {attach.notice && (
-                  <p className="mb-1.5 text-xs text-warning" role="status" data-testid="new-session-attach-notice">
+                  <p className="mb-1.5 text-body text-warning" role="status" data-testid="new-session-attach-notice">
                     {attach.notice}
                   </p>
                 )}
                 <div className="relative min-w-0">
                 {commandChip.overlay}
+                {/* The box holds the command, so its own placeholder does not show: the question stands where the task begins. */}
+                {teamUndescribed && !/\S\s*\n/.test(text) && (
+                  <span aria-hidden data-testid="new-team-question" className="pointer-events-none absolute inset-x-0 top-0 block overflow-hidden text-body leading-6 text-ellipsis whitespace-pre" style={commandChip.textStyle}>
+                    <span className="invisible">{text.replace(/\s*$/, " ")}</span><span className="text-placeholder">What should the team do?</span>
+                  </span>
+                )}
                 <textarea
                   ref={ref}
                   autoFocus
                   aria-label="Prompt"
                   aria-invalid={!!currentSwarmProblem || undefined}
                   aria-describedby={currentSwarmProblem ? "new-session-swarm-problem" : undefined}
+                  aria-description={teamUndescribed ? "What should the team do?" : undefined}
                   disabled={busy}
                   data-new-session-prompt
                   {...textProps}
                   value={text}
-                  onFocus={() => void preloadChatChunksNow()}
-                  onChange={(e) => { updateText(e.target.value); setCaret(e.target.selectionStart); }}
+                  onFocus={() => preloadChatChunks()}
+                  onChange={(e) => { void preloadChatChunksNow(); updateText(e.target.value); setCaret(e.target.selectionStart); }}
                   onSelect={(e) => {
                     setCaret(e.currentTarget.selectionStart);
                     commandChip.onSelect(e);
@@ -2398,7 +2612,7 @@ export function NewSessionView({
                       insertNewLine(e.currentTarget);
                     }
                   }}
-                  rows={compact ? 2 : 3}
+                  rows={oneLine ? 1 : compact ? 2 : 3}
                   placeholder={
                     machine && !machine.project
                       ? `Add a project on ${machine.name} to get started`
@@ -2407,11 +2621,11 @@ export function NewSessionView({
                         : "Ask anything, @ to mention, / for actions"
                   }
                   style={commandChip.textStyle}
-                  className="block w-full resize-none bg-transparent text-sm leading-6 outline-none placeholder:text-placeholder"
+                  className="block w-full resize-none bg-transparent text-body leading-6 outline-none placeholder:text-placeholder"
                 />
                 </div>
                 {setupCommand && (
-                  <p className="mt-2 flex min-w-0 items-center gap-2 pb-1 text-xs text-muted-foreground" data-testid="setup-script-line">
+                  <p className="mt-2 flex min-w-0 items-center gap-2 pb-1 text-support text-muted-foreground" data-testid="setup-script-line">
                     <FileCode2 className="size-[13px] shrink-0" aria-hidden />
                     <span className="min-w-0 truncate">
                       Setup script found · <code className="font-mono text-foreground">{setupCommand}</code> runs by itself in each new worktree, without asking
@@ -2421,8 +2635,8 @@ export function NewSessionView({
               </div>
 
               {/* How: what to add, the model, Auto PR; then permissions, the microphone and send. */}
-              <div className="flex flex-wrap items-center gap-1 px-2.5 pb-2.5 pt-1" data-testid="new-session-toolbar">
-                {!remote && <AttachButton attach={attach} disabled={busy} hideButton />}
+              <div className={cn("flex flex-wrap items-center gap-1 px-2.5 pb-2.5 pt-1", oneLine && "hidden")} data-testid="new-session-toolbar">
+                {attachAllowed && <AttachButton attach={attach} disabled={busy} hideButton />}
                 <Popover.Root open={plusMenuOpen} onOpenChange={setPlusMenuOpen}>
                   <WithTooltip label="Add context and options" side="top">
                     <Popover.Trigger asChild>
@@ -2432,7 +2646,7 @@ export function NewSessionView({
                         size="icon-sm"
                         aria-label="Add context and options"
                         data-testid="new-session-add-context"
-                        className="relative size-7 shrink-0 rounded-[9px] text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+                        className="relative size-7 shrink-0 rounded-md text-muted-foreground hover:bg-veil-raised hover:text-foreground"
                         disabled={busy}
                       >
                         <Plus className="size-4" />
@@ -2447,9 +2661,9 @@ export function NewSessionView({
                       collisionPadding={12}
                       sticky="always"
                       data-testid="new-session-plus-popover"
-                      className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-[14px] bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
+                      className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl bg-popover p-1.5 text-body text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
                     >
-                      {!remote && <PlusRow icon={Paperclip} label="Attach files or images" data-testid="new-session-attach-action" onClick={() => { setPlusMenuOpen(false); void attach.chooseFiles(); }} />}
+                      {attachAllowed && <PlusRow icon={Paperclip} label={attachAnyFile ? "Attach files or images" : "Attach images"} data-testid="new-session-attach-action" onClick={() => { setPlusMenuOpen(false); void attach.chooseFiles(); }} />}
                       {(remote ? !!remoteFiles : projectless ? !!quickCwd : !!project) && (
                         <PlusRow icon={AtSign} label="Mention a file" hint="@" data-testid="new-session-mention-trigger" onClick={() => { setPlusMenuOpen(false); picker.startMention(); }} />
                       )}
@@ -2479,25 +2693,26 @@ export function NewSessionView({
                         />
                       )}
 
-                      {!machine && !projectless && isGit && ((!preset?.cwd && (cloud || (project && !pullRequest && !checkoutBranch))) || compact) && (
+                      {!projectless && isGit && ((!preset?.cwd && (cloud || (machine && !!machine.project) || (project && !pullRequest && !checkoutBranch))) || compact) && (
                         <>
                           <div className="mx-2.5 my-1.5 border-t border-hairline" />
                           <div className="flex flex-col gap-2 px-2.5 py-1" data-testid="worktree-section">
-                            {!preset?.cwd && (cloud || (project && !pullRequest && !checkoutBranch)) && (
-                              <label className="flex items-center justify-between gap-3 text-xs">
+                            {!preset?.cwd && (cloud || (machine && !!machine.project) || (project && !pullRequest && !checkoutBranch)) && (
+                              <label className="flex items-center justify-between gap-3 text-body">
                                 <span className="min-w-0">
                                   <span className="block text-foreground">Work on a copy</span>
                                   <span className="block text-muted-foreground">
                                     {useWorktree
                                       ? "A new branch and folder, named after the task."
-                                      : `Works directly on ${cloud ? "the workspace's checkout" : (status?.branch ?? "the current branch")}.`}
+                                      : `Works directly on ${machine ? (machine.project?.defaultBranch ?? "the project's checkout") : cloud ? "the workspace's checkout" : (status?.branch ?? "the current branch")}.`}
                                   </span>
                                 </span>
                                 <Switch
-                                  aria-label={cloud ? "New worktree on the cloud VM" : "Start on a new branch in a worktree"}
+                                  aria-label={machine ? "New worktree on the machine" : cloud ? "New worktree on the cloud VM" : "Start on a new branch in a worktree"}
                                   checked={!!useWorktree}
                                   onCheckedChange={(on) => {
-                                    if (cloud) setUseWorktree(on);
+                                    if (machine) setMachineUseWorktree(on);
+                                    else if (cloud) setUseWorktree(on);
                                     else if (project) pickBranch(on ? { kind: "new" } : { kind: "open", cwd: project.path });
                                   }}
                                 />
@@ -2529,12 +2744,12 @@ export function NewSessionView({
                       data-testid="agent-menu"
                       aria-label={`${modelText}${effortText ? ` ${effortText}` : ""}${menuSelection.account ? ` on ${menuSelection.account.label}` : ""}`}
                       title={`${menuSelection.harness?.name ?? "Agent"}${menuSelection.account ? ` · ${menuSelection.account.label}` : ""} · ${modeText}`}
-                      className="flex h-8 min-w-0 items-center gap-1.5 rounded-[9px] px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-(--control) hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
+                      className="flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-body text-muted-foreground outline-none transition-colors hover:bg-(--control) hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
                     >
                       {menuSelection.harness && <AgentMark id={menuSelection.harness.id} className="size-3.5 shrink-0" decorative brand />}
                       <span className="truncate font-medium text-foreground/90" data-testid="agent-model">{modelText}</span>
                       {effortText && <span className="shrink-0 text-muted-foreground" data-testid="agent-effort">{effortText}</span>}
-                      {menuSelection.account && <span className="min-w-0 max-w-[9rem] truncate text-xs text-muted-foreground" data-testid="agent-account">{menuSelection.account.label}</span>}
+                      {menuSelection.account && <span className="min-w-0 max-w-[9rem] truncate text-support text-muted-foreground" data-testid="agent-account">{menuSelection.account.label}</span>}
                       <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
@@ -2595,12 +2810,12 @@ export function NewSessionView({
                 )}
 
                 {!remote && harness && !available && (
-                  <span className="min-w-0 truncate text-xs text-warning" title={harness.installHint || undefined}>
+                  <span className="min-w-0 truncate text-body text-warning" title={harness.installHint || undefined}>
                     {harness.name} isn't installed
                   </span>
                 )}
 
-                {!machine && !projectless && !compact && <LaunchAutoPrMenu launch={pipelineLaunch} project={cloud ? undefined : project ?? undefined} disabled={busy} />}
+                {!projectless && !compact && <LaunchAutoPrMenu launch={pipelineLaunch} project={remote ? undefined : project ?? undefined} disabled={busy} />}
 
                 <div className="ml-auto flex shrink-0 items-center gap-1">
                   {!vendorCloudActive && (
@@ -2618,25 +2833,27 @@ export function NewSessionView({
                   )}
                   {/* It edits what is written, so it comes with the first words. */}
                   {prefs.aiEditor && (aiEditorOpen || !!text.trim()) && (
-                    <ComposerAiEditor
-                      draft={text}
-                      backend={aiEditorBackend}
-                      open={aiEditorOpen}
-                      onOpenChange={setAiEditorOpen}
-                      disabled={busy || !aiEditorBackend || dictation.dictating || !text.trim()}
-                      reason={dictation.dictating ? "Finish dictating first" : !text.trim() ? "Type something to edit" : null}
-                      canSend={canSend}
-                      onApply={(edited) => {
-                        updateText(edited);
-                        setAiEditorOpen(false);
-                        requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
-                      }}
-                      onApplyAndSend={(edited) => {
-                        updateText(edited);
-                        setAiEditorOpen(false);
-                        void create(false, edited);
-                      }}
-                    />
+                    <Suspense fallback={null}>
+                      <ComposerAiEditor
+                        draft={text}
+                        backend={aiEditorBackend}
+                        open={aiEditorOpen}
+                        onOpenChange={setAiEditorOpen}
+                        disabled={busy || !aiEditorBackend || dictation.dictating || !text.trim()}
+                        reason={dictation.dictating ? "Finish dictating first" : !text.trim() ? "Type something to edit" : null}
+                        canSend={canSend}
+                        onApply={(edited) => {
+                          updateText(edited);
+                          setAiEditorOpen(false);
+                          requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+                        }}
+                        onApplyAndSend={(edited) => {
+                          updateText(edited);
+                          setAiEditorOpen(false);
+                          void create(false, edited);
+                        }}
+                      />
+                    </Suspense>
                   )}
                   <MicButton dictation={dictation} disabled={busy} />
                   {/* Clean circular → submit button on the right. */}
@@ -2662,7 +2879,7 @@ export function NewSessionView({
 
             {/* Notices surface inside the outer card only when an error, missing agent, or cloud status occurs. */}
             <div className="space-y-2 px-3 pb-2 pt-2 empty:hidden" data-testid="new-session-notices">
-              {!remote && !projectless && preset && !project && <p role="alert" className="text-xs text-destructive">The requested project is no longer attached. Add it again or choose a project before sending.</p>}
+              {!remote && !projectless && preset && !project && <p role="alert" className="text-body text-destructive">The requested project is no longer attached. Add it again or choose a project before sending.</p>}
               {/* One notice, for one agent, only when it is known missing or signed out (#1064): never a card per agent, nothing while checking. */}
               {setupTarget && (
                 <AgentSetupNotice key={setupTarget.id} harness={setupTarget} value={readiness.values?.[setupTarget.id] ?? null} checking={readiness.checking || busy} blocking={!harness}
@@ -2676,13 +2893,13 @@ export function NewSessionView({
                 </div>
               )}
               {cloud && starting && !resuming && (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status" data-testid="cloud-start-status">
+                <div className="flex items-center gap-2 text-support text-muted-foreground" role="status" data-testid="cloud-start-status">
                   {busy && <ProcessingMark tone="current" decorative className="size-3.5" />} {starting}
                 </div>
               )}
               {/* The notice above already offers the install when it is for this agent. */}
               {!remote && harness && !available && setupTarget?.id !== harness.id && (
-                <p className="text-xs text-muted-foreground">
+                <p className="text-support text-muted-foreground">
                   {harness.installHint
                     ? <>Install {harness.name} by running <code className="font-mono">{harness.installHint}</code></>
                     : <>Install {harness.name} with its <button type="button" className="underline" onClick={() => void openExternalWebUrl(harness.installUrl).catch((e) => setError(errorMessage(e)))}>setup guide</button>.</>}
@@ -2690,7 +2907,7 @@ export function NewSessionView({
               )}
               {/* Reached with a role that changed meanwhile (demoted while drafting): Create is off, with the reason. */}
               {cloud && cloud.mayStart === false && (
-                <div className="rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" role="note" data-testid="cloud-start-locked">
+                <div className="rounded-md bg-warning/10 px-3 py-2 text-body text-warning" role="note" data-testid="cloud-start-locked">
                   {NEW_SESSION_ADMIN_REASON}
                 </div>
               )}
@@ -2698,7 +2915,7 @@ export function NewSessionView({
                 <div
                   id="new-session-swarm-problem"
                   role="alert"
-                  className="flex items-center gap-1.5 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                  className="flex items-center gap-1.5 rounded-md bg-destructive/10 px-3 py-2 text-body text-destructive"
                   data-testid="swarm-problem"
                 >
                   <CircleAlert aria-hidden className="size-3 shrink-0" />
@@ -2708,7 +2925,7 @@ export function NewSessionView({
                 </div>
               )}
               {displayError && (
-                <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-body text-destructive">
                   {displayError} <AgentLoginsLink message={displayError} organizationId={errorOrg} className="ml-1 align-baseline text-foreground" />
                 </div>
               )}
@@ -2735,7 +2952,7 @@ export function NewSessionView({
             />}
             {runningLimitReached(cloud.project.orgId, catalog) && <RunningLimitNotice orgId={cloud.project.orgId} />}
           </CloudPlacementReadiness>}
-          {placement.usageSummary && <p className="mt-2 px-1 text-xs text-muted-foreground" data-testid="cloud-placement-usage">{placement.usageSummary}</p>}
+          {placement.usageSummary && <p className="mt-2 px-1 text-support text-muted-foreground" data-testid="cloud-placement-usage">{placement.usageSummary}</p>}
           {cloudPlan?.kind === "create" && idleOptions && idleMinutes !== null && (
             <div className="mt-2 px-1" data-testid="cloud-idle-line">
               <IdleSuspendSelect choices={idleOptions.choices} value={idleMinutes} cap={idleOptions.cap} disabled={busy} onChange={setIdleChoice} testId="cloud-idle-suspend" />
@@ -2743,7 +2960,9 @@ export function NewSessionView({
           )}
           {!compact && !modal && !(machine && !machine.project) && (
             // Gone once something is written: a suggestion would replace it. The row keeps its height, so nothing jumps.
-            <div className={cn("mt-4 flex flex-wrap items-center justify-center gap-1 transition-opacity", text.trim() && "invisible opacity-0")} data-testid="home-starter-prompts">
+            <div className={cn("mt-4 flex flex-wrap items-center justify-center gap-1 transition-opacity", text.trim() && "invisible opacity-0",
+              // In a low window the room is the desk's: what waits comes before what could be begun.
+              desk && "mt-2 [@media(max-height:640px)]:hidden")} data-testid="home-starter-prompts">
               {starters.map((item) => {
                 const Icon = STARTER_ICONS[item.id];
                 return (
@@ -2754,7 +2973,6 @@ export function NewSessionView({
               })}
             </div>
           )}
-          {footer}
         </div>
       </div>
       {whereShown && <AddMachineDialog open={addingMachine} onOpenChange={setAddingMachine} onPaired={() => void refreshPairedMachines()} />}

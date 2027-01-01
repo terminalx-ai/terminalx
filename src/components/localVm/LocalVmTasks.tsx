@@ -27,7 +27,7 @@ export function LocalVmTasks({ session, tab, conversation, active, readOnly, sel
   });
   if (!state?.enabled && !tasks.length && !saved.pending && !saved.error) return null;
   return (
-    <section aria-label="Local VM tasks in this conversation" className="mx-auto w-full max-w-3xl border-t border-hairline px-4 py-2 text-xs">
+    <section aria-label="Local VM tasks in this conversation" className="mx-auto w-full max-w-3xl border-t border-hairline px-4 py-2 text-body">
       {supervisorDisconnected ? <div role="status" aria-label="Local environment supervisor disconnected" className="space-y-1 text-warning">
         <p>Local environment supervisor disconnected; these are last retained task states, reopen Settings to reconnect.</p>
         {state?.supervisor?.detail ? <p className="whitespace-pre-wrap break-words">{state.supervisor.detail}</p> : null}

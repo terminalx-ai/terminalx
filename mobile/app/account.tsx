@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useRef, useState } from "react";
 import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -119,12 +120,12 @@ export default function AccountScreen() {
 const styles = StyleSheet.create({
   page: { padding: 16, gap: 14 },
   block: { padding: 16, gap: 4 },
-  label: { fontSize: 13 },
+  label: { ...typography.body },
   name: { fontSize: 17, fontWeight: "600" },
-  detail: { fontSize: 15, lineHeight: 21 },
+  detail: { ...typography.support },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 12 },
   rowName: { fontSize: 16 },
   flex: { flex: 1 },
-  small: { fontSize: 13, lineHeight: 18 },
-  note: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  small: { ...typography.body },
+  note: { ...typography.support, marginHorizontal: 4 },
 });

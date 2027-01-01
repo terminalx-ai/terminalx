@@ -1480,8 +1480,9 @@ terminalx worktrees delete <worktree> --dry-run --json
 terminalx worktrees delete <worktree> --yes --sessions <ids from the dry run> --json
 ```
 
-A worktree that is not clean and merged also needs `--force`. Pass it only when losing the
-work the preview lists is intended. The response lists each deleted session under
+A worktree that is not clean and merged also needs `--force`, and so does one with files Git
+ignores that nothing else has, such as a changed `.env.local`. Pass it only when losing what
+the preview lists is intended. The response lists each deleted session under
 `removedSessions` with its `id`, `title`, `project` and `belongsTo`.
 
 ### Review comments
@@ -1501,6 +1502,19 @@ and `RACCOON_TAB_ID`, set when TerminalX launches the agent. Writing also requir
 tab's current `RACCOON_HOOK_TOKEN`; the CLI sends it automatically. Author tabs, ordinary
 chats and calls claiming a different tab are refused. Listing remains available to other
 agent tabs. The commands work on the headless local owner too. Cloud workspaces return `unsupported` until they share the desktop comment store.
+
+From the chat a person sent their review notes to, on this computer:
+
+```text
+terminalx review answer 3f2a91c0 --body "It sorts by date, so the newest order is first."
+```
+
+Each note in the message carries its name (`note 3f2a91c0`). The answer is saved under that note
+and shows there with the tab's name; the person resolves it or replies. Only a note the person
+wrote and sent to this very tab takes an answer, at most 20. An answer adds text: it cannot
+edit, delete or resolve a note. It needs the tab's `RACCOON_HOOK_TOKEN` as `review comment` does,
+and an answer holds 4 KB at most. If the note is not marked as sent to this chat yet, try again in
+a moment.
 
 `--file` is relative to that workspace root, or an absolute path inside it. Parent traversal
 and symlinks resolving outside it are refused. `--line` is one-based and inclusive on the
@@ -2406,7 +2420,14 @@ terminalx automations enable|disable|run|delete AUTOMATION [--json]
 `automations create` accepts either `--from FILE` (`-` for stdin) or flags (or both, with
 flags overriding JSON fields). For `eventTrigger` or `issueTrigger` automations, `schedule`
 is defaulted automatically and source seen state is reset so the live scheduler initializes
-its `"Start from now"` baseline on the next poll. The built-in MCP server also exposes
+its `"Start from now"` baseline on the next poll.
+
+`--cron` takes five fields. Its days of the week count from 1 (Sunday) to 7 (Saturday), not from
+Monday, and 0 is refused: `1-5` is Sunday to Thursday. Write names instead, for example
+`--cron "0 9 * * MON-FRI"`. `create` and `update` answer with the `days` such a schedule runs on:
+check them against what was asked for.
+
+The built-in MCP server also exposes
 `automations_list` and `automations_create` (and external full-parity MCP adds
 `automations_manage`).
 

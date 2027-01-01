@@ -21,10 +21,10 @@ export function EmptyView({ title, guidance, children, branded = false }: {
         {branded ? (
           <>
             <PrivacyImage src={appMark} alt="" className="mx-auto mb-4 size-16 rounded-2xl" />
-            <h1 className="text-center text-2xl font-semibold tracking-tight text-foreground">{name}</h1>
+            <h1 className="text-center text-title text-foreground">{name}</h1>
           </>
-        ) : <h2 className="text-center text-base font-semibold">{title}</h2>}
-        <p className="mt-2 text-center text-sm text-muted-foreground">{guidance}</p>
+        ) : <h2 className="text-center text-heading font-semibold">{title}</h2>}
+        <p className="mt-2 text-center text-body text-muted-foreground">{guidance}</p>
         {children}
       </div>
     </div>

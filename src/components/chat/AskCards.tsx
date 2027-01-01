@@ -1,4 +1,5 @@
-import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCardAnswer } from "@/lib/requestAnswers";
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { bindingText, joinKeycaps } from "@/lib/shortcuts";
 import {
   ArrowLeft,
@@ -27,9 +28,11 @@ import { hasEscapeOverlay, inTerminal, isEditable, useShortcut, useShortcutKeyca
 import { cn } from "@/lib/cn";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { askAgentNote, questionAnswers, toggleQuestionChoice, type PendingAsk, type QuestionChoices, type WorkItem } from "@/lib/transcript";
-import { approvalFiles, rawPatch } from "@/lib/approvalDiff";
+import { approvalFiles } from "@/lib/approvalDiff";
+import { askDetail, askQuestion, field, isSecretQuestion, verbFor } from "./askCardHelpers";
+export { askDetail, askQuestion, isSecretQuestion, verbFor };
 import { ApprovalDiff, Counts } from "./ApprovalDiff";
-import type { Question, ScreenPrompt } from "@/types/events";
+import type { ScreenPrompt } from "@/types/events";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 import { LinkedText } from "./LinkedText";
 import { cloudBrowserAskDetail, isCloudBrowserAsk, openCloudDesktop } from "@/lib/cloudBrowser";
@@ -54,48 +57,21 @@ export function typingElsewhere(card: Element | null): boolean {
   );
 }
 
-function field(input: unknown, ...names: string[]): string | null {
-  if (!input || typeof input !== "object") return null;
-  for (const name of names) {
-    const value = (input as Record<string, unknown>)[name];
-    if (typeof value === "string" && value.trim()) return value;
-  }
-  return null;
-}
+/** How long a request is on screen before Return answers it. */
+const RETURN_ANSWERS_AFTER_MS = 500;
 
 /**
- * What the reader is approving. Preserve the full command, including its
- * whitespace: a suffix or a second line can change what it does.
+ * Whether a key press is meant for this card. A card takes the focus as it appears, so the Return that answered
+ * the one before it, still held or pressed twice, would answer this one unread. `busy` is on while an answer to any
+ * request is on its way: a card that was there beside the answered one waits again too.
  */
-export function askDetail(ask: Pick<PendingAsk, "toolName" | "input" | "title">): string | null {
-  const tool = ask.toolName ?? "";
-  const detail =
-    ["Bash", "shell", "shell_command", "exec_command", "functions.exec_command", "functions.shell_command"].includes(tool)
-      ? field(ask.input, "command", "cmd")
-      : tool === "WebFetch"
-        ? field(ask.input, "url")
-        : tool === "WebSearch"
-          ? field(ask.input, "query")
-          : tool === "apply_patch"
-            // The whole patch, when the card cannot show it as a diff: its first line says nothing.
-            ? rawPatch(ask.input)
-            : tool === "Grep" || tool === "Glob"
-              ? field(ask.input, "pattern", "path")
-              : tool === "Task" || tool === "Agent"
-                ? field(ask.input, "description", "prompt")
-                : tool === "SendMessage"
-                  ? field(ask.input, "to", "summary", "content")
-                  : (field(ask.input, "file_path", "path", "notebook_path") ?? (tool.startsWith("mcp__") ? tool.replace(/^mcp__/, "").replace(/__/g, " · ") : null));
-  const text = detail ?? ask.title?.trim() ?? (tool || null);
-  if (!text) return null;
-  return text;
-}
-
-/** Whether a question asks for a secret value (password, token, API key, etc.) and should mask its free-text input. */
-export function isSecretQuestion(q: Pick<Question, "question" | "header" | "secret">): boolean {
-  if (q.secret) return true;
-  const text = `${q.header ?? ""} ${q.question}`;
-  return /\b(secret|password|passphrase|api[\s_-]?key|access[\s_-]?key|auth[\s_-]?token|bearer[\s_-]?token|token|credential|private[\s_-]?key|client[\s_-]?secret)\b/i.test(text);
+export function useMeantForCard(takesKeys: boolean, busy = false) {
+  const shownAt = useRef(0);
+  useLayoutEffect(() => {
+    if (takesKeys && !busy) shownAt.current = performance.now();
+  }, [takesKeys, busy]);
+  return useCallback((event: { key: string; repeat: boolean }) =>
+    !event.repeat && (event.key !== "Enter" || performance.now() - shownAt.current >= RETURN_ANSWERS_AFTER_MS), []);
 }
 
 /**
@@ -109,7 +85,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
       // The mark says it needs you; the word is for a screen reader, since the question itself says what this is.
       <span className={cn("inline-flex shrink-0 [&_svg]:size-4", tone === "warning" ? "text-warning" : "text-info")}>
         {icon}
-        <span className={heading ? "sr-only" : "ml-1.5 text-xs font-medium"}>{label}</span>
+        <span className={heading ? "sr-only" : "ml-1.5 text-body font-medium"}>{label}</span>
       </span>
     );
     return (
@@ -121,15 +97,15 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
         tabIndex={-1}
         data-ask-card
         onKeyDown={onKeyDown}
-        className="animate-fade-in overflow-hidden rounded-[16px] border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         {heading ? (
           <>
             <div className="flex min-w-0 flex-wrap items-center gap-2 px-4 pb-2 pt-3.5" data-testid="ask-header">
               {labelText}
-              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm font-semibold leading-snug text-foreground">{heading}</div>
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-body font-semibold leading-snug text-foreground">{heading}</div>
               {badge}
-              {meta && <span className="ml-auto min-w-0 shrink truncate pl-2 text-xs text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
+              {meta && <span className="ml-auto min-w-0 shrink truncate pl-2 text-support text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
             </div>
             <div className="empty:hidden">{children}</div>
           </>
@@ -150,13 +126,13 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
           <p
             role="status"
             data-testid="expired-decision-note"
-            className="flex items-center gap-1.5 border-t border-warning/30 px-4 py-2 text-xs text-foreground"
+            className="flex items-center gap-1.5 border-t border-warning/30 px-4 py-2 text-body text-foreground"
           >
             <CircleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
             <span>{warningNote}</span>
           </p>
         )}
-        {note && <p className="border-t border-border-subtle px-4 py-2 text-xs text-muted-foreground" data-testid="answer-blocked">{note}</p>}
+        {note && <p className="border-t border-border-subtle px-4 py-2 text-support text-muted-foreground" data-testid="answer-blocked">{note}</p>}
       </div>
     );
   },
@@ -164,7 +140,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
 
 /** The Return hint on a request's default action. */
 function EnterKey() {
-  return <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-2xs text-current opacity-60">⏎</Kbd>;
+  return <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-support text-current opacity-60">⏎</Kbd>;
 }
 
 /** The option a request's Escape / Backspace answers: its first deny. */
@@ -225,6 +201,9 @@ export function PermissionCard({
   /** The card's view has the keys: Backspace/Escape denies, Cmd+Enter picks the second option, Enter approves when focused. */
   takesKeys?: boolean;
 }) {
+  const shared = useCardAnswer(ask.requestId, true);
+  busy ||= shared.busy !== null;
+  blockedReason ??= shared.reason;
   // An edit is shown as what it changes; anything else, or an edit that cannot be read exactly, as asked.
   const files = useMemo(() => (showDetail ? approvalFiles(ask.toolName, ask.input) : null), [showDetail, ask.toolName, ask.input]);
   const detail = showDetail && !files ? askDetail(ask) : null;
@@ -245,6 +224,7 @@ export function PermissionCard({
   const escKeys = useShortcutKeycaps()("session.interrupt");
   const secondHint = bindingText("mod+enter");
   const ref = useRef<HTMLDivElement>(null);
+  const meantForCard = useMeantForCard(takesKeys, busy);
 
   useEffect(() => {
     // Focus the card container rather than the affirmative Allow button so an
@@ -257,8 +237,10 @@ export function PermissionCard({
   }, []);
 
   // Escape denies, ahead of the interrupt it otherwise is: the turn is held on this card anyway.
-  const denyKey = useCallback(() => {
+  const denyKey = useCallback((event: KeyboardEvent) => {
     if (!deny || busy || blocked || hasEscapeOverlay() || inVnc(document.activeElement) || document.activeElement?.closest(".editor-pane")) return false;
+    // Taken all the same: passed on, a held Escape would stop the turn, and the request with it.
+    if (event.repeat) return true;
     onAnswer(deny.id);
     return true;
   }, [deny, busy, blocked, onAnswer]);
@@ -271,6 +253,7 @@ export function PermissionCard({
       if (event.defaultPrevented || event.isComposing || hasEscapeOverlay()) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target && (isEditable(target) || inTerminal(target) || inVnc(target) || target.closest(".editor-pane"))) return;
+      if (!meantForCard(event)) return;
       if (event.key === "Backspace" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && deny) {
         event.preventDefault();
         event.stopPropagation();
@@ -285,7 +268,7 @@ export function PermissionCard({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [takesKeys, busy, blocked, deny, secondOption, onAnswer]);
+  }, [takesKeys, busy, blocked, deny, secondOption, onAnswer, meantForCard]);
 
   const verb = verbFor(ask.toolName ?? "", files?.length);
   const subagentName = ask.agentType?.trim() || null;
@@ -306,7 +289,7 @@ export function PermissionCard({
       badge={
         subagentName || ask.agentId?.trim() ? (
           <span
-            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-2xs text-muted-foreground"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-support text-muted-foreground"
             data-testid="permission-subagent-badge"
           >
             <Users className="size-3 text-thinking" />
@@ -322,7 +305,7 @@ export function PermissionCard({
       note={blocked ? blockedReason : null}
       onKeyDown={(event) => {
         if (!takesKeys || busy || blocked || !primaryOption) return;
-        if (event.target === ref.current && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (event.target === ref.current && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && meantForCard(event)) {
           event.preventDefault();
           onAnswer(primaryOption.id);
         }
@@ -346,35 +329,35 @@ export function PermissionCard({
             {/* Return answers nothing for someone who may not answer. */}
             {primary && !blocked && <EnterKey />}
             {isSecond && !blocked && takesKeys && (
-              <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-2xs text-current opacity-60">{secondHint}</Kbd>
+              <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-support text-current opacity-60">{secondHint}</Kbd>
             )}
             {isDeny && !blocked && takesKeys && (
-              <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-2xs text-current opacity-60">⌫</Kbd>
+              <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-support text-current opacity-60">⌫</Kbd>
             )}
           </Button>
         );
       })}
     >
-      {why && <p className="whitespace-pre-wrap break-words px-4 py-2.5 text-xs leading-relaxed text-foreground/80" data-testid="permission-reason">{why}</p>}
+      {why && <p className="whitespace-pre-wrap break-words px-4 py-2.5 text-body leading-relaxed text-foreground/80" data-testid="permission-reason">{why}</p>}
       {files && <ApprovalDiff files={files} cwd={workdir ?? ask.cwd ?? undefined} />}
       {(detail || more || workdir || agentNote || note) && (
         <div className="space-y-2 px-4 py-2.5">
           {detail && (
-            <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-[10px] bg-well px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
+            <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-lg bg-well px-3 py-2.5 font-mono text-code leading-relaxed text-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
           )}
           {more && (
             <div className="space-y-1" data-testid="permission-more">
-              <p className="text-xs font-medium text-foreground/80">It also asks for:</p>
-              <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-[10px] bg-well px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground [overflow-wrap:anywhere]"><code>{more}</code></pre>
+              <p className="text-support font-medium text-foreground/80">It also asks for:</p>
+              <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-lg bg-well px-3 py-2.5 font-mono text-code leading-relaxed text-foreground [overflow-wrap:anywhere]"><code>{more}</code></pre>
             </div>
           )}
-          {workdir && <p className="break-words text-xs text-muted-foreground">Working directory: <code>{workdir}</code></p>}
+          {workdir && <p className="break-words text-support text-muted-foreground">Working directory: <code>{workdir}</code></p>}
           {agentNote && (
-            <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground" data-testid="permission-agent-note">
+            <p className="whitespace-pre-wrap break-words text-support text-muted-foreground" data-testid="permission-agent-note">
               <span className="font-medium text-foreground/70">Agent:</span> <span>{agentNote}</span>
             </p>
           )}
-          {note && <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{note}</p>}
+          {note && <p className="whitespace-pre-wrap break-words text-support text-muted-foreground">{note}</p>}
         </div>
       )}
     </AskShell>
@@ -397,6 +380,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
   escKeys: string[];
 }) {
   const { url, plan, agent } = cloudBrowserAskDetail(ask);
+  const meantForCard = useMeantForCard(takesKeys, busy);
   const blocked = !!blockedReason;
   const deny = denyOption(ask);
   const options = barOrder(ask.options ?? []);
@@ -408,7 +392,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
       {o.kind === "deny" ? "Deny" : "Allow for this browser session"}
       {primary && !blocked && <EnterKey />}
       {o.kind === "deny" && !primary && !blocked && takesKeys && o.id === deny?.id && escKeys.length > 0 && (
-        <Kbd className="ml-1.5 h-4 min-w-4 px-1 text-2xs lowercase text-current">{joinKeycaps(escKeys)}</Kbd>
+        <Kbd className="ml-1.5 h-4 min-w-4 px-1 text-support lowercase text-current">{joinKeycaps(escKeys)}</Kbd>
       )}
     </Button>
   );
@@ -422,7 +406,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
       tone="warning"
       heading={<>
         <span data-testid="permission-title">Use the browser on the cloud desktop?</span>
-        <span className="ml-auto flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-2xs font-normal text-muted-foreground" data-testid="ask-meta">
+        <span className="ml-auto flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-support font-normal text-muted-foreground" data-testid="ask-meta">
           <Monitor className="size-3" aria-hidden /> Cloud browser
         </span>
       </>}
@@ -432,7 +416,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
       note={blocked ? blockedReason : null}
       onKeyDown={(event) => {
         if (!takesKeys || busy || blocked || !primaryOption) return;
-        if (event.target === cardRef.current && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (event.target === cardRef.current && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && meantForCard(event)) {
           event.preventDefault();
           onAnswer(primaryOption.id);
         }
@@ -442,7 +426,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
         {nonDenyButtons}
       </>}
     >
-      <div className="space-y-2 px-4 py-2.5 text-xs" data-testid="cloud-browser-ask">
+      <div className="space-y-2 px-4 py-2.5 text-body" data-testid="cloud-browser-ask">
         <p className="tx-quiet flex min-w-0 flex-wrap items-center gap-x-1.5 rounded-md px-2.5 py-1.5 text-muted-foreground">
           <Globe className="size-3.5 shrink-0" aria-hidden />
           <span className="text-foreground">Chrome on the cloud desktop</span>
@@ -455,72 +439,6 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
       </div>
     </AskShell>
   );
-}
-
-/** What the card asks, as a question: "Run a command?" */
-export function askQuestion(verb: string): string {
-  return `${verb.charAt(0).toUpperCase()}${verb.slice(1)}?`;
-}
-
-/** `files`: how many files an edit the card shows as a diff touches. */
-export function verbFor(tool: string, files?: number): string {
-  switch (tool) {
-    case "Bash":
-    case "shell":
-    case "shell_command":
-    case "exec_command":
-    case "functions.exec_command":
-    case "functions.shell_command":
-      return "run a command";
-    case "BashOutput":
-      return "read command output";
-    case "apply_patch":
-      return files === 1 ? "edit a file" : files ? `edit ${files} files` : "edit files";
-    case "Edit":
-    case "MultiEdit":
-      return "edit a file";
-    case "NotebookEdit":
-      return "edit a notebook";
-    case "Write":
-    case "write_file":
-    case "create_file":
-      return "write a file";
-    case "Read":
-    case "read_file":
-    case "NotebookRead":
-      return "read a file";
-    case "Glob":
-    case "Grep":
-    case "file_search":
-    case "grep":
-    case "glob":
-      return "search files";
-    case "LS":
-      return "list files";
-    case "WebFetch":
-      return "fetch a URL";
-    case "WebSearch":
-    case "web_search":
-      return "search the web";
-    case "Task":
-    case "Agent":
-    case "spawn_agent":
-      return "delegate to a subagent";
-    case "SendMessage":
-      return "send a message to an agent";
-    case "request_permissions":
-      return "give the agent more access";
-    case "Skill":
-      return "run a skill";
-    case "ScheduleWakeup":
-      return "schedule a wakeup";
-    case "ExitPlanMode":
-      return "exit plan mode";
-    case "TodoWrite":
-      return "update the todo list";
-    default:
-      return tool.startsWith("mcp__") ? `use ${tool.replace(/^mcp__/, "").replace(/__/g, " · ")}` : tool ? `use ${tool}` : "run a tool";
-  }
 }
 
 /**
@@ -538,7 +456,7 @@ export function AnsweredAskRow({
   return (
     <div
       className={cn(
-        "tx-quiet my-1.5 flex min-w-0 items-center gap-2 rounded-control px-3 py-1.5 text-xs",
+        "tx-quiet my-1.5 flex min-w-0 items-center gap-2 rounded-control px-3 py-1.5 text-body",
         lapsed ? "text-faint" : item.allowed ? "text-muted-foreground" : "text-destructive/85",
       )}
       data-testid="answered-ask"
@@ -552,7 +470,7 @@ export function AnsweredAskRow({
       )}
       <span className="shrink-0 font-medium">{label}</span>
       {item.detail && (
-        <span className="min-w-0 truncate font-mono text-2xs text-faint" title={item.detail}>
+        <span className="min-w-0 truncate font-mono text-support text-faint" title={item.detail}>
           <LinkedText text={item.detail} context={linkContext} />
         </span>
       )}
@@ -594,6 +512,9 @@ export function QuestionCard({
   /** External send failure message, if tracked by parent. */
   sendError?: string | null;
 }) {
+  const shared = useCardAnswer(ask.requestId);
+  busy ||= shared.busy !== null;
+  blockedReason ??= shared.reason;
   const blocked = !!blockedReason;
   const questions = ask.questions ?? [];
   /** Currently active question index. */
@@ -646,6 +567,7 @@ export function QuestionCard({
   const toggle = useCallback(
     (question: number, option: number, multi: boolean) => {
       if (disabled) return;
+      interactedRef.current = true;
       setFailedAnswers(null);
       setChosen((c) => toggleQuestionChoice(c, question, option, multi));
     },
@@ -673,6 +595,9 @@ export function QuestionCard({
     if (disabled || nothingToSend) return;
     void dispatchAnswers(questionAnswers(questions, chosen, free));
   }, [disabled, nothingToSend, dispatchAnswers, questions, chosen, free]);
+
+  const meantForCard = useMeantForCard(takesKeys, disabled);
+  const interactedRef = useRef(false);
 
   const advanceOrSubmit = useCallback(() => {
     if (disabled) return;
@@ -716,15 +641,18 @@ export function QuestionCard({
         const idx = Number(event.key) - 1;
         if (idx < activeQuestion.options.length) {
           event.preventDefault();
+          interactedRef.current = true;
           toggle(clampedTab, idx, activeQuestion.multiSelect);
         } else if (activeQuestion.freeText && idx === activeQuestion.options.length) {
           event.preventDefault();
+          interactedRef.current = true;
           freeInputRef.current?.focus();
         }
         return;
       }
       if (event.key === "0" && activeQuestion.freeText) {
         event.preventDefault();
+        interactedRef.current = true;
         freeInputRef.current?.focus();
         return;
       }
@@ -732,12 +660,14 @@ export function QuestionCard({
         if (typingElsewhere(cardRef.current)) return;
         if (target && target.closest("button, a")) return;
         event.preventDefault();
+        // One press, one step; before the user touches the card, ignore accidental Enter right after appearing.
+        if (event.repeat || (!interactedRef.current && !meantForCard(event))) return;
         advanceOrSubmit();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [takesKeys, disabled, activeQuestion, hasMultiple, questions.length, collapsed, clampedTab, toggle, onCancel, advanceOrSubmit]);
+  }, [takesKeys, disabled, activeQuestion, hasMultiple, questions.length, collapsed, clampedTab, toggle, onCancel, advanceOrSubmit, meantForCard]);
 
   const showError = failedAnswers !== null || !!sendError;
   const picked = chosen[clampedTab] ?? [];
@@ -775,7 +705,7 @@ export function QuestionCard({
               <>
                 <div
                   className={cn(
-                    "break-words text-sm font-medium leading-snug text-foreground",
+                    "break-words text-body font-medium leading-snug text-foreground",
                     collapsed && "truncate",
                   )}
                   data-testid="question-prompt"
@@ -786,7 +716,7 @@ export function QuestionCard({
                   <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                     {activeQuestion.multiSelect && (
                       <span
-                        className="inline-flex items-center rounded-md bg-veil-raised px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                        className="inline-flex items-center rounded-md bg-veil-raised px-2 py-0.5 text-support font-medium text-muted-foreground"
                         data-testid="question-multi-select"
                       >
                         Multi-select
@@ -794,7 +724,7 @@ export function QuestionCard({
                     )}
                     {hasMultiple && activeHeader && !activeQuestion.multiSelect && (
                       <span
-                        className="inline-flex items-center rounded-md bg-veil-raised px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                        className="inline-flex items-center rounded-md bg-veil-raised px-2 py-0.5 text-support font-medium text-muted-foreground"
                         data-testid="question-header-chip"
                       >
                         {activeHeader}
@@ -828,7 +758,7 @@ export function QuestionCard({
                   data-testid="question-stepper"
                   title={`${activeHeader ? `${activeHeader} · ` : ""}${answeredCount} of ${questions.length} answered`}
                   aria-label={`Question ${clampedTab + 1} of ${questions.length}${activeHeader ? `: ${activeHeader}` : ""}, ${answeredCount} answered`}
-                  className="inline-flex items-center gap-1 px-1 text-xs font-medium tabular-nums text-muted-foreground select-none"
+                  className="inline-flex items-center gap-1 px-1 text-body font-medium tabular-nums text-muted-foreground select-none"
                 >
                   <span>{clampedTab + 1}/{questions.length}</span>
                   {activeAnswered && (
@@ -914,7 +844,7 @@ export function QuestionCard({
                           toggle(clampedTab, oi, activeQuestion.multiSelect);
                         }}
                         className={cn(
-                          "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md text-2xs font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                          "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md text-support font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                           on
                             ? "bg-accent text-accent-foreground"
                             : "bg-veil-raised text-muted-foreground group-hover:bg-veil-strong group-hover:text-foreground",
@@ -923,11 +853,11 @@ export function QuestionCard({
                         <span aria-hidden>{oi + 1}</span>
                       </button>
                       <span className="min-w-0 flex-1 break-words">
-                        <span className="block text-sm leading-snug text-foreground">
+                        <span className="block text-body leading-snug text-foreground">
                           <LinkedText text={o.label} />
                         </span>
                         {o.description && (
-                          <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                          <span className="mt-0.5 block text-support leading-relaxed text-muted-foreground">
                             <LinkedText text={o.description} />
                           </span>
                         )}
@@ -967,7 +897,7 @@ export function QuestionCard({
                       aria-hidden
                       data-testid="question-other-number"
                       className={cn(
-                        "flex size-5 shrink-0 items-center justify-center rounded-md text-2xs font-medium tabular-nums transition-colors",
+                        "flex size-5 shrink-0 items-center justify-center rounded-md text-support font-medium tabular-nums transition-colors",
                         hasOtherValue
                           ? "bg-accent text-accent-foreground"
                           : "bg-veil-raised text-muted-foreground group-hover:bg-veil-strong group-hover:text-foreground",
@@ -982,12 +912,18 @@ export function QuestionCard({
                       disabled={disabled}
                       aria-label={`Custom answer for: ${activeQuestion.question}`}
                       value={otherValue}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey && (e.repeat || (!interactedRef.current && !meantForCard(e.nativeEvent)))) {
+                          e.preventDefault();
+                        }
+                      }}
                       onChange={(e) => {
+                        interactedRef.current = true;
                         setFailedAnswers(null);
                         setFree((f) => ({ ...f, [clampedTab]: e.target.value }));
                       }}
                       placeholder={secret ? "Other… (masked)" : "Other (write your answer)"}
-                      className="h-5 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-60"
+                      className="h-5 min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-60"
                     />
                     {secret && (
                       <button
@@ -1012,7 +948,7 @@ export function QuestionCard({
             {showError && (
               <div
                 role="alert"
-                className="mx-2.5 mt-2 flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-xs text-destructive bg-destructive/8"
+                className="mx-2.5 mt-2 flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-body text-destructive bg-destructive/8"
                 data-testid="question-send-error"
               >
                 <CircleAlert className="size-3.5 shrink-0" />
@@ -1052,7 +988,7 @@ export function QuestionCard({
                   disabled={primaryDisabled}
                   title={primaryHint}
                   data-testid="question-primary-action"
-                  className={cn("rounded-[6px] px-3.5", blocked && "text-muted-foreground")}
+                  className={cn("rounded-sm px-3.5", blocked && "text-muted-foreground")}
                 >
                   {hasNext ? "Continue" : "Answer"}
                   {!blocked && <Return className="size-3 opacity-80" aria-hidden />}
@@ -1064,7 +1000,7 @@ export function QuestionCard({
               <p
                 role="status"
                 data-testid="expired-decision-note"
-                className="flex items-center gap-1.5 border-t border-warning/30 px-3 py-2 text-xs text-foreground"
+                className="flex items-center gap-1.5 border-t border-warning/30 px-3 py-2 text-body text-foreground"
               >
                 <CircleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
                 <span>{expiredNote}</span>
@@ -1073,7 +1009,7 @@ export function QuestionCard({
 
             {blocked && (
               <p
-                className="border-t border-border-subtle px-2.5 py-2 text-xs text-muted-foreground"
+                className="border-t border-border-subtle px-2.5 py-2 text-support text-muted-foreground"
                 data-testid="answer-blocked"
               >
                 {blockedReason}
@@ -1150,12 +1086,12 @@ export function TerminalPromptCard({
       <AskShell icon={<SquareTerminal className="size-3.5" />} label="In the terminal" tone="info" aside={aside} note={answering && blocked ? blockedReason : null} actions={actions} heading={<span>{heading}</span>}>
         <div className="space-y-3 px-4 py-3">
           {!readable && (
-            <p className="text-xs leading-relaxed text-muted-foreground">
+            <p className="text-support leading-relaxed text-muted-foreground">
               It stopped on a prompt of its own that TerminalX cannot show here. Open the terminal view to read it and answer there.
             </p>
           )}
           {prompt.text?.split("\n\n").map((paragraph, i) => (
-            <p key={i} className="text-xs leading-relaxed text-muted-foreground"><LinkedText text={paragraph} /></p>
+            <p key={i} className="text-support leading-relaxed text-muted-foreground"><LinkedText text={paragraph} /></p>
           ))}
           {readable && (
             <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={prompt.title ?? "Options"}>
@@ -1181,16 +1117,16 @@ export function TerminalPromptCard({
                       {on && <span className="size-1.5 rounded-full bg-accent-foreground" />}
                     </span>
                     <span className="min-w-0">
-                      <span className="block text-xs font-medium leading-5 text-foreground">{option.label}</span>
-                      {option.description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{option.description}</span>}
+                      <span className="block text-body font-medium leading-5 text-foreground">{option.label}</span>
+                      {option.description && <span className="mt-0.5 block text-support leading-relaxed text-muted-foreground">{option.description}</span>}
                     </span>
                   </button>
                 );
               })}
             </div>
           )}
-          {readable && !onAnswer && <p className="text-xs text-muted-foreground">Answer it in the terminal view.</p>}
-          {readable && prompt.hint && <p className="text-xs text-faint" data-testid="terminal-prompt-hint">In the terminal: {prompt.hint}</p>}
+          {readable && !onAnswer && <p className="text-support text-muted-foreground">Answer it in the terminal view.</p>}
+          {readable && prompt.hint && <p className="text-support text-faint" data-testid="terminal-prompt-hint">In the terminal: {prompt.hint}</p>}
         </div>
       </AskShell>
     </form>

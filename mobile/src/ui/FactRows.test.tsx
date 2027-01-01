@@ -18,8 +18,8 @@ it("draws each pair on a line, the label muted and the value at the end, with ha
   expect(page.styleOf(rows()[0])).toMatchObject({ flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 14, paddingVertical: 9 });
   expect(page.styleOf(rows()[0]).borderTopWidth).toBeUndefined();
   expect(page.styleOf(rows()[1])).toMatchObject({ borderTopWidth: 1, borderTopColor: "#ffffff26" });
-  expect(page.styleOf(page.byText("Connected"))).toMatchObject({ fontSize: 15, color: "#ababab" });
-  expect(page.styleOf(page.byText("23 Nov 2026"))).toMatchObject({ fontSize: 15, color: "#ffffff", textAlign: "right" });
+  expect(page.styleOf(page.byText("Connected"))).toMatchObject({ fontSize: 14, color: "#ababab" });
+  expect(page.styleOf(page.byText("23 Nov 2026"))).toMatchObject({ fontSize: 14, color: "#ffffff", textAlign: "right" });
   expect(rows()[1].getAttribute("aria-label")).toBe("Last checked: today, 10:02");
 });
 
@@ -41,8 +41,8 @@ it("colours a cleanup report's values by how each went", async () => {
 it("draws the delete page's facts as a short label beside a sentence", async () => {
   await page.show(<FactRows testID="facts" layout="sentences" facts={[{ label: "Compute", value: "The machine is removed." }, { label: "Undo", value: "Not possible." }]} />);
   expect(page.styleOf(rows()[0])).toMatchObject({ minHeight: 48, alignItems: "flex-start" });
-  expect(page.styleOf(page.byText("Compute"))).toMatchObject({ width: 74, fontSize: 15, color: "#ababab" });
-  expect(page.styleOf(page.byText("The machine is removed."))).toMatchObject({ flex: 1, fontSize: 15, lineHeight: 21, color: "#ffffff" });
+  expect(page.styleOf(page.byText("Compute"))).toMatchObject({ width: 74, fontSize: 14, color: "#ababab" });
+  expect(page.styleOf(page.byText("The machine is removed."))).toMatchObject({ flex: 1, fontSize: 14, lineHeight: 20, color: "#ffffff" });
 });
 
 it("draws the rows alone under what a card already holds, each with a hairline above", async () => {

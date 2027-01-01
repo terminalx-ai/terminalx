@@ -31,7 +31,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::owner::{OtherTurn, TurnOwner};
-use super::{entry_key, now_epoch_ms, ArmAutoResumeRequest, AutoResumeEntry, AutoResumeStatus, AutoResumeWorker, AUTO_RESUME_PROMPT, RESET_SKEW_BUFFER_MS};
+use super::{entry_key, now_epoch_ms, ArmAutoResumeRequest, AutoResumeEntry, AutoResumeStatus, AutoResumeWorker, AUTO_RESUME_PROMPT, MAX_AUTO_RESUMES_PER_WINDOW, RESET_SKEW_BUFFER_MS};
 use crate::events::{AgentEvent, Payload, TurnStatus};
 use crate::recovery::RecoveryKind;
 
@@ -95,6 +95,9 @@ fn named(name: &str, title: Option<&str>, input: &serde_json::Value) -> String {
     if line.chars().count() <= NAME_CHARS { return line; }
     line.chars().take(NAME_CHARS - 1).chain(std::iter::once('…')).collect()
 }
+
+/// Why a session does not go on by itself after a person stopped all agents.
+pub const ALL_STOPPED: &str = "all_stopped";
 
 /// Whether a card with this `input` stands before anything of its call has run. Codex also asks in the middle of one:
 /// to run a command again outside the sandbox that stopped it, for a network address, or for a program it starts. The
@@ -294,6 +297,8 @@ impl AutoResumeWorker {
     pub fn note_turn(&self, session_id: &str, tab_id: &str, seq: u64, owner: &TurnOwner) {
         let key = entry_key(session_id, tab_id);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // Asked with the lock held, or one that begins just then would be noted after all others were taken.
+        if self.all_stopped.load(Ordering::SeqCst) { return; }
         state.own_turns.remove(&key);
         state.other_turns.remove(&key);
         if matches!(owner, TurnOwner::Here) { state.own_turns.insert(key, seq); }
@@ -327,6 +332,50 @@ impl AutoResumeWorker {
     pub fn runtime_ends(&self) {
         self.save_marks();
         self.ending.store(true, Ordering::SeqCst);
+    }
+
+    /// A person stopped all agents, which is no restart: nothing goes on by
+    /// itself at the next start, and each chat that was at work can say why.
+    /// On disk before any agent ends, so that it holds however the stop goes.
+    /// Returns the sessions that would have gone on.
+    pub fn all_stopped_by_a_person(&self) -> std::collections::BTreeSet<String> {
+        let now = now_epoch_ms();
+        self.all_stopped.store(true, Ordering::SeqCst);
+        let mut stopped = std::collections::BTreeSet::new();
+        let (rev, snapshot) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (own, other) = (std::mem::take(&mut state.own_turns), std::mem::take(&mut state.other_turns));
+            let working: Vec<String> = own.into_keys().chain(other.into_keys()).collect();
+            state.left_over.clear();
+            state.marks_unsaved = false;
+            for (key, entry) in state.entries.iter_mut() {
+                if !entry.status.is_pending() && entry.status != AutoResumeStatus::Dispatching { continue; }
+                entry.status = AutoResumeStatus::Cancelled;
+                entry.cancel_reason = Some(ALL_STOPPED.into());
+                entry.updated_at_ms = now;
+                stopped.insert(entry.session_id.clone());
+                log::debug!("session_recovery: {} does not go on: all agents were stopped", key.replace('\0', "/"));
+            }
+            for key in working {
+                state.bump_tab_rev(&key);
+                let Some((session_id, tab_id)) = key.split_once('\0') else { continue };
+                stopped.insert(session_id.to_string());
+                let entry = AutoResumeEntry {
+                    session_id: session_id.into(), tab_id: tab_id.into(), dispatch_id: format!("ar-stopped-{}", uuid::Uuid::new_v4().simple()),
+                    status: AutoResumeStatus::Cancelled, resets_at_ms: now, resume_at_ms: now, armed_at_ms: now, updated_at_ms: now, window: None, capped: false,
+                    attempts_used: 0, max_attempts: MAX_AUTO_RESUMES_PER_WINDOW, snooze_count: 0, is_swarm_worker: false, swarm_id: None, worker_name: None,
+                    cancel_reason: Some(ALL_STOPPED.into()), last_error: None, cut_off: Some(CutOff { cause: Cause::Restarted, unfinished: Vec::new() }),
+                };
+                state.entries.insert(key, entry);
+            }
+            state.next_snapshot_persisted()
+        };
+        if let Err(error) = self.persist_snapshot_durable(rev, &snapshot) {
+            // Tried once more as the runtime ends ([`Self::runtime_ends`]).
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).marks_unsaved = true;
+            log::warn!("session_recovery: that all agents were stopped could not be written down: {error:#}");
+        }
+        stopped
     }
 
     /// Write the marks when they changed. Tried again by the next round of the loop when it fails.

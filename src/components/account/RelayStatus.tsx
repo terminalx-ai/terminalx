@@ -35,7 +35,7 @@ export function RelayStatus() {
         <button
           ref={trigger}
           type="button"
-          className="absolute right-2 bottom-1.5 left-10 flex min-w-0 items-center gap-1 rounded-sm text-left text-xs font-normal text-faint hover:text-foreground focus-visible:outline focus-visible:outline-ring"
+          className="absolute right-2 bottom-1.5 left-10 flex min-w-0 items-center gap-1 rounded-sm text-left text-support font-normal text-faint hover:text-foreground focus-visible:outline focus-visible:outline-ring"
           onPointerEnter={() => { cancelClose(); setOpen(true); }}
           onPointerLeave={closeSoon}
           onFocus={() => { cancelClose(); setOpen(true); }}
@@ -53,7 +53,7 @@ export function RelayStatus() {
           side="top"
           align="start"
           sideOffset={8}
-          className="z-(--z-tooltip) w-72 max-w-[calc(100vw-16px)] rounded-md bg-popover p-3 text-xs text-popover-foreground shadow-surface hairline"
+          className="z-(--z-tooltip) w-72 max-w-[calc(100vw-16px)] rounded-md bg-popover p-3 text-body text-popover-foreground shadow-surface hairline"
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}
           onPointerEnter={cancelClose}

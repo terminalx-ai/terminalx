@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'vitest'
-import { buildPlan, cargoArtifact, cargoBuildArgs, isRuntimeFresh, writeRuntimeStamp } from './build-local-runtime.mjs'
+import {
+  buildPlan,
+  cargoArtifact,
+  cargoArtifacts,
+  cargoBuildArgs,
+  isRuntimeFresh,
+  runWithRetry,
+  runtimeStampPath,
+  sha256File,
+  writeRuntimeStamp,
+} from './build-local-runtime.mjs'
 
 const host = 'aarch64-apple-darwin'
 
@@ -158,4 +169,109 @@ test('isRuntimeFresh detects unchanged unsigned and stamped macOS dev outputs wh
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('streaming sha256File matches full-buffer hashing across multi-megabyte files', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'local-runtime-sha-'))
+  try {
+    const file = path.join(dir, 'large.bin')
+    const data = Buffer.alloc(2 * 1024 * 1024 + 137, 0x5a)
+    data[0] = 0x01
+    data[data.length - 1] = 0xff
+    writeFileSync(file, data)
+    const expected = createHash('sha256').update(data).digest('hex')
+    assert.equal(sha256File(file), expected)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('runtimeStampPath isolates stamps per CARGO_TARGET_DIR and falls back to src-tauri/target', () => {
+  const repoRoot = '/fixture/repo'
+  assert.equal(runtimeStampPath({}, repoRoot), path.join(repoRoot, 'src-tauri/target/.local-runtime-stamp.json'))
+  assert.equal(
+    runtimeStampPath({ CARGO_TARGET_DIR: '/custom/target-a' }, repoRoot),
+    path.join('/custom/target-a', '.local-runtime-stamp.json'),
+  )
+  assert.equal(
+    runtimeStampPath({ CARGO_TARGET_DIR: 'target/release-check' }, repoRoot),
+    path.join(repoRoot, 'src-tauri', 'target/release-check', '.local-runtime-stamp.json'),
+  )
+})
+
+test('multi-target builds pass every target in one Cargo invocation and match artifacts in target order', () => {
+  const manifest = '/fixture/serve/Cargo.toml'
+  const universalPlan = buildPlan(['--target', 'universal-apple-darwin'], {}, host)
+  const args = cargoBuildArgs(manifest, universalPlan, universalPlan.targets, { host, env: {} })
+  const targetFlags = []
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--target') targetFlags.push(args[i + 1])
+  }
+  assert.deepEqual(targetFlags, ['aarch64-apple-darwin', 'x86_64-apple-darwin'])
+
+  // Cargo may emit artifacts in any order; cargoArtifacts returns them in plan.targets order.
+  const x64 = { reason: 'compiler-artifact', target: { name: 'terminalx-serve' }, executable: '/target/x86_64-apple-darwin/release/terminalx-serve' }
+  const arm64 = { reason: 'compiler-artifact', target: { name: 'terminalx-serve' }, executable: '/target/aarch64-apple-darwin/release/terminalx-serve' }
+  const output = [JSON.stringify(x64), JSON.stringify(arm64)].join('\n')
+  assert.deepEqual(cargoArtifacts(output, universalPlan.targets), [arm64.executable, x64.executable])
+  assert.throws(() => cargoArtifacts(JSON.stringify(arm64), universalPlan.targets), /expected 2/)
+})
+
+test('digestCache avoids re-hashing input executables when writing the runtime stamp', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'local-runtime-cache-'))
+  try {
+    const src = path.join(dir, 'serve')
+    const dest = path.join(dir, 'staged-serve')
+    const stampPath = path.join(dir, '.local-runtime-stamp.json')
+    const entitlementsPath = path.join(dir, 'Entitlements.plist')
+    writeFileSync(src, 'input-v1')
+    writeFileSync(dest, 'staged-v1')
+    writeFileSync(entitlementsPath, '<plist/>')
+    const macPlan = buildPlan(['--dev'], { TAURI_ENV_PLATFORM: 'darwin', TAURI_ENV_ARCH: 'aarch64', TAURI_ENV_DEBUG: 'true' }, host)
+    const digestCache = new Map()
+    digestCache.set(src, { size: 8, sha256: 'cached-input-digest' })
+
+    writeRuntimeStamp({ executables: [src], destination: dest, stampPath, plan: macPlan, entitlementsPath, digestCache })
+    const written = JSON.parse(readFileSync(stampPath, 'utf8'))
+    assert.deepEqual(written.inputs, [{ size: 8, sha256: 'cached-input-digest' }])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('runWithRetry applies bounded exponential backoff for timestamped signing commands', async () => {
+  const sleeps = []
+  let attempts = 0
+  const output = await runWithRetry('codesign', ['--timestamp', '/tmp/bin'], {
+    maxAttempts: 4,
+    baseDelayMs: 2000,
+    runFn: () => {
+      attempts++
+      if (attempts < 3) throw new Error('TSA timeout')
+      return 'signed'
+    },
+    sleepFn: async (ms) => { sleeps.push(ms) },
+    logWarn: () => {},
+  })
+  assert.equal(output, 'signed')
+  assert.equal(attempts, 3)
+  assert.deepEqual(sleeps, [2000, 4000])
+
+  const exhaustedSleeps = []
+  let failedAttempts = 0
+  await assert.rejects(
+    runWithRetry('signtool', ['sign', '/tr', 'https://tsa.example'], {
+      maxAttempts: 4,
+      baseDelayMs: 2000,
+      runFn: () => {
+        failedAttempts++
+        throw new Error('503 Service Unavailable')
+      },
+      sleepFn: async (ms) => { exhaustedSleeps.push(ms) },
+      logWarn: () => {},
+    }),
+    /503/,
+  )
+  assert.equal(failedAttempts, 4)
+  assert.deepEqual(exhaustedSleeps, [2000, 4000, 8000])
 })

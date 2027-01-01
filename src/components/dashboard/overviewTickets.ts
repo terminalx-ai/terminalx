@@ -40,11 +40,14 @@ export function overviewTickets<S extends TicketSession>(cards: readonly TicketC
     const own = ticket.sessions.flatMap((id) => byId.get(id) ?? []);
     const over = ticketOver(ticket);
     const asking = over ? null : own.map(askingFor).find((words) => words !== null) ?? null;
+    const working = !asking && own.some((session) => session.tabs.some((tab) => tab.status === "in_progress"));
     const quiet = (session: S) => !session.tabs.some((tab) => tab.status === "waiting" || tab.status === "in_progress");
     for (const session of own) if (!over || quiet(session)) folded.add(session.id);
     for (const other of ticket.others) for (const id of other.sessions) if (other.column !== "needs" && byId.has(id) && quiet(byId.get(id)!)) folded.add(id);
+    const column: ColumnId = asking ? "needs" : ticket.column === "needs" && working ? "working" : COLUMN[ticket.column];
+    const headline = asking ? { label: asking, tone: "warning" as const } : ticket.column === "needs" && working ? { label: "Working", tone: "info" as const } : ticket.headline;
     return {
-      id: `ticket:${ticket.id}`, ticket, column: asking ? "needs" : COLUMN[ticket.column], headline: asking ? { label: asking, tone: "warning" } : ticket.headline, asking,
+      id: `ticket:${ticket.id}`, ticket, column, headline, asking,
       session: own[0] ?? null, at: ticket.endedAt ?? ticket.startedAt ?? ticket.takenAt ?? 0,
       fresh: over && lookedAt !== null && ticket.endedAt !== null && ticket.endedAt > lookedAt,
     };

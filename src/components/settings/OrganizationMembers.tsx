@@ -27,7 +27,7 @@ const ROLE_LABEL: Record<string, string> = { owner: "Owner", admin: "Admin", mem
 const roleLabel = (role: string) => ROLE_LABEL[role] ?? role;
 /** How long after a failed roster read the one automatic retry is made. */
 const MEMBERS_RETRY_DELAY_MS = 400;
-const selectClass = "h-7 rounded-md border border-hairline bg-background px-1.5 text-xs disabled:opacity-60";
+const selectClass = "h-7 rounded-md border border-hairline bg-background px-1.5 text-body disabled:opacity-60";
 
 interface OrganizationMembersProps {
   accountEmail: string;
@@ -147,7 +147,7 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
   if (!roster) {
     return (
       <div className="tx-quiet rounded-lg p-3">
-        <div className="text-sm font-medium">Members</div>
+        <div className="text-body font-medium">Members</div>
         {loading || rosterLoading ? (
           <div role="status" className="mt-2">
             <span className="sr-only">Loading members…</span>
@@ -174,13 +174,13 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
   return (
     <div className="tx-quiet rounded-lg p-3">
       <div className="flex items-center justify-between">
-        <div className="text-sm font-medium">Members</div>
+        <div className="text-body font-medium">Members</div>
         <Button variant="ghost" size="icon-xs" aria-label="Refresh members" disabled={loading || rosterLoading} onClick={() => void load()}>
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
       {plan?.plan === "teams" && (
-        <div className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+        <div className="mt-1 space-y-0.5 text-support text-muted-foreground">
           <p>{plan.memberLimit === null
             ? `${plan.seatsUsed} seats used on Teams`
             : `${plan.seatsUsed} of ${plan.memberLimit} seats used on Teams`}</p>
@@ -190,7 +190,7 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
         </div>
       )}
       {!manage && (
-        <p className="mt-1 text-xs text-muted-foreground">Only owners and admins can invite or manage members.</p>
+        <p className="mt-1 text-support text-muted-foreground">Only owners and admins can invite or manage members.</p>
       )}
 
       <ul aria-label="Organization members" className="mt-2 flex flex-col divide-y divide-hairline">
@@ -215,7 +215,7 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
 
       {roster.pendingInvites.length > 0 && (
         <>
-          <div className="mt-3 text-xs font-medium text-muted-foreground">Pending invitations</div>
+          <div className="mt-3 text-body font-medium text-muted-foreground">Pending invitations</div>
           <ul aria-label="Pending invitations" className="mt-1 flex flex-col divide-y divide-hairline">
             {roster.pendingInvites.map((pending) => (
               <InviteRow
@@ -238,7 +238,7 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
       )}
 
       {manage && !canInvite && (
-        <p className="mt-3 text-xs text-muted-foreground">This organization cannot invite members.</p>
+        <p className="mt-3 text-support text-muted-foreground">This organization cannot invite members.</p>
       )}
       {canInvite && (
         <form
@@ -248,13 +248,13 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
             if (trimmed && !emailInvalid && !alreadyMember) void invite(trimmed, role);
           }}
         >
-          <div className="text-xs font-medium text-muted-foreground">Invite by email</div>
+          <div className="text-body font-medium text-muted-foreground">Invite by email</div>
           <div className="flex gap-2">
             <input
               aria-label="Invite email"
               type="email"
               placeholder="teammate@example.com"
-              className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 text-xs"
+              className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 text-body"
               value={email}
               maxLength={320}
               disabled={Boolean(busy)}
@@ -274,16 +274,16 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
               {busy?.startsWith("invite:") ? <ProcessingMark size="icon" tone="current" decorative /> : "Invite"}
             </Button>
           </div>
-          {emailInvalid && <p className="text-xs text-destructive">Enter a valid email address.</p>}
-          {alreadyMember && <p className="text-xs text-muted-foreground">That person is already a member.</p>}
-          <p className="text-xs leading-relaxed text-faint">
+          {emailInvalid && <p className="text-body text-destructive">Enter a valid email address.</p>}
+          {alreadyMember && <p className="text-support text-muted-foreground">That person is already a member.</p>}
+          <p className="text-support leading-relaxed text-faint">
             Invitees get no access to VMs or compute until they accept. Admins can invite, change roles, and remove members.
           </p>
         </form>
       )}
 
       {issued && <IssuedNotice invite={issued} copied={copied} onCopied={() => setCopied(true)} />}
-      {shownError && <p className="mt-2 text-xs text-destructive">{shownError}</p>}
+      {shownError && <p className="mt-2 text-body text-destructive">{shownError}</p>}
     </div>
   );
 }
@@ -352,11 +352,11 @@ function MemberRow({
       <div className="flex items-center gap-2">
         {profiles && <MemberProfile member={member} className="size-7" open={profileOpen} onOpenChange={setProfileOpen} />}
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-medium">
+          <div className="truncate text-body font-medium">
             {name}
             {isSelf && <span className="ml-1 font-normal text-faint">(you)</span>}
           </div>
-          {member.displayName && <div className="truncate text-xs text-muted-foreground">{member.email}</div>}
+          {member.displayName && <div className="truncate text-support text-muted-foreground">{member.email}</div>}
         </div>
         {rowBusy && <ProcessingMark decorative className="size-3.5 text-muted-foreground" />}
         {editable ? (
@@ -377,7 +377,7 @@ function MemberRow({
             </Button>
           </>
         ) : (
-          <span className="text-xs text-muted-foreground">{roleLabel(member.role)}</span>
+          <span className="text-support text-muted-foreground">{roleLabel(member.role)}</span>
         )}
         {profiles && <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
@@ -389,10 +389,10 @@ function MemberRow({
           </DropdownMenuContent>
         </DropdownMenu>}
       </div>
-      {copyNotice && <div role="status" className="fixed bottom-4 right-4 z-(--z-menu) rounded-lg bg-popover px-4 py-3 text-xs shadow-surface hairline">{copyNotice}</div>}
+      {copyNotice && <div role="status" className="fixed bottom-4 right-4 z-(--z-menu) rounded-lg bg-popover px-4 py-3 text-body shadow-surface hairline">{copyNotice}</div>}
       {confirming && (
         <div className="mt-2 rounded-md bg-destructive/5 p-2">
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-support leading-relaxed text-muted-foreground">
             {name} loses access to this organization immediately, including any open cloud VM connections.
           </p>
           <div className="mt-2 flex gap-2">
@@ -428,8 +428,8 @@ function InviteRow({
   return (
     <li className="flex items-center gap-2 py-2" aria-label={invite.email}>
       <div className="min-w-0 flex-1">
-        <div className="truncate text-xs">{invite.email}</div>
-        <div className="text-xs text-muted-foreground">
+        <div className="truncate text-body">{invite.email}</div>
+        <div className="text-support text-muted-foreground">
           {roleLabel(invite.role)} · {expired ? "Expired" : "Pending"}
           {!expired && invite.expiresAt ? ` until ${new Date(invite.expiresAt).toLocaleDateString()}` : ""}
         </div>
@@ -453,13 +453,13 @@ function InviteRow({
 function IssuedNotice({ invite, copied, onCopied }: { invite: IssuedInvite; copied: boolean; onCopied: () => void }) {
   if (invite.deduplicated) {
     return (
-      <p className="mt-2 text-xs text-muted-foreground">
+      <p className="mt-2 text-support text-muted-foreground">
         An invite to {invite.email} was sent moments ago, so no new email went out. Resend after a minute if it did not arrive.
       </p>
     );
   }
   return (
-    <div className="mt-2 rounded-md bg-well p-2 text-xs" role="status">
+    <div className="mt-2 rounded-md bg-well p-2 text-body" role="status">
       <p className="text-muted-foreground">
         {invite.emailSent
           ? `Invite emailed to ${invite.email}.`
@@ -467,7 +467,7 @@ function IssuedNotice({ invite, copied, onCopied }: { invite: IssuedInvite; copi
       </p>
       {invite.inviteUrl && (
         <div className="mt-1.5 flex items-center gap-1.5">
-          <code className="min-w-0 flex-1 truncate font-mono text-xs">{invite.inviteUrl}</code>
+          <code className="min-w-0 flex-1 truncate font-mono text-code">{invite.inviteUrl}</code>
           <Button
             variant="ghost"
             size="icon-xs"

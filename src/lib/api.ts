@@ -905,6 +905,8 @@ export const api = {
   worktreeCleanupStop: (run: string) => invoke<void>("worktree_cleanup_stop", { run }),
   /** Say what quitting now would cut short, so the app asks first; null when it is over. */
   setQuitWarning: (warning: string | null) => invoke<void>("set_quit_warning", { warning }),
+  /** What quitting now would cut short in any window; null when nothing would be. */
+  quitWarning: () => invoke<string | null>("quit_warning"),
   workspaceSize: (projectPath: string, path: string) => invoke<number>("workspace_size", { projectPath, path }),
   /**
    * What a workspace holds. With `fetch`, the default branch is fetched and
@@ -995,6 +997,8 @@ export const api = {
   /** Give an agent tab the reader's own title. It stays the tab's name whatever runs in the tab (#437); `null` gives the naming back. */
   renameTab: (sessionId: string, tabId: string, title: string | null) => invoke<void>("rename_tab", { sessionId, tabId, title }),
   tabState: () => invoke<TabState>("tab_state"),
+  /** What became of a damaged session list since this was last asked; null when it never was damaged. */
+  takeSessionListNotice: () => invoke<{ restored: boolean; setAside: string } | null>("take_session_list_notice"),
   /** Save one workspace's tab order, pins, mutes and titles for every window and device. */
   setTabLayout: (workspace: string, layout: TabLayout) => invoke<void>("set_tab_layout", { workspace, layout }),
   renameSession: (sessionId: string, title: string) => invoke<void>("rename_session", { sessionId, title }),
@@ -1036,6 +1040,8 @@ export const api = {
   setSessionStatus: (sessionId: string, status: import("@/types/session").ManualStatus) => invoke<void>("set_session_status", { sessionId, status }),
   setSessionAutoPr: (sessionId: string, choice: AutoPrChoice) => invoke<void>("set_session_auto_pr", { sessionId, choice }),
   setSessionPinned: (sessionId: string, pinned: boolean) => invoke<void>("set_session_pinned", { sessionId, pinned }),
+  /** Set a session aside until `until` (RFC 3339; null: until it needs the person), or bring it back. */
+  setSessionSetAside: (sessionId: string, aside: boolean, until: string | null) => invoke<void>("set_session_set_aside", { sessionId, aside, until }),
   setActiveTab: (sessionId: string, tabId: string) => invoke<void>("set_active_tab", { sessionId, tabId }),
   /** Delete one session; its workspace and every other session stay. */
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
@@ -1052,7 +1058,10 @@ export const api = {
     invoke<{ session: SessionEntry; tabId: string; note: string | null; turn?: number | null }>("fork_turn", { sessionId, tabId, endSeq, into }),
 
   // harnesses
-  listHarnesses: () => invoke<HarnessInfo[]>("list_harnesses"),
+  listHarnesses: (refresh?: boolean) =>
+    refresh
+      ? invoke<HarnessInfo[]>("list_harnesses", { refresh: true })
+      : invoke<HarnessInfo[]>("list_harnesses"),
 
   // first-party command line tool and discovery skill
   cliToolStatus: () => invoke<CliToolStatus>("cli_tool_status"),
@@ -1075,7 +1084,7 @@ export const api = {
   /** `base`: the ref the session's worktree was made from, read against instead of the default branch. */
   branchOverview: (cwd: string, base?: string | null, localOnly = false) => invoke<BranchOverview>("branch_overview", { cwd, base: base ?? null, localOnly }),
   projectForge: (cwd: string) => invoke<ProjectForge>("project_forge", { cwd }),
-  /** Brings the remote's branches up to date; false when it could not (offline, no remote). */
+  /** Brings the remote's branches up to date; false without a remote, rejected with the reason when it could not. */
   branchFetch: (cwd: string) => invoke<boolean>("branch_fetch", { cwd }),
   /** Retained for command clients; the Branch panel sends an agent prompt instead. */
   branchMergeInto: (cwd: string, into: string) => invoke<string>("branch_merge_into", { cwd, into }),
@@ -3488,7 +3497,11 @@ export interface EventsTailPage {
   leadingConversation?: string | null;
   /** The newest page only: the text of an answer still being written. An older runtime sends none. */
   live?: LiveText;
+  /** The newest page only: the held follow-ups as of `seq`; the change that says so can be older than the page. */
+  held?: HeldSnapshot;
 }
+
+export interface HeldSnapshot { seq: number; held: import("@/types/events").HeldQueue }
 
 export const agent = {
   /** `portable`: for a session on another computer (PRO-348): no path of this Mac, the bounded recent capture instead. */
@@ -3545,6 +3558,8 @@ export const agent = {
   noteTyping: (sessionId: string, tabId: string) => invoke<void>("tab_note_typing", { sessionId, tabId }),
   /** The hard stop: ends the tab's agent process, keeping what it needs to resume. */
   stop: (sessionId: string, tabId: string) => invoke<void>("stop_tab", { sessionId, tabId }),
+  /** Start the agent again with the secrets approved for this tab, which an ordinary stop would drop. False where it gets them with the next message. */
+  restartWithApprovals: (sessionId: string, tabId: string) => invoke<boolean>("restart_tab_with_approvals", { sessionId, tabId }),
   /** Dry-run preview of resetting or undoing a chat to `endSeq`. */
   previewResetChat: (sessionId: string, tabId: string, endSeq: number, boundary?: ResetBoundary) =>
     invoke<ResetChatPreview>("preview_reset_chat", {
@@ -4170,10 +4185,16 @@ export interface MergedCleanupSettings {
   deleteConversations: boolean;
   /** Minutes between the merge being seen and the removal. */
   graceMinutes: number;
+  /** Also remove clean, inactive worktrees with no pull request or local commits. */
+  cleanStaleNoPr?: boolean;
+  /** Hours an unarchived no-PR zero-diff worktree must sit idle before automatic removal. */
+  staleGraceHours?: number;
 }
 
 /** What Settings offers for `graceMinutes`; the backend accepts no others. */
 export const MERGED_GRACE_MINUTES = [5, 10, 30, 60] as const;
+/** What Settings offers for `staleGraceHours`; the backend accepts no others. */
+export const MERGED_STALE_GRACE_HOURS = [1, 6, 24, 72, 168] as const;
 
 /** GitHub's own "Automatically delete head branches" for a repository. */
 export interface HeadBranchSetting {
@@ -4188,7 +4209,7 @@ export interface HeadBranchSetting {
 export const mergedCleanup = {
   settings: () => invoke<MergedCleanupSettings>("merged_cleanup_settings"),
   /** `project.enabled: null` makes that project follow the default again. */
-  setSettings: (patch: { enabled?: boolean; deleteConversations?: boolean; graceMinutes?: number; project?: { key: string; enabled: boolean | null } }) =>
+  setSettings: (patch: { enabled?: boolean; deleteConversations?: boolean; graceMinutes?: number; cleanStaleNoPr?: boolean; staleGraceHours?: number; project?: { key: string; enabled: boolean | null } }) =>
     invoke<MergedCleanupSettings>("set_merged_cleanup_settings", { patch }),
   /**
    * One pass on this computer. Which projects it covers is read by the
@@ -4312,6 +4333,10 @@ export interface TextFile {
   size: number;
   binary: boolean;
   truncated: boolean;
+  /** Not UTF-8: `content` lost characters, so it must not be written back. */
+  lossy?: boolean;
+  /** What a file that is not UTF-8 was decoded from. A save hands it back, so the file keeps it. */
+  encoding?: string;
 }
 export interface TextHit {
   path: string;
@@ -4359,11 +4384,16 @@ export const fs = {
   openMedia: (root: string, rel: string) => invoke<MediaFile>("open_media_file", { root, rel }),
   closeMedia: (token: string) => invoke<void>("close_media_file", { token }),
   listDir: (root: string, rel: string) => invoke<DirEntry[]>("list_dir", { root, rel }),
-  readText: (path: string) => invoke<TextFile>("read_text_file", { path }),
-  writeText: (path: string, content: string) => invoke<number>("write_text_file", { path, content }),
+  /** `toEdit`, for the editor: whole up to 50 MB, and decoded when it is not UTF-8. */
+  readText: (path: string, options?: { toEdit?: boolean }) => invoke<TextFile>("read_text_file", { path, ...options }),
+  /**
+   * `baseMtimeMs`: refuse when the file is no longer the version read at that time.
+   * `encoding`: the one it was read in, or "UTF-8" to change it; left out for a UTF-8 file.
+   */
+  writeText: (path: string, content: string, baseMtimeMs?: number, encoding?: string) => invoke<number>("write_text_file", { path, content, baseMtimeMs, encoding }),
   /** Exclusive create: rejects when the path already exists, leaving that file as it is. */
-  createText: (path: string, content: string) => invoke<number>("create_text_file", { path, content }),
-  /** A file's whole text, past the 4 MB the editor shows (the file tab's Copy file contents). */
+  createText: (path: string, content: string, encoding?: string) => invoke<number>("create_text_file", { path, content, encoding }),
+  /** A file's whole text, past what the editor shows (the file tab's Copy file contents). */
   readWholeText: (path: string) => invoke<string>("read_whole_text_file", { path }),
   /** Save a copy at `to`: the exact bytes of the local file `from`, or `content`. */
   exportFile: (to: string, source: { from: string } | { content: string }) =>
@@ -4799,15 +4829,11 @@ export interface ExperimentalSettings {
   /** New Codex sessions connect to Codex's app server instead of its terminal, where it can serve them (#644). */
   nativeCodex: boolean;
   /** The session header shows the session's estimated cost and its tokens by model (PRO-273). */
-  sessionCost?: boolean;
+  showSessionCost?: boolean;
   /** Show orchestration runs: a session's Run view and Settings → Runs (PRO-274). */
   orchestratorRuns?: boolean;
   /** Show Local VM tasks and chosen computers: Settings → Local VMs, a tab's computer choice, its task cards (PRO-114). */
   localVmTasks?: boolean;
-  /** Offer OpenCode: Settings → Agents with its providers and models, the agent pickers and the model picker (PRO-157). */
-  opencode?: boolean;
-  /** Offer Cursor's agent (cursor-agent): Settings → Agents, the agent pickers and the model picker. */
-  cursor?: boolean;
   /** ACP agents the person adds in Settings → Agents, each run from a program they approve. */
   customAgents?: boolean;
   /** Jira Cloud as a read-only issue tracker on the Issues page. */
@@ -4877,11 +4903,9 @@ export const experimental = {
   /** Why a switch cannot be on here, by switch; absent where it can. */
   unsupported: () => invoke<{ localVmTasks?: string; bots?: string }>("experimental_unsupported"),
   setNativeCodex: (nativeCodex: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { nativeCodex }),
-  setSessionCost: (sessionCost: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { sessionCost }),
+  setSessionCost: (showSessionCost: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { showSessionCost }),
   setOrchestratorRuns: (orchestratorRuns: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { orchestratorRuns }),
   setLocalVmTasks: (localVmTasks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { localVmTasks }),
-  setOpenCode: (opencode: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { opencode }),
-  setCursor: (cursor: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { cursor }),
   setCustomAgents: (customAgents: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { customAgents }),
   setJira: (jira: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { jira }),
   setGitlab: (gitlab: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { gitlab }),

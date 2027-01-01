@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -213,14 +214,14 @@ const styles = StyleSheet.create({
   chevron: { marginLeft: -2 },
   titles: { flex: 1, minWidth: 0, gap: 1, paddingLeft: 6 },
   title: { fontSize: 17, fontWeight: "600", letterSpacing: -0.4 },
-  subtitle: { fontSize: 13, letterSpacing: -0.1 },
+  subtitle: { ...typography.support, letterSpacing: -0.1 },
   close: { width: 18, height: 18, borderRadius: 9, alignItems: "center", justifyContent: "center", marginLeft: 2 },
   strip: { borderBottomWidth: StyleSheet.hairlineWidth },
   tabs: { paddingHorizontal: 12, alignItems: "stretch" },
   tab: { paddingHorizontal: 10, paddingTop: 8, justifyContent: "space-between", maxWidth: 220 },
   tabLabel: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 36 },
   tabMain: { flexDirection: "row", alignItems: "center", gap: 7, flexShrink: 1, minHeight: 36 },
-  tabName: { flexShrink: 1, fontSize: 15, letterSpacing: -0.2 },
+  tabName: { flexShrink: 1, ...typography.body, letterSpacing: -0.2 },
   underline: { height: 2, borderRadius: 1, marginTop: 8 },
   add: { width: 40, alignItems: "center", justifyContent: "center", paddingBottom: 2 },
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.45)" },
@@ -229,7 +230,7 @@ const styles = StyleSheet.create({
   sheetTitle: { fontSize: 17, fontWeight: "600", letterSpacing: -0.4 },
   agents: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   agent: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 44, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 8 },
-  agentName: { fontSize: 15 },
+  agentName: { ...typography.body },
   prompt: { minHeight: 96, maxHeight: 180, borderRadius: 14, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 12, fontSize: 16, textAlignVertical: "top" },
-  error: { fontSize: 13, lineHeight: 18 },
+  error: { ...typography.body },
 });

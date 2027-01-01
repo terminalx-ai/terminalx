@@ -429,10 +429,11 @@ pub struct ResourceStore {
 impl ResourceStore {
     pub fn overview(&self, terminals: &Terminals) -> ResourceOverview {
         let panes = terminals.panes();
-        let sessions = index::load().unwrap_or_default();
+        let stored = index::stored().ok();
+        let sessions = stored.as_deref().unwrap_or_default();
         ResourceOverview {
-            agent_count: panes.iter().filter(|pane| pane.running && holds_agent(&pane.id, &sessions)).count(),
-            orphan_count: orphan_count(&panes, &sessions),
+            agent_count: panes.iter().filter(|pane| pane.running && holds_agent(&pane.id, sessions)).count(),
+            orphan_count: orphan_count(&panes, sessions),
             rss_bytes: *self.last_rss.lock().unwrap(),
             pressure: *self.last_pressure.lock().unwrap(),
         }
@@ -460,13 +461,14 @@ impl ResourceStore {
         let roots: Vec<_> = panes.iter().filter_map(|pane| pane.pid.map(|pid| (pane.id.clone(), pid))).collect();
         let mut claimed = HashSet::new();
         let attributed = attribute_roots(&roots, &table, &mut claimed);
-        let sessions = index::load().unwrap_or_default();
+        let stored = index::stored().ok();
+        let sessions = stored.as_deref().unwrap_or_default();
         let project_names: HashMap<_, _> = projects::list()
             .map(|(projects, _)| projects.into_iter().map(|project| (project.path, project.name)).collect())
             .unwrap_or_default();
         let processes: Vec<_> = panes
             .iter()
-            .map(|pane| bound_pane(pane, &sessions, &project_names, attributed.get(&pane.id).copied().flatten()))
+            .map(|pane| bound_pane(pane, sessions, &project_names, attributed.get(&pane.id).copied().flatten()))
             .collect();
 
         let main = table.by_pid.get(&app_pid).filter(|_| claimed.insert(app_pid));
@@ -631,7 +633,7 @@ mod tests {
                 kind: crate::store::index::SessionKind::Project,
                 branch: None, base_ref: None, worktree_base: None, worktree_removed: false, removed_workspace: None, issue: None, issue_work: Default::default(), automation: None,
                 title: "Safe session".into(),
-                created: String::new(), modified: String::new(), archived: false, archive: Default::default(), pinned: false, manual_status: Default::default(), tabs: vec![tab],
+                created: String::new(), modified: String::new(), archived: false, archive: Default::default(), pinned: false, manual_status: Default::default(), set_aside: None, tabs: vec![tab],
                 active_tab: Some("t1".into()), unknown: Default::default(),
                 link: None,
                 parent: None,

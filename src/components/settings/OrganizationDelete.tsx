@@ -97,15 +97,15 @@ function Confirmation({ organization, contextRevision, unavailableReason, pendin
 
   return (
     <section className="rounded-lg p-3 bg-destructive/8" aria-label={text.title}>
-      <h4 className="text-sm font-medium">{text.title}</h4>
-      <p className="mt-1 text-xs text-muted-foreground">{text.warning(organization.name)}</p>
-      {cleanupQueued ? <p role="status" className="mt-2 text-xs">{text.pending}</p> : unavailableReason ? <p className="mt-2 text-xs text-muted-foreground">{unavailableReason}</p> : (
+      <h4 className="text-body font-medium">{text.title}</h4>
+      <p className="mt-1 text-support text-muted-foreground">{text.warning(organization.name)}</p>
+      {cleanupQueued ? <p role="status" className="mt-2 text-body">{text.pending}</p> : unavailableReason ? <p className="mt-2 text-support text-muted-foreground">{unavailableReason}</p> : (
         confirmation ? (
           <form className="mt-3 flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-            <p className="text-xs">{text.prompt}</p>
+            <p className="text-body">{text.prompt}</p>
             <div className="flex items-center gap-2">
               {/* The body is not selectable (app.css); the name is, so it can be copied by hand too. */}
-              <span data-testid="organization-delete-name" className="select-text min-w-0 cursor-text break-all text-sm font-medium">{confirmation.confirmationName}</span>
+              <span data-testid="organization-delete-name" className="select-text min-w-0 cursor-text break-all text-body font-medium">{confirmation.confirmationName}</span>
               <Button type="button" size="sm" variant="ghost" aria-label={text.copy} title={text.copy} disabled={working}
                 onClick={() => copyName(confirmation.confirmationName)}>
                 <CopySwap copied={copied} /> {copied ? text.copied : text.copy}
@@ -126,7 +126,7 @@ function Confirmation({ organization, contextRevision, unavailableReason, pendin
         </Button>
       )}
       {error && <>
-        <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>
+        <p role="alert" className="mt-2 text-body text-destructive">{error}</p>
         {showCleanup && <Button type="button" className="mt-2" size="sm" variant="outline" disabled={working}
           onClick={() => {
             const attempt = epoch.current;

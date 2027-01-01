@@ -29,20 +29,20 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
   const empty = !!props.phase2 && model.detected && model.listening !== null && !rows.length;
   const setForwarding = props.onSetForwarding ?? ((enabled: boolean) => model.setSettings({ enabled }));
   return (
-    <div className="text-xs" data-testid="ports-popover">
+    <div className="text-body" data-testid="ports-popover">
       <div className="flex h-11 items-center gap-2.5 border-b border-hairline px-3.5">
         <PlugZap className="size-[15px] shrink-0 text-add" aria-hidden />
         <span className="font-medium text-foreground">Forward ports</span>
-        <span className="text-xs text-faint">to {thisComputer}</span>
+        <span className="text-support text-faint">to {thisComputer}</span>
         {switches && (
           <span className="ml-auto flex items-center gap-2">
-            {props.shortcut && <kbd className="rounded border border-hairline px-1 font-mono text-xs text-muted-foreground" aria-hidden>{bindingText("mod+y")}</kbd>}
+            {props.shortcut && <kbd className="rounded border border-hairline px-1 font-mono text-code text-muted-foreground" aria-hidden>{bindingText("mod+y")}</kbd>}
             <Switch aria-label="Forwarding" aria-keyshortcuts={props.shortcut ? ariaKeyShortcut("mod+y") : undefined} checked={model.settings.enabled} onCheckedChange={setForwarding} />
           </span>
         )}
       </div>
       {switches && (
-        <label className="flex h-10 items-center gap-2.5 border-b border-hairline px-3.5 text-xs text-foreground">
+        <label className="flex h-10 items-center gap-2.5 border-b border-hairline px-3.5 text-body text-foreground">
           <ChevronsRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           Forward new ports automatically
           <span className="ml-auto flex items-center">
@@ -67,7 +67,7 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
           </PortSection>
           {props.forwardingError && <InlineError className="mx-3.5 mt-1">The forwarding switch could not be changed. Try again.</InlineError>}
           {model.previewCopiedToast && (
-            <p className="tx-quiet mx-3.5 mt-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-foreground" role="status" data-testid="preview-link-copied-toast">
+            <p className="tx-quiet mx-3.5 mt-1 rounded-md px-2.5 py-1.5 text-body font-medium text-foreground" role="status" data-testid="preview-link-copied-toast">
               {PREVIEW_LINK_COPIED_TOAST}
             </p>
           )}
@@ -91,7 +91,7 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
           )}
         </>
       )}
-      <div className="mt-1 flex flex-col gap-1.5 border-t border-hairline px-3.5 py-2.5 text-xs leading-4 text-faint">
+      <div className="mt-1 flex flex-col gap-1.5 border-t border-hairline px-3.5 py-2.5 text-support leading-4 text-faint">
         {model.previewLinksEnabled && (
           <div className="text-muted-foreground" data-testid="preview-links-note">
             {PREVIEW_LINK_EXPLANATORY_NOTE}
@@ -105,7 +105,7 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
         {!machine && (
           <button
             type="button"
-            className="self-start text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
+            className="self-start text-support text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
             onClick={() => openSettingRow("integrations.portForwardingStrategy")}
           >
             Manage in Settings → Connections
@@ -129,7 +129,7 @@ function WorkspacePortInput({ model, expanded, disabled, close }: { model: Ports
   const inputStyle = "w-full min-w-0 rounded-md border border-hairline bg-raised px-2.5 py-1.5 font-mono text-foreground outline-none focus-visible:border-accent placeholder:font-sans placeholder:text-faint disabled:opacity-50";
   return (
     <form
-      className="tx-quiet mx-3.5 my-2 grid gap-2 rounded-md p-2.5 text-xs"
+      className="tx-quiet mx-3.5 my-2 grid gap-2 rounded-md p-2.5 text-body"
       onSubmit={(event) => {
         event.preventDefault();
         setSubmitted(true);

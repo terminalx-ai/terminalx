@@ -113,12 +113,12 @@ export function StorageTab() {
   return (
     <RegisteredSetting setting="storage.leftovers"><div className="flex flex-col gap-6">
       <section aria-label="Worktree clean-up">
-        <h3 className="mb-2 text-xs font-medium text-foreground">Workspaces you may be done with</h3>
-        <div className="tx-quiet flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl px-4 py-3.5">
+        <h3 className="mb-2 text-body font-medium text-foreground">Workspaces you may be done with</h3>
+        <div className="tx-quiet flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl px-4 py-2">
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-foreground">Go through your workspaces</div>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              See which ones are safe to remove, in every open project, here and in the cloud.
+            <div className="text-body font-medium text-foreground">Go through your workspaces</div>
+            <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
+              See reclaimable disk space across open projects, agent team worktrees, and connected cloud VMs.
             </p>
           </div>
           <Button variant="outline" size="sm" className="shrink-0" onClick={() => openWorktreeCleanup()}>
@@ -128,10 +128,10 @@ export function StorageTab() {
       </section>
 
       <section aria-label="Leftovers">
-        <h3 className="mb-2 text-xs font-medium text-foreground">Left behind</h3>
+        <h3 className="mb-2 text-body font-medium text-foreground">Left behind</h3>
         <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl">
-          <div className="px-4 py-3.5">
-            <p className="max-w-[62ch] text-xs leading-relaxed text-muted-foreground">
+          <div className="px-4 py-2">
+            <p className="max-w-[62ch] text-support leading-relaxed text-muted-foreground">
               Workspaces no session uses, chats of workspaces that are gone, and branches without one. Only what is clean and merged can be deleted here, and it is deleted for good.
               <RowDetail text="The rest says why it is kept, and can still be deleted from the sidebar, which asks a second time. Agent conversations are matched to a removed workspace by the folder they say they were written in. If another install of the app (a development build, for example) still has a session from that workspace, its conversations are among them." />
             </p>
@@ -147,16 +147,16 @@ export function StorageTab() {
             <Button variant="destructive" size="sm" disabled={busy || !chosen.length} onClick={() => setConfirming(true)}>
               <Trash2 /> Delete selected{chosen.length ? ` (${formatSize(chosenBytes)})` : ""}
             </Button>
-            {items && items.length > 0 && <span className="ml-auto text-xs text-muted-foreground tabular-nums">{formatSize(totalBytes)} in total</span>}
+            {items && items.length > 0 && <span className="ml-auto text-support text-muted-foreground tabular-nums">{formatSize(totalBytes)} in total</span>}
           </div>
 
-          {items === null && !error && !removing && <div className="px-4 py-3 text-xs text-muted-foreground">Looking for leftovers…</div>}
-          {items?.length === 0 && <div className="px-4 py-3 text-xs text-muted-foreground">Nothing left behind.</div>}
+          {items === null && !error && !removing && <div className="px-4 py-3 text-support text-muted-foreground">Looking for leftovers…</div>}
+          {items?.length === 0 && <div className="px-4 py-3 text-support text-muted-foreground">Nothing left behind.</div>}
         </div>
       </section>
 
       {progress && (
-        <div className="tx-quiet rounded-xl px-4 py-3.5" aria-label="Deleting leftovers">
+        <div className="tx-quiet rounded-xl px-4 py-2" aria-label="Deleting leftovers">
           <div
             role="progressbar"
             aria-label="Leftovers deleted"
@@ -168,7 +168,7 @@ export function StorageTab() {
           >
             <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${progress.total ? (progress.finished / progress.total) * 100 : 0}%` }} />
           </div>
-          <div role="status" className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs">
+          <div role="status" className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-body">
             <span className="text-foreground">
               {progress.finished} of {progress.total} done
             </span>
@@ -177,24 +177,24 @@ export function StorageTab() {
               {progress.deleted} deleted · {progress.kept} kept
             </span>
           </div>
-          <div className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="mt-1.5 flex items-center gap-2 text-support text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
             <span className="min-w-0 truncate">
               {run?.checking ? "Checking everything again before anything is deleted…" : progress.current ? `Deleting ${progress.current.label}…` : "Working…"}
             </span>
           </div>
-          <p className="mt-1.5 text-xs text-muted-foreground">You can leave Settings. This carries on, and shows in the corner of the window.</p>
+          <p className="mt-1.5 text-support text-muted-foreground">You can leave Settings. This carries on, and shows in the corner of the window.</p>
         </div>
       )}
 
       {removing && archivePane && <ArchiveTerminal pane={archivePane} />}
       {error && (
-        <div role="alert" className="text-xs text-destructive">
+        <div role="alert" className="text-body text-destructive">
           {error}
         </div>
       )}
       {result && (
-        <div role="status" className="text-xs text-foreground">
+        <div role="status" className="text-body text-foreground">
           {result}
         </div>
       )}
@@ -202,8 +202,8 @@ export function StorageTab() {
       {projects.map(([path, group]) => (
         <section key={path} aria-label={group.name} className="flex flex-col">
           <div className="mb-2">
-            <h3 className="text-xs font-medium text-foreground">{group.name}</h3>
-            <div className="truncate font-mono text-xs text-faint">{path}</div>
+            <h3 className="text-body font-medium text-foreground">{group.name}</h3>
+            <div className="truncate font-mono text-code text-faint">{path}</div>
           </div>
           <ul className="tx-quiet flex flex-col divide-y divide-hairline overflow-hidden rounded-xl">
             {group.items.map((item) => {
@@ -221,18 +221,18 @@ export function StorageTab() {
                     onChange={() => toggle(item.id)}
                   />
                   <label htmlFor={inputId} className="min-w-0 flex-1">
-                    <span className="block truncate text-xs text-foreground">{describe(item)}</span>
-                    <span className="block text-xs text-muted-foreground">{KIND_LABEL[item.kind]}</span>
+                    <span className="block truncate text-body text-foreground">{describe(item)}</span>
+                    <span className="block text-support text-muted-foreground">{KIND_LABEL[item.kind]}</span>
                     {item.paths[0] && item.kind !== "branch" && (
-                      <span className="block truncate font-mono text-xs text-faint">
+                      <span className="block truncate font-mono text-code text-faint">
                         {item.paths[0]}
                         {item.paths.length > 1 ? ` and ${item.paths.length - 1} more` : ""}
                       </span>
                     )}
-                    {reason && <span className="block text-xs text-warning">Kept: {failure ? archiveFailureMessage(failure) : reason}</span>}
+                    {reason && <span className="block text-body text-warning">Kept: {failure ? archiveFailureMessage(failure) : reason}</span>}
                   </label>
                   {failure && item.kind === "worktree" && item.paths[0] && <Button size="xs" variant="outline" onClick={() => openWorkspaceRemove({ projectPath: item.projectPath, path: item.paths[0], name: item.name, mode: "settle", archiveFailure: failure })}>Review removal / Open log</Button>}
-                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{item.kind === "branch" ? "" : formatSize(item.sizeBytes)}</span>
+                  <span className="shrink-0 text-support tabular-nums text-muted-foreground">{item.kind === "branch" ? "" : formatSize(item.sizeBytes)}</span>
                 </li>
               );
             })}
@@ -252,8 +252,8 @@ export function StorageTab() {
           }}
         >
           <DialogHeader>
-            <DialogTitle className="text-sm font-medium">Clean up leftovers</DialogTitle>
-            <DialogDescription id="leftover-cleanup-description" className="text-xs leading-relaxed text-muted-foreground">
+            <DialogTitle className="text-heading">Clean up leftovers</DialogTitle>
+            <DialogDescription id="leftover-cleanup-description" className="text-support leading-relaxed text-muted-foreground">
               Delete {count} ({formatSize(chosenBytes)})? This is everything that will be deleted.
             </DialogDescription>
           </DialogHeader>
@@ -262,17 +262,17 @@ export function StorageTab() {
               {chosen.map((item) => (
                 <li key={item.id} className="flex items-start gap-3 px-4 py-2.5">
                   <div className="min-w-0 flex-1">
-                    <div className="break-words text-xs text-foreground">{describe(item)}</div>
-                    <div className="break-words text-xs text-muted-foreground">
+                    <div className="break-words text-body text-foreground">{describe(item)}</div>
+                    <div className="break-words text-support text-muted-foreground">
                       {item.projectName} · {KIND_LABEL[item.kind]}
                     </div>
                   </div>
-                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{item.kind === "branch" ? "" : formatSize(item.sizeBytes)}</span>
+                  <span className="shrink-0 text-support tabular-nums text-muted-foreground">{item.kind === "branch" ? "" : formatSize(item.sizeBytes)}</span>
                 </li>
               ))}
             </ul>
           </DialogScrollArea>
-          <p className="mt-3 shrink-0 text-xs leading-relaxed text-muted-foreground">
+          <p className="mt-3 shrink-0 text-support leading-relaxed text-muted-foreground">
             This deletes them from disk; they are not moved to the Trash. Each is checked again first: anything not clean and merged, or in use, is kept.
           </p>
           <DialogFooter>

@@ -79,7 +79,7 @@ function Demo() {
     <TooltipProvider>
       <div className="flex h-full w-full">
         <div className="flex h-full min-w-0 flex-1 flex-col">
-          <header className="h-(--titlebar-h) shrink-0 border-b border-hairline px-3 text-sm leading-[38px] text-muted-foreground">
+          <header className="h-(--titlebar-h) shrink-0 border-b border-hairline px-3 text-body leading-[1.4] text-muted-foreground">
             demo · {turns} turns
           </header>
           <section className="flex min-h-0 flex-1 flex-col">

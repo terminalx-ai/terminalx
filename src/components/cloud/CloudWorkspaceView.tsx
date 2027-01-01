@@ -18,13 +18,14 @@ import { api, workspaceTargetKey, type CloudWorkspaceConnection } from "@/lib/ap
 import {
   closeCloudTerminal,
   createCloudTerminal,
-  errorCode,
   followCloudTerminals,
   selectCloudTerminal,
   setCloudTerminalShown,
   syncCloudTerminals,
+  terminalErrorText,
   useCloudTerminals,
   type CloudTerminal,
+  type TerminalErrorText,
 } from "@/lib/cloudTerminals";
 import { closeTerminal, openTerminal, useTerminals } from "@/lib/terminal";
 import { canTypeInTerminals, mayUsePreviews, sharingKnown, effectiveYou, notShared, presenceTab, rememberYou, startCollab, useCollab } from "@/lib/cloudCollab";
@@ -38,6 +39,7 @@ import { useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { MachineIcon } from "@/components/machines/connectionStatus";
 import type { PairedMachine } from "@/types/machines";
 import { WorkspacePlaceProvider, type MachinePlace } from "./workspacePlace";
+import { ErrorDetails } from "./ErrorDetails";
 import { useCloudUnifiedWorkspace } from "./useCloudUnifiedWorkspace";
 import { adaptUnifiedClientForLegacyConsumers } from "@/lib/unifiedWorkspace";
 
@@ -75,7 +77,7 @@ export function ExecutionLocation({ provider, name, className }: { provider: str
   useCloudProviderDescriptors();
   return (
     <span
-      className={cn("tx-quiet inline-flex shrink-0 items-center gap-1 rounded-[6px] px-2 py-0.5 text-xs text-muted-foreground", className)}
+      className={cn("tx-quiet inline-flex shrink-0 items-center gap-1 rounded-sm px-2 py-0.5 text-support text-muted-foreground", className)}
       data-testid="cloud-execution-location"
       title={`Commands run in the cloud VM ${name} (${providerName(provider)}), not on this computer.`}
     >
@@ -151,7 +153,8 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     setCloudTerminalShown(key, terminalShown);
     return () => setCloudTerminalShown(key, false);
   }, [key, terminalShown]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<TerminalErrorText | null>(null);
+  const place = opened.machine ? opened.name : undefined;
   const { resolvedMode } = useTheme();
   const mode = useRef(resolvedMode);
   mode.current = resolvedMode;
@@ -209,6 +212,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     if (!generation || hidden) return;
     let cancelled = false;
     void (async () => {
+      let act: "list" | "open" = "list";
       try {
         const live = await syncCloudTerminals(key, rpcClient, base);
         if (!cancelled) {
@@ -224,17 +228,18 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
         if (hasMachineProject && manage && (terminalShownRef.current || !initialAgent)) {
           autoCreated.current = true;
           if (first && live.length === 0) {
+            act = "open";
             await createCloudTerminal(key, rpcClient, { cols: 100, rows: 30 }, base);
           }
         }
       } catch (e) {
-        if (!cancelled) setError(errorCode(e));
+        if (!cancelled) setError(terminalErrorText(act, e, place));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [generation, key, rpcClient, base, manage, hidden, role, hasMachineProject]);
+  }, [generation, key, rpcClient, base, manage, hidden, role, hasMachineProject, place]);
   // When opened on another tab first (e.g. initialAgent), auto-create the first shell once the user opens Terminal.
   useEffect(() => {
     if (!generation || hidden || !terminalShown || !manage || !hasMachineProject || autoCreated.current || syncedGeneration !== generation) return;
@@ -242,12 +247,12 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     if (terminals.length > 0) return;
     let cancelled = false;
     void createCloudTerminal(key, rpcClient, { cols: 100, rows: 30 }, base).catch((e) => {
-      if (!cancelled) setError(errorCode(e));
+      if (!cancelled) setError(terminalErrorText("open", e, place));
     });
     return () => {
       cancelled = true;
     };
-  }, [generation, hidden, terminalShown, manage, hasMachineProject, syncedGeneration, terminals.length, key, rpcClient, base]);
+  }, [generation, hidden, terminalShown, manage, hasMachineProject, syncedGeneration, terminals.length, key, rpcClient, base, place]);
   // Terminals other people open or close, while connected.
   useEffect(() => {
     if (!generation || hidden) return;
@@ -257,7 +262,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
   const newTerminal = async () => {
     setError(null);
     if (opened.machine && opened.machine.hasProject === false) {
-      setError(`Add a project on ${opened.name} first to open a terminal.`);
+      setError({ text: `Add a project on ${opened.name} first to open a terminal.`, details: null });
       return;
     }
     try {
@@ -265,7 +270,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
       await createCloudTerminal(key, rpcClient, { cols: 100, rows: 30 }, base);
       selectView({ kind: "terminal" });
     } catch (e) {
-      setError(errorCode(e));
+      setError(terminalErrorText("open", e, place));
     }
   };
 
@@ -280,7 +285,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
       setSelectedLocalId(pane.id);
       selectView({ kind: "terminal" });
     } catch (e) {
-      setError(errorCode(e));
+      setError(terminalErrorText("open", e, place));
     } finally {
       setPreparingLocal(false);
     }
@@ -291,7 +296,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     try {
       await closeCloudTerminal(key, connected ? rpcClient : null, terminal.id);
     } catch (e) {
-      setError(errorCode(e));
+      setError(terminalErrorText("close", e, place));
     }
   };
 
@@ -301,7 +306,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
       await closeTerminal(paneId);
       setSelectedLocalId((current) => (current === paneId ? null : current));
     } catch (e) {
-      setError(errorCode(e));
+      setError(terminalErrorText("close", e, place));
     }
   };
 
@@ -437,12 +442,12 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
               <DropdownMenuItem onSelect={() => void newTerminal()}>
                 <Cloud className="size-3.5" />
                 <span>Cloud terminal</span>
-                <span className="ml-auto pl-3 text-xs text-faint">cloud compute</span>
+                <span className="ml-auto pl-3 text-support text-faint">cloud compute</span>
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => void newLocalTerminal()}>
                 <TerminalSquare className="size-3.5" />
                 <span>Local terminal</span>
-                <span className="ml-auto pl-3 text-xs text-faint">synced folder</span>
+                <span className="ml-auto pl-3 text-support text-faint">synced folder</span>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -524,16 +529,21 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
         )}
       </div>
       {!connected && (
-        <div className="border-b border-hairline bg-well/70 px-4 py-1.5 text-xs text-muted-foreground" data-testid="workspace-connection-status">
+        <div className="border-b border-hairline bg-well/70 px-4 py-1.5 text-support text-muted-foreground" data-testid="workspace-connection-status">
           {opened.machine ? opened.machine.status : describe(state)}
         </div>
       )}
       {preparingLocal && (
-        <div className="border-b border-hairline bg-well/70 px-4 py-1.5 text-xs text-muted-foreground" role="status" data-testid="local-terminal-preparing">
+        <div className="border-b border-hairline bg-well/70 px-4 py-1.5 text-support text-muted-foreground" role="status" data-testid="local-terminal-preparing">
           Preparing to sync files…
         </div>
       )}
-      {error && <p className="border-b border-destructive/20 px-4 py-1.5 text-xs text-destructive">Terminal: {error}</p>}
+      {error && (
+        <div role="alert" className="border-b border-destructive/20 px-4 py-1.5 text-body text-destructive" data-testid="cloud-terminal-error">
+          {error.text}
+          <ErrorDetails>{error.details}</ErrorDetails>
+        </div>
+      )}
       {/* Terminal views stay mounted across reconnects and view switches:
           they live on the runtime, and their streams resume from the last byte. */}
       <div className={view.kind === "terminal" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
@@ -556,7 +566,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
             base={base}
           />
         ) : (
-          <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground" data-testid="workspace-no-terminals">
+          <div className="flex flex-1 items-center justify-center text-support text-muted-foreground" data-testid="workspace-no-terminals">
             <TerminalSquare className="mr-2 size-4" />
             {opened.machine
               ? connected

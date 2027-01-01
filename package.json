@@ -3,7 +3,7 @@
   "description": "TerminalX — a desktop workbench for coding agents",
   "private": true,
   "license": "MIT",
-  "version": "0.2.89",
+  "version": "0.2.93",
   "packageManager": "pnpm@10.33.0",
   "engines": {
     "node": ">=24"
@@ -17,6 +17,9 @@
     "smoke:computer": "node scripts/computer-use-smoke.mjs",
     "test": "vitest run",
     "check": "tsc --noEmit && vitest run",
+    "check:changed": "node scripts/check-changed.mjs",
+    "hooks:install": "node scripts/install-hooks.mjs",
+    "lint:spacing": "node scripts/lint-spacing.mjs",
     "lint:type-scale": "node scripts/lint-type-scale.mjs",
     "codemod:type-scale": "node scripts/codemods/type-scale.mjs",
     "preview": "vite preview",
@@ -150,6 +153,6 @@
     "typescript": "~5.8.3",
     "vite": "^7.3.8",
     "vitest": "^4.1.11",
-    "ws": "8.23.1"
+    "ws": "8.23.4"
   }
 }

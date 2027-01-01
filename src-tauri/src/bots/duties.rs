@@ -89,9 +89,6 @@ const MAX_SETTINGS: usize = 1000;
 pub const BUSY_SKIP: &str = "Skipped: its previous run had not finished.";
 /// A due run skipped because the duty's previous run asked its owner something they have not answered.
 pub const WAITING_SKIP: &str = "Skipped: its previous run waits for your answer.";
-/// Keys of a run's record: since when it waits for its owner, and how many seconds it waited before that.
-const WAITING_SINCE: &str = "waitingSince";
-const WAITED_SECONDS: &str = "waitedSeconds";
 /// How long a duty's run may take, unless its definition says otherwise.
 pub const RUN_TIMEOUT_MINUTES: u32 = 30;
 /// How many of a duty's newest finished runs keep their sessions in the bot's list; older ones are archived.
@@ -435,7 +432,7 @@ pub fn may_wake(app: &impl AutomationHost, automation: &Automation, now: DateTim
     // A run still going: stopped once past its time, and no second one meanwhile.
     let runs = automation_store::list_runs(&automation.id).unwrap_or_default();
     if let Some(running) = runs.iter().find(|run| matches!(run.status, AutomationRunStatus::Pending | AutomationRunStatus::Running)) {
-        let (waiting, waited) = waits_for_owner(app, automation, running, now);
+        let (waiting, waited) = automations::waits_for_owner(app, running, now);
         if waiting || !time_out(app, automation, running, now, waited) {
             skip_due(app, automation, now, if waiting { WAITING_SKIP } else { BUSY_SKIP }, AutomationRunStatus::Cancelled);
             return false;
@@ -480,33 +477,6 @@ fn skip_due(app: &impl AutomationHost, automation: &Automation, now: DateTime<Ut
     if let Err(error) = automations::record_skipped(app, automation, scheduled_for, status, why) {
         log::warn!("duty {}: record its skipped run: {error:#}", automation.id);
     }
-}
-
-/// Whether `run` waits for its owner now (its agent asked them a question, or for a permission), and how long it has
-/// waited in all, which is not time it worked. Kept on the run's record as the wait begins and ends, so a run is
-/// never stopped with its question still open, nor right after the answer for the time the answer took.
-fn waits_for_owner(app: &impl AutomationHost, automation: &Automation, run: &AutomationRun, now: DateTime<Utc>) -> (bool, chrono::TimeDelta) {
-    let waited = chrono::TimeDelta::seconds(run.unknown.get(WAITED_SECONDS).and_then(Value::as_i64).unwrap_or(0).max(0));
-    let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) else { return (false, waited) };
-    let Ok(sessions) = app.sessions() else { return (false, waited) };
-    let waiting = sessions.pending_permissions_now().iter().any(|ask| ask.session_id == session && ask.tab_id == tab);
-    let since = run.unknown.get(WAITING_SINCE).and_then(Value::as_str).and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc));
-    let total = waited + since.map_or(chrono::TimeDelta::zero(), |since| now.signed_duration_since(since).max(chrono::TimeDelta::zero()));
-    if waiting != since.is_some() {
-        let kept = automation_store::replace_run(&automation.id, &run.run_id, |run| {
-            if waiting {
-                run.unknown.insert(WAITING_SINCE.into(), json!(now.to_rfc3339()));
-            } else {
-                run.unknown.remove(WAITING_SINCE);
-                run.unknown.insert(WAITED_SECONDS.into(), json!(total.num_seconds()));
-            }
-            Ok(())
-        });
-        if let Err(error) = kept {
-            log::warn!("duty {}: note that its run waits for its owner: {error:#}", automation.id);
-        }
-    }
-    (waiting, total)
 }
 
 /// End `run` as timed out, and stop its agent, once it has gone on longer
@@ -643,19 +613,23 @@ pub fn open_session(sink: &dyn EventSink, automation: &Automation, run: &Automat
     let bot = bot_store::get(&owner.id)?.context("Its bot is no longer here.")?;
     let folder = super::home(&bot).filter(|folder| folder.is_dir()).with_context(|| format!("{}'s home folder is missing", bot.name))?;
     let builtin = super::builtins::of(automation);
+    let mut tab = crate::session_ops::NewTab {
+        harness: bot.harness.clone(),
+        transport: Default::default(),
+        model: bot.model.clone(),
+        effort: bot.effort.clone(),
+        permission_mode: Some(match builtin {
+            Some(_) => super::builtins::run_mode(&bot).into(),
+            None => chat::permission_mode(&bot.access).into(),
+        }),
+    };
+    // Select StructuredStdio for non-PTY agents while keeping Claude and Codex
+    // duties on PTY where the bot's hook gate enforces every tool call.
+    crate::session_ops::select_non_pty_structured_or_native_codex(&mut tab, true);
     let req = crate::session_ops::NewQuickChat {
         title: Some(format!("{} · Run {}", automation.name, run.run_number)),
         cwd: Some(folder.to_string_lossy().into_owned()),
-        tab: Some(crate::session_ops::NewTab {
-            harness: bot.harness.clone(),
-            transport: Default::default(),
-            model: bot.model.clone(),
-            effort: bot.effort.clone(),
-            permission_mode: Some(match builtin {
-                Some(_) => super::builtins::run_mode(&bot).into(),
-                None => chat::permission_mode(&bot.access).into(),
-            }),
-        }),
+        tab: Some(tab),
         ..Default::default()
     };
     let reference = BotRef { id: bot.id.clone(), home: false, org: None };
@@ -1063,7 +1037,10 @@ fn save(sink: &dyn EventSink, bot: &Bot, existing: Option<&Automation>, mut inpu
         now,
     )
     .map_err(|error| refused(format!("{error:#}")))?;
-    let mut owner = previous.unwrap_or(DutyOwner { id: bot.id.clone(), reports_to: DutyReport::TerminalX, template: template.map(str::to_owned), unknown: BTreeMap::new() });
+    let mut owner = previous.unwrap_or_else(|| DutyOwner {
+        id: bot.id.clone(), reports_to: DutyReport::TerminalX, template: template.map(str::to_owned),
+        unknown: template.map(|_| (DAYS_CHECKED.to_owned(), json!(true))).into_iter().collect(),
+    });
     owner.reports_to = input.reports_to;
     if let Some(kind) = builtin {
         owner.unknown.insert(super::builtins::KEY.into(), json!(kind.as_str()));
@@ -1258,6 +1235,34 @@ fn system_timezone() -> Option<String> {
         let name = name.get(..usize::try_from(length).ok()?)?;
         (status <= 0 && !name.is_empty()).then(|| String::from_utf16_lossy(name))
     })
+}
+
+/// On a template's duty: its days of the week are what its template means.
+const DAYS_CHECKED: &str = "daysChecked";
+
+/// Once for each duty hired from a template that wrote its days as numbers: one that still has the template's schedule
+/// gets the days it was meant for. A schedule a person changed is left alone, and so is one they write later.
+pub(crate) fn correct_days(sink: &dyn EventSink) -> Result<()> {
+    let unchecked = |duty: &Automation| owner(duty).filter(|owner| owner.template.is_some() && !owner.unknown.contains_key(DAYS_CHECKED));
+    let mut corrected = false;
+    for duty in automation_store::list()?.iter().filter(|duty| unchecked(duty).is_some()) {
+        automation_store::update(&duty.id, |duty| {
+            let Some(mut owner) = unchecked(duty) else { return Ok(()) };
+            let cron = duty.schedule.cron.as_deref().filter(|_| duty.schedule.kind == ScheduleKind::Cron && duty.event_trigger.is_none());
+            if let Some(cron) = cron.and_then(|cron| super::templates::with_named_days(owner.template.as_deref()?, cron)) {
+                duty.schedule.cron = Some(cron.into());
+                duty.next_run_at = automations::next_run_after(&duty.schedule, Utc::now())?.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                corrected = true;
+            }
+            owner.unknown.insert(DAYS_CHECKED.into(), json!(true));
+            set_owner(duty, &owner);
+            Ok(())
+        })?;
+    }
+    if corrected {
+        announce(sink);
+    }
+    Ok(())
 }
 
 /// At hire: each of the role template's duties that wakes on a schedule or

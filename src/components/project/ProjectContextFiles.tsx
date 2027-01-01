@@ -133,7 +133,7 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
           const meta = KIND_META[file.kind] ?? KIND_META.agents;
           const Icon = meta.icon;
           return (
-            <Row key={file.path} lead={<Icon aria-hidden />} title={<span className="font-mono">{file.relativePath}</span>} state={<span className="text-xs text-muted-foreground">{meta.label}</span>}
+            <Row key={file.path} lead={<Icon aria-hidden />} title={<span className="font-mono">{file.relativePath}</span>} state={<span className="text-support text-muted-foreground">{meta.label}</span>}
               note={file.title && file.preview ? `${file.title}: ${file.preview}` : file.title ?? file.preview} onOpen={() => handleOpen(file)} />
           );
         })}
@@ -145,10 +145,10 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
             <>
               <div className="flex items-start justify-between gap-3 pr-6">
                 <div className="min-w-0 flex-1">
-                  <DialogTitle className="truncate font-mono text-sm font-semibold">
+                  <DialogTitle className="truncate font-mono text-code font-semibold">
                     {viewerFile.relativePath}
                   </DialogTitle>
-                  <DialogDescription className="mt-0.5 text-xs text-faint">
+                  <DialogDescription className="mt-0.5 text-support text-faint">
                     {KIND_META[viewerFile.kind].label} · {Math.max(1, Math.round(viewerFile.byteSize / 1024))} KB
                   </DialogDescription>
                 </div>
@@ -180,16 +180,16 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
 
               <div className="min-h-0 flex-1 overflow-y-auto border-y border-hairline py-4 scrollbar-thin">
                 {viewerLoading ? (
-                  <div className="flex items-center gap-2 py-6 text-xs text-faint">
+                  <div className="flex items-center gap-2 py-6 text-support text-faint">
                     <ProcessingMark tone="current" decorative className="size-3.5" />
                     Reading {viewerFile.filename}…
                   </div>
                 ) : viewerError ? (
-                  <div role="alert" className="text-xs text-destructive">
+                  <div role="alert" className="text-body text-destructive">
                     {viewerError}
                   </div>
                 ) : viewerMode === "source" ? (
-                  <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground">
+                  <pre className="whitespace-pre-wrap break-words font-mono text-code leading-relaxed text-foreground">
                     {viewerContent ?? ""}
                   </pre>
                 ) : (

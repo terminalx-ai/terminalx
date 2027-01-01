@@ -3,10 +3,12 @@ import { ArrowRight, ChevronDown, ChevronUp, FileText, GripVertical, Image, Paus
 import { Button } from "@/components/ui/button";
 import type { HeldFollowUp, HeldQueue } from "@/types/events";
 import type { HeldQueueChange } from "@/lib/heldQueue";
+import { limitWaitText } from "@terminalx/portable/heldQueue";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { ariaKeyShortcut, bindingText, chordOf } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { dismissErrorKey, showError } from "@/lib/errorToasts";
+import { returnToDraft } from "@/lib/composerSends";
 
 const ORDINALS = ["1st", "2nd", "3rd"];
 export const ordinal = (n: number) => ORDINALS[n - 1] ?? `${n}th`;
@@ -56,7 +58,7 @@ export function againNow(action: HeldQueueChange, target: number, queue: HeldQue
  * one card above the composer, a one-line row each. Editing one keeps the
  * queue running; a change that fails is said in a toast with Try again.
  */
-export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held", unavailable, row, onEditingChange, onOpenTerminal }: {
+export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held", unavailable, row, limitSaid = false, onEditingChange, onOpenTerminal }: {
   queue: HeldQueue;
   onChange(change: HeldQueueChange): Promise<void>;
   disabled?: boolean;
@@ -71,13 +73,15 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   unavailable?: { move?: string; pause?: string };
   /** Who sent a held message, and why this person may not change it, where that applies (a shared workspace). */
   row?: (id: string) => { author?: string | null; locked?: string | null; editLocked?: string | null } | undefined;
+  /** The limit's card stands above the tray and says when it resets. */
+  limitSaid?: boolean;
   /** Notifies the composer which 1-based held message is currently being edited, or null (PRO-208). */
   onEditingChange?: (index: number | null) => void;
   /** Opens the agent's terminal when the queue error asks the user to answer/clear it there. */
   onOpenTerminal?: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; text: string; original: string } | null>(null);
   const [pending, setPending] = useState(false);
   /** The row whose move failed and went back to where it was. */
   const [movedBack, setMovedBack] = useState<string | null>(null);
@@ -104,7 +108,12 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   }, [editedIndex, onEditingChange]);
   useEffect(() => {
     if (!editedGone) return;
-    showError("It went to the agent before the edit was saved, as it was", undefined, { title: "Couldn't save the held message", key: `${scope}:edit`, copy: false });
+    // What was written is kept: in the message box, to be sent as a message of its own or thrown away.
+    const written = !!editing?.text.trim() && editing.text !== editing.original;
+    if (written) returnToDraft(scope, editing.text);
+    showError(written
+      ? "It went to the agent as it was, before the edit was saved. Your edit is in the message box"
+      : "It went to the agent before the edit was saved, as it was", undefined, { title: "Couldn't save the held message", key: `${scope}:edit`, copy: false });
     setEditing(null);
   }, [editedGone]);
   const textProps = usePromptTextProps();
@@ -174,40 +183,48 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   const pauseOff = unavailable?.pause ?? null;
   const move = (id: string, beforeId: string | null) => { if (!moveOff) void change({ type: "move", id, beforeId }); };
   const count = queue.items.length;
-  const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-2xs font-medium text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50";
+  // At the plan's limit: with a time the queue goes out by itself then; without one it is paused until somebody tries.
+  const limitWait = limitWaitText(queue, undefined, undefined, limitSaid);
+  const goesAtReset = limitWait !== null && !queue.paused && queue.waitsForLimit?.until !== undefined;
+  const limitPaused = limitWait !== null && queue.paused && queue.waitsForLimit?.until === undefined;
+  const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-support font-medium text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50";
   return <>
     <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
-    {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="group/tray mb-2 flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-xs" data-held-tray="">
+    {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="group/tray mb-2 flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-body" data-held-tray="">
     <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="shrink-0 text-xs font-medium text-foreground/90">Queued messages</span>
+      {/* When it goes out is always whole: in a narrow chat it takes a line of its own, and so do the buttons. */}
+      <div className={cn("flex min-w-0 flex-1 items-center gap-2", (goesAtReset || limitPaused) && "basis-56 flex-wrap gap-y-0.5")}>
+        <span className="shrink-0 text-body font-medium text-foreground/90">Queued messages</span>
         <span
           data-testid="held-count"
-          className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-[8px] bg-veil-strong px-1.5 text-2xs font-medium tabular-nums text-muted-foreground"
+          className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-md bg-veil-strong px-1.5 text-support font-medium tabular-nums text-muted-foreground"
         >
           {count}
         </span>
         {queue.paused ? (
           <span
-            className="inline-flex h-5 shrink-0 items-center gap-1 text-xs text-warning"
+            className={cn("inline-flex items-center gap-1 text-body text-warning", limitPaused ? "min-w-0 [&_svg]:shrink-0" : "h-5 shrink-0")}
             data-testid="held-paused"
           >
-            <Pause aria-hidden className="size-3" />Paused
+            <Pause aria-hidden className="size-3" />{limitPaused ? limitWait : "Paused"}
           </span>
         ) : (
-          <span className="min-w-0 truncate text-xs text-muted-foreground/80">
-            Sends after agent finishes working
+          <span className={cn("min-w-0 text-support text-muted-foreground/80", !goesAtReset && "truncate")} data-testid={goesAtReset ? "held-waits-for-limit" : undefined}>
+            {goesAtReset ? (count === 1 ? limitWait : limitWait.replace(/^Goes/, "Go")) : "Sends after agent finishes working"}
           </span>
         )}
       </div>
       <span className="ml-auto flex shrink-0 items-center gap-1">
-        {!busy && !queue.paused && !pauseOff && count > 0 && <button type="button" className={headerButton} disabled={locked || !!editing} onClick={() => void change({ type: "pause", paused: false })}>
+        {goesAtReset && count > 0 && <button type="button" className={headerButton} disabled={locked || !!editing} title="Send the first message now, for example on another model" onClick={() => void change({ type: "sendNow", id: queue.items[0].id })}>
+          <Send aria-hidden className="size-3" />Send now
+        </button>}
+        {!busy && !goesAtReset && !queue.paused && !pauseOff && count > 0 && <button type="button" className={headerButton} disabled={locked || !!editing} onClick={() => void change({ type: "pause", paused: false })}>
           <Send aria-hidden className="size-3" />Send next
         </button>}
         {queue.paused
           ? <button type="button" disabled={locked} onClick={() => void change({ type: "pause", paused: false })}
               className={cn(headerButton, "px-2 text-foreground ring-1 ring-accent/45 hover:ring-accent")}>
-              <Play aria-hidden className="size-3" />Resume
+              <Play aria-hidden className="size-3" />{limitPaused ? "Try now" : "Resume"}
             </button>
           : <button
               type="button"
@@ -216,10 +233,10 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
               onClick={() => void change({ type: "pause", paused: true })}
               className={cn(
                 headerButton,
-                count <= 1 && "opacity-0 transition-opacity group-hover/tray:opacity-100 focus-visible:opacity-100",
+                count <= 1 && !goesAtReset && "opacity-0 transition-opacity group-hover/tray:opacity-100 focus-visible:opacity-100",
               )}
             >
-              <Pause aria-hidden className="size-3" />Pause queue
+              <Pause aria-hidden className="size-3" />{goesAtReset ? "Hold" : "Pause queue"}
             </button>}
         <button type="button" aria-expanded={expanded} aria-label={expanded ? "Hide held follow-ups" : "Show held follow-ups"}
           onClick={() => setExpanded(!expanded)} className="grid size-6 place-items-center rounded-control text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
@@ -239,7 +256,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
         if (editing?.id === item.id) {
           const empty = !editing.text.trim() && !attachments.length;
           return <li key={item.id} {...drop} className="tx-quiet grid gap-2 rounded-control p-2.5" data-testid="held-editor" data-owns-escape="">
-            <div className="flex items-center gap-1.5 text-2xs font-medium text-accent"><Pencil aria-hidden className="size-3" />Editing held message {index + 1}</div>
+            <div className="flex items-center gap-1.5 text-support font-medium text-accent"><Pencil aria-hidden className="size-3" />Editing held message {index + 1}</div>
             <textarea {...textProps} ref={editor} aria-label="Edit held follow-up" value={editing.text} rows={Math.min(6, editing.text.split("\n").length)}
               onChange={e => setEditing({ ...editing, text: e.target.value })}
               onKeyDown={e => {
@@ -251,7 +268,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
                   else void finishEdit(true, chord === "mod+enter");
                 }
               }}
-              disabled={locked} className="w-full resize-none bg-transparent px-1 text-sm leading-relaxed text-foreground outline-none" />
+              disabled={locked} className="w-full resize-none bg-transparent px-1 text-body leading-relaxed text-foreground outline-none" />
             <div className="flex flex-wrap items-center justify-end gap-1.5">
               <EditButton label="Cancel" keycap="esc" shortcut="Escape" disabled={locked} onClick={() => void finishEdit(false)} />
               <EditButton label="Save" keycap="↵" shortcut="Enter" outline disabled={locked || empty} onClick={() => void finishEdit(true)} />
@@ -268,27 +285,27 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
             if (e.key === "ArrowUp" && index > 0) move(item.id, queue.items[index - 1].id);
             if (e.key === "ArrowDown" && index < count - 1) move(item.id, queue.items[index + 2]?.id ?? null);
           }}
-          className={cn("group/held -mx-1.5 flex min-h-9 min-w-0 items-center gap-1.5 rounded-control px-1.5 py-1 text-sm text-foreground transition-colors hover:bg-surface-hover", wentBack && "bg-pill-waiting-bg/40 ring-1 ring-inset ring-warning/40")}>
+          className={cn("group/held -mx-1.5 flex min-h-9 min-w-0 items-center gap-1.5 rounded-control px-1.5 py-1 text-body text-foreground transition-colors hover:bg-surface-hover", wentBack && "bg-pill-waiting-bg/40 ring-1 ring-inset ring-warning/40")}>
           {count > 1 && (
             <button type="button" aria-label={`Drag follow-up ${index + 1}`} title={moveOff ?? "Drag to reorder (Alt+Up and Alt+Down from the keyboard)"} disabled={locked || !!moveOff}
               tabIndex={-1} draggable={!locked && !moveOff && !editing} onDragStart={e => { setDragging(item.id); e.dataTransfer.setData("text/plain", item.id); e.dataTransfer.effectAllowed = "move"; }}
               onDragEnd={() => setDragging(null)} className="-ml-1 shrink-0 cursor-grab text-faint opacity-0 transition-opacity group-hover/held:opacity-70 focus-visible:opacity-100 disabled:pointer-events-none"><GripVertical className="size-3.5" /></button>
           )}
-          {count > 1 && <span className="w-4 shrink-0 font-mono text-2xs tabular-nums text-faint">{index + 1}</span>}
-          {about?.author && <span className="max-w-32 shrink-0 truncate text-xs text-muted-foreground" data-held-author="">{about.author}:</span>}
-          <span className="min-w-0 flex-1 truncate text-sm text-foreground/95" title={item.text}>{item.text || (item.images.length ? "Image attachment" : "Attached files")}</span>
-          {attachments.map((attachment, i) => <span key={i} className="inline-flex h-5 min-w-0 max-w-32 shrink items-center gap-1 rounded-control bg-veil-strong px-1.5 text-2xs text-muted-foreground" title={attachment.name}>
+          {count > 1 && <span className="w-4 shrink-0 font-mono text-support tabular-nums text-faint">{index + 1}</span>}
+          {about?.author && <span className="max-w-32 shrink-0 truncate text-support text-muted-foreground" data-held-author="">{about.author}:</span>}
+          <span className="min-w-0 flex-1 truncate text-body text-foreground/95" title={item.text}>{item.text || (item.images.length ? "Image attachment" : "Attached files")}</span>
+          {attachments.map((attachment, i) => <span key={i} className="inline-flex h-5 min-w-0 max-w-32 shrink items-center gap-1 rounded-control bg-veil-strong px-1.5 text-support text-muted-foreground" title={attachment.name}>
             {attachment.image ? <Image aria-hidden className="size-3 shrink-0" /> : <FileText aria-hidden className="size-3 shrink-0" />}
             <span className="truncate">{attachment.name}</span>
           </span>)}
-          {wentBack && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[6px] bg-pill-waiting-bg px-1.5 text-2xs text-pill-waiting-fg" data-testid="held-moved-back">
+          {wentBack && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-pill-waiting-bg px-1.5 text-support text-pill-waiting-fg" data-testid="held-moved-back">
             <Undo2 aria-hidden className="size-2.5" />moved back
           </span>}
           <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
             <RowButton label={`Send follow-up ${index + 1} now`} title={about?.locked ?? "Send now"} disabled={rowLocked || !!editing} onClick={() => void change({ type: "sendNow", id: item.id })}><ArrowRight /></RowButton>
             <RowButton label={`Edit follow-up ${index + 1}`} title={about?.locked ?? about?.editLocked ?? "Edit"} editId={item.id} disabled={rowLocked || !!about?.editLocked || !!editing || queue.next === item.id} onClick={() => {
               lastEdited.current = item.id;
-              setEditing({ id: item.id, text: item.text });
+              setEditing({ id: item.id, text: item.text, original: item.text });
             }}><Pencil /></RowButton>
             <RowButton label={`Delete follow-up ${index + 1}`} title={about?.locked ?? "Delete"} danger disabled={rowLocked || !!editing} onClick={() => void change({ type: "delete", id: item.id })}><Trash2 /></RowButton>
           </span>
@@ -296,9 +313,10 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
       })}
       <li aria-hidden className="-mt-1 h-1" onDragOver={e => { if (dragging && !locked) e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (dragging) move(dragging, null); setDragging(null); }} />
     </ol>}
-    {queue.error && (
+    {/* Without a known time the line above says the same already. */}
+    {queue.error && !limitPaused && (
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <p role="alert" className="min-w-0 flex-1 text-xs text-destructive">{queue.error}</p>
+        <p role="alert" className="min-w-0 flex-1 text-body text-destructive">{queue.error}</p>
         {onOpenTerminal && /\bterminal\b/i.test(queue.error) && (
           <Button size="xs" variant="outline" type="button" onClick={onOpenTerminal} className="shrink-0">
             Open terminal
@@ -322,8 +340,8 @@ function RowButton({ label, title, editId, danger = false, disabled, onClick, ch
 
 function EditButton({ label, keycap, shortcut, outline, primary, disabled, onClick }: { label: string; keycap: string; shortcut: string; outline?: boolean; primary?: boolean; disabled?: boolean; onClick: () => void }) {
   return <Button size="xs" variant="ghost" aria-label={label} aria-keyshortcuts={shortcut} disabled={disabled} onClick={onClick}
-    className={cn("h-7 gap-1.5 px-2.5 text-xs", primary ? "bg-foreground font-medium text-background hover:bg-foreground/90 hover:text-background" : "text-muted-foreground", outline && "hairline")}>
+    className={cn("h-7 gap-1.5 px-2.5 text-body", primary ? "bg-foreground font-medium text-background hover:bg-foreground/90 hover:text-background" : "text-muted-foreground", outline && "hairline")}>
     {label}
-    <kbd className={cn("rounded px-1 font-sans text-2xs", primary ? "text-background/70 ring-1 ring-background/20" : "text-faint ring-1 ring-hairline-strong")}>{keycap}</kbd>
+    <kbd className={cn("rounded px-1 font-sans text-support", primary ? "text-background/70 ring-1 ring-background/20" : "text-faint ring-1 ring-hairline-strong")}>{keycap}</kbd>
   </Button>;
 }

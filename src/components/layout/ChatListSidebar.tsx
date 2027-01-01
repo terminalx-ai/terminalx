@@ -14,7 +14,7 @@ import { legacyReviewerSessions, sessionPipelines, useIssuePipelines } from "@/l
 import type { SessionEntry } from "@/types/session";
 import { isLocalKey } from "@/types/target";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
-import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QUICK_JUMP_IDLE, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useRevealSelected, useSidebarQuickJump, useSidebarScrollRestore, useStableSlots } from "./SessionSidebar";
+import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QUICK_JUMP_IDLE, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, asideRows, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useRevealSelected, useSidebarQuickJump, useSidebarScrollRestore, useStableSlots } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
 import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
@@ -25,6 +25,8 @@ import { splitBotSessions } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
 import { groupSessionsByStatus } from "@/lib/sidebarView";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
+import { useSetAside } from "@/lib/useSetAside";
+import { SetAsideList } from "./SetAsideList";
 import { isFoldOpen } from "./useFold";
 
 const canon = (path: string) => path.replace(/\/+$/, "");
@@ -66,16 +68,21 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
     !prefs.sidebarShowAutomations ||
     !prefs.sidebarShowPlugins;
   const viewFilterSelectedId = hasViewFilter ? store.selectedSessionId : null;
+  const aside = useSetAside(store.sessions);
+  // Selection only affects what is set aside when the open chat is: then it stays in the list.
+  const asideSelectedId = store.selectedSessionId && aside.has(store.selectedSessionId) ? store.selectedSessionId : null;
   const rows = useMemo(
     () =>
       store.sessions.filter(
         (session) =>
+          // Set aside, it has its place at the end of the list; the open one never leaves the list.
+          (!aside.has(session.id) || session.id === asideSelectedId) &&
           !folded.has(session.id) &&
           !underBots.has(session.id) &&
           (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
           passesSidebarViewFilters(session, prefs, viewFilterSelectedId),
       ),
-    [folded, underBots, store.sessions, viewFilterSelectedId, visibility.showWorkerSessions, prefs],
+    [aside, asideSelectedId, folded, underBots, store.sessions, viewFilterSelectedId, visibility.showWorkerSessions, prefs],
   );
   const selectedRow = store.selectedSessionId ? (folded.get(store.selectedSessionId) ?? store.selectedSessionId) : null;
   // Selection only affects live ordering when the selected session itself is archived.
@@ -88,6 +95,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
     () => orderConversations(filter.active ? rows.filter((session) => filter.shows(session.id)) : rows, archivedSelectedRow, false, sidebarSort, order),
     [filter, rows, archivedSelectedRow, sidebarSort, order],
   );
+  const setAsideList = useMemo(() => orderConversations(asideRows(store.sessions, aside, asideSelectedId), null, false, sidebarSort, order), [store.sessions, aside, asideSelectedId, sidebarSort, order]);
   // Dedicated Archived sub-view: keeps archived sessions cleanly out of the active list.
   const archived = useMemo(
     () =>
@@ -273,7 +281,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         />
       </div>
 
-      {error && <div className="mx-2 mt-1.5 shrink-0 rounded-control px-2.5 py-1.5 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{error}</div>}
+      {error && <div className="mx-2 mt-1.5 shrink-0 rounded-control px-2.5 py-1.5 text-body text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{error}</div>}
 
       <SidebarOrderError />
       <SidebarVisibilityContext.Provider value={visibility}>
@@ -321,7 +329,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
             <button
               type="button"
               onClick={newChat}
-              className="flex w-full flex-col items-center gap-1 rounded-lg px-3 py-6 text-center text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+              className="flex w-full flex-col items-center gap-1 rounded-lg px-3 py-6 text-center text-support text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             >
               <SquarePen className="size-4" />
               Start a chat.
@@ -351,6 +359,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
             <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
           </>
         )}
+        {showLocal && <SetAsideList sessions={setAsideList}>{(session) => row(session)}</SetAsideList>}
         </>
         )}
       </nav>

@@ -10,9 +10,9 @@ import type { AutomationEventTrigger } from "@/types/automations";
 import type { Bot } from "@/types/bots";
 import type { BotMessageKind, BotWakeKind, BotWakeSource, DutyWake } from "@/types/botDuties";
 
-const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-xs outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
-const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
-const NOTE = "col-span-2 text-xs leading-relaxed text-muted-foreground";
+const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-body outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
+const LABEL = "flex flex-col gap-1.5 text-body font-medium";
+const NOTE = "col-span-2 text-support leading-relaxed text-muted-foreground";
 
 /** What wakes a duty, as the editor and the "Add a duty that wakes on" tiles group it. */
 export type WakeGroup = "schedule" | "github" | "linear" | "slack" | "bot" | "watch";
@@ -144,7 +144,7 @@ export function BotDutyWake({ bot, bots, home, wake, onChange }: {
           <OnyxSelect
             aria-label={group === "github" ? "On GitHub, when" : group === "slack" ? "In Slack, when" : "In Linear, when"}
             data-testid="duty-wake-kind"
-            className="h-8 text-xs"
+            className="h-8 text-body"
             value={kind}
             onValueChange={(next) => onChange(newWake(next as WakeKind, bot, repo))}
             options={choices.map((choice) => ({ value: choice.value, label: choice.label }))}
@@ -164,7 +164,7 @@ export function BotDutyWake({ bot, bots, home, wake, onChange }: {
         <label className={LABEL}>
           Mentioned as
           <span className="relative">
-            <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-faint">@</span>
+            <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-support text-faint">@</span>
             <input value={(source.handle ?? "").replace(/^@/, "")} onChange={(event) => patch({ handle: event.target.value.replace(/^@/, "") })} className={`${INPUT} pl-6 font-mono`} placeholder={bot.slug} spellCheck={false} />
           </span>
         </label>
@@ -215,7 +215,7 @@ function OnlyFrom({ value, onChange }: { value: string | null; onChange: (next: 
       <OnyxSelect
         aria-label="Only from"
         data-testid="duty-wake-only-from"
-        className="h-8 text-xs"
+        className="h-8 text-body"
         value={value ?? "members"}
         onValueChange={(next) => onChange(next === "members" ? null : next)}
         options={[
@@ -245,7 +245,7 @@ function LinearTeam({ teamId, teamName, onChange }: { teamId: string | null; tea
       <span>Team</span>
       <OnyxSelect
         aria-label="Team"
-        className="h-8 text-xs"
+        className="h-8 text-body"
         value={teamId ?? ""}
         onValueChange={(next) => onChange(next || null, teams.find((team) => team.id === next)?.name ?? null)}
         options={[
@@ -267,7 +267,7 @@ function FromBots({ bot, bots, source, onChange }: { bot: Bot; bots: readonly Bo
   const toggle = <T,>(list: T[], value: T, on: boolean) => (on ? [...list.filter((item) => item !== value), value] : list.filter((item) => item !== value));
   return (
     <>
-      <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-2 text-xs" aria-label="From">
+      <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-2 text-body" aria-label="From">
         <legend className="mb-1.5 font-medium">From <span className="font-normal text-faint">(none chosen: any of your bots)</span></legend>
         {others.length === 0 && missing.length === 0 && <span className="text-faint">You have no other bot yet.</span>}
         {others.map((other) => (
@@ -293,7 +293,7 @@ function FromBots({ bot, bots, source, onChange }: { bot: Bot; bots: readonly Bo
           </Checkbox>
         ))}
       </fieldset>
-      <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-2 text-xs" aria-label="Kinds of message">
+      <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-2 text-body" aria-label="Kinds of message">
         <legend className="mb-1.5 font-medium">Wakes on <span className="font-normal text-faint">(none chosen: every kind)</span></legend>
         {MESSAGE_KINDS.map((choice) => (
           <Checkbox
@@ -320,7 +320,7 @@ function WatchFields({ bot, source, onChange }: { bot: Bot; source: BotWakeSourc
   return (
     <>
       <div className="col-span-2 flex flex-col gap-1.5">
-        <span className="text-xs font-medium">Wait until this changes</span>
+        <span className="text-body font-medium">Wait until this changes</span>
         <Segmented<"url" | "file" | "command">
           aria-label="What it watches"
           value={target}
@@ -354,16 +354,16 @@ function WatchFields({ bot, source, onChange }: { bot: Bot; source: BotWakeSourc
               <ShieldCheck className="mt-0.5 size-4 shrink-0 text-add" aria-hidden />
             )}
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-medium text-foreground">
+              <p className="text-body font-medium text-foreground">
                 {requireApproval ? "Asks for your approval before running" : "Starts automatically when this file changes"}
               </p>
-              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
                 This is a local file you chose on this computer. Symlinks are ignored. If this file lives in a shared folder others can edit, turn on approval below.
               </p>
             </div>
           </div>
           <div className="flex items-center justify-between gap-3 border-t border-hairline pt-2">
-            <span className="text-xs text-muted-foreground">Ask for my approval before running</span>
+            <span className="text-support text-muted-foreground">Ask for my approval before running</span>
             <Switch
               aria-label="Ask for my approval before running"
               checked={requireApproval}

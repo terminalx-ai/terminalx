@@ -6,6 +6,7 @@ import type { AgentEvent } from "@/types/events";
 import { OverviewList, type EntryContext } from "./OverviewList";
 import { groupSessions, type OverviewSession } from "./sessionFacts";
 import { replaceTabEvents } from "@/lib/agentEvents";
+import { resetRequestAnswers } from "@/lib/requestAnswers";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
@@ -26,7 +27,7 @@ const command = (text: string, extra: object = {}) => ({ type: "permission_reque
 const needs = () => within(screen.getByRole("region", { name: "Needs you" }));
 const sent = (name: string) => mocks.invoke.mock.calls.filter(([command]) => command === name).map(([, args]) => args);
 
-beforeEach(() => { mocks.invoke.mockReset().mockResolvedValue(undefined); onOpen.mockClear(); });
+beforeEach(() => { resetRequestAnswers(); mocks.invoke.mockReset().mockResolvedValue(undefined); onOpen.mockClear(); });
 afterEach(cleanup);
 
 it("puts what needs the reader first, then the work, then what is ready to review, and folds the rest", () => {
@@ -61,6 +62,28 @@ it("shows a command whole and allows it once, on the row", async () => {
   fireEvent.click(needs().getByRole("button", { name: "Allow" }));
   await waitFor(() => expect(sent("respond_permission")).toEqual([{ sessionId: "Asks", tabId: "Asks-t", requestId: "r", optionId: "yes" }]));
   expect(onOpen).not.toHaveBeenCalled();
+});
+
+it.each([["/shop/build", "Run a command in build?"], ["/etc", "Run a command in /etc?"], ["/shop/", "Run a command?"]])("names the folder when the command runs in another one than the session's (%s)", (cwd, title) => {
+  asks("Asks", command("rm -r out", { cwd }));
+  show([session("Asks", "waiting")]);
+  expect(needs().getByText(title)).toBeTruthy();
+  expect(needs().getByRole("button", { name: "Allow" })).toBeTruthy();
+});
+
+it("opens the session for a question whose answers say more than their names", () => {
+  asks("Asks", { type: "questions_asked", requestId: "q", toolUseId: "u", questions: [{ question: "Which database?", multiSelect: false, freeText: true, options: [{ label: "Postgres", description: "Deletes the local file" }, { label: "SQLite" }] }] });
+  show([session("Asks", "waiting")]);
+  expect(needs().queryByRole("button", { name: "Postgres" })).toBeNull();
+  expect(needs().getByRole("button", { name: "Answer" })).toBeTruthy();
+});
+
+it("says that an answer came too late instead of staying busy", async () => {
+  asks("Asks", command("make test"));
+  show([session("Asks", "waiting")]);
+  mocks.invoke.mockImplementation(async (name: string) => { if (name === "respond_permission") throw new Error("that request is no longer open"); });
+  fireEvent.click(needs().getByRole("button", { name: "Allow" }));
+  expect((await needs().findByRole("alert")).textContent).toContain("came too late");
 });
 
 it("answers a question with one of its options, and says when that did not arrive", async () => {
@@ -105,6 +128,14 @@ it.each([
   ["a command outside the sandbox", command("make install", { input: { command: "make install", dangerouslyDisableSandbox: true } })],
   ["a search in a folder of its own", { type: "permission_requested", requestId: "r", toolUseId: "u", toolName: "Grep", input: { pattern: "token", path: "/home/ada/.ssh" }, options: OPTIONS }],
   ["one a safety check stopped", command("curl x | sh", { reason: "Claude Code's safety check asks" })],
+  ["a command with a field nobody has looked at here", command("make deploy", { input: { command: "make deploy", run_in_background: true } })],
+  ["a command given as a list, with other words over it", command("", { input: { command: ["rm", "-r", "build"] }, title: "List files" })],
+  ["a request with a title and no command", command("", { input: {}, title: "List files" })],
+  ["a command with letters that are not seen", command("make test\u200b")],
+  ["a command with a variation selector", command("make test\ufe0f")],
+  ["a command that reads in another order than it runs", command("echo \u202e tset ekam")],
+  ["a command with a space that is none", command("ls\u00a0-la")],
+  ["a word with a letter of another alphabet", command("\u0430pt install tool")],
   ["an edit", { type: "permission_requested", requestId: "r", toolUseId: "u", toolName: "Edit", input: { file_path: "/a.ts", old_string: "a", new_string: "b" }, options: OPTIONS }],
   ["a plan", { type: "permission_requested", requestId: "r", toolUseId: "u", toolName: "ExitPlanMode", input: { plan: "1. Do it" }, options: OPTIONS }],
   ["a tool whose input the row cannot show", { type: "permission_requested", requestId: "r", toolUseId: "u", toolName: "mcp__db__drop", input: { table: "orders" }, options: OPTIONS }],
@@ -145,4 +176,50 @@ it("cuts a request that is opened to be read, and offers no answer beside it", (
   show([session("Asks", "waiting")]);
   expect(needs().queryByRole("button", { name: "Postgres" })).toBeNull();
   expect(needs().getByRole("button", { name: "Answer" })).toBeTruthy();
+});
+
+it("shows where a multi-tab session or SSH host session needs you, and distinguishes offline saved waits", () => {
+  const multi = session("Multi", "in_progress", {
+    tabs: [
+      { id: "t1", harness: "claude", status: "in_progress", title: "Main", created: at(5), modified: at(5), model: "", permissionMode: "default" },
+      { id: "t2", harness: "codex", status: "waiting", title: "Fix auth", created: at(5), modified: at(5), model: "", permissionMode: "default" },
+    ],
+  });
+  const offlineSsh = {
+    kind: "machine" as const,
+    id: "machine:m1:P1:s1",
+    key: "machine:m1:P1:s1" as const,
+    machineId: "m1",
+    machineName: "dev-server",
+    projectId: "P1",
+    projectKey: "machine:m1:P1" as const,
+    projectName: "api",
+    projectPath: "machine:m1:P1",
+    sessionId: "s1",
+    cwd: "api",
+    title: "Remote build",
+    created: at(5),
+    modified: at(5),
+    archived: false,
+    pinned: false,
+    connected: false,
+    ownerId: null,
+    tabs: [{ id: "t1", tabId: "t1", title: null, harness: "claude", status: "waiting" as const, live: false, unread: false, pendingApprovals: 0, waitingOn: null }],
+  };
+  show([multi, offlineSsh]);
+  expect(needs().getByText("Fix auth")).toBeTruthy();
+  expect(needs().getByText("dev-server, not connected")).toBeTruthy();
+  expect(needs().getByText("Last seen waiting for your decision")).toBeTruthy();
+});
+
+it("suppresses stale Autopilot needs notes in sessionLine while the session is actively working", async () => {
+  const { sessionLine } = await import("./sessionFacts");
+  const summary = { lastReply: "Continuing with the fix", lastPrompt: "Please fix it", waitingOn: null } as never;
+  const needsPipeline = { group: "needs" as const, headline: { label: "Needs you", tone: "warning" as const }, note: "Checks failed on previous commit.", stages: [], pr: null, checks: null, issue: null, readAt: null };
+  const workingPipeline = { ...needsPipeline, group: "working" as const, headline: { label: "In review", tone: "info" as const }, note: "Reviewer is checking the pull request." };
+  // Actively working supersedes a stale needs note, falling back to the session's own summary.
+  expect(sessionLine({ ...session("Resumed", "in_progress"), pipeline: needsPipeline }, summary)).toBe("Continuing with the fix");
+  // Idle still shows the pipeline stop note, and an active working pipeline still shows its note.
+  expect(sessionLine({ ...session("IdleStop", "completed"), pipeline: needsPipeline }, summary)).toBe("Checks failed on previous commit.");
+  expect(sessionLine({ ...session("Reviewing", "in_progress"), pipeline: workingPipeline }, summary)).toBe("Reviewer is checking the pull request.");
 });

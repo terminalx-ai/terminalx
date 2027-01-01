@@ -215,7 +215,7 @@ pub fn parse_source(input: &str) -> Result<Source, Failure> {
 
 /// Two addresses of one repository: the same GitHub `owner/name`, or the
 /// same URL apart from a trailing `.git` or slash.
-fn same_repository(a: &str, b: &str) -> bool {
+pub(crate) fn same_repository(a: &str, b: &str) -> bool {
     let github = |url: &str| crate::issues::github_repo_from_url(url).map(|repo| repo.to_ascii_lowercase());
     match (github(a), github(b)) {
         (Some(a), Some(b)) => a == b,
@@ -837,6 +837,7 @@ mod tests {
 
     #[test]
     fn quick_start_makes_a_repository_worktrees_can_be_cut_from() {
+        let _home = crate::store::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("projects");
         let path = create_project(&parent.to_string_lossy(), " first-idea ", crate::project_templates::EMPTY).unwrap();
@@ -937,6 +938,7 @@ mod tests {
 
     #[test]
     fn a_failed_create_leaves_no_folder_behind() {
+        let _home = crate::store::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("project-templates.json");
         let parent = dir.path().join("new").join("projects");

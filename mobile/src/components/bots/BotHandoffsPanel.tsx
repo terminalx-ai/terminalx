@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { AlertCircle, ArrowRight, Square } from "lucide-react-native";
@@ -246,24 +247,24 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 4,
   },
-  sectionHeader: { fontSize: 12, fontWeight: "600" },
-  meta: { fontSize: 12, fontFamily: MONO_FONT },
-  error: { fontSize: 13, paddingHorizontal: 4 },
+  sectionHeader: { ...typography.support, fontWeight: "600" },
+  meta: { ...typography.code, fontFamily: MONO_FONT },
+  error: { ...typography.body, paddingHorizontal: 4 },
   row: { padding: 14, gap: 8 },
   rowHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   routeRow: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6 },
-  routeName: { fontSize: 13, fontWeight: "600", flexShrink: 1 },
+  routeName: { ...typography.body, fontWeight: "600", flexShrink: 1 },
   badge: {  },
-  badgeText: { fontSize: 12, fontWeight: "600", textTransform: "capitalize" },
+  badgeText: { ...typography.support, fontWeight: "600", textTransform: "capitalize" },
   title: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
-  sub: { fontSize: 12 },
+  sub: { ...typography.support },
   detailBox: {
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 10,
     gap: 4,
   },
-  detailLine: { fontSize: 13, lineHeight: 18 },
+  detailLine: { ...typography.support },
   actions: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 2 },
   btn: {
     flexDirection: "row",
@@ -273,7 +274,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderRadius: 10,
   },
-  btnText: { fontSize: 13, fontWeight: "600" },
+  btnText: { ...typography.body, fontWeight: "600" },
   undeliveredRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -281,6 +282,6 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   undeliveredInfo: { flex: 1, gap: 2 },
-  undeliveredTitle: { fontSize: 13, fontWeight: "600" },
-  undeliveredMeta: { fontSize: 12 },
+  undeliveredTitle: { ...typography.body, fontWeight: "600" },
+  undeliveredMeta: { ...typography.support },
 });

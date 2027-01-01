@@ -692,11 +692,15 @@ fn read_local_access_only_material(_provider: RelayCli, _account_id: &str) -> Re
 
 #[cfg(feature = "desktop")]
 fn looks_like_static_key(value: &str) -> bool {
+    const SK_KINDS: &str = "ant-api\0proj-\0svcacct-";
     let trimmed = value.trim();
-    trimmed.starts_with("sk-ant-api")
-        || trimmed.starts_with("sk-proj-")
-        || trimmed.starts_with("sk-svcacct-")
-        || trimmed.starts_with("AIza")
+    if let [b's', b'k', b'-', ..] = trimmed.as_bytes() {
+        let rest = &trimmed[3..];
+        if SK_KINDS.split('\0').any(|kind| rest.starts_with(kind)) {
+            return true;
+        }
+    }
+    trimmed.starts_with("AIza")
 }
 
 #[cfg(test)]

@@ -27,14 +27,14 @@ function Timings({ label, timings }: { label: string; timings: DiagnosticsOperat
   const stages = Object.entries(timings?.stages ?? {});
   return (
     <div aria-label={`${label} timings`} className="rounded-md bg-well p-2">
-      <div className="text-xs font-medium">
+      <div className="text-body font-medium">
         {label} · {timings?.samples ?? 0} {timings?.samples === 1 ? "sample" : "samples"}
       </div>
-      <div className="mt-1 text-xs text-muted-foreground">
+      <div className="mt-1 text-support text-muted-foreground">
         Total p50 {formatDuration(timings?.totalMs.p50)} · p95 {formatDuration(timings?.totalMs.p95)}
       </div>
       {stages.length > 0 && (
-        <dl className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 text-xs">
+        <dl className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 text-body">
           {stages.map(([stage, timing]) => (
             <div key={stage} className="contents">
               <dt className="truncate text-faint">{stage}</dt>
@@ -136,12 +136,12 @@ export function OrganizationDiagnostics({
     <div className={cn(framed && "tx-quiet rounded-lg p-3")} data-testid="cloud-diagnostics">
       <div className="flex items-center justify-between gap-2">
         {/* A dialog names the view in its own title. */}
-        <div className="min-w-0 truncate text-sm font-medium">{framed ? "Cloud diagnostics" : "Recent activity"}</div>
+        <div className="min-w-0 truncate text-body font-medium">{framed ? "Cloud diagnostics" : "Recent activity"}</div>
         <div className="flex shrink-0 items-center gap-1">
           {!memberOnly && (
             <select
               aria-label="Diagnostics window"
-              className="h-7 rounded-md border border-hairline bg-background px-2 text-xs"
+              className="h-7 rounded-md border border-hairline bg-background px-2 text-body"
               value={windowDays}
               disabled={loading}
               onChange={(event) => setWindowDays(Number(event.target.value))}
@@ -158,37 +158,37 @@ export function OrganizationDiagnostics({
           </Button>
         </div>
       </div>
-      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+      <p className="mt-1 text-support leading-relaxed text-muted-foreground">
         Recent cloud operations, stage timings and connection health for this organization. The server sends identifiers, states and error codes only — no
         VM or repository names, credentials, tokens or logs.
       </p>
 
       {memberOnly ? (
-        <p role="status" className="mt-2 text-xs text-muted-foreground">
+        <p role="status" className="mt-2 text-support text-muted-foreground">
           {diagnosticsErrorMessage(error)}
         </p>
       ) : (
         error != null && (
-          <p role="alert" className="mt-2 text-xs text-destructive">
+          <p role="alert" className="mt-2 text-body text-destructive">
             {diagnosticsErrorMessage(error)}
           </p>
         )
       )}
       {loading && !diagnostics && (
-        <p role="status" className="tx-late mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+        <p role="status" className="tx-late mt-2 flex items-center gap-1.5 text-support text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3" /> Loading diagnostics…
         </p>
       )}
 
       {diagnostics && (
         <>
-          <p className="mt-2 text-xs text-faint">
+          <p className="mt-2 text-support text-faint">
             {formatTime(diagnostics.window.from)} – {formatTime(diagnostics.window.to)}
             {diagnostics.window.truncated ? ` · showing the latest ${diagnostics.window.maxOperations ?? operations.length} operations` : ""}
             {diagnostics.retention?.operationHistoryDays ? ` · history kept ${diagnostics.retention.operationHistoryDays} days` : ""}
           </p>
           {diagnostics.privateWorkspacesNotShown ? (
-            <p role="note" className="mt-1 text-xs text-muted-foreground" data-testid="diagnostics-private-note">
+            <p role="note" className="mt-1 text-support text-muted-foreground" data-testid="diagnostics-private-note">
               {diagnostics.privateWorkspacesNotShown === 1
                 ? "1 private VM is not shown. A private VM is visible to its creator only."
                 : `${diagnostics.privateWorkspacesNotShown} private VMs are not shown. A private VM is visible to its creator only.`}
@@ -199,9 +199,9 @@ export function OrganizationDiagnostics({
             <Timings label="Resume" timings={diagnostics.stageTimings.resume} />
           </div>
 
-          <div className="mt-3 text-xs font-medium text-muted-foreground">Recent operations</div>
+          <div className="mt-3 text-body font-medium text-muted-foreground">Recent operations</div>
           {operations.length ? (
-            <ul aria-label="Recent operations" className="mt-1 flex flex-col divide-y divide-hairline text-xs">
+            <ul aria-label="Recent operations" className="mt-1 flex flex-col divide-y divide-hairline text-body">
               {operations.map((operation) => (
                 <li key={operation.operationId} className={cn("py-1.5", workspaceId && operation.workspaceId === workspaceId && "-mx-1 rounded-sm bg-selected/50 px-1")} data-current={workspaceId && operation.workspaceId === workspaceId ? "" : undefined}>
                   <div className="flex flex-wrap items-baseline gap-x-2">
@@ -209,7 +209,7 @@ export function OrganizationDiagnostics({
                     <span>{operation.state}</span>
                     {operation.stage && <span className="text-muted-foreground">at {operation.stage}</span>}
                     {operation.errorCode && <code className="font-mono text-destructive">{operation.errorCode}</code>}
-                    <span className="ml-auto text-faint">{formatTime(operation.updatedAt)}</span>
+                    <span className="ml-auto text-faint tabular-nums">{formatTime(operation.updatedAt)}</span>
                   </div>
                   <div className="truncate font-mono text-faint">
                     {operation.workspaceId} · {operation.provider ?? "—"} · {formatDuration(operation.durationMs)}
@@ -232,12 +232,12 @@ export function OrganizationDiagnostics({
               ))}
             </ul>
           ) : (
-            <p className="mt-1 text-xs text-muted-foreground">No cloud operations in this window.</p>
+            <p className="mt-1 text-support text-muted-foreground">No cloud operations in this window.</p>
           )}
 
-          <div className="mt-3 text-xs font-medium text-muted-foreground">VM connections</div>
+          <div className="mt-3 text-body font-medium text-muted-foreground">VM connections</div>
           {workspaces.length ? (
-            <ul aria-label="VM connections" className="mt-1 flex flex-col gap-0.5 text-xs">
+            <ul aria-label="VM connections" className="mt-1 flex flex-col gap-0.5 text-body">
               {workspaces.map((workspace) => (
                 <li key={workspace.workspaceId} className={cn("flex flex-wrap gap-x-2", workspaceId && workspace.workspaceId === workspaceId && "-mx-1 rounded-sm bg-selected/50 px-1")} data-current={workspaceId && workspace.workspaceId === workspaceId ? "" : undefined}>
                   <span className="truncate font-mono">{workspace.workspaceId}</span>
@@ -250,13 +250,13 @@ export function OrganizationDiagnostics({
               ))}
             </ul>
           ) : (
-            <p className="mt-1 text-xs text-muted-foreground">No cloud VMs.</p>
+            <p className="mt-1 text-support text-muted-foreground">No cloud VMs.</p>
           )}
 
           {diagnostics.closeReasons.length > 0 && (
             <>
-              <div className="mt-3 text-xs font-medium text-muted-foreground">Relay close reasons</div>
-              <dl aria-label="Relay close reasons" className="mt-1 grid grid-cols-[3rem_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs">
+              <div className="mt-3 text-body font-medium text-muted-foreground">Relay close reasons</div>
+              <dl aria-label="Relay close reasons" className="mt-1 grid grid-cols-[3rem_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-body">
                 {diagnostics.closeReasons.map((reason) => (
                   <div key={reason.code} className="contents">
                     <dt className="font-mono tabular-nums">{reason.code}</dt>
@@ -272,24 +272,24 @@ export function OrganizationDiagnostics({
         </>
       )}
 
-      <div className="mt-3 text-xs font-medium text-muted-foreground">Connection closes on {thisComputer}, in this organization</div>
+      <div className="mt-3 text-body font-medium text-muted-foreground">Connection closes on {thisComputer}, in this organization</div>
       {closes.length ? (
-        <ul aria-label={`Connection closes on ${thisComputer}`} className="mt-1 flex flex-col gap-0.5 text-xs">
+        <ul aria-label={`Connection closes on ${thisComputer}`} className="mt-1 flex flex-col gap-0.5 text-body">
           {[...closes].reverse().map((close, index) => (
             <li key={`${close.at}:${index}`} className="flex flex-wrap gap-x-2">
               <span className="font-mono tabular-nums">{close.code}</span>
               <span className="font-mono">{close.name}</span>
               <span className="truncate font-mono text-faint">{close.workspaceId ?? "dev attach"}</span>
-              <span className="ml-auto text-faint">{formatTime(close.at)}</span>
+              <span className="ml-auto text-faint tabular-nums">{formatTime(close.at)}</span>
             </li>
           ))}
         </ul>
       ) : (
-        <p className="mt-1 text-xs text-muted-foreground">No relay closes recorded in this organization since TerminalX started. The last 50 across organizations are kept in memory only.</p>
+        <p className="mt-1 text-support text-muted-foreground">No relay closes recorded in this organization since TerminalX started. The last 50 across organizations are kept in memory only.</p>
       )}
 
       <div className="tx-quiet mt-3 flex flex-col gap-1.5 rounded-md p-2">
-        <p className="text-xs leading-relaxed text-muted-foreground">
+        <p className="text-support leading-relaxed text-muted-foreground">
           The export is written only to a file you choose and is never uploaded. It holds the app version, OS and architecture, the diagnostics above and{" "}
           {thisComputer}&apos;s connection closes in this organization, and nothing of any other organization. It leaves out API keys and provider credentials, access and refresh tokens, sign-in, device and pairing codes, relay
           tickets, runtime credentials, VM and repository names, file contents, terminal output and prompts.
@@ -299,7 +299,7 @@ export function OrganizationDiagnostics({
             {exporting ? <ProcessingMark size="icon" tone="current" decorative /> : <Download />} Export diagnostics…
           </Button>
           {exportResult && (
-            <span role={exportResult.ok ? "status" : "alert"} className={`truncate text-xs ${exportResult.ok ? "text-muted-foreground" : "text-destructive"}`}>
+            <span role={exportResult.ok ? "status" : "alert"} className={`truncate text-body ${exportResult.ok ? "text-muted-foreground" : "text-destructive"}`}>
               {exportResult.text}
             </span>
           )}

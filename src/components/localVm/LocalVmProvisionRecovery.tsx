@@ -43,11 +43,11 @@ export function LocalVmProvisionRecovery({ environment, disabled, run }: {
     <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void inspect()}>Resolve interrupted provisioning…</Button>
     <Dialog open={open} onOpenChange={(value) => { if (!disabled) { setOpen(value); setConfirmed(false); setReview(null); } }}><DialogContent>
       <DialogHeader><DialogTitle>Resolve interrupted provisioning</DialogTitle><DialogDescription>Setting up {environment.name} stopped halfway, and nobody knows whether it finished. If its VM is there and untouched, you can keep it.</DialogDescription></DialogHeader>
-      <div className="max-h-[50vh] space-y-4 overflow-auto text-xs scrollbar-thin">
+      <div className="max-h-[50vh] space-y-4 overflow-auto text-body scrollbar-thin">
         {error ? <p role="alert" className="text-destructive">{error}</p> : null}
         {review
-          ? <div role="status"><StateWord tone={available ? "done" : "attention"} className="text-sm [&>span:last-child]:whitespace-normal">{available ? "Fresh bound evidence is available for review. Confirmation checks it again." : review.reason ?? "Evidence is missing or belongs to a changed environment. Inspect again; provisioning remains unknown."}</StateWord></div>
-          : <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">{disabled && <ProcessingMark decorative />}{disabled ? "Looking at the VM…" : "Inspection is unavailable. Provisioning remains unknown."}</p>}
+          ? <div role="status"><StateWord tone={available ? "done" : "attention"} className="text-body [&>span:last-child]:whitespace-normal">{available ? "Fresh bound evidence is available for review. Confirmation checks it again." : review.reason ?? "Evidence is missing or belongs to a changed environment. Inspect again; provisioning remains unknown."}</StateWord></div>
+          : <p role="status" className="flex items-center gap-2 text-body text-muted-foreground">{disabled && <ProcessingMark decorative />}{disabled ? "Looking at the VM…" : "Inspection is unavailable. Provisioning remains unknown."}</p>}
         <Checkbox checked={confirmed} disabled={disabled || !available} onChange={setConfirmed} label="I inspected this existing VM and its evidence. Keep this environment; its history still says the first try is unknown." className="items-start gap-2.5 text-foreground"><span className="-mt-0.5">I inspected this existing VM and its evidence. Keep this environment; its history still says the first try is unknown.</span></Checkbox>
         <details className="text-muted-foreground"><summary className="cursor-pointer hover:text-foreground">What this checks</summary>
           <div className="mt-2 space-y-2">

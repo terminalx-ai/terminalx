@@ -11,8 +11,8 @@ export interface LiveEditor {
   view: EditorView;
   /** Whether the buffer differs from the file on disk. */
   isDirty(): boolean;
-  /** Write the buffer to disk, as ⌘S would. */
-  save(): Promise<void>;
+  /** Write the buffer to disk, as ⌘S would. Answers whether the disk holds it now: a save can be refused. */
+  save(): Promise<boolean>;
 }
 
 const live = new Map<string, Set<LiveEditor>>();

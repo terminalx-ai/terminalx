@@ -26,7 +26,7 @@ use crate::swarm_board::{
     parse_machine_target_value, HeldWakeReason, KilledWorker, MemberBoardRead, PostMessageOptions,
     PublishedSwarmOverview, SwarmBoardMessage, SwarmHostStats, SwarmMachineKind,
     SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState, SwarmOverviewInput, SwarmPlan,
-    SwarmPlanTask, SwarmSnapshot, SwarmSummary, SwarmThread, SwarmTurnOutcome, SwarmWakeMode,
+    SwarmPlanTask, SwarmMeta, SwarmSnapshot, SwarmSummary, SwarmThread, SwarmTurnOutcome, SwarmWakeMode,
     SwarmWorkspaceMode, WorkerWorkspaceRequest, SWARM_BOARD_EVENT,
 };
 
@@ -108,13 +108,31 @@ pub fn worker_dispatch_prompt_with_workspace(
 
 /// What a worker on this computer is told after its brief. Nothing it only writes in its chat is
 /// seen by the coordinator; a worker elsewhere is told its own way, since its answers are relayed.
-const REPORT_ON_THE_BOARD: &str = "@coordinator sees only what you post on the board, not this chat. When you are finished, call post_message with a short report that begins with [done] @coordinator. If you are stuck, post what you need, beginning with [blocked] @coordinator. Then call swarm_wait and end your turn.";
+const REPORT_ON_THE_BOARD: &str = "@coordinator sees only what you post on the board, not this chat. When you are finished, call post_message with a short report that begins with [done] @coordinator. If you are stuck, post what you need, beginning with [blocked] @coordinator. If you tried and could not do it, say what you tried and what stands now, beginning with [failed] @coordinator. Then call swarm_wait and end your turn.";
+
+/// The same in short, with each message that wakes it.
+const REPORT_AGAIN: &str = "When you stop, post your report on the board: begin it with [done] @coordinator, with [blocked] @coordinator if you are stuck, or with [failed] @coordinator if you could not do it.";
 
 /// Posted for a worker on this computer that did not get to the end of its turn.
 const STOPPED_AND_OFF: &str = "@coordinator My turn was stopped before it finished, and I was taken off the team.";
 const STOPPED: &str = "@coordinator My turn was stopped before it finished. Send me a message if I should go on.";
 const CUT_OFF: &str = "@coordinator My turn was cut off before it finished: TerminalX was started again. Send me a message and I go on.";
 const LOST_CONNECTION: &str = "@coordinator My turn was cut off before it finished: the connection was lost. Send me a message and I go on.";
+
+const LIMIT_NOT_OVER: &str = "@coordinator I reached my usage limit and do not go on by myself any more. Send me a message if I should go on.";
+
+/// Whether a timer that ended for this reason may be followed by a turn at once: a person wrote, or the chat moves to
+/// another account, where it goes on by itself once its agent has started again.
+fn turn_may_follow(reason: Option<&str>) -> bool {
+    matches!(reason, Some("manual_resume" | "superseded" | "account_switched"))
+}
+
+/// Posted for a worker on this computer that reached its plan's limit and goes on at `until`.
+fn limit_line(until: i64) -> String {
+    let at = chrono::DateTime::from_timestamp_millis(until).unwrap_or_default().with_timezone(&chrono::Local);
+    let today = at.date_naive() == chrono::Local::now().date_naive();
+    format!("@coordinator I reached my usage limit. I go on at {}. Give my work to somebody else if it cannot wait.", at.format(if today { "%H:%M" } else { "%a %H:%M" }))
+}
 
 /// Posted for a worker on this computer whose turn ended before it had put anything on the board.
 const ENDED_WITHOUT_A_REPORT: &str = "@coordinator My turn ended and I have posted no report. What I did stands only in my chat. Send me a message if you need one.";
@@ -144,6 +162,13 @@ pub fn wake_prompt(through: u64) -> String {
     format!(
         "Swarm wake through sequence {through}. Read the board, respond to relevant messages, and continue your assigned work."
     )
+}
+
+/// [`wake_prompt`] for `member` on this computer. A worker hears again how it reports: it was told once, with its first
+/// brief, and an agent that condenses a long conversation can lose that.
+fn local_wake_prompt(member: &str, through: u64) -> String {
+    let wake = wake_prompt(through);
+    if member == "coordinator" { wake } else { format!("{wake} {REPORT_AGAIN}") }
 }
 
 /// Said where a team is led from a cloud VM or a server: only an app knows other machines.
@@ -218,7 +243,7 @@ fn remote_wake_prompt(member: &str, messages: &[SwarmBoardMessage], through: u64
         if later > 0 {
             all.push(format!("{later} more message(s) for you did not fit in here and come after this turn."));
         }
-        all.push("Continue your assigned work and begin your report with [done], or with [blocked] if you are stuck.".to_string());
+        all.push("Continue your assigned work and begin your report with [done], with [blocked] if you are stuck, or with [failed] if you could not do it.".to_string());
         all.join("\n")
     };
     let start = |msg: &SwarmBoardMessage| format!("#{} @{}: ", msg.seq, msg.sender);
@@ -480,6 +505,12 @@ pub trait SwarmSessionDriver: Send + Sync {
         false
     }
 
+    /// When `(session_id, tab_id)` goes on by itself after its plan's limit, in milliseconds since
+    /// 1970. [`Self::goes_on_by_itself`] holds then too.
+    fn goes_on_after_limit(&self, _session_id: &str, _tab_id: &str) -> Option<i64> {
+        None
+    }
+
     /// Apply a model update to a live bound tab.
     fn set_tab_model(&self, _session_id: &str, _tab_id: &str, _model: &str) -> Result<()> {
         Ok(())
@@ -606,7 +637,11 @@ impl SwarmSessionDriver for crate::session::SessionManager {
     }
 
     fn goes_on_by_itself(&self, session_id: &str, tab_id: &str) -> bool {
-        self.auto_resume().cut_off_goes_on(session_id, tab_id)
+        self.auto_resume().cut_off_goes_on(session_id, tab_id) || self.goes_on_after_limit(session_id, tab_id).is_some()
+    }
+
+    fn goes_on_after_limit(&self, session_id: &str, tab_id: &str) -> Option<i64> {
+        self.auto_resume().get(session_id, tab_id).filter(|timer| timer.cut_off.is_none() && timer.status.is_pending()).map(|timer| timer.resume_at_ms)
     }
 
     fn set_tab_model(&self, session_id: &str, tab_id: &str, model: &str) -> Result<()> {
@@ -624,7 +659,7 @@ impl SwarmSessionDriver for crate::session::SessionManager {
         let deadline = Instant::now() + within;
         loop {
             let ended = !self.is_running(session_id, tab_id)
-                && process.is_none_or(|pid| !crate::harness::host::is_alive(pid));
+                && process.as_ref().is_none_or(|process| !process.alive());
             if ended {
                 return Ok(true);
             }
@@ -867,10 +902,7 @@ impl SwarmHost {
         if let Some(seq) = turn_seq {
             let member = self
                 .manager
-                .get_swarm_snapshot(&swarm_id)?
-                .workers
-                .into_iter()
-                .find(|m| m.name == worker_name)
+                .get_member(&swarm_id, &worker_name)?
                 .filter(|m| self.manager.remote_turn_reported(&swarm_id, &m.id, tab_id, seq));
             if let Some(member) = member {
                 // Answered as taken, so the window does not send it once more.
@@ -941,7 +973,7 @@ impl SwarmHost {
         if let Some((swarm_id, member_name)) =
             self.manager.lookup_member_by_tab(session_id, tab_id)
         {
-            let snap = self.manager.get_swarm_snapshot(&swarm_id)?;
+            let snap = self.manager.get_swarm_team(&swarm_id)?;
             if let Some(raw) = root_dir.map(str::trim).filter(|s| !s.is_empty()) {
                 let base_cwd = self
                     .driver
@@ -1097,7 +1129,7 @@ impl SwarmHost {
                         "tab ({session_id}/{tab_id}) is already bound to '@{member_name}' in swarm '{existing_swarm_id}'"
                     );
                 }
-                let prev = self.manager.get_swarm_snapshot(&existing_swarm_id)?;
+                let prev = self.manager.get_swarm_meta(&existing_swarm_id)?;
                 for m in prev
                     .workers
                     .iter()
@@ -1174,12 +1206,7 @@ impl SwarmHost {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
-        let existing = self
-            .manager
-            .get_swarm_snapshot(swarm_id)?
-            .workers
-            .into_iter()
-            .find(|m| m.name == handle);
+        let existing = self.manager.get_member(swarm_id, &handle)?;
 
         let mut confirmed_model: Option<String> = None;
         if let Some(member) = existing.as_ref() {
@@ -1352,7 +1379,7 @@ impl SwarmHost {
     /// its workspace, creating a real live child tab (or dispatching remotely when targeting a
     /// non-local host), and sending its initial brief.
     pub fn spawn_worker(&self, swarm_id: &str, input: SpawnWorkerInput) -> Result<SwarmMember> {
-        let snap = self.manager.get_swarm_snapshot(swarm_id)?;
+        let snap = self.manager.get_swarm_meta(swarm_id)?;
         let orch = crate::store::settings::load().orchestrator;
         let project_swarm = orch.resolved_swarm_for_project(
             (!snap.root_dir.trim().is_empty()).then_some(snap.root_dir.as_str()),
@@ -1750,7 +1777,7 @@ impl SwarmHost {
         if inputs.is_empty() {
             bail!("sharded worker spawn requires at least one worker");
         }
-        let snap = self.manager.get_swarm_snapshot(swarm_id)?;
+        let snap = self.manager.get_swarm_meta(swarm_id)?;
         let requested_cap = inputs.iter().filter_map(|i| i.max_members).next();
         let max_members = configured_max_members(
             (!snap.root_dir.trim().is_empty()).then_some(snap.root_dir.as_str()),
@@ -2009,7 +2036,18 @@ impl SwarmHost {
         // the end of its timer says so.
         if matches!(outcome, SwarmTurnOutcome::Failed(_)) && self.driver.goes_on_by_itself(session_id, tab_id) {
             self.manager.keep_at_work(&swarm_id, &member_name)?;
+            if let Some(until) = self.driver.goes_on_after_limit(session_id, tab_id) {
+                self.waits_for_limit(&swarm_id, &member_name, until);
+                // Its timer may have ended since it was read, and whoever heard of that saw nobody wait yet.
+                if self.driver.goes_on_after_limit(session_id, tab_id).is_none() {
+                    self.manager.wait_for_limit(&swarm_id, &member_name, None)?;
+                    self.look_again(session_id, tab_id);
+                }
+            }
             return Ok(None);
+        }
+        if let Err(err) = self.manager.wait_for_limit(&swarm_id, &member_name, None) {
+            log::warn!("note that '@{member_name}' waits for no limit: {err:#}");
         }
         // The same end can be told twice at once; the first takes the worker off, and is posted.
         let reporting = self.report_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2022,10 +2060,8 @@ impl SwarmHost {
         // One that called swarm_wait has nothing to say; one whose turn just ended may have forgotten.
         let parked_itself = self
             .manager
-            .get_swarm_snapshot(&swarm_id)?
-            .workers
-            .iter()
-            .any(|m| m.name == member_name && m.wake_mode != SwarmWakeMode::Working);
+            .get_member(&swarm_id, &member_name)?
+            .is_some_and(|m| m.wake_mode != SwarmWakeMode::Working);
         if let SwarmTurnOutcome::Failed(why) = &outcome {
             if member_name != "coordinator" {
                 if let Err(err) = self.manager.post_message(&swarm_id, &member_name, failed_turn_report(why)) {
@@ -2084,6 +2120,53 @@ impl SwarmHost {
         }
         self.pump_skipping(&swarm_id, skip);
         Ok(Some(updated))
+    }
+
+    /// A member met its plan's limit and goes on at `until`. Its coordinator is told once, so that it
+    /// can give the work to another; what others write to it meanwhile goes out after its turn.
+    fn waits_for_limit(&self, swarm_id: &str, name: &str, until: i64) {
+        match self.manager.wait_for_limit(swarm_id, name, Some(until)) {
+            Ok(true) if name != "coordinator" => self.post_for(swarm_id, name, &limit_line(until)),
+            Ok(_) => {}
+            Err(err) => log::warn!("note that '@{name}' waits for its limit: {err:#}"),
+        }
+        // Its place is free for another.
+        self.pump(swarm_id);
+    }
+
+    /// Settle a member whose timer is gone, unless a turn has begun by then.
+    fn look_again(&self, session_id: &str, tab_id: &str) {
+        let Some(me) = self.me.get().cloned() else { return };
+        let (sid, tid) = (session_id.to_string(), tab_id.to_string());
+        std::thread::spawn(move || {
+            std::thread::sleep(MESSAGE_STARTS_WITHIN);
+            if let Some(host) = me.upgrade() { host.did_not_go_on(&sid, &tid, LIMIT_NOT_OVER); }
+        });
+    }
+
+    /// The timer of a chat that waits for its plan's limit was set, moved, or came to an end.
+    pub fn limit_timer(self: &Arc<Self>, entry: &AutoResumeEntry) {
+        let host = Arc::clone(self);
+        let entry = entry.clone();
+        std::thread::spawn(move || {
+            let (sid, tid) = (&entry.session_id, &entry.tab_id);
+            let Some((swarm_id, name)) = host.manager.lookup_member_by_tab(sid, tid) else { return };
+            // Only one that was seen to wait: until its turn's end is told, it is at work.
+            let waits = host
+                .manager
+                .get_member(&swarm_id, &name)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.limit_until.is_some());
+            if !waits || entry.status == AutoResumeStatus::Dispatching { return; }
+            let until = host.driver.goes_on_after_limit(sid, tid);
+            if let Err(err) = host.manager.wait_for_limit(&swarm_id, &name, until) {
+                log::warn!("note how long '@{name}' waits for its limit: {err:#}");
+            }
+            if until.is_none() && matches!(entry.status, AutoResumeStatus::Cancelled | AutoResumeStatus::Failed) {
+                host.cut_off_timer(&entry);
+            }
+        });
     }
 
     /// Post `line` for a member, without counting what it has not read as read.
@@ -2213,12 +2296,13 @@ impl SwarmHost {
             (AutoResumeStatus::Cancelled, Some("user_cancelled" | "session_stopped" | "tab_closed")) => STOPPED,
             (AutoResumeStatus::Cancelled | AutoResumeStatus::Failed, _) => match entry.cut_off.as_ref().map(|cut_off| cut_off.cause) {
                 Some(Cause::Disconnected) => LOST_CONNECTION,
-                _ => CUT_OFF,
+                Some(Cause::Restarted) => CUT_OFF,
+                None => LIMIT_NOT_OVER,
             },
             // Sent, it is a turn like any other. Out of tries, its end is told where it is seen.
             _ => return,
         };
-        let message = matches!(entry.cancel_reason.as_deref(), Some("manual_resume" | "superseded"));
+        let message = turn_may_follow(entry.cancel_reason.as_deref());
         std::thread::spawn(move || {
             if message {
                 std::thread::sleep(MESSAGE_STARTS_WITHIN);
@@ -2302,7 +2386,7 @@ impl SwarmHost {
             if swarm.superseded_by.is_some() {
                 continue;
             }
-            let Ok(snap) = self.manager.get_swarm_snapshot(&swarm_id) else { continue };
+            let Ok(snap) = self.manager.get_swarm_meta(&swarm_id) else { continue };
             let mut cut_off = false;
             let mut coordinator_goes_on = false;
             for member in snap.workers.iter().filter(|m| m.is_live() && m.machine_target.kind.is_local()) {
@@ -2361,13 +2445,11 @@ impl SwarmHost {
     /// The permission mode of the coordinator's tab, which a worker on another device starts in.
     /// Refused when it cannot be read: the device's own default may ask for nothing.
     fn coordinator_permission_mode(&self, swarm_id: &str) -> Result<String> {
-        let snap = self.manager.get_swarm_snapshot(swarm_id)?;
-        let tab = snap
-            .workers
-            .iter()
-            .find(|m| m.name == "coordinator")
-            .and_then(|c| c.session_id.as_deref().zip(c.tab_id.as_deref()))
-            .and_then(|(sid, tid)| self.driver.tab_meta(sid, tid).ok());
+        let tab = self
+            .manager
+            .get_member(swarm_id, "coordinator")?
+            .and_then(|c| c.session_id.zip(c.tab_id))
+            .and_then(|(sid, tid)| self.driver.tab_meta(&sid, &tid).ok());
         match tab {
             // A tab that names no mode gives its worker the one that asks for everything.
             Some(tab) => Ok(tab.permission_mode.unwrap_or_else(|| "manual".to_string())),
@@ -2378,13 +2460,13 @@ impl SwarmHost {
     /// A device answers again: stop the workers killed while it was away, then deliver what
     /// waits for the ones on it. Returns the number of wakes delivered.
     pub fn resume_remote_workers(&self) -> usize {
-        let swarms: Vec<SwarmSnapshot> = self
+        let swarms: Vec<SwarmMeta> = self
             .manager
             .list_swarms()
             .into_iter()
-            .filter_map(|swarm| self.manager.get_swarm_snapshot(&swarm.swarm_id).ok())
-            .filter(|snap| {
-                snap.workers
+            .filter_map(|swarm| self.manager.get_swarm_meta(&swarm.swarm_id).ok())
+            .filter(|meta| {
+                meta.workers
                     .iter()
                     .any(|m| !m.machine_target.kind.is_local() && (m.is_live() || m.stop_pending))
             })
@@ -2393,13 +2475,13 @@ impl SwarmHost {
         std::thread::scope(|scope| {
             let resuming: Vec<_> = swarms
                 .iter()
-                .map(|snap| scope.spawn(move || self.resume_swarm(snap)))
+                .map(|meta| scope.spawn(move || self.resume_swarm(meta)))
                 .collect();
             resuming.into_iter().map(|swarm| swarm.join().unwrap_or(0)).sum()
         })
     }
 
-    fn resume_swarm(&self, snap: &SwarmSnapshot) -> usize {
+    fn resume_swarm(&self, snap: &SwarmMeta) -> usize {
         for member in snap.workers.iter().filter(|m| m.stop_pending) {
             let late = killed_long_ago(member, chrono::Utc::now());
             if !late && self.stop_worker(member).is_err() {
@@ -2429,7 +2511,7 @@ impl SwarmHost {
     /// connects, or a report that came from one meanwhile, is no person who writes.
     fn held_since_restart(&self, swarm_id: &str) -> HashSet<String> {
         let settling = self.settling.load(std::sync::atomic::Ordering::SeqCst);
-        let Ok(snap) = self.manager.get_swarm_snapshot(swarm_id) else { return HashSet::new() };
+        let Ok(snap) = self.manager.get_swarm_meta(swarm_id) else { return HashSet::new() };
         snap.workers
             .into_iter()
             .filter(|m| m.machine_target.kind.is_local())
@@ -2530,9 +2612,8 @@ impl SwarmHost {
         let mut failed_this_pass = skip;
         let root_for_cap = self
             .manager
-            .get_swarm_snapshot(swarm_id)
+            .swarm_root_dir(swarm_id)
             .ok()
-            .map(|s| s.root_dir)
             .filter(|s| !s.trim().is_empty());
         // A finished worker woken again runs again, so it needs a slot under the cap.
         let max_members = configured_max_members(root_for_cap.as_deref(), None) as usize;
@@ -2592,17 +2673,16 @@ impl SwarmHost {
                 .or_else(|| self.manager.member_machine_target(swarm_id, &wake.member))
                 .unwrap_or_default();
             let dispatch_result = if target.kind.is_local() {
-                self.driver.send_swarm_wake(&sid, &tid, wake_prompt(wake.through))
+                self.driver.send_swarm_wake(&sid, &tid, local_wake_prompt(&wake.member, wake.through))
             } else if let Some(ref d) = dispatcher {
                 // Remote workers do not share the coordinator's local board store, so peek
                 // their scoped unread messages WITHOUT advancing `last_read_seq`; commit the
                 // delivered range only after dispatch succeeds.
                 let (member_id, since_seq) = self
                     .manager
-                    .get_swarm_snapshot(swarm_id)
+                    .member_cursor(swarm_id, &wake.member)
                     .ok()
-                    .and_then(|s| s.workers.into_iter().find(|m| m.name == wake.member))
-                    .map(|m| (m.id, m.last_read_seq))
+                    .flatten()
                     .unwrap_or_default();
                 match self.manager.begin_remote_wake(swarm_id, &member_id, &tid, since_seq, wake.through) {
                     Ok(through) => wake.through = through,
@@ -2703,7 +2783,7 @@ impl SwarmHost {
                 let tab_id = params["tabId"].as_str().map(str::to_owned);
                 let new_task = params["newTask"].as_bool().unwrap_or(false);
                 let force = params["force"].as_bool().unwrap_or(false);
-                let mut snap = match (
+                let snap = match (
                     session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                     tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 ) {
@@ -2741,9 +2821,9 @@ impl SwarmHost {
                         coordinator_agent,
                         coordinator_effort,
                     )?;
-                    snap = self.manager.get_swarm_snapshot(&snap.swarm_id)?;
                 }
-                Ok(to_value(snap)?)
+                // The team this tab already leads may have a long board.
+                Ok(to_value(self.manager.get_swarm_page(&snap.swarm_id, None, crate::swarm_board::BOARD_PAGE_BYTES)?)?)
             }
             "remoteTurnCompleted" => {
                 let session_id = params["sessionId"]
@@ -2780,7 +2860,11 @@ impl SwarmHost {
                 let swarm_id = params["swarmId"]
                     .as_str()
                     .ok_or_else(|| anyhow!("swarmId is required"))?;
-                let snap: SwarmSnapshot = self.manager.get_swarm_snapshot(swarm_id)?;
+                let snap: SwarmSnapshot = if params["withMessages"].as_bool() == Some(false) {
+                    self.manager.get_swarm_team(swarm_id)?
+                } else {
+                    self.manager.get_swarm_page(swarm_id, params["before"].as_u64(), crate::swarm_board::BOARD_PAGE_BYTES)?
+                };
                 Ok(to_value(snap)?)
             }
             "addWorker" => {
@@ -3060,6 +3144,9 @@ mod tests {
         on_busy: Mutex<Option<Box<dyn Fn() + Send>>>,
         /// The tabs that wait to go on by themselves with a turn that was cut off.
         goes_on: Mutex<HashSet<String>>,
+        limits: Mutex<HashMap<String, i64>>,
+        /// The next timer that is read ends right after.
+        limit_ends_when_read: AtomicBool,
     }
 
     impl MockSessionDriver {
@@ -3077,7 +3164,14 @@ mod tests {
                 keeps_running: AtomicBool::new(false),
                 on_busy: Mutex::new(None),
                 goes_on: Mutex::new(HashSet::new()),
+                limits: Mutex::new(HashMap::new()),
+                limit_ends_when_read: AtomicBool::new(false),
             }
+        }
+
+        fn set_limit(&self, tab_id: &str, until: Option<i64>) {
+            let mut limits = self.limits.lock().unwrap();
+            match until { Some(until) => { limits.insert(tab_id.to_string(), until); } None => { limits.remove(tab_id); } }
         }
 
         fn set_goes_on(&self, tab_id: &str, goes_on: bool) {
@@ -3186,7 +3280,13 @@ mod tests {
         }
 
         fn goes_on_by_itself(&self, _session_id: &str, tab_id: &str) -> bool {
-            self.goes_on.lock().unwrap().contains(tab_id)
+            self.goes_on.lock().unwrap().contains(tab_id) || self.limits.lock().unwrap().contains_key(tab_id)
+        }
+
+        fn goes_on_after_limit(&self, _session_id: &str, tab_id: &str) -> Option<i64> {
+            let mut limits = self.limits.lock().unwrap();
+            if self.limit_ends_when_read.swap(false, Ordering::SeqCst) { return limits.remove(tab_id); }
+            limits.get(tab_id).copied()
         }
     }
 
@@ -3910,6 +4010,33 @@ mod tests {
         host.kill_worker(&swarm_id, "w").unwrap();
         assert_eq!(driver.cancelled_tabs().len(), 1, "it was asked to stop");
         assert!(wt.join("README.md").exists(), "a worker that did not exit keeps its worktree");
+    }
+
+    /// The coordinator can take the work over only when it hears where it is.
+    #[test]
+    fn a_stopped_workers_worktree_with_work_in_it_is_named_with_the_reason() {
+        let stopped = |work: &dyn Fn(&std::path::Path)| {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = git_repo(tmp.path())?;
+            let (host, _mgr, _driver, swarm_id) = host_with_coordinator(&tmp, &repo);
+            let wt = branch_worker(&host, &swarm_id);
+            work(&wt);
+            let killed = host.kill_worker_reported(&swarm_id, "w").unwrap();
+            assert!(killed.still_running.is_none());
+            assert_eq!(killed.kept_worktree.is_some(), wt.exists());
+            assert!(killed.kept_worktree.is_none_or(|path| std::path::Path::new(&path) == wt));
+            Some(killed.kept_because)
+        };
+        let Some(nothing) = stopped(&|_| {}) else { return };
+        assert_eq!(nothing, None);
+        let write = |wt: &std::path::Path| std::fs::write(wt.join("new.txt"), "x").unwrap();
+        assert_eq!(stopped(&write), Some(Some("it has files that are not committed")));
+        let commit = |wt: &std::path::Path| {
+            write(wt);
+            git_in(wt, &["add", "new.txt"]);
+            git_in(wt, &["commit", "-q", "-m", "work"]);
+        };
+        assert_eq!(stopped(&commit), Some(Some("it has commits that are on no other branch")));
     }
 
     /// A swarm's root accepts the top of a git work tree as well as non-git folders (including
@@ -5574,11 +5701,21 @@ mod tests {
     #[test]
     fn a_worker_on_this_computer_is_told_to_report_on_the_board() {
         let tmp = tempfile::tempdir().unwrap();
-        let (_host, _mgr, driver, _swarm_id) = host_with_parked_coordinator(&tmp);
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
         let prompts = driver.dispatched_prompts();
         let first = &prompts[0].2;
         assert!(first.contains("Backend slice"), "{first}");
         assert!(first.ends_with(REPORT_ON_THE_BOARD), "{first}");
+
+        // And again with each message: hours later it may have lost what it was told at the start.
+        let (sid, tid) = mgr.get_swarm_team(&swarm_id).unwrap().workers.into_iter().find(|m| m.name == "backend")
+            .and_then(|m| m.session_id.zip(m.tab_id)).unwrap();
+        driver.set_busy(&sid, &tid, false);
+        host.on_turn_completed(&sid, &tid, None).unwrap();
+        let next = host.post_message_and_pump(&swarm_id, "user", "@backend one more thing".into(), PostMessageOptions::default()).unwrap();
+        let (_, tab, woken) = driver.dispatched_prompts().last().unwrap().clone();
+        assert_eq!(tab, tid);
+        assert_eq!(woken, format!("{} {REPORT_AGAIN}", wake_prompt(next.seq)));
 
         // One elsewhere has no board to post on: what it answers is relayed.
         let _home = crate::store::temp_home();
@@ -5931,6 +6068,71 @@ mod tests {
         host.on_turn_completed("sess-1", &tab, Some("the connection was lost")).unwrap();
         host.on_turn_completed("sess-1", &tab, Some("the connection was lost")).unwrap();
         assert_eq!(said_by_workers(&mgr, &swarm_id), [failed_turn_report("the connection was lost")]);
+        assert!(!member(&mgr, &swarm_id, "backend").is_live());
+    }
+
+    #[test]
+    fn an_agent_at_its_usage_limit_stays_in_the_team_and_gets_its_messages_after_that_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        let (_, tab, _) = driver.dispatched_prompts()[0].clone();
+        let until = chrono::Utc::now().timestamp_millis() + 3 * 60 * 60 * 1000;
+        driver.set_busy("sess-1", &tab, false);
+        driver.set_limit(&tab, Some(until));
+        // The same end can be told twice.
+        for _ in 0..2 { host.on_turn_completed("sess-1", &tab, Some("You've hit your usage limit.")).unwrap(); }
+        let backend = member(&mgr, &swarm_id, "backend");
+        assert_eq!((backend.is_live(), backend.limit_until), (true, Some(until)));
+        assert_eq!(said_by_workers(&mgr, &swarm_id), [limit_line(until)], "said once, with the time");
+        assert_eq!(prompts_to_coordinator(&driver), 1, "its coordinator hears of it");
+
+        // It holds no place: with room for one, another worker is woken.
+        let input = SpawnWorkerInput { name: "docs".into(), brief: "A slice".into(), workspace_mode: Some(SwarmWorkspaceMode::Inherit), max_members: Some(4), ..Default::default() };
+        host.spawn_worker(&swarm_id, input).unwrap();
+        let docs = member(&mgr, &swarm_id, "docs").tab_id.unwrap();
+        host.on_turn_completed("sess-1", &docs, None).unwrap();
+        assert!(mgr.waiting_for_a_place(&swarm_id, 1).is_empty());
+
+        // A message waits for the turn that goes on by itself.
+        let sent = || driver.dispatched_prompts().iter().filter(|(_, to, _)| *to == tab).count();
+        let before = sent();
+        host.post_message_and_pump(&swarm_id, "coordinator", "@backend and this".into(), PostMessageOptions::default()).unwrap();
+        assert_eq!(sent(), before, "not before its time");
+        driver.set_limit(&tab, None);
+        host.on_turn_completed("sess-1", &tab, None).unwrap();
+        assert_eq!(member(&mgr, &swarm_id, "backend").limit_until, None);
+        assert_eq!(sent(), before + 1, "once, after it");
+    }
+
+    #[test]
+    fn an_agent_whose_timer_ends_while_it_is_noted_does_not_wait_for_ever() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        let (_, tab, _) = driver.dispatched_prompts()[0].clone();
+        driver.set_busy("sess-1", &tab, false);
+        driver.set_limit(&tab, Some(chrono::Utc::now().timestamp_millis() + 60 * 60 * 1000));
+        driver.limit_ends_when_read.store(true, Ordering::SeqCst);
+        host.on_turn_completed("sess-1", &tab, Some("You've hit your usage limit.")).unwrap();
+        assert_eq!(member(&mgr, &swarm_id, "backend").limit_until, None);
+        // What happens once nothing has begun: it can be written to again.
+        host.did_not_go_on("sess-1", &tab, LIMIT_NOT_OVER);
+        assert_ne!(member(&mgr, &swarm_id, "backend").wake_mode, SwarmWakeMode::Working);
+        assert_eq!(said_by_workers(&mgr, &swarm_id).last().map(String::as_str), Some(LIMIT_NOT_OVER));
+    }
+
+    #[test]
+    fn an_agent_that_changes_its_account_is_not_said_to_have_given_up() {
+        for reason in ["account_switched", "superseded", "manual_resume"] { assert!(turn_may_follow(Some(reason)), "{reason}"); }
+        for reason in [Some("user_cancelled"), Some("session_stopped"), Some("restart_requires_confirmation"), None] { assert!(!turn_may_follow(reason), "{reason:?}"); }
+    }
+
+    #[test]
+    fn an_agent_whose_limit_has_no_known_time_is_taken_off_as_before() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        let (_, tab, _) = driver.dispatched_prompts()[0].clone();
+        driver.set_busy("sess-1", &tab, false);
+        host.on_turn_completed("sess-1", &tab, Some("You've hit your usage limit.")).unwrap();
         assert!(!member(&mgr, &swarm_id, "backend").is_live());
     }
 

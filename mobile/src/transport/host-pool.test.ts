@@ -319,6 +319,86 @@ describe("HostConnectionPool", () => {
     pool.dispose();
   });
 
+  it("tells that a list was read on a new connection also when nothing in it changed, and cures a failed read", async () => {
+    vi.useFakeTimers();
+    const conn = new FakePoolConnection();
+    conn.setSummaries([makeSession("a")], "v1");
+    const pool = new HostConnectionPool({ maxSecondaryHosts: 4, coalesceMs: 250, secondaryPollMs: 0, createConnection: () => conn, loadCredential: async (hostId) => makeCredential(hostId) });
+    pool.syncHosts({ hosts: [makeHost("fg"), makeHost("sec")], foregroundHostId: "fg" });
+    await vi.advanceTimersByTimeAsync(50);
+    const sec = () => pool.getSnapshot().hosts.sec;
+    conn.emitStage("connected");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sec().listed).toBe(true);
+    conn.emitStage("reconnecting");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sec()).toMatchObject({ listed: false, stage: "reconnecting" });
+    // The computer answers "not modified" to the list the phone holds.
+    conn.emitStage("connected");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sec()).toMatchObject({ listed: true, error: null });
+    expect(sec().sessions.map((item) => item.id)).toEqual(["a"]);
+
+    const request = conn.request.bind(conn);
+    conn.request = async <T,>(method: string, params?: unknown) => { if (method === "sessions.summaries") throw new Error("timed out"); return request<T>(method, params); };
+    await pool.refreshAllSecondaries();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sec()).toMatchObject({ listed: false, error: "timed out" });
+    // "Look again", with an unchanged list as the answer.
+    conn.request = request;
+    await pool.refreshAllSecondaries();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sec()).toMatchObject({ listed: true, error: null });
+    pool.dispose();
+  });
+
+  it("counts a new connection also when it was lost and found again before anybody was told, and asks what it offers now", async () => {
+    vi.useFakeTimers();
+    const conn = new FakePoolConnection();
+    const pool = new HostConnectionPool({ maxSecondaryHosts: 4, coalesceMs: 250, secondaryPollMs: 0, createConnection: () => conn, loadCredential: async (hostId) => makeCredential(hostId) });
+    pool.syncHosts({ hosts: [makeHost("fg"), makeHost("sec")], foregroundHostId: "fg" });
+    await vi.advanceTimersByTimeAsync(50);
+    conn.emitStage("connected");
+    await vi.advanceTimersByTimeAsync(300);
+    const before = pool.getSnapshot().hosts.sec.epoch;
+    const seen: string[] = [];
+    pool.subscribe(() => { seen.push(pool.getSnapshot().hosts.sec.stage); });
+    const offers = vi.fn();
+    pool.getApi("sec")!.onFeaturesChanged(offers);
+    conn.emitStage("reconnecting");
+    conn.emitStage("connected");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(seen).not.toContain("reconnecting");
+    expect(pool.getSnapshot().hosts.sec.epoch).toBe(before + 1);
+    expect(offers).toHaveBeenCalledTimes(1);
+    conn.emitConnected("resumed");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(pool.getSnapshot().hosts.sec.epoch).toBe(before + 2);
+    pool.dispose();
+  });
+
+  it("passes on each answer of another computer, also that nothing changed, and tells when it lets go of one", async () => {
+    vi.useFakeTimers();
+    const conn = new FakePoolConnection();
+    conn.setSummaries([makeSession("a")], "v1");
+    const heard: string[] = [];
+    const pool = new HostConnectionPool({
+      maxSecondaryHosts: 4, coalesceMs: 250, secondaryPollMs: 0, createConnection: () => conn, loadCredential: async (hostId) => makeCredential(hostId),
+      onSecondarySessions: ({ host, sessions }) => { heard.push(`${host.id}: ${sessions.map((item) => item.id).join()}`); },
+      onSecondaryGone: (hostId) => { heard.push(`${hostId} gone`); },
+    });
+    pool.syncHosts({ hosts: [makeHost("fg"), makeHost("sec")], foregroundHostId: "fg" });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(heard).toEqual([]);
+    conn.emitStage("connected");
+    await vi.advanceTimersByTimeAsync(300);
+    await pool.refreshAllSecondaries();
+    expect(heard).toEqual(["sec: a", "sec: a"]);
+    pool.syncHosts({ hosts: [makeHost("fg")], foregroundHostId: "fg" });
+    expect(heard.at(-1)).toBe("sec gone");
+    pool.dispose();
+  });
+
   it("pauses secondary connections and polling when backgrounded and resumes on foreground", async () => {
     vi.useFakeTimers();
     const connections = new Map<string, FakePoolConnection>();

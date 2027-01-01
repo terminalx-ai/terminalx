@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useRef, useState } from "react";
 import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -208,11 +209,11 @@ const styles = StyleSheet.create({
   handleTarget: { alignSelf: "center", minWidth: 88, minHeight: 44, marginTop: -10, marginBottom: -8, alignItems: "center", justifyContent: "center" },
   handle: { width: 40, height: 4, borderRadius: 2, opacity: 0.6 },
   title: { fontSize: 17, fontWeight: "600", lineHeight: 22, paddingHorizontal: 4 },
-  subtitle: { fontSize: 13, lineHeight: 18, paddingHorizontal: 4, paddingTop: 2 },
+  subtitle: { ...typography.support, paddingHorizontal: 4, paddingTop: 2 },
   scroll: { flexGrow: 0, flexShrink: 1, marginTop: 12 },
   body: { gap: 12 },
   spinnerLine: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 },
-  spinnerText: { fontSize: 13, lineHeight: 18, flex: 1 },
+  spinnerText: { ...typography.body, flex: 1 },
   skeletonRow: { minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14 },
   bar: { height: 12, borderRadius: 6 },
   submit: { marginTop: 2 },

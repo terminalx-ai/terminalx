@@ -37,7 +37,11 @@ import {
   loadCloudAgents,
   markCloudAgentsOffline,
   markCloudAgentRead,
+  markCloudAgentUnread,
   setCloudAgentsAccess,
+  setViewing,
+  syncLiveTabs,
+  watchLiveTabs,
   denyCloudAgentsWorkspace,
   readCloudAgentTab,
   reconcileCloudAgents,
@@ -184,7 +188,7 @@ function fakeClient(connected = true, connection: Record<string, unknown> = {}) 
     markAgentTabRead: vi.fn(async () => undefined),
     configureAgentTab: vi.fn(async (params: Record<string, unknown>) => tabInfo({ model: String(params.model ?? "") })),
     listAgentTabs: vi.fn(async () => [] as AgentTabInfo[]),
-    onNotification: vi.fn(() => () => undefined),
+    onNotification: vi.fn((_listener: (notification: { event: string; params: unknown }) => void) => () => undefined),
     // What the runtime granted: `connection.capabilities`, none unless a test says so.
     hasCapability: (capability: string) => ((client.connection as { capabilities?: string[] }).capabilities ?? []).includes(capability),
     // As the workspace client does: the state now, then every change.
@@ -2038,5 +2042,159 @@ describe("S4 & S5: paginated long chats, older-VM fallback, and late events", ()
     expect(getCloudAgents(scope).tabs[0].cursor).toBe("7:e1:2");
     stop();
     vm.client.close();
+  });
+});
+
+describe("pending local reads on offline/reconnect and viewed live updates", () => {
+  it("tracks offline reads for cloud VMs and paired machines, flushes on reconnect without re-marking unread, and marks subsequent new turns unread", async () => {
+    for (const targetScope of [scope, { organizationId: "", workspaceId: "machine-1" }]) {
+      applyLiveTabs(targetScope, [tabInfo({ status: "completed", lastSeq: 5 })]);
+      expect(getCloudAgents(targetScope).tabs[0]!.unread).toBe(true);
+
+      // Read while offline (client is null).
+      await markCloudAgentRead(targetScope, "t-1", null);
+      expect(getCloudAgents(targetScope).tabs[0]!.unread).toBe(false);
+      expect(getCloudAgents(targetScope).tabs[0]!.info.status).toBe("idle");
+
+      // Reconnect: runtime still reports the old completed turn before receiving markAgentTabRead.
+      const client = fakeClient(true);
+      client.listAgentTabs.mockResolvedValue([tabInfo({ status: "completed", lastSeq: 5 })]);
+      await reconcileCloudAgents(targetScope, client);
+
+      expect(client.markAgentTabRead).toHaveBeenCalledWith("s-1", "t-1");
+      expect(getCloudAgents(targetScope).tabs[0]!.unread).toBe(false);
+      expect(getCloudAgents(targetScope).tabs[0]!.info.status).toBe("idle");
+
+      // A genuinely new subsequent turn after reconnect and flush still marks unread.
+      applyLiveTabs(targetScope, [tabInfo({ status: "in_progress", lastSeq: 6 })], client);
+      applyLiveTabs(targetScope, [tabInfo({ status: "completed", lastSeq: 7 })], client);
+      expect(getCloudAgents(targetScope).tabs[0]!.unread).toBe(true);
+      expect(getCloudAgents(targetScope).tabs[0]!.info.status).toBe("completed");
+    }
+  });
+
+  it("retries a failed markAgentTabRead on the next live tabs sync without flipping unread back to true", async () => {
+    applyLiveTabs(scope, [tabInfo({ status: "completed", lastSeq: 3 })]);
+    const client = fakeClient(true);
+    client.markAgentTabRead.mockRejectedValueOnce(new Error("transient_disconnect"));
+
+    await expect(markCloudAgentRead(scope, "t-1", client)).rejects.toThrow("transient_disconnect");
+    expect(getCloudAgents(scope).tabs[0]!.unread).toBe(false);
+    expect(getCloudAgents(scope).tabs[0]!.info.status).toBe("idle");
+
+    // Live notification arrives before retry succeeds: must not flip unread back on, and flushes retry.
+    let notify: ((n: { event: string; params: unknown }) => void) | null = null;
+    client.onNotification.mockImplementation((cb: (n: { event: string; params: unknown }) => void) => {
+      notify = cb;
+      return () => undefined;
+    });
+    const stop = watchLiveTabs(scope, client);
+    notify!({ event: "session.tabs", params: { tabs: [tabInfo({ status: "completed", lastSeq: 3 })] } });
+    await Promise.resolve();
+    stop();
+
+    expect(client.markAgentTabRead).toHaveBeenCalledTimes(2);
+    expect(getCloudAgents(scope).tabs[0]!.unread).toBe(false);
+    expect(getCloudAgents(scope).tabs[0]!.info.status).toBe("idle");
+  });
+
+  it("does not swallow a genuinely new turn that completed while offline before reconnect", async () => {
+    applyLiveTabs(scope, [tabInfo({ status: "completed", lastSeq: 5, lastMessageAt: "2026-11-14T10:00:00Z" })]);
+    await markCloudAgentRead(scope, "t-1", null);
+    expect(getCloudAgents(scope).tabs[0]!.unread).toBe(false);
+
+    // While offline, a second turn ran and completed with a higher lastSeq.
+    const client = fakeClient(true);
+    client.listAgentTabs.mockResolvedValue([
+      tabInfo({ status: "completed", lastSeq: 12, lastMessageAt: "2026-11-14T11:00:00Z" }),
+    ]);
+    await reconcileCloudAgents(scope, client);
+
+    expect(client.markAgentTabRead).not.toHaveBeenCalled();
+    expect(getCloudAgents(scope).tabs[0]!.unread).toBe(true);
+    expect(getCloudAgents(scope).tabs[0]!.info.status).toBe("completed");
+  });
+
+  it("drops pending reads on non-retryable RPC refusals and deduplicates concurrent in-flight markCloudAgentRead calls", async () => {
+    applyLiveTabs(scope, [tabInfo({ status: "completed", lastSeq: 4 })]);
+    const client = fakeClient(true);
+    let resolveFirst!: (value: undefined) => void;
+    client.markAgentTabRead.mockImplementationOnce(() => new Promise<undefined>((r) => { resolveFirst = r; }));
+
+    const first = markCloudAgentRead(scope, "t-1", client);
+    const second = markCloudAgentRead(scope, "t-1", client);
+    expect(client.markAgentTabRead).toHaveBeenCalledTimes(1);
+    resolveFirst(undefined);
+    await Promise.all([first, second]);
+
+    // Non-retryable permission_denied drops pendingRead so later session.tabs does not loop forever.
+    applyLiveTabs(scope, [tabInfo({ status: "completed", lastSeq: 8 })]);
+    client.markAgentTabRead.mockRejectedValueOnce(new WorkspaceRpcError("permission_denied", "view only", "session.markRead"));
+    await markCloudAgentRead(scope, "t-1", client);
+    expect(client.markAgentTabRead).toHaveBeenCalledTimes(2);
+
+    applyLiveTabs(scope, [tabInfo({ status: "idle", lastSeq: 8 })], client);
+    await Promise.resolve();
+    expect(client.markAgentTabRead).toHaveBeenCalledTimes(2);
+
+    // Also drops non-retryable error during flushPendingReads after an offline read.
+    applyLiveTabs(scope, [tabInfo({ status: "completed", lastSeq: 9 })]);
+    await markCloudAgentRead(scope, "t-1", null);
+    client.markAgentTabRead.mockRejectedValueOnce(new WorkspaceRpcError("forbidden", "forbidden", "session.markRead"));
+    client.listAgentTabs.mockResolvedValue([tabInfo({ status: "completed", lastSeq: 9 })]);
+    await syncLiveTabs(scope, client);
+    expect(client.markAgentTabRead).toHaveBeenCalledTimes(3);
+
+    // Next sync must not retry the permanently refused read.
+    client.listAgentTabs.mockResolvedValue([tabInfo({ status: "completed", lastSeq: 9 })]);
+    await syncLiveTabs(scope, client);
+    expect(client.markAgentTabRead).toHaveBeenCalledTimes(3);
+  });
+
+  it("preserves an explicit manual unread mark when attachCloudAgentTab onStatus reports completed for a viewed tab", async () => {
+    applyLiveTabs(scope, [tabInfo({ status: "in_progress", lastSeq: 2 })]);
+    const client = fakeClient(true);
+    setViewing(scope, "t-1", true);
+    let stop: (() => void) | null = null;
+    try {
+      stop = await attachCloudAgentTab(scope, "t-1", client);
+      const options = client.subscribeSession.mock.calls[0]![3] as { onStatus: (value: { status: string }) => void };
+      await markCloudAgentUnread(scope, "t-1", null);
+      expect(getCloudAgents(scope).tabs[0]!.unread).toBe(true);
+
+      options.onStatus({ status: "completed" });
+      expect(getCloudAgents(scope).tabs[0]!.unread).toBe(true);
+    } finally {
+      stop?.();
+      setViewing(scope, "t-1", false);
+    }
+  });
+
+  it("does not flip unread when applyLiveTabs or applyLiveTab reports completed for a viewed tab", () => {
+    applyLiveTabs(scope, [tabInfo({ status: "in_progress" })]);
+    setViewing(scope, "t-1", true);
+    try {
+      applyLiveTabs(scope, [tabInfo({ status: "completed" })]);
+      expect(getCloudAgents(scope).tabs[0]!.unread).toBe(false);
+
+      applyLiveTab(scope, tabInfo({ status: "in_progress" }));
+      applyLiveTab(scope, tabInfo({ status: "completed" }));
+      expect(getCloudAgents(scope).tabs[0]!.unread).toBe(false);
+    } finally {
+      setViewing(scope, "t-1", false);
+    }
+  });
+
+  it("cancels a pending offline read when the user explicitly marks the tab unread before reconnecting", async () => {
+    applyLiveTabs(scope, [tabInfo({ status: "completed" })]);
+    await markCloudAgentRead(scope, "t-1", null);
+    await markCloudAgentUnread(scope, "t-1", null);
+
+    const client = fakeClient(true);
+    client.listAgentTabs.mockResolvedValue([tabInfo({ status: "completed" })]);
+    await syncLiveTabs(scope, client);
+
+    expect(client.markAgentTabRead).not.toHaveBeenCalled();
+    expect(getCloudAgents(scope).tabs[0]!.unread).toBe(true);
   });
 });

@@ -1,35 +1,57 @@
-/*
- * Shared typography scale tokens from 3xs to 5xl with line-height, tracking
- * and a 450 "book" weight token (PRO-176), calibrated for calm workbench legibility.
- */
-
+/* Role leading stays relative to the clamped size, even at the smallest preference. */
 :root {
-  --font-weight-book: 450;
   --type-scale: 1;
 
-  --type-body: calc(0.8125rem * var(--type-scale));     /* 13px workbench UI body */
-  --type-prose: calc(0.9375rem * var(--type-scale));    /* 15px conversation prose */
-  --type-heading: calc(1.5rem * var(--type-scale));     /* 24px calm screen heading */
+  --type-title: max(0.75rem, calc(1.5rem * var(--type-scale)));
+  --type-title-leading: calc(30 / 24);
+  --type-title-weight: 600;
+  --type-title-tracking: -0.02em;
 
-  --type-3xs: calc(0.75rem * var(--type-scale));        /* 12px, the floor */
-  --type-3xs-leading: 1.35;
-  --type-3xs-tracking: 0;
+  --type-heading: max(0.75rem, calc(1rem * var(--type-scale)));
+  --type-heading-leading: calc(22 / 16);
+  --type-heading-weight: 600;
+  --type-heading-tracking: -0.01em;
 
-  --type-2xs: calc(0.75rem * var(--type-scale));        /* 12px */
-  --type-2xs-leading: 1.38;
-  --type-2xs-tracking: 0;
+  --type-body: max(0.75rem, calc(0.875rem * var(--type-scale)));
+  --type-body-leading: calc(20 / 14);
+  --type-body-weight: 400;
+  --type-body-tracking: 0em;
 
-  --type-xs: calc(0.8125rem * var(--type-scale));       /* 13px */
-  --type-xs-leading: 1.42;
-  --type-xs-tracking: 0;
+  --type-prose: max(0.75rem, calc(0.9375rem * var(--type-scale)));
+  --type-prose-leading: calc(24 / 15);
+  --type-prose-weight: 400;
+  --type-prose-tracking: 0em;
 
-  --type-sm: calc(0.875rem * var(--type-scale));        /* 14px */
-  --type-sm-leading: 1.45;
-  --type-sm-tracking: 0em;
+  --type-support: max(0.75rem, calc(0.75rem * var(--type-scale)));
+  --type-support-leading: calc(16 / 12);
+  --type-support-weight: 400;
+  --type-support-tracking: 0em;
 
-  --type-base: calc(1rem * var(--type-scale));          /* 16px */
-  --type-base-leading: 1.5;
-  --type-base-tracking: -0.005em;
+  --type-code: max(0.75rem, calc(0.8125rem * var(--type-scale)));
+  --type-code-leading: calc(20 / 13);
+  --type-code-weight: 400;
+  --type-code-tracking: 0em;
+
+  --type-dense: max(0.75rem, calc(0.8125rem * var(--type-scale)));
+  --type-dense-leading: calc(18 / 13);
+  --type-dense-weight: 400;
+  --type-dense-tracking: 0em;
+
+  --type-2xs: var(--type-support);
+  --type-2xs-leading: var(--type-support-leading);
+  --type-2xs-tracking: var(--type-support-tracking);
+
+  --type-xs: var(--type-dense);
+  --type-xs-leading: var(--type-dense-leading);
+  --type-xs-tracking: var(--type-dense-tracking);
+
+  --type-sm: var(--type-body);
+  --type-sm-leading: var(--type-body-leading);
+  --type-sm-tracking: var(--type-body-tracking);
+
+  --type-base: var(--type-heading);
+  --type-base-leading: var(--type-heading-leading);
+  --type-base-tracking: var(--type-heading-tracking);
 
   --type-lg: calc(1.125rem * var(--type-scale));        /* 18px */
   --type-lg-leading: 1.45;

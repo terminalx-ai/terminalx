@@ -129,9 +129,14 @@ struct Observer {
     failed: Mutex<Vec<String>>,
     /// What the terminal showed when a message for it was held.
     held: Mutex<Vec<String>>,
+    /// Tab status notifications emitted by SessionManager.
+    statuses: Mutex<Vec<(String, TabStatus)>>,
 }
 
 impl SessionObserver for Observer {
+    fn tab_status(&self, key: String, status: TabStatus) {
+        self.statuses.lock().unwrap().push((key, status));
+    }
     fn interrupted(&self, _key: &str) {
         self.interrupts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -442,6 +447,7 @@ impl Rig {
             turn_owner: TurnOwner::default(),
             non_local_input_rev: 0,
             stop_rev: 0,
+            stops_asked: 0,
             structured_callback_token: None,
             lent_grant_id: None,
             pending_api_error: None,
@@ -464,17 +470,20 @@ impl Rig {
             route_unsettled_told: false,
             stopping: false,
             stop_in_flight: false,
-            stopping_pid: None,
+            stopping_process: None,
+            stopping_child: None,
             background: None,
             last_background_tasks: Vec::new(),
             structured_bg_tasks: HashMap::new(),
             structured_active_subagents: HashSet::new(),
             structured_task_calls: HashMap::new(),
+            structured_seen_bg_calls: HashSet::new(),
             left_at: None,
             prepared_baseline: None,
             asker: Default::default(),
             history_reconciled: false,
             unsaved_held_event: None,
+            unsaved_told: false,
             log_path: dir.path().join("tab.jsonl"),
             me: std::sync::Weak::new(),
         }));
@@ -3562,7 +3571,7 @@ fn compaction_admission_fences_replacement_and_reconciles_lost_owner() {
     let generation = rig.rt.lock().unwrap().seq;
     let start = || CompactionObservation::ItemStarted { generation, turn_id: "turn".into(), item_id: "item".into() };
     assert!(rig.manager.publish_compaction(&token, start(), false).is_err());
-    assert!(matches!(rig.manager.publish_compaction(&token, start(), true).unwrap(), compaction::Publication::Committed(_)));
+    assert!(rig.manager.publish_compaction(&token, start(), true).unwrap().payload.is_persisted());
     let _replacement = rig.manager.bind_compaction(scope, rig.tail.clone(), 0).unwrap();
     assert!(rig.manager.publish_compaction(&token, start(), true).is_err());
     let mut rt = rig.rt.lock().unwrap();
@@ -3577,30 +3586,36 @@ fn compaction_admission_fences_replacement_and_reconciles_lost_owner() {
     assert_eq!(rt.seq, seq, "replay must not append duplicate loss");
 }
 
-fn compaction_append_failure_emits_uncertainty_and_latches_admission() {
+/// A log that is cut short, or cannot be written for a while, costs no entry about the agent's turns and condensing,
+/// and stops nothing: an agent is not to be ended for it, nor refused when it is started again.
+fn compaction_goes_on_over_a_log_that_is_cut_short_or_cannot_be_written() {
     let rig = Rig::new();
     let scope = compaction_rig_scope(&rig);
-    let token = rig.manager.bind_compaction(scope, rig.tail.clone(), 0).unwrap();
-    let rt = rig.rt.lock().unwrap();
-    let generation = rt.seq;
-    // An incomplete prior record is a deterministic append failure, not a
-    // platform-dependent permission failure or a provider request.
+    let token = rig.manager.bind_compaction(scope.clone(), rig.tail.clone(), 0).unwrap();
+    let (log, generation) = { let rt = rig.rt.lock().unwrap(); (rt.log_path.clone(), rt.seq) };
+    let completion = |item: &str| CompactionObservation::ItemCompleted { generation, turn_id: "turn".into(), item_id: item.into() };
+    let completed = |log: &std::path::Path| store::read_lines::<AgentEvent>(log).unwrap().into_iter().filter_map(|event| match event.payload {
+        Payload::ContextCompactionLifecycle { evidence: CompactionEvidence { observation: CompactionObservation::ItemCompleted { item_id, .. }, .. }, .. } => Some(item_id),
+        _ => None,
+    }).collect::<Vec<_>>();
+
+    // The power went in the middle of a character.
     use std::io::Write;
-    std::fs::OpenOptions::new().append(true).open(&rt.log_path).unwrap().write_all(b"{").unwrap();
-    let before = std::fs::read(&rt.log_path).unwrap();
-    drop(rt);
-    let completion = || CompactionObservation::ItemCompleted { generation, turn_id: "turn".into(), item_id: "item".into() };
-    match rig.manager.publish_compaction(&token, completion(), false).unwrap() {
-        compaction::Publication::Uncertain(event) => {
-            assert!(!event.payload.is_persisted());
-            assert!(matches!(event.payload, Payload::ContextCompactionLifecycle {
-                evidence: CompactionEvidence { observation: CompactionObservation::ContinuityLost { .. }, .. }, persisted: false, ..
-            }));
-        }
-        _ => panic!("append failure must not advertise completion"),
-    }
-    assert!(rig.manager.publish_compaction(&token, completion(), false).is_err());
-    assert_eq!(std::fs::read(&rig.rt.lock().unwrap().log_path).unwrap(), before);
+    std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(b"{\"text\":\"\xc3").unwrap();
+    rig.manager.publish_compaction(&token, completion("after a cut"), false).unwrap();
+    assert_eq!(completed(&log), ["after a cut"]);
+
+    let aside = log.with_extension("aside");
+    std::fs::rename(&log, &aside).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    rig.manager.publish_compaction(&token, completion("on a full disk"), false).unwrap();
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&aside, &log).unwrap();
+    assert_eq!(completed(&log), ["after a cut", "on a full disk"]);
+    // An agent that starts again meanwhile reads it all, and is not refused.
+    rig.manager.bind_compaction(scope, rig.tail.clone(), 0).unwrap();
+    store::unsaved::save_log(&log).unwrap();
+    assert_eq!(completed(&log), ["after a cut", "on a full disk"], "once each");
 }
 
 fn compaction_reconciliation_preserves_old_provider_after_conversation_switch() {
@@ -3613,7 +3628,7 @@ fn compaction_reconciliation_preserves_old_provider_after_conversation_switch() 
     let start = || CompactionObservation::ItemStarted {
         generation: token.generation(), turn_id: "turn".into(), item_id: "item".into(),
     };
-    assert!(matches!(rig.manager.publish_compaction(&token, start(), true).unwrap(), compaction::Publication::Committed(_)));
+    assert!(rig.manager.publish_compaction(&token, start(), true).unwrap().payload.is_persisted());
     index::update_tab(SESSION, TAB, |tab| {
         tab.harness = "codex".into();
         tab.provider_session_id = Some("thread-B".into());
@@ -5277,7 +5292,7 @@ fn session_watch_batch_10() {
     message_timestamps_preserve_source_and_first_stream_chunk_on_disk();
     transcript_message_timestamps_survive_tailing();
     compaction_admission_fences_replacement_and_reconciles_lost_owner();
-    compaction_append_failure_emits_uncertainty_and_latches_admission();
+    compaction_goes_on_over_a_log_that_is_cut_short_or_cannot_be_written();
     compaction_reconciliation_preserves_old_provider_after_conversation_switch();
     wait_tells_a_permission_ask_from_an_agent_that_stopped_on_an_error();
     the_observer_hears_the_readers_prompts_and_answers_and_not_the_clis_own_turns();
@@ -8015,6 +8030,36 @@ fn send_structured_stdio_mid_turn_steering_stays_in_turn_with_prompt_absorbed() 
 }
 
 #[test]
+fn the_row_of_one_session_is_told_by_those_on_its_branch_and_copies_no_others() {
+    let rig = Rig::of(CliKind::Claude, "");
+    let cwd = rig._dir.path().to_string_lossy().into_owned();
+    let on = |id: &str, branch: &str, created: &str, archived: bool| -> index::SessionEntry { serde_json::from_value(json!({
+        "id": id, "projectPath": cwd, "cwd": cwd, "title": id, "branch": branch, "archived": archived, "created": created, "modified": created, "tabs": [],
+    })).unwrap() };
+    let mut sessions = vec![
+        on("older", "topic", "2026-01-01T00:00:00Z", false),
+        on("newer", "topic", "2026-02-01T00:00:00Z", false),
+        on("archived", "topic", "2026-03-01T00:00:00Z", true),
+    ];
+    sessions.extend((0..20).map(|n| on(&format!("other-{n}"), &format!("other-{n}"), "2026-01-01T00:00:00Z", false)));
+    index::save(&sessions).unwrap();
+    for id in ["older", "newer", "archived"] {
+        let asked: Vec<_> = sessions.iter().filter(|session| session.id == id).cloned().collect();
+        let among_all = rig.manager.row_statuses_among(&asked, &sessions);
+        index::TEST_COPIES.with(|copies| copies.set(0));
+        assert_eq!(rig.manager.row_statuses_of(&[id.to_string()]).unwrap(), among_all, "{id}");
+        assert!(index::TEST_COPIES.with(std::cell::Cell::get) <= 3, "{id}");
+        assert_eq!(among_all[id]["sharedBranch"], id != "newer", "{id}");
+    }
+    // Every session at once, as a phone and a paired device list them.
+    let mut listed = sessions.clone();
+    rig.manager.annotate_all_row_statuses(&mut listed);
+    let mut among = sessions.clone();
+    rig.manager.annotate_row_statuses_among(&mut among, &sessions);
+    assert_eq!(listed, among);
+}
+
+#[test]
 fn row_status_keeps_completed_tab_running_while_subagents_or_swarm_workers_are_active() {
     let rig = Rig::of(CliKind::Claude, "");
     let cwd = rig._dir.path().to_string_lossy().into_owned();
@@ -9173,4 +9218,268 @@ fn the_quick_scan_and_the_whole_log_agree_on_a_lost_connection_that_was_taken_do
         assert_eq!(recovery::from_history(&whole), expected, "case {at}, the whole log");
         assert_eq!(recovery::from_history(&super::scan_reconciliation_events(&path).unwrap().1), expected, "case {at}, the scan");
     }
+}
+
+#[test]
+fn stopping_a_cold_completed_tab_clears_persisted_unread_status() {
+    let rig = Rig::in_mode(CliKind::Claude, "auto");
+    index::update_tab(SESSION, TAB, |tab| {
+        tab.status = TabStatus::Completed;
+        Ok(())
+    })
+    .unwrap();
+    // Drop the warm runtime so stop() must cold-load TabRuntime from sessions.json.
+    rig.manager.tabs.lock().unwrap().remove(&key_of(SESSION, TAB));
+
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert_eq!(rig.tab().status, TabStatus::Idle, "persisted Completed status must clear to Idle on stop");
+    let loaded = rig.manager.tabs.lock().unwrap().get(&key_of(SESSION, TAB)).cloned().unwrap();
+    assert_eq!(loaded.lock().unwrap().status, TabStatus::Idle);
+}
+
+#[test]
+fn structured_aborted_turn_and_idle_provider_exit_stay_idle() {
+    use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
+    let (rig, engine) = Rig::chatting("opus");
+    let streamed = Mutex::new(String::new());
+    let hear = |event: StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+
+    // An aborted structured turn settles to Idle rather than Completed (unread).
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    hear(StructuredEvent::TurnCompleted {
+        turn_id: Some("t1".into()),
+        status: StructuredTurnStatus::Interrupted,
+        final_text: None,
+        usage: None,
+    });
+    assert_eq!(rig.status(), TabStatus::Idle);
+    assert_eq!(rig.tab().status, TabStatus::Idle);
+
+    // Once the tab is already Idle with no open turn, a later provider exit must
+    // not flip it back to Completed (unread).
+    hear(StructuredEvent::ProviderExited { code: Some(1), stderr: "eof".into() });
+    assert_eq!(rig.status(), TabStatus::Idle);
+    assert_eq!(rig.tab().status, TabStatus::Idle);
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn hook_opened_turns_close_on_stop_and_late_post_tool_use_does_not_reopen_them() {
+    for opener in ["UserPromptSubmit", "PreToolUse"] {
+        let rig = Rig::new();
+        assert!(!rig.turn_open());
+        match opener {
+            "UserPromptSubmit" => rig.hook("UserPromptSubmit", json!({ "prompt": "check status" })),
+            _ => rig.hook("PreToolUse", json!({ "tool_name": "Bash", "tool_input": { "command": "ls" } })),
+        }
+        assert!(rig.turn_open(), "{opener} should open a turn");
+        assert_eq!(rig.status(), TabStatus::InProgress, "{opener}");
+
+        // The Stop hook must be able to take the TurnTail latch and close the turn.
+        rig.hook("Stop", json!({ "last_assistant_message": "All done." }));
+        assert!(!rig.turn_open(), "{opener}: Stop must close the hook-opened turn");
+        assert_eq!(rig.status(), TabStatus::Completed, "{opener}");
+        assert_eq!(rig.observer.completed.lock().unwrap().len(), 1, "{opener}");
+
+        // A late PostToolUse after Stop must not reopen the closed turn or flip back to InProgress.
+        rig.hook("PostToolUse", json!({ "tool_name": "Bash" }));
+        assert!(!rig.turn_open(), "{opener}: late PostToolUse must not reopen turn");
+        assert_eq!(rig.status(), TabStatus::Completed, "{opener}: late PostToolUse must not restore InProgress");
+    }
+}
+
+#[test]
+fn transcript_turn_completed_in_pump_notifies_automation_observer() {
+    let rig = Rig::working(CliKind::Claude);
+    // Append an assistant reply followed by Claude's transcript abort/completion boundary
+    // so pump() closes the open turn before any Stop hook arrives.
+    rig.append(&format!(
+        "{}\n",
+        json!({
+            "type": "assistant",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Finished from transcript." }] }
+        })
+    ));
+    rig.append(&format!(
+        "{}\n",
+        json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{ "type": "text", "text": "[Request interrupted by user]" }] }
+        })
+    ));
+    assert!(!rig.turn_open(), "transcript TurnCompleted closes the open turn");
+    assert_eq!(
+        *rig.observer.failed.lock().unwrap(),
+        vec!["The automation turn was interrupted.".to_string()],
+        "pump() closing an open turn must notify the automation observer"
+    );
+    // A subsequent Stop hook must not notify a second time.
+    rig.hook("Stop", json!({ "last_assistant_message": "Finished from transcript." }));
+    assert!(rig.observer.completed.lock().unwrap().is_empty());
+    assert_eq!(rig.observer.failed.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn duplicate_structured_tool_use_does_not_reinsert_completed_background_task_and_stop_clears_provisional_tasks() {
+    use crate::structured_chat::provider::{StructuredEvent, ToolCallStatus};
+    let (rig, engine) = Rig::chatting("opus");
+    let streamed = Mutex::new(String::new());
+    let hear = |event: StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+
+    let bg_tool = StructuredEvent::ToolUse {
+        call_id: "toolu_bg_1".into(),
+        name: "Bash".into(),
+        input: json!({ "command": "sleep 5", "run_in_background": true }),
+        status: ToolCallStatus::Running,
+    };
+    hear(bg_tool.clone());
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks.len(), 1);
+    assert_eq!(rig.rt.lock().unwrap().last_background_tasks.len(), 1);
+
+    // Promote and complete the background task via BackgroundTask events.
+    hear(StructuredEvent::BackgroundTask {
+        task_id: "task_1".into(),
+        tool_use_id: Some("toolu_bg_1".into()),
+        running: true,
+        label: Some("sleep 5".into()),
+        output_file: None,
+    });
+    hear(StructuredEvent::BackgroundTask {
+        task_id: "task_1".into(),
+        tool_use_id: Some("toolu_bg_1".into()),
+        running: false,
+        label: Some("sleep 5".into()),
+        output_file: None,
+    });
+    assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
+    assert!(rig.rt.lock().unwrap().last_background_tasks.is_empty());
+
+    // A duplicate ToolUse with the same call_id must not re-insert the completed task.
+    hear(bg_tool);
+    assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
+    assert!(rig.rt.lock().unwrap().last_background_tasks.is_empty());
+
+    // A fresh provisional background task is cleared cleanly on stop().
+    hear(StructuredEvent::ToolUse {
+        call_id: "toolu_bg_2".into(),
+        name: "Monitor".into(),
+        input: json!({ "description": "Watch build" }),
+        status: ToolCallStatus::Running,
+    });
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks.len(), 1);
+    assert_eq!(rig.rt.lock().unwrap().last_background_tasks.len(), 1);
+
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
+    assert!(rig.rt.lock().unwrap().last_background_tasks.is_empty());
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn clearing_deferred_status_reconciles_stale_in_progress_on_cold_and_warm_tabs() {
+    // 1. A cold tab already loaded into self.tabs (rt.status == Idle in memory,
+    //    stale TabStatus::InProgress on disk) must still clear disk to Completed.
+    let rig = Rig::in_mode(CliKind::Claude, "auto");
+    index::update_tab(SESSION, TAB, |tab| {
+        tab.status = TabStatus::InProgress;
+        Ok(())
+    })
+    .unwrap();
+    rig.manager.tabs.lock().unwrap().remove(&key_of(SESSION, TAB));
+    let loaded = rig.manager.runtime(SESSION, TAB).unwrap();
+    assert_eq!(loaded.lock().unwrap().status, TabStatus::Idle, "cold runtime starts Idle for stale InProgress");
+    assert_eq!(rig.tab().status, TabStatus::InProgress, "disk still holds stale InProgress before reconciliation");
+
+    rig.observer.statuses.lock().unwrap().clear();
+    rig.manager.automation_deferred_status(SESSION, TAB, false);
+    assert_eq!(rig.tab().status, TabStatus::Completed, "warm branch must clear stale disk InProgress");
+    assert_eq!(loaded.lock().unwrap().status, TabStatus::Completed);
+    assert_eq!(
+        *rig.observer.statuses.lock().unwrap(),
+        vec![(key_of(SESSION, TAB), TabStatus::Completed)],
+        "clearing stale InProgress emits tab_status once"
+    );
+
+    // 2. Cold branch (not in self.tabs) emits only when status actually changed on disk.
+    rig.manager.tabs.lock().unwrap().remove(&key_of(SESSION, TAB));
+    rig.observer.statuses.lock().unwrap().clear();
+    rig.manager.automation_deferred_status(SESSION, TAB, false);
+    assert!(
+        rig.observer.statuses.lock().unwrap().is_empty(),
+        "already-Completed cold tab must not emit a redundant tab_status"
+    );
+
+    index::update_tab(SESSION, TAB, |tab| {
+        tab.status = TabStatus::InProgress;
+        Ok(())
+    })
+    .unwrap();
+    rig.manager.automation_deferred_status(SESSION, TAB, false);
+    assert_eq!(rig.tab().status, TabStatus::Completed);
+    assert_eq!(
+        *rig.observer.statuses.lock().unwrap(),
+        vec![(key_of(SESSION, TAB), TabStatus::Completed)]
+    );
+}
+
+/// A headless agent the host no longer lists is ended through the process the
+/// tab holds, also by a Stop after one that could not confirm its exit.
+#[cfg(windows)]
+#[test]
+fn stop_ends_a_headless_agent_through_the_process_it_holds() {
+    struct Quiet;
+    impl crate::harness::host::Sink for Quiet {
+        fn stdout_line(&self, _: String) {}
+        fn stderr_line(&self, _: String) {}
+        fn exited(&self, _: u32, _: Option<i32>) {}
+    }
+    for retried in [false, true] {
+        let rig = Rig::new();
+        let args = ["/d", "/c", "ping -n 60 127.0.0.1"].map(String::from);
+        let child = rig.manager.host.spawn("another tab", crate::harness::host::SpawnSpec {
+            program: std::path::Path::new("cmd.exe"), args: &args, cwd: rig._dir.path(), env: &[], unset: &[],
+        }, Arc::new(Quiet)).unwrap();
+        let pid = child.pid;
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.engine = Engine::None;
+            if retried {
+                rt.stopping = true;
+                rt.stopping_process = Awaited::of(pid);
+                rt.stopping_child = Some(child);
+            } else {
+                rt.child_pid = Some(pid);
+                rt.child = Some(child);
+            }
+        }
+        rig.manager.stop(SESSION, TAB).unwrap();
+        assert!(!crate::harness::host::is_alive(pid));
+        let rt = rig.rt.lock().unwrap();
+        assert!(rt.stopping_process.is_none() && rt.stopping_child.is_none() && !rt.stopping);
+    }
+}
+
+/// Of this one only the number is left, and Windows may have given that to a
+/// program with unsaved work: it is not ended, and Stop says it is not sure.
+#[cfg(windows)]
+#[test]
+fn stop_leaves_a_process_alone_of_which_it_has_only_the_number() {
+    let rig = Rig::new();
+    let mut other = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.stopping_process = Awaited::of(other.id());
+    }
+    let stopped = rig.manager.stop(SESSION, TAB);
+    assert!(stopped.as_ref().is_err_and(|error| error.to_string().contains("could not be confirmed")), "{stopped:?}");
+    assert!(other.try_wait().unwrap().is_none(), "another program was ended");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    // With nobody left by that number, Stop is through.
+    rig.manager.stop(SESSION, TAB).unwrap();
 }

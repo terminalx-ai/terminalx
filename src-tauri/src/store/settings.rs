@@ -1425,7 +1425,10 @@ pub struct ExperimentalSettings {
     pub native_codex: bool,
     /// The session header shows the session's estimated cost, with its
     /// tokens by model in a popover (PRO-273). The totals are recorded and
-    /// `terminalx sessions usage` answers either way.
+    /// `terminalx sessions usage` answers either way. On unless turned off:
+    /// files from when it was off for everybody say `sessionCost: false`
+    /// without anybody having chosen it, so the choice has a name of its own.
+    #[serde(rename = "showSessionCost")]
     pub session_cost: bool,
     /// Show orchestration runs in the app (PRO-274): a session's Run view,
     /// with the plan to approve, and Settings → Runs. Temporarily
@@ -1439,16 +1442,6 @@ pub struct ExperimentalSettings {
     /// gets the Local VM's tools while it runs, as before, and a choice kept
     /// from while it was on is not read. `terminalx vm` works either way.
     pub local_vm_tasks: bool,
-    /// Offer OpenCode again (PRO-157): in Settings → Agents with its
-    /// providers and models, in the agent pickers and in the model picker.
-    /// Off, it stays hidden as `harness::HIDDEN_HARNESSES` has it, and a tab
-    /// already on it still runs.
-    pub opencode: bool,
-    /// Offer Cursor's agent (`cursor-agent`) again: in Settings → Agents, the
-    /// agent pickers and the model picker. Off, it stays hidden as
-    /// `harness::HIDDEN_HARNESSES` has it, and a tab already on it still runs.
-    /// TerminalX does not install it; the person installs and signs in.
-    pub cursor: bool,
     /// Agents the person adds in Settings → Agents that speak ACP, each run
     /// from a program they choose and approve. Off, none is offered and a tab
     /// on one does not start.
@@ -1512,11 +1505,9 @@ impl Default for ExperimentalSettings {
     fn default() -> Self {
         Self {
             native_codex: false,
-            session_cost: false,
+            session_cost: true,
             orchestrator_runs: false,
             local_vm_tasks: false,
-            opencode: false,
-            cursor: false,
             custom_agents: false,
             // Jira is enabled by default for full read/write ticket support.
             jira: true,
@@ -1602,11 +1593,21 @@ pub struct MergedCleanupSettings {
     /// workspace, if later) and the removal.
     #[serde(deserialize_with = "grace_minutes")]
     pub grace_minutes: u32,
+    /// Also remove clean, inactive managed worktrees with no pull request
+    /// whose HEAD is already an ancestor of the remote default branch.
+    pub clean_stale_no_pr: bool,
+    /// Hours an unarchived no-PR zero-diff worktree must sit idle before
+    /// automatic removal.
+    #[serde(deserialize_with = "stale_grace_hours")]
+    pub stale_grace_hours: u32,
 }
 
 /// The grace periods the settings control offers.
 pub const GRACE_MINUTES: [u32; 4] = [5, 10, 30, 60];
 const DEFAULT_GRACE_MINUTES: u32 = 10;
+/// The idle windows offered for no-PR zero-diff worktrees, in hours.
+pub const STALE_GRACE_HOURS: [u32; 5] = [1, 6, 24, 72, 168];
+const DEFAULT_STALE_GRACE_HOURS: u32 = 24;
 
 /// A hand-edited or damaged value falls back to the default rather than
 /// removing a workspace sooner than anyone chose.
@@ -1615,9 +1616,21 @@ fn grace_minutes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::resu
     Ok(minutes.filter(|value| GRACE_MINUTES.contains(value)).unwrap_or(DEFAULT_GRACE_MINUTES))
 }
 
+fn stale_grace_hours<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u32, D::Error> {
+    let hours = serde_json::Value::deserialize(deserializer)?.as_u64().and_then(|value| u32::try_from(value).ok());
+    Ok(hours.filter(|value| STALE_GRACE_HOURS.contains(value)).unwrap_or(DEFAULT_STALE_GRACE_HOURS))
+}
+
 impl Default for MergedCleanupSettings {
     fn default() -> Self {
-        Self { enabled: false, projects: Default::default(), delete_conversations: false, grace_minutes: DEFAULT_GRACE_MINUTES }
+        Self {
+            enabled: false,
+            projects: Default::default(),
+            delete_conversations: false,
+            grace_minutes: DEFAULT_GRACE_MINUTES,
+            clean_stale_no_pr: true,
+            stale_grace_hours: DEFAULT_STALE_GRACE_HOURS,
+        }
     }
 }
 
@@ -1862,6 +1875,12 @@ pub fn load_arc() -> std::sync::Arc<Settings> {
     file::load_arc()
 }
 
+/// Zero-clone access to `<root>/settings.json`, scoped to an explicit data directory.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub(crate) fn load_arc_in(root: &std::path::Path) -> std::sync::Arc<Settings> {
+    file::load_arc_in(root)
+}
+
 /// Fresh side-effect-free disk-backed check of `experimental.portfolio` under `settings.lock`.
 pub(crate) fn portfolio_enabled_fresh() -> Result<bool> {
     file::portfolio_enabled_fresh()
@@ -1967,7 +1986,7 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":true,"gitlab":false,"bots":crate::bots::SUPPORTED,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false,"worktreeFromRemoteMain":true,"antigravityClaudeGptLimits":false,"portfolio":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"showSessionCost":true,"orchestratorRuns":false,"localVmTasks":false,"customAgents":false,"jira":true,"gitlab":false,"bots":crate::bots::SUPPORTED,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false,"worktreeFromRemoteMain":true,"antigravityClaudeGptLimits":false,"portfolio":false}));
         assert!(!legacy.experimental.portfolio, "portfolio starts off by default");
         let portfolio_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"portfolio":true}})).unwrap();
         assert!(portfolio_on.experimental.portfolio && !portfolio_on.experimental.native_codex);
@@ -1995,18 +2014,19 @@ mod tests {
         assert!(!bots_off.experimental.bots);
         let bots: Settings = serde_json::from_value(serde_json::json!({"experimental":{"bots":true}})).unwrap();
         assert!(bots.experimental.bots && !bots.experimental.orchestrator_runs && !bots.experimental.native_codex);
-        assert!(!legacy.experimental.session_cost);
-        let cost: Settings = serde_json::from_value(serde_json::json!({"experimental":{"sessionCost":true}})).unwrap();
-        assert!(cost.experimental.session_cost && !cost.experimental.native_codex);
+        assert!(legacy.experimental.session_cost, "the cost of a session shows unless turned off");
+        // Written down for everybody while it was off by default: nobody's choice.
+        let before: Settings = serde_json::from_value(serde_json::json!({"experimental":{"sessionCost":false,"opencode":true,"cursor":false}})).unwrap();
+        assert!(before.experimental.session_cost && !before.experimental.native_codex);
+        let off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"showSessionCost":false}})).unwrap();
+        assert!(!off.experimental.session_cost);
+        assert_eq!(serde_json::to_value(&off).unwrap()["experimental"]["showSessionCost"], serde_json::json!(false));
         assert!(!legacy.experimental.orchestrator_runs);
         let runs: Settings = serde_json::from_value(serde_json::json!({"experimental":{"orchestratorRuns":true}})).unwrap();
         assert!(!runs.experimental.orchestrator_runs && !runs.experimental.native_codex, "orchestratorRuns is forced off even when previously saved true");
         let mut forced = runs.experimental.clone();
         forced.orchestrator_runs = true;
         assert!(!forced.supported_only().orchestrator_runs, "supported_only also forces orchestratorRuns off");
-        assert!(!legacy.experimental.session_cost);
-        let cost: Settings = serde_json::from_value(serde_json::json!({"experimental":{"sessionCost":true}})).unwrap();
-        assert!(cost.experimental.session_cost && !cost.experimental.native_codex && !cost.experimental.orchestrator_runs);
         assert!(!legacy.experimental.local_vm_tasks);
         let vms: Settings = serde_json::from_value(serde_json::json!({"experimental":{"localVmTasks":true}})).unwrap();
         assert!(vms.experimental.local_vm_tasks && !vms.experimental.orchestrator_runs);
@@ -2217,6 +2237,8 @@ mod tests {
         assert_eq!(older.merged_cleanup, MergedCleanupSettings::default());
         assert!(!older.merged_cleanup.enabled && !older.merged_cleanup.delete_conversations);
         assert_eq!(older.merged_cleanup.grace_minutes, 10);
+        assert!(older.merged_cleanup.clean_stale_no_pr);
+        assert_eq!(older.merged_cleanup.stale_grace_hours, 24);
         assert!(!older.merged_cleanup.enabled_for("/repos/app"));
 
         let chosen: Settings = serde_json::from_str(r#"{"mergedCleanup":{"enabled":true,"projects":{"/repos/kept":false},"graceMinutes":30}}"#).unwrap();

@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { lazy, Suspense, useMemo, useState } from "react";
 import {
   Alert,
@@ -949,9 +950,9 @@ const styles = StyleSheet.create({
   },
   titles: { flex: 1, gap: 2 },
   nameLine: { fontSize: 16, fontWeight: "600" },
-  roleInline: { fontSize: 13, fontWeight: "400" },
+  roleInline: { ...typography.body, fontWeight: "400" },
   subLine: { flexDirection: "row", alignItems: "center", gap: 5 },
-  sessionMeta: { flexShrink: 1, fontSize: 12 },
+  sessionMeta: { flexShrink: 1, ...typography.support },
   spendMeta: {
     fontSize: 12,
     fontFamily: MONO_FONT,
@@ -962,9 +963,9 @@ const styles = StyleSheet.create({
   sectionStack: { gap: 12 },
   needsYouStack: { gap: 8 },
   paused: { padding: 14, gap: 8 },
-  pausedText: { fontSize: 15, lineHeight: 20 },
+  pausedText: { ...typography.body },
   resumeLink: { alignSelf: "flex-start", minHeight: 40, justifyContent: "center" },
-  link: { fontSize: 15, fontWeight: "600" },
+  link: { ...typography.body, fontWeight: "600" },
   sessionPills: { flexDirection: "row", gap: 8, paddingVertical: 2 },
   sessionPill: {
     flexDirection: "row",
@@ -976,7 +977,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     maxWidth: 190,
   },
-  sessionPillText: { fontSize: 13 },
+  sessionPillText: { ...typography.body },
   teaserBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -986,10 +987,10 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
   },
-  teaserText: { flex: 1, fontSize: 13, fontWeight: "600" },
-  teaserAction: { fontSize: 13, fontWeight: "600" },
-  feedbackText: { fontSize: 13, fontWeight: "500", textAlign: "center" },
-  error: { fontSize: 13, textAlign: "center" },
+  teaserText: { flex: 1, ...typography.body, fontWeight: "600" },
+  teaserAction: { ...typography.body, fontWeight: "600" },
+  feedbackText: { ...typography.body, fontWeight: "500", textAlign: "center" },
+  error: { ...typography.body, textAlign: "center" },
   composerDock: {
     paddingHorizontal: 14,
     paddingTop: 10,

@@ -153,24 +153,24 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                 const value = Number(event.target.value);
                 if (!Number.isNaN(value)) void commitScrollback(value);
               }}
-              className="tx-field h-8 w-16 rounded-[10px] px-2 text-right font-mono text-xs tabular-nums text-foreground outline-none"
+              className="tx-field h-8 w-16 rounded-lg px-2 text-right font-mono text-code tabular-nums text-foreground outline-none"
             />
-            <span className="text-xs text-muted-foreground">MB</span>
+            <span className="text-support text-muted-foreground">MB</span>
           </div>
         }
       />
       {scrollbackError && (
-        <p role="alert" className={inCard ? "px-4 py-2.5 text-xs text-destructive" : "-mt-2 mb-2 text-xs text-destructive"}>
+        <p role="alert" className={inCard ? "px-4 py-2.5 text-body text-destructive" : "-mt-2 mb-2 text-body text-destructive"}>
           {scrollbackError}
         </p>
       )}
 
       <RegisteredSetting setting="advanced.newTabPresets">
-        <div className={inCard ? "px-4 py-3.5" : "border-b border-hairline py-3.5"} data-testid="new-tab-presets-editor">
+        <div className={inCard ? "px-4 py-2" : "border-b border-hairline py-2"} data-testid="new-tab-presets-editor">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <div className={inCard ? "text-sm font-medium text-foreground" : "text-xs font-medium text-foreground"}>Saved commands</div>
-              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              <div className={inCard ? "text-body font-medium text-foreground" : "text-body font-medium text-foreground"}>Saved commands</div>
+              <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
                 Offered under Presets in the + menu. Each opens in a new terminal tab.
               </p>
             </div>
@@ -194,10 +194,10 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
           {prefs.newTabPresets.length > 0 ? (
             <ul aria-label="Saved new tab presets" className="mt-3 flex flex-col divide-y divide-hairline border-t border-hairline">
               {prefs.newTabPresets.map((preset) => (
-                <li key={preset.id} className="flex items-center justify-between gap-2 py-2 text-xs">
+                <li key={preset.id} className="flex items-center justify-between gap-2 py-2 text-body">
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium text-foreground">{preset.name}</div>
-                    <div className="truncate font-mono text-xs text-muted-foreground">{preset.command}</div>
+                    <div className="truncate font-mono text-code text-muted-foreground">{preset.command}</div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     <Button
@@ -225,7 +225,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
           ) : null}
 
           {(adding || editingId) && (
-            <div className="mt-3 flex flex-col gap-2 border-t border-hairline pt-3 text-xs">
+            <div className="mt-3 flex flex-col gap-2 border-t border-hairline pt-3 text-body">
               <div className="grid gap-2 sm:grid-cols-2">
                 <label className="flex flex-col gap-1">
                   <span className="font-medium text-foreground">Name</span>
@@ -236,7 +236,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                     maxLength={80}
                     onChange={(event) => setDraftName(event.target.value)}
                     placeholder="e.g. Tail logs"
-                    className="tx-field h-8 rounded-[10px] px-3 text-xs text-foreground outline-none"
+                    className="tx-field h-8 rounded-lg px-3 text-body text-foreground outline-none"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
@@ -255,12 +255,12 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                     }}
                     placeholder="e.g. pnpm dev"
                     spellCheck={false}
-                    className="tx-field h-8 rounded-[10px] px-3 font-mono text-xs text-foreground outline-none"
+                    className="tx-field h-8 rounded-lg px-3 font-mono text-code text-foreground outline-none"
                   />
                 </label>
               </div>
               {presetError && (
-                <p role="alert" className="text-xs text-destructive">
+                <p role="alert" className="text-body text-destructive">
                   {presetError}
                 </p>
               )}

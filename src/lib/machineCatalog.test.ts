@@ -210,6 +210,27 @@ describe("machine catalog", () => {
     expect(catalog.machineSessionStatus(s1)).toBe("completed");
   });
 
+  it("carries waitingOn from live pending permissions and does not let stale cached agent state override live sessions", async () => {
+    const mini = new FakeMachine();
+    mini.projects = [project("P1", "terminalx")];
+    mini.sessions = [session("s1", "P1", "Ask on SSH")];
+    mini.tabs = [tab("s1", "waiting", { pendingPermissions: [{ requestId: "r1", toolName: "ExitPlanMode", input: {}, options: [] }] })];
+    catalog.getMachineCatalog();
+    hold({ m1: mini });
+    mini.connect();
+    await flush();
+
+    expect(catalog.allMachineSessions()[0].tabs[0]).toMatchObject({ status: "waiting", waitingOn: "ExitPlanMode" });
+
+    // If the agents snapshot drops back to cache while the machine's live session list reports in_progress,
+    // the fresh live session status wins instead of keeping a stale cached waiting status.
+    agents.markCloudAgentsOffline(catalog.machineAgentScope("m1"));
+    mini.notify("session.sessions", {
+      sessions: [session("s1", "P1", "Ask on SSH", { tabs: [{ id: "s1-tab", harness: "claude", model: "opus", permissionMode: "default", status: "in_progress", created: "2026-11-14T10:00:00Z", modified: "2026-11-14T10:00:00Z" }] })],
+    });
+    expect(catalog.allMachineSessions()[0].tabs[0]).toMatchObject({ status: "in_progress", waitingOn: null });
+  });
+
   it("keeps a machine that cannot be reached with its last known sessions, across a relaunch", async () => {
     const mini = new FakeMachine();
     mini.projects = [project("P1", "terminalx")];

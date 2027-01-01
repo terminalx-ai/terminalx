@@ -1,3 +1,4 @@
+import { useMinute } from "@/lib/statusTime";
 import { useMemo, useState } from "react";
 import { X } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -44,6 +45,7 @@ const WORTH_FILTERING = 5;
 
 /** One workstream: who waits for me, how far is it, what runs in it, and only then how it is led. */
 export function WorkstreamDetailView({ workstream, allSessions, onBack, onRefresh }: { workstream: WorkstreamRowViewModel; allSessions: UnifiedPortfolioSession[]; onBack: () => void; onRefresh: () => void }) {
+  useMinute();
   const [filter, setFilter] = useState<MilestoneFilter>("all");
   const [allThreads, setAllThreads] = useState(false);
   const [choosing, setChoosing] = useState(false);
@@ -118,10 +120,10 @@ export function WorkstreamDetailView({ workstream, allSessions, onBack, onRefres
             />
           )}
         >
-          <p className="mt-1 max-w-[70ch] text-sm text-foreground">{workstream.finishLine || "Nobody has written down what done means here yet."}</p>
+          <p className="mt-1 max-w-[70ch] text-body text-foreground">{workstream.finishLine || "Nobody has written down what done means here yet."}</p>
           {progress && (
             <div className="mt-3 max-w-md">
-              <p className="text-xs text-muted-foreground">{progress}</p>
+              <p className="text-support text-muted-foreground">{progress}</p>
               {workstream.totalMilestones > 0 && <div aria-hidden className="mt-1.5 h-1 overflow-hidden rounded-full bg-(--control)"><div className="h-full rounded-full bg-foreground" style={{ width: `${done}%` }} /></div>}
             </div>
           )}
@@ -148,7 +150,7 @@ export function WorkstreamDetailView({ workstream, allSessions, onBack, onRefres
             data-testid="workstream-threads-strip"
             actions={finished.length > 0 && <Button variant="ghost" size="sm" busy={busy === "archive"} onClick={() => void act("archive", () => archiveFinishedWorkstreamThreads(finished))}>Archive {finished.length} finished</Button>}
           >
-            {quiet.length === 0 ? <p className="text-sm text-muted-foreground">No other open sessions. Drag one onto the workstream in the sidebar to add it.</p> : (
+            {quiet.length === 0 ? <p className="text-body text-muted-foreground">No other open sessions. Drag one onto the workstream in the sidebar to add it.</p> : (
               <Rows label="Sessions">
                 {(allThreads || quiet.length <= SHOWN + 1 ? quiet : quiet.slice(0, SHOWN)).map((thread) => (
                   <Row
@@ -169,14 +171,14 @@ export function WorkstreamDetailView({ workstream, allSessions, onBack, onRefres
         <Section title="Led by" actions={!choosing && workstream.managers.length > 0 && <Button variant="ghost" size="sm" onClick={() => setChoosing(true)}>Add a manager</Button>}>
           {choosing && (
             <div className="tx-unfold mb-3 flex flex-wrap items-center gap-2">
-              {candidates.length === 0 ? <span className="text-sm text-muted-foreground">There is no open session on this computer to choose.</span> : (
+              {candidates.length === 0 ? <span className="text-body text-muted-foreground">There is no open session on this computer to choose.</span> : (
                 <OnyxSelect aria-label="Choose manager thread" value="" disabled={busy === "manager"} onValueChange={(id) => id && void act("manager", async () => { await addWorkstreamManager(workstream.id, id); setChoosing(false); })}
                   options={[{ value: "", label: "Choose a session" }, ...candidates.map((session) => ({ value: session.id, label: session.title }))]} />
               )}
               <Button variant="ghost" size="sm" onClick={() => setChoosing(false)}>Cancel</Button>
             </div>
           )}
-          {workstream.managers.length === 0 ? !choosing && <p className="text-sm text-muted-foreground">Nobody yet. A manager is a session that keeps the goal, the milestones and the other sessions in order.</p> : (
+          {workstream.managers.length === 0 ? !choosing && <p className="text-body text-muted-foreground">Nobody yet. A manager is a session that keeps the goal, the milestones and the other sessions in order.</p> : (
             <Rows label="Managers">
               {workstream.managers.map((entry) => (
                 <Row

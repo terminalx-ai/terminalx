@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ChevronRight, Plus } from "lucide-react-native";
 import { SETUP_TEXT, stepsDoneLabel, type SetupStepKey, type SetupView } from "@mobile/cloud/setup";
@@ -56,12 +57,12 @@ export function FoldedSetup({ view, onPress }: { view: SetupView; onPress(): voi
 
 const styles = StyleSheet.create({
   button: { marginTop: 12 },
-  help: { fontSize: 13, lineHeight: 18, marginTop: 6, marginHorizontal: 4 },
+  help: { ...typography.body, marginTop: 6, marginHorizontal: 4 },
   pad: { padding: 16, gap: 10 },
   title: { fontSize: 16, fontWeight: "600" },
-  detail: { fontSize: 15, lineHeight: 21 },
+  detail: { ...typography.support },
   folded: { minHeight: 52, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   body: { flex: 1, minWidth: 0 },
   row: { fontSize: 16 },
-  small: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  small: { ...typography.body, marginTop: 2 },
 });

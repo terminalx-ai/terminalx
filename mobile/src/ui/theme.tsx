@@ -2,6 +2,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createContext, useContext, useEffect, useMemo, useState, type PropsWithChildren } from "react";
 import { useColorScheme } from "react-native";
 
+export { typography } from "./typography";
+
 export type ThemeName = "Den" | "Slate" | "Moss" | "Ember";
 export interface Palette {
   /** Pure black or pure white, as is `card`: a card is only its hairline. */

@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type RefObject } from "react";
 import { Alert, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -13,6 +14,8 @@ import { useTabGoesOn } from "@mobile/data/use-goes-on";
 import { lateAnswer, type PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
 import { heldQueueFrom } from "@terminalx/portable/heldQueue";
+import { useSyncExternalStore } from "react";
+import { answeredInLog, noteAnswered, sendingAnswer, subscribeSending } from "@mobile/data/answered";
 import { mergeEvents, type AddTabInput, type AttachmentInput, type ChatNote, type DeviceScope, type HostSnippet, type ShellTerminalTab, type TurnCheckpointSummary, type VoiceVadMode } from "@mobile/data/host-api";
 import { useResumableUploader, type ResumableUploadItem } from "@mobile/data/resumable-uploader";
 import { draftContent, draftIdFor, readDraftId, type DraftId } from "@mobile/data/draft-id";
@@ -33,6 +36,8 @@ import {
   type ComposerTrigger,
 } from "@mobile/data/use-composer-extras";
 import {
+  countPromptTurns,
+  latestPromptTurnSeq,
   useChatFind,
   useMediaPreviewLoader,
   usePromptMap,
@@ -94,7 +99,7 @@ import { offersContinue, openSteps, type Progress } from "@terminalx/portable/pr
 import { CONTINUE_PROMPT } from "@terminalx/portable/recovery";
 import { useSessionTeam, type SessionTeam } from "@mobile/data/use-session-team";
 import { useMessageQueue } from "@mobile/ui/useMessageQueue";
-import { pendingSendRows, usePendingSends, type PendingQueuedSend } from "@mobile/state/pending-sends";
+import { inTranscript, pendingSendRows, usePendingSends, type PendingQueuedSend } from "@mobile/state/pending-sends";
 import { conversationItems, queuedRows, type ConversationItem } from "@mobile/ui/conversation-items";
 import { TranscriptList } from "@mobile/ui/TranscriptList";
 import {
@@ -131,7 +136,7 @@ import { useHostFeatures } from "@mobile/state/host-features";
 import { BotQuestionOver } from "@mobile/ui/BotQuestionSheet";
 import { FOREGROUND as TERMINAL_FOREGROUND, type Row as ScreenRow } from "@mobile/terminal/screen";
 import { keySequence, type TerminalKey } from "@mobile/terminal/keys";
-import { ScreenHistory } from "@mobile/terminal/history";
+import { replayTerminalScrollback, ScreenHistory } from "@mobile/terminal/history";
 import {
   createTerminalRuntimeSession,
   encodeTerminalBufferedInput,
@@ -475,7 +480,10 @@ export function SessionDetailView({
   const openTabTarget = summary ? sessionTabTarget(summary, tabId) : null;
   const icon = (Mark: typeof Search): MenuItem["icon"] => (color) => <Mark size={19} color={color} strokeWidth={1.8} />;
   // What the open chat offers is known to its pane: it is asked as the menu opens.
-  const openMenu = () => setMenuFor(chatTools.current ?? NO_CHAT_TOOLS);
+  const openMenu = () => {
+    const current = chatTools.current;
+    setMenuFor(current ? { ...current, turnCount: current.turnCount } : NO_CHAT_TOOLS);
+  };
   const chatOpen = !activeShellTab && !terminal ? menuFor : null;
   const menuGroups: MenuGroup[] = [
     {
@@ -1164,18 +1172,19 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
         : app.api.sendSession(tabId, entry.text, entry.inputs, entry.id, ...(features?.autoPr === 1 ? [true] : [])),
     [app.api, features?.autoPr, tabId],
   );
-  const { pendingSends, recordQueued } = usePendingSends({
+  const { pendingSends, recordQueued, clearPending } = usePendingSends({
     stateKey,
-    connected,
+    connected: continuous,
     epoch,
     events,
     serverQueue: queue,
     resend: resendQueued,
+    delivered: useCallback((entry: PendingQueuedSend) => inTranscript(app.api, sessionId, tabId, entry), [app.api, sessionId, tabId]),
   });
   const items = useMemo(() => {
-    const extra = queuedRows(queue, transcript.pendingAsks.length > 0).concat(pendingSendRows(pendingSends, queue, connected));
+    const extra = queuedRows(queue, transcript.pendingAsks.length > 0).concat(connected && !caughtUp ? [] : pendingSendRows(pendingSends, queue, connected));
     return extra.length ? history.concat(extra) : history;
-  }, [history, queue, pendingSends, connected, transcript.pendingAsks.length]);
+  }, [history, queue, pendingSends, connected, caughtUp, transcript.pendingAsks.length]);
   const goesOn = useTabGoesOn(app.sessions, sessionId, tabId);
   const said = useMemo(() => statusLineState({ transcript, events, tabStatus, goesOn }), [events, goesOn, tabStatus, transcript]);
   const branch = app.sessions.find((item) => item.id === sessionId)?.rowStatus;
@@ -1189,6 +1198,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const status = useMemo(() => unfinished && said?.kind === "done" ? { ...said, open: true } : said, [said, unfinished]);
 
   // PRO-631 Transcript Tools (ChatFind, Prompt map, Side question, Checkpoints/Reset/Fork, Media Preview).
+  const [promptMapOpen, setPromptMapOpen] = useState(false);
   const chatFind = useChatFind(events);
   const checkpoints = useTurnCheckpoints(hasTranscriptTools ? app.api : null, sessionId, tabId, {
     deviceScope,
@@ -1199,6 +1209,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     isRunning: status?.kind === "working",
     hasPendingAsk: transcript.pendingAsks.length > 0,
     checkpoints: checkpoints.checkpoints,
+    open: promptMapOpen || chatFind.open,
   });
   const sideQuestion = useSideQuestion(hasTranscriptTools ? app.api : null, sessionId, tabId, {
     events,
@@ -1206,7 +1217,6 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   });
   const mediaLoader = useMediaPreviewLoader(hasTranscriptTools ? app.api : null, sessionId);
 
-  const [promptMapOpen, setPromptMapOpen] = useState(false);
   const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
   const [activeCheckpoint, setActiveCheckpoint] = useState<TurnCheckpointSummary | null>(null);
   const [resetTargetSeq, setResetTargetSeq] = useState<{ open: boolean; seq: number | null }>({ open: false, seq: null });
@@ -1479,8 +1489,24 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   }, [addNote, app.api, connected, sessionId]);
 
   const renderItem = useCallback(
-    ({ item }: { item: ConversationItem }) =>
-      item.kind === "turn" ? (
+    ({ item }: { item: ConversationItem }) => {
+      if (item.kind === "turn" && item.unsentId) {
+        const unsent = item.unsentId;
+        return <View>
+          <TranscriptRow row={item.row} />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Remove this unsent message"
+            accessibilityHint="Deletes this unsent message from this phone"
+            hitSlop={12}
+            onPress={() => void clearPending(unsent)}
+            style={({ pressed }) => [styles.removeUnsent, pressed && { opacity: 0.6 }]}
+          >
+            <Text style={[styles.removeUnsentText, { color: palette.link }]}>Remove</Text>
+          </Pressable>
+        </View>;
+      }
+      return item.kind === "turn" ? (
         <TranscriptRow row={item.row} />
       ) : item.kind === "swarm" ? (
         hasSwarmOrchestration ? <Pressable accessibilityRole="link" hitSlop={8}
@@ -1496,8 +1522,9 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
           promoting={promotingNoteId === item.note.id}
           onPromote={() => void promoteNote(item.note)}
         />
-      ),
-    [canDrive, connected, promoteNote, promotingNoteId, hasSwarmOrchestration, hostId, sessionId, router, palette.accent],
+      );
+    },
+    [clearPending, canDrive, connected, promoteNote, promotingNoteId, hasSwarmOrchestration, hostId, sessionId, router, palette.accent, palette.link],
   );
 
   const openTab = useCallback((next: string) => {
@@ -1511,14 +1538,20 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   // One answer at a time, to a permission request or a question: the card it
   // was for goes when the Mac's decision event arrives, and a refusal (the
   // Mac or another device answered first) is said on that card.
+  const sharedBusy = useSyncExternalStore(subscribeSending, () => transcript.pendingAsks.some(({ requestId }) =>
+    sendingAnswer({ hostId, sessionId, tabId, requestId })));
   const answerAsk = async (ask: PendingAsk, send: () => Promise<{ answered: true } | { answered: false; message: string }>, failed: string) => {
     if (!connected || answeringAsk.current) return;
     answeringAsk.current = true;
     setAnsweringPermission(ask.requestId);
     setPermissionErrors((current) => { const next = { ...current }; delete next[ask.requestId]; return next; });
     try {
+      const answeredKey = { hostId, sessionId, tabId, requestId: ask.requestId };
+      // Clear any remembered entry from an earlier turn/restart whose seq is older than this ask.
+      answeredInLog(answeredKey, ask.seq);
       const result = await send();
-      if (!result.answered) setPermissionErrors((current) => ({ ...current, [ask.requestId]: result.message }));
+      if (result.answered) noteAnswered(answeredKey, ask.seq);
+      else setPermissionErrors((current) => ({ ...current, [ask.requestId]: result.message }));
     } catch (error) {
       setPermissionErrors((current) => ({ ...current, [ask.requestId]: screenMessage(error, failed) }));
     } finally {
@@ -1580,22 +1613,21 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
 
   // The bar is drawn in this screen, so the view starts where the screen does: no offset.
   // The view makes room for the keyboard with padding, which a floating composer ignores: the inner view is what shrinks, and the composer floats at its foot.
-  const latestTurnSeq = promptMap.entries.length > 0 ? promptMap.entries[promptMap.entries.length - 1].seq : null;
-
   const canFork = hasTranscriptTools && checkpoints.canMutate;
+  const openChatFind = chatFind.setOpen;
   useImperativeHandle(tools, () => ({
-    find: hasTranscriptTools ? () => chatFind.setOpen(true) : null,
+    find: hasTranscriptTools ? () => openChatFind(true) : null,
     turns: hasTranscriptTools ? () => setPromptMapOpen(true) : null,
-    turnCount: promptMap.count,
+    get turnCount() { return countPromptTurns(eventsRef.current); },
     side: hasTranscriptTools ? () => setSideQuestionOpen(true) : null,
     fork: canFork ? () => setForkTargetSeq({ open: true, seq: null }) : null,
-    reset: canFork ? () => setResetTargetSeq({ open: true, seq: latestTurnSeq }) : null,
-  }), [canFork, chatFind, hasTranscriptTools, latestTurnSeq, promptMap.count]);
+    reset: canFork ? () => setResetTargetSeq({ open: true, seq: latestPromptTurnSeq(eventsRef.current) }) : null,
+  }), [canFork, hasTranscriptTools, openChatFind]);
 
   return <PromptImageContext.Provider value={imageSource}><MediaPreviewProvider key={`${hostId}:${sessionId}`} loader={mediaLoader}><TranscriptToolsContext.Provider value={transcriptToolsValue}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}{hasTranscriptTools ? <ChatFindBar controller={chatFind} /> : null}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} scrollTarget={scrollTarget} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} onReadAloud={readAloud.canReadAloud ? handleReadAloud : undefined} readingItemId={readAloud.activeMessageId} readingPaused={readAloud.isPaused} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
   // Until the Mac has said what it takes, nothing can be sent; one that takes no answer shows the question to be answered there.
-  ? <QuestionCard key={ask.requestId} ask={ask} stateKey={stateKey} connected={connected} answering={answeringPermission !== null || (connected && answersQuestions === null)} readOnly={answersQuestions === false ? answerThere(words) : null} error={permissionErrors[ask.requestId]} onAnswer={(answers) => void answerQuestions(ask, answers)} />
-  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}{lateQuestion
+  ? <QuestionCard key={ask.requestId} ask={ask} stateKey={stateKey} connected={connected} answering={sharedBusy || answeringPermission !== null || (connected && answersQuestions === null)} readOnly={answersQuestions === false ? answerThere(words) : null} error={permissionErrors[ask.requestId]} onAnswer={(answers) => void answerQuestions(ask, answers)} />
+  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={sharedBusy || answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}{lateQuestion
   ? <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} stateKey={stateKey} connected={connected} answering={answeringPermission !== null} note="The agent went on without an answer. You can still give one: it is sent as a message." error={permissionErrors[lateQuestion.requestId]} onAnswer={(answers) => void answerLate(lateQuestion, answers)} />
   : null}</>} /><SessionNotesDrawer visible={notesDrawerOpen} notes={notes} tabId={tabId} agentLabel={agentLabel} canDrive={canDrive} connected={connected} promotingNoteId={promotingNoteId} promoteError={promoteError} onPromote={(note) => void promoteNote(note)} onPostNote={postDrawerNote} onClose={() => setNotesDrawerOpen(false)} />{hasTranscriptTools ? (
     <>
@@ -2004,6 +2036,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
             inputs,
             ...(uploadedRefs.length ? { uploadedRefs } : {}),
             createdAt: Date.now(),
+            // As it was when Send was pressed: the message comes after it.
+            ...(events.length ? { afterSeq: events[events.length - 1].seq } : {}),
           });
         }
       } else {
@@ -2852,7 +2886,7 @@ function TerminalPane({
     // Only a normal screen with no history of its own: a terminal's own scrollback, or a full-screen program's moves, are not kept twice.
     const feed = (text: string, reset = false) => apply(async (current) => {
       await current.writeOutput(text, reset);
-      if (!current.hasHistory() && !current.modes().alternate) historyRef.current.observe(current.viewport());
+      if (!current.modes().alternate && !current.hasHistory()) historyRef.current.observe(current.viewport());
     });
     const apply = (step: (current: TerminalRuntimeSession) => void | Promise<void>) => {
       parsed = parsed.then(async () => { if (active && screen.current) await step(screen.current); }).then(draw, draw);
@@ -2880,15 +2914,16 @@ function TerminalPane({
           });
           historyRef.current = new ScreenHistory();
           setProblem(null);
-          // The retained output, a piece at a time, so the history it held is kept as it is replayed.
+          // Replay retained output without redundant 2 KB chunking, duplicate viewport extractions,
+          // or ScreenHistory scans on alternate screens and xterm-backed scrollback.
           const retained = packet.serialized ?? "";
-          if (retained.length === 0) {
-            feed("", true);
-          } else {
-            for (let at = 0; at < retained.length; at += REPLAY_PIECE) {
-              feed(retained.slice(at, at + REPLAY_PIECE), at === 0);
-            }
-          }
+          apply((current) =>
+            replayTerminalScrollback(current, retained, historyRef.current, {
+              useNativeDirect: Boolean(nativeSurfaceRef.current && current.backend === "libghostty-vt"),
+              replayPiece: REPLAY_PIECE,
+              isActive: () => active,
+            }),
+          );
         } else if (packet.type === "resized" && packet.cols && packet.rows) {
           setHostSize({ cols: packet.cols, rows: packet.rows });
           apply((current) => current.resize(packet.cols!, packet.rows!));
@@ -3072,29 +3107,29 @@ const styles = StyleSheet.create({
   turn: { gap: 11 },
   promptBubble: { alignSelf: "flex-end", maxWidth: "88%", borderRadius: 18, borderBottomRightRadius: 8, paddingHorizontal: 14, paddingVertical: 11 },
   work: { gap: 10, paddingHorizontal: 3 },
-  body: { fontSize: 15, lineHeight: 22 },
+  body: { ...typography.body },
   reasoning: { fontSize: 13, fontStyle: "italic", lineHeight: 19 },
   tool: { minHeight: 38, borderRadius: 10, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 11, paddingVertical: 8 },
-  toolText: { flex: 1, fontSize: 13 },
+  toolText: { flex: 1, ...typography.body },
   note: { padding: 13, gap: 6 },
   noteHeaderRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  noteAuthor: { fontSize: 12, fontWeight: "600" },
+  noteAuthor: { ...typography.support, fontWeight: "600" },
   notePromoteButton: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth },
-  notePromoteText: { fontSize: 12, fontWeight: "600" },
+  notePromoteText: { ...typography.support, fontWeight: "600" },
   notesStrip: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
   notesPill: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth },
-  notesPillText: { fontSize: 12, fontWeight: "600" },
-  notesInlineError: { flex: 1, fontSize: 12 },
+  notesPillText: { ...typography.support, fontWeight: "600" },
+  notesInlineError: { flex: 1, ...typography.support },
   embeddedPick: { minHeight: 32, justifyContent: "center", paddingHorizontal: 12, borderRadius: 10 },
-  embeddedText: { fontSize: 13, fontWeight: "600" },
+  embeddedText: { ...typography.body, fontWeight: "600" },
   embeddedMenu: { width: 36, height: 32, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   fastChip: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 26, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 8, paddingVertical: 2 },
-  fastChipText: { fontSize: 12, fontWeight: "600" },
+  fastChipText: { ...typography.support, fontWeight: "600" },
   permission: { padding: 15, gap: 7, marginTop: 10 },
-  permissionLabel: { fontSize: 12, fontWeight: "600" },
+  permissionLabel: { ...typography.support, fontWeight: "600" },
   permissionActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
   permissionAction: { minHeight: 40, flexGrow: 1 },
-  permissionHint: { fontSize: 12, lineHeight: 17 },
+  permissionHint: { ...typography.support },
   cardTitle: { fontSize: 16, fontWeight: "600" },
   monoSmall: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12, lineHeight: 17 },
   composer: { paddingHorizontal: 12, paddingTop: 10, gap: 8 },
@@ -3102,30 +3137,32 @@ const styles = StyleSheet.create({
   inputGlass: { borderRadius: 18, borderCurve: "continuous", paddingHorizontal: 14, paddingTop: 12, paddingBottom: 10, gap: 12 },
   icon: { minWidth: 28, height: 32, alignItems: "center", justifyContent: "center" },
   model: { flexDirection: "row", alignItems: "center", gap: 5 },
-  modelText: { fontSize: 15, fontWeight: "600" },
-  effortText: { fontSize: 15 },
+  modelText: { ...typography.body, fontWeight: "600" },
+  effortText: { ...typography.body },
   noteBanner: { flexDirection: "row", alignItems: "center", gap: 7 },
-  noteBannerText: { flex: 1, fontSize: 13 },
+  noteBannerText: { flex: 1, ...typography.support },
   toolbar: { flexDirection: "row", alignItems: "center", gap: 12 },
-  sendFeedback: { flex: 1, fontSize: 13, lineHeight: 18 },
+  sendFeedback: { flex: 1, ...typography.body },
   feedbackLine: { flexDirection: "row", alignItems: "center", gap: 9 },
   feedbackCard: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
   resend: { minHeight: 44, paddingHorizontal: 12 },
   notice: { padding: 15, gap: 8 },
-  noticeTitle: { fontSize: 15, fontWeight: "600" },
-  noticeDetail: { fontSize: 13, lineHeight: 19 },
+  noticeTitle: { ...typography.body, fontWeight: "600" },
+  noticeDetail: { ...typography.support },
   // As the design's banner: one row, an icon, the words, and the one action.
   noticeLine: { flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 12, marginHorizontal: 12, marginTop: 8 },
-  noticeText: { flex: 1, fontSize: 15, lineHeight: 20 },
+  noticeText: { flex: 1, ...typography.body },
   noticeAction: { minHeight: 44, paddingHorizontal: 12 },
   dimmed: { opacity: 0.45 },
   attachments: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 6 },
   attachment: { width: 58, height: 58 },
   attachmentImage: { width: 58, height: 58, borderRadius: 12 },
   fileAttachment: { alignItems: "center", justifyContent: "center", padding: 5, gap: 2 },
-  fileAttachmentName: { width: 48, fontSize: 12, textAlign: "center" },
+  fileAttachmentName: { width: 48, ...typography.support, textAlign: "center" },
   removeAttachment: { position: "absolute", right: -4, top: -4, width: 22, height: 22, borderRadius: 11, backgroundColor: "#252525dd", alignItems: "center", justifyContent: "center" },
-  attachmentError: { fontSize: 13, lineHeight: 18 },
+  removeUnsent: { alignSelf: "flex-end", paddingVertical: 4 },
+  removeUnsentText: { ...typography.body },
+  attachmentError: { ...typography.body },
   uploadList: { gap: 6, marginBottom: 6 },
   uploadRow: {
     flexDirection: "row",
@@ -3145,8 +3182,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   uploadThumb: { width: "100%", height: "100%" },
-  uploadName: { fontSize: 13, fontWeight: "600" },
-  uploadMeta: { fontSize: 12, marginTop: 1, fontVariant: ["tabular-nums"] },
+  uploadName: { ...typography.body, fontWeight: "600" },
+  uploadMeta: { ...typography.support, marginTop: 1, fontVariant: ["tabular-nums"] },
   uploadTrack: { height: 4, borderRadius: 2, marginTop: 5, overflow: "hidden" },
   uploadFill: { height: "100%", borderRadius: 2 },
   uploadActionBtn: {
@@ -3160,15 +3197,15 @@ const styles = StyleSheet.create({
   composeInput: { minHeight: 22, maxHeight: 150, padding: 0, fontSize: 16, lineHeight: 21 },
   voiceToggleBtn: { width: 32, height: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
   voiceLivePill: { minHeight: 32, paddingHorizontal: 10, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", gap: 5 },
-  voiceLiveText: { fontSize: 12, fontWeight: "600" },
+  voiceLiveText: { ...typography.support, fontWeight: "600" },
   send: { width: 32, height: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
-  detail: { fontSize: 12, marginTop: 2 },
+  detail: { ...typography.support, marginTop: 2 },
   terminalOutput: { paddingHorizontal: 11, paddingVertical: 13 },
   terminalText: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12, lineHeight: 17 },
   terminalStatus: { position: "absolute", top: 10, right: 12, flexDirection: "row", alignItems: "center", gap: 6, minHeight: 26, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4, borderWidth: StyleSheet.hairlineWidth },
-  terminalStatusText: { fontSize: 12, fontWeight: "500" },
+  terminalStatusText: { ...typography.support, fontWeight: "500" },
   terminalProblem: { position: "absolute", left: 16, right: 16, top: 48 },
-  terminalRefusal: { fontSize: 12, lineHeight: 17, paddingHorizontal: 16, paddingTop: 6 },
+  terminalRefusal: { ...typography.support, paddingHorizontal: 16, paddingTop: 6 },
   terminalKeysBar: { flexGrow: 0 },
   terminalKeys: { gap: 6, paddingHorizontal: 10, paddingTop: 8 },
   terminalKey: { minWidth: 44, minHeight: 44, borderRadius: 10, alignItems: "center", justifyContent: "center", paddingHorizontal: 10, paddingVertical: 8 },

@@ -197,10 +197,11 @@ Pillow before using it. The development `ios` command still uses its D badge.
 
 ## The phone app on Android
 
-A local release build, from `mobile/`:
+To build a **local test APK**, run the following commands from `mobile/`.
+Keep this preview APK off the public download links.
 
 ```sh
-pnpm exec expo prebuild --platform android --clean
+APP_VARIANT=preview pnpm exec expo prebuild --platform android --clean
 cd android && ./gradlew assembleRelease
 ```
 
@@ -214,11 +215,61 @@ The version comes from `mobile/app.json` (`eas.json` sets
 rise together for every store build: Play refuses a `versionCode` it has seen,
 and `mobile/src/state/app-version.test.ts` fails when the two differ.
 
-The generated `mobile/android/app/build.gradle` signs a release build with the
-debug key (`signingConfigs.debug`, `android/app/debug.keystore`), so a local
-`assembleRelease` is for testing on a phone. A store upload still needs an
-upload key of its own and an app listing in the Play Console; `eas.json`
-configures no store submission.
+### Signing APKs for GitHub
+
+The publisher runs `APP_VARIANT=production` during clean Android prebuild and
+waits for `./gradlew assembleRelease` before attaching any APK or checksum.
+Keep that order and stop on any failure, including on a retry. Never upload a
+file left behind by a failed build. Skipping tests does not skip the signer check.
+
+1. On an isolated release builder, provision the approved APK signing key
+   through Gradle's signing configuration outside the generated project.
+   The test below exercises the Android plugin's injected signing properties
+   with disposable keys. Only trust credentials from the release builder.
+   Keep the keystore and passwords out of source control, logs and command lines.
+   The generated project's default debug signer cannot be used for publication.
+2. Set `TERMINALX_ANDROID_APK_CERT_SHA256` in the Gradle environment to the
+   SHA-256 fingerprint of the approved **public signing certificate** as 64 hex
+   digits without colons. Get the fingerprint from the trusted release record.
+   Never derive the expected value from the candidate download.
+3. Use a clean production prebuild and run `assembleRelease`. The task verifies
+   the final `app-release.apk` with Android's APK verifier. It requires one valid
+   signature from the pinned certificate and rejects Android Debug even if pinned.
+   Confirm both download names have the verified APK's digest after upload.
+
+Prebuild protects release APKs by default. Only explicit development and preview
+profiles omit the check. The Play Store app bundle uses a separate signing and
+submission path. The release APK check does not cover `bundleRelease`.
+
+To test the gate, start in the repository root with the Android SDK, platform
+36, a JDK and the project's Gradle dependencies cached. Set `ANDROID_HOME`
+and point the command at the Gradle executable matching the Android wrapper.
+It assembles a tiny app offline in a temporary directory with disposable keys.
+
+```sh
+pnpm --dir mobile exec tsx scripts/check-apk-signing.mjs /path/to/gradle
+```
+
+### Moving existing APK installs to a production signer
+
+* Inventory the installed package name, signing certificate and version code
+  for each channel. Test both a clean install and an update from the last public
+  APK on a disposable device with local data and a paired test machine.
+* Android checks [signing continuity](https://developer.android.com/studio/publish/app-signing)
+  when installing an update. Where the approved signer matches, use a higher
+  version code and verify data and pairing survive the update.
+* For existing debug-signed builds, hold the automatic update and the latest
+  download alias until a migration is tested. Do not promote the debug key.
+  Prefer a distinct application ID for a side-by-side transition. Test the
+  new pairing, account access and local data transfer before retiring the old app.
+  If retaining the same ID requires a fresh install, explain the data-loss risk
+  and verify an export and restore path before asking anyone to uninstall.
+  Leave the old installation in place if data cannot be recovered.
+* Publish upgrade instructions before moving the download alias. If validation
+  fails, pause distribution. Do not replace historical assets or silently change
+  the pinned certificate.
+
+### Android icons
 
 The splash screen (`expo-splash-screen` in `app.json`) draws the white glyph
 from `assets/adaptive-icon.png` on `#111111`, the launcher icon's background,
@@ -302,8 +353,9 @@ a release, then merges it back into `main`. Run it from the root of the
 release worktree, on `release/<version>`, on the version and changelog commit.
 Its working directory is the git-ignored `.raccoon/release-<version>/` of that
 worktree, and the Cargo target directory is
-`~/Library/Caches/terminalx-release-<version>` (`TERMINALX_RELEASE_TARGET_DIR`
-moves it):
+`~/Library/Caches/terminalx-release` (reused across releases so compiled Rust
+dependencies stay warm while `build` clears `release/bundle/{dmg,macos}` before
+every build; `TERMINALX_RELEASE_TARGET_DIR` moves it):
 
 ```sh
 python3 -I scripts/release/release.py prepare
@@ -322,7 +374,7 @@ run on a record that is missing, failed, or for another commit:
 | Step | What it does | Record |
 | --- | --- | --- |
 | `prepare` | Requires a clean `release/<version>` cut from `main` (or a clean `main` that contains `origin/main`), equal versions in the three files and a `## <version>` changelog section; records the branch, the commit it was cut from (`baseMainCommit`) and the source commit. Every later step refuses another branch or a head that moved | `release-context.json` |
-| `check` | The project's checks on that commit: TypeScript, frontend and mobile tests, these scripts' tests, icons, the frontend build, WebKit layout, Swift, Clippy, desktop Rust tests and the runtime (serve) tests | `release-checks.json`, `<check>.log` |
+| `check` | The project's checks on that commit: TypeScript, frontend and mobile tests, these scripts' tests, icons, the frontend build, WebKit layout, Swift, Clippy, desktop Rust tests and the runtime (serve) tests (pass `--resume` to skip steps already recorded as passing for this commit) | `release-checks.json`, `<check>.log` |
 | `build` | `pnpm tauri build --bundles app,dmg` with the Developer ID identity, the updater key and the App Store Connect key. Tauri notarizes and staples the app before it packages the DMG and the updater archive. A rejected notarization fails the build | `build-metadata.json`, `build.log` |
 | `notarize` | Requires the app to be stapled and rated `Notarized Developer ID`, submits the DMG with `notarytool --wait`, staples it and checks it with `stapler validate` and `spctl`; records the stapled DMG's SHA-256 | `notarization.json`, `notarization-dmg-log.json` |
 | `verify` | Extracts the updater archive and mounts the DMG: Developer ID signatures on the app, helper, runtime, launcher and DMG; stapled tickets on the DMG, on the app inside it and on the app inside the updater archive; version, bundle ID, icons, entitlements, runtime self-test, updater signature; and the same files in the DMG as in the archive | `artifact-verification.json` |

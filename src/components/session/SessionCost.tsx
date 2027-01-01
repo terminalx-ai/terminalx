@@ -156,19 +156,19 @@ function UsagePopover({ session, models, total, onClose, machine }: { session: S
   const command = `terminalx sessions usage ${machine ? machine.sessionId : session.id} --json`;
   const where = machine ? `${machine.kind === "cloud" ? "in" : "on"} ${machine.name}` : null;
   return <>
-    <div className="flex items-center gap-2 px-3.5 pt-3 pb-2.5 text-xs">
+    <div className="flex items-center gap-2 px-3.5 pt-3 pb-2.5 text-body">
       <span className="shrink-0 whitespace-nowrap font-medium">Session usage</span>
-      <span className="truncate text-2xs text-faint" data-testid="session-usage-billing">{SUBTITLE[billing]}</span>
+      <span className="truncate text-support text-faint" data-testid="session-usage-billing">{SUBTITLE[billing]}</span>
       <span className="ml-auto shrink-0 text-right leading-4">
-        <span className="font-mono text-sm font-semibold" data-testid="session-usage-total">{formatCost(total.costUsd)}</span>
-        <span className="block text-2xs text-faint">{billing === "subscription" ? "API-equivalent" : "estimate"}</span>
+        <span className="font-mono text-code font-semibold tabular-nums" data-testid="session-usage-total">{formatCost(total.costUsd)}</span>
+        <span className="block text-support text-faint">{billing === "subscription" ? "API-equivalent" : "estimate"}</span>
       </span>
     </div>
     <div className="mx-3 rounded-lg bg-(--surface-raised)" role="table" aria-label="Tokens by model">
-      <div role="row" className="grid h-7 items-center gap-x-3 border-b border-hairline px-3 text-2xs font-medium text-faint" style={COLUMNS}>
+      <div role="row" className="grid h-7 items-center gap-x-3 border-b border-hairline px-3 text-support font-medium text-faint" style={COLUMNS}>
         <span role="columnheader">Model</span><span role="columnheader" className="text-right">In</span><span role="columnheader" className="text-right">Out</span><span role="columnheader" className="text-right">Cache</span><span role="columnheader" className="text-right">Cost</span>
       </div>
-      {models.map((row) => <div key={row.model} role="row" className="grid h-8 items-center gap-x-3 border-b border-hairline px-3 font-mono text-xs last:border-b-0" style={COLUMNS} data-testid="session-usage-model">
+      {models.map((row) => <div key={row.model} role="row" className="grid h-8 items-center gap-x-3 border-b border-hairline px-3 font-mono text-code last:border-b-0" style={COLUMNS} data-testid="session-usage-model">
         <span role="cell" className="flex min-w-0 items-center gap-1.5 font-sans" title={row.model}>
           <span className={cn("size-1.5 shrink-0 rounded-full", modelAgent(row.model) === "claude" ? "bg-(--accent-add)" : "bg-accent")} />
           <span className="truncate">{modelLabel(modelAgent(row.model), row.model)}</span>
@@ -179,24 +179,24 @@ function UsagePopover({ session, models, total, onClose, machine }: { session: S
         <span role="cell" className={cn("text-right", row.costUsd == null ? "text-faint" : "text-foreground")} title={row.costUsd == null ? "No price for this model: its tokens are counted, its cost is not" : undefined}>{formatCost(row.costUsd)}</span>
       </div>)}
     </div>
-    {(tabs.length > 1 || total.unpricedModels.length > 0) && <div className="grid gap-1.5 px-3.5 py-2.5 text-xs">
+    {(tabs.length > 1 || total.unpricedModels.length > 0) && <div className="grid gap-1.5 px-3.5 py-2.5 text-body">
       {tabs.length > 1 && tabs.map((tab) => <div key={tab.id} className="flex items-center gap-2" data-testid="session-usage-tab">
         <span className="min-w-0 truncate text-muted-foreground">Tab “{tab.title || agentName(tab.harness)}”</span>
-        <span className="ml-auto font-mono">{formatCost(totals(tab.usage!.models).costUsd)}</span>
+        <span className="ml-auto font-mono tabular-nums">{formatCost(totals(tab.usage!.models).costUsd)}</span>
       </div>)}
-      {total.unpricedModels.length > 0 && <p className="text-2xs text-faint">No price for {total.unpricedModels.join(", ")}: its tokens are counted, its cost is not.</p>}
+      {total.unpricedModels.length > 0 && <p className="text-support text-faint">No price for {total.unpricedModels.join(", ")}: its tokens are counted, its cost is not.</p>}
     </div>}
-    {windows.length > 0 && <div className="grid gap-2 border-t border-hairline px-3.5 py-2.5 text-xs">
-      <div className="text-2xs font-medium text-faint">Usage windows</div>
+    {windows.length > 0 && <div className="grid gap-2 border-t border-hairline px-3.5 py-2.5 text-body">
+      <div className="text-support font-medium text-faint">Usage windows</div>
       {windows.map((window) => <WindowRow key={`${window.agent}:${window.key}`} window={window} now={now} />)}
     </div>}
-    <div className="flex h-10 items-center gap-2 border-t border-hairline px-3.5 text-xs text-muted-foreground">
+    <div className="flex h-10 items-center gap-2 border-t border-hairline px-3.5 text-support text-muted-foreground">
       <button type="button" className="flex min-w-0 items-center gap-2 hover:text-foreground"
         title={copied ? "Copied" : where ? `Copy ${command}, to run ${where}` : `Copy ${command}`}
         aria-label={copied ? "Copied" : where ? `Copy ${command}, to run ${where}` : `Copy ${command}`} onClick={() => void copyText(command).then(() => setCopied(true))}>
         <Terminal className="size-[13px] shrink-0" />
-        <span className="truncate font-mono text-xs">terminalx sessions usage</span>
-        {where && <span className="shrink-0 truncate text-2xs text-faint" data-testid="session-usage-where">{where}</span>}
+        <span className="truncate font-mono text-code">terminalx sessions usage</span>
+        {where && <span className="shrink-0 truncate text-support text-faint" data-testid="session-usage-where">{where}</span>}
       </button>
       {/* Stats counts this computer's sessions; a machine's are counted on the machine. */}
       {!machine && <button type="button" className="ml-auto flex shrink-0 items-center gap-1.5 hover:text-foreground" onClick={() => { onClose(); openStatsSettings(); }}>
@@ -224,7 +224,7 @@ async function refresh(sessionId: string): Promise<SessionUsageReport | null> {
  */
 export function SessionCost({ session, className, machine }: { session: SessionEntry; className?: string; machine?: MachineUsage }) {
   const settings = useExperimentalSettings();
-  const enabled = settings?.sessionCost === true;
+  const enabled = settings?.showSessionCost === true;
   const [open, setOpen] = useState(false);
   const [answer, setAnswer] = useState<{ sessionId: string; usage: RuntimeSessionUsage } | null>(null);
   const read = machine?.read ?? null;
@@ -332,7 +332,7 @@ export function SessionCost({ session, className, machine }: { session: SessionE
         type="button"
         aria-label={total.costUsd == null ? "Session usage: no price for its models" : `Session usage: estimated ${formatCost(total.costUsd)}${partial ? ` and more: ${unpricedNote}` : ""}`}
         title={partial ? `Estimated session cost, without the models that have no price (${total.unpricedModels.join(", ")})` : "Estimated session cost"}
-        className={cn("flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline focus-visible:outline-ring", className)}
+        className={cn("flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 font-mono text-code text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline focus-visible:outline-ring", className)}
         data-testid="session-cost"
       >
         <Gauge className="size-3 text-muted-foreground" />
@@ -341,7 +341,7 @@ export function SessionCost({ session, className, machine }: { session: SessionE
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} side="bottom" align="start" sideOffset={6} collisionPadding={12} sticky="always" aria-label="Session usage"
-        className="z-(--z-menu) w-[400px] max-w-[calc(100vw-24px)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl border border-hairline bg-popover text-sm text-popover-foreground shadow-surface outline-none">
+        className="z-(--z-menu) w-[400px] max-w-[calc(100vw-24px)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl border border-hairline bg-popover text-body text-popover-foreground shadow-surface outline-none">
         <UsagePopover session={usageSession} models={models} total={total} onClose={() => setOpen(false)}
           machine={machine ? { name: machine.name, kind: machine.kind, sessionId: machine.sessionId, answer: machineAnswer } : undefined} />
       </Popover.Content>

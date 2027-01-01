@@ -65,6 +65,28 @@ fn attachment_owner(peer: &Peer) -> String {
     peer.user_id.clone().unwrap_or_else(|| format!("device:{}", peer.device_id))
 }
 
+/// Attachment ids named by `session.create` (`composer/6`): accepts either
+/// bare id strings (`["att-1"]`) or `{ "id": "att-1" }` objects, checking the
+/// id format, uniqueness, and list cap.
+fn parse_create_attachment_ids(entries: Option<&[Value]>, max: usize) -> Option<Vec<String>> {
+    let Some(list) = entries else { return Some(Vec::new()) };
+    if list.len() > max {
+        return None;
+    }
+    let mut ids = Vec::with_capacity(list.len());
+    for entry in list {
+        let id = entry
+            .as_str()
+            .or_else(|| entry.get("id").and_then(Value::as_str))
+            .filter(|id| crate::cloud_agents::attachments::valid_id(id))?;
+        if ids.iter().any(|known| known == id) {
+            return None;
+        }
+        ids.push(id.to_string());
+    }
+    Some(ids)
+}
+
 /// `session.files`: how long a query may be, and how many hits it answers.
 const MAX_FILE_QUERY_BYTES: usize = 400;
 const DEFAULT_FILE_HITS: usize = 30;
@@ -319,7 +341,7 @@ fn shrink_payload_for_wire(payload: &mut crate::events::Payload, max: usize) {
             Delta::InputDelta { partial_json, .. } => {
                 *partial_json = bounded_text(std::mem::take(partial_json), max).0;
             }
-            Delta::BlockStart { .. } | Delta::BlockStop { .. } => {}
+            Delta::BlockStart { .. } | Delta::BlockStop { .. } | Delta::Unsaved { .. } => {}
         },
         _ => {}
     }
@@ -413,7 +435,7 @@ pub struct Peer {
     /// are new each time (every wake of a stopped workspace). Absent from an
     /// API that does not send it (`attachment-installation-v1`).
     pub installation_key: Option<String>,
-    outbound: mpsc::UnboundedSender<(Value, usize)>,
+    outbound: mpsc::UnboundedSender<SerializedFrame>,
     /// Terminal output bytes queued for this connection that its transport
     /// has not taken yet. Past [`MAX_QUEUED_OUTPUT`] a terminal stream is
     /// ended with `pty.lagged` instead of growing without bound.
@@ -444,17 +466,66 @@ struct Presence {
 
 static NEXT_PEER: AtomicU64 = AtomicU64::new(1);
 
+/// Pre-serialized JSON frame ready for E2EE sealing and byte accounting.
+/// Shared across peers via `Arc<str>` so broadcasts serialize once instead
+/// of cloning `Value` and re-serializing for every connection.
+#[derive(Clone)]
+pub(crate) struct SerializedFrame {
+    json: Arc<str>,
+    accounted: usize,
+}
+
+#[derive(serde::Serialize)]
+struct EventEnvelope<'a, P: serde::Serialize> {
+    event: &'a str,
+    params: P,
+}
+
+impl SerializedFrame {
+    pub(crate) fn from_value(value: &Value) -> Self {
+        let json: Arc<str> = value.to_string().into();
+        let accounted = json.len().max(64);
+        Self { json, accounted }
+    }
+
+    pub(crate) fn from_event_ref<P: serde::Serialize>(event: &str, params: &P) -> Self {
+        let json: Arc<str> = serde_json::to_string(&EventEnvelope { event, params })
+            .unwrap_or_else(|_| json!({ "event": event, "params": null }).to_string())
+            .into();
+        let accounted = json.len().max(64);
+        Self { json, accounted }
+    }
+
+    pub(crate) fn from_event(event: &str, params: Value) -> Self {
+        Self::from_event_ref(event, &params)
+    }
+
+    pub(crate) fn from_event_sized(event: &str, params: Value, size: usize) -> Self {
+        let json: Arc<str> = serde_json::to_string(&EventEnvelope { event, params })
+            .unwrap_or_else(|_| json!({ "event": event, "params": null }).to_string())
+            .into();
+        let accounted = json.len().max(size).max(64);
+        Self { json, accounted }
+    }
+}
+
 /// A connection's notifications, in order, as its transport sends them.
 pub struct Notifications {
-    receiver: mpsc::UnboundedReceiver<(Value, usize)>,
+    receiver: mpsc::UnboundedReceiver<SerializedFrame>,
     queued: Arc<AtomicUsize>,
 }
 
 impl Notifications {
+    /// Receive the next pre-serialized notification JSON without re-parsing.
+    pub(crate) async fn recv_serialized(&mut self) -> Option<Arc<str>> {
+        let frame = self.receiver.recv().await?;
+        self.queued.fetch_sub(frame.accounted, Ordering::SeqCst);
+        Some(frame.json)
+    }
+
     pub async fn recv(&mut self) -> Option<Value> {
-        let (value, size) = self.receiver.recv().await?;
-        self.queued.fetch_sub(size, Ordering::SeqCst);
-        Some(value)
+        let json = self.recv_serialized().await?;
+        serde_json::from_str(&json).ok()
     }
 }
 
@@ -556,27 +627,40 @@ impl Peer {
         }
     }
 
-    fn enqueue(&self, frame: Value, size: usize) -> bool {
+    fn enqueue(&self, frame: SerializedFrame) -> bool {
         if self.hung_up() {
             return false;
         }
+        let size = frame.accounted;
         let previous = self.queued.fetch_add(size, Ordering::SeqCst);
         if previous.saturating_add(size) > MAX_QUEUED_OUTPUT {
             self.queued.fetch_sub(size, Ordering::SeqCst);
             self.close_lagging();
             return false;
         }
-        if self.outbound.send((frame, size)).is_err() {
+        if self.outbound.send(frame).is_err() {
             self.queued.fetch_sub(size, Ordering::SeqCst);
             return false;
         }
         true
     }
 
+    /// Enqueue a pre-serialized frame, accounting its byte size against
+    /// [`MAX_QUEUED_OUTPUT`]. Returns `false` if the peer is gone or lagged out.
+    pub(super) fn try_notify_frame(&self, frame: SerializedFrame) -> bool {
+        self.enqueue(frame)
+    }
+
+    pub(super) fn notify_frame(&self, frame: SerializedFrame) {
+        let _ = self.try_notify_frame(frame);
+    }
+
     /// Send `value` in order with this connection's notifications.
     fn deliver(&self, value: Value) {
-        let size = serialized_bytes(&value).max(64);
-        let _ = self.enqueue(value, size);
+        if self.hung_up() {
+            return;
+        }
+        let _ = self.enqueue(SerializedFrame::from_value(&value));
     }
 
     /// Enqueue a notification, accounting its serialized byte size against
@@ -585,9 +669,7 @@ impl Peer {
         if self.hung_up() {
             return false;
         }
-        let frame = json!({ "event": event, "params": params });
-        let size = serialized_bytes(&frame).max(64);
-        self.enqueue(frame, size)
+        self.enqueue(SerializedFrame::from_event(event, params))
     }
 
     pub(super) fn notify(&self, event: &str, params: Value) {
@@ -598,9 +680,7 @@ impl Peer {
         if self.hung_up() {
             return;
         }
-        let frame = json!({ "event": event, "params": params });
-        let accounted = serialized_bytes(&frame).max(size).max(64);
-        let _ = self.enqueue(frame, accounted);
+        let _ = self.enqueue(SerializedFrame::from_event_sized(event, params, size));
     }
 
     /// Enqueue a sized stream notification only while within [`MAX_QUEUED_OUTPUT`].
@@ -610,14 +690,14 @@ impl Peer {
         if self.hung_up() {
             return false;
         }
-        let frame = json!({ "event": event, "params": params });
-        let accounted = serialized_bytes(&frame).max(size).max(64);
+        let frame = SerializedFrame::from_event_sized(event, params, size);
+        let accounted = frame.accounted;
         let previous = self.queued.fetch_add(accounted, Ordering::SeqCst);
         if previous.saturating_add(accounted) > MAX_QUEUED_OUTPUT {
             self.queued.fetch_sub(accounted, Ordering::SeqCst);
             return false;
         }
-        if self.outbound.send((frame, accounted)).is_err() {
+        if self.outbound.send(frame).is_err() {
             self.queued.fetch_sub(accounted, Ordering::SeqCst);
             return false;
         }
@@ -630,10 +710,10 @@ impl Peer {
         if self.hung_up() {
             return;
         }
-        let frame = json!({ "event": event, "params": params });
-        let size = serialized_bytes(&frame).max(64);
+        let frame = SerializedFrame::from_event(event, params);
+        let size = frame.accounted;
         self.queued.fetch_add(size, Ordering::SeqCst);
-        if self.outbound.send((frame, size)).is_err() {
+        if self.outbound.send(frame).is_err() {
             self.queued.fetch_sub(size, Ordering::SeqCst);
         }
     }
@@ -1429,7 +1509,7 @@ impl WorkspaceRpc {
             let ptys = self.ptys.lock().unwrap();
             match ptys.get(pty_id) {
                 Some(pty) if pty.agent.is_none() => return self.same_project(given, pty.project_id.as_deref()),
-                _ => pty_id.strip_prefix(AGENT_PTY_PREFIX).and_then(|tab| index::load().ok()?.into_iter().find(|session| session.tabs.iter().any(|entry| entry.id == tab))).map(|session| session.project_path),
+                _ => pty_id.strip_prefix(AGENT_PTY_PREFIX).and_then(|tab| index::stored().ok()?.iter().find(|session| session.tabs.iter().any(|entry| entry.id == tab)).map(|session| session.project_path.clone())),
             }
         } else if let Some(subscription) = params.get("subscriptionId").and_then(Value::as_str) {
             if let Some(Subscription::Fs { project, .. }) = self.subscriptions.lock().unwrap().get(subscription) {
@@ -1638,10 +1718,17 @@ impl WorkspaceRpc {
 
     /// Tell every connection that was granted `capability`.
     fn notify_granted(&self, capability: &str, event: &str, params: Value) {
-        for peer in self.live_peers() {
-            if peer.granted.lock().unwrap().as_ref().is_some_and(|granted| granted.contains(capability))
-                && !peer.try_notify(event, params.clone())
-            {
+        let targets: Vec<Arc<Peer>> = self
+            .live_peers()
+            .into_iter()
+            .filter(|peer| peer.granted(capability))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let frame = SerializedFrame::from_event(event, params);
+        for peer in targets {
+            if !peer.try_notify_frame(frame.clone()) {
                 self.disconnect(&peer);
             }
         }
@@ -1650,6 +1737,10 @@ impl WorkspaceRpc {
     /// `session.sessions`: every `session/2` connection gets the sessions it
     /// may see, by the same rule as `session.list`.
     fn broadcast_sessions(&self) {
+        #[derive(serde::Serialize)]
+        struct SessionsParams<'a> {
+            sessions: &'a [Value],
+        }
         let peers: Vec<Arc<Peer>> = self.live_peers().into_iter().filter(|peer| peer.granted("session/2")).collect();
         if peers.is_empty() {
             return;
@@ -1662,21 +1753,46 @@ impl WorkspaceRpc {
             }
         };
         let ids = self.project_ids();
-        let wire: Vec<Value> = sessions.iter().map(|session| self.session_wire_with(session, ids.as_ref(), None)).collect();
-        // The same list naming each tab's account, for the connections that manage the machine.
-        let labelled: Option<Vec<Value>> = peers.iter().any(|peer| self.sees_accounts(peer)).then(|| {
-            let mut accounts = super::machine_session::Accounts::default();
-            sessions.iter().map(|session| self.session_wire_with(session, ids.as_ref(), Some(&mut accounts))).collect()
-        });
-        for peer in peers {
+        let peer_modes: Vec<(Arc<Peer>, bool, bool)> = peers
+            .into_iter()
+            .map(|peer| {
+                let can_view = self.access(&peer).can_view();
+                let sees_accounts = can_view && self.sees_accounts(&peer);
+                (peer, can_view, sees_accounts)
+            })
+            .collect();
+        let need_plain = peer_modes.iter().any(|(_, can_view, sees_accounts)| *can_view && !*sees_accounts);
+        let need_labelled = peer_modes.iter().any(|(_, can_view, sees_accounts)| *can_view && *sees_accounts);
+        let need_empty = peer_modes.iter().any(|(_, can_view, _)| !*can_view);
+
+        let empty_frame = need_empty.then(|| SerializedFrame::from_event_ref("session.sessions", &SessionsParams { sessions: &[] }));
+        let (plain_frame, labelled_frame) = if need_plain || need_labelled {
+            let mut wire: Vec<Value> = sessions.iter().map(|session| self.session_wire_with(session, ids.as_ref(), None)).collect();
+            let plain = need_plain.then(|| SerializedFrame::from_event_ref("session.sessions", &SessionsParams { sessions: &wire }));
+            // The same list naming each tab's account, for the connections that manage the machine.
+            let labelled = need_labelled.then(|| {
+                let mut accounts = super::machine_session::Accounts::default();
+                for (value, session) in wire.iter_mut().zip(&sessions) {
+                    super::machine_session::account_labels(value, session, &mut accounts);
+                }
+                SerializedFrame::from_event_ref("session.sessions", &SessionsParams { sessions: &wire })
+            });
+            (plain, labelled)
+        } else {
+            (None, None)
+        };
+
+        for (peer, can_view, sees_accounts) in peer_modes {
             // Workspace-wide, as `visible_sessions`.
-            let visible: &[Value] = match (self.access(&peer).can_view(), &labelled) {
-                (false, _) => &[],
-                (true, Some(labelled)) if self.sees_accounts(&peer) => labelled,
-                (true, _) => &wire,
+            let frame = match (can_view, sees_accounts) {
+                (false, _) => empty_frame.as_ref(),
+                (true, true) => labelled_frame.as_ref(),
+                (true, false) => plain_frame.as_ref(),
             };
-            if !peer.try_notify("session.sessions", json!({ "sessions": visible })) {
-                self.disconnect(&peer);
+            if let Some(frame) = frame {
+                if !peer.try_notify_frame(frame.clone()) {
+                    self.disconnect(&peer);
+                }
             }
         }
     }
@@ -1684,15 +1800,21 @@ impl WorkspaceRpc {
     /// `pipeline.changed`: an issue's pipeline was written. Whoever may see
     /// the workspace's sessions may see the pipeline that names them.
     fn broadcast_pipeline(&self, pipeline: Value) {
+        let targets: Vec<Arc<Peer>> = self
+            .live_peers()
+            .into_iter()
+            .filter(|peer| peer.granted("pipeline/1") && self.access(peer).can_view())
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
         let pipeline = match self.project_ids() {
             Some(ids) => self.pipeline_wire(pipeline, Some(&ids)),
             None => pipeline,
         };
-        for peer in self.live_peers() {
-            if peer.granted("pipeline/1")
-                && self.access(&peer).can_view()
-                && !peer.try_notify("pipeline.changed", json!({ "pipeline": pipeline }))
-            {
+        let frame = SerializedFrame::from_event("pipeline.changed", json!({ "pipeline": pipeline }));
+        for peer in targets {
+            if !peer.try_notify_frame(frame.clone()) {
                 self.disconnect(&peer);
             }
         }
@@ -1704,36 +1826,68 @@ impl WorkspaceRpc {
         let Ok(host) = self.swarm_host() else {
             return;
         };
-        let Ok(snap) = host.manager().get_swarm_snapshot(swarm_id) else {
+        let Ok((root_dir, member_sessions)) = host.manager().swarm_ownership_info(swarm_id) else {
             return;
         };
-        if !self.owns_swarm(&snap, None) {
+        if !self.owns_swarm_info(&root_dir, &member_sessions, None) {
             return;
         }
         let seq = self.swarm_event_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let payload = json!({
-            "swarmId": swarm_id,
-            "seq": seq,
-            "event": event,
-        });
-        for peer in self.live_peers() {
-            if peer.granted(protocol::SWARM)
-                && self.access(&peer).can_view()
-                && !peer.try_notify(protocol::SWARM_EVENT, payload.clone())
-            {
+        let targets: Vec<Arc<Peer>> = self
+            .live_peers()
+            .into_iter()
+            .filter(|peer| peer.granted(protocol::SWARM) && self.access(peer).can_view())
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let cut = crate::swarm_board::event_cut_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES);
+        let frame = SerializedFrame::from_event(
+            protocol::SWARM_EVENT,
+            json!({
+                "swarmId": swarm_id,
+                "seq": seq,
+                "event": cut.as_ref().unwrap_or(event),
+            }),
+        );
+        for peer in targets {
+            if !peer.try_notify_frame(frame.clone()) {
                 self.disconnect(&peer);
             }
         }
     }
 
     fn broadcast_tabs(&self, tabs: &[crate::cloud_agents::AgentTabInfo]) {
-        for peer in self.live_peers() {
-            if !peer.granted("session/1") {
-                continue;
-            }
-            let visible: Vec<_> = if self.access(&peer).can_view() { tabs.iter().collect() } else { Vec::new() };
-            if !peer.try_notify("session.tabs", json!({ "tabs": visible })) {
-                self.disconnect(&peer);
+        #[derive(serde::Serialize)]
+        struct TabsParams<'a> {
+            tabs: &'a [crate::cloud_agents::AgentTabInfo],
+        }
+        let peers: Vec<(Arc<Peer>, bool)> = self
+            .live_peers()
+            .into_iter()
+            .filter(|peer| peer.granted("session/1"))
+            .map(|peer| {
+                let can_view = self.access(&peer).can_view();
+                (peer, can_view)
+            })
+            .collect();
+        if peers.is_empty() {
+            return;
+        }
+        let visible_frame = peers
+            .iter()
+            .any(|(_, can_view)| *can_view)
+            .then(|| SerializedFrame::from_event_ref("session.tabs", &TabsParams { tabs }));
+        let empty_frame = peers
+            .iter()
+            .any(|(_, can_view)| !*can_view)
+            .then(|| SerializedFrame::from_event_ref("session.tabs", &TabsParams { tabs: &[] }));
+        for (peer, can_view) in peers {
+            let frame = if can_view { visible_frame.as_ref() } else { empty_frame.as_ref() };
+            if let Some(frame) = frame {
+                if !peer.try_notify_frame(frame.clone()) {
+                    self.disconnect(&peer);
+                }
             }
         }
     }
@@ -2066,10 +2220,17 @@ impl WorkspaceRpc {
             }
             Change::Note(note) => ("notes.posted", json!({ "note": note })),
         };
-        for peer in self.live_peers() {
-            if peer.granted("collab/1") && self.access(&peer).can_view() {
-                peer.notify(event, params.clone());
-            }
+        let targets: Vec<Arc<Peer>> = self
+            .live_peers()
+            .into_iter()
+            .filter(|peer| peer.granted("collab/1") && self.access(peer).can_view())
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let frame = SerializedFrame::from_event(event, params);
+        for peer in targets {
+            peer.notify_frame(frame.clone());
         }
     }
 
@@ -2109,11 +2270,18 @@ impl WorkspaceRpc {
     }
 
     fn broadcast_presence(&self) {
+        let targets: Vec<Arc<Peer>> = self
+            .live_peers()
+            .into_iter()
+            .filter(|peer| peer.granted("collab/1") && self.access(peer).can_view())
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
         let participants = self.participants();
-        for peer in self.live_peers() {
-            if peer.granted("collab/1") && self.access(&peer).can_view() {
-                peer.notify("collab.presence", json!({ "participants": participants }));
-            }
+        let frame = SerializedFrame::from_event("collab.presence", json!({ "participants": participants }));
+        for peer in targets {
+            peer.notify_frame(frame.clone());
         }
     }
 
@@ -2851,11 +3019,22 @@ impl WorkspaceRpc {
                 if params.get("cwd").is_some_and(|dir| !dir.is_null()) && !peer.granted("session-cwd/1") {
                     return Err(RpcError::new("capability_not_granted", "Launching a session in an explicit transferred checkout was not negotiated."));
                 }
+                let has_images = params.get("images").and_then(Value::as_array).is_some_and(|items| !items.is_empty());
+                let has_files = params.get("files").and_then(Value::as_array).is_some_and(|items| !items.is_empty());
+                if (has_images || has_files) && !peer.granted("composer/6") {
+                    return Err(RpcError::new("capability_not_granted", "Pre-start attachments were not negotiated."));
+                }
+                if has_images && !peer.granted("composer/3") {
+                    return Err(RpcError::new("capability_not_granted", "Image attachments were not negotiated."));
+                }
+                if has_files && !peer.granted("composer/4") {
+                    return Err(RpcError::new("capability_not_granted", "File attachments were not negotiated."));
+                }
                 // On a machine, refused here without `machine/1` or a project.
                 if self.is_machine() {
                     self.project(peer, &params)?;
                 }
-                self.session_create(params)
+                self.session_create(peer, params)
             },
             "session.close" => self.session_close(params),
             "session.send" if self.durable_command(peer, protocol::find_method("session.send").expect("session.send is a method")) => {
@@ -3135,10 +3314,8 @@ impl WorkspaceRpc {
         let tab_id = required_str(params, "tabId")?;
         self.agents()?
             .ops
-            .tabs()
-            .into_iter()
-            .find(|tab| tab.tab_id == tab_id)
-            .map(|tab| (tab.session_id, tab.tab_id))
+            .tab_session_id(tab_id)
+            .map(|session_id| (session_id, tab_id.to_string()))
             .ok_or_else(|| RpcError::not_found("no such tab"))
     }
 
@@ -3147,7 +3324,7 @@ impl WorkspaceRpc {
         // One read of the tabs for every lease; a running turn keeps its
         // lease past the idle expiry.
         let sessions: HashMap<String, String> =
-            self.agents.get().map(|agents| agents.ops.tabs().into_iter().map(|tab| (tab.tab_id, tab.session_id)).collect()).unwrap_or_default();
+            self.agents.get().map(|agents| agents.ops.tab_sessions()).unwrap_or_default();
         let leases = self.collab.leases(now, &|tab_id| sessions.get(tab_id).is_some_and(|session| agents_busy(&self.agents, session, tab_id)));
         Ok(json!({ "you": self.you(peer), "participants": self.participants(), "leases": leases }))
     }
@@ -3315,9 +3492,7 @@ impl WorkspaceRpc {
                 let tab = self
                     .agents()?
                     .ops
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| tab.tab_id == tab_id)
+                    .tab(tab_id)
                     .ok_or_else(|| RpcError::not_found("no such terminal"))?;
                 if crate::session::pty_first(&tab.harness).is_none() {
                     return Err(RpcError::new("unavailable", "this agent does not run in a terminal"));
@@ -4477,9 +4652,9 @@ impl WorkspaceRpc {
     fn workspace_sessions(&self) -> Result<Vec<SessionEntry>, RpcError> {
         crate::store::message_activity::backfill(self.sink.clone());
         let ids = self.project_ids();
-        let mut sessions: Vec<_> = index::load().map_err(RpcError::internal)?.into_iter().filter(|session| self.owns(&session.project_path, ids.as_ref())).collect();
+        let mut sessions = index::matching(|session| self.owns(&session.project_path, ids.as_ref())).map_err(RpcError::internal)?;
         // Sessions on one branch are in one project, so this workspace's sessions are every peer that matters.
-        if let Ok(manager) = self.manager() { let stored = sessions.clone(); manager.annotate_row_statuses_among(&mut sessions, &stored); }
+        if let Ok(manager) = self.manager() { manager.annotate_all_row_statuses(&mut sessions); }
         Ok(sessions)
     }
 
@@ -4494,10 +4669,15 @@ impl WorkspaceRpc {
     }
 
     fn visible_session(&self, peer: &Peer, session_id: &str) -> Result<SessionEntry, RpcError> {
-        self.visible_sessions(peer)?
-            .into_iter()
-            .find(|session| session.id == session_id)
-            .ok_or_else(|| RpcError::not_found("no such session"))
+        if !self.access(peer).can_view() {
+            return Err(RpcError::not_found("no such session"));
+        }
+        let session = index::get(session_id).map_err(|_| RpcError::not_found("no such session"))?;
+        let ids = self.project_ids();
+        if !self.owns(&session.project_path, ids.as_ref()) {
+            return Err(RpcError::not_found("no such session"));
+        }
+        Ok(session)
     }
 
     fn session_list(&self, peer: &Peer) -> Result<Value, RpcError> {
@@ -4508,12 +4688,28 @@ impl WorkspaceRpc {
     }
 
     fn session_get(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
-        let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
-        let session = self.session_wire(&session, self.project_ids().as_ref());
+        let mut session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
+        crate::store::message_activity::backfill(self.sink.clone());
+        let ids = self.project_ids();
+        if let Ok(manager) = self.manager() {
+            if session.branch.is_some() {
+                let mut stored = index::load().map_err(RpcError::internal)?;
+                stored.retain(|other| {
+                    other.id != session.id
+                        && !other.archived
+                        && other.branch == session.branch
+                        && self.owns(&other.project_path, ids.as_ref())
+                });
+                manager.annotate_row_statuses_among(std::slice::from_mut(&mut session), &stored);
+            } else {
+                manager.annotate_row_statuses_among(std::slice::from_mut(&mut session), &[]);
+            }
+        }
+        let session = self.session_wire(&session, ids.as_ref());
         Ok(json!({ "session": session, "runningTabs": self.manager().map(|m| m.running_tabs()).unwrap_or_default() }))
     }
 
-    fn session_create(&self, params: Value) -> Result<Value, RpcError> {
+    fn session_create(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -4566,11 +4762,41 @@ impl WorkspaceRpc {
             /// Optional validated working directory inside the project or one of its git worktrees.
             #[serde(default)]
             cwd: Option<String>,
+            /// `composer/6`: uploaded image attachment IDs staged via `session.attach` before creation.
+            #[serde(default)]
+            images: Option<Vec<Value>>,
+            /// `composer/6`: uploaded file attachment IDs staged via `session.attach` before creation.
+            #[serde(default)]
+            files: Option<Vec<Value>>,
         }
         let mut p: Params = parse(params)?;
         let base_ref = p.base_ref.take().filter(|_| p.use_worktree).map(|base| check_base_ref(&base)).transpose()?;
         // A blank mode is no mode: the tab takes the default launch mode.
         p.mode = index::requested_mode(p.mode.take());
+        let image_ids = parse_create_attachment_ids(p.images.as_deref(), crate::cloud_agents::attachments::MAX_IMAGES)
+            .ok_or_else(|| RpcError::invalid("images is a list of at most 8 uploaded attachments"))?;
+        let file_ids = parse_create_attachment_ids(p.files.as_deref(), crate::cloud_agents::attachments::MAX_FILES)
+            .ok_or_else(|| RpcError::invalid("files is a list of uploaded attachments; with the images, at most 10"))?;
+        if image_ids.len() + file_ids.len() > crate::cloud_agents::attachments::MAX_FILES
+            || file_ids.iter().any(|id| image_ids.contains(id))
+        {
+            return Err(RpcError::invalid("files is a list of uploaded attachments; with the images, at most 10"));
+        }
+        let owner = attachment_owner(peer);
+        let images = if image_ids.is_empty() {
+            Vec::new()
+        } else {
+            self.agents()?.attachments.load(&owner, &image_ids).map_err(|_| {
+                RpcError::invalid("Not sent: an image of this message did not reach the workspace. Attach it and send again.")
+                    .with_data(json!({ "reason": "attachment-missing" }))
+            })?
+        };
+        if !file_ids.is_empty() {
+            self.agents()?.attachments.check_files(&owner, &file_ids).map_err(|_| {
+                RpcError::invalid(crate::cloud_agents::mailbox::FILE_MISSING_MESSAGE)
+                    .with_data(json!({ "reason": "attachment-missing" }))
+            })?;
+        }
         let manager = self.manager()?;
         self.check_new_tab(&p.agent, &p.model, p.mode.as_deref())?;
         if let Some(issue) = &p.issue {
@@ -4695,9 +4921,15 @@ impl WorkspaceRpc {
         let mut prompt = p.prompt.filter(|prompt| !prompt.trim().is_empty());
         let (mut pipeline, mut pipeline_note) = (Value::Null, Value::Null);
         if (p.issue.is_some() || p.pipeline == Some(true)) && p.pipeline != Some(false) {
+            let auto_merge = match self.scope {
+                // Paired/SSH machines merge with their own `gh`, honoring the project or request merge switch.
+                Scope::Machine { .. } => p.pipeline_options.as_ref().map(|options| options.auto_merge),
+                // Cloud VMs never merge automatically; a person merges from their own computer.
+                Scope::Workspace { .. } => Some(false),
+            };
             let started = self.pipeline_host().map_err(|error| anyhow::anyhow!(error.message)).and_then(|host| {
                 let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
-                    crate::issue_pipeline::Switches { auto_merge: Some(false), resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial), fix_checks: p.pipeline_options.as_ref().and_then(|options| options.fix_checks), standby: p.pipeline_options.as_ref().is_some_and(|options| options.standby), issue_kind: p.pipeline_options.as_ref().and_then(|options| options.issue_kind) },
+                    crate::issue_pipeline::Switches { auto_merge, resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial), fix_checks: p.pipeline_options.as_ref().and_then(|options| options.fix_checks), standby: p.pipeline_options.as_ref().is_some_and(|options| options.standby), issue_kind: p.pipeline_options.as_ref().and_then(|options| options.issue_kind) },
                     p.issue_body.as_deref(), &crate::issue_pipeline::SwitchActor::Person)?;
                 match p.pipeline_options.as_ref() {
                     Some(options) => crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts),
@@ -4723,14 +4955,55 @@ impl WorkspaceRpc {
             }
         }
         let mut start_error = None;
-        let outcome = match prompt {
-            Some(prompt) => match manager.send(&entry.id, &tab.id, prompt, Vec::new()) {
-                Ok(outcome) => Some(outcome),
+        let files = if file_ids.is_empty() {
+            Some(Vec::new())
+        } else {
+            use crate::cloud_agents::attachments::FilesError;
+            match self.agents()?.attachments.take_files(&owner, &entry.id, &file_ids) {
+                Ok(files) => Some(files),
                 Err(error) => {
-                    start_error = Some(self.session_start_failed(manager, &entry.id, &tab.id, &mut pipeline, error));
+                    if !image_ids.is_empty() {
+                        if let Ok(agents) = self.agents() {
+                            agents.attachments.remove_owned(&owner, &image_ids);
+                        }
+                    }
+                    let failure = match error {
+                        FilesError::Missing(_) => anyhow::anyhow!("{}", crate::cloud_agents::mailbox::FILE_MISSING_MESSAGE),
+                        FilesError::Failed(error) => error,
+                    };
+                    // The session/worktree already exists, so report `startError` and return `Ok`
+                    // so the session stays discoverable and cached for idempotent retries.
+                    start_error = Some(self.session_start_failed(manager, &entry.id, &tab.id, &mut pipeline, failure));
                     None
                 }
-            },
+            }
+        };
+        let outcome = match files {
+            Some(files) => {
+                let has_attachments = !images.is_empty() || !files.is_empty();
+                if prompt.is_some() || has_attachments {
+                    let text = prompt.unwrap_or_default();
+                    let sent = if has_attachments {
+                        manager.send_from_person(&entry.id, &tab.id, text, images, None, files, None)
+                    } else {
+                        manager.send(&entry.id, &tab.id, text, Vec::new())
+                    };
+                    if !image_ids.is_empty() {
+                        if let Ok(agents) = self.agents() {
+                            agents.attachments.remove_owned(&owner, &image_ids);
+                        }
+                    }
+                    match sent {
+                        Ok(outcome) => Some(outcome),
+                        Err(error) => {
+                            start_error = Some(self.session_start_failed(manager, &entry.id, &tab.id, &mut pipeline, error));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
             None => None,
         };
         let info = self.agents.get().and_then(|agents| {
@@ -4920,7 +5193,12 @@ impl WorkspaceRpc {
             || super::session_target::owns_project(project_root, candidate)
     }
 
-    fn owns_swarm(&self, snap: &crate::swarm_board::SwarmSnapshot, ids: Option<&HashMap<String, String>>) -> bool {
+    fn owns_swarm_parts<'a>(
+        &self,
+        root_dir: &str,
+        member_sessions: impl IntoIterator<Item = &'a str>,
+        ids: Option<&HashMap<String, String>>,
+    ) -> bool {
         let owned_ids = if self.is_machine() && ids.is_none() {
             self.project_ids()
         } else {
@@ -4928,13 +5206,13 @@ impl WorkspaceRpc {
         };
         let ids = ids.or(owned_ids.as_ref());
 
-        let member_sessions: Vec<&str> = snap
-            .workers
-            .iter()
-            .filter_map(|w| w.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        let member_sessions: Vec<&str> = member_sessions
+            .into_iter()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .collect();
         if !member_sessions.is_empty() {
-            if let Ok(sessions) = index::load() {
+            if let Ok(sessions) = index::stored() {
                 for sid in member_sessions {
                     if let Some(session) = sessions.iter().find(|s| s.id == sid) {
                         return self.owns(&session.project_path, ids);
@@ -4943,7 +5221,7 @@ impl WorkspaceRpc {
             }
         }
 
-        let root = snap.root_dir.trim();
+        let root = root_dir.trim();
         if root.is_empty() {
             return false;
         }
@@ -4959,19 +5237,27 @@ impl WorkspaceRpc {
         }
     }
 
-    fn own_swarm(&self, peer: &Peer, params: &Value, swarm_id: &str) -> Result<(Arc<crate::swarm_host::SwarmHost>, crate::swarm_board::SwarmSnapshot), RpcError> {
-        let host = self.swarm_host()?;
-        let snap = host
-            .manager()
-            .get_swarm_snapshot(swarm_id)
-            .map_err(|_| RpcError::not_found(format!("swarm '{swarm_id}' not found")))?;
-        if !self.owns_swarm(&snap, None) {
-            return Err(RpcError::not_found(format!("swarm '{swarm_id}' not found")));
-        }
+    fn owns_swarm_info(
+        &self,
+        root_dir: &str,
+        member_sessions: &[String],
+        ids: Option<&HashMap<String, String>>,
+    ) -> bool {
+        self.owns_swarm_parts(root_dir, member_sessions.iter().map(String::as_str), ids)
+    }
+
+    fn check_swarm_project_param<'a>(
+        &self,
+        peer: &Peer,
+        params: &Value,
+        swarm_id: &str,
+        root_dir: &str,
+        member_sessions: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), RpcError> {
         if self.is_machine() && params.get("projectId").is_some_and(|v| !v.is_null()) {
             let project = self.project(peer, params)?;
-            let matches_project = Self::path_owned_by_project(&project.root, snap.root_dir.trim())
-                || snap.workers.iter().filter_map(|w| w.session_id.as_deref()).any(|sid| {
+            let matches_project = Self::path_owned_by_project(&project.root, root_dir.trim())
+                || member_sessions.into_iter().any(|sid| {
                     index::get(sid)
                         .ok()
                         .is_some_and(|s| Self::path_owned_by_project(&project.root, &s.project_path))
@@ -4982,7 +5268,35 @@ impl WorkspaceRpc {
                 )));
             }
         }
-        Ok((host, snap))
+        Ok(())
+    }
+
+    fn own_swarm_meta(
+        &self,
+        peer: &Peer,
+        params: &Value,
+        swarm_id: &str,
+    ) -> Result<(Arc<crate::swarm_host::SwarmHost>, crate::swarm_board::SwarmMeta), RpcError> {
+        let host = self.swarm_host()?;
+        let meta = host
+            .manager()
+            .get_swarm_meta(swarm_id)
+            .map_err(|_| RpcError::not_found(format!("swarm '{swarm_id}' not found")))?;
+        if !self.owns_swarm_parts(
+            &meta.root_dir,
+            meta.workers.iter().filter_map(|w| w.session_id.as_deref()),
+            None,
+        ) {
+            return Err(RpcError::not_found(format!("swarm '{swarm_id}' not found")));
+        }
+        self.check_swarm_project_param(
+            peer,
+            params,
+            swarm_id,
+            &meta.root_dir,
+            meta.workers.iter().filter_map(|w| w.session_id.as_deref()),
+        )?;
+        Ok((host, meta))
     }
 
     fn resolve_owned_swarm_dir(
@@ -5141,20 +5455,20 @@ impl WorkspaceRpc {
             .list_swarms()
             .into_iter()
             .filter(|summary| {
-                let Ok(snap) = mgr.get_swarm_snapshot(&summary.swarm_id) else {
+                let Ok((root_dir, member_sessions)) = mgr.swarm_ownership_info(&summary.swarm_id) else {
                     return false;
                 };
-                if !self.owns_swarm(&snap, ids.as_ref()) {
+                if !self.owns_swarm_info(&root_dir, &member_sessions, ids.as_ref()) {
                     return false;
                 }
                 if let Some(sid) = session_filter {
-                    if !snap.workers.iter().any(|w| w.session_id.as_deref() == Some(sid)) {
+                    if !member_sessions.iter().any(|s| s == sid) {
                         return false;
                     }
                 }
                 if let Some(ref proj) = project_filter {
-                    let in_proj = Self::path_owned_by_project(&proj.root, snap.root_dir.trim())
-                        || snap.workers.iter().filter_map(|w| w.session_id.as_deref()).any(|sid| {
+                    let in_proj = Self::path_owned_by_project(&proj.root, root_dir.trim())
+                        || member_sessions.iter().any(|sid| {
                             index::get(sid)
                                 .ok()
                                 .is_some_and(|s| Self::path_owned_by_project(&proj.root, &s.project_path))
@@ -5174,7 +5488,13 @@ impl WorkspaceRpc {
             return Err(RpcError::forbidden("swarm.getSnapshot needs view access"));
         }
         let swarm_id = required_str(&params, "swarmId")?;
-        let (_, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, _) = self.own_swarm_meta(peer, &params, swarm_id)?;
+        if params["withMessages"].as_bool() == Some(false) {
+            let team = host.manager().get_swarm_team(swarm_id).map_err(Self::swarm_error)?;
+            return Ok(json!({ "snapshot": team }));
+        }
+        // The newest that fit in one frame, whatever this device asks for: a longer answer ends the connection.
+        let snap = host.manager().get_swarm_page(swarm_id, params["before"].as_u64(), MAX_SESSION_REPLAY_PAGE_BYTES).map_err(Self::swarm_error)?;
         Ok(json!({ "snapshot": snap }))
     }
 
@@ -5272,6 +5592,9 @@ impl WorkspaceRpc {
                 .get_swarm_snapshot(&snap.swarm_id)
                 .map_err(Self::swarm_error)?;
         }
+        // The team this tab already leads may have a long board: whole, it would not fit in one frame, and the team
+        // would seem not to be there.
+        let snap = host.manager().get_swarm_page(&snap.swarm_id, None, MAX_SESSION_REPLAY_PAGE_BYTES).map_err(Self::swarm_error)?;
         Ok(json!({ "snapshot": snap }))
     }
 
@@ -5283,7 +5606,7 @@ impl WorkspaceRpc {
             return Err(everyone_configuration_refusal());
         }
         let swarm_id = required_str(&params, "swarmId")?;
-        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, _) = self.own_swarm_meta(peer, &params, swarm_id)?;
 
         let author = match params.get("author") {
             None | Some(Value::Null) => "coordinator",
@@ -5378,7 +5701,7 @@ impl WorkspaceRpc {
 
     fn swarm_add_worker(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let swarm_id = required_str(&params, "swarmId")?;
-        let (host, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, snap) = self.own_swarm_meta(peer, &params, swarm_id)?;
 
         let name = required_str(&params, "name")?.to_string();
         let brief = required_str(&params, "brief")?.to_string();
@@ -5536,7 +5859,7 @@ impl WorkspaceRpc {
     fn swarm_switch_model(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let swarm_id = required_str(&params, "swarmId")?;
         let name = required_str(&params, "name")?;
-        let (host, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, snap) = self.own_swarm_meta(peer, &params, swarm_id)?;
         let handle = crate::swarm_board::normalize_handle(name);
         if let Some(member) = snap.workers.iter().find(|m| m.name == handle) {
             if let (Some(sid), Some(tid)) = (member.session_id.as_deref(), member.tab_id.as_deref()) {
@@ -5579,7 +5902,7 @@ impl WorkspaceRpc {
     fn swarm_kill_worker(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let swarm_id = required_str(&params, "swarmId")?;
         let name = required_str(&params, "name")?;
-        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, _) = self.own_swarm_meta(peer, &params, swarm_id)?;
         let killed = host
             .kill_worker_reported(swarm_id, name)
             .map_err(Self::swarm_error)?;
@@ -5614,12 +5937,10 @@ impl WorkspaceRpc {
 
         if let Some(sid) = scope.strip_prefix("session:") {
             let _ = self.visible_session(peer, sid)?;
-        } else if let Ok(sessions) = index::load() {
-            if let Some(session) = sessions.iter().find(|s| s.id == scope) {
-                let ids = self.project_ids();
-                if !self.access(peer).can_view() || !self.owns(&session.project_path, ids.as_ref()) {
-                    return Err(RpcError::not_found("no such session"));
-                }
+        } else if let Ok(session) = index::get(scope) {
+            let ids = self.project_ids();
+            if !self.access(peer).can_view() || !self.owns(&session.project_path, ids.as_ref()) {
+                return Err(RpcError::not_found("no such session"));
             }
         }
 
@@ -5687,20 +6008,28 @@ impl WorkspaceRpc {
         config: &crate::swarm_board::SwarmStickyConfig,
     ) {
         let seq = self.swarm_event_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let payload = json!({
-            "scopeKey": scope_key,
-            "seq": seq,
-            "event": {
-                "kind": "stickyUpdated",
+        let targets: Vec<Arc<Peer>> = self
+            .live_peers()
+            .into_iter()
+            .filter(|p| p.granted(protocol::SWARM) && self.access(p).can_view())
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let frame = SerializedFrame::from_event(
+            protocol::SWARM_EVENT,
+            json!({
                 "scopeKey": scope_key,
-                "config": config,
-            },
-        });
-        for p in self.live_peers() {
-            if p.granted(protocol::SWARM)
-                && self.access(&p).can_view()
-                && !p.try_notify(protocol::SWARM_EVENT, payload.clone())
-            {
+                "seq": seq,
+                "event": {
+                    "kind": "stickyUpdated",
+                    "scopeKey": scope_key,
+                    "config": config,
+                },
+            }),
+        );
+        for p in targets {
+            if !p.try_notify_frame(frame.clone()) {
                 self.disconnect(&p);
             }
         }
@@ -6650,7 +6979,7 @@ impl WorkspaceRpc {
             path: &session.cwd,
             sessions: crate::session_ops::SessionsFate::Delete,
             delete_branch: p.delete_branch,
-            confirmation: p.confirmed_digest.map(crate::session_ops::Confirmation::Shown).unwrap_or(crate::session_ops::Confirmation::Single),
+            confirmation: p.confirmed_digest.map(crate::session_ops::Confirmation::Shown).unwrap_or(crate::session_ops::Confirmation::SingleShown),
             expected_sessions: Some(&p.expected_sessions),
             direct: crate::git::DirectDelete::Never,
             fetch: crate::landed::Fetch::Recent(std::time::Duration::from_secs(30)),
@@ -6679,6 +7008,10 @@ impl WorkspaceRpc {
             #[serde(default)]
             delete_sessions: bool,
             grace_seconds: u64,
+            #[serde(default)]
+            clean_stale_no_pr: bool,
+            #[serde(default = "crate::merged_cleanup::default_stale_grace_seconds")]
+            stale_grace_seconds: u64,
         }
         let p: Params = parse(params)?;
         let before = index::load().map_err(RpcError::internal)?;
@@ -6688,6 +7021,8 @@ impl WorkspaceRpc {
                     projects: host.projects.iter().filter(|_| p.enabled != Some(false)).map(|project| project.path.clone()).collect(),
                     delete_sessions: p.delete_sessions,
                     grace_seconds: p.grace_seconds,
+                    clean_stale_no_pr: p.clean_stale_no_pr,
+                    stale_grace_seconds: p.stale_grace_seconds,
                 };
                 let stop = |doomed: &SessionEntry| self.stop_before_removal(doomed);
                 let pull_requests = |cwd: &Path, branches: &[String]| crate::github::branch_prs(cwd, branches);
@@ -7303,15 +7638,22 @@ impl WorkspaceRpc {
         Ok(json!({ "commands": commands, "restricted": restricted }))
     }
 
-    /// One part of an image the caller attaches to the message they are
-    /// about to send to an agent tab (`composer/3`, PRO-22). The image waits
-    /// in the runtime's private state until that message names it, and only
-    /// its uploader's message can. Needs what sending needs.
+    /// One part of an image or file the caller attaches to the message they are
+    /// about to send to an agent tab (`composer/3`, PRO-22; `composer/4`, PRO-407)
+    /// or to a session they are about to create (`composer/6`, omitting `sessionId`
+    /// and `tabId`). The upload waits in the runtime's private state until that
+    /// message or `session.create` names it, and only its uploader can use it.
     fn session_attach(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
-        let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
-        let tab_id = required_str(&params, "tabId")?;
-        if !session.tabs.iter().any(|tab| tab.id == tab_id) {
-            return Err(RpcError::not_found("no such tab"));
+        let has_session = params.get("sessionId").is_some_and(|value| !value.is_null());
+        let has_tab = params.get("tabId").is_some_and(|value| !value.is_null());
+        if has_session || has_tab {
+            let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
+            let tab_id = required_str(&params, "tabId")?;
+            if !session.tabs.iter().any(|tab| tab.id == tab_id) {
+                return Err(RpcError::not_found("no such tab"));
+            }
+        } else if !peer.granted("composer/6") {
+            return Err(RpcError::invalid("sessionId is required"));
         }
         // `kind: "file"` (`composer/4`, PRO-407): a file other than an image.
         let file = match params.get("kind").and_then(Value::as_str) {
@@ -7439,6 +7781,20 @@ impl WorkspaceRpc {
             .tab(tab_id)
             .filter(|tab| tab.session_id == session.id)
             .ok_or_else(|| RpcError::not_found("no such tab"))
+    }
+
+    /// Resolve `(sessionId, tabId)` directly from the session index without
+    /// scanning every tab of every session via `CloudAgents::tabs()`.
+    fn visible_tab_entry(&self, peer: &Peer, params: &Value) -> Result<(SessionEntry, index::TabEntry), RpcError> {
+        let session = self.visible_session(peer, required_str(params, "sessionId")?)?;
+        let tab_id = required_str(params, "tabId")?;
+        let tab = session
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .cloned()
+            .ok_or_else(|| RpcError::not_found("no such tab"))?;
+        Ok((session, tab))
     }
 
     fn session_configure(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
@@ -7897,15 +8253,20 @@ impl WorkspaceRpc {
     }
 
     fn session_mark_read(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
-        let tab = self.visible_tab(peer, &params)?;
-        self.manager()?.mark_read(&tab.session_id, &tab.tab_id).map_err(RpcError::internal)?;
+        let (session, tab) = self.visible_tab_entry(peer, &params)?;
+        let _ = self.agents()?;
+        self.manager()?.mark_read(&session.id, &tab.id).map_err(RpcError::internal)?;
+        if let Some(agents) = self.agents.get() {
+            agents.changed(Some(&tab.id), false);
+        }
         Ok(json!({}))
     }
 
     /// `session/6`: answer a terminal prompt drawn by the agent's CLI from chat (PRO-460).
     fn session_answer_terminal_prompt(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
-        let tab = self.visible_tab(peer, &params)?;
-        self.check_tab_lease_for_setting(peer, &tab.session_id, &tab.tab_id)?;
+        let (session, tab) = self.visible_tab_entry(peer, &params)?;
+        let _ = self.agents()?;
+        self.check_tab_lease_for_setting(peer, &session.id, &tab.id)?;
         let prompt_id = required_str(&params, "promptId")?;
         let choice = match params.get("choice") {
             None | Some(Value::Null) => None,
@@ -7917,21 +8278,22 @@ impl WorkspaceRpc {
             ),
         };
         self.manager()?
-            .answer_terminal_prompt(&tab.session_id, &tab.tab_id, prompt_id, choice)
+            .answer_terminal_prompt(&session.id, &tab.id, prompt_id, choice)
             .map_err(|error| RpcError::new("conflict", format!("{error:#}")))?;
         Ok(json!({ "ok": true }))
     }
 
     /// `session/6`: set or clear unread state on a remote agent tab.
     fn session_set_unread(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
-        let tab = self.visible_tab(peer, &params)?;
+        let (session, tab) = self.visible_tab_entry(peer, &params)?;
+        let _ = self.agents()?;
         let unread = params
             .get("unread")
             .and_then(Value::as_bool)
             .ok_or_else(|| RpcError::invalid("unread must be a boolean"))?;
-        self.manager()?.set_tab_unread(&tab.session_id, &tab.tab_id, unread).map_err(RpcError::internal)?;
+        self.manager()?.set_tab_unread(&session.id, &tab.id, unread).map_err(RpcError::internal)?;
         if let Some(agents) = self.agents.get() {
-            agents.changed(Some(&tab.tab_id), false);
+            agents.changed(Some(&tab.id), false);
         }
         Ok(json!({ "ok": true, "unread": unread }))
     }
@@ -8542,5 +8904,221 @@ mod environment_tests {
         assert_eq!(second["params"]["event"]["seq"], 11);
         assert_eq!(second["params"]["cursor"], rpc.cursor(12), "cursor must not regress on late event");
         assert!(events.receiver.try_recv().is_err(), "duplicates must not be emitted");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn visible_session_preserves_access_ownership_and_session_get_row_status() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let owned_root = crate::paths::canonicalize(dir.path()).unwrap().join("owned");
+        let other_root = crate::paths::canonicalize(dir.path()).unwrap().join("other");
+        std::fs::create_dir_all(&owned_root).unwrap();
+        std::fs::create_dir_all(&other_root).unwrap();
+        crate::cloud_agents::launch::init_blank_repository(&owned_root, "main").unwrap();
+        crate::cloud_agents::launch::init_blank_repository(&other_root, "main").unwrap();
+        let owned_path = crate::store::projects::add(&owned_root.to_string_lossy()).unwrap().path;
+
+        let terminals = Arc::new(Terminals::new());
+        let sink = Arc::new(crate::sink::BroadcastSink::new(64));
+        let manager = SessionManager::new(
+            sink.clone(),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(crate::harness::host::Host::new()),
+            terminals.clone(),
+            Arc::new(Default::default()),
+            Arc::new(Default::default()),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        let ops = crate::cloud_agents::ManagerOps { manager: manager.clone(), root: None };
+        let agents = crate::cloud_agents::CloudAgents::open(
+            &dir.path().join("agents"),
+            Arc::new(ops),
+            None,
+            None,
+            7,
+        )
+        .unwrap();
+        let rpc = WorkspaceRpc::machine(
+            machine::Identity { machine_id: "test-machine".into(), has_window: false },
+            7,
+            sink,
+            terminals.clone(),
+            Some(manager),
+        )
+        .unwrap();
+        rpc.set_agents(agents);
+        rpc.set_collaboration(Some(
+            serde_json::from_value(json!({ "v": 1, "members": [{ "userId": "allowed", "role": "manager" }] })).unwrap(),
+        ));
+
+        let make = |project_path: &str, branch: Option<&str>, title: &str| {
+            crate::session_ops::create_session_entry(crate::session_ops::NewSession {
+                parent: None,
+                section_id: None,
+                project_path: project_path.into(),
+                checkout_branch: branch.map(str::to_string),
+                checkout_pr: None,
+                title: Some(title.into()),
+                use_worktree: false,
+                base_ref: None,
+                worktree_name: None,
+                on_main: true,
+                issue: None,
+                automation: None,
+                cwd: Some(project_path.into()),
+                tab: Some(crate::session_ops::NewTab {
+                    transport: Default::default(),
+                    harness: "claude".into(),
+                    model: "opus".into(),
+                    effort: None,
+                    permission_mode: None,
+                }),
+                orchestrate: false,
+            })
+            .unwrap()
+        };
+
+        let owned_branch_a = make(&owned_path, None, "Shared A");
+        let owned_branch_b = make(&owned_path, None, "Shared B");
+        let owned_no_branch = make(&owned_path, None, "No branch");
+        let unowned = make(&other_root.to_string_lossy(), None, "Unowned");
+        index::update_session(&owned_branch_a.id, |s| { s.branch = Some("feat/shared".into()); Ok(()) }).unwrap();
+        index::update_session(&owned_branch_b.id, |s| { s.branch = Some("feat/shared".into()); Ok(()) }).unwrap();
+        index::update_session(&owned_no_branch.id, |s| { s.branch = None; Ok(()) }).unwrap();
+
+        let (allowed, _ev_a) = Peer::for_user("dev-allowed".into(), Authority::Manage, Some("allowed".into()));
+        let (denied, _ev_d) = Peer::for_user("dev-denied".into(), Authority::Participate, Some("outsider".into()));
+        for p in [&allowed, &denied] {
+            let hello = rpc
+                .handle(
+                    p,
+                    &json!({ "id": "h", "method": "rpc.hello", "params": { "protocol": PROTOCOL, "want": protocol::served(true) } }),
+                )
+                .await;
+            assert_eq!(hello["ok"], true);
+        }
+
+        // Unauthorized peer is refused directly by `visible_session` (`not_found`) and at the RPC router (`forbidden`).
+        assert_eq!(rpc.visible_session(&denied, &owned_branch_a.id).unwrap_err().code, "not_found");
+        for (method, params) in [
+            ("session.get", json!({ "sessionId": owned_branch_a.id })),
+            ("session.subscribe", json!({ "sessionId": owned_branch_a.id, "tabId": owned_branch_a.tabs[0].id })),
+            ("session.markRead", json!({ "sessionId": owned_branch_a.id, "tabId": owned_branch_a.tabs[0].id })),
+        ] {
+            let resp = rpc.handle(&denied, &json!({ "id": "d", "method": method, "params": params })).await;
+            assert_eq!(resp["error"]["code"], "forbidden", "{method}: {resp}");
+        }
+
+        // Authorized peer cannot reach an unowned project's session or a missing session.
+        for sid in [unowned.id.as_str(), "does-not-exist"] {
+            let resp = rpc
+                .handle(&allowed, &json!({ "id": "u", "method": "session.get", "params": { "sessionId": sid } }))
+                .await;
+            assert_eq!(resp["error"]["code"], "not_found", "{sid}: {resp}");
+            let resp = rpc
+                .handle(
+                    &allowed,
+                    &json!({ "id": "us", "method": "session.subscribe", "params": { "sessionId": sid, "tabId": unowned.tabs[0].id } }),
+                )
+                .await;
+            assert_eq!(resp["error"]["code"], "not_found", "{sid}: {resp}");
+        }
+
+        // `session.get` returns `rowStatus` and `detailedStatus`, including shared-branch peer detection.
+        let got_a = rpc
+            .handle(&allowed, &json!({ "id": "ga", "method": "session.get", "params": { "sessionId": owned_branch_a.id } }))
+            .await;
+        assert_eq!(got_a["ok"], true);
+        assert!(got_a["result"]["session"]["rowStatus"].is_object());
+        assert!(got_a["result"]["session"]["detailedStatus"].is_object());
+
+        let got_b = rpc
+            .handle(&allowed, &json!({ "id": "gb", "method": "session.get", "params": { "sessionId": owned_branch_b.id } }))
+            .await;
+        assert_eq!(got_b["ok"], true);
+        assert!(got_b["result"]["session"]["rowStatus"].is_object());
+        let a_shared = got_a["result"]["session"]["rowStatus"]["sharedBranch"].as_bool().unwrap();
+        let b_shared = got_b["result"]["session"]["rowStatus"]["sharedBranch"].as_bool().unwrap();
+        assert_ne!(a_shared, b_shared, "exactly one of two sessions sharing a branch carries it");
+
+        // `session.get` on a branchless session still annotates `rowStatus` and `detailedStatus`.
+        let got_nb = rpc
+            .handle(&allowed, &json!({ "id": "gnb", "method": "session.get", "params": { "sessionId": owned_no_branch.id } }))
+            .await;
+        assert_eq!(got_nb["ok"], true);
+        assert!(got_nb["result"]["session"]["rowStatus"].is_object());
+        assert!(got_nb["result"]["session"]["detailedStatus"].is_object());
+
+        // `session.markRead` and `session.subscribe` succeed on owned session via O(1) lookup.
+        let mr = rpc
+            .handle(
+                &allowed,
+                &json!({ "id": "mr", "method": "session.markRead", "params": { "sessionId": owned_branch_a.id, "tabId": owned_branch_a.tabs[0].id } }),
+            )
+            .await;
+        assert_eq!(mr["ok"], true);
+        let sub = rpc
+            .handle(
+                &allowed,
+                &json!({ "id": "sub", "method": "session.subscribe", "params": { "sessionId": owned_branch_a.id, "tabId": owned_branch_a.tabs[0].id } }),
+            )
+            .await;
+        assert_eq!(sub["ok"], true);
+
+        terminals.kill_all();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn preserialized_broadcast_frames_match_wire_bytes_and_share_arc_across_peers() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let rpc = WorkspaceRpc::new(
+            dir.path(),
+            1,
+            Arc::new(crate::sink::BroadcastSink::new(64)),
+            Arc::new(Terminals::new()),
+            None,
+        )
+        .unwrap();
+
+        let params = json!({ "sessions": [{ "id": "s1", "title": "alpha", "count": 42 }] });
+        let expected_value = json!({ "event": "session.sessions", "params": params.clone() });
+        let expected_text = expected_value.to_string();
+        let expected_bytes = serialized_bytes(&expected_value).max(64);
+        let frame = SerializedFrame::from_event("session.sessions", params);
+        assert_eq!(frame.json.as_ref(), expected_text);
+        assert_eq!(frame.accounted, expected_bytes);
+
+        let (p1, mut ev1) = Peer::new("peer-1".into(), Authority::Manage);
+        let (p2, mut ev2) = Peer::new("peer-2".into(), Authority::Manage);
+        for p in [&p1, &p2] {
+            let hello = rpc
+                .handle(
+                    p,
+                    &json!({ "id": "h", "method": "rpc.hello", "params": { "protocol": PROTOCOL, "want": ["session/2"] } }),
+                )
+                .await;
+            assert_eq!(hello["ok"], true);
+        }
+
+        rpc.broadcast_sessions();
+        assert_eq!(p1.queued.load(Ordering::SeqCst), p2.queued.load(Ordering::SeqCst));
+        assert!(p1.queued.load(Ordering::SeqCst) >= 64);
+
+        let s1 = ev1.recv_serialized().await.unwrap();
+        let s2 = ev2.recv_serialized().await.unwrap();
+        assert!(Arc::ptr_eq(&s1, &s2), "peers receiving the same session list must share one Arc<str> frame");
+        assert_eq!(p1.queued.load(Ordering::SeqCst), 0);
+        assert_eq!(p2.queued.load(Ordering::SeqCst), 0);
+        let parsed: Value = serde_json::from_str(&s1).unwrap();
+        assert_eq!(parsed["event"], "session.sessions");
+        assert_eq!(parsed["params"]["sessions"], json!([]));
+
+        // Dropping one peer's receiver disconnects only that peer while others still receive broadcasts.
+        drop(ev2);
+        rpc.broadcast_sessions();
+        assert!(p2.hung_up());
+        let again = ev1.recv_serialized().await.unwrap();
+        assert!(again.starts_with("{\"event\":\"session.sessions\","));
     }
 }

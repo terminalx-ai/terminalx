@@ -40,15 +40,15 @@ export function AgentUpdatesSettings() {
     <section aria-label="Agent updates">
       <div className="mb-1 flex items-center gap-2">
         <h3 className={cn(SETTINGS_CARD_TITLE_CLASS, "mb-0")}>Updates</h3>
-        <span className="ml-auto text-xs text-faint">{checkedText(snapshot.checkedAt)}</span>
-        <Button size="xs" variant="ghost" className="text-xs" disabled={snapshot.checking || privacy} onClick={() => void checkAgentUpdates({ fresh: true })}>
+        <span className="ml-auto text-support text-faint">{checkedText(snapshot.checkedAt)}</span>
+        <Button size="xs" variant="ghost" className="text-body" disabled={snapshot.checking || privacy} onClick={() => void checkAgentUpdates({ fresh: true })}>
           {snapshot.checking ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Check now
         </Button>
       </div>
       <div className={SETTINGS_CARD_CONTAINER_CLASS}>
         <RegisteredSetting setting="agents.updates"><div>
           <AgentUpdateRows items={items} rowClassName="px-4" />
-          <div className={cn("flex min-h-10 flex-wrap items-center gap-2 px-4 py-2 text-xs leading-relaxed text-muted-foreground", items.length > 0 && "border-t border-hairline")}>
+          <div className={cn("flex min-h-10 flex-wrap items-center gap-2 px-4 py-2 text-support leading-relaxed text-muted-foreground", items.length > 0 && "border-t border-hairline")}>
             <span role="status" className="min-w-0 flex-1">{rest}</span>
             <UpdateAllAgents items={items} size="xs" />
           </div>

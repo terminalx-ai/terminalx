@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { getPrefs } from "@/lib/prefs";
-import { getSessions, selectSession, subscribeSessions } from "@/lib/sessions";
+import { getSessions, openAutomation, selectSession, subscribeSessions } from "@/lib/sessions";
 import { isTabMuted } from "@/lib/tabLayouts";
 import { needsPerson } from "@terminalx/portable/pipelineSummary";
 import { isUnread, sessionColumn, type DashboardSession } from "@/lib/dashboard";
@@ -34,6 +34,7 @@ import {
 } from "@/lib/attentionPolicy";
 import { noLongerWaits, onceKnown, unlessItGoesOn } from "@/lib/goesOnQuietly";
 import { playCoalescedTone, type CoalescedChimeOptions } from "@/lib/notificationAudio";
+import { islandTakes, startIsland } from "@/lib/islandLive";
 import { flashNotificationTarget } from "@/lib/paneFlash";
 import { getTerminalState, selectSessionTab, setActiveTerminal, setSelectedAgent } from "@/lib/terminal";
 
@@ -68,6 +69,12 @@ export interface Notice {
   at: number;
   /** Opened, it also opens this on the session: Share, for someone waiting to be admitted. */
   opens?: "share";
+  /** It is about this automation's run that has no session (`sessionId` is empty): opened, it shows the automation. */
+  automationId?: string;
+  /** A chat on this computer waits for an answer: the notice says what it asks, and may take the answer. */
+  asks?: true;
+  /** Shows an open request, so it does not go by itself. */
+  stays?: true;
   /** Drawn with an Open button under its text (21.09's "Mac mini needs you"), not as one clickable card. */
   action?: "open";
 }
@@ -87,7 +94,7 @@ function emit() {
 }
 
 function expireNotice(id: string) {
-  if (noticesDeferred()) return;
+  if (noticesDeferred() || notices.some((n) => n.id === id && n.stays)) return;
   expiryTimers.schedule(id, 8000, () => dismissNotice(id));
 }
 
@@ -108,6 +115,22 @@ export function useNotices(): Notice[] {
   );
 }
 
+/** The notice shows a request that is open: it stays until that is answered or the reader closes it. */
+export function holdNotice(id: string) {
+  expiryTimers.clear(id);
+  if (!notices.some((n) => n.id === id && !n.stays)) return;
+  notices = notices.map((n) => (n.id === id ? { ...n, stays: true } : n));
+  emit();
+}
+
+/** Nothing is open in it any more: it goes by itself again, after its usual time. */
+export function releaseNotice(id: string) {
+  if (!notices.some((n) => n.id === id && n.stays)) return;
+  notices = notices.map(({ stays, ...n }) => (n.id === id || !stays ? n : { ...n, stays }));
+  emit();
+  expireNotice(id);
+}
+
 export function dismissNotice(id: string) {
   notices = notices.filter((n) => n.id !== id);
   emit();
@@ -125,8 +148,8 @@ function dismissSessionNotices(sessionId: string, tabId?: string | null) {
 function navigateToSessionTarget(sessionId: string, tabId?: string | null, paneId?: string | null) {
   // A cloud session opens on the tab that asked, and only looks: nothing wakes its workspace.
   if (isCloudKey(sessionId)) openCloudSession(sessionId, tabId ?? undefined);
-  // A session on a paired machine opens in its machine's view (PRO-346).
-  else if (isMachineKey(sessionId)) openMachineSession(sessionId);
+  // A session on a paired machine opens in its machine's view, on the tab that asked (PRO-346).
+  else if (isMachineKey(sessionId)) openMachineSession(sessionId, tabId ?? undefined);
   else {
     selectSession(sessionId);
     if (paneId) {
@@ -157,6 +180,11 @@ export function focusFromNotification(target: AttentionFocusTarget) {
 }
 
 export function openNotice(n: Notice) {
+  if (n.automationId) {
+    openAutomation(n.automationId);
+    dismissNotice(n.id);
+    return;
+  }
   navigateToSessionTarget(n.sessionId, n.tabId || null, null);
   if (n.opens === "share") openSessionShare(n.sessionId);
   dismissNotice(n.id);
@@ -346,6 +374,8 @@ interface DesktopBannerOptions {
   body: string;
   target?: AttentionFocusTarget;
   kind?: AttentionKind;
+  /** The tone has been played already. */
+  silent?: boolean;
 }
 
 /**
@@ -353,7 +383,7 @@ interface DesktopBannerOptions {
  * passing `silent: true` when our coalesced Web Audio chime plays to prevent double-dinging.
  * Falls back cleanly to `tauri-plugin-notification` in bare dev binaries or unsupported platforms.
  */
-async function dispatchDesktopBanner({ title, subtitle, body, target, kind }: DesktopBannerOptions): Promise<void> {
+async function dispatchDesktopBanner({ title, subtitle, body, target, kind, silent }: DesktopBannerOptions): Promise<void> {
   if (systemWakeGrace.isSuppressed()) return;
   let chimePlayed = false;
   try {
@@ -362,7 +392,7 @@ async function dispatchDesktopBanner({ title, subtitle, body, target, kind }: De
         title,
         subtitle: subtitle ?? null,
         body,
-        silent: kind ? getPrefs().sounds : false,
+        silent: silent || (kind ? getPrefs().sounds : false),
         target: target
           ? {
               sessionId: target.sessionId,
@@ -512,20 +542,21 @@ function raiseAttention(session: SessionEntry, tab: TabEntry, kind: AttentionKin
     // The other window has the reader, or this is not the window that sends banners.
     if (!sendsBanner()) return;
     raised = { sessionId: session.id, tabId: tab.id };
-    void dispatchDesktopBanner({
-      title,
-      subtitle: session.title,
-      body,
-      kind,
-      target: { sessionId: session.id, tabId: tab.id, paneId: tab.pane ?? null },
-    });
+    const banner = { title, subtitle: session.title, body, target: { sessionId: session.id, tabId: tab.id, paneId: tab.pane ?? null } };
+    // The island opens with the request itself, and a banner beside it would only say it again. Where no card can open
+    // it sends the banner after all.
+    if (kind === "waiting" && islandTakes(session.id, tab.id, () => void dispatchDesktopBanner({ ...banner, silent: true }))) {
+      if (!systemWakeGrace.isSuppressed()) playSound(kind);
+      return;
+    }
+    void dispatchDesktopBanner({ ...banner, kind });
     return;
   }
   if (systemWakeGrace.isSuppressed()) return;
   playSound(kind);
   if (onScreen) return;
   const id = `${session.id}:${tab.id}:${Date.now()}`;
-  notices = [...notices.filter((n) => !(n.sessionId === session.id && n.tabId === tab.id)), { id, sessionId: session.id, tabId: tab.id, kind, title, body, at: Date.now() }];
+  notices = [...notices.filter((n) => !(n.sessionId === session.id && n.tabId === tab.id)), { id, sessionId: session.id, tabId: tab.id, kind, title, body, at: Date.now(), asks: true }];
   emit();
   expireNotice(id);
 }
@@ -656,27 +687,46 @@ export function noteDutyReport(report: DutyReportEvent) {
 
 /** Automation failures use the same focus-aware path as agent attention. */
 export function noteAutomationFailure(name: string, run: AutomationRun) {
-  const title = `${name} failed`;
-  const body = run.error ?? `Run ${run.runNumber} did not finish.`;
+  const title = run.status === "timedOut" ? `${name} ran out of time` : run.status === "skippedUnavailable" ? `${name} did not run` : `${name} failed`;
+  noteRun(run, "failed", title, run.error ?? `Run ${run.runNumber} did not finish.`);
+}
+
+/** A run waits behind a paused queue. The app pauses one too, after a Stop for example, and then nobody knows that it waits. */
+export function noteAutomationWaits(name: string, run: AutomationRun) {
+  const title = getSessions().sessions.find((session) => session.id === run.sessionId)?.title;
+  noteRun(run, "waiting", `${name} is waiting`, `The message queue of ${title ? `“${title}”` : "its session"} is paused. Resume it there and the run goes on.`);
+}
+
+function noteRun(run: AutomationRun, kind: "failed" | "waiting", title: string, body: string) {
   if (!focused) {
     if (sendsBanner()) {
       void dispatchDesktopBanner({
         title,
         body,
-        kind: "failed",
+        kind,
         target: run.sessionId ? { sessionId: run.sessionId, tabId: run.tabId ?? null } : undefined,
       });
     }
     return;
   }
-  playSound("failed");
-  if (!run.sessionId || !run.tabId || getSessions().selectedSessionId === run.sessionId) return;
+  playSound(kind);
+  if (!run.sessionId || !run.tabId) {
+    if (!run.automationId || (getSessions().view === "automations" && getSessions().selectedAutomationId === run.automationId)) return;
+    const id = `automation:${run.automationId}:${Date.now()}`;
+    notices = [...notices.filter((notice) => notice.automationId !== run.automationId), {
+      id, sessionId: "", tabId: "", automationId: run.automationId, kind, title, body, at: Date.now(),
+    }];
+    emit();
+    expireNotice(id);
+    return;
+  }
+  if (getSessions().selectedSessionId === run.sessionId) return;
   const id = `${run.sessionId}:${run.tabId}:${Date.now()}`;
   notices = [...notices.filter((notice) => !(notice.sessionId === run.sessionId && notice.tabId === run.tabId)), {
     id,
     sessionId: run.sessionId,
     tabId: run.tabId,
-    kind: "failed",
+    kind,
     title,
     body,
     at: Date.now(),
@@ -689,8 +739,8 @@ export function noteAutomationFailure(name: string, run: AutomationRun) {
  * An automation on a paired machine failed. `run` is missing for one that
  * failed while this computer was away: what is known then is that it did.
  */
-export function noteMachineAutomationFailure(name: string, run: AutomationRun | null, machineName: string) {
-  noteAutomationFailure(`${name} on ${machineName}`, run ?? ({ runNumber: 0, error: `Its last run on ${machineName} did not finish. Open Automations to see why.` } as AutomationRun));
+export function noteMachineAutomationFailure(name: string, run: AutomationRun | null, machineName: string, automationId = "") {
+  noteAutomationFailure(`${name} on ${machineName}`, run ?? ({ runNumber: 0, automationId, error: `Its last run on ${machineName} did not finish. Open Automations to see why.` } as AutomationRun));
 }
 
 /**
@@ -1035,6 +1085,7 @@ export function startNotifications() {
     /* storage unavailable */
   }
   subscribeSessions(refreshBadge);
+  startIsland(() => !looking() && !presenceElsewhere()?.focused);
   // Join requests for any shared session, heard whichever session is on screen.
   // Only the main window listens, so one window speaks for each request.
   onJoinRequest(noteShareRequest);

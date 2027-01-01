@@ -56,13 +56,13 @@ export function MachineNameSettings() {
     else void save(typed);
   };
   return (
-    <RegisteredSetting setting="account.machineName"><div className="px-4 py-3.5">
+    <RegisteredSetting setting="account.machineName"><div className="px-4 py-2">
       <div data-testid="machine-name-settings">
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <label id="machine-name-label" htmlFor="machine-name" className="text-sm font-medium text-foreground">{ThisComputer}’s name</label>
+            <label id="machine-name-label" htmlFor="machine-name" className="text-body font-medium text-foreground">{ThisComputer}’s name</label>
             {machine && (
-              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
                 Your other computers show work started here as “You · on {machine.name}”.{" "}
                 {!machine.chosen
                   ? (profile.aboutSettingsPath ? `It is the name in ${profile.aboutSettingsPath}, and changes with it.` : "It is the system’s own name for it, and changes with it.")
@@ -72,7 +72,7 @@ export function MachineNameSettings() {
               </p>
             )}
             {machine?.chosen && computerName && computerName !== machine.name && draft === null && (
-              <Button size="xs" variant="link" className="h-auto px-0 text-xs text-accent" disabled={saving} onClick={() => void save(null)}>
+              <Button size="xs" variant="link" className="h-auto px-0 text-body text-accent" disabled={saving} onClick={() => void save(null)}>
                 Use “{computerName}”
               </Button>
             )}
@@ -99,12 +99,12 @@ export function MachineNameSettings() {
                   setError(null);
                 }
               }}
-              className="h-8 rounded-[10px] pe-8"
+              className="h-8 rounded-lg pe-8"
             />
             {saving && <ProcessingMark label={`Saving ${thisComputer}’s name`} className="absolute top-2 right-2 size-4 text-faint" />}
           </div>
         </div>
-        {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
       </div>
     </div></RegisteredSetting>
   );

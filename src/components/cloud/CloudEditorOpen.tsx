@@ -105,7 +105,7 @@ export function EditorOpenStatus({ state, onCancel }: { state: EditorOpenState |
   const label = editorLabel(state.editor);
   if (state.phase === "opening") {
     return (
-      <div role="status" className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+      <div role="status" className="flex items-center justify-between gap-2 text-support text-muted-foreground">
         <span>Setting up SSH and opening {label}… This can take up to half a minute.</span>
         {onCancel && (
           <Button size="xs" variant="ghost" onClick={onCancel}>
@@ -115,13 +115,13 @@ export function EditorOpenStatus({ state, onCancel }: { state: EditorOpenState |
       </div>
     );
   }
-  if (state.phase === "opened") return <p role="status" className="text-xs text-muted-foreground">Opened in {label}.</p>;
-  return <p role="alert" className="text-xs text-destructive">{state.message}</p>;
+  if (state.phase === "opened") return <p role="status" className="text-support text-muted-foreground">Opened in {label}.</p>;
+  return <p role="alert" className="text-body text-destructive">{state.message}</p>;
 }
 
 export function EditorButtonNote({ editor }: { editor: SshEditor }) {
   return SSH_EDITORS.find((entry) => entry.id === editor)?.needsForwarding
-    ? <span className="text-xs text-muted-foreground">Experimental</span>
+    ? <span className="text-support text-muted-foreground">Experimental</span>
     : null;
 }
 
@@ -181,7 +181,7 @@ function CloudEditorOpenDialog({ target, onClose }: { target: EditorOpenTarget &
               </Button>
             ))}
           </div>
-          <p className="text-xs text-muted-foreground">{forwardingNote}</p>
+          <p className="text-support text-muted-foreground">{forwardingNote}</p>
           <EditorOpenStatus state={state} />
         </div>
         <DialogFooter>

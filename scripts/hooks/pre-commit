@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Fast local pre-commit hook (<2s): checks type-scale lint on staged src/ files.
+set -euo pipefail
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+if [ -z "$staged" ]; then
+  exit 0
+fi
+
+if printf '%s\n' "$staged" | grep -qE '^src/.*\.(ts|tsx|css)$'; then
+  pnpm lint:type-scale
+fi

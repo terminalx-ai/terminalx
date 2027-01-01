@@ -77,7 +77,7 @@ function tone(id: string): string {
 }
 
 function Mark({ provider }: { provider: { id: string; name: string } }) {
-  return <span aria-hidden className={cn("tx-quiet grid size-6 shrink-0 place-items-center rounded-md text-xs font-semibold", tone(provider.id))}>
+  return <span aria-hidden className={cn("tx-quiet grid size-6 shrink-0 place-items-center rounded-md text-body font-semibold", tone(provider.id))}>
     {provider.name.slice(0, 1)}
   </span>;
 }
@@ -126,41 +126,41 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
   const installed = readiness?.state !== "missing" && !!harness.path;
 
   return <div>
-    <div className="mt-4 flex items-center gap-2 text-xs">
+    <div className="mt-4 flex items-center gap-2 text-body">
       {!installed && checking
         ? <ProcessingMark decorative className="-m-0.5 size-3" />
         : <span aria-hidden className={cn("size-2 shrink-0 rounded-full", installed ? "bg-add" : "bg-faint")} />}
       <span role="status" className="min-w-0">
         {checking && !readiness ? "Checking…" : installed ? <>Installed{version ? ` · ${version}` : ""}</> : "Not installed"}
       </span>
-      {update && <span data-testid="opencode-update" className="inline-flex h-[18px] items-center gap-1 whitespace-nowrap rounded bg-info/12 px-1.5 text-xs font-medium text-info">
+      {update && <span data-testid="opencode-update" className="inline-flex h-[18px] items-center gap-1 whitespace-nowrap rounded bg-info/12 px-1.5 text-body font-medium text-info">
         Update available · {update}
       </span>}
       <span className="ml-auto flex shrink-0 gap-1">
-        {installed && <Button size="xs" variant="ghost" className="text-xs" onClick={() => void agentExecutables.reveal("opencode").catch((e: unknown) => showError(`Couldn’t show OpenCode in ${fileManager}`, e))}>
+        {installed && <Button size="xs" variant="ghost" className="text-body" onClick={() => void agentExecutables.reveal("opencode").catch((e: unknown) => showError(`Couldn’t show OpenCode in ${fileManager}`, e))}>
           <FolderOpen /> Open in {fileManager}
         </Button>}
-        <Button size="xs" variant="ghost" className="text-xs" onClick={() => void opencode.openLogs().catch((e: unknown) => showError("Couldn’t open OpenCode’s logs", e))}>
+        <Button size="xs" variant="ghost" className="text-body" onClick={() => void opencode.openLogs().catch((e: unknown) => showError("Couldn’t open OpenCode’s logs", e))}>
           <FileText /> View logs
         </Button>
-        <Button size="xs" variant="ghost" className="text-xs" onClick={() => void openExternalWebUrl(DOCS)}><BookOpen /> Docs</Button>
-        <Button size="xs" variant="ghost" className="text-xs" disabled={checking} onClick={() => { recheck(); void load(); }}>
+        <Button size="xs" variant="ghost" className="text-body" onClick={() => void openExternalWebUrl(DOCS)}><BookOpen /> Docs</Button>
+        <Button size="xs" variant="ghost" className="text-body" disabled={checking} onClick={() => { recheck(); void load(); }}>
           {checking ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh
         </Button>
       </span>
     </div>
     <dl className="tx-quiet mt-2 rounded-lg">
       {([
-        ["Executable", harness.path ? <span className="font-mono text-xs">{shortPath(harness.path)}</span> : null],
+        ["Executable", harness.path ? <span className="font-mono text-code">{shortPath(harness.path)}</span> : null],
         ["Connection", "OpenCode ACP / Server · OpenRouter & 235+ providers"],
         ["OpenRouter", orUsage?.connected && !orUsage.error ? (
-          <span className="font-mono text-xs">
+          <span className="font-mono text-code">
             Used ${(orUsage.usageUsd ?? 0).toFixed(2)}
             {orUsage.limitRemainingUsd != null ? ` · Remaining $${orUsage.limitRemainingUsd.toFixed(2)}` : ""}
           </span>
         ) : null],
-        ["Config", overview ? <span className="font-mono text-xs">{overview.configPath}</span> : null],
-      ] as [string, ReactNode][]).filter(([, value]) => value).map(([label, value]) => <div key={label} className="grid h-8 grid-cols-[150px_1fr] items-center border-b border-hairline px-3 text-xs last:border-0">
+        ["Config", overview ? <span className="font-mono text-code">{overview.configPath}</span> : null],
+      ] as [string, ReactNode][]).filter(([, value]) => value).map(([label, value]) => <div key={label} className="grid h-8 grid-cols-[150px_1fr] items-center border-b border-hairline px-3 text-body last:border-0">
         <dt className="text-muted-foreground">{label}</dt>
         <dd className="truncate">{value}</dd>
       </div>)}
@@ -175,33 +175,33 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
       </RegisteredSetting>
     </div>
 
-    {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
-    {overview?.configProblem && <p role="alert" className="mt-3 flex items-start gap-2 rounded-lg bg-warning/5 px-3 py-2 text-xs text-warning">
+    {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
+    {overview?.configProblem && <p role="alert" className="mt-3 flex items-start gap-2 rounded-lg bg-warning/5 px-3 py-2 text-body text-warning">
       <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />{overview.configProblem}
     </p>}
-    {overview?.authProblem && <p role="alert" data-testid="opencode-auth-problem" className="mt-3 flex items-start gap-2 rounded-lg bg-warning/5 px-3 py-2 text-xs text-warning">
+    {overview?.authProblem && <p role="alert" data-testid="opencode-auth-problem" className="mt-3 flex items-start gap-2 rounded-lg bg-warning/5 px-3 py-2 text-body text-warning">
       <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />{overview.authProblem}
     </p>}
 
     <RegisteredSetting setting="agents.opencodeProviders"><div>
     <SectionHead title="Providers" description="Where OpenCode gets its models. Keys are saved where opencode auth login saves them."
-      action={<Button size="xs" variant="outline" className="text-xs" disabled={!overview} onClick={() => setConfigure({ provider: null })}><Settings2 /> Configure providers</Button>} />
+      action={<Button size="xs" variant="outline" className="text-body" disabled={!overview} onClick={() => setConfigure({ provider: null })}><Settings2 /> Configure providers</Button>} />
     {overview && (overview.connected.length
       ? <div className="tx-quiet mt-2 rounded-lg" data-testid="opencode-providers">
         {overview.connected.map((provider) => {
           const count = countLabel(provider);
           return <button key={provider.id} type="button" onClick={() => setConfigure({ provider: provider.id })}
-            className="flex h-11 w-full items-center gap-3 border-b border-hairline px-3.5 text-left text-xs outline-none last:border-0 hover:bg-veil-card focus-visible:bg-veil-card">
+            className="flex h-11 w-full items-center gap-3 border-b border-hairline px-3.5 text-left text-body outline-none last:border-0 hover:bg-veil-card focus-visible:bg-veil-card">
             <Mark provider={provider} />
             <span className="font-medium">{provider.name}</span>
             <CircleCheck aria-label="Connected" className="size-3.5 text-add" />
-            <span className={cn("ml-auto text-xs", count.warn ? "text-warning" : "text-muted-foreground")}>{count.text}</span>
+            <span className={cn("ml-auto text-body", count.warn ? "text-warning" : "text-muted-foreground")}>{count.text}</span>
           </button>;
         })}
       </div>
       : <div className="tx-quiet mt-2 grid place-items-center rounded-lg px-4 py-6 text-center" data-testid="opencode-no-providers">
-        <div className="text-xs font-medium">No providers yet</div>
-        <div className="mt-0.5 text-xs text-muted-foreground">OpenCode can’t start a chat until it has a model provider.</div>
+        <div className="text-body font-medium">No providers yet</div>
+        <div className="mt-0.5 text-support text-muted-foreground">OpenCode can’t start a chat until it has a model provider.</div>
         <Button size="sm" variant="outline" className="mt-3" onClick={() => setConfigure({ provider: null })}><Plus /> Add provider</Button>
       </div>)}
 
@@ -217,15 +217,15 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
 function SectionHead({ title, description, action }: { title: string; description: string; action?: ReactNode }) {
   return <div className="mb-1 mt-6 flex items-end gap-3">
     <div className="min-w-0 flex-1">
-      <h2 className="text-sm font-semibold">{title}</h2>
-      <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>
+      <h2 className="text-body font-semibold">{title}</h2>
+      <div className="mt-0.5 text-support text-muted-foreground">{description}</div>
     </div>
     {action}
   </div>;
 }
 
 function FilterField({ value, onChange, label }: { value: string; onChange: (value: string) => void; label: string }) {
-  return <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-card px-2.5 text-xs focus-within:ring-2 focus-within:ring-ring/40">
+  return <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-card px-2.5 text-body focus-within:ring-2 focus-within:ring-ring/40">
     <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
     <input aria-label={label} placeholder={label} value={value} onChange={(event) => onChange(event.target.value)} spellCheck={false}
       className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint" />
@@ -246,20 +246,20 @@ function PickerModels({ overview, take, onAdd }: { overview: OpenCodeOverview; t
   return <div className="mt-2">
     <FilterField value={filter} onChange={setFilter} label="Filter models" />
     {overview.models.length === 0
-      ? <p className="mt-2 text-xs text-muted-foreground" data-testid="opencode-no-models">
+      ? <p className="mt-2 text-support text-muted-foreground" data-testid="opencode-no-models">
         No models yet. {overview.connected.length ? <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={onAdd}>Add one from a provider</button> : "Connect a provider, then add the models you want."} New OpenCode tabs let OpenCode choose until then.
       </p>
       : <ul aria-label="Models in the picker" className="tx-quiet mt-2 rounded-lg">
-        {shown.map((model) => <li key={model.id} className="flex h-10 items-center gap-3 border-b border-hairline px-3.5 text-xs last:border-0">
+        {shown.map((model) => <li key={model.id} className="flex h-10 items-center gap-3 border-b border-hairline px-3.5 text-body last:border-0">
           <Mark provider={{ id: model.provider, name: model.providerName }} />
           <span className="min-w-0 truncate font-medium">{model.name}</span>
-          <span className="min-w-0 truncate font-mono text-xs text-faint">{model.id}</span>
+          <span className="min-w-0 truncate font-mono text-code text-faint">{model.id}</span>
           <Button size="xs" variant="ghost" aria-label={`Remove ${model.name}`} className="ml-auto shrink-0 text-muted-foreground" disabled={busy === model.id}
             onClick={() => void remove(model.provider, model.model, model.id)}>
             {busy === model.id ? <ProcessingMark size="icon" tone="current" decorative /> : <X />}
           </Button>
         </li>)}
-        {shown.length === 0 && <li className="px-3.5 py-2.5 text-xs text-faint">No model matches “{filter}”.</li>}
+        {shown.length === 0 && <li className="px-3.5 py-2.5 text-support text-faint">No model matches “{filter}”.</li>}
       </ul>}
   </div>;
 }
@@ -289,9 +289,9 @@ function ConfigureProviders({ overview, take, initial, onClose }: {
     <DialogContent width="max-w-[800px]" className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 p-0" showClose={false} data-testid="configure-providers">
       <div className="flex shrink-0 items-start gap-3 px-5 pb-3 pt-4">
         <div className="min-w-0 flex-1">
-          <DialogTitle className="text-sm font-semibold">Configure providers</DialogTitle>
-          <DialogDescription className="mt-0.5 text-xs text-muted-foreground">
-            Model providers for OpenCode on {thisComputer}. Keys are saved in OpenCode’s <span className="font-mono text-xs">{overview.authPath}</span>, as <span className="font-mono text-xs">opencode auth login</span> saves them.
+          <DialogTitle className="text-heading">Configure providers</DialogTitle>
+          <DialogDescription className="mt-0.5 text-support text-muted-foreground">
+            Model providers for OpenCode on {thisComputer}. Keys are saved in OpenCode’s <span className="font-mono text-code">{overview.authPath}</span>, as <span className="font-mono text-code">opencode auth login</span> saves them.
           </DialogDescription>
         </div>
         <button type="button" aria-label="Close" onClick={onClose} className="ml-auto text-faint hover:text-foreground"><X className="size-4" /></button>
@@ -305,22 +305,22 @@ function ConfigureProviders({ overview, take, initial, onClose }: {
               ? connected.map((provider) => {
                 const count = countLabel(provider);
                 return <ProviderItem key={provider.id} provider={provider} selected={selected === provider.id} onSelect={() => setSelected(provider.id)}
-                  trailing={<><CircleCheck aria-label="Connected" className="size-3.5 text-add" /><span className={cn("whitespace-nowrap text-xs", count.warn ? "text-warning" : "text-faint")}>{count.text}</span></>} />;
+                  trailing={<><CircleCheck aria-label="Connected" className="size-3.5 text-add" /><span className={cn("whitespace-nowrap text-body", count.warn ? "text-warning" : "text-faint")}>{count.text}</span></>} />;
               })
-              : <div className="px-2.5 py-1 text-xs text-faint">None yet</div>}
+              : <div className="px-2.5 py-1 text-support text-faint">None yet</div>}
             <ListHead>{searching ? "Matching providers" : all ? `All providers · ${others.length}` : "Add a provider"}</ListHead>
             {addable.map((provider) => <ProviderItem key={provider.id} provider={provider} selected={selected === provider.id} onSelect={() => setSelected(provider.id)}
-              trailing={provider.local ? <span className="text-xs text-faint">local</span> : null} />)}
-            {searching && addable.length === 0 && <div className="px-2.5 py-1 text-xs text-faint">No provider matches “{search}”.</div>}
-            {!searching && !all && <button type="button" onClick={() => setAll(true)} className="flex h-9 items-center gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground">
+              trailing={provider.local ? <span className="text-support text-faint">local</span> : null} />)}
+            {searching && addable.length === 0 && <div className="px-2.5 py-1 text-support text-faint">No provider matches “{search}”.</div>}
+            {!searching && !all && <button type="button" onClick={() => setAll(true)} className="flex h-9 items-center gap-1.5 px-2.5 text-support text-muted-foreground hover:text-foreground">
               View all providers ({overview.catalog.length})<ChevronRight aria-hidden className="size-3.5" />
             </button>}
             <button type="button" aria-pressed={selected === CUSTOM_PROVIDER_ID} onClick={() => setSelected(CUSTOM_PROVIDER_ID)}
-              className={cn("mt-1 flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-xs text-muted-foreground outline-none hover:bg-veil-card hover:text-foreground focus-visible:bg-veil-card", selected === CUSTOM_PROVIDER_ID && "bg-selected text-foreground")}>
+              className={cn("mt-1 flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-body text-muted-foreground outline-none hover:bg-veil-card hover:text-foreground focus-visible:bg-veil-card", selected === CUSTOM_PROVIDER_ID && "bg-selected text-foreground")}>
               <Plus aria-hidden className="size-3.5 shrink-0" />
               <span>Add custom provider</span>
             </button>
-            {overview.catalogProblem && <p className="px-2.5 py-1 text-xs text-warning">{overview.catalogProblem}</p>}
+            {overview.catalogProblem && <p className="px-2.5 py-1 text-body text-warning">{overview.catalogProblem}</p>}
           </div>
         </div>
         <div className="min-w-0 flex-1 overflow-y-auto p-5">
@@ -337,7 +337,7 @@ function ConfigureProviders({ overview, take, initial, onClose }: {
         </div>
       </div>
       <div className="flex items-center gap-3 border-t border-hairline px-5 py-3">
-        <span className="text-xs text-faint">OpenCode picks up provider changes in new tabs.</span>
+        <span className="text-support text-faint">OpenCode picks up provider changes in new tabs.</span>
         <Button size="sm" className="ml-auto" onClick={onClose}>Done</Button>
       </div>
     </DialogContent>
@@ -345,14 +345,14 @@ function ConfigureProviders({ overview, take, initial, onClose }: {
 }
 
 function ListHead({ children }: { children: ReactNode }) {
-  return <div className="px-2.5 pb-1 pt-3 text-xs font-medium text-faint">{children}</div>;
+  return <div className="px-2.5 pb-1 pt-3 text-body font-medium text-faint">{children}</div>;
 }
 
 function ProviderItem({ provider, selected, onSelect, trailing }: { provider: { id: string; name: string }; selected: boolean; onSelect: () => void; trailing?: ReactNode }) {
   return <button type="button" aria-pressed={selected} onClick={onSelect}
     className={cn("flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left outline-none hover:bg-veil-card focus-visible:bg-veil-card", selected && "bg-selected")}>
     <Mark provider={provider} />
-    <span className="flex-1 truncate text-xs">{provider.name}</span>
+    <span className="flex-1 truncate text-body">{provider.name}</span>
     {trailing}
   </button>;
 }
@@ -360,28 +360,28 @@ function ProviderItem({ provider, selected, onSelect, trailing }: { provider: { 
 /** "Add your first provider" (10.15). */
 function FirstProvider({ catalog, total, onPick }: { catalog: Map<string, OpenCodeCatalogProvider>; total: number; onPick: (id: string) => void }) {
   return <div>
-    <div className="text-sm font-semibold">Add your first provider</div>
-    <p className="mt-1 text-xs text-muted-foreground">OpenCode needs a model provider before it can run. Paste an API key, or point it at a server on {thisComputer} such as Ollama.</p>
+    <div className="text-body font-semibold">Add your first provider</div>
+    <p className="mt-1 text-support text-muted-foreground">OpenCode needs a model provider before it can run. Paste an API key, or point it at a server on {thisComputer} such as Ollama.</p>
     <ListHead>Popular</ListHead>
     <div className="tx-quiet rounded-lg">
       {POPULAR.map((id) => catalog.get(id)).filter((provider): provider is OpenCodeCatalogProvider => !!provider).map((provider) =>
         <div key={provider.id} className="flex items-center gap-3 border-b border-hairline px-3.5 py-2.5 last:border-0">
           <Mark provider={provider} />
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-medium">{provider.name}</div>
-            <div className="truncate text-xs text-muted-foreground">{blurb(provider)}</div>
+            <div className="text-body font-medium">{provider.name}</div>
+            <div className="truncate text-support text-muted-foreground">{blurb(provider)}</div>
           </div>
           <Button size="xs" variant="outline" className="shrink-0" aria-label={`Add ${provider.name}`} onClick={() => onPick(provider.id)}>Add</Button>
         </div>)}
     </div>
     <div className="tx-quiet mt-3 flex items-center gap-3 rounded-lg px-3.5 py-2.5">
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium">Custom provider</div>
-        <div className="truncate text-xs text-muted-foreground">Any OpenAI-compatible or Anthropic endpoint (vLLM, LM Studio, LiteLLM, etc.)</div>
+        <div className="text-body font-medium">Custom provider</div>
+        <div className="truncate text-support text-muted-foreground">Any OpenAI-compatible or Anthropic endpoint (vLLM, LM Studio, LiteLLM, etc.)</div>
       </div>
       <Button size="xs" variant="outline" className="shrink-0" onClick={() => onPick(CUSTOM_PROVIDER_ID)}>Add custom</Button>
     </div>
-    <p className="mt-2 text-xs text-faint">Or search all {total} providers on the left.</p>
+    <p className="mt-2 text-support text-faint">Or search all {total} providers on the left.</p>
   </div>;
 }
 
@@ -438,58 +438,58 @@ function CustomProviderForm({ take, onCancel, onConnected }: {
   };
 
   return <div data-testid="custom-provider-form">
-    <div className="text-sm font-semibold">Add custom provider</div>
-    <p className="mt-1 text-xs text-muted-foreground">
+    <div className="text-body font-semibold">Add custom provider</div>
+    <p className="mt-1 text-support text-muted-foreground">
       Configure any OpenAI-compatible or Anthropic endpoint (such as vLLM, LM Studio, LiteLLM, or a private gateway) directly in OpenCode’s config file.
     </p>
     <div className="mt-4 grid gap-3 sm:grid-cols-2">
       <div className="grid gap-1.5">
-        <label className="text-xs font-medium" htmlFor="custom-provider-name">Display name</label>
+        <label className="text-body font-medium" htmlFor="custom-provider-name">Display name</label>
         <input id="custom-provider-name" value={name} onChange={(event) => handleNameChange(event.target.value)} spellCheck={false} autoFocus
           placeholder="Local vLLM"
-          className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+          className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 text-body outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
       </div>
       <div className="grid gap-1.5">
-        <label className="text-xs font-medium" htmlFor="custom-provider-id">Provider ID</label>
+        <label className="text-body font-medium" htmlFor="custom-provider-id">Provider ID</label>
         <input id="custom-provider-id" value={id} onChange={(event) => { setId(event.target.value); setIdEdited(true); }} spellCheck={false}
           placeholder="local-vllm"
-          className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+          className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-code outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
       </div>
     </div>
     <div className="mt-3 grid gap-1.5">
-      <label className="text-xs font-medium" htmlFor="custom-provider-sdk">SDK</label>
+      <label className="text-body font-medium" htmlFor="custom-provider-sdk">SDK</label>
       <select id="custom-provider-sdk" value={sdk} onChange={(event) => setSdk(event.target.value as OpenCodeCustomSdk)}
-        className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+        className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-code outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
         <option value="@ai-sdk/openai-compatible">@ai-sdk/openai-compatible (OpenAI-compatible)</option>
         <option value="@ai-sdk/anthropic">@ai-sdk/anthropic (Anthropic)</option>
       </select>
     </div>
     <div className="mt-3 grid gap-1.5">
-      <label className="text-xs font-medium" htmlFor="custom-provider-base-url">Base URL</label>
+      <label className="text-body font-medium" htmlFor="custom-provider-base-url">Base URL</label>
       <input id="custom-provider-base-url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} spellCheck={false}
         placeholder="http://localhost:8000/v1"
-        className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
-      <p className="text-xs text-faint">Use https:// for remote endpoints; plain http:// is allowed for localhost.</p>
+        className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-code outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+      <p className="text-support text-faint">Use https:// for remote endpoints; plain http:// is allowed for localhost.</p>
     </div>
     <div className="mt-3 grid gap-1.5">
-      <label className="text-xs font-medium">API key (optional)</label>
+      <label className="text-body font-medium">API key (optional)</label>
       <SecretField label="Custom provider API key" value={apiKey} onChange={setApiKey}
         placeholder="Optional — leave blank for keyless local servers" onSubmit={() => void submit()} />
     </div>
     <div className="mt-3 grid gap-1.5">
-      <label className="text-xs font-medium" htmlFor="custom-provider-models">Initial model IDs (optional)</label>
+      <label className="text-body font-medium" htmlFor="custom-provider-models">Initial model IDs (optional)</label>
       <input id="custom-provider-models" value={modelsText} onChange={(event) => setModelsText(event.target.value)} spellCheck={false}
         placeholder="qwen2.5-coder-32b, llama-3.3-70b"
         onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey || !event.shiftKey)) { event.preventDefault(); void submit(); } }}
-        className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
-      <p className="text-xs text-faint">Comma-separated model IDs to add to the picker immediately. You can add more later.</p>
+        className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-code outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+      <p className="text-support text-faint">Comma-separated model IDs to add to the picker immediately. You can add more later.</p>
     </div>
-    {error && <p role="alert" className="mt-3 text-xs text-destructive">{error}</p>}
+    {error && <p role="alert" className="mt-3 text-body text-destructive">{error}</p>}
     <div className="mt-4 flex justify-end gap-2">
       <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
       <Button size="sm" disabled={!ready || busy} onClick={() => void submit()}>
         {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save custom provider
-        <kbd aria-hidden className="ml-1 text-xs opacity-70">{bindingText("mod+enter")}</kbd>
+        <kbd aria-hidden className="ml-1 text-support opacity-70">{bindingText("mod+enter")}</kbd>
       </Button>
     </div>
   </div>;
@@ -500,7 +500,7 @@ function SecretField({ label, value, onChange, placeholder, onSubmit, autoFocus 
   return <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-card px-2.5 focus-within:ring-2 focus-within:ring-ring/40">
     <input aria-label={label} type={shown ? "text" : "password"} value={value} placeholder={placeholder} autoComplete="off" spellCheck={false} autoFocus={autoFocus}
       onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey || !event.shiftKey)) { event.preventDefault(); onSubmit(); } }}
-      className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint" />
+      className="min-w-0 flex-1 bg-transparent font-mono text-code outline-none placeholder:text-faint" />
     <button type="button" aria-label={shown ? "Hide the key" : "Show the key"} onClick={() => setShown(!shown)} className="text-faint hover:text-foreground">
       {shown ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
     </button>
@@ -544,35 +544,35 @@ function ConnectForm({ provider, take, onCancel, onConnected, replacing }: {
   return <div data-testid="connect-provider">
     {!replacing && <div className="flex items-center gap-2.5">
       <Mark provider={provider} />
-      <div className="text-sm font-semibold">{provider.name}</div>
-      <span className="inline-flex h-[18px] items-center rounded bg-veil-strong px-1.5 text-xs font-medium text-muted-foreground">Not connected</span>
-      {keyPage && <button type="button" onClick={() => void openExternalWebUrl(keyPage)} className="ml-auto text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">Get a key</button>}
+      <div className="text-body font-semibold">{provider.name}</div>
+      <span className="inline-flex h-[18px] items-center rounded bg-veil-strong px-1.5 text-body font-medium text-muted-foreground">Not connected</span>
+      {keyPage && <button type="button" onClick={() => void openExternalWebUrl(keyPage)} className="ml-auto text-support text-muted-foreground underline underline-offset-2 hover:text-foreground">Get a key</button>}
     </div>}
-    {!replacing && <p className="mt-1 text-xs text-muted-foreground">{blurb(provider)}</p>}
+    {!replacing && <p className="mt-1 text-support text-muted-foreground">{blurb(provider)}</p>}
     {!provider.local && <div className="mt-4 grid gap-1.5">
-      <label className="text-xs font-medium">{replacing ? "New API key" : "API key"}</label>
+      <label className="text-body font-medium">{replacing ? "New API key" : "API key"}</label>
       <SecretField label={`${provider.name} API key`} value={key} onChange={setKey} placeholder={provider.env[0] ?? "API key"} onSubmit={() => void connect()} autoFocus />
-      <p className="text-xs text-faint">Paste it here; it’s checked with {provider.name} before saving.</p>
+      <p className="text-support text-faint">Paste it here; it’s checked with {provider.name} before saving.</p>
     </div>}
     <div className="mt-4 grid gap-1.5">
-      <label className="text-xs font-medium" htmlFor={`base-url-${provider.id}`}>Base URL</label>
+      <label className="text-body font-medium" htmlFor={`base-url-${provider.id}`}>Base URL</label>
       <input id={`base-url-${provider.id}`} value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} spellCheck={false} placeholder={provider.api ?? "https://…"}
-        className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+        className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-code outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
       {clearing
-        ? <div role="status" data-testid="base-url-clearing" className="flex items-start gap-2 text-xs text-destructive">
+        ? <div role="status" data-testid="base-url-clearing" className="flex items-start gap-2 text-body text-destructive">
           <span className="min-w-0">{replacing ? "Saving" : "Connecting"} removes the saved address <span className="break-all font-mono">{saved}</span>; the key then goes to {provider.name} directly.</span>
           <button type="button" onClick={() => setBaseUrl(saved ?? "")} className="shrink-0 underline underline-offset-2 hover:text-foreground">Keep it</button>
         </div>
-        : <p className="text-xs text-faint">{provider.local ? `Where Ollama answers on ${thisComputer}. TerminalX checks that it does before saving.`
+        : <p className="text-support text-faint">{provider.local ? `Where Ollama answers on ${thisComputer}. TerminalX checks that it does before saving.`
           : saved ? "Saved in OpenCode’s config, and kept. Empty it to send the key to the provider directly."
           : "Leave empty unless you go through a proxy or your own gateway."}</p>}
     </div>
-    {error && <p role="alert" className="mt-3 text-xs text-destructive">{error}</p>}
+    {error && <p role="alert" className="mt-3 text-body text-destructive">{error}</p>}
     <div className="mt-4 flex justify-end gap-2">
       <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
       <Button size="sm" disabled={!ready || busy} onClick={() => void connect()}>
         {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} {replacing ? "Save key" : `Connect ${provider.name}`}
-        <kbd aria-hidden className="ml-1 text-xs opacity-70">{bindingText("mod+enter")}</kbd>
+        <kbd aria-hidden className="ml-1 text-support opacity-70">{bindingText("mod+enter")}</kbd>
       </Button>
     </div>
   </div>;
@@ -604,15 +604,15 @@ function ConnectedDetail({ provider, entry, authPath, take, onGone, note, onNote
   return <div data-testid="connected-provider">
     <div className="flex items-center gap-2.5">
       <Mark provider={provider} />
-      <div className="text-sm font-semibold">{provider.name}</div>
-      <span className="inline-flex h-[18px] items-center gap-1 whitespace-nowrap rounded bg-add/12 px-1.5 text-xs font-medium text-add"><Check className="size-3" />Connected</span>
+      <div className="text-body font-semibold">{provider.name}</div>
+      <span className="inline-flex h-[18px] items-center gap-1 whitespace-nowrap rounded bg-add/12 px-1.5 text-body font-medium text-add"><Check className="size-3" />Connected</span>
     </div>
-    <p className="mt-1 text-xs text-muted-foreground">{blurb(provider)}</p>
-    <div className="tx-quiet mt-4 flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-xs">
+    <p className="mt-1 text-support text-muted-foreground">{blurb(provider)}</p>
+    <div className="tx-quiet mt-4 flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-body">
       <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-md bg-muted"><KeyRound className="size-4 text-muted-foreground" /></span>
       <div className="min-w-0 flex-1">
-        <div>{provider.maskedKey ? <>API key <span className="font-mono text-xs">{provider.maskedKey}</span></> : provider.auth === "config" && provider.baseUrl ? "No key needed" : "Sign-in"}</div>
-        <div className="text-xs text-faint">{describe}</div>
+        <div>{provider.maskedKey ? <>API key <span className="font-mono text-code">{provider.maskedKey}</span></> : provider.auth === "config" && provider.baseUrl ? "No key needed" : "Sign-in"}</div>
+        <div className="text-support text-faint">{describe}</div>
       </div>
       {entry && !entry.local && <Button size="xs" variant="outline" disabled={busy} onClick={() => setReplacing(!replacing)}>Replace</Button>}
       <Button size="xs" variant="ghost" className="text-muted-foreground" disabled={busy} onClick={() => void disconnect()}>
@@ -622,8 +622,8 @@ function ConnectedDetail({ provider, entry, authPath, take, onGone, note, onNote
     {replacing && entry && <div className="tx-quiet mt-2 rounded-lg px-3.5 pb-3 pt-1">
       <ConnectForm provider={entry} take={take} replacing={provider} onCancel={() => setReplacing(false)} onConnected={(_, text) => { onNote(text); setReplacing(false); }} />
     </div>}
-    {note && <p role="note" className="mt-2 text-xs text-warning">Saved without a check: {note}</p>}
-    {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+    {note && <p role="note" className="mt-2 text-body text-warning">Saved without a check: {note}</p>}
+    {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
     <ProviderModels provider={provider} entry={entry} take={take} />
   </div>;
 }
@@ -655,20 +655,20 @@ function ProviderModels({ provider, entry, take }: { provider: OpenCodeConnected
   const size = entry?.modelCount ?? provider.catalogModels;
   return <div className="mt-5">
     <div className="flex items-center gap-3">
-      <div className="text-xs font-medium">Models</div>
-      <span className="text-xs text-faint">{provider.models.length} in the picker</span>
+      <div className="text-body font-medium">Models</div>
+      <span className="text-support text-faint">{provider.models.length} in the picker</span>
       <div className="ml-auto w-[200px]"><FilterField value={filter} onChange={setFilter} label="Filter models" /></div>
     </div>
     {provider.models.length === 0
       ? <div className="tx-quiet mt-3 rounded-lg px-4 py-4">
-        <div className="text-xs font-medium">Add your first {provider.name} model</div>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <div className="text-body font-medium">Add your first {provider.name} model</div>
+        <p className="mt-0.5 text-support text-muted-foreground">
           {size > 0 ? `${provider.name} serves ${size > 20 ? `more than ${Math.floor(size / 10) * 10}` : size} models. ` : ""}OpenCode lists only the ones you add here, so the picker stays short.
         </p>
       </div>
       : <ul aria-label={`${provider.name} models in the picker`} className="tx-quiet mt-3 rounded-lg">
-        {shown.map((model) => <li key={model} className="flex h-9 items-center gap-3 border-b border-hairline px-3 text-xs last:border-0">
-          <span className="min-w-0 truncate font-mono text-xs">{model}</span>
+        {shown.map((model) => <li key={model} className="flex h-9 items-center gap-3 border-b border-hairline px-3 text-body last:border-0">
+          <span className="min-w-0 truncate font-mono text-code">{model}</span>
           {names.get(model) && <span className="min-w-0 truncate text-faint">{names.get(model)}</span>}
           <Button size="xs" variant="ghost" aria-label={`Remove ${model}`} className="ml-auto shrink-0 text-muted-foreground" disabled={Boolean(busy)} onClick={() => void change(model, false)}>
             {busy === model ? <ProcessingMark size="icon" tone="current" decorative /> : <X />}
@@ -679,23 +679,23 @@ function ProviderModels({ provider, entry, take }: { provider: OpenCodeConnected
       <input ref={input} aria-label="Model ID" value={draft} onChange={(event) => setDraft(event.target.value)} spellCheck={false}
         placeholder={provider.id === "openrouter" ? "Model ID, such as deepseek/deepseek-v4" : "Model ID"}
         onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (draft.trim()) void change(draft.trim(), true); } }}
-        className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+        className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2.5 font-mono text-code outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
       <Button size="sm" variant="outline" className="shrink-0" disabled={!draft.trim() || !!busy} onClick={() => void change(draft.trim(), true)}>
         {busy && busy === draft.trim() ? <ProcessingMark size="icon" tone="current" decorative /> : <Plus />} Add model
       </Button>
     </div>
-    {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
-    {size > 0 && <button type="button" aria-expanded={browsing} onClick={() => setBrowsing(!browsing)} className="mt-2 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">
+    {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
+    {size > 0 && <button type="button" aria-expanded={browsing} onClick={() => setBrowsing(!browsing)} className="mt-2 text-support text-muted-foreground underline underline-offset-2 hover:text-foreground">
       Or browse the catalogue and pick several at once.
     </button>}
     {browsing && <div className="tx-quiet mt-2 max-h-[220px] overflow-y-auto rounded-lg" data-testid="model-catalogue">
       {catalogue === null
-        ? <div className="flex items-center gap-2 px-3 py-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3.5" />Reading the catalogue…</div>
+        ? <div className="flex items-center gap-2 px-3 py-2 text-support text-faint"><ProcessingMark tone="current" decorative className="size-3.5" />Reading the catalogue…</div>
         : catalogue.filter((model) => matches(filter, model.id, model.name)).map((model) => {
           const on = provider.models.includes(model.id);
-          return <div key={model.id} className="flex h-9 items-center gap-3 border-b border-hairline px-3 text-xs last:border-0">
-            <Checkbox checked={on} disabled={busy === model.id} onChange={(next) => void change(model.id, next)} label={`${model.name} (${model.id})`} className="min-w-0 flex-1 text-xs text-foreground">
-              <span className="truncate">{model.name}</span><span className="ml-auto truncate font-mono text-xs text-faint">{model.id}</span>
+          return <div key={model.id} className="flex h-9 items-center gap-3 border-b border-hairline px-3 text-body last:border-0">
+            <Checkbox checked={on} disabled={busy === model.id} onChange={(next) => void change(model.id, next)} label={`${model.name} (${model.id})`} className="min-w-0 flex-1 text-body text-foreground">
+              <span className="truncate">{model.name}</span><span className="ml-auto truncate font-mono text-code text-faint">{model.id}</span>
             </Checkbox>
           </div>;
         })}

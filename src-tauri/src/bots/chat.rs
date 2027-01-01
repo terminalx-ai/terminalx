@@ -369,7 +369,7 @@ fn create_chat_marked(sink: &dyn EventSink, bot: &Bot, home: bool, title: Option
 pub fn home_chat(sink: &dyn EventSink, id: &str) -> Result<SessionEntry> {
     let bot = super::get(id)?;
     let _once = HOME_CHAT_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let existing = index::load()?.into_iter().filter(|entry| session_bot(entry).is_some_and(|reference| reference.id == bot.id && reference.home)).max_by(|a, b| a.created.cmp(&b.created));
+    let existing = index::matching(|entry| session_bot(entry).is_some_and(|reference| reference.id == bot.id && reference.home))?.into_iter().max_by(|a, b| a.created.cmp(&b.created));
     match existing {
         Some(entry) if entry.archived => {
             let back = crate::session_archive::set_archived(sink, std::slice::from_ref(&entry.id), false, crate::session_archive::By::Person)?;
@@ -753,7 +753,7 @@ pub fn launched(manager: &crate::session::SessionManager, entry: &SessionEntry, 
 
 /// The id of bot `id`'s home chat, as `home_chat` finds it (the newest), without making or unarchiving one.
 fn current_home(id: &str) -> Option<String> {
-    index::load().ok()?.into_iter().filter(|entry| session_bot(entry).is_some_and(|reference| reference.id == id && reference.home)).max_by(|a, b| a.created.cmp(&b.created)).map(|entry| entry.id)
+    index::stored().ok()?.iter().filter(|entry| session_bot(entry).is_some_and(|reference| reference.id == id && reference.home)).max_by(|a, b| a.created.cmp(&b.created)).map(|entry| entry.id.clone())
 }
 
 /// Before a launch of a bot's chat (PRO-470): edits made to the bot's files

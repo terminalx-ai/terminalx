@@ -328,7 +328,7 @@ impl Launcher {
         }
 
         let answer = patience.map_or(Err(crate::git::RunError::TimedOut), |patience| {
-            let mut probe = std::process::Command::new(&program);
+            let mut probe = crate::binpath::command_for(&program);
             probe.arg("--help").env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
             let answer = crate::git::output_within(probe, patience);
             SILENT.note(&program, matches!(answer, Err(crate::git::RunError::TimedOut)));

@@ -115,7 +115,7 @@ it("shows machine sessions on the board, opening them in their machine's view", 
   render(<AgentDashboard />);
   const needs = within(screen.getByRole("region", { name: "Needs you" }));
   fireEvent.click(needs.getByRole("button", { name: "Bisect the flaky relay e2e on Mac mini" }));
-  expect(state.openMachine).toHaveBeenCalledWith(`machine:${MINI.machineId}:P1:Bisect the flaky relay e2e`);
+  expect(state.openMachine).toHaveBeenCalledWith(`machine:${MINI.machineId}:P1:Bisect the flaky relay e2e`, "Bisect the flaky relay e2e-tab");
   expect(within(screen.getByRole("region", { name: "Working" })).getByText("Nightly soak run on dev-server")).toBeDefined();
 });
 

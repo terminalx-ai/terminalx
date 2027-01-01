@@ -13,7 +13,8 @@ import { forgetSidebarWindow, getPrefs, pruneSidebarWindows, setPrefs, sidebarCh
 import { getAccount } from "@/lib/account";
 import { botChats } from "@/lib/botChats";
 import { cloudKeyOrgId, mayStartCloudSessions } from "@/lib/multiOrg";
-import { runTerminalOpen } from "@/lib/errorToasts";
+import { dismissErrorKey, runTerminalOpen, showError } from "@/lib/errorToasts";
+import { discardAttachments, moveAttachments, takeAttachments } from "@/lib/attachmentHandover";
 import { activateLatestTerminal, closeSessionShells, dropSessionTerminals, dropTabTerminals, setArchivedTerminalSessions, setSelectedAgent } from "@/lib/terminal";
 import { buildPaletteIndex, type PaletteIndex } from "@/lib/commandPalette";
 import { bootTabLayouts, getTabState } from "@/lib/tabLayouts";
@@ -21,6 +22,7 @@ import { isCompactWindow } from "@/lib/appWindow";
 import { listenForChatWindowDrafts } from "@/lib/chatWindowHandoff";
 import { scheduleIdle } from "@/lib/idle";
 import { clearDrafts, getDraft, setDraft } from "@/lib/drafts";
+import { forgetComposerDrafts } from "@/lib/composerDrafts";
 import {
   isOptimisticSessionId,
   registerOptimisticSessionHost,
@@ -89,7 +91,8 @@ export interface SessionStoreState {
   /** A keyboard request to show Start from in the new-session form. */
   startFromRequest: number;
   /** One-shot prompt draft handed to NewSessionView (e.g. from Automations); consumed once and cleared on navigation away. */
-  newSessionPrompt: { text: string; nonce: number } | null;
+  /** `team`: opened with Team mode on. The command goes in front of what the box already holds; nothing in it is replaced. */
+  newSessionPrompt: { text: string; nonce: number; team?: true } | null;
   /** Personal local section chosen from its header; cleared on leaving the composer. */
   newSessionSectionId: string | null;
   /**
@@ -186,11 +189,134 @@ interface OptimisticOrigin {
   newSessionSectionId: string | null;
 }
 const optimisticOrigins = new Map<string, OptimisticOrigin>();
-function set(patch: Partial<State>) {
+const EMPTY_STRINGS: string[] = [];
+/** Cached index of `state.sessions` by session id so single-session upserts/patches are O(1). */
+let sessionIndexById = new Map<string, number>();
+/** Cached archived session ids so structural updates that do not toggle `archived` skip rescanning all sessions. */
+const archivedSessionIds = new Set<string>();
+/** Cached workspace paths per project so `upsertSession` checks workspace staleness in O(1). */
+const workspacePathsByProject = new Map<string, Set<string>>();
+
+function rebuildSessionIndexes(sessions: readonly SessionEntry[]) {
+  sessionIndexById = new Map();
+  archivedSessionIds.clear();
+  for (let i = 0; i < sessions.length; i++) {
+    const session = sessions[i];
+    sessionIndexById.set(session.id, i);
+    if (session.archived) archivedSessionIds.add(session.id);
+  }
+}
+
+function findSessionIndex(sessions: readonly SessionEntry[], id: string): number {
+  const cached = sessionIndexById.get(id);
+  if (cached !== undefined && sessions[cached]?.id === id) return cached;
+  return sessions.findIndex((x) => x.id === id);
+}
+
+function syncWorkspacePathIndex(
+  nextWorkspaces: Record<string, Workspace[]>,
+  prevWorkspaces: Record<string, Workspace[]>,
+) {
+  for (const key of workspacePathsByProject.keys()) {
+    if (!(key in nextWorkspaces)) workspacePathsByProject.delete(key);
+  }
+  for (const key of Object.keys(nextWorkspaces)) {
+    const list = nextWorkspaces[key];
+    if (list !== prevWorkspaces[key] || !workspacePathsByProject.has(key)) {
+      const set = new Set<string>();
+      for (let i = 0; i < list.length; i++) set.add(list[i].path);
+      workspacePathsByProject.set(key, set);
+    }
+  }
+}
+
+function isKnownWorkspacePath(projectPath: string, cwd: string): boolean {
+  const cached = workspacePathsByProject.get(projectPath);
+  if (cached) return cached.has(cwd);
+  const known = state.workspaces[projectPath];
+  if (!known?.length) return false;
+  for (let i = 0; i < known.length; i++) {
+    if (known[i].path === cwd) return true;
+  }
+  return false;
+}
+
+/** Whether a row drawn from this tab may read otherwise now: another status, a failed turn, or another time to go on by itself. */
+const tabReadsOtherwise = (before: TabEntry, after: TabEntry | undefined) =>
+  after?.status !== before.status || (after.goesOnAt ?? null) !== (before.goesOnAt ?? null) || !!after.turnFailed !== !!before.turnFailed;
+
+function diffSessionTabs(
+  prevTabs: readonly TabEntry[],
+  nextTabs: readonly TabEntry[],
+): { closed: string[]; tabIdsUnchanged: boolean; tabStatusChanged: boolean } {
+  const prevLen = prevTabs.length;
+  const nextLen = nextTabs.length;
+  let sameOrderIds = prevLen === nextLen;
+  let tabStatusChanged = prevLen !== nextLen;
+  if (sameOrderIds) {
+    for (let i = 0; i < prevLen; i++) {
+      if (prevTabs[i].id !== nextTabs[i].id) {
+        sameOrderIds = false;
+        break;
+      }
+      if (tabReadsOtherwise(prevTabs[i], nextTabs[i])) tabStatusChanged = true;
+    }
+    if (sameOrderIds) {
+      return { closed: EMPTY_STRINGS, tabIdsUnchanged: true, tabStatusChanged };
+    }
+  }
+  if (!tabStatusChanged) {
+    for (let i = 0; i < prevLen; i++) {
+      if (tabReadsOtherwise(prevTabs[i], nextTabs[i])) {
+        tabStatusChanged = true;
+        break;
+      }
+    }
+  }
+  const closed: string[] = [];
+  if (prevLen > 0) {
+    if (nextLen === 0) {
+      for (let i = 0; i < prevLen; i++) closed.push(prevTabs[i].id);
+    } else if (nextLen <= 6) {
+      for (let i = 0; i < prevLen; i++) {
+        const id = prevTabs[i].id;
+        let kept = false;
+        for (let j = 0; j < nextLen; j++) {
+          if (nextTabs[j].id === id) {
+            kept = true;
+            break;
+          }
+        }
+        if (!kept) closed.push(id);
+      }
+    } else {
+      const nextIds = new Set<string>();
+      for (let j = 0; j < nextLen; j++) nextIds.add(nextTabs[j].id);
+      for (let i = 0; i < prevLen; i++) {
+        if (!nextIds.has(prevTabs[i].id)) closed.push(prevTabs[i].id);
+      }
+    }
+  }
+  return { closed, tabIdsUnchanged: false, tabStatusChanged };
+}
+
+interface SessionSetDelta {
+  removedTabs: string[];
+  archivedChanged: boolean;
+  selectedAffected: boolean;
+  closedWorkspaceAffected: boolean;
+  /** Present when indices of untouched sessions did not shift (single/batch upsert or patch). */
+  indexUpdates?: Array<{ id: string; index: number; archived: boolean }>;
+}
+
+function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean; delta?: SessionSetDelta }) {
+  const membershipUnchanged = options?.membershipUnchanged === true;
+  const delta = options?.delta;
   // Preserve pending optimistic sessions across background `listSessions` refreshes.
   let sessionsPatch = patch.sessions;
-  if (sessionsPatch && optimisticOrigins.size > 0) {
-    const incomingIds = new Set(sessionsPatch.map((session) => session.id));
+  if (sessionsPatch && !membershipUnchanged && !delta && optimisticOrigins.size > 0) {
+    const incomingIds = new Set<string>();
+    for (let i = 0; i < sessionsPatch.length; i++) incomingIds.add(sessionsPatch[i].id);
     const missingOptimistic = state.sessions.filter(
       (session) => optimisticOrigins.has(session.id) && !incomingIds.has(session.id),
     );
@@ -200,16 +326,32 @@ function set(patch: Partial<State>) {
   }
   const next = { ...state, ...patch, ...(sessionsPatch ? { sessions: sessionsPatch } : {}) };
   // Background deletion/archival must not replace another destination or an explicit draft.
-  const previous = state.sessions.find((session) => session.id === state.selectedSessionId);
-  if (sessionsPatch && previous && !("selectedSessionId" in patch)) {
-    const selected = sessionsPatch.find((session) => session.id === previous.id);
-    if (!selected || (!previous.archived && selected.archived)) {
-      next.selectedSessionId = null;
-      next.view = "welcome";
+  if (sessionsPatch && !membershipUnchanged && !("selectedSessionId" in patch)) {
+    if (delta) {
+      if (delta.selectedAffected) {
+        next.selectedSessionId = null;
+        next.view = "welcome";
+      }
+    } else if (state.selectedSessionId) {
+      const prevIdx = findSessionIndex(state.sessions, state.selectedSessionId);
+      const previous = prevIdx >= 0 ? state.sessions[prevIdx] : undefined;
+      if (previous) {
+        const selected = sessionsPatch.find((session) => session.id === previous.id);
+        if (!selected || (!previous.archived && selected.archived)) {
+          next.selectedSessionId = null;
+          next.view = "welcome";
+        }
+      }
     }
   }
   if ((patch.view && patch.view !== "welcome") || patch.selectedSessionId || patch.selectedCloudWorkspace) next.closedWorkspaceSessionId = null;
-  if (sessionsPatch && next.closedWorkspaceSessionId && !sessionsPatch.some((session) => session.id === next.closedWorkspaceSessionId && !session.archived && !session.worktreeRemoved)) next.closedWorkspaceSessionId = null;
+  if (sessionsPatch && !membershipUnchanged && next.closedWorkspaceSessionId) {
+    if (delta) {
+      if (delta.closedWorkspaceAffected) next.closedWorkspaceSessionId = null;
+    } else if (!sessionsPatch.some((session) => session.id === next.closedWorkspaceSessionId && !session.archived && !session.worktreeRemoved)) {
+      next.closedWorkspaceSessionId = null;
+    }
+  }
   // Clear the draft destination when navigating away, not in React cleanup
   // (Strict Mode also runs cleanup when a workspace first mounts).
   if ((patch.view && patch.view !== "new") || patch.selectedSessionId) next.newSessionPreset = null;
@@ -231,16 +373,49 @@ function set(patch: Partial<State>) {
   if ("selectedProject" in patch && !("selectedCloudProject" in patch)) next.selectedCloudProject = null;
   // Selecting a session or another view leaves the cloud workspace.
   if (!("selectedCloudWorkspace" in patch) && ("selectedSessionId" in patch || "view" in patch)) next.selectedCloudWorkspace = null;
-  const activeTabs = patch.sessions ? new Set(next.sessions.flatMap((session) => session.tabs.map((tab) => tab.id))) : null;
-  const removedTabs = activeTabs ? state.sessions.flatMap((session) =>
-    session.tabs.filter((tab) => !activeTabs.has(tab.id)).map((tab) => tab.id),
-  ) : [];
+  let removedTabs: string[] = EMPTY_STRINGS;
+  if (patch.sessions && !membershipUnchanged) {
+    if (delta) {
+      removedTabs = delta.removedTabs;
+    } else {
+      const activeTabs = new Set<string>();
+      for (let i = 0; i < next.sessions.length; i++) {
+        const tabs = next.sessions[i].tabs;
+        for (let j = 0; j < tabs.length; j++) activeTabs.add(tabs[j].id);
+      }
+      const removed: string[] = [];
+      for (let i = 0; i < state.sessions.length; i++) {
+        const tabs = state.sessions[i].tabs;
+        for (let j = 0; j < tabs.length; j++) {
+          const tabId = tabs[j].id;
+          if (!activeTabs.has(tabId)) removed.push(tabId);
+        }
+      }
+      removedTabs = removed;
+    }
+  }
+  const prevWorkspaces = state.workspaces;
   const shownChanged = next.selectedSessionId !== state.selectedSessionId;
   state = next;
+  if (patch.workspaces) syncWorkspacePathIndex(next.workspaces, prevWorkspaces);
+  if (patch.sessions && !membershipUnchanged) {
+    if (delta?.indexUpdates) {
+      for (let i = 0; i < delta.indexUpdates.length; i++) {
+        const u = delta.indexUpdates[i];
+        sessionIndexById.set(u.id, u.index);
+        if (u.archived) archivedSessionIds.add(u.id);
+        else archivedSessionIds.delete(u.id);
+      }
+    } else {
+      rebuildSessionIndexes(next.sessions);
+    }
+  }
   if (shownChanged) reportShownSession(next.selectedSessionId);
   if (removedTabs.length) forgetClosedTabViews(removedTabs);
   if (patch.sessions) {
-    setArchivedTerminalSessions(patch.sessions.filter((session) => session.archived).map((session) => session.id));
+    if (!membershipUnchanged && (!delta || delta.archivedChanged)) {
+      setArchivedTerminalSessions([...archivedSessionIds]);
+    }
     syncSessionActivity(next.sessions);
     watchGoesOn(next.sessions);
   }
@@ -275,6 +450,7 @@ export function subscribeSessionStore(listener: () => void): () => void {
 }
 
 let booted = false;
+let bootListened = false;
 const workspaceRefreshVersions = new Map<string, number>();
 /** The newest list being read for each project, and the one read that follows it when it was asked for meanwhile. */
 const workspaceReads = new Map<string, Promise<void>>();
@@ -282,6 +458,21 @@ const workspaceFollowUps = new Map<string, Promise<void>>();
 export async function bootSessions() {
   if (booted) return;
   booted = true;
+  if (!bootListened) await listenForBoot();
+  // How the tabs are arranged is read alongside the sessions and not waited for: a window must never
+  // fail to list its sessions over it. Until it lands, tabs are in the order they were opened.
+  void bootTabLayouts();
+  try {
+    await loadIndex();
+  } catch (cause) {
+    // Nothing is listed, so it can be asked for again.
+    booted = false;
+    throw cause;
+  }
+}
+
+async function listenForBoot() {
+  bootListened = true;
   try {
     await Promise.all([
       listen<SessionEntry>("session_updated", (e) => {
@@ -301,10 +492,30 @@ export async function bootSessions() {
   } catch {
     /* outside a webview */
   }
-  // How the tabs are arranged is read alongside the sessions and not waited for: a window must never
-  // fail to list its sessions over it. Until it lands, tabs are in the order they were opened.
-  void bootTabLayouts();
-  await loadIndex();
+}
+
+const PROJECTS_UNREADABLE = "projects-unreadable";
+/** The saved projects, or null when they cannot be read: the chats are listed without them, and the person is told. */
+async function readProjects() {
+  try {
+    const projects = await api.listProjects();
+    dismissErrorKey(PROJECTS_UNREADABLE);
+    return projects;
+  } catch (cause) {
+    showError("Your chats are still here. Projects are missing until the list can be read again", cause, {
+      title: "Couldn't read your project list",
+      key: PROJECTS_UNREADABLE,
+      actions: [{
+        label: "Try again", icon: "retry", primary: true,
+        run: async () => {
+          const projects = await readProjects();
+          if (!projects) return false;
+          set({ projects: projects.projects, lastProject: projects.lastSelected });
+        },
+      }],
+    });
+    return null;
+  }
 }
 
 let indexListened = false;
@@ -313,8 +524,10 @@ async function loadIndex() {
   // to a login shell and take seconds, so it lands on its own.
   const heard = startHearing();
   try {
-    const [projects, sessions] = await Promise.all([api.listProjects(), api.listSessions()]);
-    set({ loaded: true, projects: projects.projects, lastProject: projects.lastSelected, sessions: withHeard(sessions, heard) });
+    const [projects, sessions] = await Promise.all([readProjects(), api.listSessions()]);
+    // Raised by the window when its first read failed (AppShell).
+    dismissErrorKey("sessions-unreadable");
+    set({ loaded: true, ...(projects ? { projects: projects.projects, lastProject: projects.lastSelected } : {}), sessions: withHeard(sessions, heard) });
   } finally {
     listening.delete(heard);
   }
@@ -349,7 +562,7 @@ async function loadIndex() {
 /** Read the index again after a gap in the live connection: never send, start or stop anything. */
 async function resyncSessions() {
   if (!state.loaded) return loadIndex();
-  await Promise.all([refreshSessions(), refreshHarnesses().catch(() => {})]);
+  await Promise.all([refreshSessions(), refreshHarnesses(false).catch(() => {})]);
   await refreshProjects();
   await Promise.all(state.projects.map((project) => refreshWorkspaces(project.path)));
 }
@@ -456,18 +669,49 @@ function keepActiveOffSwarmWorkers(next: SessionEntry, prev: SessionEntry | unde
 
 export function upsertSession(s: SessionEntry) {
   if (s.worktreeRemoved) dropEditors((e) => e.sessionId === s.id && isReviewEditor(e));
-  const i = state.sessions.findIndex((x) => x.id === s.id);
+  const i = findSessionIndex(state.sessions, s.id);
   const prev = i >= 0 ? state.sessions[i] : undefined;
   s = keepMessageTime(s, prev);
   s = keepActiveOffSwarmWorkers(s, prev);
   // Its checkout was just removed: a shell left running there has no directory.
-  if (s.worktreeRemoved && i >= 0 && !state.sessions[i].worktreeRemoved) void closeSessionShells(s.id);
-  const sessions = i >= 0 ? state.sessions.map((x) => (x.id === s.id ? s : x)) : [...state.sessions, s];
-  const closed = i >= 0 ? state.sessions[i].tabs.filter((tab) => !s.tabs.some((kept) => kept.id === tab.id)).map((tab) => tab.id) : [];
-  const tabStatusChanged =
+  if (s.worktreeRemoved && prev && !prev.worktreeRemoved) void closeSessionShells(s.id);
+  const sessions = state.sessions.slice();
+  const targetIndex = i >= 0 ? i : sessions.length;
+  sessions[targetIndex] = s;
+  const { closed, tabIdsUnchanged, tabStatusChanged } = prev
+    ? diffSessionTabs(prev.tabs, s.tabs)
+    : { closed: EMPTY_STRINGS, tabIdsUnchanged: false, tabStatusChanged: false };
+  const archivedChanged = prev ? Boolean(prev.archived) !== Boolean(s.archived) : Boolean(s.archived);
+  const membershipUnchanged =
     prev != null &&
-    tabStatusesDiffer(prev.tabs, s.tabs);
-  set({ sessions });
+    closed.length === 0 &&
+    !archivedChanged &&
+    prev.worktreeRemoved === s.worktreeRemoved &&
+    tabIdsUnchanged;
+  if (membershipUnchanged) {
+    set({ sessions }, { membershipUnchanged: true });
+  } else {
+    const selectedAffected =
+      prev != null &&
+      state.selectedSessionId === s.id &&
+      !prev.archived &&
+      Boolean(s.archived);
+    const closedWorkspaceAffected =
+      state.closedWorkspaceSessionId === s.id &&
+      (Boolean(s.archived) || Boolean(s.worktreeRemoved));
+    set(
+      { sessions },
+      {
+        delta: {
+          removedTabs: closed,
+          archivedChanged,
+          selectedAffected,
+          closedWorkspaceAffected,
+          indexUpdates: [{ id: s.id, index: targetIndex, archived: Boolean(s.archived) }],
+        },
+      },
+    );
+  }
   hearSession(s);
   if (tabStatusChanged) syncSessionTabStatus(s.id, s.tabs);
   // After the list changed, so no view of a closed tab is left to ask for its terminal again.
@@ -477,8 +721,7 @@ export function upsertSession(s: SessionEntry) {
   // A session that just cut its own worktree is ahead of the cached workspace
   // list, and the sidebar files an unknown cwd under "missing". Every creation
   // path lands here, so the catch-up belongs here rather than in each caller.
-  const known = state.workspaces[s.projectPath] ?? [];
-  const stale = !s.worktreeRemoved && !known.some((w) => w.path === s.cwd);
+  const stale = !s.worktreeRemoved && !isKnownWorkspacePath(s.projectPath, s.cwd);
   if (stale && !state.workspacesLoading[s.projectPath]) void refreshWorkspaces(s.projectPath);
   // A chat that followed its agent into a repo the app had not seen: the
   // backend registered it as a project, so the list catches up.
@@ -490,8 +733,126 @@ export function upsertSession(s: SessionEntry) {
 }
 
 /**
- * What was typed in a starting session's composers moves to the real tabs, so
- * nothing typed while the backend was creating the session is lost. A real tab
+ * Apply a batch of session updates in a single store commit so bulk operations
+ * (archive, workspace rename/remove/restore, branch rename) notify listeners
+ * and synchronize downstream indices once instead of once per session.
+ */
+export function upsertSessions(incoming: readonly SessionEntry[]) {
+  if (incoming.length === 0) return;
+  if (incoming.length === 1) {
+    upsertSession(incoming[0]);
+    return;
+  }
+  const sessions = state.sessions.slice();
+  const batchIndices = new Map<string, number>();
+  const indexUpdates = new Map<string, { id: string; index: number; archived: boolean }>();
+  const closedTabs: string[] = [];
+  const tabStatusChangedSessions = new Map<string, SessionEntry>();
+  const worktreeRemovedEditorIds = new Set<string>();
+  const newlyRemovedWorktreeIds: string[] = [];
+  const staleProjects = new Set<string>();
+  const linkedProjects = new Set<string>();
+  let archivedChanged = false;
+  let allMembershipUnchanged = true;
+  let selectedAffected = false;
+  let closedWorkspaceAffected = false;
+
+  for (let k = 0; k < incoming.length; k++) {
+    let s = incoming[k];
+    if (s.worktreeRemoved) worktreeRemovedEditorIds.add(s.id);
+    const prevIdx = batchIndices.get(s.id) ?? findSessionIndex(sessions, s.id);
+    const prev = prevIdx >= 0 ? sessions[prevIdx] : undefined;
+    s = keepMessageTime(s, prev);
+    s = keepActiveOffSwarmWorkers(s, prev);
+    if (s.worktreeRemoved && prev && !prev.worktreeRemoved) newlyRemovedWorktreeIds.push(s.id);
+    const targetIndex = prevIdx >= 0 ? prevIdx : sessions.length;
+    sessions[targetIndex] = s;
+    batchIndices.set(s.id, targetIndex);
+
+    const { closed, tabIdsUnchanged, tabStatusChanged } = prev
+      ? diffSessionTabs(prev.tabs, s.tabs)
+      : { closed: EMPTY_STRINGS, tabIdsUnchanged: false, tabStatusChanged: false };
+    for (let c = 0; c < closed.length; c++) closedTabs.push(closed[c]);
+    if (tabStatusChanged) tabStatusChangedSessions.set(s.id, s);
+
+    const itemArchivedChanged = prev ? Boolean(prev.archived) !== Boolean(s.archived) : Boolean(s.archived);
+    if (itemArchivedChanged) archivedChanged = true;
+    const itemUnchanged =
+      prev != null &&
+      closed.length === 0 &&
+      !itemArchivedChanged &&
+      prev.worktreeRemoved === s.worktreeRemoved &&
+      tabIdsUnchanged;
+    if (!itemUnchanged) {
+      allMembershipUnchanged = false;
+      indexUpdates.set(s.id, { id: s.id, index: targetIndex, archived: Boolean(s.archived) });
+    }
+    if (state.selectedSessionId === s.id && prev != null && !prev.archived && Boolean(s.archived)) {
+      selectedAffected = true;
+    }
+    if (state.closedWorkspaceSessionId === s.id) {
+      closedWorkspaceAffected = Boolean(s.archived) || Boolean(s.worktreeRemoved);
+    }
+
+    if (s.kind !== "quick") {
+      if (!s.worktreeRemoved && !isKnownWorkspacePath(s.projectPath, s.cwd)) {
+        staleProjects.add(s.projectPath);
+      }
+      const linked = s.link?.path;
+      if (linked) linkedProjects.add(linked);
+    }
+  }
+
+  if (worktreeRemovedEditorIds.size > 0) {
+    dropEditors((e) => worktreeRemovedEditorIds.has(e.sessionId) && isReviewEditor(e));
+  }
+  for (let i = 0; i < newlyRemovedWorktreeIds.length; i++) {
+    void closeSessionShells(newlyRemovedWorktreeIds[i]);
+  }
+
+  if (allMembershipUnchanged) {
+    set({ sessions }, { membershipUnchanged: true });
+  } else {
+    set(
+      { sessions },
+      {
+        delta: {
+          removedTabs: closedTabs,
+          archivedChanged,
+          selectedAffected,
+          closedWorkspaceAffected,
+          indexUpdates: [...indexUpdates.values()],
+        },
+      },
+    );
+  }
+
+  for (const at of batchIndices.values()) hearSession(sessions[at]);
+  for (const session of tabStatusChangedSessions.values()) {
+    syncSessionTabStatus(session.id, session.tabs);
+  }
+  if (closedTabs.length) queueMicrotask(() => dropTabTerminals(closedTabs));
+
+  for (const projectPath of staleProjects) {
+    if (!state.workspacesLoading[projectPath]) void refreshWorkspaces(projectPath);
+  }
+  if (linkedProjects.size > 0) {
+    let refreshProjectsList = false;
+    for (const linked of linkedProjects) {
+      if (!state.projects.some((project) => project.path === linked)) {
+        refreshProjectsList = true;
+        if (!state.workspacesLoading[linked]) void refreshWorkspaces(linked);
+      }
+    }
+    if (refreshProjectsList) {
+      void api.listProjects().then((projects) => set({ projects: projects.projects })).catch(() => {});
+    }
+  }
+}
+
+/**
+ * What was typed and attached in a starting session's composers moves to the real tabs, so
+ * nothing added while the backend was creating the session is lost. A real tab
  * that already has a draft keeps it, with the typed text after it.
  */
 function moveOptimisticDrafts(optimistic: SessionEntry | undefined, realSession: SessionEntry) {
@@ -499,12 +860,15 @@ function moveOptimisticDrafts(optimistic: SessionEntry | undefined, realSession:
   optimistic.tabs.forEach((tab, index) => {
     const typed = getDraft(tab.id);
     const real = realSession.tabs[index]?.id;
-    if (!typed || !real || real === tab.id) return;
+    if (!real || real === tab.id) return;
+    moveAttachments(tab.id, real);
+    if (!typed) return;
     const existing = getDraft(real);
     setDraft(real, existing ? `${existing.trimEnd()}\n\n${typed}` : typed);
   });
   const ids = new Set(optimistic.tabs.map((tab) => tab.id));
   clearDrafts((tabId) => ids.has(tabId));
+  for (const id of ids) discardAttachments(id);
 }
 
 /** The starting session's composer text, cleared from its tabs. */
@@ -513,6 +877,7 @@ function takeOptimisticDrafts(optimistic: SessionEntry | undefined): string {
   const ids = new Set(optimistic.tabs.map((tab) => tab.id));
   const typed = optimistic.tabs.map((tab) => getDraft(tab.id).trim()).filter(Boolean).join("\n\n");
   clearDrafts((tabId) => ids.has(tabId));
+  for (const id of ids) discardAttachments(id);
   return typed;
 }
 
@@ -581,8 +946,17 @@ export function rollbackOptimisticSession(optimisticId: string, rollback?: Optim
   optimisticOrigins.delete(optimisticId);
   rollbackNewSessionOverview(optimisticId);
   // Anything typed into the starting session's composer goes back with the first prompt.
-  const typed = takeOptimisticDrafts(state.sessions.find((x) => x.id === optimisticId));
-  if (rollback) saveOptimisticRollback(typed ? { ...rollback, text: [rollback.text.trimEnd(), typed].filter(Boolean).join("\n\n") } : rollback);
+  const starting = state.sessions.find((x) => x.id === optimisticId);
+  const typed = takeOptimisticDrafts(starting);
+  if (rollback) {
+    const added = (starting?.tabs ?? []).flatMap((tab) => takeAttachments(tab.id)).filter((item) => !item.refused);
+    saveOptimisticRollback({
+      ...rollback,
+      ...(typed ? { text: [rollback.text.trimEnd(), typed].filter(Boolean).join("\n\n") } : {}),
+      images: [...rollback.images, ...added.flatMap((item) => item.image ?? [])],
+      files: [...rollback.files, ...added.flatMap((item) => (item.image ? [] : item.file ?? []))],
+    });
+  }
   const stillSelected = state.selectedSessionId === optimisticId;
   const remaining = state.sessions.filter((x) => x.id !== optimisticId);
   if (stillSelected) {
@@ -609,25 +983,91 @@ registerOptimisticSessionHost({
 /** Forget sessions the backend has deleted, dropping the selection if it was one of them. */
 export function removeSessions(ids: string[]) {
   for (const id of ids) optimisticOrigins.delete(id);
-  dropEditors((e) => ids.includes(e.sessionId));
-  dropSessionTerminals(ids);
   const gone = new Set(ids);
   for (const heard of listening) for (const id of ids) { heard.gone.add(id); heard.whole.delete(id); }
+  // Its tabs do not come back, the closed ones neither: what was set aside in them has nowhere to be restored to.
+  const tabs = [
+    ...state.sessions.filter((s) => gone.has(s.id)).flatMap((s) => s.tabs.map((tab) => tab.id)),
+    ...getTabState().closed.filter((closed) => gone.has(closed.sessionId)).map((closed) => closed.tab.id),
+  ];
+  dropEditors((e) => gone.has(e.sessionId));
+  dropSessionTerminals(ids);
+  forgetComposerDrafts(tabs);
   const selectedGone = !!state.selectedSessionId && gone.has(state.selectedSessionId);
-  if (!selectedGone && !state.sessions.some((s) => gone.has(s.id))) return;
-  set({
-    sessions: state.sessions.filter((s) => !gone.has(s.id)),
-    ...(selectedGone ? { selectedSessionId: null, view: "welcome" as const } : {}),
-  });
+  const remaining: SessionEntry[] = [];
+  const removedTabs: string[] = [];
+  let removedAny = false;
+  let archivedChanged = false;
+  let closedWorkspaceAffected = false;
+  for (let i = 0; i < state.sessions.length; i++) {
+    const session = state.sessions[i];
+    if (gone.has(session.id)) {
+      removedAny = true;
+      if (session.archived) archivedChanged = true;
+      if (state.closedWorkspaceSessionId === session.id) closedWorkspaceAffected = true;
+      for (let j = 0; j < session.tabs.length; j++) removedTabs.push(session.tabs[j].id);
+    } else {
+      remaining.push(session);
+    }
+  }
+  if (!selectedGone && !removedAny) return;
+  set(
+    {
+      sessions: remaining,
+      ...(selectedGone ? { selectedSessionId: null, view: "welcome" as const } : {}),
+    },
+    {
+      delta: {
+        removedTabs,
+        archivedChanged,
+        selectedAffected: selectedGone,
+        closedWorkspaceAffected,
+      },
+    },
+  );
 }
 
 export function patchSession(id: string, patch: Partial<SessionEntry>) {
-  set({ sessions: state.sessions.map((s) => (s.id === id ? { ...s, ...patch } : s)) });
+  const index = findSessionIndex(state.sessions, id);
+  if (index < 0) return;
+  const prev = state.sessions[index];
+  const updated = { ...prev, ...patch };
+  const nextSessions = state.sessions.slice();
+  nextSessions[index] = updated;
+  const idChanged = "id" in patch && updated.id !== prev.id;
+  if (idChanged) {
+    set({ sessions: nextSessions });
+    return;
+  }
+  const { closed, tabIdsUnchanged } = "tabs" in patch
+    ? diffSessionTabs(prev.tabs, updated.tabs)
+    : { closed: EMPTY_STRINGS, tabIdsUnchanged: true };
+  const archivedChanged = "archived" in patch && Boolean(prev.archived) !== Boolean(updated.archived);
+  const membershipUnchanged =
+    closed.length === 0 &&
+    !archivedChanged &&
+    prev.worktreeRemoved === updated.worktreeRemoved &&
+    tabIdsUnchanged;
+  if (membershipUnchanged) {
+    set({ sessions: nextSessions }, { membershipUnchanged: true });
+    return;
+  }
+  set(
+    { sessions: nextSessions },
+    {
+      delta: {
+        removedTabs: closed,
+        archivedChanged,
+        selectedAffected: state.selectedSessionId === id && !prev.archived && Boolean(updated.archived),
+        closedWorkspaceAffected: state.closedWorkspaceSessionId === id && (Boolean(updated.archived) || Boolean(updated.worktreeRemoved)),
+        indexUpdates: [{ id, index, archived: Boolean(updated.archived) }],
+      },
+    },
+  );
 }
 
-/** Whether a row drawn from these tabs may read otherwise now: another status, a failed turn, or another time to go on by itself. */
 const tabStatusesDiffer = (before: readonly TabEntry[], after: readonly TabEntry[]) =>
-  before.length !== after.length || before.some((tab, idx) => after[idx]?.status !== tab.status || (after[idx]?.goesOnAt ?? null) !== (tab.goesOnAt ?? null) || !!after[idx]?.turnFailed !== !!tab.turnFailed);
+  before.length !== after.length || before.some((tab, idx) => tabReadsOtherwise(tab, after[idx]));
 
 let goesOnTimer: ReturnType<typeof setTimeout> | undefined;
 let goesOnDue: number | null = null;
@@ -656,17 +1096,23 @@ function dropRunOut() {
   const changed = state.sessions.filter((session) => session.tabs.some(ranOut));
   if (!changed.length) return watchGoesOn(state.sessions);
   const without = new Map(changed.map((session) => [session, { ...session, tabs: session.tabs.map((tab) => (ranOut(tab) ? { ...tab, goesOnAt: undefined } : tab)) }]));
-  set({ sessions: state.sessions.map((session) => without.get(session) ?? session) });
+  set({ sessions: state.sessions.map((session) => without.get(session) ?? session) }, { membershipUnchanged: true });
   for (const session of without.values()) syncSessionTabStatus(session.id, session.tabs);
 }
 
 export function patchTab(sessionId: string, tabId: string, patch: Partial<TabEntry>) {
   for (const heard of listening) heard.tabs.set(tabId, { ...heard.tabs.get(tabId), ...patch });
-  set({
-    sessions: state.sessions.map((s) =>
-      s.id === sessionId ? { ...s, tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)) } : s,
-    ),
-  });
+  const sessionIndex = findSessionIndex(state.sessions, sessionId);
+  if (sessionIndex < 0) return;
+  const session = state.sessions[sessionIndex];
+  const tabIndex = session.tabs.findIndex((t) => t.id === tabId);
+  if (tabIndex < 0) return;
+  const nextTabs = session.tabs.slice();
+  nextTabs[tabIndex] = { ...session.tabs[tabIndex], ...patch };
+  const nextSessions = state.sessions.slice();
+  nextSessions[sessionIndex] = { ...session, tabs: nextTabs };
+  const idChanged = "id" in patch && patch.id !== tabId;
+  set({ sessions: nextSessions }, idChanged ? undefined : { membershipUnchanged: true });
 }
 
 function focusProject(path: string | null, patch: Partial<State> = {}) {
@@ -953,6 +1399,8 @@ export interface OpenNewSessionPromptOptions {
   chat?: boolean;
   /** Open as an overlay dialog over the current view instead of full-screen New Session. */
   modal?: boolean;
+  /** Open with Team mode on (see `openNewTeam`). */
+  team?: boolean;
 }
 
 /**
@@ -962,7 +1410,7 @@ export interface OpenNewSessionPromptOptions {
  */
 export function openNewSessionWithPrompt(prompt: string, options?: OpenNewSessionPromptOptions) {
   const back = options?.modal ? returnHere() : null;
-  const newSessionPrompt = { text: prompt, nonce: ++newSessionPromptNonce };
+  const newSessionPrompt = { text: prompt, nonce: ++newSessionPromptNonce, ...(options?.team ? { team: true as const } : {}) };
   if (options?.projectPath) {
     focusProject(options.projectPath, {
       newSessionReturn: back,
@@ -992,6 +1440,11 @@ export function openNewSessionWithPrompt(prompt: string, options?: OpenNewSessio
     selectedAutomationId: null,
     navigationVersion: state.navigationVersion + 1,
   });
+}
+
+/** The new-session page with Team mode on: what "New team" does in the command palette. */
+export function openNewTeam() {
+  openNewSessionWithPrompt("/swarm ", { team: true });
 }
 
 /** Mark the pending one-shot new-session prompt draft as consumed once NewSessionView applies it. */
@@ -1064,16 +1517,22 @@ export async function renameWorkspace(projectPath: string, path: string, name: s
   if (state.newSessionPreset?.projectPath === projectPath && state.newSessionPreset.cwd === path) {
     set({ newSessionPreset: { projectPath, cwd: renamed.path } });
   }
-  for (const session of renamed.sessions) upsertSession(session);
+  upsertSessions(renamed.sessions);
   await readWorkspacesNow(projectPath);
   return renamed;
 }
 
 /** The global refresh: projects, sessions and every project's workspaces. */
 export async function refreshEverything() {
-  const [projects, sessions] = await Promise.all([api.listProjects(), api.listSessions()]);
-  set({ projects: projects.projects, sessions });
-  await Promise.all(projects.projects.map((p) => refreshWorkspaces(p.path)));
+  // One list that cannot be read does not hold back the other.
+  const [projects, sessions] = await Promise.allSettled([api.listProjects(), api.listSessions()]);
+  set({
+    ...(projects.status === "fulfilled" ? { projects: projects.value.projects } : {}),
+    ...(sessions.status === "fulfilled" ? { sessions: sessions.value } : {}),
+  });
+  if (projects.status === "rejected") throw projects.reason;
+  if (sessions.status === "rejected") throw sessions.reason;
+  await Promise.all(projects.value.projects.map((p) => refreshWorkspaces(p.path)));
 }
 
 export async function updateProject(path: string, patch: ProjectPatch) {
@@ -1109,7 +1568,7 @@ export async function removeWorkspace(projectPath: string, path: string, options
     patch.workspaces = { ...state.workspaces, [projectPath]: current.filter((w) => w.path !== path) };
   }
   if (Object.keys(patch).length > 0) set(patch);
-  if (options.keepSessions) for (const session of report.sessions) upsertSession(session);
+  if (options.keepSessions) upsertSessions(report.sessions);
   else removeSessions(report.sessions.map((s) => s.id));
   // Reconcile the full workspace list without blocking the caller or UI.
   void readWorkspacesNow(projectPath);
@@ -1120,13 +1579,13 @@ export async function removeWorkspace(projectPath: string, path: string, options
 /** Restore a removed workspace: on its branch, a new branch (`newBranch`), or detached at its recorded commit. */
 export async function restoreWorkspace(sessionId: string, expected: WorkspaceRestorePreview, newBranch: string | null, detached = false) {
   const restored = await api.restoreWorkspace(sessionId, expected, newBranch, detached);
-  for (const session of restored) upsertSession(session);
+  upsertSessions(restored);
   await readWorkspacesNow(expected.projectPath);
   selectSession(sessionId);
 }
 
-export async function refreshHarnesses() {
-  const harnesses = await api.listHarnesses();
+export async function refreshHarnesses(refresh = true) {
+  const harnesses = await api.listHarnesses(refresh);
   set({ harnesses });
 }
 
@@ -1198,7 +1657,7 @@ export async function archiveSession(id: string, archived: boolean) {
  */
 export async function archiveSessions(ids: string[], archived: boolean) {
   if (!ids.length) return;
-  for (const session of await api.setSessionsArchived(ids, archived)) upsertSession(session);
+  upsertSessions(await api.setSessionsArchived(ids, archived));
 }
 
 /** The local session this window last said it shows. */
@@ -1251,6 +1710,17 @@ export async function pinSession(id: string, pinned: boolean) {
   patchSession(id, { pinned });
 }
 
+/** Leave a chat out of the sidebar until `until`, or, without a time, until it wants the person. */
+export async function setSessionAside(id: string, until: string | null) {
+  await api.setSessionSetAside(id, true, until);
+  patchSession(id, { setAside: { until, at: new Date().toISOString() } });
+}
+
+export async function bringSessionBack(id: string) {
+  await api.setSessionSetAside(id, false, null);
+  patchSession(id, { setAside: null });
+}
+
 export async function renameSession(id: string, title: string) {
   await api.renameSession(id, title);
   patchSession(id, { title });
@@ -1274,10 +1744,36 @@ export async function setSessionUnread(ids: string[], unread: boolean) {
   if (!changed.size) return;
   // Update once even without a live subscription, preserving newer message times
   // and the reader's active tab just as a normal refresh would.
-  set({ sessions: state.sessions.map((old) => {
-    const next = changed.get(old.id);
-    return next ? keepActiveOffSwarmWorkers(keepMessageTime(next, old), old) : old;
-  }) });
+  const nextSessions = state.sessions.slice();
+  const closedTabs: string[] = [];
+  const indexUpdates: Array<{ id: string; index: number; archived: boolean }> = [];
+  let archivedChanged = false;
+  let allMembershipUnchanged = true;
+  let selectedAffected = false;
+  let closedWorkspaceAffected = false;
+  for (let i = 0; i < nextSessions.length; i++) {
+    const old = nextSessions[i];
+    const incoming = changed.get(old.id);
+    if (!incoming) continue;
+    const next = keepActiveOffSwarmWorkers(keepMessageTime(incoming, old), old);
+    nextSessions[i] = next;
+    const { closed, tabIdsUnchanged } = diffSessionTabs(old.tabs, next.tabs);
+    for (let c = 0; c < closed.length; c++) closedTabs.push(closed[c]);
+    const itemArchivedChanged = Boolean(old.archived) !== Boolean(next.archived);
+    if (itemArchivedChanged) archivedChanged = true;
+    if (closed.length > 0 || itemArchivedChanged || old.worktreeRemoved !== next.worktreeRemoved || !tabIdsUnchanged) {
+      allMembershipUnchanged = false;
+      indexUpdates.push({ id: next.id, index: i, archived: Boolean(next.archived) });
+    }
+    if (state.selectedSessionId === next.id && !old.archived && Boolean(next.archived)) selectedAffected = true;
+    if (state.closedWorkspaceSessionId === next.id && (Boolean(next.archived) || Boolean(next.worktreeRemoved))) closedWorkspaceAffected = true;
+  }
+  set(
+    { sessions: nextSessions },
+    allMembershipUnchanged
+      ? { membershipUnchanged: true }
+      : { delta: { removedTabs: closedTabs, archivedChanged, selectedAffected, closedWorkspaceAffected, indexUpdates } },
+  );
 }
 
 /**
@@ -1305,7 +1801,7 @@ export async function renameConversation(session: SessionEntry, title: string) {
 /** Rename a branch in git where it is checked out; its sessions and its label go with it. */
 export async function renameBranch(projectPath: string, from: string, to: string) {
   const renamed = await api.renameBranch(projectPath, from, to);
-  for (const session of renamed.sessions) upsertSession(session);
+  upsertSessions(renamed.sessions);
   set({ projects: state.projects.map((x) => (x.path === projectPath ? renamed.project : x)) });
   await readWorkspacesNow(projectPath);
   return renamed.branch;
@@ -1417,10 +1913,15 @@ export async function removeTab(sessionId: string, tabId: string) {
   const s = state.sessions.find((x) => x.id === sessionId);
   if (!s) return;
   await api.removeTab(sessionId, tabId);
-  const tabs = s.tabs.filter((t) => t.id !== tabId);
-  const idx = s.tabs.findIndex((t) => t.id === tabId);
-  const next = s.activeTab === tabId ? (tabs[Math.min(idx, tabs.length - 1)]?.id ?? null) : s.activeTab;
-  patchSession(sessionId, { tabs, activeTab: next });
+  // As it is now: stopping the agent takes seconds, and its neighbours went on meanwhile.
+  const now = state.sessions.find((x) => x.id === sessionId);
+  if (now) {
+    const tabs = now.tabs.filter((t) => t.id !== tabId);
+    const listed = now.tabs.some((t) => t.id === tabId) ? now : s;
+    const idx = listed.tabs.findIndex((t) => t.id === tabId);
+    const next = now.activeTab === tabId ? (tabs[Math.min(idx, tabs.length - 1)]?.id ?? null) : now.activeTab;
+    patchSession(sessionId, { tabs, activeTab: next });
+  }
   // The backend stopped the tab's CLI; its pane and xterm are this window's to drop.
   queueMicrotask(() => dropTabTerminals([tabId]));
 }

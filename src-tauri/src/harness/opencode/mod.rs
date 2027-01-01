@@ -952,6 +952,21 @@ pub(crate) struct NativeHttpReply {
     pub(crate) outcome: PhysicalOutcome,
 }
 
+/// How long a server that is there and slow to take a connection is waited for: a busy computer, a full queue.
+const SLOW_CONNECT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether to connect once more after `kind`, `waited` into it. Nothing was sent yet, so another try repeats nothing,
+/// and giving up at once would hand a person's message back for one slow moment. Nobody listening is another matter:
+/// only a server that is just starting (`starting`) is waited for then.
+fn connect_again(kind: std::io::ErrorKind, waited: std::time::Duration, starting: std::time::Duration) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, Interrupted, TimedOut, WouldBlock};
+    match kind {
+        ConnectionRefused => waited < starting,
+        TimedOut | WouldBlock | Interrupted => waited < starting.max(SLOW_CONNECT),
+        _ => false,
+    }
+}
+
 /// One consumed HTTP exchange over loopback. Connection attempts carry no HTTP
 /// bytes and wait outside admission. Every write is a single nonblocking call;
 /// WouldBlock/Interrupted/Deferred release admission before the next attempt.
@@ -991,8 +1006,9 @@ fn bounded_http_with_limits(
         if !current() || Instant::now() >= deadline { return PhysicalOutcome::Refused; }
         match std::net::TcpStream::connect_timeout(&address, Duration::from_millis(200)) {
             Ok(stream) => break stream,
-            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused && started.elapsed() < limits.connect_retry => {
-                std::thread::sleep(Duration::from_millis(200));
+            Err(error) if connect_again(error.kind(), started.elapsed(), limits.connect_retry) => {
+                // One that timed out has waited already.
+                if error.kind() == std::io::ErrorKind::ConnectionRefused { std::thread::sleep(Duration::from_millis(200)); } else { pause(); }
             }
             Err(_) => return PhysicalOutcome::Refused,
         }
@@ -1494,6 +1510,17 @@ mod tests {
     const BUSY: &str = r#"{"type":"session.status","properties":{"sessionID":"s","status":{"type":"busy"}}}"#;
     const STATUS_IDLE: &str = r#"{"type":"session.status","properties":{"sessionID":"s","status":{"type":"idle"}}}"#;
     const ABORTED: &str = r#"{"type":"session.error","properties":{"sessionID":"s","error":{"name":"MessageAbortedError","data":{"message":"The operation was aborted."}}}}"#;
+
+    #[test]
+    fn a_slow_moment_does_not_hand_a_message_back_and_a_missing_server_does() {
+        use std::io::ErrorKind::{ConnectionRefused, PermissionDenied, TimedOut};
+        let (none, ms) = (std::time::Duration::ZERO, std::time::Duration::from_millis);
+        assert!(connect_again(TimedOut, ms(200), none) && connect_again(TimedOut, ms(9_900), none));
+        assert!(!connect_again(TimedOut, SLOW_CONNECT, none), "not for ever");
+        assert!(!connect_again(ConnectionRefused, ms(1), none), "nobody listens");
+        assert!(connect_again(ConnectionRefused, ms(200), STARTUP_WAIT) && !connect_again(ConnectionRefused, STARTUP_WAIT, STARTUP_WAIT));
+        assert!(!connect_again(PermissionDenied, none, STARTUP_WAIT));
+    }
 
     #[test]
     fn an_interrupt_aborts_the_session_and_the_turn_ends_as_stopped_when_it_goes_idle() {

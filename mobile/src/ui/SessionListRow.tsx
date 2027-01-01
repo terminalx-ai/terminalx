@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { memo, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type AccessibilityActionEvent } from "react-native";
 import { Archive, Pin } from "lucide-react-native";
@@ -217,13 +218,13 @@ const styles = StyleSheet.create({
   titleLine: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
   title: { flexShrink: 1, fontSize: 16, lineHeight: 21, fontWeight: "600", letterSpacing: -0.3 },
   archivedBadge: {  },
-  archivedBadgeText: { fontSize: 12, fontWeight: "600" },
-  status: { marginTop: 2, fontSize: 13, lineHeight: 18 },
+  archivedBadgeText: { ...typography.support, fontWeight: "600" },
+  status: { marginTop: 2, ...typography.dense },
   words: { fontWeight: "500" },
   bot: { marginTop: 3, flexDirection: "row", alignItems: "center", gap: 5 },
-  botName: { flexShrink: 1, fontSize: 12, lineHeight: 16 },
-  branch: { marginTop: 3, fontSize: 12, lineHeight: 16, fontFamily: MONO },
-  time: { fontSize: 13, lineHeight: 21, fontVariant: ["tabular-nums"] },
+  botName: { flexShrink: 1, ...typography.support },
+  branch: { marginTop: 3, ...typography.code, fontFamily: MONO },
+  time: { ...typography.support, fontVariant: ["tabular-nums"] },
   restoreBtn: {
     minHeight: 28,
     paddingHorizontal: 10,
@@ -233,9 +234,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  restoreText: { fontSize: 12, fontWeight: "600" },
+  restoreText: { ...typography.support, fontWeight: "600" },
   // A tab, a step in, under its session's title.
   tab: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44, paddingLeft: 46, paddingRight: 14, paddingVertical: 10 },
   tabMark: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
-  tabName: { flex: 1, fontSize: 15, letterSpacing: -0.2 },
+  tabName: { flex: 1, ...typography.body, letterSpacing: -0.2 },
 });

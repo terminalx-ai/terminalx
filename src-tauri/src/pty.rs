@@ -638,7 +638,7 @@ impl OwnedGroup {
             #[cfg(windows)]
             {
                 let _ = force;
-                if !pane_jobs::terminate(pid) { crate::harness::host::terminate(pid); }
+                pane_jobs::terminate(pid);
             }
         }
     }
@@ -796,32 +796,47 @@ mod cursor_report {
 #[cfg(windows)]
 pub(crate) mod pane_jobs {
     use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock, PoisonError};
+    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-    use crate::win::process::Job;
+    use crate::win::process::{end_tree, Held, Job};
 
-    fn jobs() -> &'static Mutex<HashMap<u32, Job>> {
-        static JOBS: OnceLock<Mutex<HashMap<u32, Job>>> = OnceLock::new();
+    /// A pane's processes.
+    struct Pane {
+        /// Its first process, by whose pid the pane goes. It is held for as
+        /// long as anything of the pane runs: a pane opened later must not get
+        /// the same pid and take this one's place here, which would end what
+        /// still runs in it. `None` where Windows would not let it be held.
+        first: Option<Arc<Held>>,
+        /// `None` for one that could not be put in a job.
+        job: Option<Job>,
+    }
+
+    fn jobs() -> &'static Mutex<HashMap<u32, Pane>> {
+        static JOBS: OnceLock<Mutex<HashMap<u32, Pane>>> = OnceLock::new();
         JOBS.get_or_init(Default::default)
     }
 
     /// Put the pane whose first process is `pid` in a job of its own.
     pub(super) fn adopt(pid: u32) {
-        let job = match Job::new().and_then(|job| job.assign_pid(pid).map(|()| job)) {
-            Ok(job) => job,
-            Err(error) => {
-                log::warn!("pane process {pid} runs outside a job ({error}); stopping it ends only what still has a parent");
-                return;
-            }
-        };
-        jobs().lock().unwrap_or_else(PoisonError::into_inner).insert(pid, job);
+        // Held first, so that the job gets the same process.
+        let first = Held::open(pid).map(Arc::new).inspect_err(|error| log::warn!("pane process {pid} is not held: {error}")).ok();
+        let job = Job::new().and_then(|job| job.assign_pid(pid).map(|()| job))
+            .inspect_err(|error| log::warn!("pane process {pid} runs outside a job ({error}); stopping it ends only what still has a parent"))
+            .ok();
+        if first.is_none() && job.is_none() { return; }
+        jobs().lock().unwrap_or_else(PoisonError::into_inner).insert(pid, Pane { first, job });
     }
 
-    /// Whether anything of the pane is still running; `None` for a pane with
-    /// no job. An empty job is let go.
+    /// Whether anything of the pane is still running; `None` for a pane that
+    /// is not known here. One where nothing runs is let go.
     pub(super) fn alive(pid: u32) -> Option<bool> {
         let mut jobs = jobs().lock().unwrap_or_else(PoisonError::into_inner);
-        let running = jobs.get(&pid)?.active().map(|count| count > 0).unwrap_or(true);
+        let running = match jobs.get(&pid)? {
+            Pane { job: Some(job), .. } => job.active().map(|count| count > 0),
+            Pane { first: Some(first), .. } => first.running(),
+            Pane { .. } => Ok(false),
+        }
+        .unwrap_or(true);
         if !running {
             jobs.remove(&pid);
         }
@@ -830,25 +845,38 @@ pub(crate) mod pane_jobs {
 
     /// Whether process `pid` is in a pane's job, whatever has become of its parent and its console.
     pub(crate) fn hold(pid: u32) -> std::io::Result<bool> {
-        Job::any_holds(jobs().lock().unwrap_or_else(PoisonError::into_inner).values(), pid)
+        let panes = jobs().lock().unwrap_or_else(PoisonError::into_inner);
+        Job::any_holds(panes.values().filter_map(|pane| pane.job.as_ref()), pid)
     }
 
     /// What is in the job of the pane whose first process is `pid`.
     pub(crate) fn members(pid: u32) -> Option<std::io::Result<Vec<u32>>> {
-        jobs().lock().unwrap_or_else(PoisonError::into_inner).get(&pid).map(Job::process_ids)
+        jobs().lock().unwrap_or_else(PoisonError::into_inner).get(&pid).and_then(|pane| pane.job.as_ref()).map(Job::process_ids)
     }
 
-    /// End everything in the pane's job; `false` for a pane with no job.
-    pub(super) fn terminate(pid: u32) -> bool {
-        let jobs = jobs().lock().unwrap_or_else(PoisonError::into_inner);
-        match jobs.get(&pid) {
-            Some(job) => {
-                if let Err(error) = job.terminate(1) {
-                    log::warn!("end pane job {pid}: {error}");
-                }
-                true
+    /// Put process `pid` in the job of the pane whose first process is `shell`.
+    #[cfg(test)]
+    pub(crate) fn join(shell: u32, pid: u32) {
+        let panes = jobs().lock().unwrap_or_else(PoisonError::into_inner);
+        panes.get(&shell).and_then(|pane| pane.job.as_ref()).expect("the pane has a job").assign_pid(pid).unwrap();
+    }
+
+    /// End everything in the pane's job, or the first process of one without
+    /// a job and what it started.
+    pub(super) fn terminate(pid: u32) {
+        let panes = jobs().lock().unwrap_or_else(PoisonError::into_inner);
+        let ended = match panes.get(&pid) {
+            Some(Pane { job: Some(job), .. }) => job.terminate(1),
+            Some(Pane { first: Some(first), .. }) => {
+                let first = first.clone();
+                // It waits a moment for what it ends, and other panes need not.
+                drop(panes);
+                end_tree(&first, || {}).map(|_| ())
             }
-            None => false,
+            _ => Err(std::io::Error::other("it is not known here")),
+        };
+        if let Err(error) = ended {
+            log::warn!("end pane {pid}: {error}");
         }
     }
 }
@@ -1202,7 +1230,33 @@ const FLOW_STALL: Duration = Duration::from_secs(2);
 /// How long a pane's exit waits for the last of its output to be sent.
 const EXIT_AFTER_OUTPUT: Duration = Duration::from_millis(500);
 
-type LocalUrlsCache = HashMap<String, (u64, u64, Vec<String>)>;
+struct LocalUrlsEntry {
+    instance_id: u64,
+    scanner: Option<urls::IncrementalScanner>,
+    retained_len: u64,
+    urls: Vec<String>,
+}
+
+type LocalUrlsCache = HashMap<String, Arc<Mutex<LocalUrlsEntry>>>;
+
+/// Copy `[start..end)` from a ring-buffered `VecDeque<u8>` via contiguous slice copies.
+fn copy_deque_range(sb: &VecDeque<u8>, start: usize, end: usize, out: &mut Vec<u8>) {
+    let end = end.min(sb.len());
+    if start >= end {
+        return;
+    }
+    let (front, back) = sb.as_slices();
+    let front_len = front.len();
+    if start < front_len {
+        let front_end = end.min(front_len);
+        out.extend_from_slice(&front[start..front_end]);
+    }
+    if end > front_len {
+        let back_start = start.saturating_sub(front_len);
+        let back_end = end - front_len;
+        out.extend_from_slice(&back[back_start..back_end]);
+    }
+}
 
 pub struct Terminals {
     startup: Mutex<Option<Arc<crate::startup::Monitor>>>,
@@ -1218,7 +1272,7 @@ pub struct Terminals {
     emitted: Arc<Emitted>,
     /// Monotonic generator for `Pane::instance_id` to key per-pane caches across respawns.
     pane_instance_seq: AtomicU64,
-    /// Cached detected localhost URLs per pane keyed by `(instance_id, byte_stamp)`.
+    /// Per-pane incremental URL scanner and cached localhost URLs.
     local_urls_cache: Mutex<LocalUrlsCache>,
     /// Configurable per-pane scrollback limit and across-panes memory guard (PRO-192).
     scrollback_tracker: Arc<ScrollbackTracker>,
@@ -1542,12 +1596,11 @@ pub(crate) fn direct_program(command: &str) -> Option<Vec<String>> {
             return Some(argv);
         }
     }
-    let batch = program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
-    if batch {
+    if crate::binpath::is_batch(program) {
         // An npm launcher starts a native `.exe` or `node` on a script: doing
         // that directly keeps cmd (and any fallback shell) from reading the
         // arguments at all.
-        if let Some(mut argv) = npm_launcher_target(program) {
+        if let Some(mut argv) = crate::binpath::npm_launcher_target(program) {
             argv.extend_from_slice(&words[1..]);
             return Some(argv);
         }
@@ -1556,42 +1609,6 @@ pub(crate) fn direct_program(command: &str) -> Option<Vec<String>> {
         }
     }
     Some(words)
-}
-
-/// What an npm `.cmd` launcher runs: a native `.exe`/`.com` binary named as
-/// `"%dp0%\...exe" %*`, or its `node` followed by a script named as
-/// `"%dp0%\...js" %*`. None for any other batch file.
-#[cfg(windows)]
-fn npm_launcher_target(launcher: &std::path::Path) -> Option<Vec<String>> {
-    const LARGEST_LAUNCHER: u64 = 64 * 1024;
-    if std::fs::metadata(launcher).ok()?.len() > LARGEST_LAUNCHER {
-        return None;
-    }
-    let text = std::fs::read_to_string(launcher).ok()?;
-    let after_dp0 = text
-        .rsplit_once("\"%dp0%\\")
-        .or_else(|| text.rsplit_once("\"%~dp0\\"))?
-        .1;
-    let (relative, rest) = after_dp0.split_once('"')?;
-    if !rest.trim_start().starts_with("%*") {
-        return None;
-    }
-    let folder = launcher.parent()?;
-    let target = folder.join(relative);
-    if !target.is_file() {
-        return None;
-    }
-    let ext = target.extension()?;
-    if ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com") {
-        return Some(vec![target.to_string_lossy().into_owned()]);
-    }
-    let is_script = ["js", "cjs", "mjs"].iter().any(|known| ext.eq_ignore_ascii_case(known));
-    if !is_script {
-        return None;
-    }
-    let beside = folder.join("node.exe");
-    let node = if beside.is_file() { beside } else { crate::binpath::resolve("node")? };
-    Some(vec![node.to_string_lossy().into_owned(), target.to_string_lossy().into_owned()])
 }
 
 /// Single-quote a word for POSIX shells (`sh`, `bash`, `zsh`, `dash`, `ksh`).
@@ -2345,6 +2362,11 @@ impl Terminals {
                 continue;
             }
             cmd.env(k, v);
+        }
+        // A launcher cmd reads itself finds its programs as `binpath::command_for` says.
+        #[cfg(windows)]
+        if command.and_then(posix_words).and_then(|words| words.into_iter().next()).is_some_and(|program| crate::binpath::is_batch(std::path::Path::new(&program))) {
+            cmd.env(crate::binpath::PROGRAMS_FROM_PATH_ONLY, "1");
         }
         let secret_store = self.secret_handles();
         let pane_secrets: Arc<Vec<crate::enterprise_secrets::RedactedSecret>> =
@@ -3540,31 +3562,181 @@ impl Terminals {
     }
 
     /// Parse the bounded output tail, including a retained pane after runtime
-    /// replacement. Reading the whole tail handles URLs split across PTY reads.
-    /// Results are cached per `(instance_id, printed_bytes)` so idle polling
-    /// never copies or regex-scans megabytes of unchanged scrollback.
+    /// replacement. Maintains a per-pane incremental streaming scanner so active
+    /// output polls copy and scan only the newly arrived delta (plus a tiny front
+    /// resync prefix on scrollback rollover) while matching `urls::detect` on the
+    /// full scrollback buffer.
     pub fn local_urls(&self, id: &str) -> Vec<String> {
         let live_meta = self
             .panes
             .lock()
             .unwrap()
             .get(id)
-            .map(|pane| (pane.instance_id, pane.printed.load(Ordering::Relaxed), pane.scrollback.clone()));
+            .map(|pane| (pane.instance_id, pane.printed.clone(), pane.scrollback.clone()));
         if let Some((instance_id, printed, scrollback)) = live_meta {
-            if let Some((cached_inst, cached_printed, urls)) =
-                self.local_urls_cache.lock().unwrap().get(id)
-            {
-                if *cached_inst == instance_id && *cached_printed == printed {
-                    return urls.clone();
+            let entry_arc = {
+                let mut cache = self.local_urls_cache.lock().unwrap();
+                cache
+                    .entry(id.to_string())
+                    .or_insert_with(|| {
+                        Arc::new(Mutex::new(LocalUrlsEntry {
+                            instance_id: 0,
+                            scanner: None,
+                            retained_len: u64::MAX,
+                            urls: Vec::new(),
+                        }))
+                    })
+                    .clone()
+            };
+            let mut entry = entry_arc.lock().unwrap();
+
+            enum Fetch {
+                Unchanged,
+                PureAppend(Vec<u8>),
+                EvictAndAppend {
+                    cur_start: i128,
+                    front_prefix: Vec<u8>,
+                    delta: Vec<u8>,
+                },
+                Full {
+                    cur_start: i128,
+                    bytes: Vec<u8>,
+                },
+            }
+
+            let fetch = {
+                let sb = scrollback.lock().unwrap();
+                // Read `printed` while holding `sb` so `(cur_start, cur_end)` matches the
+                // exact scrollback slice written by the emitter thread.
+                let cur_end = printed.load(Ordering::Relaxed) as i128;
+                let cur_len = sb.len();
+                let cur_start = cur_end - cur_len as i128;
+
+                if entry.instance_id == instance_id {
+                    if let Some(ref scanner) = entry.scanner {
+                        let old_start = scanner.window_start();
+                        let old_end = scanner.stream_end();
+                        if cur_start == old_start && cur_end == old_end && !scanner.is_overflowed() {
+                            Fetch::Unchanged
+                        } else if cur_start == old_start
+                            && cur_end > old_end
+                            && !scanner.is_overflowed()
+                        {
+                            let delta_len = (cur_end - old_end) as usize;
+                            let mut delta = Vec::with_capacity(delta_len);
+                            copy_deque_range(&sb, cur_len - delta_len, cur_len, &mut delta);
+                            Fetch::PureAppend(delta)
+                        } else if cur_start > old_start
+                            && cur_start < old_end
+                            && cur_end >= old_end
+                            && cur_len > urls::FRONT_RESYNC_BYTES
+                            && !scanner.is_overflowed()
+                        {
+                            let delta_len = (cur_end - old_end) as usize;
+                            let mut delta = Vec::with_capacity(delta_len);
+                            copy_deque_range(&sb, cur_len - delta_len, cur_len, &mut delta);
+                            let prefix_len = cur_len.min(urls::FRONT_RESYNC_BYTES);
+                            let mut front_prefix = Vec::with_capacity(prefix_len);
+                            copy_deque_range(&sb, 0, prefix_len, &mut front_prefix);
+                            Fetch::EvictAndAppend {
+                                cur_start,
+                                front_prefix,
+                                delta,
+                            }
+                        } else {
+                            let mut bytes = Vec::with_capacity(cur_len);
+                            copy_deque_range(&sb, 0, cur_len, &mut bytes);
+                            Fetch::Full { cur_start, bytes }
+                        }
+                    } else {
+                        let mut bytes = Vec::with_capacity(cur_len);
+                        copy_deque_range(&sb, 0, cur_len, &mut bytes);
+                        Fetch::Full { cur_start, bytes }
+                    }
+                } else {
+                    let mut bytes = Vec::with_capacity(cur_len);
+                    copy_deque_range(&sb, 0, cur_len, &mut bytes);
+                    Fetch::Full { cur_start, bytes }
+                }
+            };
+
+            match fetch {
+                Fetch::Unchanged => return entry.urls.clone(),
+                Fetch::PureAppend(delta) => {
+                    let updated = {
+                        let scanner = entry.scanner.as_mut().unwrap();
+                        scanner.append(&delta);
+                        (!scanner.is_overflowed()).then(|| scanner.urls())
+                    };
+                    if let Some(urls) = updated {
+                        entry.urls = urls;
+                        return entry.urls.clone();
+                    }
+                }
+                Fetch::EvictAndAppend {
+                    cur_start,
+                    front_prefix,
+                    delta,
+                } => {
+                    let updated = {
+                        let scanner = entry.scanner.as_mut().unwrap();
+                        if !delta.is_empty() {
+                            scanner.append(&delta);
+                        }
+                        (!scanner.is_overflowed()
+                            && scanner.evict_and_resync(cur_start, &front_prefix)
+                                == urls::EvictResult::Synced)
+                            .then(|| scanner.urls())
+                    };
+                    if let Some(urls) = updated {
+                        entry.urls = urls;
+                        return entry.urls.clone();
+                    }
+                }
+                Fetch::Full { cur_start, bytes } => {
+                    let urls = {
+                        let scanner = entry
+                            .scanner
+                            .get_or_insert_with(|| urls::IncrementalScanner::new(cur_start));
+                        scanner.reset_and_feed(cur_start, &bytes);
+                        if scanner.is_overflowed() {
+                            urls::detect(&bytes)
+                        } else {
+                            scanner.urls()
+                        }
+                    };
+                    entry.instance_id = instance_id;
+                    entry.urls = urls;
+                    return entry.urls.clone();
                 }
             }
-            let bytes: Vec<u8> = scrollback.lock().unwrap().iter().copied().collect();
-            let urls = urls::detect(&bytes);
-            self.local_urls_cache
-                .lock()
-                .unwrap()
-                .insert(id.to_string(), (instance_id, printed, urls.clone()));
-            return urls;
+
+            // Rare fallback when front resync did not converge within `FRONT_RESYNC_BYTES`
+            // (for example, an unterminated OSC sequence was evicted) or a giant unbroken
+            // segment containing a URL candidate exceeded its buffer limit.
+            let (cur_start, bytes) = {
+                let sb = scrollback.lock().unwrap();
+                let cur_end = printed.load(Ordering::Relaxed) as i128;
+                let cur_len = sb.len();
+                let cur_start = cur_end - cur_len as i128;
+                let mut bytes = Vec::with_capacity(cur_len);
+                copy_deque_range(&sb, 0, cur_len, &mut bytes);
+                (cur_start, bytes)
+            };
+            let urls = {
+                let scanner = entry
+                    .scanner
+                    .get_or_insert_with(|| urls::IncrementalScanner::new(cur_start));
+                scanner.reset_and_feed(cur_start, &bytes);
+                if scanner.is_overflowed() {
+                    urls::detect(&bytes)
+                } else {
+                    scanner.urls()
+                }
+            };
+            entry.instance_id = instance_id;
+            entry.urls = urls;
+            return entry.urls.clone();
         }
 
         let retained_len = self
@@ -3577,19 +3749,30 @@ impl Terminals {
             self.local_urls_cache.lock().unwrap().remove(id);
             return Vec::new();
         };
-        if let Some((cached_inst, cached_len, urls)) =
-            self.local_urls_cache.lock().unwrap().get(id)
-        {
-            if *cached_inst == 0 && *cached_len == len {
-                return urls.clone();
-            }
+        let entry_arc = {
+            let mut cache = self.local_urls_cache.lock().unwrap();
+            cache
+                .entry(id.to_string())
+                .or_insert_with(|| {
+                    Arc::new(Mutex::new(LocalUrlsEntry {
+                        instance_id: 0,
+                        scanner: None,
+                        retained_len: u64::MAX,
+                        urls: Vec::new(),
+                    }))
+                })
+                .clone()
+        };
+        let mut entry = entry_arc.lock().unwrap();
+        if entry.instance_id == 0 && entry.retained_len == len {
+            return entry.urls.clone();
         }
         let bytes = self.retained.lock().unwrap().get(id).map(|h| h.data.clone());
         let urls = bytes.map(|b| urls::detect(&b)).unwrap_or_default();
-        self.local_urls_cache
-            .lock()
-            .unwrap()
-            .insert(id.to_string(), (0, len, urls.clone()));
+        entry.instance_id = 0;
+        entry.scanner = None;
+        entry.retained_len = len;
+        entry.urls = urls.clone();
         urls
     }
 
@@ -4953,11 +5136,12 @@ time.sleep(60)
             assert!(Instant::now() < deadline, "the second view was detached by the first one's detach");
             std::thread::sleep(Duration::from_millis(20));
         }
-        // Its own detach does.
+        // Its own detach does. A piece that was on its way by then still arrives; with room for more, no other follows.
         terminals.detach("pane", "second");
-        let stopped = got();
+        let stopped = until_held(&got);
+        terminals.ack("pane", "second", stopped);
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(got(), stopped);
+        assert_eq!(got(), stopped, "a detached view is still sent to");
         terminals.kill_all();
     }
 
@@ -5094,6 +5278,34 @@ time.sleep(60)
         assert!(!until(false), "the shell is not busy once the command has ended");
         terminals.kill_all();
         assert!(!terminals.is_busy("session-a:1"));
+    }
+
+    /// The pane's first process has ended, and what it started runs on: until that has ended too, no other process
+    /// gets the pid the pane goes by.
+    #[cfg(windows)]
+    #[test]
+    fn a_pane_keeps_its_first_processs_pid_while_anything_of_it_runs() {
+        use crate::win::process::started;
+        // The first ping leaves time to put the shell in the job. The second has a console of its own, and the shell exits.
+        let mut shell = std::process::Command::new("cmd").args(["/c", "ping -n 3 127.0.0.1 >nul & start /min ping -n 60 127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = shell.id();
+        pane_jobs::adopt(pid);
+        let when = started(pid).unwrap();
+        shell.wait().unwrap();
+        // The test's own hold on it goes as well.
+        drop(shell);
+        let members = pane_jobs::members(pid).unwrap().unwrap();
+        assert!(!members.is_empty() && !members.contains(&pid), "only what the shell started runs: {members:?}");
+        assert_eq!(pane_jobs::alive(pid), Some(true));
+        assert_eq!(started(pid), Some(when), "the pid is still the shell's");
+
+        pane_jobs::terminate(pid);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while pane_jobs::alive(pid) == Some(true) {
+            assert!(Instant::now() < deadline, "the pane never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(pane_jobs::alive(pid), None, "it is let go with the last of its processes");
     }
 
     /// Closing a terminal asks first only when this says so, and on Windows it never did.
@@ -6213,5 +6425,84 @@ time.sleep(60)
         let lines: Vec<&str> = dumped.lines().collect();
         assert_eq!(lines.len(), 10);
         assert!(lines.last().unwrap().contains("039999"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_urls_tracks_live_incremental_writes_rollover_budget_trim_and_respawn() {
+        let terminals = Terminals::new();
+        let cap = 20 * 1024;
+        terminals.set_scrollback_limits(cap, 64 * 1024);
+        let sink: Arc<dyn EventSink> = Arc::new(crate::sink::BroadcastSink::new(8));
+        let dir = tempfile::tempdir().unwrap();
+        pane(&terminals, &sink, &dir, "live:0", "sleep 60");
+
+        let append = |bytes: &[u8]| {
+            let (sb, printed) = {
+                let panes = terminals.panes.lock().unwrap();
+                let p = panes.get("live:0").unwrap();
+                (p.scrollback.clone(), p.printed.clone())
+            };
+            let mut guard = sb.lock().unwrap();
+            terminals.scrollback_tracker.append_live(&mut guard, bytes);
+            printed.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        };
+        let expected_from_scrollback = || {
+            let sb = terminals.panes.lock().unwrap().get("live:0").unwrap().scrollback.clone();
+            let bytes: Vec<u8> = sb.lock().unwrap().iter().copied().collect();
+            urls::detect(&bytes)
+        };
+
+        // Incremental split ANSI + split URL across multiple polls.
+        append(b"Booting \x1b[32mhttp://loc");
+        assert!(terminals.local_urls("live:0").is_empty());
+        append(b"alhost:5173/ap");
+        assert_eq!(terminals.local_urls("live:0"), vec!["http://localhost:5173/ap"]);
+        // Idle poll hits cache with exact result.
+        assert_eq!(terminals.local_urls("live:0"), vec!["http://localhost:5173/ap"]);
+        append(b"p\x1b[0m\r\n");
+        assert_eq!(terminals.local_urls("live:0"), vec!["http://localhost:5173/app"]);
+
+        // Append 8 more URLs so the 9th sits behind the 8-URL cap, plus enough filler
+        // to trigger ring rollover and evict the first URL (5173).
+        for port in 6001..=6008 {
+            append(format!("service http://localhost:{port}/ok\r\n").as_bytes());
+        }
+        assert_eq!(terminals.local_urls("live:0"), expected_from_scrollback());
+        assert_eq!(terminals.local_urls("live:0").len(), 8);
+        assert_eq!(terminals.local_urls("live:0")[0], "http://localhost:5173/app");
+
+        // Push filler until only the 5173 line rolls off the front of the 20 KiB ring, revealing 6008.
+        let current_len = terminals.panes.lock().unwrap().get("live:0").unwrap().scrollback.lock().unwrap().len();
+        let line = b"build step [12:34:56] compiling target/mod.rs:42:10 ok\r\n";
+        let needed = (cap + 64).saturating_sub(current_len);
+        let mut filler = line.repeat((needed / line.len()) + 1);
+        filler.truncate(needed);
+        append(&filler);
+        let after_rollover = terminals.local_urls("live:0");
+        assert_eq!(after_rollover, expected_from_scrollback());
+        assert!(!after_rollover.iter().any(|u| u.contains("5173")));
+        assert!(after_rollover.iter().any(|u| u.contains("6008")));
+
+        // Shrink per-pane limit without advancing `printed`, exercising front trim invalidation.
+        terminals.set_scrollback_limits(4096, 64 * 1024);
+        assert_eq!(terminals.local_urls("live:0"), expected_from_scrollback());
+
+        // Respawn creates a new pane instance and keeps prior output; cache must stay consistent.
+        terminals
+            .respawn(
+                sink.clone(),
+                "live:0",
+                PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command: Some("sleep 60"), env: &[] },
+            )
+            .unwrap();
+        assert_eq!(terminals.local_urls("live:0"), expected_from_scrollback());
+        append(b"\r\nAfter respawn: http://127.0.0.1:8123/ready\r\n");
+        let after_respawn = terminals.local_urls("live:0");
+        assert_eq!(after_respawn, expected_from_scrollback());
+        assert!(after_respawn.contains(&"http://127.0.0.1:8123/ready".to_string()));
+
+        terminals.kill("live:0");
+        assert!(terminals.local_urls("live:0").is_empty());
     }
 }

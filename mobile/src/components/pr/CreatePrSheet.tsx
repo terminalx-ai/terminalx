@@ -4,6 +4,7 @@
  * Driver-only modal sheet with Title, Base branch, Description, and Draft toggle
  * calling `prSync.createPr(...)`.
  */
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -257,7 +258,7 @@ const styles = StyleSheet.create({
   },
   headerMeta: { flex: 1, minWidth: 0 },
   title: { fontSize: 16, fontWeight: "600" },
-  subtitle: { fontSize: 12, fontFamily: MONO_FONT, marginTop: 1 },
+  subtitle: { ...typography.code, fontFamily: MONO_FONT, marginTop: 1 },
   iconBtn: {
     width: 34,
     height: 34,
@@ -269,9 +270,9 @@ const styles = StyleSheet.create({
   body: { flex: 1 },
   content: { padding: 16, gap: 14, paddingBottom: 32 },
   errorBox: { padding: 11, borderRadius: 12, borderWidth: 1 },
-  errorText: { fontSize: 13, fontWeight: "500" },
+  errorText: { ...typography.body, fontWeight: "500" },
   field: { gap: 6 },
-  label: { fontSize: 12, fontWeight: "600" },
+  label: { ...typography.support, fontWeight: "600" },
   input: {
     minHeight: 42,
     paddingHorizontal: 12,
@@ -300,8 +301,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   draftCopy: { flex: 1, gap: 2 },
-  draftTitle: { fontSize: 13, fontWeight: "600" },
-  draftSub: { fontSize: 12, lineHeight: 17 },
+  draftTitle: { ...typography.body, fontWeight: "600" },
+  draftSub: { ...typography.support },
   checkbox: {
     width: 22,
     height: 22,
@@ -326,7 +327,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  cancelText: { fontSize: 15, fontWeight: "600" },
+  cancelText: { ...typography.body, fontWeight: "600" },
   submitBtn: {
     flex: 1,
     minHeight: 44,
@@ -337,5 +338,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 7,
   },
-  submitText: { fontSize: 15, fontWeight: "600" },
+  submitText: { ...typography.body, fontWeight: "600" },
 });

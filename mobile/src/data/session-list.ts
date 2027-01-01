@@ -5,6 +5,7 @@ import {
   type ManualStatus,
 } from "@terminalx/portable/manualStatus";
 import { pipelineGroup, pipelineListHeadline, type PipelineFacts } from "@terminalx/portable/pipelineSummary";
+import { asideFamilies, readAside } from "@terminalx/portable/setAside";
 import { tabEndUnread } from "@terminalx/portable/goesOn";
 import { SESSION_STATUSES, sessionStatus, statusText, type AgentActivity, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { isPlaceholderBranch } from "@terminalx/portable/worktreeNames";
@@ -61,7 +62,10 @@ function pipelineMark(pipeline: PipelineFacts): RowMark {
 function sessionRowStatus(session: SessionSummary): RowStatus {
   const row = rowStatus(sessionStatus(rowFacts(session)));
   const { pipeline } = session;
+  const asks = (session.tabs ?? []).map((tab) => tabAsks(tab));
+  const activeTurn = asks.includes("working") && !asks.includes("needs");
   if (!pipeline || needsYou(row.status) || row.status.id === "setup_failed") return row;
+  if (activeTurn && pipelineGroup(pipeline) === "needs") return row;
   const { label } = pipelineListHeadline(pipeline);
   return { status: row.status, mark: pipelineMark(pipeline), words: pipeline.pr ? `${label} · PR #${pipeline.pr.number}` : label };
 }
@@ -111,13 +115,16 @@ export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
   const tabs = session.tabs ?? [];
   const statusTabs = session.rowStatus ? rowFacts(session).tabs ?? [] : [];
   const pipeline = session.pipeline ? pipelineGroup(session.pipeline) : null;
-  if (pipeline === "needs") return "needs_attention";
+  let activeTurn = false;
   let running = pipeline === "working";
 
   for (const tab of tabs) {
     const asks = tabAsks(tab);
     if (asks === "needs") return "needs_attention";
-    if (asks === "working") running = true;
+    if (asks === "working") {
+      activeTurn = true;
+      running = true;
+    }
   }
 
   const hasWaitingTab = tabs.some((tab) => tabAsks(tab) === "needs");
@@ -131,11 +138,16 @@ export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
     if ((tabs.length === 0 && tab.status === "waiting") || activityGroup === "needs_attention") {
       return "needs_attention";
     }
-    if ((tabs.length === 0 && tab.status === "in_progress") || activityGroup === "running") {
+    if (tabs.length === 0 && tab.status === "in_progress") {
+      activeTurn = true;
+      running = true;
+    } else if (activityGroup === "running") {
       running = true;
     }
   }
 
+  if (activeTurn) return "running";
+  if (pipeline === "needs") return "needs_attention";
   if (running) return "running";
   if (visibleSessionTabs(session).some(tabUnread)) return "unread";
   return "idle";
@@ -169,6 +181,8 @@ export interface ChatRow {
   pinnedRank: number | null;
   /** Whether the session is archived on the Mac (PRO-629); absent from older Macs means active. */
   archived: boolean;
+  /** Put aside until later, by the desktop's rule: a chat that wants the person never is. */
+  aside: boolean;
   /** Manual workflow status (`backlog`..`canceled`), or `null` when absent from older Macs. */
   manualStatus: ManualStatus | null;
   /** The bot the session works for, with the words that say how; null for any other session. */
@@ -274,7 +288,13 @@ export function visibleSessionTabs(
   return visible.length > 0 ? visible : [...session.tabs];
 }
 
-function chatRow(session: SessionSummary): ChatRow {
+/** The ids of the sessions that are put aside now, with those that they started. */
+export function sessionsAside(sessions: readonly SessionSummary[], now: number): ReadonlySet<string> {
+  const families = asideFamilies(sessions, (session) => session.parentId);
+  return readAside(families, now, (session) => rowFacts(session, now), (session) => (session.pipeline ? { group: pipelineGroup(session.pipeline) } : null)).aside;
+}
+
+function chatRow(session: SessionSummary, aside: boolean): ChatRow {
   const status = sessionRowStatus(session);
   const allFacts = tabInputs(session);
   const factById = new Map(session.tabs.map((tab, index) => [tab.id, allFacts[index]]));
@@ -305,10 +325,11 @@ function chatRow(session: SessionSummary): ChatRow {
     status,
     liveStatus,
     unread,
-    needsYou: needsYou(status.status) || (!!session.pipeline && pipelineGroup(session.pipeline) === "needs"),
+    needsYou: needsYou(status.status) || (liveStatus === "needs_attention" && !!session.pipeline && pipelineGroup(session.pipeline) === "needs"),
     pinned: session.pinned === true,
     pinnedRank: session.pinned === true && typeof session.pinnedRank === "number" && Number.isFinite(session.pinnedRank) ? session.pinnedRank : null,
     archived: session.archived === true,
+    aside,
     manualStatus: session.manualStatus != null ? normalizeManualStatus(session.manualStatus) : null,
     bot: rowBot(session.bot),
     tabs,
@@ -324,9 +345,10 @@ function matches(session: SessionSummary, words: string[]): boolean {
 }
 
 /** Every session with a conversation to open, those waiting on the person first, then by last activity. */
-export function chatRows(sessions: SessionSummary[], query = ""): ChatRow[] {
+export function chatRows(sessions: SessionSummary[], query = "", now = Date.now()): ChatRow[] {
+  const aside = sessionsAside(sessions, now);
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return sessions.filter((session) => session.tabs.length > 0 && matches(session, words)).map(chatRow)
+  return sessions.filter((session) => session.tabs.length > 0 && matches(session, words)).map((session) => chatRow(session, aside.has(session.id)))
     .sort((left, right) => Number(right.needsYou) - Number(left.needsYou) || right.time - left.time);
 }
 
@@ -495,6 +517,9 @@ export function manualStatusSections(
 /** A run of rows under a heading; an empty title has none. */
 export interface RowSection<Row = ChatRow> { key: string; title: string; data: Row[] }
 
+/** The key of the section at the end of the whole list with what is put aside. */
+export const ASIDE_SECTION = "set-aside";
+
 /** The Pinned section's key: the screen draws its header with a pin. */
 export const PINNED_SECTION = "pinned";
 
@@ -528,6 +553,8 @@ export interface ListSectionsOptions {
  * and a search keep their rows by project, pinned ones among them.
  * Under `groupBy: "status"`, sessions group into desktop's 4 live runtime
  * status groups: Needs attention → Running → Unread → Idle.
+ * What is put aside stands folded at the end of the whole list, as in the
+ * desktop's sidebar; a filter or a search still finds it at its own place.
  * Under "archived", only archived sessions are shown. Active filters always
  * exclude archived sessions.
  */
@@ -537,6 +564,13 @@ export function listSections(
   searching = false,
   options?: ListSectionsOptions,
 ): RowSection[] {
+  const whole = filter === "all" && !searching && (options?.liveStatus ?? "all") === "all" && (options?.manualStatus ?? "all") === "all";
+  const aside = whole ? rows.filter((row) => row.aside && !row.archived) : [];
+  if (!aside.length) return placedSections(rows, filter, searching, options);
+  return [...placedSections(rows.filter((row) => !row.aside), filter, searching, options), { key: ASIDE_SECTION, title: "Set aside", data: aside }];
+}
+
+function placedSections(rows: ChatRow[], filter: SessionListFilter, searching: boolean, options?: ListSectionsOptions): RowSection[] {
   const byFilter = rows.filter((row) => inFilter(row, filter));
   const byLive = options?.liveStatus ? filterRowsByLiveStatus(byFilter, options.liveStatus) : byFilter;
   const shown = options?.manualStatus ? filterRowsByManualStatus(byLive, options.manualStatus) : byLive;

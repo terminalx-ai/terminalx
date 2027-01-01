@@ -1,3 +1,4 @@
+import { useMinute } from "@/lib/statusTime";
 import { useMemo, useState, type ComponentType } from "react";
 import { ArrowUpCircle, CheckCircle2, FileText, Filter, Gauge, History, PanelsTopLeft, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,7 @@ export function PortfolioChangelog({ entries, loading, error, workstreams, kindF
   onSelectWorkstream: (sectionId: string) => void;
   onRefresh: () => void;
 }) {
+  useMinute();
   const [undoing, setUndoing] = useState<string | null>(null);
   const [undone, setUndone] = useState<Set<string>>(() => new Set());
   const [undoError, setUndoError] = useState<string | null>(null);
@@ -89,7 +91,7 @@ export function PortfolioChangelog({ entries, loading, error, workstreams, kindF
       ) : loading && entries.length === 0 ? (
         <><p role="status" className="sr-only">Reading the history…</p><SkeletonRows rows={4} /></>
       ) : days.length === 0 ? (
-        narrowed ? <p role="status" data-testid="changelog-empty" className="py-4 text-sm text-muted-foreground">Nothing like that has changed.</p> : (
+        narrowed ? <p role="status" data-testid="changelog-empty" className="py-4 text-body text-muted-foreground">Nothing like that has changed.</p> : (
           <Blank data-testid="changelog-empty" icon={History} title="Nothing has changed yet">
             When a priority moves, a milestone is done or a manager rearranges the sidebar, it is written here, and what was rearranged can be taken back.
           </Blank>
@@ -116,7 +118,7 @@ export function PortfolioChangelog({ entries, loading, error, workstreams, kindF
                     {editId && <Button variant="secondary" size="xs" data-testid={`revert-sidebar-edit-${entry.id}`} busy={undoing === editId} disabled={wasUndone} onClick={() => void undo(editId)}>{wasUndone ? "Undone" : "Undo"}</Button>}
                   </>}
                 >
-                  {entry.detail && <p className="pointer-events-none -mt-1.5 ps-7 text-xs text-muted-foreground">{entry.detail}</p>}
+                  {entry.detail && <p className="pointer-events-none -mt-1.5 ps-7 text-support text-muted-foreground">{entry.detail}</p>}
                 </Row>
               );
             })}

@@ -168,7 +168,9 @@ export type Delta =
   | { delta: "text_delta"; block: BlockRef; text: string }
   | { delta: "thinking_delta"; block: BlockRef; text: string }
   | { delta: "input_delta"; block: BlockRef; partialJson: string }
-  | { delta: "block_stop"; block: BlockRef };
+  | { delta: "block_stop"; block: BlockRef }
+  /** No piece of an answer: whether entries of this chat wait to be saved. Said again every few seconds while they do. */
+  | { delta: "unsaved"; waiting: boolean; full: boolean; cut: boolean };
 
 export type RecoveryKind = "capacity" | "usage_limit" | "context_limit" | "invalid_request" | "tool" | "timeout" | "delivery_unconfirmed" | "unsent" | "disconnected" | "permission_expired" | "signed_out" | "failed";
 
@@ -197,6 +199,11 @@ export interface HeldQueue {
   uncertain?: string | null;
   /** Paused only until the question in the agent's terminal is answered; sent by itself then. */
   awaitsAnswer?: boolean;
+  /**
+   * The plan's limit is reached. With `until` (epoch milliseconds) the chat goes on by itself then,
+   * and the queue after it. Without it the queue is also `paused`: nothing is known to go on.
+   */
+  waitsForLimit?: { until?: number };
 }
 
 /** Reported by Codex; tokensUsed is goal usage, not context-window occupancy. */

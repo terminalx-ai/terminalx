@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-const MAX_DRAFT_CHARS: usize = 64_000;
+/// More than anyone types: a long paste is kept too.
+const MAX_DRAFT_CHARS: usize = 1_000_000;
 const MAX_DRAFTS: usize = 200;
 
 fn folder() -> Result<PathBuf> {
@@ -18,7 +19,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn local_tabs() -> Result<HashSet<String>> {
-    Ok(crate::store::index::load()?.into_iter().flat_map(|session| session.tabs.into_iter().map(|tab| tab.id)).collect())
+    Ok(crate::store::index::stored()?.iter().flat_map(|session| &session.tabs).map(|tab| tab.id.clone()).collect())
 }
 
 fn save(tab_id: &str, text: &str) -> Result<()> {
@@ -32,9 +33,11 @@ fn save(tab_id: &str, text: &str) -> Result<()> {
             _ => Ok(()),
         };
     }
-    if text.chars().count() > MAX_DRAFT_CHARS || !local_tabs()?.contains(tab_id) {
+    if !local_tabs()?.contains(tab_id) {
         return Ok(());
     }
+    // Said, not passed over: the window tells the person that this text is not saved.
+    anyhow::ensure!(text.len() <= MAX_DRAFT_CHARS || text.chars().count() <= MAX_DRAFT_CHARS, "This text is too long to be saved");
     crate::store::write_json(&path, &text)
 }
 
@@ -94,6 +97,26 @@ mod tests {
         assert!(!stray.exists(), "a closed tab's draft is removed");
         save("../escape", "x").unwrap();
         assert!(!crate::store::root().unwrap().join("escape.json").exists());
+    }
+
+    #[test]
+    fn a_long_draft_is_kept_whole_and_one_too_long_to_keep_is_an_error() {
+        let _home = crate::store::temp_home();
+        let session: crate::store::index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "s1", "projectPath": "/p", "cwd": "/p", "title": "S1",
+            "created": "2026-10-01T00:00:00Z", "modified": "2026-10-01T00:00:00Z",
+            "tabs": [{"id": "tab-long", "harness": "claude", "created": "2026-10-01T00:00:00Z"}]
+        }))
+        .unwrap();
+        crate::store::index::save(&[session]).unwrap();
+        save("tab-long", "short").unwrap();
+        let long = "x".repeat(64_001);
+        save("tab-long", &long).unwrap();
+        assert_eq!(load().unwrap()["tab-long"], long);
+        let endless = "x".repeat(MAX_DRAFT_CHARS + 1);
+        assert!(save("tab-long", &endless).is_err());
+        // A cloud tab's draft has a cache of its own: nothing failed here.
+        save("not-a-local-tab", &endless).unwrap();
     }
 
     #[test]

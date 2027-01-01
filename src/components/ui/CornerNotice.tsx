@@ -66,7 +66,7 @@ export function CornerNotice({ icon: Icon, lead, tone = "neutral", title, childr
         event.stopPropagation();
         onDismiss();
       } : undefined}
-      className={cn("tx-corner-notice pointer-events-auto relative flex w-full max-w-full items-start gap-2.5 rounded-xl bg-popover p-3 text-sm text-card-foreground tx-elevated animate-fade-in", press && "tx-row-opens", compact && "items-center", className)}
+      className={cn("tx-corner-notice pointer-events-auto relative flex w-full max-w-full items-start gap-2.5 rounded-xl bg-popover p-3 text-body text-card-foreground tx-elevated animate-fade-in", press && "tx-row-opens", compact && "items-center", className)}
     >
       {lead ?? (Icon && <Icon aria-hidden className={cn("size-4 shrink-0", !compact && "mt-0.5", TONE[tone])} />)}
       <div className="min-w-0 flex-1">
@@ -75,9 +75,9 @@ export function CornerNotice({ icon: Icon, lead, tone = "neutral", title, childr
             ? <button type="button" aria-label={openLabel} onClick={onOpen} className="tx-row-target block max-w-full truncate text-start outline-none">{title}</button>
             : title}
         </div>
-        {children && <div id={`${id}-body`} className="mt-0.5 min-w-0 break-words text-xs text-muted-foreground">{children}</div>}
+        {children && <div id={`${id}-body`} className="mt-0.5 min-w-0 break-words text-support text-muted-foreground">{children}</div>}
         {/* Inside a card that is an alert itself, a second alert would be read over the first. */}
-        {error && <p role={role === "alert" ? "status" : "alert"} className="mt-1.5 break-words text-xs text-destructive">{error}</p>}
+        {error && <p role={role === "alert" ? "status" : "alert"} className="mt-1.5 break-words text-body text-destructive">{error}</p>}
         {actions && !compact && <div className="relative z-10 mt-2.5 flex flex-wrap items-center gap-1.5">{actions}</div>}
       </div>
       {actions && compact && <div className="relative z-10 flex shrink-0 items-center gap-1.5">{actions}</div>}

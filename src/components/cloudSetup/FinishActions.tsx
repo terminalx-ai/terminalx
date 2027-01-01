@@ -150,10 +150,10 @@ export function FinishActions({ organization, record, onRecord, onDone }: StepPr
     <div className="w-full">
       {prepared && quote ? (
         <div data-testid="setup-check-confirm">
-          <p className="text-sm text-foreground">
+          <p className="text-body text-foreground">
             “{NAME}” costs <span className="font-medium tabular-nums">{formatMicros(quote.activeHourlyMicros, quote.currency)}</span> per hour while it runs.
           </p>
-          <p className="mt-1 max-w-[60ch] text-xs text-muted-foreground">
+          <p className="mt-1 max-w-[60ch] text-support text-muted-foreground">
             {quote.configuration.machineClassLabel} in {quote.configuration.locationLabel}, with {prepared.form.repositories.map((repository) => repository.fullName.split("/").pop()).join(", ")}. The first message waits for you to send it.
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -187,7 +187,7 @@ export function FinishActions({ organization, record, onRecord, onDone }: StepPr
           >
             Go to sessions
           </Button>
-          <p className="basis-full text-xs text-muted-foreground">The setup check is a VM where an agent builds and tests each repository, so the first person after you starts on a machine that works. You see its price first.</p>
+          <p className="basis-full text-support text-muted-foreground">The setup check is a VM where an agent builds and tests each repository, so the first person after you starts on a machine that works. You see its price first.</p>
         </div>
       )}
       <StepError>{error}</StepError>

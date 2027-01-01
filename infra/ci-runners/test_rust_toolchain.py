@@ -7,7 +7,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLCHAIN = ROOT / "rust-toolchain.toml"
+CARGO_CONFIG = ROOT / "src-tauri/.cargo/config.toml"
 WORKFLOWS = ROOT / ".github/workflows"
+
+# Unstable rustc flags that fail on the pinned stable toolchain without -Z unstable-options.
+UNSTABLE_RUSTFLAGS = (
+    r"^-Z\b",
+    r"\blinker-features=",
+)
 
 # Each way a workflow can choose a toolchain other than the file's: a toolchain
 # action, a rustup command that installs or selects one, `cargo +<toolchain>`,
@@ -84,6 +91,21 @@ class RustToolchain(unittest.TestCase):
             if re.search(r"\bcargo\s+(build|test|clippy|check|nextest|run|fmt)\b", text):
                 with self.subTest(workflow=name):
                     self.assertIn("rustup show", text)
+
+    def test_cargo_config_uses_only_stable_rustc_flags(self):
+        # The toolchain is a pinned stable release, so target rustflags in Cargo's config must never
+        # rely on nightly-only flags (such as `-C linker-features=+lld` or `-Z ...`).
+        config = tomllib.loads(CARGO_CONFIG.read_text(encoding="utf-8"))
+        for target, section in config.get("target", {}).items():
+            flags = section.get("rustflags", [])
+            if isinstance(flags, str):
+                flags = flags.split()
+            for flag in flags:
+                for pattern in UNSTABLE_RUSTFLAGS:
+                    self.assertIsNone(
+                        re.search(pattern, flag),
+                        f"src-tauri/.cargo/config.toml target {target!r} uses unstable rustflag {flag!r}",
+                    )
 
 
 if __name__ == "__main__":

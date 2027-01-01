@@ -262,7 +262,7 @@ pub fn suggest_branch_slug(agent: &str, prompt: &str, custom_instructions: Optio
     let request = format!(
         "Write a short lowercase kebab-case git branch slug (2 to 5 words, letters/numbers/hyphens only, no prefix, no slashes, no quotes or markdown) describing this task.{instruction_suffix}\n\nTask:\n{truncated_prompt}"
     );
-    let mut command = std::process::Command::new(
+    let mut command = crate::binpath::command_for(
         crate::binpath::resolve(cli).unwrap_or_else(|| PathBuf::from(cli)),
     );
     command
@@ -355,7 +355,7 @@ fn publish_status_notice(
             payload: Payload::Status { text, handoff: None },
         };
         if let Ok(line) = serde_json::to_string(&event) {
-            let _ = store::append_line(&log, &line);
+            store::append_or_keep(&log, &line);
         }
         sink.emit("agent_event", &event);
     }

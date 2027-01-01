@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Goal, Payload, Question } from "./events";
 import { buildTranscript, compactionStatus, ConversationView, conversationEvents, cutOffByRestart, isAppendOnlyContinuation, questionAnswers, questionsLabel, lateAnswer, replaceUsageEventInPlace, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, withoutStatusBlock, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
+import { RECOVERY_PROMPT, recoveryFromEvents } from "./recovery";
+import { EMPTY_HELD_QUEUE, heldQueueFrom, type HeldQueue } from "./heldQueue";
 
 it("carries only checklist events through repeated follow-ups without rescanning old activity", () => {
   const turn = (seq: number): Turn => ({
@@ -1097,6 +1099,101 @@ describe("withoutStatusBlock", () => {
     ], false).turns[0];
     expect(onlyBlock.work.filter((item) => item.kind === "text")).toEqual([]);
   });
+
+  it("matches full line-by-line status stripping across long incremental streams, CRLF splits, partial fences, and prefix edits", () => {
+    const referenceWithoutStatus = (text: string, streaming: boolean): string => {
+      if (!text.includes("```")) return text;
+      if (!streaming && !/terminalx-status/i.test(text)) return text;
+      const eol = text.includes("\r\n") ? "\r\n" : "\n";
+      const lines = text.split("\n");
+      const segments: string[][] = [];
+      let current: string[] = [];
+      let inOther: { char: string; len: number } | null = null;
+      let inStatusLen = 0;
+      let removed = false;
+      for (let i = 0; i < lines.length; i++) {
+        const raw = lines[i];
+        const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+        if (inStatusLen > 0) {
+          const close = /^ {0,3}(`{3,})[ \t]*$/.exec(line);
+          if (close && close[1].length >= inStatusLen) inStatusLen = 0;
+          continue;
+        }
+        if (inOther) {
+          current.push(line);
+          const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+          if (close && close[1][0] === inOther.char && close[1].length >= inOther.len) inOther = null;
+          continue;
+        }
+        const open = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
+        if (open) {
+          const marker = open[1];
+          if (marker[0] === "`" && open[2].includes("`")) {
+            current.push(line);
+            continue;
+          }
+          const lower = open[2].trim().toLowerCase();
+          if (marker[0] === "`") {
+            if (lower === "terminalx-status") {
+              inStatusLen = marker.length;
+              removed = true;
+              segments.push(current);
+              current = [];
+              continue;
+            }
+            if (streaming && i === lines.length - 1 && (lower === "" || "terminalx-status".startsWith(lower))) {
+              removed = true;
+              segments.push(current);
+              current = [];
+              break;
+            }
+          }
+          inOther = { char: marker[0], len: marker.length };
+        }
+        current.push(line);
+      }
+      if (!removed) return text;
+      segments.push(current);
+      const cleaned: string[] = [];
+      for (let i = 0; i < segments.length; i++) {
+        let s = 0;
+        let e = segments[i].length;
+        if (i > 0) while (s < e && segments[i][s].trim() === "") s++;
+        if (i < segments.length - 1) while (e > s && segments[i][e - 1].trim() === "") e--;
+        if (e > s) cleaned.push(segments[i].slice(s, e).join(eol));
+      }
+      return cleaned.join(`${eol}${eol}`);
+    };
+
+    const body =
+      ("Summary paragraph.\n\n```ts\nexport const n = 1;\n```\n\n").repeat(120) +
+      "Quoted example:\n\n````md\n```terminalx-status\n{\"status\":\"done\"}\n```\n````\n\n" +
+      "~~~txt\n```terminalx-status\n```\n~~~\n\n" +
+      "Before status.\n\n  ```TerminalX-Status  \n{\"status\":\"blocked\"}\n  ```  \n\nAfter status.\n\n```terminalx-status\n{\"status\":\"done\"}\n```";
+
+    // Stream past the 4 KB cache threshold in small chunks covering partial fence prefixes.
+    for (let pos = 4000; pos <= body.length; pos += 7) {
+      const slice = body.slice(0, pos);
+      expect(withoutStatusBlock(slice, { streaming: true })).toBe(referenceWithoutStatus(slice, true));
+    }
+    // Verify identical text transitioning from streaming: true -> false (with trailing partial fence).
+    const partial = `${"x".repeat(4500)}\n\n\`\`\`terminalx-st`;
+    expect(withoutStatusBlock(partial, { streaming: true })).toBe(referenceWithoutStatus(partial, true));
+    expect(withoutStatusBlock(partial, { streaming: false })).toBe(referenceWithoutStatus(partial, false));
+
+    // Verify CRLF split across streaming deltas past cache threshold.
+    const crlfDoc = `${"line\r\n".repeat(800)}\r\n\`\`\`terminalx-status\r\n{"status":"done"}\r\n\`\`\`\r\n\r\nTail.\r\n`;
+    for (let pos = 4790; pos <= crlfDoc.length; pos += 1) {
+      const slice = crlfDoc.slice(0, pos);
+      expect(withoutStatusBlock(slice, { streaming: true })).toBe(referenceWithoutStatus(slice, true));
+    }
+
+    // Verify non-monotonic prefix edit invalidates the cache safely.
+    const base = `${"alpha\n".repeat(800)}End.`;
+    expect(withoutStatusBlock(base, { streaming: true })).toBe(base);
+    const mutated = `\`\`\`terminalx-status\n{"status":"done"}\n\`\`\`\n\n${base}`;
+    expect(withoutStatusBlock(mutated, { streaming: true })).toBe(referenceWithoutStatus(mutated, true));
+  });
 });
 
 describe("a question the agent stopped waiting for", () => {
@@ -1198,5 +1295,82 @@ describe("ConversationView lazy snapshots and append-only continuity", () => {
     expect(isAppendOnlyContinuation(events, 2, first, nextUsage, 1).ok).toBe(false);
     view.update(events);
     expect(view.transcript(false).turns[0].prompt?.text).toBe("Rewritten");
+  });
+
+  it("maintains exact incremental recovery, heldQueue, changeRangeEvents, and lastUserTurnSeq across appends, prepends, resets, and multi-conversation logs", () => {
+    const view = new ConversationView("conv-a", true, false, "conv-a");
+    const held: HeldQueue = {
+      items: [{ id: "h1", text: "Next prompt", images: [] }],
+      paused: false,
+      sending: "h1",
+      next: null,
+      error: null,
+    };
+
+    const log: AgentEvent[] = [
+      mk(10, { type: "user_message", text: "Initial", queued: false, baseline: "b10" }),
+      mk(11, { type: "recovery", kind: "timeout" }),
+      mk(12, { type: "held_queue", queue: held }),
+      mk(13, { type: "assistant_text", text: "Making progress" }),
+    ];
+    view.update(log);
+    expect(view.recovery()).toBeNull();
+    expect(view.recovery()).toBe(recoveryFromEvents(view.events()));
+    expect(view.heldQueue()).toEqual(held);
+    expect(view.heldQueue()).toEqual(heldQueueFrom(view.events()));
+    expect(view.lastUserTurnSeq()).toBe(10);
+    expect(view.changeRangeEvents().map((e) => e.seq)).toEqual([10]);
+    expect(view.tailEvents().map((e) => e.seq)).toEqual([13]);
+
+    // Appending non-boundary events keeps changeRangeEvents reference stable.
+    const stableChangeEvents = view.changeRangeEvents();
+    const versionBefore = view.eventVersion();
+    log.push(mk(14, { type: "recovery", kind: "failed" }));
+    log.push(mk(15, { type: "user_message", text: RECOVERY_PROMPT, queued: false }));
+    view.update(log);
+    expect(view.eventVersion()).toBe(versionBefore + 1);
+    expect(view.changeRangeEvents()).toBe(stableChangeEvents);
+    // RECOVERY_PROMPT clears recovery but does not advance lastUserTurnSeq.
+    expect(view.recovery()).toBeNull();
+    expect(view.recovery()).toBe(recoveryFromEvents(view.events()));
+    expect(view.lastUserTurnSeq()).toBe(10);
+
+    // Matching user_message clears claimed held item and turn_completed updates changeRangeEvents.
+    log.push(mk(16, { type: "user_message", text: "Next prompt", queued: false, baseline: "b16" }));
+    log.push(mk(17, { type: "turn_completed", status: "ok", head: "h17", authFailed: false }));
+    view.update(log);
+    expect(view.heldQueue().items).toEqual([]);
+    expect(view.heldQueue()).toEqual(heldQueueFrom(view.events()));
+    expect(view.changeRangeEvents().map((e) => e.seq)).toEqual([16, 17]);
+    expect(view.lastUserTurnSeq()).toBe(16);
+
+    // Events in another conversation do not alter conv-a's incremental state.
+    log.push(mk(18, { type: "conversation", id: "conv-b" }));
+    log.push(mk(19, { type: "recovery", kind: "signed_out" }));
+    log.push(mk(20, { type: "user_message", text: "Other thread", queued: false, baseline: "b20" }));
+    view.update(log);
+    expect(view.recovery()).toBeNull();
+    expect(view.lastUserTurnSeq()).toBe(16);
+    expect(view.changeRangeEvents().map((e) => e.seq)).toEqual([16, 17]);
+
+    // Pagination prepend (new array with older events before existing events) rebuilds cleanly.
+    const prepended: AgentEvent[] = [
+      mk(1, { type: "user_message", text: "Oldest", queued: false, baseline: "b1" }),
+      mk(2, { type: "recovery", kind: "capacity" }),
+      ...log,
+    ];
+    view.update(prepended);
+    expect(view.recovery()).toBe(recoveryFromEvents(view.events()));
+    expect(view.heldQueue()).toEqual(heldQueueFrom(view.events()));
+    expect(view.changeRangeEvents().map((e) => e.seq)).toEqual([16, 17]);
+    expect(view.lastUserTurnSeq()).toBe(16);
+
+    // Full reset to an empty or shorter log clears all incremental state.
+    view.update([]);
+    expect(view.recovery()).toBeNull();
+    expect(view.heldQueue()).toEqual(EMPTY_HELD_QUEUE);
+    expect(view.changeRangeEvents()).toEqual([]);
+    expect(view.lastUserTurnSeq()).toBeUndefined();
+    expect(view.tailEvents()).toEqual([]);
   });
 });

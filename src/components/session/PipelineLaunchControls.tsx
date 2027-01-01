@@ -1,8 +1,9 @@
 import { isMachineKey } from "@/types/target";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Switch } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { MergedCleanupSettings } from "@/components/settings/MergedCleanupSettings";
+
+const MergedCleanupSettings = lazy(() => import("@/components/settings/MergedCleanupSettings").then((m) => ({ default: m.MergedCleanupSettings })));
 import { mergedCleanupOn, useMergedCleanup } from "@/lib/mergedCleanup";
 import { canFixChecks, TRIAL_RUN_HELD } from "@/lib/issuePipeline";
 import { automates, type usePipelineLaunch } from "@/lib/pipelineLaunch";
@@ -22,7 +23,7 @@ export function PipelineLaunchControls({ launch, disabled, plain = false }: { la
   // Switched off as a whole, a switch turned on here is on by itself.
   const change = (patch: Parameters<typeof launch.change>[0]) => launch.change(on ? patch : { autoMerge: false, resolveConflicts: false, ...patch });
   const unavailable = launch.unavailable ?? (!launch.settings.enabled ? "Autopilot is off for this project." : undefined);
-  return <div role="group" aria-label="Session automation" className={plain ? "flex min-w-0 w-full flex-col gap-2.5 text-xs" : "flex min-w-0 w-full flex-col gap-2.5 text-xs"}>
+  return <div role="group" aria-label="Session automation" className={plain ? "flex min-w-0 w-full flex-col gap-2.5 text-body" : "flex min-w-0 w-full flex-col gap-2.5 text-body"}>
     <label className="flex items-center justify-between gap-2"><span>Resolve conflicts automatically</span>
       <Switch aria-label="Resolve conflicts automatically" checked={on && launch.value.resolveConflicts} disabled={disabled || !!unavailable} onCheckedChange={(resolveConflicts) => change({ resolveConflicts })} /></label>
     {launch.trial ? <label className="flex items-center justify-between gap-2"><span>{TRIAL_LABEL[launch.trial]}</span>
@@ -41,6 +42,13 @@ export function PipelineLaunchControls({ launch, disabled, plain = false }: { la
     {isMachineKey(launch.projectPath) ? null : plain
       ? <p className="text-faint">{keeps ? "Workspace kept after merge" : `Workspace deleted ${cleanup.settings.graceMinutes} min after merge`} · <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => setSettingsOpen(true)}>Change</button></p>
       : <p className="text-faint">Delete the workspace after merge: {keeps ? "off; workspace will be kept" : `on, after ${cleanup.settings.graceMinutes} min`}. <button type="button" className="rounded text-muted-foreground underline decoration-hairline-strong underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45" onClick={() => setSettingsOpen(true)}>Change project cleanup settings</button></p>}
-    <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}><DialogContent><DialogHeader><DialogTitle>Merged workspace cleanup</DialogTitle></DialogHeader><MergedCleanupSettings /></DialogContent></Dialog>
+    {settingsOpen && (
+      <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Merged workspace cleanup</DialogTitle></DialogHeader>
+          <Suspense fallback={null}><MergedCleanupSettings /></Suspense>
+        </DialogContent>
+      </Dialog>
+    )}
   </div>;
 }

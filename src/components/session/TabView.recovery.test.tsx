@@ -53,6 +53,7 @@ import { applyEvent, setTabStatus } from "@/lib/agentEvents";
 import { getSessionStore, removeSessions, upsertSession, useSessionStore, selectSession } from "@/lib/sessions";
 import { bucketSessions } from "@/lib/dashboard";
 import { getDraft, setDraft } from "@/lib/drafts";
+import { clockTime } from "@terminalx/portable/heldQueue";
 import { CONTINUE_PROMPT, RECOVERY_PROMPT } from "@/lib/recovery";
 import { announceReadiness } from "@/lib/agentReadiness";
 import { localSessionBackend, type SessionBackend } from "@/lib/sessionBackend";
@@ -118,6 +119,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
   // Each test adds its own session; left in the store, every later test's sidebar draws them all.
   removeSessions(getSessionStore().sessions.map(s => s.id));
+});
+
+it.each(["chat", "terminal"])("says once that the chat can't be saved while it is shown as a %s", (mode) => {
+  mocks.views.views = { [session.tabs[0].id]: mode };
+  render(<Harness />);
+  emit({ type: "delta", delta: "unsaved", waiting: true, full: true, cut: false });
+  expect(screen.getAllByTestId("chat-unsaved").filter((notice) => !notice.closest("[aria-hidden='true'], .invisible"))).toHaveLength(1);
+  emit({ type: "delta", delta: "unsaved", waiting: false, full: false, cut: false });
+  expect(screen.queryByTestId("chat-unsaved")).toBeNull();
 });
 
 describe("a question the agent went on without, in a chat that needs recovery", () => {
@@ -746,6 +756,27 @@ describe("TabView recovery lifecycle", () => {
     expect(screen.getByTestId("usage-limit-reset").textContent).toContain("Weekly limit");
     expect(screen.queryByText(/Retry/i)).toBeNull();
     expect(screen.getByRole("button", { name: "Stop session" })).toBeTruthy();
+  });
+
+  it("says when a limit resets once, on its card, and in the queue only where no card says it", async () => {
+    mocks.views.views[session.tabs[0].id] = "chat";
+    const resetsAt = Date.now() + 3 * 3_600_000;
+    const time = clockTime(resetsAt);
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => command === "session_auto_resume_get"
+      ? { sessionId: session.id, tabId: session.tabs[0].id, dispatchId: "d1", status: "armed", resetsAtMs: resetsAt, resumeAtMs: resetsAt, armedAtMs: Date.now(), updatedAtMs: Date.now(), window: "five_hour", capped: false, attemptsUsed: 0, maxAttempts: 3, snoozeCount: 0, isSwarmWorker: false }
+      : original(command, args));
+    render(<Harness />);
+    emit({ type: "rate_limited", status: "rejected", window: "five_hour", resetsAt });
+    emit({ type: "recovery", kind: "usage_limit" });
+    act(() => setTabStatus(session.id, session.tabs[0].id, "idle"));
+    emit({ type: "held_queue", queue: { items: [{ id: "q1", text: "Then the tests", images: [] }], sending: null, next: null, paused: false, error: null, waitsForLimit: { until: resetsAt } } });
+    await waitFor(() => expect(screen.getByTestId("auto-resume-countdown-chip").textContent).toMatch(/^Goes on by itself, then your message follows/));
+    expect(screen.getByTestId("held-waits-for-limit").textContent).toBe("Goes out after the limit resets");
+    expect(document.body.textContent!.split(time)).toHaveLength(2);
+    emit({ type: "recovery", kind: null });
+    expect(screen.queryByTestId("usage-limit-reset")).toBeNull();
+    expect(screen.getByTestId("held-waits-for-limit").textContent).toBe(`Goes out at ${time}, when the limit resets`);
   });
 
   it("updates the actual sidebar, terminal header and dashboard count on capacity, then settles Stop", async () => {

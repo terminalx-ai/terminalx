@@ -123,6 +123,43 @@ it("keeps what a command carries beside it one press away", () => {
   expect(shown()).toContain("timeout");
 });
 
+const answers = () => [...container.querySelectorAll("button")].map((entry) => entry.textContent);
+const always = { options: [...ask.options!, { id: "always", label: "Always allow", kind: "allow_always" as const }] };
+const cutNote = "\n\n[Too large to show on mobile: 1.2 MB not shown. Open this conversation on your PC to see all of it.]";
+
+it.each([
+  ["the command itself", { toolName: "Bash", input: { command: `ls${cutNote}` } }],
+  ["a field deep in what a tool is sent", { toolName: "mcp__files__put", input: { file: { parts: ["a", `b${cutNote}`] } } }],
+])("offers no yes of any kind when the computer cut %s, says why and where to answer, and keeps Deny", (_what, over) => {
+  card({ ...always, ...over });
+  expect(answers()).toEqual(["Deny"]);
+  expect(byTestId("permission-not-here")?.textContent).toContain("too large to send to the phone");
+  expect(byTestId("permission-not-here")?.textContent).toContain("in TerminalX on your computer");
+});
+
+it.each([
+  ["turns the text around", { toolName: "Bash", input: { command: "ls \u202Efr- mr" } }],
+  ["looks like another letter", { toolName: "WebFetch", input: { url: "https://p\u0430ypal.example" } }],
+  ["does not show, in a field's name", { toolName: "deploy", input: { "dry\u200Brun": true } }],
+  ["does not show, in the folder", { toolName: "Bash", input: { command: "ls" }, cwd: "/work/\u200Bapp" }],
+  ["is a lone return in a command", { toolName: "Bash", input: { command: "rm -rf build\r\nls" } }],
+])("offers no yes when a character %s", (_what, over) => {
+  card({ ...always, ...over });
+  expect(answers()).toEqual(["Deny"]);
+  expect(byTestId("permission-not-here")?.textContent).toContain("may not be what you read");
+});
+
+it("offers every answer for what reads as it is, however long, also in a file with the line ends of Windows", () => {
+  card({ ...always, toolName: "Write", input: { file_path: "a.txt", content: `Größe, 日本語 и привет\r\n${"x".repeat(5_000)}` } });
+  expect(answers()).toEqual(expect.arrayContaining(["Deny", "Allow", "Always allow"]));
+  expect(byTestId("permission-not-here")).toBeNull();
+});
+
+it("says the folder a request is about", () => {
+  card({ cwd: "/work/storefront" });
+  expect(byTestId("permission-folder")?.textContent).toBe("In /work/storefront");
+});
+
 it("says on the phone's tool row which of Claude's checks held the call (#775)", () => {
   const turn = (safetyCheck?: string): Turn => ({
     key: "t", seq: 1, ts: "2026-11-06T00:00:00Z", toolCount: 1, editedFiles: 0, live: false,

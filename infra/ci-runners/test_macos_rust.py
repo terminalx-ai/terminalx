@@ -137,6 +137,97 @@ class MacosRustSelection(Fixture):
         self.commit()
         self.assertEqual(selector.select("HEAD", head), [])
 
+    def test_batched_cat_file_matches_single_file_semantics_across_large_diff(self):
+        # Mix added, deleted, renamed, empty, binary-like, non-Rust, and many Rust files.
+        expected = []
+        for i in range(150):
+            path = f"src-tauri/src/bulk/file_{i:03d}.rs"
+            if i % 10 == 0:
+                self.write(path, '#[cfg(target_os = "macos")]\nfn apple() {}\n')
+                expected.append(path)
+            elif i % 10 == 1:
+                self.write(path, "")
+            else:
+                self.write(path, f"fn shared_{i}() {{}}\n")
+        self.write("src-tauri/src/bulk/notes.txt", '#[cfg(target_os = "macos")]\n')
+        self.write("src-tauri/src/bulk/deleted_apple.rs", '#[cfg(target_vendor = "apple")]\nfn gone() {}\n')
+        self.write("src-tauri/src/bulk/deleted_plain.rs", "fn gone_plain() {}\n")
+        self.commit()
+        before_batch = self.git("rev-parse", "HEAD").strip()
+
+        # Delete one apple and one non-apple file, rename an apple file, and add new ones.
+        self.git("rm", "-q", "src-tauri/src/bulk/deleted_apple.rs", "src-tauri/src/bulk/deleted_plain.rs")
+        self.git("mv", "src-tauri/src/bulk/file_000.rs", "src-tauri/src/bulk/renamed_target.rs")
+        self.write("src-tauri/src/bulk/renamed_target.rs", "fn now_plain() {}\n")
+        self.write("src-tauri/src/bulk/added_apple.rs", '#[cfg(target_os = "macos")]\nfn added() {}\n')
+        self.write("src-tauri/src/bulk/added_plain.rs", "fn added_plain() {}\n")
+        self.commit()
+
+        # Verify against the whole base..HEAD and before_batch..HEAD ranges.
+        base_diff = selector.changed_files(self.base, "HEAD")[1]
+        self.assertEqual(
+            selector.holds_an_apple_cfg(self.base, "HEAD", base_diff),
+            sorted(set(expected) - {"src-tauri/src/bulk/file_000.rs"} | {"src-tauri/src/bulk/added_apple.rs"}),
+        )
+        batch_diff = selector.changed_files(before_batch, "HEAD")[1]
+        self.assertEqual(
+            selector.holds_an_apple_cfg(before_batch, "HEAD", batch_diff),
+            sorted(["src-tauri/src/bulk/added_apple.rs", "src-tauri/src/bulk/deleted_apple.rs", "src-tauri/src/bulk/file_000.rs"]),
+        )
+
+    def test_unreadable_file_on_both_sides_still_selects_conservatively(self):
+        self.assertEqual(
+            selector.holds_an_apple_cfg(self.base, "HEAD", ["src-tauri/src/does_not_exist_anywhere.rs", "src/not_rust.ts"]),
+            ["src-tauri/src/does_not_exist_anywhere.rs"],
+        )
+
+    def test_empty_path_list_returns_empty(self):
+        self.assertEqual(selector.holds_an_apple_cfg(self.base, "HEAD", []), [])
+        self.assertEqual(selector.read_blobs([]), [])
+
+    def test_blobless_partial_clone_batches_missing_promisor_blobs_in_one_fetch(self):
+        origin = Path(self.temp.name) / "origin.git"
+        self.git("init", "-q", "--bare", str(origin))
+        self.git("-C", str(origin), "config", "uploadpack.allowFilter", "true")
+        self.git("-C", str(origin), "config", "uploadpack.allowAnySHA1InWant", "true")
+        self.git("remote", "add", "origin", f"file://{origin}")
+        for i in range(6):
+            self.write(f"src-tauri/src/p_{i}.rs", f'#[cfg(target_os = "macos")]\nfn v1_{i}() {{}}\n')
+        self.commit()
+        v1 = self.git("rev-parse", "HEAD").strip()
+        for i in range(6):
+            self.write(f"src-tauri/src/p_{i}.rs", f"fn v2_{i}() {{}}\n")
+        self.commit()
+        v2 = self.git("rev-parse", "HEAD").strip()
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+
+        clone = Path(self.temp.name) / "blobless"
+        self.git("clone", "-q", "--filter=blob:none", f"file://{origin}", str(clone))
+        previous = os.getcwd()
+        os.chdir(clone)
+        try:
+            fetches = []
+            real_run = subprocess.run
+
+            def spy_run(cmd, *args, **kwargs):
+                if isinstance(cmd, list) and len(cmd) >= 2 and cmd[0] == "git" and cmd[1] == "fetch":
+                    fetches.append((cmd, kwargs.get("input")))
+                return real_run(cmd, *args, **kwargs)
+
+            subprocess.run = spy_run
+            try:
+                changed = [f"src-tauri/src/p_{i}.rs" for i in range(6)]
+                selected = selector.holds_an_apple_cfg(v1, v2, changed)
+            finally:
+                subprocess.run = real_run
+
+            self.assertEqual(selected, sorted(changed))
+            self.assertEqual(len(fetches), 1, "expected one batched promisor fetch for all missing historical blobs")
+            self.assertIn("--stdin", fetches[0][0])
+            self.assertEqual(len(fetches[0][1].decode().splitlines()), 6)
+        finally:
+            os.chdir(previous)
+
 
 class WhatAChangeNeeds(Fixture):
     def needs(self, *paths):
@@ -227,6 +318,25 @@ class WhatAChangeNeeds(Fixture):
         self.write("src/components/changes/PrConversation.tsx", "changed\n")
         self.commit()
         self.assertEqual(selector.answers(head, "HEAD")["mac-webkit"], ["src/components/changes/PrConversation.tsx"])
+
+    def test_mac_webkit_rules_fails_closed_when_a_script_batch_read_fails(self):
+        # run-all.mjs succeeds, then a later batch fails (returns None): must fall back to FRONTEND
+        # instead of silently dropping transitive script dependencies.
+        real_read_blobs = selector.read_blobs
+        calls = {"n": 0}
+
+        def failing_second_batch(specs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return real_read_blobs(specs)
+            return [None] * len(specs)
+
+        selector.read_blobs = failing_second_batch
+        try:
+            rules = selector.mac_webkit_rules(self.base)
+        finally:
+            selector.read_blobs = real_read_blobs
+        self.assertTrue(set(selector.FRONTEND).issubset(rules))
 
     def run_main(self, *args):
         output = Path(self.temp.name) / "github-output"
@@ -322,10 +432,11 @@ class RulesAgainstAGrowingTree(Fixture):
     def test_a_path_a_frontend_test_reads_is_found(self):
         self.write("src-tauri/src/wire.rs", "")
         self.write("docs/KEYS.md", "text\n")
-        self.write("src/lib/wire.test.ts", 'read("src-tauri/src/wire.rs"); read(`../../docs/KEYS.md`); import "../lib/other";\n')
+        self.write("docs/ROOT_REL.md", "text\n")
+        self.write("src/lib/wire.test.ts", 'read("src-tauri/src/wire.rs"); read(`../../docs/KEYS.md`); read("./docs/ROOT_REL.md"); import "../lib/other";\n')
         # The phone app's tests are not the frontend jobs'.
         self.write("mobile/src/wire.test.ts", 'read("../../docs/KEYS.md");\n')
-        self.assertEqual(self.gaps()["paths a frontend test reads that FRONTEND does not name"], ["docs/KEYS.md", "src-tauri/src/wire.rs"])
+        self.assertEqual(self.gaps()["paths a frontend test reads that FRONTEND does not name"], ["docs/KEYS.md", "docs/ROOT_REL.md", "src-tauri/src/wire.rs"])
 
     def test_a_file_the_desktop_frontend_imports_from_outside_is_found(self):
         self.write("src-tauri/src/store/reserved.json", "{}\n")

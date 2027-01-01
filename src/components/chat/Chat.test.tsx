@@ -822,6 +822,230 @@ describe("chat scroll follow", () => {
     expect(latestShown()).toBe(true);
   });
 
+  it("auto-loads older messages when scrolling up near top, suppresses duplicates while loading, and anchors scroll position on prepend", () => {
+    const onLoadOlder = vi.fn();
+    const allEvents = syntheticLog(12, false);
+    const allTranscript = buildTranscript(allEvents, false);
+    const tailTranscript = { ...allTranscript, turns: allTranscript.turns.slice(6) };
+    const baseProps = {
+      sessionId: "s",
+      cwd: "/tmp/repo",
+      stream: [] as StreamBlock[],
+      live: false,
+      progressing: false,
+      answering: false,
+      onAnswerPermission: () => {},
+      onAnswerQuestions: () => {},
+      onLoadOlder,
+      footer: null,
+    };
+    const view = render(<Chat {...baseProps} transcript={tailTranscript} hasMoreOlder />, { wrapper: TooltipProvider });
+    mountScrollModel(view.container);
+    setTop(maxTop());
+    frame();
+
+    // Pinned at bottom with older history remaining: no manual button and no eager fetch.
+    expect(screen.queryByTestId("chat-load-earlier")).toBeNull();
+    expect(screen.queryByRole("button", { name: /load earlier/i })).toBeNull();
+    expect(onLoadOlder).not.toHaveBeenCalled();
+
+    // Scrolling up into the top 240px threshold auto-loads once and unpins follow mode.
+    const anchorKey = tailTranscript.turns[0]!.key;
+    wheel(-(maxTop() - 120));
+    expect(top).toBe(120);
+    expect(latestShown()).toBe(true);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+    // Additional upward input before loadingOlder commits does not fire duplicate calls.
+    wheel(-40);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+    // While loadingOlder is true, show subtle loading status and keep suppressing duplicates.
+    view.rerender(<Chat {...baseProps} transcript={tailTranscript} hasMoreOlder loadingOlder />);
+    frame();
+    expect(screen.getByTestId("chat-load-earlier-loading").textContent).toContain("Loading earlier messages…");
+    wheel(-80);
+    act(() => {
+      scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+    });
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+    // Prepending 6 older turns anchors scrollTop below the prepended turns so reading position does not jump or re-trigger.
+    view.rerender(<Chat {...baseProps} transcript={allTranscript} hasMoreOlder loadingOlder={false} />);
+    frame();
+    expect(screen.queryByTestId("chat-load-earlier-loading")).toBeNull();
+    expect(top).toBeGreaterThanOrEqual(240);
+    const anchorRect = content.querySelector<HTMLElement>(`[data-turn="${anchorKey}"]`)!.getBoundingClientRect();
+    expect(anchorRect.bottom).toBeGreaterThan(0);
+    expect(anchorRect.top).toBeLessThan(VIEWPORT);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["upward wheel", () => {
+      act(() => { scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 })); });
+    }],
+    ["keyboard PageUp", () => {
+      act(() => { scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true })); });
+    }],
+    ["keyboard Home", () => {
+      act(() => { scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+    }],
+    ["upward touch swipe", () => {
+      act(() => {
+        scroller.dispatchEvent(new TouchEvent("touchstart", { touches: [{ clientY: 200 } as Touch] }));
+        scroller.dispatchEvent(new TouchEvent("touchmove", { touches: [{ clientY: 240 } as Touch] }));
+        scroller.dispatchEvent(new TouchEvent("touchend"));
+      });
+    }],
+  ])("auto-loads older messages and unpins follow mode on %s at scrollTop 0", (_, trigger) => {
+    const onLoadOlder = vi.fn();
+    const transcript = buildTranscript(syntheticLog(4, true), true);
+    const lastKey = transcript.turns[transcript.turns.length - 1]!.key;
+    const baseProps = {
+      sessionId: "s",
+      transcript,
+      cwd: "/tmp/repo",
+      live: true,
+      progressing: false,
+      answering: false,
+      onAnswerPermission: () => {},
+      onAnswerQuestions: () => {},
+      hasMoreOlder: true,
+      onLoadOlder,
+      footer: null,
+    };
+    const view = render(<Chat {...baseProps} stream={[]} />, { wrapper: TooltipProvider });
+    mountScrollModel(view.container);
+    // Position at scrollTop === 0 while still pinned so scrollTop cannot decrease further.
+    setTop(0);
+    dispatchedTop = 0;
+    expect(top).toBe(0);
+    expect(onLoadOlder).not.toHaveBeenCalled();
+
+    trigger();
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+    // Unpinned follow mode stays at top rather than snapping back to bottom on new output.
+    heights.set(lastKey, (heights.get(lastKey) ?? TURN) + 120);
+    view.rerender(<Chat {...baseProps} stream={[{ ref: { messageId: "m1", index: 0 }, kind: "text", text: "delta", partialJson: "", done: false }]} />);
+    frame();
+    expect(top).toBe(0);
+    expect(latestShown()).toBe(true);
+  });
+
+  it("auto-loads older messages for an underfilled viewport and stops once filled", () => {
+    const onLoadOlder = vi.fn();
+    const allTranscript = buildTranscript(syntheticLog(6, false), false);
+    const shortTail = { ...allTranscript, turns: allTranscript.turns.slice(-1) };
+    const baseProps = {
+      sessionId: "s",
+      cwd: "/tmp/repo",
+      stream: [] as StreamBlock[],
+      live: false,
+      progressing: false,
+      answering: false,
+      onAnswerPermission: () => {},
+      onAnswerQuestions: () => {},
+      hasMoreOlder: true,
+      onLoadOlder,
+      footer: null,
+    };
+    const view = render(<Chat {...baseProps} transcript={shortTail} />, { wrapper: TooltipProvider });
+    mountScrollModel(view.container);
+    expect(contentHeight()).toBeLessThanOrEqual(VIEWPORT);
+    frame();
+    expect(screen.queryByTestId("chat-load-earlier")).toBeNull();
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+    // Once older turns fill past the viewport height, auto-loading stops while pinned at the bottom.
+    view.rerender(<Chat {...baseProps} transcript={shortTail} loadingOlder />);
+    view.rerender(<Chat {...baseProps} transcript={allTranscript} loadingOlder={false} />);
+    frame();
+    expect(contentHeight()).toBeGreaterThan(VIEWPORT);
+    expect(distFromBottom()).toBe(0);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-loads the next older page when an unpinned reader remains within 240px of the top after a page settles", () => {
+    const onLoadOlder = vi.fn();
+    const transcript = buildTranscript(syntheticLog(6, false), false);
+    const baseProps = {
+      sessionId: "s",
+      transcript,
+      cwd: "/tmp/repo",
+      stream: [] as StreamBlock[],
+      live: false,
+      progressing: false,
+      answering: false,
+      onAnswerPermission: () => {},
+      onAnswerQuestions: () => {},
+      hasMoreOlder: true,
+      onLoadOlder,
+      footer: null,
+    };
+    const view = render(<Chat {...baseProps} />, { wrapper: TooltipProvider });
+    mountScrollModel(view.container);
+    setTop(maxTop());
+    frame();
+
+    wheel(-(maxTop() - 80));
+    expect(top).toBe(80);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+    // Page finishes loading without adding enough content to move scrollTop past 240px.
+    view.rerender(<Chat {...baseProps} loadingOlder />);
+    view.rerender(<Chat {...baseProps} loadingOlder={false} />);
+    expect(onLoadOlder).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops automatic retries when olderLoadError is set and only retries on manual Retry click", () => {
+    const onLoadOlder = vi.fn();
+    const transcript = buildTranscript(syntheticLog(6, false), false);
+    const view = render(
+      <Chat
+        sessionId="s"
+        transcript={transcript}
+        cwd="/tmp/repo"
+        stream={[]}
+        live={false}
+        progressing={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        hasMoreOlder
+        olderLoadError="connection dropped"
+        onLoadOlder={onLoadOlder}
+        footer={null}
+      />,
+      { wrapper: TooltipProvider },
+    );
+    mountScrollModel(view.container);
+    setTop(maxTop());
+    frame();
+
+    expect(screen.queryByTestId("chat-load-earlier")).toBeNull();
+    const errorBanner = screen.getByTestId("chat-load-earlier-error");
+    expect(errorBanner.textContent).toContain("Couldn't load earlier messages. Try again.");
+
+    // Scrolling up to the top, wheeling at 0, pressing PageUp/Home, and touch swiping must not auto-retry.
+    wheel(-maxTop());
+    wheel(-120);
+    act(() => {
+      scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+      scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+      scroller.dispatchEvent(new TouchEvent("touchstart", { touches: [{ clientY: 200 } as Touch] }));
+      scroller.dispatchEvent(new TouchEvent("touchmove", { touches: [{ clientY: 240 } as Touch] }));
+      scroller.dispatchEvent(new TouchEvent("touchend"));
+    });
+    frame();
+    expect(onLoadOlder).not.toHaveBeenCalled();
+
+    // Clicking the manual Retry button triggers onLoadOlder.
+    fireEvent.click(within(errorBanner).getByRole("button", { name: "Retry" }));
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
   it("anchors scrollTop across beforeTurns mount, async growth taller than scrollTop, and unmount", () => {
     const transcript = buildTranscript(syntheticLog(40, false), false);
     const props = {
@@ -1116,7 +1340,7 @@ describe("an empty chat", () => {
       expect(onRetryLoad).toHaveBeenCalledOnce();
     });
 
-    it("offers Load earlier messages, loading status, error retry, and loads full history when Find opens", () => {
+    it("hides the manual load button while older history remains, shows loading status and error retry only on failure, and loads full history when Find opens", () => {
       const onLoadOlder = vi.fn();
       const onEnsureAllLoaded = vi.fn();
       const transcript = buildTranscript([
@@ -1137,9 +1361,10 @@ describe("an empty chat", () => {
           onEnsureAllLoaded={onEnsureAllLoaded}
         />,
       );
-      const control = screen.getByTestId("chat-load-earlier");
-      fireEvent.click(within(control).getByRole("button", { name: "Load earlier messages" }));
-      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("chat-load-earlier")).toBeNull();
+      expect(screen.queryByRole("button", { name: /load earlier/i })).toBeNull();
+      expect(screen.queryByTestId("chat-load-earlier-error")).toBeNull();
+      expect(screen.queryByTestId("chat-load-earlier-loading")).toBeNull();
 
       rerender(
         <Chat
@@ -1158,6 +1383,7 @@ describe("an empty chat", () => {
         />,
       );
       expect(screen.getByTestId("chat-load-earlier-loading").textContent).toContain("Loading earlier messages…");
+      expect(screen.queryByTestId("chat-load-earlier")).toBeNull();
 
       rerender(
         <Chat
@@ -1178,7 +1404,7 @@ describe("an empty chat", () => {
       const olderError = screen.getByTestId("chat-load-earlier-error");
       expect(olderError.textContent).toContain("Couldn't load earlier messages. Try again.");
       fireEvent.click(within(olderError).getByRole("button", { name: "Retry" }));
-      expect(onLoadOlder).toHaveBeenCalledTimes(2);
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
 
       // Opening Find in chat while older turns remain triggers loading full history on demand.
       const chatRegion = screen.getByTestId("chat-load-earlier-error").closest("[data-find-scope='chat']") as HTMLElement;
@@ -1188,9 +1414,9 @@ describe("an empty chat", () => {
       expect(onEnsureAllLoaded).toHaveBeenCalledTimes(1);
     });
 
-    it("keeps Load earlier messages reachable and hides the empty state when turns is empty but hasMoreOlder is true", () => {
+    it("auto-loads older messages and hides the empty state when turns is empty but hasMoreOlder is true", () => {
       const onLoadOlder = vi.fn();
-      render(
+      const { rerender } = render(
         <Chat
           sessionId="s"
           transcript={buildTranscript([], false)}
@@ -1206,8 +1432,30 @@ describe("an empty chat", () => {
         />,
       );
       expect(screen.queryByTestId("empty-chat-state")).toBeNull();
-      fireEvent.click(within(screen.getByTestId("chat-load-earlier")).getByRole("button", { name: "Load earlier messages" }));
+      expect(screen.queryByTestId("chat-load-earlier")).toBeNull();
       expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      // If loading fails, empty state stays hidden and the manual Retry button becomes visible without auto-retrying.
+      rerender(
+        <Chat
+          sessionId="s"
+          transcript={buildTranscript([], false)}
+          stream={[]}
+          live={false}
+          answering={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          footer={null}
+          loading={false}
+          hasMoreOlder
+          olderLoadError="disk busy"
+          onLoadOlder={onLoadOlder}
+        />,
+      );
+      expect(screen.queryByTestId("empty-chat-state")).toBeNull();
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+      fireEvent.click(within(screen.getByTestId("chat-load-earlier-error")).getByRole("button", { name: "Retry" }));
+      expect(onLoadOlder).toHaveBeenCalledTimes(2);
     });
 
     it("shows Loading the conversation… while a remote/cloud conversation is loading, and keeps loadError + Retry intact (S2)", () => {
@@ -1547,7 +1795,7 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     expect(screen.queryByTestId("chat-background-tasks")).toBeNull();
   });
 
-  it("keeps running background tasks above and non-overlapping with the last turn so clicks are never intercepted", () => {
+  it("keeps running background tasks in the fixed part above the message box, out of the scrolled conversation", () => {
     const base = buildTranscript(syntheticLog(2, false), false);
     const withTasks = {
       ...base,
@@ -1565,7 +1813,7 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
         answering={false}
         onAnswerPermission={() => {}}
         onAnswerQuestions={() => {}}
-        footer={null}
+        footer={<div data-testid="message-box" />}
       />,
     );
 
@@ -1573,10 +1821,11 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     const prevTurn = turns[turns.length - 2]!;
     const lastTurn = turns[turns.length - 1]!;
     expect(prevTurn.className).toContain("pb-9");
-    expect(lastTurn.className).toContain("pb-5");
-    expect(lastTurn.className).not.toContain("pb-9");
+    expect(lastTurn.className).toContain("pb-9");
 
     const indicator = screen.getByTestId("chat-background-tasks");
+    expect(container.querySelector("[data-chat-scroller]")!.contains(indicator)).toBe(false);
+    expect(indicator.compareDocumentPosition(screen.getByTestId("message-box")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(indicator.className).toContain("relative");
     expect(indicator.className).toContain("z-10");
     expect(indicator.className).not.toContain("-mt-4");
@@ -1672,7 +1921,7 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
       />,
     );
 
-    // Clicking the running task expands the inline terminal card directly below it with command + Cancel button.
+    // Clicking the running task expands the inline terminal card directly below it with command + Stop button.
     fireEvent.click(screen.getByTestId("chat-background-tasks-toggle"));
     const itemBtn = screen.getByTestId("chat-background-task-item-b-console");
     expect(itemBtn.getAttribute("aria-expanded")).toBe("false");
@@ -1680,7 +1929,7 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     expect(itemBtn.getAttribute("aria-expanded")).toBe("true");
     const inlineCard = screen.getByTestId("chat-background-task-output-b-console");
     expect(inlineCard.textContent).toContain("pnpm --filter console dev");
-    expect(screen.getByTestId("chat-background-task-inline-kill-b-console").textContent).toContain("Cancel");
+    expect(screen.getByTestId("chat-background-task-inline-kill-b-console").textContent).toContain("Stop");
 
     // The persisted cancelled task event appears directly in the chat timeline and expands to show its saved trace.
     const cancelledRow = screen.getByTestId("cancelled-background-task-b-api");

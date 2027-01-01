@@ -48,7 +48,7 @@ const SEND_BUDGET_MS = 100;
 const fixture = (paired) => `(() => {
   const answers = window.__PW_STUB__.answers;
   const emit = window.__PW_STUB__.emit;
-  answers.experimental_settings = { nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks: false };
+  answers.experimental_settings = { nativeCodex: false, showSessionCost: false, orchestratorRuns: false, localVmTasks: false };
   // This desktop's version, which the header compares with the machine's since PRO-352; the stub's generic plugin answer is not a string.
   answers["plugin:app|version"] = "0.2.33";
   answers.machines_list = [{ machineId: "m-mini", name: "Mac mini", os: { family: "macos", version: "26.1" }, version: "0.2.33", publicKeyB64: "a2V5",

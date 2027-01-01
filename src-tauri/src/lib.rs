@@ -152,6 +152,7 @@ mod transcription;
 mod events;
 mod file_changes;
 mod files;
+mod text_encoding;
 mod workspace_file;
 mod foreground;
 mod found_projects;
@@ -159,6 +160,8 @@ mod found_projects;
 mod nudge_overlay;
 #[cfg(feature = "desktop")]
 mod floating;
+#[cfg(feature = "desktop")]
+mod island;
 #[cfg(feature = "desktop")]
 mod media;
 mod media_types;
@@ -602,7 +605,7 @@ pub fn run() {
         .manage(media::MediaServer::default())
         .manage(artifact_preview::ArtifactPreviewRegistry::new())
         .manage(remote_dev_proxy::RemoteDevProxyRegistry::shared())
-        .manage(Arc::new(swarm_board::SwarmManager::open_default_or_fallback()))
+        .manage(Arc::new(swarm_board::SwarmManager::for_the_window()))
         .manage(secret_handle_store)
         .register_uri_scheme_protocol(artifact_preview::ARTIFACT_SCHEME, |ctx, request| {
             let registry = ctx.app_handle().state::<artifact_preview::ArtifactPreviewRegistry>();
@@ -1367,11 +1370,14 @@ pub fn run() {
             floating::floating_visible,
             floating::floating_take_pending,
             floating::floating_open_in_main,
+            island::island_show,
+            island::island_icons,
             commands::add_tab,
             commands::remove_tab,
             commands::reopen_tab,
             commands::rename_tab,
             commands::tab_state,
+            commands::take_session_list_notice,
             commands::sidebar_order,
             commands::set_sidebar_order,
             commands::cloud_pins,
@@ -1385,6 +1391,7 @@ pub fn run() {
             commands::set_shown_session,
             commands::archive_idle_sessions,
             commands::set_session_pinned,
+            commands::set_session_set_aside,
             commands::set_session_auto_pr,
             commands::set_session_status,
             commands::set_active_tab,
@@ -1421,6 +1428,7 @@ pub fn run() {
             commands::review_range,
             commands::file_contents_at,
             commands::review_comments,
+            commands::review_answers_allowed,
             commands::diff_media_content,
             commands::log_commits,
             commands::load_tab_events,
@@ -1439,6 +1447,7 @@ pub fn run() {
             commands::submit_waiting_prompt,
             commands::interrupt_turn,
             commands::stop_tab,
+            commands::restart_tab_with_approvals,
             commands::preview_reset_chat,
             commands::reset_chat,
             commands::tab_handoff,
@@ -1767,6 +1776,7 @@ pub fn run() {
             commands::github_head_branch_setting,
             commands::github_enable_head_branch_deletion,
             quit::set_quit_warning,
+            quit::quit_warning,
             quit::reply_to_quit_prompt,
             commands::issues_list,
             commands::issue_pipelines_list,
@@ -2064,8 +2074,8 @@ pub fn run() {
             }
         })
         .on_page_load(|webview, payload| {
-            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
-                quit::main_view_lost();
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                quit::view_lost(webview.label());
             }
         })
         .on_window_event(|window, event| {
@@ -2089,8 +2099,12 @@ pub fn run() {
                 if window.label() == "main" && quit::held(window.app_handle()) {
                     api.prevent_close();
                 }
+                if chat_windows::is_chat_window(window.label()) && quit::close_held(window) {
+                    api.prevent_close();
+                }
             }
             if let tauri::WindowEvent::Destroyed = event {
+                quit::view_lost(window.label());
                 if chat_windows::is_chat_window(window.label()) {
                     let _ = window.app_handle().emit_to("main", "chat_window_closed", window.label());
                 }
@@ -2101,7 +2115,6 @@ pub fn run() {
                 if let Some(state) = window.try_state::<AppState>() {
                     if let Some(runtime) = state.runtime() { runtime.detach_window(window.label()); }
                     if window.label() == "main" {
-                        quit::main_view_lost();
                         // The app goes with it: nothing may attach again.
                         state.runtime_supervisor.halt();
                         let_go_of_unresponsive_runtime(&state);
@@ -2202,6 +2215,8 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
         "app_update_check"
             | "app_update_download"
             | "app_update_apply"
+            | "island_show"
+            | "island_icons"
             | "reveal_app_in_finder"
             | "local_runtime_restart"
             | "local_runtime_restart_for_window"
@@ -2435,6 +2450,8 @@ mod navigation_guard_tests {
             "external_mcp_generate_consent_pin",
             "external_mcp_rotate_token",
             "external_mcp_revoke_client",
+            "island_show",
+            "island_icons",
             "external_mcp_revoke_all_clients",
             "external_mcp_clear_audit",
             "external_mcp_tunnel_start",

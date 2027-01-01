@@ -725,21 +725,27 @@ pub(crate) fn run_now_of(app: &impl AutomationHost, automation: Automation) -> R
     Ok(run)
 }
 
-fn emit_removed(app: &impl AutomationHost, automation_id: &str, run_id: &str) {
+pub(super) fn emit_removed(app: &impl AutomationHost, automation_id: &str, run_id: &str) {
     app.sink().emit("automation_run_removed", &serde_json::json!({ "automationId": automation_id, "runId": run_id }));
 }
 
 /// Record a check that ended its run (`status` is SkippedPrecheck or Failed).
-/// When the newest other record is the same result (same trigger, same
-/// status, same reason, from a check, with no session or issue), it is folded
-/// into that record's repeat count and `pending`, if any, is removed.
+/// For automated triggers, when the newest other record is the same result
+/// (same trigger, same status, same reason, from a check, with no session or
+/// issue), it is folded into that record's repeat count and `pending`, if any,
+/// is removed. Manual runs keep their own record so each explicit retry stays
+/// visible in history with its own run number and check output.
 fn record_ending(app: &impl AutomationHost, automation: &Automation, pending: Option<&AutomationRun>, trigger: AutomationTrigger, status: AutomationRunStatus, error: Option<String>, result: AutomationPrecheckResult) -> Result<AutomationRun> {
     let id = &automation.id;
     let pending_id = pending.map(|run| run.run_id.clone());
-    let previous = automation_store::list_runs(id)?
-        .into_iter()
-        .find(|run| Some(&run.run_id) != pending_id.as_ref())
-        .filter(|run| run.trigger == trigger && run.status == status && run.error == error && run.precheck.is_some() && run.issue.is_none() && run.session_id.is_none());
+    let previous = (trigger != AutomationTrigger::Manual)
+        .then(|| automation_store::list_runs(id))
+        .transpose()?
+        .and_then(|runs| {
+            runs.into_iter()
+                .find(|run| Some(&run.run_id) != pending_id.as_ref())
+                .filter(|run| run.trigger == trigger && run.status == status && run.error == error && run.precheck.is_some() && run.issue.is_none() && run.session_id.is_none())
+        });
     let now = index::now();
     let repeat = previous.is_some();
     let run = if let Some(previous) = previous {
@@ -808,7 +814,8 @@ pub(super) fn gate(app: &impl AutomationHost, automation: &Automation, run: &mut
     let Some(precheck) = configured(automation.precheck.as_ref()) else {
         return Ok(Some(prompt));
     };
-    if !agent_available(automation) {
+    // One that goes on in a conversation is answered by the agent there, whichever it names.
+    if !agent_available(automation) && !super::continued::is_continued(automation) {
         return Ok(Some(prompt));
     }
     let polled = POLL.with(|poll| match &*poll.borrow() {

@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { memo } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { ChevronRight, Cloud } from "lucide-react-native";
@@ -78,7 +79,7 @@ const styles = StyleSheet.create({
   mark: { width: 18, height: 21, alignItems: "center", justifyContent: "center" },
   body: { flex: 1, minWidth: 0 },
   title: { fontSize: 16, lineHeight: 21, letterSpacing: -0.3, fontWeight: "600" },
-  status: { marginTop: 2, fontSize: 13, lineHeight: 18 },
+  status: { marginTop: 2, ...typography.body },
   words: { fontWeight: "600" },
-  where: { marginTop: 3, fontFamily: MONO, fontSize: 12, lineHeight: 16 },
+  where: { marginTop: 3, fontFamily: MONO, ...typography.code },
 });

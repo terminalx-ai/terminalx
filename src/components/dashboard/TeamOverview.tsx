@@ -164,7 +164,7 @@ export function PresenceFaces({ orgId, workspaceId, othersOnly = false, compact 
   const presence = useReadyPresence(orgId);
   const { roster, error } = useOrganizationRoster(orgId, presence.state === "live");
   const catalog = useCloudCatalog();
-  const unavailable = (label: string) => quiet ? null : <span className={cn("min-w-0 truncate text-2xs text-faint", className)} aria-label={compact ? label : undefined} title={label}>{compact ? "—" : label}</span>;
+  const unavailable = (label: string) => quiet ? null : <span className={cn("min-w-0 truncate text-support text-faint", className)} aria-label={compact ? label : undefined} title={label}>{compact ? "—" : label}</span>;
   if (presence.state !== "live") return unavailable(presence.state === "loading" ? "Loading presence…" : presence.state === "stale" ? "Presence stale" : "Presence unavailable");
   const people = (workspaceId ? presence.workspaces.find((row) => row.workspaceId === workspaceId)?.activeMembers : presence.activeMembers);
   if (!people) return unavailable("Presence unavailable");
@@ -173,14 +173,14 @@ export function PresenceFaces({ orgId, workspaceId, othersOnly = false, compact 
   const limit = compact || quiet ? 3 : visible.length;
   const extra = visible.length - limit;
   return <span className={cn(compact || quiet ? "inline-flex shrink-0 items-center gap-1 whitespace-nowrap" : "inline-flex min-w-0 flex-wrap items-center gap-1", className)} aria-label={workspaceId ? "People here" : "Active now"}>
-    {!workspaceId && <span className="mr-1 text-xs text-faint">Active now</span>}
+    {!workspaceId && <span className="mr-1 text-support text-faint">Active now</span>}
     {visible.slice(0, limit).map((person: PresencePerson) => {
       const member = (!error ? roster?.members.find((member) => member.userId === person.userId) : undefined) ?? { userId: person.userId, displayName: person.displayName ?? undefined, photoUrl: person.photoUrl ?? undefined, email: "", role: "" };
       const label = quiet ? { "aria-label": `View profile: ${memberName(member)} in this workspace` } : {};
       return <MemberProfile key={person.userId} member={member} online {...label} onClick={(event) => event.stopPropagation()} className="size-5" />;
     })}
-    {extra > 0 && <span className="text-2xs text-faint" aria-label={`${extra} more people`}>+{extra}</span>}
-    {!visible.length && !othersOnly && <span className="text-2xs text-faint">No one online</span>}
+    {extra > 0 && <span className="text-support text-faint" aria-label={`${extra} more people`}>+{extra}</span>}
+    {!visible.length && !othersOnly && <span className="text-support text-faint">No one online</span>}
   </span>;
 }
 /** Who is active now, across the organizations that say. Nothing where nobody is, or where it is not known: neither is news. */

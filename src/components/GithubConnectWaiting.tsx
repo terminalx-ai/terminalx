@@ -10,11 +10,11 @@ export function GithubConnectWaiting({ attempt, busy, open, cancel }: {
 }) {
   const { installUrl, resumeUrl } = attempt;
   return (
-    <div className="text-xs" role="status">
+    <div className="text-body" role="status">
       <div className="flex items-start gap-2.5">
         <ProcessingMark tone="info" decorative className="mt-0.5 size-4 shrink-0" />
         <div className="min-w-0 text-muted-foreground">
-          <p className="text-sm font-medium text-foreground">{attempt.browserOpened ? "Finish in your browser" : "Your browser did not open"}</p>
+          <p className="text-body font-medium text-foreground">{attempt.browserOpened ? "Finish in your browser" : "Your browser did not open"}</p>
           <p className="mt-0.5">
             {attempt.browserOpened
               ? "Confirm the GitHub account and organization on the TerminalX page."

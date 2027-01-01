@@ -885,7 +885,8 @@ it.each(["panel", "inline", "centre"])("loads review threads for the selected PR
   expect(screen.queryByText("No review threads.")).toBeNull();
 });
 
-const { mergeReadiness, afterMerge } = await import("./PrPanel");
+const { mergeReadiness } = await import("@/lib/prMerge");
+const { afterMerge } = await import("./MergeDialog");
 
 it("acts on 'Archive this session after merge' only for the session's own pull request", () => {
   const off = { archive: false, deleteBranch: false };

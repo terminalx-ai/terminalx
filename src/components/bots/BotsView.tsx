@@ -6,11 +6,12 @@ import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { Blank, Notice, Page, Row, Rows, Section, StateWord, Toolbar } from "@/components/ui/page";
+import { useMinute } from "@/lib/statusTime";
 import { useAccount } from "@/lib/account";
 import { namedOrganizations } from "@/lib/organizationName";
 import { errorMessage } from "@/lib/api";
 import { useAutomationStore } from "@/lib/automations";
-import { botDoing, botLastActive, useFleetSpend } from "@/lib/botChats";
+import { botDoing, botLastActive, splitBotSessions, useFleetSpend } from "@/lib/botChats";
 import { sessionsOfBot, stopWord, usageLimitOf, useBotStops } from "@/lib/botStops";
 import { dutiesOf } from "@/lib/botDuties";
 import { needsYouCount, needsYouTrouble, useNeedsYou, useNeedsYouError } from "@/lib/botItems";
@@ -22,6 +23,9 @@ import { openBot, selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { Automation } from "@/types/automations";
 import type { Bot, BotRoleTemplate } from "@/types/bots";
+import type { SessionEntry } from "@/types/session";
+
+const EMPTY_SESSIONS: readonly SessionEntry[] = [];
 import { BotAvatar } from "./BotAvatar";
 import { accessLabel, reportsToLabel, statusLine, worksInLabel } from "./botLabels";
 import { TeamBriefEditor } from "./BotHandoffs";
@@ -79,7 +83,12 @@ function Fleet({ tab, focus }: { tab: BotsTab; focus: boolean }) {
   // Until the list is read, or when it could not be and nothing was read before, there is no team to count.
   const known = store.loaded && !(store.error && bots.length === 0);
   const spend = useFleetSpend(bots, sessions);
-  const working = useMemo(() => bots.filter((bot) => !bot.paused && botDoing(sessions, bot.id)?.state === "working").length, [bots, sessions]);
+  // One WeakMap-cached O(S) pass splits sessions by acting bot instead of O(B × S) rescans across Fleet and every BotRow.
+  const actingByBot = useMemo(() => splitBotSessions(sessions, bots).acting, [sessions, bots]);
+  const working = useMemo(
+    () => bots.filter((bot) => !bot.paused && botDoing(actingByBot.get(bot.id) ?? EMPTY_SESSIONS, bot.id)?.state === "working").length,
+    [bots, actingByBot],
+  );
   const paused = bots.filter((bot) => bot.paused).length;
   const run = (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -103,12 +112,12 @@ function Fleet({ tab, focus }: { tab: BotsTab; focus: boolean }) {
         : tab === "handoffs" ? <BotsHandoffs />
         : tab === "fixes" ? <BotsFixes />
         : tab === "brief" ? <ErrorBoundary label="the team brief"><TeamBriefEditor hideHeading /></ErrorBoundary>
-        : <Team known={known} allPaused={allPaused} spend={spend.byBot} error={error} onError={setError} />}
+        : <Team known={known} allPaused={allPaused} actingByBot={actingByBot} spend={spend.byBot} error={error} onError={setError} />}
     </BotsFrame>
   );
 }
 
-function Team({ known, allPaused, spend, error, onError }: { known: boolean; allPaused: boolean; spend: Record<string, number | null>; error: string | null; onError: (error: string | null) => void }) {
+function Team({ known, allPaused, actingByBot, spend, error, onError }: { known: boolean; allPaused: boolean; actingByBot: ReadonlyMap<string, SessionEntry[]>; spend: Record<string, number | null>; error: string | null; onError: (error: string | null) => void }) {
   const store = useBotStore();
   const automations = useAutomationStore().automations;
   const { status: accountStatus } = useAccount();
@@ -128,7 +137,7 @@ function Team({ known, allPaused, spend, error, onError }: { known: boolean; all
   return (
     <Page width="wide" className="gap-8 pt-2 @min-[640px]/page:pt-3" data-testid="bots-team">
       {!store.loaded && (
-        <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="bots-reading">
+        <p role="status" className="flex items-center gap-2 text-support text-muted-foreground" data-testid="bots-reading">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the bots…
         </p>
       )}
@@ -158,6 +167,7 @@ function Team({ known, allPaused, spend, error, onError }: { known: boolean; all
                   key={bot.id}
                   bot={bot}
                   bots={bots}
+                  botSessions={actingByBot.get(bot.id) ?? EMPTY_SESSIONS}
                   automations={automations}
                   orgs={orgs}
                   unreadable={store.unreadable}
@@ -230,11 +240,11 @@ function BotRoleMemoryPage({ botId }: { botId: string }) {
       <header className="shrink-0 px-6 pt-5 pb-3" data-testid="bots-header">
         <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col items-start gap-2">
           <Button variant="ghost" size="sm" className="-ms-2.5" onClick={back} data-testid="bot-role-memory-back"><ChevronLeft aria-hidden /> Bots</Button>
-          <h1 className="max-w-full truncate text-2xl font-semibold tracking-tight text-foreground">{bot ? `${bot.name} · Role and memory` : "Role and memory"}</h1>
+          <h1 className="max-w-full truncate text-title text-foreground">{bot ? `${bot.name} · Role and memory` : "Role and memory"}</h1>
         </div>
       </header>
       {leaving && (
-        <div role="alertdialog" aria-label="Unsaved changes" className="mx-6 mt-3 flex flex-wrap items-center gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid="bot-role-leave">
+        <div role="alertdialog" aria-label="Unsaved changes" className="mx-6 mt-3 flex flex-wrap items-center gap-2 rounded-md bg-warning/10 px-3 py-2 text-body text-warning" data-testid="bot-role-leave">
           <span className="min-w-0 flex-1">The standing instructions have changes that are not saved.</span>
           <Button variant="outline" size="sm" autoFocus onClick={() => setLeaving(false)} data-testid="bot-role-leave-stay">Keep editing</Button>
           <Button variant="ghost" size="sm" onClick={() => { keepRoleDraft(botId, null); showBotsTeam(true); }} data-testid="bot-role-leave-discard">Leave and discard them</Button>
@@ -243,7 +253,7 @@ function BotRoleMemoryPage({ botId }: { botId: string }) {
       <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin">
         <div className="mx-auto w-full max-w-5xl">
           {bot ? <BotRoleMemory bot={bot} bots={store.bots} unreadable={store.unreadable} /> : (
-            <p className="px-6 py-6 text-xs text-faint" role={store.loaded ? "alert" : "status"}>
+            <p className="px-6 py-6 text-support text-faint" role={store.loaded ? "alert" : "status"}>
               {!store.loaded ? "Reading the bots…" : store.error ? `Couldn't read the bots: ${store.error}` : "This bot is no longer on the team."}
             </p>
           )}
@@ -257,9 +267,10 @@ function BotRoleMemoryPage({ botId }: { botId: string }) {
  * One bot on the team. Its line says only what sets it apart: a place that is not this computer, an access level that
  * is not the full one, a lead that is not you. A paused bot keeps its Resume in sight; the rest is in the row's menu.
  */
-function BotRow({ bot, bots, automations, orgs, unreadable, spendToday, asking, trouble, onError }: {
+function BotRow({ bot, bots, botSessions, automations, orgs, unreadable, spendToday, asking, trouble, onError }: {
   bot: Bot;
   bots: Bot[];
+  botSessions: readonly SessionEntry[];
   automations: readonly Automation[];
   orgs: readonly { id: string; name: string }[];
   unreadable: number;
@@ -268,13 +279,13 @@ function BotRow({ bot, bots, automations, orgs, unreadable, spendToday, asking, 
   trouble: string | null;
   onError: (error: string | null) => void;
 }) {
+  useMinute();
   const [busy, setBusy] = useState(false);
   const held = usePauseHeld();
-  const sessions = useSessionStore().sessions;
-  const doing = bot.paused ? null : botDoing(sessions, bot.id);
+  const doing = useMemo(() => (bot.paused ? null : botDoing(botSessions, bot.id)), [bot.paused, botSessions, bot.id]);
   const placeName = usePlaceName(bot.runsOn);
   const duties = useMemo(() => dutiesOf(automations, bot.id), [automations, bot.id]);
-  const lastActive = useMemo(() => botLastActive(sessions, duties, bot.id), [sessions, duties, bot.id]);
+  const lastActive = useMemo(() => botLastActive(botSessions, duties, bot.id), [botSessions, duties, bot.id]);
   const holding = bot.paused ? heldLine(bot, held) : "";
   const sameNameAsRole = bot.name.trim().toLowerCase() === bot.roleTitle.trim().toLowerCase();
   const role = [sameNameAsRole ? "" : bot.roleTitle, bot.access === "full" ? "" : accessLabel(bot.access)].filter(Boolean).join(" · ");

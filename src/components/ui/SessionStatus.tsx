@@ -36,12 +36,25 @@ export function StatusMarkIcon({ status, className, decorative = false }: { stat
  */
 export function StatusBadge({ status, className, detail = false }: { status: StatusDescription; className?: string; detail?: boolean }) {
   const Icon = icons[status.icon] ?? Circle;
-  return <span title={statusTooltip(status)} data-session-status={status.id} data-status-label={status.label} data-testid={`status-${status.label.toLowerCase().replaceAll(" ", "-")}`} className={cn("inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground", className)}>
+  return <span title={statusTooltip(status)} data-session-status={status.id} data-status-label={status.label} data-testid={`status-${status.label.toLowerCase().replaceAll(" ", "-")}`} className={cn("inline-flex min-w-0 items-center gap-1.5 text-support text-muted-foreground", className)}>
     {status.icon === "working"
       ? <WorkingIndicator decorative className={STATUS_COLORS[status.color]} />
       : <Icon aria-hidden className={cn("size-3.5 shrink-0", STATUS_COLORS[status.color])} />}
     <span className="truncate">{statusText(status)}{detail && status.detail !== status.label && <span data-status-detail className="text-faint"> — {status.detail}</span>}</span>
   </span>;
+}
+
+/** States that share a label with a permission request or a plain "Needs you": what each one wants. */
+const WANTS: Record<string, string> = {
+  needs_answer: "Question",
+  review_plan: "Plan to read",
+  setup_failed: "Setup failed",
+  merge_conflict: "Merge conflict",
+};
+
+/** A row's state in words, for a screen reader and the hover card: a question is not called an approval there. */
+export function rowStatusText(status: StatusDescription): string {
+  return statusText({ label: WANTS[status.id] ?? status.label, pr: status.pr });
 }
 
 /** Full label for one session, or a collapsed row's sessions. */

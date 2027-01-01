@@ -272,7 +272,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
         data-tauri-drag-region="deep"
       >
         <h1 className="min-w-0 flex-1 truncate font-medium">{title}</h1>
-        <span className="text-xs text-muted-foreground">
+        <span className="text-support text-muted-foreground">
           {status?.you?.role === "viewer" ? "Read only" : status?.you ? "Can drive" : "Joining"}
         </span>
         <Button variant="outline" onClick={leave}>
@@ -281,7 +281,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
         <WindowControls />
       </header>
       {error && (
-        <p role="alert" className="px-5 py-2 text-sm text-destructive">
+        <p role="alert" className="px-5 py-2 text-body text-destructive">
           {error}
         </p>
       )}
@@ -291,7 +291,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
           <Button onClick={() => void signIn()}>Sign in and join</Button>
         </div>
       ) : !status?.admitted ? (
-        <div className="m-auto text-sm text-muted-foreground">
+        <div className="m-auto text-body text-muted-foreground">
           {closed
             ? "Your access to this session ended."
             : status
@@ -320,7 +320,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
               {terminal ? "Chat" : "Terminal"}
             </Button>
           </nav>
-          <div className="flex shrink-0 flex-wrap gap-3 px-4 py-2 text-xs">
+          <div className="flex shrink-0 flex-wrap gap-3 px-4 py-2 text-body">
             {status.state?.people.map((p) => (
               <span key={p.person.userId}>
                 {p.person.displayName}
@@ -362,7 +362,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
                   aria-label="Prompt to agent"
                   {...textProps}
                   disabled={!canDrive || sending}
-                  className="tx-field min-h-20 w-full resize-y rounded-composer bg-composer p-3 text-sm outline-none placeholder:text-placeholder"
+                  className="tx-field min-h-20 w-full resize-y rounded-composer bg-composer p-3 text-body outline-none placeholder:text-placeholder"
                   placeholder={
                     anotherDrives
                       ? `${lease?.holder.displayName} is driving this tab`
@@ -419,17 +419,17 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
                 {status.state?.queue
                   .filter((q) => q.tabId === tabId)
                   .map((q, i) => (
-                    <p className="text-xs text-muted-foreground" key={i}>
+                    <p className="text-support text-muted-foreground" key={i}>
                       Queued · {q.author.displayName}: {q.text}
                     </p>
                   ))}
               </form>
             </div>
             <aside className="flex w-64 shrink-0 flex-col border-l border-hairline p-3">
-              <h2 className="mb-3 text-sm font-medium">Notes to people</h2>
+              <h2 className="mb-3 text-body font-medium">Notes to people</h2>
               <div className="min-h-0 flex-1 overflow-y-auto space-y-3">
                 {status.state?.notes.map((n) => (
-                  <p key={n.id} className="whitespace-pre-wrap text-xs">
+                  <p key={n.id} className="whitespace-pre-wrap text-body">
                     <strong>{n.author.displayName}</strong>
                     <br />
                     {n.text}
@@ -450,7 +450,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
                   {...textProps}
                   value={note}
                   onChange={(event) => setNote(event.target.value)}
-                  className="tx-field w-full rounded-[10px] bg-transparent p-2 text-sm outline-none placeholder:text-faint"
+                  className="tx-field w-full rounded-lg bg-transparent p-2 text-body outline-none placeholder:text-faint"
                 />
                 <Button size="sm" disabled={!note.trim()} type="submit">
                   Post note

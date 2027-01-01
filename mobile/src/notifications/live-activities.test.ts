@@ -180,10 +180,10 @@ describe("PRO-628 state mapping & Superdesign 28.01-28.03 alignment", () => {
     expect(shortChipForStatus("waiting_for_approval", "nothing")).toBe("Active");
     expect(shortChipForStatus("completed", "nothing")).toBe("Done");
 
-    expect(accentColorForStatus("running")).toBe("#5b8def");
-    expect(accentColorForStatus("waiting_for_approval")).toBe("#d6a744");
-    expect(accentColorForStatus("waiting_for_input")).toBe("#d6a744");
-    expect(accentColorForStatus("completed")).toBe("#55b979");
+    expect(accentColorForStatus("running")).toBe("#7db0ff");
+    expect(accentColorForStatus("waiting_for_approval")).toBe("#f2b95a");
+    expect(accentColorForStatus("waiting_for_input")).toBe("#f2b95a");
+    expect(accentColorForStatus("completed")).toBe("#62d991");
     expect(accentColorForStatus("waiting_for_approval", "nothing")).toBe("#a0a0a6");
   });
 
@@ -192,6 +192,7 @@ describe("PRO-628 state mapping & Superdesign 28.01-28.03 alignment", () => {
       mapSessionSummaryToLiveState(
         makeSessionSummary({
           rowStatus: { tabs: [{ status: "waiting", activity: "needs_permission" }] },
+          tabs: [{ id: "tab-1", harness: "claude", status: "waiting" }],
         }),
       ),
     ).toBe("needs_approval");
@@ -200,6 +201,7 @@ describe("PRO-628 state mapping & Superdesign 28.01-28.03 alignment", () => {
       mapSessionSummaryToLiveState(
         makeSessionSummary({
           rowStatus: { tabs: [{ status: "waiting", activity: "review_plan" }] },
+          tabs: [{ id: "tab-1", harness: "claude", status: "waiting" }],
         }),
       ),
     ).toBe("needs_approval");
@@ -208,6 +210,7 @@ describe("PRO-628 state mapping & Superdesign 28.01-28.03 alignment", () => {
       mapSessionSummaryToLiveState(
         makeSessionSummary({
           rowStatus: { tabs: [{ status: "waiting", activity: "needs_answer" }] },
+          tabs: [{ id: "tab-1", harness: "claude", status: "waiting" }],
         }),
       ),
     ).toBe("needs_answer");

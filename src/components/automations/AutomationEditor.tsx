@@ -958,7 +958,7 @@ export function AutomationEditor({
   if (!open) return null;
 
   const canvasBody = (
-    <div className={cn("mx-auto w-full", presentation === "inline" ? "max-w-4xl px-4 @min-[640px]/page:px-8" : "max-w-3xl")}>
+    <div className={cn("mx-auto w-full", presentation === "inline" ? "max-w-4xl px-4 min-[900px]:px-6" : "max-w-3xl")}>
       {/* Row 1: Borderless large inline Title + amber Required pill + Cancel/Create actions */}
       <div className="flex min-h-9 flex-wrap items-center justify-between gap-3">
         <div className="flex min-h-9 min-w-[min(100%,14rem)] flex-1 flex-wrap items-center gap-2.5">
@@ -976,16 +976,16 @@ export function AutomationEditor({
             }}
             placeholder="Untitled"
             className={cn(
-              "bg-transparent text-2xl font-semibold tracking-tight text-foreground placeholder:text-placeholder outline-none",
+              "bg-transparent text-title text-foreground placeholder:text-placeholder outline-none",
               input.name.trim() ? "min-w-0 flex-1" : "w-24 shrink-0",
             )}
           />
           {!input.name.trim() && <RequiredPill testId="name-required-pill" />}
           {isDirty && (
-            <span className="shrink-0 text-xs text-faint">Not saved yet</span>
+            <span className="shrink-0 text-support text-faint">Not saved yet</span>
           )}
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap justify-end items-center gap-2">
           <Button type="button" variant="secondary" size="default" onClick={() => void requestClose()}>
             Cancel
           </Button>
@@ -1009,7 +1009,7 @@ export function AutomationEditor({
       </div>
 
       {error && (
-        <div role="alert" data-testid="automation-editor-error" data-tone="failed" className="tx-notice mt-3 flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-xs text-destructive">
+        <div role="alert" data-testid="automation-editor-error" data-tone="failed" className="tx-notice mt-3 flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-body text-destructive">
           <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 break-words">{error}</span>
         </div>
@@ -1019,20 +1019,20 @@ export function AutomationEditor({
       <section className="mt-6" aria-label="Instructions">
         <div className="mb-2 flex min-h-5 flex-wrap items-center justify-between gap-2">
           <div className="flex min-h-5 items-center gap-2">
-            <label htmlFor={promptId} className="text-sm font-medium text-foreground">
+            <label htmlFor={promptId} className="text-body font-medium text-foreground">
               What it does
             </label>
             {!input.prompt.trim() && <RequiredPill testId="prompt-required-pill" />}
           </div>
           {triggerKind !== "schedule" && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-faint">
+            <div className="flex flex-wrap items-center gap-1.5 text-support text-faint">
               <span>Insert:</span>
               {PROMPT_TOKENS[triggerKind].map((token) => (
                 <button
                   key={token}
                   type="button"
                   onClick={() => insertPromptToken(token)}
-                  className="tx-control tx-pressable rounded-[8px] px-2 py-0.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45"
+                  className="tx-control tx-pressable rounded-md px-2 py-0.5 font-mono text-code text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45"
                 >
                   {token}
                 </button>
@@ -1051,14 +1051,14 @@ export function AutomationEditor({
           onChange={(event) => patch({ prompt: event.target.value })}
           rows={6}
           placeholder="What should the agent do on each run? For example: summarize new bugs assigned to me and anything that changed overnight."
-          className="tx-field block w-full min-w-0 resize-y rounded-2xl bg-transparent px-4 py-3 text-sm leading-relaxed text-foreground outline-none placeholder:text-faint"
+          className="tx-field block w-full min-w-0 resize-y rounded-2xl bg-transparent px-4 py-3 text-body leading-relaxed text-foreground outline-none placeholder:text-faint"
         />
         {touched.prompt && !input.prompt.trim() && (
-          <span className="mt-1 block text-xs text-destructive">Write what the agent should do.</span>
+          <span className="mt-1 block text-body text-destructive">Write what the agent should do.</span>
         )}
         {!automation && !duplicateFrom && !prefill && !input.prompt.trim() && (
           <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="automation-starter-templates">
-            <span className="text-xs text-muted-foreground">Start from</span>
+            <span className="text-support text-muted-foreground">Start from</span>
             {STARTER_TEMPLATES.map((template) => (
               <Button
                 key={template.id}
@@ -1080,8 +1080,8 @@ export function AutomationEditor({
       {/* Section: Trigger card */}
       <section className="mt-7" aria-label="Trigger">
         <div className="mb-2 flex items-center justify-between gap-2">
-          <h2 className="text-sm font-medium text-foreground">When it starts</h2>
-          {schedulePreview && <span className="text-xs text-muted-foreground">{schedulePreview}</span>}
+          <h2 className="text-body font-medium text-foreground">When it starts</h2>
+          {schedulePreview && <span className="text-support text-muted-foreground">{schedulePreview}</span>}
         </div>
         <div className="flex flex-col gap-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1113,7 +1113,7 @@ export function AutomationEditor({
                   />
                 </label>
                 {input.issueTrigger.repo.trim().length > 0 && !isValidGithubRepo(input.issueTrigger.repo) && (
-                  <span className="text-xs font-normal text-destructive">Enter repository as owner/name.</span>
+                  <span className="text-body font-normal text-destructive">Enter repository as owner/name.</span>
                 )}
               </div>
               <label className={AUTOMATION_LABEL}>
@@ -1149,7 +1149,7 @@ export function AutomationEditor({
                 <div className="mt-1 font-medium text-foreground">Every matching issue starts without asking, whoever opened it. Match on a label only people you trust can add.</div>
               </div>
               <div className="col-span-2 max-w-xl py-1">
-                <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-xs text-muted-foreground">
+                <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-support text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5 font-medium">
                     {previewing && <ProcessingMark tone="current" decorative className="size-3" />}
                     {!here ? `${place.name} looks for them itself; they are not listed here.` : previewing ? "Checking matches…" : `${preview.length} matching issue${preview.length === 1 ? "" : "s"}`}
@@ -1170,7 +1170,7 @@ export function AutomationEditor({
                 <Switch checked={input.issueTrigger.runOnExisting} onCheckedChange={(runOnExisting) => patchIssueTrigger({ runOnExisting })} />
               </label>
               <div className={AUTOMATION_SECTION_TITLE}>Report back</div>
-              <p className="col-span-2 text-xs text-faint">
+              <p className="col-span-2 text-support text-faint">
                 {automates(pipelineLaunch.value) ? "Sent when Autopilot has merged the pull request, or when it was closed without a merge." : "Sent when the agent's first turn ends."} A ticket whose run failed starts again only once somebody changes it.
               </p>
               <Checkbox
@@ -1212,7 +1212,7 @@ export function AutomationEditor({
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-2 text-support text-muted-foreground">
                 <OnyxSelect
                   aria-label="Repeats"
                   variant="pill"
@@ -1251,7 +1251,7 @@ export function AutomationEditor({
                         }
                       }}
                       placeholder="YYYY-MM-DD"
-                      className="tx-field h-8 w-28 rounded-[10px] bg-transparent px-3 font-mono text-xs text-foreground outline-none placeholder:text-faint aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60"
+                      className="tx-field h-8 w-28 rounded-lg bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60"
                     />
                     <span>at</span>
                     <OnyxTimePicker
@@ -1319,7 +1319,7 @@ export function AutomationEditor({
                       max={59}
                       value={Number.isFinite(input.schedule.minute) ? (input.schedule.minute ?? 0) : 0}
                       onChange={(minute) => patchSchedule({ minute })}
-                      className="h-8 w-20 rounded-xl text-xs"
+                      className="h-8 w-20 rounded-xl text-body"
                     />
                   </>
                 )}
@@ -1357,15 +1357,15 @@ export function AutomationEditor({
                 />
               </div>
               {cadenceChoice === "once" && !onceDateValid && (
-                <span className="text-xs font-normal text-destructive">Enter a valid calendar date as YYYY-MM-DD (e.g. 2026-12-15).</span>
+                <span className="text-body font-normal text-destructive">Enter a valid calendar date as YYYY-MM-DD (e.g. 2026-12-15).</span>
               )}
               {cadenceChoice === "once" && onceDateValid && oncePast && (
-                <span className="text-xs font-normal text-destructive" data-testid="automation-once-past">
+                <span className="text-body font-normal text-destructive" data-testid="automation-once-past">
                   This date and time have already passed. Pick a new one to run it again.
                 </span>
               )}
               {cadenceChoice === "once" && onceDateValid && !oncePast && (
-                <span className="text-xs text-faint">Runs once at this time, then disables itself automatically.</span>
+                <span className="text-support text-faint">Runs once at this time, then disables itself automatically.</span>
               )}
 
               {cadenceChoice === "cron" && (
@@ -1381,12 +1381,12 @@ export function AutomationEditor({
                     />
                   </label>
                   {!cronValid ? (
-                    <span className="text-xs font-normal text-destructive">
+                    <span className="text-body font-normal text-destructive">
                       Enter 5 space-separated fields: minute (0–59), hour (0–23), day (1–31), month (1–12 or JAN–DEC), weekday (1–7 with Sunday = 1, or SUN–SAT).
                     </span>
                   ) : (
                     cronWeekdays && (
-                      <span className="text-xs font-normal text-faint">
+                      <span className="text-support font-normal text-faint">
                         Runs only on {cronWeekdays}. Weekday numbers count from Sunday = 1 to Saturday = 7.
                       </span>
                     )
@@ -1394,7 +1394,7 @@ export function AutomationEditor({
                 </div>
               )}
               {!timezoneValid && (
-                <span className="text-xs font-normal text-destructive">Choose a valid IANA timezone (e.g. UTC or America/New_York).</span>
+                <span className="text-body font-normal text-destructive">Choose a valid IANA timezone (e.g. UTC or America/New_York).</span>
               )}
             </div>
           )}
@@ -1403,7 +1403,7 @@ export function AutomationEditor({
 
       {/* Where it runs and with what: settled for most, so it comes after what and when. */}
       <section className="mt-7" aria-label="Where and with what">
-        <h2 className="text-sm font-medium text-foreground">Where and with what</h2>
+        <h2 className="text-body font-medium text-foreground">Where and with what</h2>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <OnyxSelect
           aria-label="Runs on"
@@ -1476,7 +1476,7 @@ export function AutomationEditor({
       )}
 
       {/* Calm contextual helper line */}
-      <p className="mt-2.5 text-xs text-faint">
+      <p className="mt-2.5 text-support text-faint">
         {polled
           ? `Uses the files and tools on ${place.inSentence}. Each matching ${input.eventTrigger?.source.kind === "githubPullRequest" ? "pull request" : "issue"} gets its own worktree and session.`
           : `Uses the files and tools on ${place.inSentence}.`}{" "}
@@ -1484,7 +1484,7 @@ export function AutomationEditor({
       </p>
 
       {!polled && input.workspace === "session" && sessions.length === 0 && (
-        <p className="mt-1.5 text-xs text-muted-foreground">
+        <p className="mt-1.5 text-support text-muted-foreground">
           No active sessions in this project yet. Start a session first or switch to a new worktree.
         </p>
       )}
@@ -1495,7 +1495,7 @@ export function AutomationEditor({
         </div>
       )}
       {input.mode === BYPASS_MODE && (
-        <div role="note" aria-label="Full access warning" className="mt-2 flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
+        <div role="note" aria-label="Full access warning" className="mt-2 flex items-start gap-1.5 text-support leading-relaxed text-muted-foreground">
           <CircleAlert aria-hidden className="mt-0.5 size-3 shrink-0 text-warning" />
           <span>
             <span className="font-medium text-foreground">Runs in {modeLabel(BYPASS_MODE)}.</span> {bypassEffect(input.harness).effect} Unattended runs never pause for approval; pick another mode above if this automation should ask.
@@ -1508,7 +1508,7 @@ export function AutomationEditor({
       {!polled && isGit && (canOpenTickets || input.tickets) && (
         <section className="mt-6" aria-label="Tickets">
           <div className="flex flex-col gap-3.5">
-            <label className="flex items-center justify-between gap-3 text-xs">
+            <label className="flex items-center justify-between gap-3 text-body">
               <span className="min-w-0">
                 <span className="block font-medium text-foreground">Open tickets for what it finds</span>
                 <span className="text-faint">The agent proposes, and TerminalX opens them. It changes no code, and is told which tickets are there already.</span>
@@ -1539,7 +1539,7 @@ export function AutomationEditor({
                   Open at once, at most
                   <BoundedNumberInput min={1} max={10} value={input.tickets.maxOpen} onChange={(maxOpen) => patch({ tickets: { ...input.tickets!, maxOpen } })} />
                 </label>
-                <p className="col-span-2 text-xs text-faint">The first label counts them. While that many are open, a run ends before an agent starts.</p>
+                <p className="col-span-2 text-support text-faint">The first label counts them. While that many are open, a run ends before an agent starts.</p>
                 {ticketTaker && (
                   <div role="note" className={AUTOMATION_WARNING_NOTE}>
                     “{ticketTaker.name}” starts on these tickets by itself, so an agent works on them before anybody has read them.{ticketTaker.pipeline?.autoMerge ? " What passes the review is merged without anybody having asked for it." : ""}
@@ -1556,14 +1556,14 @@ export function AutomationEditor({
         open={moreOpen}
         onToggle={(event) => setMoreOpen(event.currentTarget.open)}
         data-testid="automation-more-options"
-        className="mt-7 border-t border-hairline pt-4 text-xs"
+        className="mt-7 border-t border-hairline pt-4 text-body"
       >
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
           <span className="inline-flex items-center gap-1.5">
             {moreOpen ? <ChevronDown className="size-3.5 text-faint" /> : <ChevronRight className="size-3.5 text-faint" />}
             More options
           </span>
-          <span className="truncate text-xs font-normal text-faint">
+          <span className="truncate text-support font-normal text-faint">
             {[
               input.precheck ? "first check" : null,
               input.runTimeoutMinutes != null ? `timeout: ${input.runTimeoutMinutes}m` : null,
@@ -1579,7 +1579,7 @@ export function AutomationEditor({
             <PrecheckSection input={input} onChange={(precheck) => patch({ precheck })} elsewhere={here ? undefined : place.name} />
 
             {input.reuseSession ? (
-              <div className="col-span-2 text-xs text-muted-foreground">
+              <div className="col-span-2 text-support text-muted-foreground">
                 Every run goes on in the one session, so there is nothing to archive.
               </div>
             ) : (
@@ -1634,11 +1634,11 @@ export function AutomationEditor({
                       }
                     }}
                     placeholder="YYYY-MM-DD HH:MM"
-                    className={`${AUTOMATION_INPUT} font-mono text-xs`}
+                    className={`${AUTOMATION_INPUT} font-mono text-code`}
                   />
                 </label>
                 {!dtstartValid && (
-                  <span className="text-xs font-normal text-destructive">Choose a valid start date and time (e.g. 2026-12-05 09:00).</span>
+                  <span className="text-body font-normal text-destructive">Choose a valid start date and time (e.g. 2026-12-05 09:00).</span>
                 )}
               </div>
             )}
@@ -1675,10 +1675,10 @@ export function AutomationEditor({
                   />
                 </label>
                 {!timeoutValid ? (
-                  <span className="text-xs font-normal text-destructive">Enter a whole number from 1 to 1440 minutes, or leave blank for no limit.</span>
+                  <span className="text-body font-normal text-destructive">Enter a whole number from 1 to 1440 minutes, or leave blank for no limit.</span>
                 ) : (
-                  <span className="text-xs text-faint" data-testid="automation-run-timeout-hint">
-                    Stop a run this many minutes after it starts (1–1440), including time waiting for your answer. Leave blank for no limit.
+                  <span className="text-support text-faint" data-testid="automation-run-timeout-hint">
+                    Stop a run once it has worked this many minutes (1–1440). The time it waits for your answer does not count. Leave blank for no limit.
                   </span>
                 )}
               </div>
@@ -1694,7 +1694,7 @@ export function AutomationEditor({
                       placeholder="Default branch (HEAD)"
                     />
                   </label>
-                  <span className="text-xs text-faint">Git ref new run worktrees branch from.</span>
+                  <span className="text-support text-faint">Git ref new run worktrees branch from.</span>
                 </div>
               )}
 
@@ -1709,7 +1709,7 @@ export function AutomationEditor({
                       onChange={(missedRunGraceMinutes) => patch({ missedRunGraceMinutes })}
                     />
                   </label>
-                  <span className="text-xs text-faint">Run late if the app reopens within this window; older missed runs are skipped.</span>
+                  <span className="text-support text-faint">Run late if the app reopens within this window; older missed runs are skipped.</span>
                 </div>
               )}
             </div>
@@ -1718,7 +1718,7 @@ export function AutomationEditor({
       </details>
 
       {input.harness && (
-        <div className="mt-4 flex items-center justify-between gap-2 text-xs text-faint">
+        <div className="mt-4 flex items-center justify-between gap-2 text-support text-faint">
           <span className="inline-flex items-center gap-1.5">
             <AgentMark id={input.harness} className="size-3.5" decorative />
             Runs use a real {place.harnesses.find((harness) => harness.id === input.harness)?.name ?? "agent"} session.
@@ -1791,7 +1791,7 @@ export function AutomationEditor({
         <div className="automation-workspace flex min-h-0 flex-1 flex-col">
         <header className="flex shrink-0 items-center justify-between gap-3 px-6 py-3.5">
           <div className="min-w-0 flex-1">
-            <DialogTitle className="truncate text-sm font-semibold tracking-tight text-foreground">
+            <DialogTitle className="truncate text-heading tracking-tight text-foreground">
               {automation ? "Edit automation" : duplicateFrom ? "Duplicate automation" : "New automation"}
             </DialogTitle>
             <DialogDescription className="sr-only">

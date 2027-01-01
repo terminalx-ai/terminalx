@@ -42,6 +42,58 @@ fn stop_delivers_one_held_follow_up_per_finished_turn_in_tray_order() {
 }
 
 #[test]
+fn an_automation_that_goes_on_in_a_session_waits_in_its_queue_and_is_sent_after_the_turn() {
+    use crate::automations::{dispatch, mark_running_from_hook, Automation, AutomationRunStatus, AutomationTrigger, RuntimeHost};
+    use crate::store::automations as saved;
+
+    let rig = started();
+    let host = RuntimeHost { sink: Arc::new(crate::sink::BroadcastSink::new(16)), sessions: rig.manager.clone() };
+    let automation: Automation = serde_json::from_value(json!({
+        "id": "auto-1", "name": "Issues", "enabled": true, "projectPath": rig.checkout, "harness": "claude", "prompt": "Look at the issues.",
+        "workspace": "session", "sessionId": SESSION, "reuseSession": true,
+        "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0, "timezone": "UTC", "dtstart": "2026-09-01T09:00:00Z" },
+        "nextRunAt": "2099-01-01T09:00:00Z", "created": "2026-09-01T00:00:00Z", "modified": "2026-09-01T00:00:00Z",
+    })).unwrap();
+    saved::save(&[automation]).unwrap();
+    let sessions = index::load().unwrap().len();
+
+    let run = dispatch(&host, "auto-1", AutomationTrigger::Manual, None).unwrap();
+    assert_eq!((run.status, run.error), (AutomationRunStatus::Pending, None));
+    assert_eq!(index::load().unwrap().len(), sessions, "it made no session of its own");
+    assert_eq!(queue(&rig).items.iter().map(|item| (item.text.as_str(), item.by_person)).collect::<Vec<_>>(), [("Look at the issues.", false)]);
+    assert!(!rig.typed().contains("Look at the issues."), "never into the turn there is");
+
+    hook(&rig, "Stop", json!({}));
+    prompt(&rig, "Look at the issues.");
+    rig.wait("the message out of the queue", || queue(&rig).items.is_empty() && queue(&rig).sending.is_none());
+    // The rig observes nothing, so what the hook tells is told here.
+    mark_running_from_hook(&host, SESSION, TAB);
+    assert_eq!(saved::list_runs("auto-1").unwrap()[0].status, AutomationRunStatus::Running);
+}
+
+#[test]
+fn what_no_person_sent_never_goes_ahead_of_what_waits() {
+    let rig = started();
+    enqueue(&rig, "the person's");
+    change(&rig, Change::Pause { paused: true });
+    hook(&rig, "Stop", json!({}));
+    assert!(!rig.rt().lock().unwrap().turn_open_for_prompts());
+    let by_the_clock = Change::Enqueue { text: "by the clock".into(), images: Vec::new(), files: Vec::new(), send_now: false };
+    let outcome = rig.manager.change_held_by(SESSION, TAB, by_the_clock, false).unwrap();
+    assert!(outcome.queued);
+    assert_eq!(queue(&rig).items.iter().map(|item| (item.text.as_str(), item.by_person)).collect::<Vec<_>>(), [("the person's", true), ("by the clock", false)]);
+    assert!(queue(&rig).paused);
+    assert!(!rig.typed().contains("by the clock"));
+
+    change(&rig, Change::Pause { paused: false });
+    prompt(&rig, "the person's");
+    assert!(!rig.typed().contains("by the clock"));
+    hook(&rig, "Stop", json!({}));
+    prompt(&rig, "by the clock");
+    rig.wait("both went out", || queue(&rig).items.is_empty() && queue(&rig).sending.is_none());
+}
+
+#[test]
 fn structured_stdio_completion_releases_one_held_follow_up_in_order() {
     use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
 
@@ -66,6 +118,70 @@ fn structured_stdio_completion_releases_one_held_follow_up_in_order() {
     rig.wait("first held message consumed", || queue(&rig).items.len() == 1);
     assert_eq!(queue(&rig).items[0].text, "second held");
     assert!(!rig.typed().contains("second held"));
+}
+
+#[test]
+fn a_message_the_structured_agent_did_not_take_is_marked_as_not_sent() {
+    let rig = started();
+    let rt_arc = rig.rt();
+    for steered in [false, true] {
+        let seq = {
+            let mut rt = rt_arc.lock().unwrap();
+            rt.open_turn();
+            let message = Payload::UserMessage { text: "go on".into(), author: None, bot: None, images: Vec::new(), queued: steered, files: Vec::new(), baseline: None, cwd: None };
+            let seq = rig.manager.publish(&mut rt, message, None).seq;
+            rig.manager.structured_prompt_undelivered(&mut rt, seq, steered, false);
+            // The turn it was to start is over; one it was sent into goes on.
+            assert_eq!(rt.turn_open, steered);
+            seq
+        };
+        let events = rig.manager.load_events(SESSION, TAB).unwrap();
+        assert!(events.iter().any(|event| matches!(event.payload, Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } if prompt_seq == seq)));
+    }
+}
+
+#[test]
+fn a_held_follow_up_the_structured_agent_did_not_take_is_sent_again_from_the_queue_alone() {
+    let rig = started();
+    enqueue(&rig, "next");
+    let rt_arc = rig.rt();
+    let mut rt = rt_arc.lock().unwrap();
+    rt.held_queue.sending = Some(rt.held_queue.items[0].id.clone());
+    let mut undelivered = || {
+        let message = Payload::UserMessage { text: "next".into(), author: None, bot: None, images: Vec::new(), queued: false, files: Vec::new(), baseline: None, cwd: None };
+        let seq = rig.manager.publish(&mut rt, message, None).seq;
+        rig.manager.structured_prompt_undelivered(&mut rt, seq, false, false);
+        assert_eq!(rt.held_queue.items[0].replaces, Some(seq));
+        seq
+    };
+    let first = undelivered();
+    let second = undelivered();
+    drop(rt);
+    // Tried twice, it is one message in the chat.
+    let events = rig.manager.load_events(SESSION, TAB).unwrap();
+    assert!(events.iter().any(|event| matches!(event.payload, Payload::PromptJoined { prompt_seq, into_seq } if prompt_seq == first && into_seq == second)));
+}
+
+#[test]
+fn the_newest_history_page_has_the_held_follow_ups_when_their_last_change_is_older() {
+    let rig = started();
+    enqueue(&rig, "then update the docs");
+    {
+        let rt_arc = rig.rt();
+        let mut rt = rt_arc.lock().unwrap();
+        for step in 0..=crate::session::DEFAULT_TAIL_MAX_EVENTS {
+            rig.manager.publish(&mut rt, Payload::AssistantText { block: None, text: format!("step {step}") }, None);
+        }
+    }
+    let page = rig.manager.load_events_tail(SESSION, TAB, None, None, true).unwrap();
+    assert!(page.has_more_older);
+    assert!(!page.events.iter().any(|event| matches!(event.payload, Payload::HeldQueue { .. })));
+    let snapshot = page.held.expect("the newest page has the queue");
+    assert_eq!(snapshot.held.items.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), ["then update the docs"]);
+    assert!(snapshot.seq >= page.events.last().unwrap().seq);
+    // An older page is about the past.
+    let older = rig.manager.load_events_tail(SESSION, TAB, page.oldest_seq, None, true).unwrap();
+    assert!(older.held.is_none());
 }
 
 #[test]
@@ -490,4 +606,264 @@ fn a_claimed_follow_up_with_files_is_matched_on_its_files_too() {
     assert_eq!(Queue::replay(&rig.manager.load_events(SESSION, TAB).unwrap()).items.len(), 1, "a message without the files is another send");
     rig.manager.publish(&mut rig.rt().lock().unwrap(), message(vec![file]), None);
     assert!(Queue::replay(&rig.manager.load_events(SESSION, TAB).unwrap()).items.is_empty(), "the delivery with its files consumes it");
+}
+
+/// The agent's turn is refused by its limit, which resets in three hours. Returns when the chat goes on.
+fn meets_its_limit(rig: &Rig) -> i64 {
+    let timers = rig.manager.auto_resume();
+    let entry = timers.arm(crate::session_recovery::ArmAutoResumeRequest {
+        session_id: SESSION.into(), tab_id: TAB.into(), resets_at_ms: chrono::Utc::now().timestamp_millis() + 3 * 60 * 60 * 1000,
+        window: None, is_swarm_worker: false, swarm_id: None, worker_name: None,
+    }).unwrap();
+    let rt_arc = rig.rt();
+    let mut rt = rt_arc.lock().unwrap();
+    rt.turn_open = false;
+    rig.manager.needs_recovery(&mut rt, RecoveryKind::UsageLimit, crate::recovery_log::Source::Limit);
+    entry.resume_at_ms
+}
+fn waits_until(rig: &Rig) -> Option<i64> { queue(rig).waits_for_limit.and_then(|wait| wait.until) }
+fn texts(rig: &Rig) -> Vec<String> { queue(rig).items.into_iter().map(|item| item.text).collect() }
+
+#[test]
+fn a_queue_at_a_limit_goes_out_in_order_after_the_chat_went_on() {
+    let rig = started();
+    for text in ["then the tests", "then the change log"] { enqueue(&rig, text); }
+    let until = meets_its_limit(&rig);
+    rig.wait("the queue waits", || waits_until(&rig) == Some(until));
+    assert!(!queue(&rig).paused);
+    assert_eq!(queue(&rig).error, None);
+    rig.manager.deliver_held(SESSION, TAB).unwrap();
+    assert!(!rig.typed().contains("then the tests"), "nothing goes out before the time");
+
+    assert_eq!(rig.manager.auto_resume().process_due(until - 1), 0);
+    assert_eq!(rig.manager.auto_resume().process_due(until), 1);
+    prompt(&rig, crate::session_recovery::AUTO_RESUME_PROMPT);
+    rig.wait("no time is shown any more", || queue(&rig).waits_for_limit.is_none());
+    assert!(!rig.typed().contains("then the tests"), "what was cut off comes first");
+    for (left, text) in [(1, "then the tests"), (0, "then the change log")] {
+        hook(&rig, "Stop", json!({}));
+        prompt(&rig, text);
+        rig.wait("one went out", || queue(&rig).items.len() == left && queue(&rig).sending.is_none());
+        assert_eq!(rig.said().iter().filter(|line| line.contains(text)).count(), 1);
+    }
+}
+
+#[test]
+fn a_message_written_during_a_limit_joins_the_queue_and_leaves_the_timer() {
+    let rig = started();
+    let until = meets_its_limit(&rig);
+    let sent = rig.manager.change_held(SESSION, TAB, Change::Enqueue { text: "write the notes".into(), images: Vec::new(), files: Vec::new(), send_now: false }).unwrap();
+    assert!(sent.queued);
+    assert_eq!((texts(&rig), waits_until(&rig)), (vec!["write the notes".to_string()], Some(until)));
+    assert!(rig.manager.auto_resume().get(SESSION, TAB).unwrap().status.is_pending());
+    assert!(!rig.typed().contains("write the notes"));
+
+    // Chosen by the person, it goes to the agent now.
+    change(&rig, Change::Enqueue { text: "on another model".into(), images: Vec::new(), files: Vec::new(), send_now: true });
+    prompt(&rig, "on another model");
+    assert!(!rig.manager.auto_resume().get(SESSION, TAB).unwrap().status.is_pending());
+    assert_eq!(texts(&rig), ["write the notes"]);
+}
+
+#[test]
+fn a_queue_held_by_the_person_does_not_go_with_the_limit() {
+    let rig = started();
+    enqueue(&rig, "held back");
+    change(&rig, Change::Pause { paused: true });
+    let before = queue(&rig);
+    meets_its_limit(&rig);
+    rig.manager.follow_limit_timer(SESSION, TAB).unwrap();
+    assert_eq!(queue(&rig), before);
+}
+
+#[test]
+fn taking_the_timer_away_holds_the_queue_too() {
+    let rig = started();
+    enqueue(&rig, "not tonight");
+    let until = meets_its_limit(&rig);
+    rig.wait("the queue waits", || waits_until(&rig) == Some(until));
+    rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+    rig.wait("the queue is held", || queue(&rig).paused);
+    assert_eq!((queue(&rig).waits_for_limit, texts(&rig)), (None, vec!["not tonight".to_string()]));
+    assert!(!rig.typed().contains("not tonight"));
+}
+
+#[test]
+fn a_snooze_keeps_the_queue_until_the_later_time() {
+    let (rig, until) = waiting("after the break");
+    let later = rig.manager.auto_resume().snooze(SESSION, TAB, None).unwrap().unwrap().resume_at_ms;
+    assert!(later > until);
+    rig.wait("the queue waits longer", || waits_until(&rig) == Some(later));
+    assert_eq!(rig.manager.auto_resume().process_due(until), 0);
+    rig.manager.deliver_held(SESSION, TAB).unwrap();
+    assert!(!rig.typed().contains("after the break"), "nothing goes out at the old time");
+
+    assert_eq!(rig.manager.auto_resume().process_due(later), 1);
+    prompt(&rig, crate::session_recovery::AUTO_RESUME_PROMPT);
+    rig.wait("no time is shown any more", || queue(&rig).waits_for_limit.is_none());
+    hook(&rig, "Stop", json!({}));
+    prompt(&rig, "after the break");
+    rig.wait("it went out", || queue(&rig).items.is_empty());
+    assert_eq!(rig.said().iter().filter(|line| line.contains("after the break")).count(), 1);
+}
+
+#[test]
+fn a_limit_without_a_known_time_promises_none() {
+    let rig = started();
+    enqueue(&rig, "some day");
+    {
+        let rt_arc = rig.rt();
+        let mut rt = rt_arc.lock().unwrap();
+        rt.turn_open = false;
+        rig.manager.needs_recovery(&mut rt, RecoveryKind::UsageLimit, crate::recovery_log::Source::Limit);
+    }
+    rig.wait("the queue is paused", || queue(&rig).paused);
+    assert_eq!(queue(&rig).waits_for_limit, Some(crate::session::held::LimitWait { until: None }));
+}
+
+#[test]
+fn a_queue_from_before_limits_were_noted_still_reads() {
+    let old: Queue = serde_json::from_value(json!({"items":[],"paused":true})).unwrap();
+    assert_eq!(old.waits_for_limit, None);
+    assert!(serde_json::to_value(&old).unwrap().get("waitsForLimit").is_none());
+}
+
+fn waiting(text: &str) -> (Rig, i64) {
+    let rig = started();
+    enqueue(&rig, text);
+    let until = meets_its_limit(&rig);
+    rig.wait("the queue waits", || waits_until(&rig) == Some(until));
+    (rig, until)
+}
+
+#[test]
+fn a_chat_over_pipes_waits_for_its_limit_too() {
+    use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
+    let rig = started();
+    enqueue(&rig, "then the tests");
+    let entry = rig.manager.auto_resume().arm(crate::session_recovery::ArmAutoResumeRequest {
+        session_id: SESSION.into(), tab_id: TAB.into(), resets_at_ms: chrono::Utc::now().timestamp_millis() + 60 * 60 * 1000,
+        window: None, is_swarm_worker: false, swarm_id: None, worker_name: None,
+    }).unwrap();
+    rig.manager.handle_structured_stdio_event(&rig.rt(), SESSION, TAB,
+        &StructuredEvent::TurnCompleted { turn_id: None, status: StructuredTurnStatus::Failed, final_text: Some("You've hit your usage limit.".into()), usage: None }, &Mutex::new(String::new()));
+    rig.wait("the queue waits", || waits_until(&rig) == Some(entry.resume_at_ms));
+    // Nothing in such a chat holds a message back but the queue itself.
+    rig.rt().lock().unwrap().recovery = None;
+    rig.manager.auto_resume().cancel(SESSION, TAB, "account_switched").unwrap();
+    rig.manager.follow_limit_timer(SESSION, TAB).unwrap();
+    rig.manager.deliver_held(SESSION, TAB).unwrap();
+    assert_eq!(texts(&rig), ["then the tests"]);
+    assert!(!rig.typed().contains("then the tests"), "the account has not changed yet");
+}
+
+#[test]
+fn a_change_of_account_lets_the_queue_go_only_once_it_is_through() {
+    let (rig, _) = waiting("on the other account");
+    let waited = rig.manager.queue_waits_for(SESSION, TAB);
+    rig.manager.auto_resume().cancel(SESSION, TAB, "account_switched").unwrap();
+    rig.manager.follow_limit_timer(SESSION, TAB).unwrap();
+    assert!(waits_until(&rig).is_some() && !rig.typed().contains("on the other account"));
+    rig.manager.queue_after_switch(SESSION, TAB, waited, true, true);
+    prompt(&rig, "on the other account");
+    rig.wait("it went out", || queue(&rig).items.is_empty());
+    assert_eq!(rig.said().iter().filter(|line| line.contains("on the other account")).count(), 1);
+}
+
+#[test]
+fn a_person_who_holds_or_stops_during_a_change_of_account_is_told_from_the_change_itself() {
+    let (rig, _) = waiting("stays held");
+    let word = || rig.manager.persons_word_on_queue(SESSION, TAB);
+    let before = word();
+    // As the change does it: the timer ends, and an agent that cannot restart in its terminal is stopped.
+    rig.manager.auto_resume().cancel(SESSION, TAB, "account_switched").unwrap();
+    rig.manager.follow_limit_timer(SESSION, TAB).unwrap();
+    rig.manager.stop_now(SESSION, TAB).unwrap();
+    assert_eq!(word(), before);
+    change(&rig, Change::Pause { paused: true });
+    assert_ne!(word(), before, "held");
+    let held = word();
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert_ne!(word(), held, "stopped");
+}
+
+#[test]
+fn a_change_of_account_that_failed_holds_the_queue() {
+    let (rig, _) = waiting("stays here");
+    let waited = rig.manager.queue_waits_for(SESSION, TAB);
+    // Refused before anything happened: the timer stands, and so does the time.
+    rig.manager.queue_after_switch(SESSION, TAB, waited, false, true);
+    assert_eq!(queue(&rig).waits_for_limit, waited);
+    rig.manager.auto_resume().cancel(SESSION, TAB, "account_switched").unwrap();
+    rig.manager.queue_after_switch(SESSION, TAB, waited, false, true);
+    assert!(queue(&rig).paused && waits_until(&rig).is_none());
+    assert_eq!(texts(&rig), ["stays here"]);
+}
+
+#[test]
+fn a_stop_holds_a_queue_that_waited_for_its_limit() {
+    let (rig, _) = waiting("not after a stop");
+    // As the stop leaves it for a moment: the timer is gone, the queue not yet paused.
+    rig.manager.auto_resume().on_session_stopped(SESSION, TAB);
+    rig.manager.follow_limit_timer(SESSION, TAB).unwrap();
+    assert!(queue(&rig).paused);
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert_eq!((queue(&rig).paused, queue(&rig).waits_for_limit, texts(&rig)), (true, None, vec!["not after a stop".to_string()]));
+    assert!(!rig.typed().contains("not after a stop"));
+}
+
+#[test]
+fn a_time_that_is_over_does_not_keep_the_queue() {
+    let (rig, until) = waiting("after the limit");
+    assert_eq!(rig.manager.auto_resume().process_due(until), 1);
+    prompt(&rig, crate::session_recovery::AUTO_RESUME_PROMPT);
+    rig.wait("the timer is done", || queue(&rig).waits_for_limit.is_none());
+    // A delivery that had read the timer before it fired.
+    rig.manager.queue_waits_until(&mut rig.rt().lock().unwrap(), until);
+    rig.manager.follow_limit_timer(SESSION, TAB).unwrap();
+    assert_eq!(queue(&rig).waits_for_limit, None);
+    hook(&rig, "Stop", json!({}));
+    prompt(&rig, "after the limit");
+    rig.wait("it went out", || queue(&rig).items.is_empty());
+}
+
+#[test]
+fn a_new_message_joins_a_queue_the_person_holds_at_the_limit() {
+    let (rig, _) = waiting("first");
+    change(&rig, Change::Pause { paused: true });
+    enqueue(&rig, "second");
+    assert_eq!((queue(&rig).paused, queue(&rig).waits_for_limit, texts(&rig)), (true, None, vec!["first".to_string(), "second".to_string()]));
+    assert!(rig.manager.auto_resume().get(SESSION, TAB).unwrap().status.is_pending(), "the chat itself still goes on");
+    assert!(!rig.typed().contains("second"));
+}
+
+#[test]
+fn a_queue_loaded_after_a_restart_names_no_time_and_stays() {
+    let (rig, _) = waiting("kept over a restart");
+    // Another start of the app: the tab is read from its log, and the timer waits for a person.
+    rig.manager.auto_resume().cancel(SESSION, TAB, "restart_requires_confirmation").unwrap();
+    rig.manager.tabs.lock().unwrap().remove(&key_of(SESSION, TAB));
+    let loaded = queue(&rig);
+    assert!(loaded.paused && loaded.error.is_some());
+    assert_eq!(loaded.waits_for_limit, Some(crate::session::held::LimitWait { until: None }));
+    assert_eq!(loaded.items[0].text, "kept over a restart");
+}
+
+#[test]
+fn a_restart_with_an_approved_secret_gives_it_once_and_a_stop_gives_it_up() {
+    let rig = started();
+    let given = || rig.manager.secret_handles().given_to_tab(SESSION, TAB).len();
+    rig.manager.approve_secret_for_test(SESSION, TAB, "first");
+    assert_eq!(given(), 0, "a running agent does not get it");
+    assert!(rig.manager.restart_with_approvals(SESSION, TAB).unwrap(), "it was started with it");
+    assert!(rig.manager.is_running(SESSION, TAB));
+    assert_eq!(given(), 1);
+    assert!(rig.manager.restart_with_approvals(SESSION, TAB).unwrap_err().to_string().contains("no longer there"));
+    assert!(rig.manager.is_running(SESSION, TAB), "nothing to give, so nothing is stopped");
+
+    rig.manager.approve_secret_for_test(SESSION, TAB, "second");
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert!(rig.manager.restart_with_approvals(SESSION, TAB).is_err());
+    assert!(!rig.manager.is_running(SESSION, TAB));
+    assert_eq!(given(), 1, "the second was never given");
 }

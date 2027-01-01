@@ -14,6 +14,7 @@ vi.mock("@/lib/mergedCleanup", () => ({
   useMergedStatus: () => mocks.status,
   holdMergedWorkspace: mocks.hold,
   mergedDue: () => "in 8 min",
+  isStaleNoPr: (s: { kind?: string; pr: { number: number } }) => s.kind === "staleNoPr" || s.pr.number === 0,
 }));
 vi.mock("@/lib/dialogs", () => ({ openWorkspaceDelete: mocks.remove, openWorkspaceRemove: mocks.settle }));
 vi.mock("@/lib/api", () => ({ api: { workspaceSize: mocks.size }, errorMessage: String }));

@@ -223,7 +223,7 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
   const nextFile = files?.find((file) => file.blobHash && !viewed.status(file).viewed);
 
   return <div tabIndex={-1} onKeyDown={onStackKeyDown} className="flex h-full min-h-0 flex-col outline-none" data-testid="review-stack">
-    <div className="flex h-10 shrink-0 items-center gap-2 px-3 text-xs" data-testid="review-stack-bar">
+    <div className="flex h-10 shrink-0 items-center gap-2 px-3 text-body" data-testid="review-stack-bar">
       {!!files?.length && <>
         <span className="font-medium text-foreground tabular-nums">{viewedCount} of {files.length} viewed</span>
         <span className="font-mono tabular-nums"><span className="text-add">+{files.reduce((sum, file) => sum + file.additions, 0)}</span> <span className="text-destructive">−{files.reduce((sum, file) => sum + file.deletions, 0)}</span></span>
@@ -234,11 +234,11 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
         <DiffViewOptionsMenu onRefresh={live && !refreshing ? () => void refresh() : undefined} />
       </span>
     </div>
-    {error && <div role="alert" className="shrink-0 px-3 py-2 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => void refresh()}>Retry</Button></div>}
+    {error && <div role="alert" className="shrink-0 px-3 py-2 text-body text-destructive">{error} <Button size="xs" variant="outline" onClick={() => void refresh()}>Retry</Button></div>}
     <div ref={scroller} className="min-h-0 flex-1 overflow-auto scrollbar-thin">
-      {!range ? <p className="p-4 text-sm text-muted-foreground">No snapshots are available for this turn. Choose All changes in the Changes panel to review the workspace.</p>
-        : files === null ? !error && <p role="status" className="tx-late p-4 text-sm text-muted-foreground">Loading changes…</p>
-        : !files.length ? <p className="p-4 text-sm text-muted-foreground">No changes in this scope.</p>
+      {!range ? <p className="p-4 text-body text-muted-foreground">No snapshots are available for this turn. Choose All changes in the Changes panel to review the workspace.</p>
+        : files === null ? !error && <p role="status" className="tx-late p-4 text-body text-muted-foreground">Loading changes…</p>
+        : !files.length ? <p className="p-4 text-body text-muted-foreground">No changes in this scope.</p>
         : <div ref={floor}><div ref={content}>{files.map((file) => <StackedFile key={JSON.stringify([file.path, file.oldPath, range.base, range.head])} source={source} file={file} range={range} mode={mode} hideWhitespace={hideWhitespace} recycle={files.length > REVIEW_RECYCLE_THRESHOLD}
           viewed={viewed.status(file).viewed} onViewed={file.blobHash ? (on) => viewed.set(file, on) : undefined} onOpenFile={file.status !== "deleted" ? () => openWorkspaceFile(entry.sessionId, entry.root, file.path, undefined, entry.workspaceRoot) : undefined} onOpen={() => openFile(file)} />)}</div></div>}
     </div>
@@ -308,12 +308,12 @@ function StackedFile({ source, file, range, mode, hideWhitespace, recycle, viewe
   return <section ref={section} data-review-file={file.path} aria-label={file.path} className="border-b border-hairline">
     <header className="sticky top-0 z-10 flex h-10 min-w-0 items-center gap-2 border-b border-hairline bg-background px-3">
       <FileCode2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 truncate font-mono text-xs" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}</span>
-      <span className="shrink-0 font-mono text-xs tabular-nums">
+      <span className="min-w-0 truncate font-mono text-code" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}</span>
+      <span className="shrink-0 font-mono text-code tabular-nums">
         {file.additions > 0 && <span className="text-add">+{file.additions}</span>}{" "}
         {file.deletions > 0 && <span className="text-destructive">−{file.deletions}</span>}
       </span>
-      {tooLarge && pair?.size != null && <span className="shrink-0 font-mono text-xs text-faint">{formatSize(pair.size)}</span>}
+      {tooLarge && pair?.size != null && <span className="shrink-0 font-mono text-code text-faint">{formatSize(pair.size)}</span>}
       <WithTooltip label="Open in its own tab">
         <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label={`Open ${file.path} in its own tab`} onClick={onOpen}><ExternalLink /></Button>
       </WithTooltip>
@@ -323,11 +323,11 @@ function StackedFile({ source, file, range, mode, hideWhitespace, recycle, viewe
     {/* Its own stacking context: the editor's gutters must not draw over the next file's sticky header. */}
     <div ref={body} className={cn("isolate", viewed && "opacity-60")}>
       {recycle && everNear && !inWindow ? <div aria-hidden data-testid="review-file-placeholder" style={{ height: lastHeight.current }} />
-        : media && media !== "svg" ? <p className="px-4 py-3 text-xs text-muted-foreground">{media === "pdf" ? "PDF" : "Image"} changed. <Button size="xs" variant="outline" onClick={onOpen}>Open to compare</Button></p>
-        : error ? <div role="alert" className="px-4 py-3 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>
-        : !pair ? <p role="status" className="tx-late min-h-16 px-4 py-3 text-xs text-muted-foreground">Loading file diff…</p>
+        : media && media !== "svg" ? <p className="px-4 py-3 text-support text-muted-foreground">{media === "pdf" ? "PDF" : "Image"} changed. <Button size="xs" variant="outline" onClick={onOpen}>Open to compare</Button></p>
+        : error ? <div role="alert" className="px-4 py-3 text-body text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>
+        : !pair ? <p role="status" className="tx-late min-h-16 px-4 py-3 text-support text-muted-foreground">Loading file diff…</p>
         : tooLarge ? <TooLargeState path={file.path} size={pair.size} onOpenFile={onOpenFile} />
-        : binary ? <p className="px-4 py-3 text-xs text-muted-foreground">Binary file changed.</p>
+        : binary ? <p className="px-4 py-3 text-support text-muted-foreground">Binary file changed.</p>
         : <DiffPane stacked workspace={source.key} path={file.path} before={pair.before} after={pair.after} base={range.base} originalPath={file.oldPath} mode={mode} wrap={wrap} hideWhitespace={hideWhitespace} />}
     </div>
   </section>;

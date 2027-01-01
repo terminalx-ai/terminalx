@@ -6,10 +6,10 @@ import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Undo2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { MergedRemovalView } from "@terminalx/portable/workspace";
-import { openWorkspaceRemove } from "@/lib/dialogs";
+import { openWorkspaceRemove, openWorktreeCleanup } from "@/lib/dialogs";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
-import { MERGED_GRACE_MINUTES, errorMessage, mergedCleanup as native, type HeadBranchSetting, type MergedCleanupSettings as Settings } from "@/lib/api";
+import { MERGED_GRACE_MINUTES, MERGED_STALE_GRACE_HOURS, errorMessage, mergedCleanup as native, type HeadBranchSetting, type MergedCleanupSettings as Settings } from "@/lib/api";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useCloudConnectionsVersion } from "@/lib/cloudConnections";
 import {
@@ -17,6 +17,7 @@ import {
   branchOutcome,
   cloudMergedTargets,
   dismissMergedNotice,
+  isStaleNoPr,
   mergedCleanupOn,
   mergedRecords,
   LOCAL_HOST,
@@ -33,6 +34,13 @@ import { relativeTime } from "@/lib/time";
 const LISTED = 10;
 
 type Choice = "default" | "on" | "off";
+
+function staleHourLabel(hours: number): string {
+  if (hours === 1) return "1 hour";
+  if (hours < 24) return `${hours} hours`;
+  const days = hours / 24;
+  return days === 1 ? "1 day" : `${days} days`;
+}
 
 function when(iso: string): string {
   const ago = relativeTime(iso);
@@ -63,7 +71,7 @@ function HeadBranchOffer({ projectPath }: { projectPath: string }) {
     };
   }, [projectPath]);
   if (!setting) return null;
-  if (setting.enabled) return <p className="text-xs leading-relaxed text-muted-foreground">GitHub deletes the merged branches of {setting.repository} itself.</p>;
+  if (setting.enabled) return <p className="text-support leading-relaxed text-muted-foreground">GitHub deletes the merged branches of {setting.repository} itself.</p>;
   if (!setting.admin || setting.enabled === null) return null;
   const enable = () => {
     setBusy(true);
@@ -75,7 +83,7 @@ function HeadBranchOffer({ projectPath }: { projectPath: string }) {
       .finally(() => setBusy(false));
   };
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-relaxed text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-support leading-relaxed text-muted-foreground">
       <span className="min-w-0 flex-1 basis-[16rem]">
         GitHub can delete the merged branches of {setting.repository} itself. That also covers pull requests merged while TerminalX is not running.
       </span>
@@ -120,8 +128,8 @@ function ProjectChoice({
     <li className="flex flex-col gap-1.5 px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <div className="min-w-0 flex-1 basis-[12rem]">
-          <div className="truncate text-sm font-medium text-foreground">{name}</div>
-          <div className="truncate font-mono text-xs text-faint">{where}</div>
+          <div className="truncate text-body font-medium text-foreground">{name}</div>
+          <div className="truncate font-mono text-code text-faint">{where}</div>
         </div>
         <Segmented<Choice>
           aria-label={`Delete merged workspaces of ${name}`}
@@ -135,8 +143,8 @@ function ProjectChoice({
           ]}
         />
       </div>
-      {note ? <p className="text-xs leading-relaxed text-muted-foreground">{note}</p> : null}
-      {problem ? <p className="text-xs leading-relaxed text-warning">{problem}</p> : null}
+      {note ? <p className="text-support leading-relaxed text-muted-foreground">{note}</p> : null}
+      {problem ? <p className="text-body leading-relaxed text-warning">{problem}</p> : null}
       {children}
     </li>
   );
@@ -177,15 +185,15 @@ function RemovedList({ changes }: { changes: number }) {
 
   return (
     <RegisteredSetting setting="storage.removed"><div data-testid="merged-cleanup-records">
-      <h3 className="mb-2 text-xs font-medium text-foreground">Removed automatically</h3>
+      <h3 className="mb-2 text-body font-medium text-foreground">Removed automatically</h3>
       {hosts === null ? (
-        <div className="tx-quiet overflow-hidden rounded-xl px-4 py-3.5">
-          <p className="text-xs text-muted-foreground">Looking…</p>
+        <div className="tx-quiet overflow-hidden rounded-xl px-4 py-2">
+          <p className="text-support text-muted-foreground">Looking…</p>
         </div>
       ) : null}
       {hosts !== null && rows.length === 0 ? (
-        <div className="tx-quiet overflow-hidden rounded-xl px-4 py-3.5">
-          <p className="text-xs text-muted-foreground">Nothing has been removed yet.</p>
+        <div className="tx-quiet overflow-hidden rounded-xl px-4 py-2">
+          <p className="text-support text-muted-foreground">Nothing has been removed yet.</p>
         </div>
       ) : null}
       {rows.length > 0 ? (
@@ -195,26 +203,33 @@ function RemovedList({ changes }: { changes: number }) {
             return (
               <li key={`${host.hostId}\n${record.id}`} className="flex items-start gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1">
-                  <span className="block truncate text-xs text-foreground">
+                  <span className="block truncate text-body text-foreground">
                     {record.name}
                     {host.name ? ` · ${host.name}` : ""}
                   </span>
-                  <span className="block truncate font-mono text-xs text-faint" title={`${record.path}\n${record.commit}`}>
+                  <span className="block truncate font-mono text-code text-faint" title={`${record.path}\n${record.commit}`}>
                     {record.branch} at {record.commit.slice(0, 7)}
                   </span>
-                  <span className="block text-xs text-muted-foreground">
-                    <button type="button" className="rounded-sm underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openExternalWebUrl(record.pr.url)}>
-                      Pull request #{record.pr.number}
-                    </button>{" "}
-                    merged; removed {when(record.removedAt)}. {branchOutcome(record)}
+                  <span className="block text-support text-muted-foreground">
+                    {isStaleNoPr(record) ? (
+                      <>Idle workspace (no pull request)</>
+                    ) : (
+                      <>
+                        <button type="button" className="rounded-sm underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openExternalWebUrl(record.pr.url)}>
+                          Pull request #{record.pr.number}
+                        </button>{" "}
+                        merged
+                      </>
+                    )}
+                    ; removed {when(record.removedAt)}. {branchOutcome(record)}
                   </span>
                   {record.restoredAt ? (
-                    <span className="block text-xs text-muted-foreground">Brought back {when(record.restoredAt)}.</span>
+                    <span className="block text-support text-muted-foreground">Brought back {when(record.restoredAt)}.</span>
                   ) : record.blocked ? (
-                    <span className="block text-xs text-muted-foreground">Cannot be brought back: {record.blocked}</span>
+                    <span className="block text-support text-muted-foreground">Cannot be brought back: {record.blocked}</span>
                   ) : null}
                   {result?.text ? (
-                    <span role={result.failed ? "alert" : "status"} className={result.failed ? "block text-xs text-destructive" : "block text-xs text-foreground"}>
+                    <span role={result.failed ? "alert" : "status"} className={result.failed ? "block text-body text-destructive" : "block text-body text-foreground"}>
                       {result.text}
                     </span>
                   ) : null}
@@ -270,11 +285,47 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
 
   const pausedArchives = Object.values(statuses)
     .filter((status) => status.hostId === LOCAL_HOST && status.archiveBlocked && (!projectPath || status.projectPath === projectPath))
-    .map((status) => <div key={status.path} className="mt-3 rounded-lg bg-well p-3 text-xs">
+    .map((status) => <div key={status.path} className="mt-3 rounded-lg bg-well p-3 text-body">
       <p className="font-medium">Archive cleanup paused: {status.name}</p>
       <p className="mt-1 text-muted-foreground">{status.detail}</p>
       <Button className="mt-2" size="xs" variant="outline" onClick={() => openWorkspaceRemove({ projectPath: status.projectPath, path: status.path, name: status.name, mode: "settle", archiveNotice: status.detail ?? undefined })}>Review removal</Button>
     </div>);
+
+  const blockedKept = Object.values(statuses).filter(
+    (status) =>
+      status.phase === "kept" &&
+      !status.archiveBlocked &&
+      (!projectPath || (status.hostId === LOCAL_HOST && status.projectPath === projectPath)),
+  );
+  const blockedSection = blockedKept.length > 0 ? (
+    <div data-testid="merged-cleanup-blocked">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="text-body font-medium text-foreground">Kept by automatic cleanup</h3>
+        {!projectPath ? (
+          <Button size="xs" variant="outline" onClick={() => openWorktreeCleanup()}>
+            Clean up worktrees…
+          </Button>
+        ) : null}
+      </div>
+      <ul aria-label="Workspaces kept by automatic cleanup" className="tx-quiet flex flex-col divide-y divide-hairline overflow-hidden rounded-xl">
+        {blockedKept.map((status) => (
+          <li key={`${status.hostId}\n${status.path}`} className="flex items-start gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-body text-foreground">{status.name}</div>
+              <div className="truncate text-support text-warning">
+                {isStaleNoPr(status) ? "Idle workspace" : `PR #${status.pr.number} merged`} · {status.reason ?? "it could not be checked"}
+              </div>
+            </div>
+            {status.hostId === LOCAL_HOST ? (
+              <Button size="xs" variant="outline" onClick={() => openWorkspaceRemove({ projectPath: status.projectPath, path: status.path, name: status.name, mode: "settle" })}>
+                Review removal
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  ) : null;
 
   if (projectPath) {
     const project = store.projects.find((candidate) => !candidate.archived && candidate.path === projectPath);
@@ -284,18 +335,18 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
     const problem = mergedCleanupOn(settings, project.path) ? unread(unreadable[statusKey(LOCAL_HOST, project.path)]) : null;
     return (
       <RegisteredSetting setting="repositories.mergedCleanup" instance={project.path}>
-        <section className="flex flex-col gap-2.5 px-4 py-3.5" aria-label="Repository workspace cleanup">
+        <section className="flex flex-col gap-2.5 px-4 py-2" aria-label="Repository workspace cleanup">
           {project.kind === "folder" ? (
             <div>
-              <h4 className="text-sm font-medium text-foreground">Delete workspaces once merged</h4>
-              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Workspace cleanup is available for Git repositories. This project is a folder.</p>
+              <h4 className="text-body font-medium text-foreground">Delete workspaces once merged</h4>
+              <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">Workspace cleanup is available for Git repositories. This project is a folder.</p>
             </div>
           ) : (
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                 <div className="min-w-0 flex-1 basis-[12rem]">
-                  <h4 className="text-sm font-medium text-foreground">Delete workspaces once merged</h4>
-                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                  <h4 className="text-body font-medium text-foreground">Delete workspaces once merged</h4>
+                  <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
                     How long to wait, and what happens to the chats, is the same for every project: Settings → Storage.
                   </p>
                 </div>
@@ -311,12 +362,13 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
                   ]}
                 />
               </div>
-              {problem ? <p className="text-xs leading-relaxed text-warning">{problem}</p> : null}
+              {problem ? <p className="text-body leading-relaxed text-warning">{problem}</p> : null}
               {mergedCleanupOn(settings, project.path) ? <HeadBranchOffer projectPath={project.path} /> : null}
             </div>
           )}
           {pausedArchives}
-          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+          {blockedSection}
+          {error && <p role="alert" className="text-body text-destructive">{error}</p>}
         </section>
       </RegisteredSetting>
     );
@@ -325,10 +377,10 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
   return (
     <section data-testid="merged-cleanup-settings" aria-labelledby="merged-cleanup-title" className="flex flex-col gap-6">
       <div>
-        <h3 id="merged-cleanup-title" className="mb-2 text-xs font-medium text-foreground">
+        <h3 id="merged-cleanup-title" className="mb-2 text-body font-medium text-foreground">
           When a pull request is merged
         </h3>
-        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:px-4 [&>[data-setting-id]>div]:py-3.5">
+        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:px-4 [&>[data-setting-id]>div]:py-2">
           <RegisteredSetting setting="storage.mergedCleanup"
             control={<Switch aria-label="Delete a workspace once its pull request is merged" checked={settings.enabled} disabled={!ready} onCheckedChange={(enabled) => save({ enabled })} />}
           />
@@ -349,9 +401,32 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
             disabled={!anywhere}
             control={<Switch aria-label="Also delete its chats" checked={settings.deleteConversations} disabled={!ready || !anywhere} onCheckedChange={(deleteConversations) => save({ deleteConversations })} />}
           />
+          <RegisteredSetting setting="storage.cleanStaleNoPr"
+            disabled={!anywhere}
+            control={
+              <Switch
+                aria-label="Also delete idle workspaces with no pull request"
+                checked={settings.cleanStaleNoPr ?? true}
+                disabled={!ready || !anywhere}
+                onCheckedChange={(cleanStaleNoPr) => save({ cleanStaleNoPr })}
+              />
+            }
+          />
+          <RegisteredSetting setting="storage.staleGraceHours"
+            disabled={!anywhere || !(settings.cleanStaleNoPr ?? true)}
+            control={
+              <Segmented
+                aria-label="Wait before deleting idle workspaces"
+                disabled={!ready || !anywhere || !(settings.cleanStaleNoPr ?? true)}
+                value={String(settings.staleGraceHours ?? 24)}
+                onChange={(hours) => save({ staleGraceHours: Number(hours) })}
+                options={MERGED_STALE_GRACE_HOURS.map((hours) => ({ value: String(hours), label: staleHourLabel(hours) }))}
+              />
+            }
+          />
         </div>
         {error ? (
-          <p role="alert" className="mt-2 text-xs text-destructive">
+          <p role="alert" className="mt-2 text-body text-destructive">
             {error}
           </p>
         ) : null}
@@ -392,6 +467,7 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
       ) : null}
 
       {pausedArchives}
+      {blockedSection}
       <RemovedList changes={removals} />
     </section>
   );

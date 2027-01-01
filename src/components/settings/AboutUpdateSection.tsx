@@ -7,6 +7,7 @@ import { RegisteredSetting } from "./settingsRegistry";
 import { RestartWhenIdleRow } from "./GeneralBehaviorSettings";
 import { ReleaseRolloutCard } from "./ReleaseRolloutCard";
 import { SettingsCardGroup, SettingsFold } from "./SettingsCard";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { usePrefs } from "@/lib/prefs";
 import {
   checkForUpdate,
@@ -90,6 +91,7 @@ export function AboutUpdatesSection({
     retryableVersion,
     remoteUpdatePhase,
   } = useUpdate();
+  const privacy = useDataPrivacy();
   const watchdog = useUiHangWatchdog();
   const installId = useMemo(() => getOrCreateInstallId(), []);
   const checking = state.kind === "checking";
@@ -216,7 +218,7 @@ export function AboutUpdatesSection({
       remoteUpdate={remoteUpdatePhase ?? { phase: "idle" }}
       watchdog={watchdog}
       onChannelChange={(nextChannel, opts) => handleChannelChange(nextChannel, opts)}
-      onCheckRollout={handleCheckRollout}
+      onCheckRollout={privacy.enabled ? undefined : handleCheckRollout}
       onApplyRemoteUpdate={handleApplyRemoteUpdate}
     />
   );
@@ -225,12 +227,16 @@ export function AboutUpdatesSection({
     <>
       <SettingsCardGroup title="Updates">
         <RegisteredSetting setting="about.checkUpdates">
-          <div className="flex flex-col gap-2.5 px-4 py-3.5">
+          <div className="flex flex-col gap-2.5 px-4 py-2">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <RegisteredSetting setting="about.version"><div className="w-fit text-sm font-medium text-foreground">TerminalX <span className="font-normal tabular-nums text-muted-foreground">{version || "…"}</span></div></RegisteredSetting>
-                <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                  {state.kind === "none" && !showFailedInstall
+                <RegisteredSetting setting="about.version"><div className="w-fit text-body font-medium text-foreground">TerminalX <span className="font-normal tabular-nums text-muted-foreground">{version || "…"}</span></div></RegisteredSetting>
+                <div id="about-update-status" className="mt-0.5 text-support leading-relaxed text-muted-foreground">
+                  {privacy.enabled
+                    ? privacy.error
+                      ? "TerminalX does not look for new versions until it can read whether data privacy mode is on."
+                      : `Data privacy mode is on, so TerminalX does not look for new versions.${privacy.managed ? "" : " Turn it off under Account to check."}`
+                    : state.kind === "none" && !showFailedInstall
                     ? "You have the latest version."
                     : state.kind === "noFeed"
                       ? `Couldn't check: there is no update information for this computer's system yet. You have ${version || "this version"}.`
@@ -256,7 +262,8 @@ export function AboutUpdatesSection({
                   variant="outline"
                  
                   aria-busy={checking || undefined}
-                  disabled={installing}
+                  aria-describedby={privacy.enabled ? "about-update-status" : undefined}
+                  disabled={installing || privacy.enabled}
                   onClick={() => void checkForUpdate()}
                 >
                   {checking ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
@@ -268,7 +275,7 @@ export function AboutUpdatesSection({
             {showFailedInstall && (
               <div
                 data-testid="about-failed-install"
-                className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline pt-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline pt-3 text-body"
               >
                 <div className="min-w-0">
                   <div className="font-medium text-foreground">
@@ -292,7 +299,7 @@ export function AboutUpdatesSection({
             {showFailedDownload && lastFailure && (
               <div
                 data-testid="about-failed-download"
-                className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline pt-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline pt-3 text-body"
               >
                 <div className="min-w-0">
                   <div className="font-medium text-destructive">Update download failed</div>
@@ -331,7 +338,7 @@ export function AboutUpdatesSection({
       {afterUpdates}
 
       {foldRollout ? (
-        <SettingsFold title="How new versions reach you" note="Release in stages, going back a version, updates from another device" data-testid="about-rollout-settings" open={advancedOpen} onOpenChange={setAdvancedOpen}>
+        <SettingsFold title="How new versions reach you" note="Your channel, and going back to an earlier version" data-testid="about-rollout-settings" open={advancedOpen} onOpenChange={setAdvancedOpen}>
           {rolloutCard}
         </SettingsFold>
       ) : (
@@ -344,10 +351,10 @@ export function AboutUpdatesSection({
 export function AboutHelpSection() {
   return (
     <RegisteredSetting setting="about.help">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3.5" data-testid="about-help-group">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2" data-testid="about-help-group">
         <div className="min-w-0 flex-1 basis-40">
-          <div className="text-sm font-medium text-foreground">Read or tell us</div>
-          <p className="mt-0.5 text-xs text-muted-foreground">The guide opens in your browser.</p>
+          <div className="text-body font-medium text-foreground">Read or tell us</div>
+          <p className="mt-0.5 text-support text-muted-foreground">The guide opens in your browser.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => void openExternalWebUrl(repoFile("README.md"))}>

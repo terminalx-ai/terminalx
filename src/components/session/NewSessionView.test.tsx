@@ -4,6 +4,7 @@ import { cloneElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectNoAutocorrect } from "@/test/autocorrect";
 import type { HarnessInfo, Project, SessionEntry } from "@/types/session";
+import { dismissErrorKey, getErrorToasts } from "@/lib/errorToasts";
 
 const { dragDropListener, invoke, openDialog } = vi.hoisted(() => ({ dragDropListener: vi.fn(), invoke: vi.fn(), openDialog: vi.fn() }));
 
@@ -57,7 +58,7 @@ const store = {
   harnesses: [harness], newSessionChat: false,
   newSessionSectionId: null as string | null,
   newSessionPreset: null as { projectPath: string; cwd: string | null; fromBranch?: string } | null,
-  newSessionPrompt: null as { text: string; nonce: number } | null,
+  newSessionPrompt: null as { text: string; nonce: number; team?: true } | null,
 };
 const { createChat, createQuickChat, selectSession, takeNewSessionPrompt } = vi.hoisted(() => ({
   createChat: vi.fn(),
@@ -1080,7 +1081,7 @@ describe("what the new-session view says about the project and the agents (PRO-2
     expect(invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
   });
 
-  it("picks a favourite with its keys while the model menu is closed, and leaves the keys of an empty place alone", async () => {
+  it("picks a favourite with its keys while the model menu is closed, and says so when the place is empty", async () => {
     store.harnesses = [harness, { ...harness, id: "codex", name: "Codex" }];
     savedAgent.favourites = [{ provider: "claude", model: "opus", effort: null, fast: false }, { provider: "codex", model: "gpt-5.4", effort: null, fast: false }];
     renderView();
@@ -1089,7 +1090,10 @@ describe("what the new-session view says about the project and the agents (PRO-2
     expect(second.enabled).toBe(true);
     act(() => { second.handler(); });
     await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass"));
-    expect(shortcuts.get("composer.favouriteModel3")!.handler()).toBe(false);
+    act(() => { shortcuts.get("composer.favouriteModel3")!.handler(); });
+    expect(getErrorToasts().map((toast) => toast.title)).toEqual(["No favourite 3 yet"]);
+    dismissErrorKey("no-favourite");
+    expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass");
   });
 
   it.each(["inert", "aria-hidden"])("leaves the favourites' keys without effect while something covers the form (%s)", async (attribute) => {
@@ -1418,10 +1422,63 @@ describe("full-screen Home / New Session layout", () => {
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("/ @");
   });
 
+  it("draws the page above the composer once, with the greeting, and not again for each letter typed", () => {
+    const desk = vi.fn((greeting: React.ReactNode) => <div data-testid="desk">{greeting}</div>);
+    render(<NewSessionView desk={desk} />);
+    expect(screen.getByTestId("desk").contains(screen.getByTestId("new-session-heading"))).toBe(true);
+    const drawn = desk.mock.calls.length;
+    const field = screen.getByRole("textbox");
+    for (const text of ["f", "fi", "fix"]) fireEvent.change(field, { target: { value: text } });
+    expect((field as HTMLTextAreaElement).value).toBe("fix");
+    expect(desk).toHaveBeenCalledTimes(drawn);
+  });
+
+  it("is one line in a low window only while the desk has something to show, and nobody writes", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-height: 640px)", media: query, addEventListener() {}, removeEventListener() {} }));
+    let box: import("@/components/desk/FrontDesk").DeskBox | undefined;
+    const { container } = render(<NewSessionView desk={(_, given) => { box = given; return null; }} />);
+    const oneLine = () => container.querySelector("[data-composer-box]")!.hasAttribute("data-one-line");
+    expect(box!.field.current).toBe(screen.getByRole("textbox"));
+    expect(oneLine()).toBe(false);
+    act(() => box!.onBusy(true));
+    expect(oneLine()).toBe(true);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "fix" } });
+    expect(oneLine()).toBe(false);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
+    act(() => box!.onBusy(false));
+    expect(oneLine()).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
   it("omits the full-screen radial glow and heading when rendered inside the opt-in modal dialog", () => {
     render(<NewSessionView modal onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
     expect(screen.queryByTestId("home-radial-glow")).toBeNull();
     expect(screen.queryByTestId("new-session-heading")).toBeNull();
+  });
+
+  it("opens for a new team with Team mode on over what the box holds, asks what it should do, and starts nothing without a task", async () => {
+    store.newSessionPrompt = { text: "/swarm ", nonce: 7, team: true };
+    renderView();
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Prompt" });
+    await waitFor(() => expect(box.value).toBe("/swarm "));
+    expect(document.activeElement).toBe(box);
+    expect(screen.getByTestId("new-team-question").textContent).toContain("What should the team do?");
+    expect(screen.getByTestId("new-team-hint").textContent).toBe("A main agent splits the task and starts the others.");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("swarm-problem")).toBeTruthy());
+    expect(createChat).not.toHaveBeenCalled();
+    fireEvent.change(box, { target: { value: "/swarm Tidy the price list" } });
+    expect(screen.queryByTestId("new-team-question")).toBeNull();
+    expect(screen.queryByTestId("new-team-hint")).toBeNull();
+  });
+
+  it("keeps the words already in the box when a team is asked for", async () => {
+    const view = renderView();
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Prompt" });
+    fireEvent.change(box, { target: { value: "Tidy the price list" } });
+    store.newSessionPrompt = { text: "/swarm ", nonce: 8, team: true };
+    view.rerender(<NewSessionView />);
+    await waitFor(() => expect(box.value).toBe("/swarm Tidy the price list"));
   });
 
   it("pre-seeds and focuses the composer from a one-shot newSessionPrompt without overwriting later edits", async () => {

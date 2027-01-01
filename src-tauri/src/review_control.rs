@@ -64,6 +64,9 @@ impl ControlService {
                 None::<String>,
             ));
         }
+        if command == "review.answer" {
+            return self.answer_review_note(&store, &workspace, &session, tab, &params);
+        }
         use crate::issue_pipeline::{Role, Stage, State};
         let pipeline = crate::issue_pipeline::store::list()
             .map_err(ControlError::internal)?
@@ -108,43 +111,56 @@ impl ControlService {
         if !created {
             return Ok(result);
         }
-        // Saved annotations get their own transcript call regardless of
-        // the provider's shell wrapper or whether stdout was redirected.
-        let call_id = format!("review-comment:{}", comment.id);
-        let published = self
-            .manager
-            .publish_external(
-                session_id,
-                tab_id,
-                Payload::ToolCallStarted {
-                    call_id: call_id.clone(),
-                    name: "terminalx.review.comment".into(),
-                    tool_type: ToolType::Other,
-                    input: comment_preview(&comment),
-                    title: None,
-                },
-            )
-            .and_then(|_| {
-                self.manager.publish_external(
-                    session_id,
-                    tab_id,
-                    Payload::ToolCallCompleted {
-                        call_id,
-                        result: ToolResult {
-                            text: format!("Commented on {}:{}", comment.path, comment.start_line),
-                            ..Default::default()
-                        },
-                    },
-                )
-            });
+        self.show_review_call(
+            (session_id, tab_id),
+            format!("review-comment:{}", comment.id),
+            "terminalx.review.comment",
+            comment_preview(&comment),
+            format!("Commented on {}:{}", comment.path, comment.start_line),
+            &mut result,
+        );
+        Ok(result)
+    }
+
+    /// An agent answers a note under which the person asked it something. The
+    /// caller is authenticated as `tab`, and only notes sent to it are found.
+    fn answer_review_note(&self, store: &Path, workspace: &str, session: &SessionEntry, tab: &TabEntry, params: &Value) -> Result<Value, ControlError> {
+        let text = |key: &str| params[key].as_str().ok_or_else(|| ControlError::invalid(format!("Missing {key}.")));
+        let (note, body) = (text("note")?, text("body")?);
+        validate_body(body).map_err(|error| ControlError::invalid(error.to_string()))?;
+        let from = review_comments::Recipient { session_id: session.id.clone(), tab_id: tab.id.clone() };
+        let author = Author {
+            kind: AuthorKind::Agent,
+            session_id: Some(session.id.clone()),
+            tab_id: Some(tab.id.clone()),
+            name: Some(agent_name(tab.title.as_deref().unwrap_or(&tab.harness))),
+            ..Default::default()
+        };
+        let (comment, answer) = review_comments::answer(store, workspace, note, from, author, body).map_err(|error| ControlError::invalid(error.to_string()))?;
+        let mut result = json!({"workspace": workspace, "comment": comment, "answer": answer});
+        // After it is saved: the open window reads the notes again when this comes.
+        self.show_review_call(
+            (&session.id, &tab.id),
+            format!("review-answer:{}", answer.id),
+            "terminalx.review.answer",
+            json!({"noteId": comment.id, "path": comment.path, "startLine": comment.start_line, "endLine": comment.end_line, "text": answer.text, "author": answer.author}),
+            format!("Answered the note on {}:{}", comment.path, comment.start_line),
+            &mut result,
+        );
+        Ok(result)
+    }
+
+    /// Saved annotations get their own transcript call regardless of
+    /// the provider's shell wrapper or whether stdout was redirected.
+    fn show_review_call(&self, (session_id, tab_id): (&str, &str), call_id: String, name: &str, input: Value, done: String, result: &mut Value) {
+        let started = Payload::ToolCallStarted { call_id: call_id.clone(), name: name.into(), tool_type: ToolType::Other, input, title: None };
+        let completed = Payload::ToolCallCompleted { call_id, result: ToolResult { text: done, ..Default::default() } };
+        let published = self.manager.publish_external(session_id, tab_id, started).and_then(|_| self.manager.publish_external(session_id, tab_id, completed));
         if let Err(error) = published {
             // The store is already committed. Do not report a failed write
             // and invite duplicates if a tab was removed concurrently.
-            result["transcriptWarning"] = json!(format!(
-                "Comment saved, but the chat card could not be published: {error:#}"
-            ));
+            result["transcriptWarning"] = json!(format!("Comment saved, but the chat card could not be published: {error:#}"));
         }
-        Ok(result)
     }
 }
 
@@ -207,6 +223,20 @@ pub(crate) fn line_range(value: &str) -> anyhow::Result<(usize, usize)> {
         "A review comment can quote at most 10,000 lines."
     );
     Ok((start, end))
+}
+
+/// Whether the agent of this chat may answer the notes the person sends to it, by what [`Caller::gate`] refuses: not in
+/// a conversation that began from outside text, not for a bot without full access, and not an agent that only checks.
+/// Asked before a message tells it to. What cannot be read may not.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub(crate) fn may_answer(session_id: &str, tab_id: &str) -> bool {
+    let Ok(entry) = index::get(session_id) else { return false };
+    let Some(tab) = entry.tab(tab_id) else { return false };
+    let bot_may = crate::bots::chat::acting_bot(&entry).is_none_or(|id| {
+        matches!(crate::store::bots::get(&id), Ok(Some(bot)) if bot.paused.is_none() && bot.access.effective().as_str() == "full")
+    });
+    bot_may && !crate::outside_work::began_outside(&entry, tab)
+        && !crate::orchestration::guard::reads_only(crate::orchestration::store::is_verifier(session_id, tab_id), Some(&entry), tab_id)
 }
 
 pub(crate) fn validate_body(body: &str) -> anyhow::Result<()> {

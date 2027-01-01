@@ -82,4 +82,89 @@ describe("viewed changes", () => {
     store.set("repo", file.path, null);
     expect(listener).toHaveBeenCalledTimes(1);
   });
+
+  it("batches setMany updates into a single storage write and single notification", () => {
+    const data = new Map<string, string>();
+    const getItem = vi.fn((key: string) => data.get(key) ?? null);
+    const setItem = vi.fn((key: string, value: string) => { data.set(key, value); });
+    const store = createViewedStore({ getItem, setItem }, () => 10_000);
+    const listener = vi.fn();
+    store.subscribe(listener);
+    getItem.mockClear();
+    setItem.mockClear();
+
+    // Empty batch performs no reads, writes, or notifications.
+    store.setMany("repo-a", []);
+    expect(getItem).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+
+    const files = Array.from({ length: 120 }, (_, i) => ({
+      path: `src/file-${i}.ts`,
+      blobHash: `hash-${i}`,
+    }));
+    store.setMany("repo-a", files);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(viewedStatus(store.getSnapshot(), "repo-a", files[0], 10_000).viewed).toBe(true);
+    expect(viewedStatus(store.getSnapshot(), "repo-a", files[119], 10_000).viewed).toBe(true);
+
+    // Partial mixed batch (update some, clear others) still writes once.
+    setItem.mockClear();
+    listener.mockClear();
+    store.setMany("repo-a", [
+      { path: "src/file-0.ts", blobHash: null },
+      { path: "src/file-1.ts", blobHash: "hash-1-v2" },
+    ]);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(viewedStatus(store.getSnapshot(), "repo-a", files[0], 10_000).viewed).toBe(false);
+    expect(viewedStatus(store.getSnapshot(), "repo-a", { path: "src/file-1.ts", blobHash: "hash-1-v2" }, 10_000).viewed).toBe(true);
+  });
+
+  it("preserves cross-window marks and handles quota failures during setMany", () => {
+    const storage = memory();
+    const first = createViewedStore(storage, () => 5_000);
+    const second = createViewedStore(storage, () => 5_000);
+    first.setMany("repo-a", [
+      { path: "a.ts", blobHash: "ha" },
+      { path: "b.ts", blobHash: "hb" },
+    ]);
+    // Second window writes before receiving a storage event and must keep first window's marks.
+    second.setMany("repo-b", [{ path: "c.ts", blobHash: "hc" }]);
+    const combined = createViewedStore(storage, () => 5_000).getSnapshot();
+    expect(Object.keys(combined)).toHaveLength(3);
+    expect(viewedStatus(combined, "repo-a", { path: "a.ts", blobHash: "ha" }, 5_000).viewed).toBe(true);
+    expect(viewedStatus(combined, "repo-b", { path: "c.ts", blobHash: "hc" }, 5_000).viewed).toBe(true);
+
+    // Quota failure during setMany falls back to in-memory tracking without losing updates.
+    const failing = createViewedStore({
+      getItem: () => null,
+      setItem: () => { throw new Error("quota"); },
+    }, () => 5_000);
+    failing.setMany("repo-c", [{ path: "d.ts", blobHash: "hd" }]);
+    expect(viewedStatus(failing.getSnapshot(), "repo-c", { path: "d.ts", blobHash: "hd" }, 5_000).viewed).toBe(true);
+  });
+
+  it("skips redundant JSON.parse when storage is unchanged and still prunes expired marks", () => {
+    const storage = memory();
+    let now = 2_000_000;
+    const store = createViewedStore(storage, () => now);
+    store.setMany("repo", [
+      { path: "a.ts", blobHash: "ha" },
+      { path: "b.ts", blobHash: "hb" },
+    ]);
+
+    const parseSpy = vi.spyOn(JSON, "parse");
+    store.prune();
+    store.set("repo", "c.ts", "hc");
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    // Advance past TTL and verify prune still expires entries from the cached map.
+    now += VIEWED_TTL;
+    store.prune();
+    expect(store.getSnapshot()).toEqual({});
+    expect(storage.getItem(VIEWED_KEY)).toBe("{}");
+    parseSpy.mockRestore();
+  });
 });

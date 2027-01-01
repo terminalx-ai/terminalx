@@ -42,7 +42,7 @@ export function ComposerHistorySearch({ history, onPick, onClose }: { history: r
     <DialogContent>
       <DialogTitle>Search this chat's messages</DialogTitle>
       <DialogDescription className="sr-only">Type to filter, use the arrows to choose, and Enter to put a message in the composer.</DialogDescription>
-      <label className="tx-field mt-3 flex h-9 items-center gap-2 rounded-[10px] px-3">
+      <label className="tx-field mt-3 flex h-9 items-center gap-2 rounded-lg px-3">
       <Search aria-hidden className="size-4 shrink-0 text-faint" />
       <input
         autoFocus
@@ -53,7 +53,7 @@ export function ComposerHistorySearch({ history, onPick, onClose }: { history: r
         aria-label="Search messages"
         placeholder="Search messages"
         spellCheck={false}
-        className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
+        className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint"
         value={query}
         onChange={(event) => { setQuery(event.target.value); setRow(0); }}
         onKeyDown={onKeyDown}
@@ -65,7 +65,7 @@ export function ComposerHistorySearch({ history, onPick, onClose }: { history: r
             <button
               type="button"
               tabIndex={-1}
-              className={cn("line-clamp-2 w-full rounded-lg px-3 py-2 text-left text-sm wrap-anywhere", index === active ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:bg-veil-raised")}
+              className={cn("line-clamp-2 w-full rounded-lg px-3 py-2 text-left text-body wrap-anywhere", index === active ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:bg-veil-raised")}
               onMouseEnter={() => setRow(index)}
               onClick={() => onPick(text)}
             >
@@ -74,7 +74,7 @@ export function ComposerHistorySearch({ history, onPick, onClose }: { history: r
           </li>
         ))}
       </ul>
-      {!results.length && <p role="status" className="px-3 py-3 text-sm text-muted-foreground">{history.length ? "No message matches." : "No messages in this chat yet."}</p>}
+      {!results.length && <p role="status" className="px-3 py-3 text-body text-muted-foreground">{history.length ? "No message matches." : "No messages in this chat yet."}</p>}
     </DialogContent>
   </Dialog>;
 }

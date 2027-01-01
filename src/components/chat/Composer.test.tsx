@@ -1711,6 +1711,72 @@ describe("review comment delivery", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0][1]).toMatchObject({ workspace: "workspace", action: { type: "sent", comments: [{ id: "note", revision: 7 }] } });
   });
+
+  it("shows each waiting comment as a chip that selects its text, and takes out only the one whose × is pressed", async () => {
+    const { addReviewsToChat } = await import("@/lib/reviewComments");
+    const { getDraft, setDraft, useDraft } = await import("@/lib/drafts");
+    const id = "review-chips";
+    function Field({ onSend }: { onSend: () => Promise<void> }) {
+      return <Composer tab={{ ...tab, id }} busy={false} draft={useDraft(id)} onDraftChange={(text) => setDraft(id, text)} onSend={onSend} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+    }
+    invoke.mockResolvedValue([]);
+    setDraft(id, "Please look at these.");
+    addReviewsToChat("workspace", id, ["a", "b", "c"].map((name, i) => ({ id: name, revision: 1, path: `src/${name}.ts`, side: "after" as const, startLine: i + 1, endLine: i + 1, lineText: "code", note: `Rename ${name}`, sent: false, outdated: false })));
+    render(<Field onSend={async () => {}} />);
+    expect(screen.getAllByTestId("review-chip").map((chip) => chip.textContent)).toEqual(["a.ts:1", "b.ts:2", "c.ts:3"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show the comment on src/b.ts:2 in the message" }));
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(box);
+    expect(box.value.slice(box.selectionStart, box.selectionEnd)).toBe("src/b.ts:2 (after)\n> code\n\nRename b");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove the comment on src/b.ts:2" }));
+    expect(screen.getAllByTestId("review-chip").map((chip) => chip.textContent)).toEqual(["a.ts:1", "c.ts:3"]);
+    expect(getDraft(id)).toContain("Please look at these.");
+    expect(getDraft(id)).not.toContain("Rename b");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(invoke.mock.calls.filter(([cmd]) => cmd === "review_comments")).toHaveLength(1));
+    expect(invoke.mock.calls.find(([cmd]) => cmd === "review_comments")![1]).toMatchObject({ action: { type: "sent", comments: [{ id: "a", revision: 1 }, { id: "c", revision: 1 }] } });
+  });
+
+  it("folds away what is more than six comments", async () => {
+    const { addReviewsToChat } = await import("@/lib/reviewComments");
+    const { getDraft, setDraft } = await import("@/lib/drafts");
+    const id = "review-many";
+    invoke.mockResolvedValue([]);
+    setDraft(id, "");
+    addReviewsToChat("workspace", id, Array.from({ length: 10 }, (_, i) => ({ id: `n${i}`, revision: 1, path: "src/a.ts", side: "after" as const, startLine: i + 1, endLine: i + 1, lineText: "code", note: "Rename", sent: false, outdated: false })));
+    render(<Composer tab={{ ...tab, id }} busy={false} draft={getDraft(id)} onDraftChange={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />);
+    expect(screen.getAllByTestId("review-chip")).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "+4 more" }));
+    expect(screen.getAllByTestId("review-chip")).toHaveLength(10);
+  });
+});
+
+describe("while the chat waits for its usage limit", () => {
+  const waiting = (onSend = vi.fn(async () => {}), onSendWithTrack = vi.fn(async () => {})) => {
+    function Field() {
+      const [draft, setDraft] = useState("Then add the tests");
+      return <Composer tab={tab} busy={false} waitsForLimit draft={draft} onDraftChange={setDraft} onSend={onSend} onSendWithTrack={onSendWithTrack} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+    }
+    render(<Field />);
+    return { onSend, onSendWithTrack };
+  };
+
+  it("has the usual send button, and a sent message joins the queue without being drawn as sent too", async () => {
+    let arrive = () => {};
+    const { onSend, onSendWithTrack } = waiting(vi.fn(() => new Promise<void>((done) => { arrive = done; })));
+    const sent = renderHook(() => useComposerSend(tab.id));
+    expect(document.body.textContent).not.toMatch(/Send (at|now)/);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("Then add the tests", []));
+    // On its way, but the queue shows it: the chat draws no second one.
+    expect(sent.result.current.pending).toBeTruthy();
+    expect(sent.result.current.pending?.message).toBeNull();
+    await act(async () => arrive());
+    expect(onSendWithTrack).not.toHaveBeenCalled();
+  });
 });
 
 describe.each([
@@ -2486,3 +2552,48 @@ describe("composer textarea scrollbar gating", () => {
   });
 });
 
+describe("a paste or a stash the window cannot keep", () => {
+  const drafts = () => import("@/lib/composerDrafts");
+  function Field({ id }: { id: string }) {
+    const [draft, setDraft] = useState("");
+    return <Composer tab={{ ...tab, id }} busy={false} draft={draft} onDraftChange={setDraft} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+  }
+  const said = () => screen.queryByTestId("composer-draft-unkept")?.textContent ?? null;
+  const type = (value: string) => fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+  const stash = () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", ctrlKey: true });
+  afterEach(async () => { vi.restoreAllMocks(); (await drafts()).resetComposerDraftsForTest(); });
+
+  it("says so while the pasted text cannot be written, and no longer once it can", async () => {
+    const store = await drafts();
+    const { createPasteSnippetChip } = await import("@/lib/composerChips");
+    store.saveSessionDraftSnapshot("tab-full", "", [createPasteSnippetChip("line\n".repeat(40))]);
+    render(<Field id="tab-full" />);
+    expect(said()).toBeNull();
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+    type("look at this");
+    await waitFor(() => expect(said()).toBe("The pasted text can't be kept after TerminalX closes: its storage is full."));
+    stash();
+    expect(said()).toBe("Couldn't stash this draft: its storage is full.");
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("look at this");
+    full.mockRestore();
+    type("look at this again");
+    await waitFor(() => expect(said()).toBeNull());
+  });
+
+  it("says how many are stashed already when no more fit, until the draft changes", async () => {
+    const store = await drafts();
+    for (let i = 0; i < store.MAX_STASHES_PER_SESSION; i++) store.stashSessionDraft("tab-many", `Draft ${i}`);
+    render(<Field id="tab-many" />);
+    type("one more");
+    stash();
+    expect(said()).toBe("Couldn't stash this draft: there are 25 in this chat already.");
+    type("one more thing");
+    expect(said()).toBeNull();
+    cleanup();
+    for (let i = 0; i < 75; i++) store.stashSessionDraft(`tab-other-${i % 5}`, `Draft ${i}`);
+    render(<Field id="tab-few" />);
+    type("and here");
+    stash();
+    expect(said()).toBe("Couldn't stash this draft: there are 100 in all chats already.");
+  });
+});

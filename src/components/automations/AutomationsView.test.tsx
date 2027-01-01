@@ -989,6 +989,73 @@ describe("an automation's first check", () => {
     expect(screen.getByText(/First check · exit 0/)).toBeTruthy();
   });
 
+  it("shows repeat count and failed first-check output on the last run", async () => {
+    automationStore.runs = { "automation-1": [run({
+      runId: "run-61",
+      runNumber: 61,
+      status: "failed",
+      sessionId: null,
+      tabId: null,
+      worktreeName: null,
+      finalMessage: null,
+      changedFiles: null,
+      reported: null,
+      error: "The first check exited with status 1.",
+      repeatCount: 3,
+      lastRepeatAt: "2026-12-31T22:22:59.000Z",
+      precheck: { exitCode: 1, stdoutTail: "", stderrTail: "error: Your local changes to docs/RELEASING.md would be overwritten", truncated: false, timedOut: false, durationMs: 5100 },
+    })] };
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    const lastRun = await screen.findByTestId("automation-last-run");
+    expect(within(lastRun).getByText(/3 times in a row/)).toBeTruthy();
+    expect(within(lastRun).getByRole("button", { name: /First check · exit 1/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(lastRun).getByText(/docs\/RELEASING\.md would be overwritten/)).toBeTruthy();
+  });
+
+  it("resets first-check fold state when LastRun changes runs and ignores missing or NaN repeatCount", async () => {
+    automationStore.runs = { "automation-1": [run({
+      runId: "run-60",
+      runNumber: 60,
+      status: "completed",
+      sessionId: "session-60",
+      repeatCount: undefined as unknown as number,
+      precheck: { exitCode: 0, stdoutTail: "RELEASE_BASE=abc", stderrTail: "", truncated: false, timedOut: false, durationMs: 1200 },
+    })] };
+    const { rerender } = render(<AutomationsView initialAutomationId="automation-1" />);
+    const lastRun = await screen.findByTestId("automation-last-run");
+    expect(within(lastRun).queryByText(/times in a row/)).toBeNull();
+    expect(within(lastRun).getByRole("button", { name: /First check · exit 0/ }).getAttribute("aria-expanded")).toBe("false");
+
+    // Transition directly from a completed run with precheck to a failed precheck run with no session.
+    automationStore.runs = { "automation-1": [run({
+      runId: "run-61",
+      runNumber: 61,
+      status: "failed",
+      sessionId: null,
+      tabId: null,
+      worktreeName: null,
+      finalMessage: null,
+      error: "The first check exited with status 1.",
+      repeatCount: Number.NaN,
+      precheck: { exitCode: 1, stdoutTail: "", stderrTail: "dirty tree", truncated: false, timedOut: false, durationMs: 900 },
+    })] };
+    rerender(<AutomationsView initialAutomationId="automation-1" />);
+    expect(within(lastRun).queryByText(/times in a row/)).toBeNull();
+    expect(within(lastRun).getByRole("button", { name: /First check · exit 1/ }).getAttribute("aria-expanded")).toBe("true");
+
+    // Transition back to a completed run with precheck: fold must return to closed.
+    automationStore.runs = { "automation-1": [run({
+      runId: "run-62",
+      runNumber: 62,
+      status: "completed",
+      sessionId: "session-62",
+      repeatCount: 1,
+      precheck: { exitCode: 0, stdoutTail: "RELEASE_BASE=def", stderrTail: "", truncated: false, timedOut: false, durationMs: 1100 },
+    })] };
+    rerender(<AutomationsView initialAutomationId="automation-1" />);
+    expect(within(lastRun).getByRole("button", { name: /First check · exit 0/ }).getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("handles clearing Starts datetime without RangeError and formats local wall-clock time (U-07)", async () => {
     await openNew();
     const starts = screen.getByLabelText("Starts") as HTMLInputElement;
@@ -1544,6 +1611,67 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     stopSpy.mockRestore();
   });
 
+  it("says that the automations cannot be read, not that there are none", async () => {
+    const before = automationStore.automations;
+    automationStore.automations = [];
+    Object.assign(automationStore, { error: "automations.json is damaged" });
+    try {
+      render(<AutomationsView />);
+      const notice = screen.getByTestId("automations-unreadable");
+      expect(notice.textContent).toContain("cannot be read");
+      expect(notice.textContent).toContain("automations.json is damaged");
+      expect(screen.queryByTestId("automations-empty-state")).toBeNull();
+      const { refreshAutomations } = await import("@/lib/automations");
+      vi.mocked(refreshAutomations).mockClear();
+      fireEvent.click(within(notice).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(refreshAutomations).toHaveBeenCalledTimes(1));
+    } finally {
+      Object.assign(automationStore, { error: null });
+      automationStore.automations = before;
+    }
+  });
+
+  it("takes back the message of a run that still waits in a session, and leaves the turn there alone", async () => {
+    const stopSpy = vi.spyOn(agent, "stop").mockResolvedValue(undefined);
+    const queueSpy = vi.spyOn(agent, "changeHeldQueue").mockResolvedValue({ queued: true, events: [] });
+    automationStore.runs = {
+      "automation-1": [
+        run({ runId: "run-waits", runNumber: 14, status: "pending", endedAt: null, sessionId: "session-7", tabId: "tab-7", finalMessage: null, continued: { item: "held-1" } }),
+      ],
+    };
+
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    fireEvent.click(await screen.findByTestId("stop-active-run"));
+    await waitFor(() => expect(queueSpy).toHaveBeenCalledWith("session-7", "tab-7", { type: "delete", id: "held-1" }));
+    expect(stopSpy).not.toHaveBeenCalled();
+    stopSpy.mockRestore();
+    queueSpy.mockRestore();
+  });
+
+  it("says what a run that waits in a session waits for", async () => {
+    const waits = (paused: boolean) => ({ "automation-1": [run({ runId: "run-waits", runNumber: 14, status: "pending", endedAt: null, sessionId: "session-7", tabId: "tab-7", finalMessage: null, continued: { item: "held-1", paused } })] });
+    automationStore.runs = waits(false);
+    const { unmount } = render(<AutomationsView initialAutomationId="automation-1" />);
+    expect(await screen.findByText("Its message waits in the session until the turn there is over.")).toBeTruthy();
+    unmount();
+    automationStore.runs = waits(true);
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    expect(await screen.findByText(/queue, which is paused\. Resume the queue there/)).toBeTruthy();
+  });
+
+  it("says in the list why an automation found no agent, and not for a look at tickets that failed", async () => {
+    const [first] = automationStore.automations;
+    automationStore.automations = [{ ...first, lastOutcome: "skippedUnavailable" }];
+    const unavailable = run({ runId: "run-none", runNumber: 14, status: "skippedUnavailable", sessionId: null, error: "The selected agent is not available.", trigger: "scheduled" });
+    automationStore.runs = { [first.id]: [unavailable] };
+    const { unmount } = render(<AutomationsView />);
+    expect(screen.getByText("The selected agent is not available.")).toBeTruthy();
+    unmount();
+    automationStore.runs = { [first.id]: [{ ...unavailable, trigger: "issue" }] };
+    render(<AutomationsView />);
+    expect(screen.queryByText("The selected agent is not available.")).toBeNull();
+  });
+
   it("shows and changes every day a weekly automation runs on", async () => {
     render(<AutomationsView />);
     const said = screen.getByRole("textbox", { name: "What should run by itself, and when?" });
@@ -1716,7 +1844,7 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     await screen.findByTestId("automation-editor-canvas");
     openMoreOptions();
-    expect(screen.getByTestId("automation-run-timeout-hint").textContent).toMatch(/including time waiting for your answer/);
+    expect(screen.getByTestId("automation-run-timeout-hint").textContent).toMatch(/time it waits for your answer does not count/);
   });
 
   it("omits resident persona templates under the empty state and keeps them collapsed when automations exist", () => {

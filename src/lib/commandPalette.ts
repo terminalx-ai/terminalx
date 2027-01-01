@@ -57,6 +57,8 @@ export interface PaletteSessionTabItem extends PaletteEntityBase {
   /** Machine session key when this tab belongs to a session on a paired machine. */
   machineKey?: string;
   archived?: boolean;
+  /** Pre-normalized own-identity fields (`tabTitle`, `harnessName`, `model`) so keystroke filtering avoids repeated NFKD work. */
+  ownNormalized?: readonly string[];
 }
 
 export interface PaletteWorkspaceItem extends PaletteEntityBase {
@@ -233,6 +235,7 @@ export function buildPaletteIndex(
         secondary,
         recentAt: parseDate(tab.modified || session.modified),
         ...(session.archived ? { archived: true } : {}),
+        ownNormalized: [resolvedTitle, harnessName, tab.model ?? ""].filter(Boolean).map(normalize),
         searchFields: [
           // Give the tab's own title top weight so searching a tab title directly ranks first.
           { text: resolvedTitle, normalized: normalize(resolvedTitle), target: "keywords", weight: -8 },
@@ -368,6 +371,7 @@ export function buildCloudPaletteSessionTabs(sessions: readonly CloudPaletteSess
         primary,
         secondary,
         recentAt: parseDate(session.modified),
+        ownNormalized: [resolvedTitle, harnessName].filter(Boolean).map(normalize),
         searchFields: [
           { text: resolvedTitle, normalized: normalize(resolvedTitle), target: "keywords", weight: -8 },
           ...searchFields(primary, secondary, [session.title, harnessName, session.orgName, session.workspaceName, session.branch ?? ""]),
@@ -444,6 +448,7 @@ export function buildMachinePaletteSessionTabs(sessions: readonly MachinePalette
       primary,
       secondary,
       recentAt: parseDate(session.modified),
+      ownNormalized: [tabTitle, harnessName].filter(Boolean).map(normalize),
       searchFields: [
         { text: tabTitle, normalized: normalize(tabTitle), target: "keywords", weight: -8 },
         ...searchFields(primary, secondary, [session.title, harnessName, session.machineName, session.branch ?? ""]),
@@ -548,14 +553,18 @@ function fuzzyText(normalized: string, token: string): TextMatch | null {
 
   const positions: number[] = [];
   let cursor = 0;
-  for (const char of token) {
-    const at = normalized.indexOf(char, cursor);
+  let gaps = 0;
+  for (let i = 0; i < token.length; i++) {
+    const at = normalized.indexOf(token[i], cursor);
     if (at < 0) return null;
+    if (i > 0) gaps += at - cursor;
     positions.push(at);
     cursor = at + 1;
   }
-  const gaps = positions.slice(1).reduce((sum, position, index) => sum + position - positions[index] - 1, 0);
-  const ranges = positions.map((position) => ({ start: position, end: position + 1 }));
+  const ranges: MatchRange[] = new Array(positions.length);
+  for (let i = 0; i < positions.length; i++) {
+    ranges[i] = { start: positions[i], end: positions[i] + 1 };
+  }
   return { score: 100 + positions[0] * 2 + gaps * 5 - token.length, ranges };
 }
 
@@ -563,7 +572,8 @@ function mergeRanges(ranges: MatchRange[]): MatchRange[] {
   if (ranges.length < 2) return ranges;
   const sorted = [...ranges].sort((a, b) => a.start - b.start || a.end - b.end);
   const merged: MatchRange[] = [{ ...sorted[0] }];
-  for (const range of sorted.slice(1)) {
+  for (let i = 1; i < sorted.length; i++) {
+    const range = sorted[i];
     const last = merged[merged.length - 1];
     if (range.start <= last.end) last.end = Math.max(last.end, range.end);
     else merged.push({ ...range });
@@ -573,75 +583,138 @@ function mergeRanges(ranges: MatchRange[]): MatchRange[] {
 
 /** Where `token` stands, letter for letter, in the row's own title or second line. */
 function exactIn(item: PaletteEntityBase, target: SearchField["target"], token: string): MatchRange[] {
-  const at = item.searchFields.find((field) => field.target === target)?.normalized.indexOf(token) ?? -1;
-  return at < 0 ? [] : [{ start: at, end: at + token.length }];
+  const fields = item.searchFields;
+  for (let i = 0; i < fields.length; i++) {
+    if (fields[i].target === target) {
+      const at = fields[i].normalized.indexOf(token);
+      return at < 0 ? [] : [{ start: at, end: at + token.length }];
+    }
+  }
+  return [];
 }
 
-function matchItem<T extends PaletteEntityBase>(item: T, query: string): PaletteMatch<T> | null {
-  const tokens = normalize(query).trim().split(/\s+/).filter(Boolean);
+function tokenizeQuery(query: string): string[] {
+  const trimmed = normalize(query).trim();
+  return trimmed ? trimmed.split(/\s+/) : [];
+}
+
+function matchItemTokens<T extends PaletteEntityBase>(item: T, tokens: readonly string[]): PaletteMatch<T> | null {
   if (!tokens.length) return { item, score: 0, primaryRanges: [], secondaryRanges: [] };
 
   let score = 0;
   const primaryRanges: MatchRange[] = [];
   const secondaryRanges: MatchRange[] = [];
-  for (const token of tokens) {
-    let best: { field: SearchField; match: TextMatch; score: number } | null = null;
-    for (const field of item.searchFields) {
+  const fields = item.searchFields;
+  for (let t = 0; t < tokens.length; t++) {
+    const token = tokens[t];
+    let bestField: SearchField | null = null;
+    let bestMatch: TextMatch | null = null;
+    let bestScore = Infinity;
+    for (let f = 0; f < fields.length; f++) {
+      const field = fields[f];
       const match = fuzzyText(field.normalized, token);
       if (!match) continue;
       const candidateScore = match.score + field.weight;
-      if (!best || candidateScore < best.score) best = { field, match, score: candidateScore };
+      if (candidateScore < bestScore) {
+        bestField = field;
+        bestMatch = match;
+        bestScore = candidateScore;
+      }
     }
-    if (!best) return null;
-    score += best.score;
-    if (best.field.target === "primary") primaryRanges.push(...best.match.ranges);
-    if (best.field.target === "secondary") secondaryRanges.push(...best.match.ranges);
+    if (!bestField || !bestMatch) return null;
+    score += bestScore;
+    if (bestField.target === "primary") primaryRanges.push(...bestMatch.ranges);
+    if (bestField.target === "secondary") secondaryRanges.push(...bestMatch.ranges);
     // A field nobody sees, or the second line, matched better: the word is still marked where the row shows it.
-    if (best.field.target !== "primary") primaryRanges.push(...exactIn(item, "primary", token));
-    if (best.field.target === "keywords") secondaryRanges.push(...exactIn(item, "secondary", token));
+    if (bestField.target !== "primary") primaryRanges.push(...exactIn(item, "primary", token));
+    if (bestField.target === "keywords") secondaryRanges.push(...exactIn(item, "secondary", token));
   }
   return { item, score, primaryRanges: mergeRanges(primaryRanges), secondaryRanges: mergeRanges(secondaryRanges) };
 }
 
+function compareMatches<T extends PaletteEntityBase>(a: PaletteMatch<T>, b: PaletteMatch<T>): number {
+  return a.score - b.score || b.item.recentAt - a.item.recentAt || a.item.primary.localeCompare(b.item.primary);
+}
+
+function rankPaletteItemsWithTokens<T extends PaletteEntityBase>(items: readonly T[], tokens: readonly string[]): PaletteMatch<T>[] {
+  const matches: PaletteMatch<T>[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const match = matchItemTokens(items[i], tokens);
+    if (match) matches.push(match);
+  }
+  if (!tokens.length) return matches;
+  return matches.sort(compareMatches);
+}
+
 export function rankPaletteItems<T extends PaletteEntityBase>(items: T[], query: string): PaletteMatch<T>[] {
-  const matches = items.flatMap((item) => matchItem(item, query) ?? []);
-  if (!query.trim()) return matches;
-  return matches.sort(
-    (a, b) => a.score - b.score || b.item.recentAt - a.item.recentAt || a.item.primary.localeCompare(b.item.primary),
-  );
+  const tokens = tokenizeQuery(query);
+  return rankPaletteItemsWithTokens(items, tokens);
 }
 
 /** How far an archived session sits behind a live one that matches as well (#718). */
 const ARCHIVED_PENALTY = 24;
 
-function matchesOwnTabIdentity(tab: PaletteSessionTabItem, query: string): boolean {
-  const tokens = normalize(query).trim().split(/\s+/).filter(Boolean);
+function matchesOwnTabIdentityTokens(tab: PaletteSessionTabItem, tokens: readonly string[]): boolean {
   if (!tokens.length) return true;
-  const ownFields = [tab.tabTitle, tab.harnessName, tab.model ?? ""].filter(Boolean).map(normalize);
-  return tokens.some((token) => ownFields.some((field) => fuzzyText(field, token) !== null));
+  const ownFields = tab.ownNormalized ?? [tab.tabTitle, tab.harnessName, tab.model ?? ""].filter(Boolean).map(normalize);
+  for (let t = 0; t < tokens.length; t++) {
+    const token = tokens[t];
+    for (let f = 0; f < ownFields.length; f++) {
+      if (fuzzyText(ownFields[f], token) !== null) return true;
+    }
+  }
+  return false;
 }
 
 export function searchPaletteIndex(index: PaletteIndex, query: string): PaletteSearchGroups {
   // With nothing typed the list is the recent sessions, and an archived one is not among them; typed for, it is found.
-  const searched = query.trim();
-  const sessions = searched
-    ? rankPaletteItems(index.sessions, query)
-        .map((match) => (match.item.archived ? { ...match, score: match.score + ARCHIVED_PENALTY } : match))
-        .sort((a, b) => a.score - b.score || b.item.recentAt - a.item.recentAt || a.item.primary.localeCompare(b.item.primary))
-    : rankPaletteItems(index.sessions.filter((item) => !item.archived), query);
+  const tokens = tokenizeQuery(query);
   const allTabs = index.tabs ?? [];
-  const tabs = searched
-    ? rankPaletteItems(allTabs, query)
-        // Require at least one token to match the tab's own title, agent or model so searching a session title or branch never duplicates every child tab.
-        .filter((match) => matchesOwnTabIdentity(match.item, query))
-        .map((match) => (match.item.archived ? { ...match, score: match.score + ARCHIVED_PENALTY } : match))
-        .sort((a, b) => a.score - b.score || b.item.recentAt - a.item.recentAt || a.item.primary.localeCompare(b.item.primary))
-    : rankPaletteItems(allTabs.filter((item) => !item.archived), query);
+  if (!tokens.length) {
+    const sessions: PaletteMatch<PaletteSessionItem>[] = [];
+    for (let i = 0; i < index.sessions.length; i++) {
+      const item = index.sessions[i];
+      if (!item.archived) sessions.push({ item, score: 0, primaryRanges: [], secondaryRanges: [] });
+    }
+    const tabs: PaletteMatch<PaletteSessionTabItem>[] = [];
+    for (let i = 0; i < allTabs.length; i++) {
+      const item = allTabs[i];
+      if (!item.archived) tabs.push({ item, score: 0, primaryRanges: [], secondaryRanges: [] });
+    }
+    return {
+      sessions,
+      tabs,
+      workspaces: rankPaletteItemsWithTokens(index.workspaces, tokens),
+      projects: rankPaletteItemsWithTokens(index.projects, tokens),
+    };
+  }
+
+  const sessions: PaletteMatch<PaletteSessionItem>[] = [];
+  for (let i = 0; i < index.sessions.length; i++) {
+    const match = matchItemTokens(index.sessions[i], tokens);
+    if (!match) continue;
+    if (match.item.archived) match.score += ARCHIVED_PENALTY;
+    sessions.push(match);
+  }
+  sessions.sort(compareMatches);
+
+  const tabs: PaletteMatch<PaletteSessionTabItem>[] = [];
+  for (let i = 0; i < allTabs.length; i++) {
+    const item = allTabs[i];
+    const match = matchItemTokens(item, tokens);
+    if (!match) continue;
+    // Require at least one token to match the tab's own title, agent or model so searching a session title or branch never duplicates every child tab.
+    if (!matchesOwnTabIdentityTokens(item, tokens)) continue;
+    if (item.archived) match.score += ARCHIVED_PENALTY;
+    tabs.push(match);
+  }
+  tabs.sort(compareMatches);
+
   return {
     sessions,
     tabs,
-    workspaces: rankPaletteItems(index.workspaces, query),
-    projects: rankPaletteItems(index.projects, query),
+    workspaces: rankPaletteItemsWithTokens(index.workspaces, tokens),
+    projects: rankPaletteItemsWithTokens(index.projects, tokens),
   };
 }
 

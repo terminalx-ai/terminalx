@@ -76,7 +76,7 @@ export function SignInProgress({ started, agentName, onCancel }: {
     setError(null);
     try { await agentAccounts.openPage(started.attemptId); } catch (e) { setError(errorMessage(e)); }
   };
-  return <div role="status" aria-label={`Signing in to ${agentName}`} className="mt-3 text-xs">
+  return <div role="status" aria-label={`Signing in to ${agentName}`} className="mt-3 text-body">
     <div className="flex items-center gap-2">
       <ProcessingMark tone="info" decorative className="size-4 shrink-0" />
       <span className="min-w-0">
@@ -92,6 +92,6 @@ export function SignInProgress({ started, agentName, onCancel }: {
       </Button>}
       <Button size="sm" variant="ghost" className="whitespace-nowrap" onClick={onCancel}>Cancel sign-in</Button>
     </div>
-    {error && <p role="alert" className="mt-1.5 text-xs text-destructive">{error}</p>}
+    {error && <p role="alert" className="mt-1.5 text-body text-destructive">{error}</p>}
   </div>;
 }

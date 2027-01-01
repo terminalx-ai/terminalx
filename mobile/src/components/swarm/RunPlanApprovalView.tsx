@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -461,7 +462,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   gateDot: { width: 6, height: 6, borderRadius: 3 },
-  gateLabel: { fontSize: 13, lineHeight: 18, fontWeight: "500" },
+  gateLabel: { ...typography.body, fontWeight: "500" },
   gateTitle: { fontSize: 17, lineHeight: 23, fontWeight: "600" },
   gateSubtitle: {
     fontSize: 13,

@@ -19,6 +19,8 @@ const PRESENCE_FIELD: &str = "hasMessages";
 const BATCH: usize = 128;
 // Yield after this many bytes, at a record boundary (never split a message).
 const BATCH_BYTES: u64 = 256 * 1024;
+// Yield cooperatively during heavy cold backfill only after real disk work.
+const BACKFILL_YIELD_TABS: usize = 64;
 const FLUSH_DEBOUNCE: Duration = Duration::from_millis(500);
 // Sized well above typical heavy accounts (hundreds to a few thousand sessions)
 // so sequential `project_at` sweeps over all sessions do not thrash LRU.
@@ -51,39 +53,168 @@ struct Flow {
 }
 
 struct CachedActivity {
-    activity: Activity,
+    activity: Arc<Activity>,
     disk_stamp: Option<super::FileStamp>,
     dirty: bool,
     dirty_since: Option<Instant>,
     generation: u64,
-    last_used: u64,
 }
 
+struct CacheNode {
+    path: PathBuf,
+    entry: CachedActivity,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// Bounded O(1) LRU cache backed by an arena doubly-linked list. Dirty entries
+/// are tracked separately so flushes stay O(dirty) and evictions never drop
+/// unflushed writes.
 #[derive(Default)]
 struct ActivityCache {
-    tick: u64,
-    entries: HashMap<PathBuf, CachedActivity>,
+    by_path: HashMap<PathBuf, usize>,
+    nodes: Vec<Option<CacheNode>>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+    dirty: HashSet<usize>,
 }
 
 impl ActivityCache {
-    fn next_tick(&mut self) -> u64 {
-        self.tick = self.tick.wrapping_add(1);
-        self.tick
+    fn unlink(&mut self, idx: usize) {
+        let (prev, next) = {
+            let node = self.nodes[idx].as_mut().expect("live cache node");
+            let prev = node.prev.take();
+            let next = node.next.take();
+            (prev, next)
+        };
+        match prev {
+            Some(p) => self.nodes[p].as_mut().expect("live prev node").next = next,
+            None => self.head = next,
+        }
+        match next {
+            Some(n) => self.nodes[n].as_mut().expect("live next node").prev = prev,
+            None => self.tail = prev,
+        }
+    }
+
+    fn push_front(&mut self, idx: usize) {
+        let old_head = self.head;
+        {
+            let node = self.nodes[idx].as_mut().expect("live cache node");
+            node.prev = None;
+            node.next = old_head;
+        }
+        match old_head {
+            Some(h) => self.nodes[h].as_mut().expect("live head node").prev = Some(idx),
+            None => self.tail = Some(idx),
+        }
+        self.head = Some(idx);
+    }
+
+    fn touch(&mut self, idx: usize) {
+        if self.head == Some(idx) {
+            return;
+        }
+        self.unlink(idx);
+        self.push_front(idx);
+    }
+
+    fn get(&self, path: &Path) -> Option<&CachedActivity> {
+        let idx = *self.by_path.get(path)?;
+        Some(&self.nodes[idx].as_ref().expect("live cache node").entry)
+    }
+
+    fn get_mut_touched(&mut self, path: &Path) -> Option<(usize, &mut CachedActivity)> {
+        let idx = *self.by_path.get(path)?;
+        self.touch(idx);
+        Some((idx, &mut self.nodes[idx].as_mut().expect("live cache node").entry))
+    }
+
+    fn set_dirty(&mut self, idx: usize, dirty: bool) {
+        if let Some(node) = self.nodes.get_mut(idx).and_then(Option::as_mut) {
+            node.entry.dirty = dirty;
+            if dirty {
+                self.dirty.insert(idx);
+            } else {
+                node.entry.dirty_since = None;
+                self.dirty.remove(&idx);
+            }
+        }
     }
 
     fn evict_if_needed(&mut self, incoming: &Path) {
-        if self.entries.contains_key(incoming) || self.entries.len() < MAX_CACHE_ENTRIES {
+        if self.by_path.contains_key(incoming) || self.by_path.len() < MAX_CACHE_ENTRIES {
             return;
         }
-        if let Some(oldest) = self
-            .entries
-            .iter()
-            .filter(|(_, entry)| !entry.dirty)
-            .min_by_key(|(_, entry)| entry.last_used)
-            .map(|(path, _)| path.clone())
-        {
-            self.entries.remove(&oldest);
+        while self.by_path.len() >= MAX_CACHE_ENTRIES {
+            if self.dirty.len() >= self.by_path.len() {
+                break;
+            }
+            let mut cur = self.tail;
+            let mut victim = None;
+            while let Some(idx) = cur {
+                let node = self.nodes[idx].as_ref().expect("live cache node");
+                if !node.entry.dirty {
+                    victim = Some(idx);
+                    break;
+                }
+                cur = node.prev;
+            }
+            let Some(idx) = victim else {
+                break;
+            };
+            self.unlink(idx);
+            let removed = self.nodes[idx].take().expect("live cache node");
+            self.by_path.remove(&removed.path);
+            self.dirty.remove(&idx);
+            self.free.push(idx);
         }
+    }
+
+    fn insert(&mut self, path: PathBuf, entry: CachedActivity) -> usize {
+        let is_dirty = entry.dirty;
+        if let Some(&idx) = self.by_path.get(&path) {
+            self.nodes[idx].as_mut().expect("live cache node").entry = entry;
+            if is_dirty {
+                self.dirty.insert(idx);
+            } else {
+                self.dirty.remove(&idx);
+            }
+            self.touch(idx);
+            return idx;
+        }
+        self.evict_if_needed(&path);
+        let node = CacheNode {
+            path: path.clone(),
+            entry,
+            prev: None,
+            next: None,
+        };
+        let idx = if let Some(free_idx) = self.free.pop() {
+            self.nodes[free_idx] = Some(node);
+            free_idx
+        } else {
+            let idx = self.nodes.len();
+            self.nodes.push(Some(node));
+            idx
+        };
+        self.by_path.insert(path, idx);
+        if is_dirty {
+            self.dirty.insert(idx);
+        }
+        self.push_front(idx);
+        idx
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.by_path.clear();
+        self.nodes.clear();
+        self.free.clear();
+        self.dirty.clear();
+        self.head = None;
+        self.tail = None;
     }
 }
 
@@ -96,6 +227,10 @@ static FLUSHER: OnceLock<()> = OnceLock::new();
 thread_local! {
     static TEST_DISK_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
+
+#[cfg(test)]
+static TEST_BACKFILL_INDEX_READS: LazyLock<Mutex<HashMap<PathBuf, u64>>> =
+    LazyLock::new(Default::default);
 
 fn read_disk_activity(sidecar: &Path) -> Result<(Activity, Option<super::FileStamp>)> {
     #[cfg(test)]
@@ -112,16 +247,14 @@ fn read_disk_activity(sidecar: &Path) -> Result<(Activity, Option<super::FileSta
 
 /// Read a session's activity from the in-memory cache, refreshing from disk
 /// only on a cold miss or when the on-disk file changed externally.
-fn read_cached(sidecar: &Path) -> Result<Activity> {
+fn read_cached(sidecar: &Path) -> Result<Arc<Activity>> {
     let cached = {
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let tick = cache.next_tick();
-        if let Some(entry) = cache.entries.get_mut(sidecar) {
-            entry.last_used = tick;
+        if let Some((_, entry)) = cache.get_mut_touched(sidecar) {
             if entry.dirty {
-                return Ok(entry.activity.clone());
+                return Ok(Arc::clone(&entry.activity));
             }
-            Some((entry.disk_stamp, entry.activity.clone()))
+            Some((entry.disk_stamp, Arc::clone(&entry.activity)))
         } else {
             None
         }
@@ -132,27 +265,23 @@ fn read_cached(sidecar: &Path) -> Result<Activity> {
         }
     }
     let (activity, stamp) = read_disk_activity(sidecar)?;
+    let activity = Arc::new(activity);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let tick = cache.next_tick();
-    if let Some(existing) = cache.entries.get_mut(sidecar) {
+    if let Some((_, existing)) = cache.get_mut_touched(sidecar) {
         if existing.dirty {
-            existing.last_used = tick;
-            return Ok(existing.activity.clone());
+            return Ok(Arc::clone(&existing.activity));
         }
-        existing.activity = activity.clone();
+        existing.activity = Arc::clone(&activity);
         existing.disk_stamp = stamp;
-        existing.last_used = tick;
     } else {
-        cache.evict_if_needed(sidecar);
-        cache.entries.insert(
+        cache.insert(
             sidecar.to_path_buf(),
             CachedActivity {
-                activity: activity.clone(),
+                activity: Arc::clone(&activity),
                 disk_stamp: stamp,
                 dirty: false,
                 dirty_since: None,
                 generation: 0,
-                last_used: tick,
             },
         );
     }
@@ -168,7 +297,11 @@ fn write_sidecar(sidecar: &Path, activity: &Activity) -> Result<Option<super::Fi
     if let Some(parent) = sidecar.parent() {
         super::ensure_dir(parent.to_path_buf())?;
     }
-    super::write_json(sidecar, activity)?;
+    // Sidecars are purely derived from append-only `.jsonl` logs and are
+    // deterministically rebuilt if missing or quarantined after power loss.
+    // Atomic rename preserves reader consistency without per-file fsync stalls.
+    let bytes = serde_json::to_vec(activity)?;
+    super::write_atomic_nosync(sidecar, &bytes)?;
     Ok(super::file_stamp(sidecar)?)
 }
 
@@ -194,7 +327,11 @@ fn flush_entries(only_due: bool) -> Option<Duration> {
     let mut next_wait: Option<Duration> = None;
     {
         let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        for (path, entry) in &cache.entries {
+        for &idx in &cache.dirty {
+            let Some(node) = cache.nodes.get(idx).and_then(Option::as_ref) else {
+                continue;
+            };
+            let entry = &node.entry;
             if !entry.dirty {
                 continue;
             }
@@ -206,18 +343,17 @@ fn flush_entries(only_due: bool) -> Option<Duration> {
                     continue;
                 }
             }
-            to_write.push((path.clone(), entry.activity.clone(), entry.generation));
+            to_write.push((node.path.clone(), Arc::clone(&entry.activity), entry.generation));
         }
     }
     for (path, activity, gen) in to_write {
         match write_sidecar(&path, &activity) {
             Ok(stamp) => {
                 let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(entry) = cache.entries.get_mut(&path) {
+                if let Some((idx, entry)) = cache.get_mut_touched(&path) {
                     if entry.generation == gen {
-                        entry.dirty = false;
-                        entry.dirty_since = None;
                         entry.disk_stamp = stamp;
+                        cache.set_dirty(idx, false);
                     }
                 }
             }
@@ -337,43 +473,170 @@ fn read(session: &str) -> Result<Activity> {
 pub fn project(sessions: &mut [SessionEntry]) -> Result<()> {
     project_at(&super::root()?, sessions)
 }
-fn project_at(root: &Path, sessions: &mut [SessionEntry]) -> Result<()> {
-    for session in sessions {
-        let activity = read_cached(&activity_path(root, &session.id))?;
-        let matches = |tab: &index::TabEntry, saved: &TabActivity| {
-            let expected = tab.unknown.get("resetLogId").and_then(serde_json::Value::as_str)
-                .map(|id| format!("{}.reset-{id}.jsonl", tab.id));
-            match &expected {
-                Some(name) => saved.log_file.as_deref() == Some(name.as_str()),
-                None => saved.log_file.as_ref().is_none_or(|name| name == &format!("{}.jsonl", tab.id)),
+fn log_file_matches(tab: &index::TabEntry, saved: &TabActivity) -> bool {
+    match tab.unknown.get("resetLogId").and_then(serde_json::Value::as_str) {
+        Some(reset_id) => saved.log_file.as_deref().is_some_and(|name| {
+            name.strip_prefix(tab.id.as_str())
+                .and_then(|rest| rest.strip_prefix(".reset-"))
+                .and_then(|rest| rest.strip_suffix(".jsonl"))
+                == Some(reset_id)
+        }),
+        None => saved
+            .log_file
+            .as_deref()
+            .is_none_or(|name| name.strip_prefix(tab.id.as_str()) == Some(".jsonl")),
+    }
+}
+
+fn project_session(session: &mut SessionEntry, activity: &Activity) {
+    if activity.tabs.is_empty() {
+        if session.unknown.contains_key(FIELD) {
+            project_time(&mut session.unknown, None);
+        }
+        return;
+    }
+    let mut has_messages = false;
+    let mut latest: Option<&str> = None;
+    // Closed tabs still count as conversation activity. Only a replaced
+    // log's obsolete projection is excluded.
+    for (id, saved) in &activity.tabs {
+        let current = session
+            .tabs
+            .iter()
+            .find(|tab| &tab.id == id)
+            .is_none_or(|tab| log_file_matches(tab, saved));
+        if !current {
+            continue;
+        }
+        has_messages |= saved.has_messages;
+        if let Some(time) = saved.last_message_at.as_deref() {
+            if latest.is_none_or(|old| time > old) {
+                latest = Some(time);
             }
+        }
+    }
+    if has_messages {
+        session.unknown.insert(PRESENCE_FIELD.into(), true.into());
+    }
+    if latest.is_some() || session.unknown.contains_key(FIELD) {
+        project_time(&mut session.unknown, latest.map(str::to_owned));
+    }
+    for tab in &mut session.tabs {
+        let Some(saved) = activity.tabs.get(&tab.id) else {
+            continue;
         };
-        // Closed tabs still count as conversation activity. Only a replaced
-        // log's obsolete projection is excluded.
-        let current = |id: &String, saved: &TabActivity| session.tabs.iter().find(|tab| &tab.id == id).is_none_or(|tab| matches(tab, saved));
-        if activity.tabs.iter().any(|(id, saved)| current(id, saved) && saved.has_messages) {
-            session.unknown.insert(PRESENCE_FIELD.into(), true.into());
+        if !log_file_matches(tab, saved) {
+            continue;
         }
-        let latest = activity.tabs.iter().filter(|(id, saved)| current(id, saved))
-            .filter_map(|(_, saved)| saved.last_message_at.clone()).max();
-        project_time(&mut session.unknown, latest);
-        for tab in &mut session.tabs {
-            if activity.tabs.get(&tab.id).is_some_and(|saved| !matches(tab, saved)) { continue; }
-            if activity
-                .tabs
-                .get(&tab.id)
-                .is_some_and(|activity| activity.has_messages)
-            {
-                tab.unknown.insert(PRESENCE_FIELD.into(), true.into());
+        if saved.has_messages {
+            tab.unknown.insert(PRESENCE_FIELD.into(), true.into());
+        }
+        if let Some(time) = saved.last_message_at.as_deref() {
+            project_time(&mut tab.unknown, Some(time.to_owned()));
+        }
+    }
+}
+
+fn project_at(root: &Path, sessions: &mut [SessionEntry]) -> Result<()> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let sessions_dir = root.join("sessions");
+
+    enum Lookup {
+        Ready(Arc<Activity>),
+        CheckStamp {
+            saved_stamp: Option<super::FileStamp>,
+            activity: Arc<Activity>,
+        },
+        Miss,
+    }
+
+    let mut lookups = Vec::with_capacity(sessions.len());
+    {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut probe = sessions_dir.clone();
+        for session in sessions.iter() {
+            probe.push(&session.id);
+            probe.push("message-activity.json");
+            if let Some((_, entry)) = cache.get_mut_touched(&probe) {
+                if entry.dirty {
+                    lookups.push(Lookup::Ready(Arc::clone(&entry.activity)));
+                } else {
+                    lookups.push(Lookup::CheckStamp {
+                        saved_stamp: entry.disk_stamp,
+                        activity: Arc::clone(&entry.activity),
+                    });
+                }
+            } else {
+                lookups.push(Lookup::Miss);
             }
-            if let Some(time) = activity
-                .tabs
-                .get(&tab.id)
-                .and_then(|tab| tab.last_message_at.as_ref())
-            {
-                project_time(&mut tab.unknown, Some(time.clone()));
+            probe.pop();
+            probe.pop();
+        }
+    }
+
+    let mut activities: Vec<Arc<Activity>> = Vec::with_capacity(sessions.len());
+    let mut loaded: Vec<(usize, PathBuf, Arc<Activity>, Option<super::FileStamp>)> = Vec::new();
+    let mut probe = sessions_dir;
+    for (idx, lookup) in lookups.into_iter().enumerate() {
+        match lookup {
+            Lookup::Ready(activity) => activities.push(activity),
+            Lookup::CheckStamp { saved_stamp, activity } => {
+                probe.push(&sessions[idx].id);
+                probe.push("message-activity.json");
+                let same = super::file_stamp(&probe)? == saved_stamp;
+                if same {
+                    activities.push(activity);
+                } else {
+                    let (fresh, stamp) = read_disk_activity(&probe)?;
+                    let fresh = Arc::new(fresh);
+                    activities.push(Arc::clone(&fresh));
+                    loaded.push((idx, probe.clone(), fresh, stamp));
+                }
+                probe.pop();
+                probe.pop();
+            }
+            Lookup::Miss => {
+                probe.push(&sessions[idx].id);
+                probe.push("message-activity.json");
+                let (fresh, stamp) = read_disk_activity(&probe)?;
+                let fresh = Arc::new(fresh);
+                activities.push(Arc::clone(&fresh));
+                loaded.push((idx, probe.clone(), fresh, stamp));
+                probe.pop();
+                probe.pop();
             }
         }
+    }
+
+    if !loaded.is_empty() {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        for (idx, path, activity, stamp) in loaded {
+            if let Some((_, existing)) = cache.get_mut_touched(&path) {
+                if existing.dirty {
+                    activities[idx] = Arc::clone(&existing.activity);
+                } else {
+                    existing.activity = activity;
+                    existing.disk_stamp = stamp;
+                }
+            } else {
+                cache.insert(
+                    path,
+                    CachedActivity {
+                        activity,
+                        disk_stamp: stamp,
+                        dirty: false,
+                        dirty_since: None,
+                        generation: 0,
+                    },
+                );
+            }
+        }
+    }
+
+    for (session, activity) in sessions.iter_mut().zip(activities) {
+        project_session(session, &activity);
     }
     Ok(())
 }
@@ -423,7 +686,7 @@ pub fn record(event: &AgentEvent) -> Result<Option<SessionEntry>> {
     let (publish, should_flush) = loop {
         let needs_load = {
             let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            match cache.entries.get(&sidecar) {
+            match cache.get(&sidecar) {
                 Some(entry) if entry.dirty => None,
                 Some(entry) => Some(Some(entry.disk_stamp)),
                 None => Some(None),
@@ -436,35 +699,30 @@ pub fn record(event: &AgentEvent) -> Result<Option<SessionEntry>> {
         };
 
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let tick = cache.next_tick();
         if let Some((disk_activity, disk_stamp)) = loaded {
-            match cache.entries.get_mut(&sidecar) {
-                Some(entry) if !entry.dirty => {
-                    entry.activity = disk_activity;
+            if let Some((_, entry)) = cache.get_mut_touched(&sidecar) {
+                if !entry.dirty {
+                    entry.activity = Arc::new(disk_activity);
                     entry.disk_stamp = disk_stamp;
                 }
-                Some(_) => {}
-                None => {
-                    cache.evict_if_needed(&sidecar);
-                    cache.entries.insert(
-                        sidecar.clone(),
-                        CachedActivity {
-                            activity: disk_activity,
-                            disk_stamp,
-                            dirty: false,
-                            dirty_since: None,
-                            generation: 0,
-                            last_used: tick,
-                        },
-                    );
-                }
+            } else {
+                cache.insert(
+                    sidecar.clone(),
+                    CachedActivity {
+                        activity: Arc::new(disk_activity),
+                        disk_stamp,
+                        dirty: false,
+                        dirty_since: None,
+                        generation: 0,
+                    },
+                );
             }
         }
-        let Some(entry) = cache.entries.get_mut(&sidecar) else {
+        let Some((idx, entry)) = cache.get_mut_touched(&sidecar) else {
             continue;
         };
-        entry.last_used = tick;
-        let tab = entry.activity.tabs.entry(event.tab_id.clone()).or_default();
+        let act = Arc::make_mut(&mut entry.activity);
+        let tab = act.tabs.entry(event.tab_id.clone()).or_default();
         select_log(tab, &log);
         let before = tab.live.assistant;
         let message = tab.live.message(event);
@@ -475,12 +733,12 @@ pub fn record(event: &AgentEvent) -> Result<Option<SessionEntry>> {
         tab.has_messages |= message;
         let tab_changed = advance(&mut tab.last_message_at, time.clone()) || presence_changed;
         let flow_changed = before != tab.live.assistant;
-        let changed = advance(&mut entry.activity.last_message_at, time);
+        let changed = advance(&mut act.last_message_at, time);
         let mutated = changed || tab_changed || flow_changed;
         if mutated {
-            entry.dirty = true;
             entry.dirty_since.get_or_insert_with(Instant::now);
             entry.generation = entry.generation.wrapping_add(1);
+            cache.set_dirty(idx, true);
         }
         break (changed || tab_changed, mutated);
     };
@@ -510,26 +768,41 @@ pub(crate) fn replaced(session: &str, tab_id: &str, events: &[AgentEvent]) -> Re
         }
     }
     tab.offset = std::fs::metadata(log)?.len();
-    let mut activity = read_cached(&sidecar)?;
+    let mut activity = (*read_cached(&sidecar)?).clone();
     activity.tabs.insert(tab_id.into(), tab);
     activity.last_message_at = activity.tabs.values().filter_map(|tab| tab.last_message_at.clone()).max();
     let stamp = write_sidecar(&sidecar, &activity)?;
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let tick = cache.next_tick();
-    cache.evict_if_needed(&sidecar);
-    let gen = cache.entries.get(&sidecar).map_or(1, |e| e.generation.wrapping_add(1));
-    cache.entries.insert(
+    let gen = cache.get(&sidecar).map_or(1, |e| e.generation.wrapping_add(1));
+    cache.insert(
         sidecar,
         CachedActivity {
-            activity,
+            activity: Arc::new(activity),
             disk_stamp: stamp,
             dirty: false,
             dirty_since: None,
             generation: gen,
-            last_used: tick,
         },
     );
     Ok(())
+}
+
+struct ScanOutcome {
+    changed: bool,
+    more: bool,
+    bytes_scanned: u64,
+    worked: bool,
+}
+
+impl ScanOutcome {
+    const fn noop() -> Self {
+        Self {
+            changed: false,
+            more: false,
+            bytes_scanned: 0,
+            worked: false,
+        }
+    }
 }
 
 /// One bounded batch per tab; persistent offsets make later launches idempotent.
@@ -539,15 +812,41 @@ pub(crate) fn replaced(session: &str, tab_id: &str, events: &[AgentEvent]) -> Re
 fn scan(session: &str, tab_id: &str) -> Result<(bool, bool)> {
     scan_at(&super::root()?, session, tab_id)
 }
+#[cfg(test)]
 fn scan_at(root: &Path, session: &str, tab_id: &str) -> Result<(bool, bool)> {
-    let sidecar = activity_path(root, session);
-    let mut activity = read_cached(&sidecar)?;
-    let tab = activity.tabs.entry(tab_id.into()).or_default();
     let log = super::log_path_in(root, session, tab_id)?;
-    select_log(tab, &log);
+    let outcome = scan_tab_at(root, session, tab_id, &log)?;
+    Ok((outcome.changed, outcome.more))
+}
+fn scan_tab_at(root: &Path, session: &str, tab_id: &str, log: &Path) -> Result<ScanOutcome> {
+    let sidecar = activity_path(root, session);
+    let cached = read_cached(&sidecar)?;
+    let meta_len = match std::fs::metadata(log) {
+        Ok(meta) => meta.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ScanOutcome::noop());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(saved) = cached.tabs.get(tab_id) {
+        let log_name_matches = match (&saved.log_file, log.file_name().and_then(|n| n.to_str())) {
+            (Some(old), Some(cur)) => old == cur,
+            (None, Some(cur)) => !cur.contains(".reset-"),
+            _ => false,
+        };
+        if saved.presence_scanned && log_name_matches && saved.offset == meta_len {
+            return Ok(ScanOutcome::noop());
+        }
+    }
+
+    let mut activity = (*cached).clone();
+    let tab = activity.tabs.entry(tab_id.into()).or_default();
+    select_log(tab, log);
     let file = match File::open(log) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((false, false)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ScanOutcome::noop());
+        }
         Err(error) => return Err(error.into()),
     };
     let length = file.metadata()?.len();
@@ -559,24 +858,18 @@ fn scan_at(root: &Path, session: &str, tab_id: &str) -> Result<(bool, bool)> {
     }
     if tab.offset == length {
         if migrate_presence {
-            let stamp = write_sidecar(&sidecar, &activity)?;
-            let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            let tick = cache.next_tick();
-            let gen = cache.entries.get(&sidecar).map_or(1, |e| e.generation.wrapping_add(1));
-            cache.evict_if_needed(&sidecar);
-            cache.entries.insert(
-                sidecar,
-                CachedActivity {
-                    activity,
-                    disk_stamp: stamp,
-                    dirty: false,
-                    dirty_since: None,
-                    generation: gen,
-                    last_used: tick,
-                },
-            );
+            let scanned_tab = tab.clone();
+            let (merged, gen) = merge_scanned_tab(&sidecar, tab_id, scanned_tab, activity);
+            let stamp = write_sidecar(&sidecar, &merged)?;
+            mark_sidecar_clean(&sidecar, gen, stamp);
+            return Ok(ScanOutcome {
+                changed: false,
+                more: false,
+                bytes_scanned: 0,
+                worked: true,
+            });
         }
-        return Ok((false, false));
+        return Ok(ScanOutcome::noop());
     }
     if tab.offset > length {
         tab.offset = 0;
@@ -584,7 +877,7 @@ fn scan_at(root: &Path, session: &str, tab_id: &str) -> Result<(bool, bool)> {
     }
     let mut reader = BufReader::new(file);
     reader.seek(SeekFrom::Start(tab.offset))?;
-    let mut line = String::new();
+    let mut line = Vec::new();
     let mut changed = false;
     let start = tab.offset;
     for _ in 0..BATCH {
@@ -592,12 +885,12 @@ fn scan_at(root: &Path, session: &str, tab_id: &str) -> Result<(bool, bool)> {
             break;
         }
         line.clear();
-        let bytes = reader.read_line(&mut line)?;
-        if bytes == 0 || !line.ends_with('\n') {
+        let bytes = reader.read_until(b'\n', &mut line)?;
+        if bytes == 0 || !line.ends_with(b"\n") {
             break;
         }
         tab.offset += bytes as u64;
-        if let Ok(event) = serde_json::from_str::<AgentEvent>(&line) {
+        if let Ok(event) = serde_json::from_slice::<AgentEvent>(&line) {
             if event.session_id != session || event.tab_id != tab_id {
                 continue;
             }
@@ -610,57 +903,83 @@ fn scan_at(root: &Path, session: &str, tab_id: &str) -> Result<(bool, bool)> {
             changed |= advance(&mut tab.last_message_at, time);
         }
     }
+    let bytes_scanned = tab.offset.saturating_sub(start);
     let scanned_tab = tab.clone();
-    let more = scanned_tab.offset < length && line.ends_with('\n');
+    let more = scanned_tab.offset < length && line.ends_with(b"\n");
     // Merge scanned history fields back into the latest cached entry so concurrent
     // live `record()` updates to `live` or newer `last_message_at` are never lost.
-    let (merged, gen) = {
-        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let tick = cache.next_tick();
-        if let Some(entry) = cache.entries.get_mut(&sidecar) {
-            entry.last_used = tick;
-            let live_tab = entry.activity.tabs.entry(tab_id.into()).or_default();
-            if live_tab.log_file == scanned_tab.log_file {
-                live_tab.history = scanned_tab.history;
-                live_tab.offset = scanned_tab.offset;
-                live_tab.presence_scanned = scanned_tab.presence_scanned;
-                live_tab.has_messages |= scanned_tab.has_messages;
-                advance(&mut live_tab.last_message_at, scanned_tab.last_message_at);
-            } else {
-                *live_tab = scanned_tab;
-            }
-            let tab_time = live_tab.last_message_at.clone();
-            changed |= advance(&mut entry.activity.last_message_at, tab_time);
-            entry.generation = entry.generation.wrapping_add(1);
-            (entry.activity.clone(), entry.generation)
-        } else {
-            let tab_time = scanned_tab.last_message_at.clone();
-            changed |= advance(&mut activity.last_message_at, tab_time);
-            cache.evict_if_needed(&sidecar);
-            cache.entries.insert(
-                sidecar.clone(),
-                CachedActivity {
-                    activity: activity.clone(),
-                    disk_stamp: None,
-                    dirty: true,
-                    dirty_since: Some(Instant::now()),
-                    generation: 1,
-                    last_used: tick,
-                },
-            );
-            (activity, 1)
-        }
-    };
+    let (merged, gen, session_changed) =
+        merge_scanned_tab_with_change(&sidecar, tab_id, scanned_tab, activity);
+    changed |= session_changed;
     let stamp = write_sidecar(&sidecar, &merged)?;
+    mark_sidecar_clean(&sidecar, gen, stamp);
+    Ok(ScanOutcome {
+        changed,
+        more,
+        bytes_scanned,
+        worked: true,
+    })
+}
+
+fn merge_scanned_tab(
+    sidecar: &Path,
+    tab_id: &str,
+    scanned_tab: TabActivity,
+    fallback: Activity,
+) -> (Arc<Activity>, u64) {
+    let (merged, gen, _) = merge_scanned_tab_with_change(sidecar, tab_id, scanned_tab, fallback);
+    (merged, gen)
+}
+
+fn merge_scanned_tab_with_change(
+    sidecar: &Path,
+    tab_id: &str,
+    scanned_tab: TabActivity,
+    mut fallback: Activity,
+) -> (Arc<Activity>, u64, bool) {
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = cache.entries.get_mut(&sidecar) {
+    if let Some((_, entry)) = cache.get_mut_touched(sidecar) {
+        let act = Arc::make_mut(&mut entry.activity);
+        let live_tab = act.tabs.entry(tab_id.into()).or_default();
+        if live_tab.log_file == scanned_tab.log_file {
+            live_tab.history = scanned_tab.history;
+            live_tab.offset = scanned_tab.offset;
+            live_tab.presence_scanned = scanned_tab.presence_scanned;
+            live_tab.has_messages |= scanned_tab.has_messages;
+            advance(&mut live_tab.last_message_at, scanned_tab.last_message_at);
+        } else {
+            *live_tab = scanned_tab;
+        }
+        let tab_time = live_tab.last_message_at.clone();
+        let session_changed = advance(&mut act.last_message_at, tab_time);
+        entry.generation = entry.generation.wrapping_add(1);
+        (Arc::clone(&entry.activity), entry.generation, session_changed)
+    } else {
+        let tab_time = scanned_tab.last_message_at.clone();
+        let session_changed = advance(&mut fallback.last_message_at, tab_time);
+        let arc = Arc::new(fallback);
+        cache.insert(
+            sidecar.to_path_buf(),
+            CachedActivity {
+                activity: Arc::clone(&arc),
+                disk_stamp: None,
+                dirty: true,
+                dirty_since: Some(Instant::now()),
+                generation: 1,
+            },
+        );
+        (arc, 1, session_changed)
+    }
+}
+
+fn mark_sidecar_clean(sidecar: &Path, gen: u64, stamp: Option<super::FileStamp>) {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((idx, entry)) = cache.get_mut_touched(sidecar) {
         if entry.generation == gen {
-            entry.dirty = false;
-            entry.dirty_since = None;
             entry.disk_stamp = stamp;
+            cache.set_dirty(idx, false);
         }
     }
-    Ok((changed, more))
 }
 
 #[derive(Default, Deserialize)]
@@ -671,11 +990,99 @@ struct SessionList {
     #[serde(default)]
     closed_tabs: Vec<index::ClosedTab>,
 }
-fn load_at(root: &Path) -> Result<Vec<SessionEntry>> {
-    let mut list: SessionList =
-        super::read_json(&root.join("sessions/index.json"))?.unwrap_or_default();
-    project_at(root, &mut list.sessions)?;
-    Ok(list.sessions)
+
+/// Stamp-validated snapshot of `sessions/index.json` scoped to one `backfill`
+/// run so scanning N sessions reads the index once unless it actually changed.
+struct IndexSnapshot {
+    index_path: PathBuf,
+    stamp: Option<super::FileStamp>,
+    sessions: Vec<SessionEntry>,
+    by_id: HashMap<String, usize>,
+    closed_tabs: Vec<index::ClosedTab>,
+    closed_by_key: HashMap<(String, String), usize>,
+}
+
+impl IndexSnapshot {
+    fn load(root: &Path) -> Result<Self> {
+        let mut snapshot = Self {
+            index_path: root.join("sessions/index.json"),
+            stamp: None,
+            sessions: Vec::new(),
+            by_id: HashMap::new(),
+            closed_tabs: Vec::new(),
+            closed_by_key: HashMap::new(),
+        };
+        snapshot.reload()?;
+        Ok(snapshot)
+    }
+
+    fn reload(&mut self) -> Result<()> {
+        // Sample the file stamp before reading so a concurrent write during
+        // parsing only triggers one harmless reload on the next check.
+        let stamp = super::file_stamp(&self.index_path)?;
+        #[cfg(test)]
+        {
+            *TEST_BACKFILL_INDEX_READS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(self.index_path.clone())
+                .or_insert(0) += 1;
+        }
+        let list: SessionList = super::read_json(&self.index_path)?.unwrap_or_default();
+        self.by_id.clear();
+        self.by_id.reserve(list.sessions.len());
+        for (idx, session) in list.sessions.iter().enumerate() {
+            self.by_id.insert(session.id.clone(), idx);
+        }
+        self.closed_by_key.clear();
+        if !list.closed_tabs.is_empty() {
+            self.closed_by_key.reserve(list.closed_tabs.len());
+            for (idx, closed) in list.closed_tabs.iter().enumerate() {
+                self.closed_by_key
+                    .entry((closed.session_id.clone(), closed.tab.id.clone()))
+                    .or_insert(idx);
+            }
+        }
+        self.sessions = list.sessions;
+        self.closed_tabs = list.closed_tabs;
+        self.stamp = stamp;
+        Ok(())
+    }
+
+    fn refresh_if_stale(&mut self) -> Result<()> {
+        let current = super::file_stamp(&self.index_path)?;
+        if current != self.stamp {
+            self.reload()?;
+        }
+        Ok(())
+    }
+
+    fn log_path(&self, root: &Path, session_id: &str, tab_id: &str) -> Result<Option<PathBuf>> {
+        let Some(&idx) = self.by_id.get(session_id) else {
+            return Ok(None);
+        };
+        if let Some(tab) = self.sessions[idx].tabs.iter().find(|t| t.id == tab_id) {
+            return super::log_path_for_tab(root, session_id, tab).map(Some);
+        }
+        if let Some(&cidx) = self
+            .closed_by_key
+            .get(&(session_id.to_owned(), tab_id.to_owned()))
+        {
+            return super::log_path_for_tab(root, session_id, &self.closed_tabs[cidx].tab)
+                .map(Some);
+        }
+        Ok(None)
+    }
+
+    fn session_for_emit(&mut self, root: &Path, session_id: &str) -> Result<Option<SessionEntry>> {
+        self.refresh_if_stale()?;
+        let Some(&idx) = self.by_id.get(session_id) else {
+            return Ok(None);
+        };
+        let mut entry = self.sessions[idx].clone();
+        project_at(root, std::slice::from_mut(&mut entry))?;
+        Ok(Some(entry))
+    }
 }
 
 /// Local and remote list readers schedule the same migration. Work yields
@@ -691,9 +1098,8 @@ pub fn backfill(sink: Arc<dyn EventSink>) {
     }
     std::thread::spawn(move || {
         let result = (|| -> Result<()> {
-            let list: SessionList =
-                super::read_json(&root.join("sessions/index.json"))?.unwrap_or_default();
-            let mut pending: Vec<_> = list
+            let mut snapshot = IndexSnapshot::load(&root)?;
+            let mut pending: Vec<_> = snapshot
                 .sessions
                 .iter()
                 .flat_map(|session| {
@@ -704,38 +1110,65 @@ pub fn backfill(sink: Arc<dyn EventSink>) {
                 })
                 .collect();
             pending.extend(
-                list.closed_tabs
+                snapshot
+                    .closed_tabs
                     .iter()
-                    .filter(|closed| {
-                        list.sessions
-                            .iter()
-                            .any(|session| session.id == closed.session_id)
-                    })
+                    .filter(|closed| snapshot.by_id.contains_key(&closed.session_id))
                     .map(|closed| (closed.session_id.clone(), closed.tab.id.clone())),
             );
+            let mut bytes_since_yield = 0u64;
+            let mut worked_since_yield = 0usize;
             while !pending.is_empty() {
                 let mut next = Vec::new();
                 for (session, tab) in pending {
-                    match scan_at(&root, &session, &tab) {
-                        Ok((changed, more)) => {
-                            if changed {
-                                if let Ok(sessions) = load_at(&root) {
-                                    if let Some(session) =
-                                        sessions.iter().find(|entry| entry.id == session)
-                                    {
-                                        sink.emit("session_updated", session);
+                    if let Err(error) = snapshot.refresh_if_stale() {
+                        log::warn!("backfill message activity: {error:#}");
+                        continue;
+                    }
+                    let log = match snapshot.log_path(&root, &session, &tab) {
+                        Ok(Some(log)) => log,
+                        Ok(None) => continue,
+                        Err(error) => {
+                            log::warn!("backfill message activity: {error:#}");
+                            continue;
+                        }
+                    };
+                    match scan_tab_at(&root, &session, &tab, &log) {
+                        Ok(outcome) => {
+                            if outcome.changed {
+                                match snapshot.session_for_emit(&root, &session) {
+                                    Ok(Some(entry)) => sink.emit("session_updated", &entry),
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        log::warn!("backfill message activity: {error:#}");
                                     }
                                 }
                             }
-                            if more {
+                            if outcome.more {
                                 next.push((session, tab));
+                            }
+                            if outcome.worked {
+                                bytes_since_yield =
+                                    bytes_since_yield.saturating_add(outcome.bytes_scanned);
+                                worked_since_yield += 1;
+                                if bytes_since_yield >= BATCH_BYTES
+                                    || worked_since_yield >= BACKFILL_YIELD_TABS
+                                {
+                                    bytes_since_yield = 0;
+                                    worked_since_yield = 0;
+                                    std::thread::yield_now();
+                                }
                             }
                         }
                         Err(error) => log::warn!("backfill message activity: {error:#}"),
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 pending = next;
+                if !pending.is_empty() {
+                    bytes_since_yield = 0;
+                    worked_since_yield = 0;
+                    std::thread::yield_now();
+                }
             }
             Ok(())
         })();
@@ -1203,5 +1636,272 @@ mod tests {
             assert_eq!(backups.len(), 1, "{id} should have one quarantined backup");
             assert_eq!(std::fs::read(&backups[0]).unwrap(), *payload, "{id} backup must preserve bytes");
         }
+    }
+
+    fn wait_for_backfill(root: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while SCANNING.lock().unwrap_or_else(|e| e.into_inner()).contains(root) {
+            assert!(Instant::now() < deadline, "backfill timed out");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    fn seed_sessions_with_logs(count: usize, day_for: impl Fn(usize) -> u32) -> Vec<SessionEntry> {
+        let root = super::super::root().unwrap();
+        let mut sessions = Vec::with_capacity(count);
+        for i in 0..count {
+            let id = format!("s-{i:04}");
+            let session: SessionEntry = serde_json::from_value(json!({
+                "id": id, "projectPath": "/synthetic", "cwd": "/synthetic", "title": format!("Session {i}"),
+                "created": "2026-10-01T00:00:00Z", "modified": "2026-10-01T00:00:00Z",
+                "tabs": [{"id": "tab", "harness": "claude", "created": "2026-10-01T00:00:00Z"}]
+            }))
+            .unwrap();
+            let dir = root.join("sessions").join(&session.id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut msg = reply(1, day_for(i));
+            msg.session_id = session.id.clone();
+            std::fs::write(
+                dir.join("tab.jsonl"),
+                format!("{}\n", serde_json::to_string(&msg).unwrap()),
+            )
+            .unwrap();
+            sessions.push(session);
+        }
+        index::save(&sessions).unwrap();
+        sessions
+    }
+
+    #[test]
+    fn warm_noop_backfill_over_many_sessions_does_not_sleep_per_session() {
+        let _home = super::super::temp_home();
+        let root = super::super::root().unwrap();
+        let count = 250;
+        let _ = seed_sessions_with_logs(count, |i| 2 + (i % 20) as u32);
+
+        let sink = Arc::new(crate::sink::BroadcastSink::new(16));
+        backfill(sink.clone());
+        wait_for_backfill(&root);
+
+        let emitted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let emitted_c = Arc::clone(&emitted);
+        let warm_sink = Arc::new(crate::sink::BroadcastSink::new(16));
+        warm_sink.listen(
+            "session_updated",
+            Box::new(move |_| {
+                emitted_c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }),
+        );
+
+        let start = Instant::now();
+        backfill(warm_sink);
+        wait_for_backfill(&root);
+        let elapsed = start.elapsed();
+
+        assert_eq!(
+            emitted.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "warm backfill must not emit duplicate session updates"
+        );
+        // Before Fix B, 250 sessions slept 250 * 10ms = 2.5s unconditionally.
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "warm no-op backfill over {count} sessions took {elapsed:?} (expected < 2s)"
+        );
+    }
+
+    #[test]
+    fn cold_backfill_reads_index_once_and_emits_expected_activity() {
+        let _home = super::super::temp_home();
+        let root = super::super::root().unwrap();
+        let count = 120;
+        let _ = seed_sessions_with_logs(count, |i| 2 + (i % 20) as u32);
+        let index_path = root.join("sessions/index.json");
+        TEST_BACKFILL_INDEX_READS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&index_path);
+
+        let emitted: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+        let emitted_c = Arc::clone(&emitted);
+        let sink = Arc::new(crate::sink::BroadcastSink::new(16));
+        sink.listen(
+            "session_updated",
+            Box::new(move |payload| {
+                let entry: SessionEntry = serde_json::from_str(payload).unwrap();
+                let time = entry.unknown[FIELD].as_str().unwrap().to_owned();
+                emitted_c
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(entry.id, time);
+            }),
+        );
+
+        backfill(sink);
+        wait_for_backfill(&root);
+
+        let reads = TEST_BACKFILL_INDEX_READS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&index_path)
+            .copied()
+            .unwrap_or(0);
+        assert_eq!(
+            reads, 1,
+            "cold backfill over {count} sessions must read index.json once, not O(N) times"
+        );
+
+        let emitted = emitted.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(emitted.len(), count);
+        for i in 0..count {
+            let id = format!("s-{i:04}");
+            let expected = at(2 + (i % 20) as u32);
+            assert_eq!(emitted.get(&id), Some(&expected), "emitted timestamp for {id}");
+            assert_eq!(index::get(&id).unwrap().unknown[FIELD], expected);
+        }
+    }
+
+    #[test]
+    fn corrupt_or_missing_sidecar_rebuilds_deterministically_from_jsonl() {
+        let _home = super::super::temp_home();
+        let root = super::super::root().unwrap();
+        let _ = seed_sessions_with_logs(2, |i| if i == 0 { 7 } else { 11 });
+
+        let sink = Arc::new(crate::sink::BroadcastSink::new(16));
+        backfill(sink.clone());
+        wait_for_backfill(&root);
+        assert_eq!(index::get("s-0000").unwrap().unknown[FIELD], at(7));
+        assert_eq!(index::get("s-0001").unwrap().unknown[FIELD], at(11));
+
+        // Truncate s-0000's sidecar (simulating power-loss corruption) and delete s-0001's sidecar.
+        let p0 = path("s-0000").unwrap();
+        let p1 = path("s-0001").unwrap();
+        std::fs::write(&p0, b"{\"lastMessageAt\":\"2026-10-07").unwrap();
+        std::fs::remove_file(&p1).unwrap();
+        CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+
+        backfill(sink);
+        wait_for_backfill(&root);
+
+        assert_eq!(index::get("s-0000").unwrap().unknown[FIELD], at(7));
+        assert_eq!(index::get("s-0000").unwrap().unknown[PRESENCE_FIELD], true);
+        assert_eq!(index::get("s-0001").unwrap().unknown[FIELD], at(11));
+        assert_eq!(index::get("s-0001").unwrap().unknown[PRESENCE_FIELD], true);
+        assert_eq!(read("s-0000").unwrap().last_message_at, Some(at(7)));
+        assert_eq!(read("s-0001").unwrap().last_message_at, Some(at(11)));
+    }
+
+    #[test]
+    fn concurrent_record_and_session_deletion_mid_backfill_stay_consistent() {
+        let _home = super::super::temp_home();
+        let root = super::super::root().unwrap();
+        let count = 120;
+        let _ = seed_sessions_with_logs(count, |_| 5);
+
+        // Pre-delete half of the tail sessions concurrently while backfill runs,
+        // and record a newer live message on s-0000 and s-0050.
+        let emitted = Arc::new(Mutex::new(Vec::<String>::new()));
+        let emitted_c = Arc::clone(&emitted);
+        let sink = Arc::new(crate::sink::BroadcastSink::new(16));
+        sink.listen(
+            "session_updated",
+            Box::new(move |payload| {
+                let entry: SessionEntry = serde_json::from_str(payload).unwrap();
+                emitted_c
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(entry.id);
+            }),
+        );
+
+        backfill(sink);
+
+        // Record newer live messages on two sessions while backfill is running.
+        for id in ["s-0000", "s-0050"] {
+            let mut live = reply(99, 25);
+            live.session_id = id.into();
+            let _ = record(&live).unwrap();
+        }
+        // Delete sessions s-0080..s-0120 mid-backfill.
+        index::update(|sessions| {
+            sessions.retain(|s| {
+                let idx: usize = s.id.strip_prefix("s-").unwrap().parse().unwrap();
+                idx < 80
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        wait_for_backfill(&root);
+        flush();
+
+        // Live messages must never be clobbered or regressed by backfill.
+        for id in ["s-0000", "s-0050"] {
+            assert_eq!(index::get(id).unwrap().unknown[FIELD], at(25));
+            assert_eq!(read(id).unwrap().last_message_at, Some(at(25)));
+        }
+        // Surviving sessions must all have their exact activity projected.
+        for i in 1..80 {
+            if i == 50 {
+                continue;
+            }
+            let id = format!("s-{i:04}");
+            assert_eq!(index::get(&id).unwrap().unknown[FIELD], at(5));
+        }
+        // After deletion is visible on disk, another backfill must never emit deleted sessions.
+        let after_emitted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let after_c = Arc::clone(&after_emitted);
+        let sink2 = Arc::new(crate::sink::BroadcastSink::new(16));
+        sink2.listen(
+            "session_updated",
+            Box::new(move |_| {
+                after_c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }),
+        );
+        backfill(sink2);
+        wait_for_backfill(&root);
+        assert_eq!(after_emitted.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn lru_cache_eviction_stays_bounded_and_preserves_dirty_entries() {
+        let _home = super::super::temp_home();
+        let root = super::super::root().unwrap();
+        seed();
+        CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+
+        // Make "synthetic" dirty (unflushed) and "hot-clean" recently touched.
+        record(&prompt(1, 4)).unwrap();
+        let hot_path = activity_path(&root, "hot-clean");
+        let _ = read_cached(&hot_path).unwrap();
+
+        // Insert MAX_CACHE_ENTRIES + 200 clean entries, touching hot-clean partway through.
+        for i in 0..(MAX_CACHE_ENTRIES + 200) {
+            if i == MAX_CACHE_ENTRIES / 2 {
+                let _ = read_cached(&hot_path).unwrap();
+            }
+            let _ = read_cached(&activity_path(&root, &format!("lru-{i:05}"))).unwrap();
+        }
+
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            cache.by_path.len() <= MAX_CACHE_ENTRIES,
+            "cache grew past MAX_CACHE_ENTRIES: {}",
+            cache.by_path.len()
+        );
+        assert!(
+            cache.by_path.contains_key(&activity_path(&root, "synthetic")),
+            "dirty entry must never be evicted before flush"
+        );
+        assert!(
+            !cache.by_path.contains_key(&activity_path(&root, "lru-00000")),
+            "oldest clean entry must be evicted first"
+        );
+        assert!(
+            cache.by_path.contains_key(&hot_path),
+            "recently touched clean entry must survive LRU eviction"
+        );
+        drop(cache);
+        flush();
     }
 }

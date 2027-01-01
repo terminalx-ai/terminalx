@@ -16,8 +16,9 @@
 //!
 //! Work is never lost here. A worktree or a branch is removable only when
 //! the clean-and-merged check ([`crate::landed`]) finds it safe: nothing
-//! uncommitted, untracked or stashed, and everything on it in the default
-//! branch, verified against the remote. Anything else is listed with the
+//! uncommitted, untracked or stashed, everything on it in the default
+//! branch, verified against the remote, and no ignored file that only it has.
+//! Anything else is listed with the
 //! reason it is kept and can only be removed from the workspace dialog,
 //! which asks for the second confirmation. Deletes are direct; nothing goes
 //! to the Trash.
@@ -228,7 +229,7 @@ fn worktree_leftovers(
             Some(why)
         } else if let Some(reason) = base.not_verified.as_ref().or(state.not_verified.as_ref()) {
             Some(format!("Not verified: {reason}"))
-        } else if !state.safe {
+        } else if !state.loses_nothing() {
             Some(format!("{} Delete the workspace from the sidebar if that is intended.", state.losses.join(" ")))
         } else {
             None
@@ -633,13 +634,13 @@ fn remove_one(leftover: &Leftover, sources: &Sources<'_>, runner: Option<crate::
             unused()?;
             if let Some(why) = pending_pr_creation(&path) { return Err(why) }
             let before = landed::check(project, &path, Fetch::JustFetched);
-            if !before.safe { return Err("It is no longer clean and merged; it was not deleted.".into()) }
+            if !before.loses_nothing() { return Err("It is no longer clean and merged, or has ignored files that are only there; it was not deleted.".into()) }
             crate::archive_script::before_removal(project, &path, &[], None, None, runner, &|| {}).map_err(|e| e.to_string())?;
             unused()?;
             // A pull request created while the archive hook ran keeps it too.
             if let Some(why) = pending_pr_creation(&path) { return Err(why) }
             let state = landed::check(project, &path, Fetch::JustFetched);
-            let Some(head) = state.head.as_deref().filter(|_| state.safe && state.head == before.head && state.branch == before.branch) else {
+            let Some(head) = state.head.as_deref().filter(|_| state.loses_nothing() && state.head == before.head && state.branch == before.branch) else {
                 return Err("It is no longer clean and merged, or changed during its archive script; it was not deleted.".into());
             };
             let options = crate::workspaces::DeleteOptions { delete_branch: true, direct: git::DirectDelete::Never, verified_head: Some(head) };
@@ -858,7 +859,7 @@ mod tests {
                 archived: false,
                 archive: Default::default(),
                 pinned: false,
-                manual_status: Default::default(),
+                manual_status: Default::default(), set_aside: None,
                 active_tab: None,
                 link: None,
                 parent: None,
@@ -939,6 +940,20 @@ mod tests {
         assert!(result.removed.is_empty());
         assert!(fails.join("new-file").exists());
         terminals.kill_all();
+    }
+
+    #[test]
+    fn a_leftover_with_an_ignored_file_that_only_it_has_is_kept_and_says_so() {
+        let f = Fixture::new();
+        let wt = f.worktree("quiet-amber-fox");
+        std::fs::write(f.path().join(".git/info/exclude"), "/.raccoon/\n.env.local\n").unwrap();
+        std::fs::write(wt.join(".env.local"), "KEY=1\n").unwrap();
+        let leftover = find(&f.scan(&[]), LeftoverKind::Worktree, "quiet-amber-fox").cloned().expect("listed");
+        assert!(leftover.kept_because.as_deref().is_some_and(|why| why.contains("only here: .env.local.")), "{leftover:?}");
+        assert!(f.remove(&[], &[&leftover.id]).removed.is_empty());
+        // Asked directly, as a stale preview would, the removal refuses too.
+        assert!(remove_one(&leftover, &f.sources(std::slice::from_ref(&f.project), &[]), None).is_err());
+        assert!(wt.join(".env.local").exists());
     }
 
     #[test]
@@ -1492,8 +1507,10 @@ mod tests {
     fn a_removal_reports_each_leftover_in_order_as_it_goes() {
         let f = Fixture::new();
         let wt = f.worktree("quiet-amber-fox");
-        std::fs::write(wt.join("big.bin"), vec![7u8; 64 * 1024]).unwrap();
-        std::fs::write(f.path().join(".git/info/exclude"), "/.raccoon/\nbig.bin\n").unwrap();
+        // Build output gives it a size. Any other ignored file would keep it.
+        std::fs::create_dir_all(wt.join("target")).unwrap();
+        std::fs::write(wt.join("target/big.bin"), vec![7u8; 64 * 1024]).unwrap();
+        std::fs::write(f.path().join(".git/info/exclude"), "/.raccoon/\ntarget/\n").unwrap();
         let dirty = f.worktree("dirty-red-owl");
         std::fs::write(dirty.join("notes.txt"), "unsaved").unwrap();
         sh(f.path(), &["branch", "raccoon/idle", "main"]);

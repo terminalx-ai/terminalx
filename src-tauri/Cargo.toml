@@ -1,6 +1,6 @@
 [package]
 name = "raccoon"
-version = "0.2.89"
+version = "0.2.93"
 description = "TerminalX — a desktop workbench for coding agents"
 authors = ["Paresh Dudhat"]
 edition = "2021"
@@ -47,6 +47,10 @@ desktop = [
     "dep:objc2-avf-audio",
     "dep:block2",
     "dep:objc2-foundation",
+    # macOS only: the island beside the notch, drawn without a web view.
+    "dep:objc2-core-foundation",
+    "dep:objc2-core-graphics",
+    "dep:objc2-quartz-core",
     "dep:objc2-speech",
     "dep:objc2-user-notifications",
     "dep:transcribe-cpp",
@@ -148,6 +152,9 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 tauri-plugin-global-shortcut = { version = "~2.3", optional = true }
 # Unpacks workspace SSH payloads and stages Verify PR commit snapshots across platforms.
 tar = "0.4.46"
+# Text files that are not UTF-8: read with their own letters, and written back in the same encoding.
+encoding_rs = "0.8"
+chardetng = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -202,11 +209,15 @@ notify-rust = { version = "4", optional = true }
 # there (docs/MACHINES.md decision 4).
 security-framework = "3.7"
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSDockTile", "NSSecureTextField", "NSTextField", "NSWindow", "NSResponder", "NSView", "NSColor", "NSPasteboard", "NSAccessibility", "NSWorkspace"], optional = true }
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSClipView", "NSControl", "NSDockTile", "NSScrollView", "NSScroller", "NSSecureTextField", "NSTextField", "NSWindow", "NSResponder", "NSView", "NSColor", "NSPasteboard", "NSAccessibility", "NSWorkspace", "NSAccessibilityConstants", "NSAttributedString", "NSButtonCell", "NSCell", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSImage", "NSImageCell", "NSImageView", "NSPanel", "NSParagraphStyle", "NSScreen", "NSStringDrawing", "NSText", "NSTrackingArea", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"], optional = true }
+# What Tauri and wry already build on, so no new crates: Core Animation for the island.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"], optional = true }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColor", "CGPath"], optional = true }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CAAnimation", "CABase", "CAFrameRateRange", "CAGradientLayer", "CALayer", "CAMediaTiming", "CAMediaTimingFunction", "CAShapeLayer", "CATransaction", "CATransform3D", "objc2-core-foundation", "objc2-core-graphics"], optional = true }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"], optional = true }
 objc2-avf-audio = { version = "0.3", features = ["AVAudioEngine", "AVAudioNode", "AVAudioIONode", "AVAudioBuffer", "AVAudioFormat", "AVAudioTime", "AVAudioTypes", "block2"], optional = true }
 block2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSOperation", "NSSet", "NSString", "NSURL", "block2"], optional = true }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSSet", "NSString", "NSURL", "NSValue", "block2"], optional = true }
 objc2-speech = { version = "0.3", default-features = false, features = ["std", "SFSpeechRecognizer", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognitionTaskHint", "SFTranscription", "SFTranscriptionSegment", "SFErrors", "block2", "objc2-avf-audio"], optional = true }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"], optional = true }
 transcribe-cpp = { version = "0.2", default-features = false, features = ["metal"], optional = true }
@@ -230,26 +241,30 @@ opt-level = 0
 
 [profile.dev.package."*"]
 opt-level = 2
+# Omit debuginfo from third-party crates to reduce link time, memory, and disk
+# bloat; the app crate keeps `debug = "line-tables-only"` above for backtraces.
+debug = 0
+
+[profile.dev.build-override]
+# Build scripts and proc macros do not need debuginfo in dev builds.
+debug = 0
 
 [profile.test]
 # Inherits opt-level = 0 from [profile.dev]; dependencies stay at opt-level = 2.
 opt-level = 0
 
 [profile.release]
-# Local/default release builds favour build speed: thin LTO plus parallel
-# codegen units cut the final `raccoon` crate's compile time and peak memory
-# dramatically (full fat LTO + codegen-units = 1 is what makes a cold build sit
-# for many minutes at the last crate using ~19 GB). The binary is still fully
-# optimised (opt-level 3) and stripped — thin LTO keeps most of fat LTO's wins.
-#
-# The SHIPPED binaries restore full fat LTO + codegen-units = 1 so release
-# artifacts are byte-for-byte as optimised as before, on every OS. This is done
-# via CARGO_PROFILE_RELEASE_* env vars in the release workflows — see
-# .github/workflows/release-desktop.yml and release-serve.yml. These settings
-# apply to all platforms equally; only the shipping path overrides them.
-codegen-units = 16
-lto = "thin"
-opt-level = 3
+# Both local and shipped release builds use opt-level = 2, no LTO, and 64
+# parallel codegen units. Measured on `terminalx-serve` on 16-core Apple
+# Silicon, this compiles 5.14x faster than fat LTO + codegen-units = 1 (163s
+# vs 839s) with 35.5% less user CPU, 1.34 GB lower peak RSS than
+# codegen-units = 16 (10.9 GB vs 12.3 GB, avoiding 45-minute swap thrashing on
+# 7 GB macOS runners), and a 40.75 MB stripped binary (5.44 MB smaller than
+# thin LTO and within 1.4% of fat LTO, with faster `--self-test` startup).
+# Release workflows and local macOS releases inherit these settings directly.
+codegen-units = 64
+lto = false
+opt-level = 2
 panic = "abort"
 strip = true
 

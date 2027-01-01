@@ -318,12 +318,14 @@ pub(crate) struct TurnTailRecord {
     pub said: Option<String>,
     pub anticipated: Vec<String>,
     pub closed: bool,
+    #[serde(default)]
+    pub prompt_due: bool,
 }
 
 impl Default for TurnTailRecord {
     fn default() -> Self {
-        let (said, anticipated, closed) = tui::TurnTail::default().parts();
-        Self { said, anticipated, closed }
+        let (said, anticipated, closed, prompt_due) = tui::TurnTail::default().parts();
+        Self { said, anticipated, closed, prompt_due }
     }
 }
 
@@ -801,7 +803,7 @@ impl SessionManager {
         if !self.terminals.is_running(&p.pane_id) {
             return Ok(Some(record));
         }
-        let (said, anticipated, closed) = p.turn_tail.parts();
+        let (said, anticipated, closed, prompt_due) = p.turn_tail.parts();
         record.cli = Some(CliRecord {
             kind: kind_name(p.harness).into(),
             mode: p.mode.clone(),
@@ -843,7 +845,7 @@ impl SessionManager {
             nudges_left: p.nudges_left,
             entered_ms: p.entered_at.map(ago),
             decisions: p.decisions.iter().map(|(id, sender)| (id.clone(), sender.gate.clone())).collect(),
-            turn_tail: TurnTailRecord { said, anticipated, closed },
+            turn_tail: TurnTailRecord { said, anticipated, closed, prompt_due },
             transcript_turn: p.transcript_turn.map(|mark| mark_name(mark).to_string()),
             transcript_end_owed: p.transcript_end_owed,
             command: p.command.clone(),
@@ -997,7 +999,7 @@ impl SessionManager {
             nudges_left: cli.nudges_left,
             entered_at: cli.entered_ms.map(back),
             decisions: HashMap::new(),
-            turn_tail: tui::TurnTail::from_parts(cli.turn_tail.said, cli.turn_tail.anticipated, cli.turn_tail.closed),
+            turn_tail: tui::TurnTail::from_parts(cli.turn_tail.said, cli.turn_tail.anticipated, cli.turn_tail.closed, cli.turn_tail.prompt_due),
             transcript_turn: cli.transcript_turn.as_deref().and_then(mark_of),
             transcript_end_owed: cli.transcript_end_owed,
             command: cli.command,

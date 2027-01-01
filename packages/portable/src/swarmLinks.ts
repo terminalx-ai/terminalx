@@ -24,25 +24,254 @@ export function swarmMcpToolName(name: string): SwarmMcpToolName | null {
   return SWARM_TOOL_SET.has(candidate) ? (candidate as SwarmMcpToolName) : null;
 }
 
+const SWARM_URL_PREFIX = "terminalx://swarm/";
+const SWARM_FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
+const SWARM_INDENTED_RE = /^(?: {4}|\t)/;
+const SWARM_UPDATE_RE = /`+[^`]*`+|(?:^|[ \t])\[Open Swarm\]\(terminalx:\/\/swarm\/([\w.-]+)\)(?=[\s.,!?;:…]|$)/gi;
+const SWARM_CACHE_MIN_LEN = 4096;
+const SWARM_CACHE_MAX_ENTRIES = 4;
+
+interface SwarmScanCheckpoint {
+  text: string;
+  /** Start of the final (possibly incomplete) line in `text`; all earlier lines are immutable. */
+  scanPos: number;
+  hasLowerPrefix: boolean;
+  fence: string;
+  id: string | undefined;
+  edits: ReadonlyArray<[number, number, string]>;
+  lastResult: { text: string; id?: string };
+}
+
+const swarmScanCache: SwarmScanCheckpoint[] = [];
+
+function storeSwarmCheckpoint(entry: SwarmScanCheckpoint, replaceIndex: number): void {
+  if (replaceIndex >= 0) {
+    swarmScanCache.splice(replaceIndex, 1);
+  } else if (swarmScanCache.length >= SWARM_CACHE_MAX_ENTRIES) {
+    swarmScanCache.pop();
+  }
+  swarmScanCache.unshift(entry);
+}
+
+function advanceSwarmFenceTo(text: string, from: number, target: number, fence: string): string {
+  const len = text.length;
+  let pos = from;
+  let nextTick = -2;
+  let nextTilde = -2;
+  while (pos < target) {
+    if (nextTick === -2) nextTick = text.indexOf("```", pos);
+    else if (nextTick >= 0 && nextTick < pos) nextTick = text.indexOf("```", pos);
+    if (nextTilde === -2) nextTilde = text.indexOf("~~~", pos);
+    else if (nextTilde >= 0 && nextTilde < pos) nextTilde = text.indexOf("~~~", pos);
+
+    let hit: number;
+    if (!fence) {
+      if (nextTick < 0 && nextTilde < 0) break;
+      hit = nextTick < 0 ? nextTilde : nextTilde < 0 ? nextTick : Math.min(nextTick, nextTilde);
+    } else {
+      hit = fence[0] === "`" ? nextTick : nextTilde;
+      if (hit < 0) break;
+    }
+    if (hit >= target) break;
+
+    const fls = hit === 0 ? 0 : text.lastIndexOf("\n", hit - 1) + 1;
+    const fnl = text.indexOf("\n", hit);
+    const fle = fnl < 0 ? len : fnl;
+    const fline = text.slice(fls, fle);
+    const marker = SWARM_FENCE_RE.exec(fline)?.[1];
+    if (marker && !fence) fence = marker;
+    else if (fence && marker?.startsWith(fence) && fline.trim() === marker) fence = "";
+    pos = fnl < 0 ? len : fnl + 1;
+  }
+  return fence;
+}
+
+function isJsWhitespaceCode(text: string, index: number): boolean {
+  const c = text.charCodeAt(index);
+  if (c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 11 || c === 0xa0) return true;
+  return c > 127 && /\s/.test(text[index]);
+}
+
+function buildSwarmEditedText(text: string, edits: ReadonlyArray<[number, number, string]>): string {
+  const len = text.length;
+  if (edits.length === 1) {
+    const [ls, le, replaced] = edits[0];
+    // Trim trailing whitespace on the flat source slice before concatenating so
+    // callers do not pay an extra full-string flatten on `.trimEnd()`.
+    let tailEnd = len;
+    while (tailEnd > le && isJsWhitespaceCode(text, tailEnd - 1)) tailEnd--;
+    if (tailEnd === le) {
+      const trimmedReplaced = replaced.trimEnd();
+      if (trimmedReplaced === "") return text.slice(0, ls).trimEnd();
+      return ls === 0 ? trimmedReplaced : text.slice(0, ls) + trimmedReplaced;
+    }
+    if (ls === 0 && replaced === "") return text.slice(le, tailEnd);
+    return (ls === 0 ? "" : text.slice(0, ls)) + replaced + text.slice(le, tailEnd);
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const [ls, le, replaced] of edits) {
+    if (ls > cursor) parts.push(text.slice(cursor, ls));
+    parts.push(replaced);
+    cursor = le;
+  }
+  if (cursor < len) parts.push(text.slice(cursor));
+  return parts.join("").trimEnd();
+}
+
 /** Previous coordinator prompts requested this Markdown suffix on every update.
  * Only strip the generated action, leaving other links and code examples alone. */
 export function swarmUpdate(text: string): { text: string; id?: string } {
-  if (!text.includes("terminalx://swarm/")) return { text };
-  let id: string | undefined;
+  const len = text.length;
+
+  // Check if `text` is an exact hit or verified append-only continuation of a cached stream.
+  let cached: SwarmScanCheckpoint | null = null;
+  let cachedIndex = -1;
+  if (len >= SWARM_CACHE_MIN_LEN) {
+    for (let idx = 0; idx < swarmScanCache.length; idx++) {
+      const entry = swarmScanCache[idx];
+      if (text === entry.text) return entry.lastResult;
+      if (len >= entry.text.length && text.slice(0, entry.text.length) === entry.text) {
+        cached = entry;
+        cachedIndex = idx;
+        break;
+      }
+    }
+  }
+
+  let startPos = 0;
+  let hasLowerPrefix = false;
   let fence = "";
-  const lines = text.split("\n").map((line) => {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+  let id: string | undefined;
+  let edits: Array<[number, number, string]> = [];
+  let editsOwned = true;
+
+  if (cached) {
+    startPos = cached.scanPos;
+    hasLowerPrefix = cached.hasLowerPrefix;
+    fence = cached.fence;
+    id = cached.id;
+    edits = cached.edits as Array<[number, number, string]>;
+    editsOwned = false;
+  } else if (len < SWARM_CACHE_MIN_LEN) {
+    if (!text.includes(SWARM_URL_PREFIX)) return { text };
+    hasLowerPrefix = true;
+  }
+
+  const lastNl = text.lastIndexOf("\n");
+  const lastLineStart = lastNl + 1;
+  const shouldCache = len >= SWARM_CACHE_MIN_LEN;
+
+  // Track whether the lowercase `terminalx://swarm/` prefix has appeared in complete lines
+  // (before `lastLineStart`) vs on the trailing line, matching the original early-exit gate.
+  let cpHasLowerPrefix = hasLowerPrefix;
+  if (!cpHasLowerPrefix && startPos < lastLineStart) {
+    const found = text.indexOf(SWARM_URL_PREFIX, startPos);
+    if (found >= 0 && found < lastLineStart) cpHasLowerPrefix = true;
+  }
+  const hasAnyLowerPrefix =
+    cpHasLowerPrefix || (lastLineStart < len && text.indexOf(SWARM_URL_PREFIX, lastLineStart) >= 0);
+
+  // Locate candidate lines containing a case-insensitive `terminalx://swarm/` URL in `[startPos, len)`.
+  const candidateLines: Array<[number, number]> = [];
+  if (hasAnyLowerPrefix || shouldCache) {
+    let searchPos = startPos;
+    while (searchPos < len) {
+      const sep = text.indexOf("://", searchPos);
+      if (sep < 0) break;
+      if (sep >= 9 && sep + 9 <= len) {
+        const before = text.charCodeAt(sep - 1);
+        if ((before === 120 || before === 88) && text.slice(sep - 9, sep + 9).toLowerCase() === SWARM_URL_PREFIX) {
+          const ls = sep - 9 === 0 ? 0 : text.lastIndexOf("\n", sep - 10) + 1;
+          const nl = text.indexOf("\n", sep + 9);
+          const le = nl < 0 ? len : nl;
+          if (ls >= startPos) candidateLines.push([ls, le]);
+          searchPos = nl < 0 ? len : nl + 1;
+          continue;
+        }
+      }
+      searchPos = sep + 3;
+    }
+  }
+
+  // Advance fence state across complete lines before `lastLineStart`, processing any candidate lines along the way.
+  let fencePos = startPos;
+  let cpCaptured = false;
+  let cpFence = fence;
+  let cpId = id;
+  let cpEdits: ReadonlyArray<[number, number, string]> = edits;
+
+  const captureCheckpoint = () => {
+    cpCaptured = true;
+    cpFence = fence;
+    cpId = id;
+    cpEdits = editsOwned ? edits.slice() : edits;
+  };
+
+  for (let c = 0; c < candidateLines.length; c++) {
+    const [ls, le] = candidateLines[c];
+    if (!cpCaptured && ls >= lastLineStart) {
+      if (shouldCache && fencePos < lastLineStart) {
+        fence = advanceSwarmFenceTo(text, fencePos, lastLineStart, fence);
+        fencePos = lastLineStart;
+      }
+      captureCheckpoint();
+    }
+    if (fencePos < ls) {
+      fence = advanceSwarmFenceTo(text, fencePos, ls, fence);
+      fencePos = ls;
+    }
+
+    const line = text.slice(ls, le);
+    const marker = SWARM_FENCE_RE.exec(line)?.[1];
     if (marker && !fence) fence = marker;
     else if (fence && marker?.startsWith(fence) && line.trim() === marker) fence = "";
-    if (fence || marker || /^(?: {4}|\t)/.test(line)) return line;
+    fencePos = le < len ? le + 1 : len;
+
+    if (fence || marker || SWARM_INDENTED_RE.test(line)) continue;
     // Preserve literal Markdown in inline code and nonstandard board links.
-    return line.replace(/`+[^`]*`+|(?:^|[ \t])\[Open Swarm\]\(terminalx:\/\/swarm\/([\w.-]+)\)(?=[\s.,!?;:…]|$)/gi, (match, board?: string) => {
+    SWARM_UPDATE_RE.lastIndex = 0;
+    const replaced = line.replace(SWARM_UPDATE_RE, (match, board?: string) => {
       if (!board) return match;
       id = board;
       return "";
     });
-  });
-  return id ? { text: lines.join("\n").trimEnd(), id } : { text };
+    if (replaced !== line) {
+      if (!editsOwned) {
+        edits = edits.slice();
+        editsOwned = true;
+      }
+      edits.push([ls, le, replaced]);
+    }
+  }
+
+  if (!cpCaptured) {
+    if (shouldCache && fencePos < lastLineStart) {
+      fence = advanceSwarmFenceTo(text, fencePos, lastLineStart, fence);
+    }
+    captureCheckpoint();
+  }
+
+  const result = hasAnyLowerPrefix && id
+    ? { text: buildSwarmEditedText(text, edits), id }
+    : { text };
+
+  if (shouldCache) {
+    storeSwarmCheckpoint(
+      {
+        text,
+        scanPos: lastLineStart,
+        hasLowerPrefix: cpHasLowerPrefix,
+        fence: cpFence,
+        id: cpId,
+        edits: cpEdits,
+        lastResult: result,
+      },
+      cachedIndex,
+    );
+  }
+
+  return result;
 }
 
 export function streamedSwarmId(stream: readonly { kind: string; text: string }[]): string | undefined {

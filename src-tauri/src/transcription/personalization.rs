@@ -110,36 +110,14 @@ pub fn is_sensitive(text: &str) -> bool {
     if compact.contains("token=") || compact.contains("token:") {
         return true;
     }
-    if [
-        ".env",
-        "private key",
-        "password",
-        "passphrase",
-        "passcode",
-        "one-time-code",
-        "one time code",
-        "passwd",
-        "api_key",
-        "apikey",
-        "api-key",
-        "access_token",
-        "secret",
-        "bearer ",
-        "sk-",
-        "ghp_",
-        "github_pat_",
-        "xoxb-",
-        "xoxp-",
-        "akia",
-        "authorization:",
-        "token=",
-        "token:",
-        "eyj",
-        "://",
-    ]
-    .iter()
-    .any(|s| lower.contains(s))
-    {
+    // Keep token-prefix literals NUL-separated in a single .rodata string so
+    // ThinLTO string packing cannot abut "sk-" against adjacent prefixes into
+    // a 32+ character run that trips the release secret scanner.
+    const SENSITIVE_FRAGMENTS: &str = "\
+        .env\0private key\0password\0passphrase\0passcode\0one-time-code\0one time code\0\
+        passwd\0api_key\0apikey\0api-key\0access_token\0secret\0bearer \0sk-\0ghp_\0\
+        github_pat_\0xoxb-\0xoxp-\0akia\0authorization:\0token=\0token:\0eyj\0://";
+    if SENSITIVE_FRAGMENTS.split('\0').any(|s| lower.contains(s)) {
         return true;
     }
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '=' && c != '/')

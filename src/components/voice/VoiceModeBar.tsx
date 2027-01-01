@@ -71,7 +71,7 @@ const PHASE_META: Record<
   },
   speaking: {
     label: "Speaking",
-    announcement: "Agent speaking — interrupt anytime",
+    announcement: "Agent speaking. Stop it at any time",
     badgeClass: "border-pill-success-border bg-pill-success-bg text-pill-success-fg",
   },
   interrupted: {
@@ -165,7 +165,7 @@ export function VoiceModeBar({
       data-testid="voice-mode-bar"
       data-voice-phase={state.phase}
       className={cn(
-        "flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-panel border border-border-control bg-composer px-3 py-2 text-xs text-foreground shadow-elevated animate-fade-in",
+        "flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-panel border border-border-control bg-composer px-3 py-2 text-body text-foreground shadow-elevated animate-fade-in",
         className,
       )}
     >
@@ -216,7 +216,7 @@ export function VoiceModeBar({
             aria-label="Set up speech on this computer"
             title="Understand your speech on this computer instead of with the system’s speech"
             data-testid="voice-setup-models"
-            className="h-6 shrink-0 gap-1 rounded-control px-2 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+            className="h-6 shrink-0 gap-1 rounded-control px-2 text-body text-muted-foreground hover:bg-surface-hover hover:text-foreground"
           >
             <Download className="size-3" aria-hidden="true" />
             <span>{setupBusy ? "Checking…" : "Set up on this computer"}</span>
@@ -247,11 +247,11 @@ export function VoiceModeBar({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={levelPercent}
-            title={isPtt ? "Hold to talk · release to send" : "Speak naturally · interrupt anytime"}
-            className="hidden h-1.5 w-20 shrink-0 overflow-hidden rounded-[8px] bg-well ring-1 ring-border-subtle sm:block"
+            title={isPtt ? "Hold to talk · release to send" : "Speak naturally · stop it at any time"}
+            className="hidden h-1.5 w-20 shrink-0 overflow-hidden rounded-md bg-well ring-1 ring-border-subtle sm:block"
           >
             <div
-              className="h-full rounded-[8px] bg-accent transition-[width] duration-75"
+              className="h-full rounded-md bg-accent transition-[width] duration-75"
               style={{ width: `${levelPercent}%` }}
             />
           </div>
@@ -261,7 +261,7 @@ export function VoiceModeBar({
           <p
             data-testid="voice-live-subtitle"
             className={cn(
-              "min-w-0 flex-1 truncate text-xs",
+              "min-w-0 flex-1 truncate text-body",
               state.error ? "text-destructive" : "text-muted-foreground",
             )}
           >
@@ -354,14 +354,14 @@ export function VoiceModeBar({
           size="sm"
           onClick={onInterrupt}
           disabled={!canInterrupt}
-          aria-label="Interrupt agent speech"
+          aria-label="Stop agent speech"
           className={cn(
             "rounded-control",
             !canInterrupt && "border-border-control bg-surface-subtle text-muted-foreground",
           )}
         >
           <Square className="size-3.5" aria-hidden="true" />
-          <span>Interrupt</span>
+          <span>Stop</span>
         </Button>
 
         {onClose && (

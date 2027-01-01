@@ -27,12 +27,12 @@ function PrMentionList({ query, items, highlighted, onHover, onPick, empty, note
     list.current?.querySelector<HTMLElement>(`[data-index="${highlighted}"]`)?.scrollIntoView({ block: "nearest" });
   }, [highlighted]);
   return (
-    <div ref={list} role="listbox" aria-label="Pull requests" className="min-h-0 flex-1 max-h-[min(18rem,50dvh)] overflow-y-auto overscroll-contain scrollbar-thin p-1 text-xs">
-      <div className="flex items-center px-2.5 pb-1 pt-1.5 text-2xs font-medium text-faint">
+    <div ref={list} role="listbox" aria-label="Pull requests" className="min-h-0 flex-1 max-h-[min(18rem,50dvh)] overflow-y-auto overscroll-contain scrollbar-thin p-1 text-body">
+      <div className="flex items-center px-2.5 pb-1 pt-1.5 text-support font-medium text-faint">
         <span>Pull requests</span>
         <span className="ml-auto normal-case tracking-normal" data-testid="pr-mention-query">#{query}</span>
       </div>
-      {items.length === 0 && <div className="px-2.5 py-2 text-xs text-muted-foreground">{empty}</div>}
+      {items.length === 0 && <div className="px-2.5 py-2 text-support text-muted-foreground">{empty}</div>}
       {items.map((pr, row) => {
         const state = prRowState(pr);
         return (
@@ -52,13 +52,13 @@ function PrMentionList({ query, items, highlighted, onHover, onPick, empty, note
             <PrStateIcon state={state} />
             <span className="shrink-0 font-mono text-faint">#{pr.number}</span>
             <span className="min-w-0 truncate">{pr.title}</span>
-            <span className="ml-auto shrink-0 pl-2 text-2xs text-faint">{PR_ROW_LABEL[state]}</span>
+            <span className="ml-auto shrink-0 pl-2 text-support text-faint">{PR_ROW_LABEL[state]}</span>
           </div>
         );
       })}
-      {note && <div className="px-2.5 py-1.5 text-2xs text-destructive" data-testid="picker-note">{note}</div>}
+      {note && <div className="px-2.5 py-1.5 text-support text-destructive" data-testid="picker-note">{note}</div>}
       <div className="my-1 border-t border-hairline" />
-      <div className="px-2.5 py-1 text-xs text-faint">Adds the PR’s title, description and diff as a context file.</div>
+      <div className="px-2.5 py-1 text-support text-faint">Adds the PR’s title, description and diff as a context file.</div>
     </div>
   );
 }

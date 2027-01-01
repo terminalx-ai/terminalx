@@ -52,7 +52,7 @@ fn all_workspaces() -> Result<Vec<(String, String)>, ControlError> {
     let (projects, _) = crate::store::projects::list().map_err(|e| ControlError::new("internal", format!("{e:#}"), None))?;
     let mut out = Vec::new();
     for project in projects {
-        if let Ok(workspaces) = crate::workspaces::list(Path::new(&project.path)) {
+        if let Ok(workspaces) = crate::workspaces::list_entries(Path::new(&project.path)) {
             for w in workspaces {
                 out.push((w.name, canonical(&w.path)));
             }
@@ -62,8 +62,30 @@ fn all_workspaces() -> Result<Vec<(String, String)>, ControlError> {
 }
 
 fn resolve_worktree(selector: &str) -> Result<String, ControlError> {
-    let candidates = all_workspaces()?;
     let wanted = Path::new(selector).exists().then(|| canonical(selector));
+    // Fast O(1) direct lookup when the caller passed an existing path with a
+    // path separator (so it cannot match any workspace's folder `name`).
+    if let Some(wanted_path) = wanted.as_deref() {
+        if selector.contains(std::path::MAIN_SEPARATOR) || selector.contains('/') {
+            let (projects, _) = crate::store::projects::list().map_err(|e| ControlError::new("internal", format!("{e:#}"), None))?;
+            let mut exact = Vec::new();
+            for project in projects {
+                if let Ok(Some(w)) = crate::workspaces::find_entry_by_path(Path::new(&project.path), Path::new(wanted_path)) {
+                    let canon = canonical(&w.path);
+                    if canon == selector || canon == wanted_path {
+                        exact.push(canon);
+                    }
+                }
+            }
+            if !exact.is_empty() {
+                return match exact.len() {
+                    1 => Ok(exact.into_iter().next().expect("one match")),
+                    _ => Err(ControlError::new("ambiguous_selector", format!("More than one workspace matches {selector}."), Some("Use the full workspace path.".into()))),
+                };
+            }
+        }
+    }
+    let candidates = all_workspaces()?;
     let exact: Vec<&(String, String)> = candidates.iter().filter(|(name, path)| name == selector || path == selector || wanted.as_deref() == Some(path.as_str())).collect();
     let matches = if exact.is_empty() { candidates.iter().filter(|(name, path)| name.contains(selector) || path.contains(selector)).collect::<Vec<_>>() } else { exact };
     match matches.len() {
@@ -287,7 +309,7 @@ mod tests {
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             tabs: Vec::new(),
             active_tab: None,
             link: None,
@@ -305,5 +327,76 @@ mod tests {
         assert_eq!(resolve_workspace(&params).unwrap(), Some(canonical(&ws.to_string_lossy())));
         assert_eq!(resolve_workspace(&json!({"worktree": "all"})).unwrap(), None);
         assert_eq!(resolve_workspace(&json!({})).unwrap_err().code, "browser_no_workspace");
+    }
+
+    #[test]
+    fn worktree_selector_and_cwd_resolve_across_linked_detached_renamed_symlink_and_non_git_workspaces() {
+        use std::process::{Command, Stdio};
+
+        fn git_quiet(cwd: &Path, args: &[&str]) {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("spawn git");
+            assert!(status.success(), "git {args:?}");
+        }
+
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonicalize(tmp.path()).unwrap();
+
+        let repo = root.join("alpha-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_quiet(&repo, &["init", "-q", "-b", "main"]);
+        git_quiet(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+
+        let linked = root.join("wt-alpha");
+        git_quiet(&repo, &["worktree", "add", "-q", "--no-checkout", "-b", "alpha", linked.to_str().unwrap()]);
+        std::fs::create_dir_all(linked.join("nested/sub")).unwrap();
+
+        let detached = root.join("wt-detached-br");
+        git_quiet(&repo, &["worktree", "add", "-q", "--no-checkout", "--detach", detached.to_str().unwrap()]);
+
+        let move_orig = root.join("wt-old-name");
+        let moved = root.join("wt-new-name");
+        git_quiet(&repo, &["worktree", "add", "-q", "--no-checkout", "-b", "rename-me", move_orig.to_str().unwrap()]);
+        git_quiet(&repo, &["worktree", "move", move_orig.to_str().unwrap(), moved.to_str().unwrap()]);
+
+        let non_git = root.join("plain-proj");
+        std::fs::create_dir_all(non_git.join("sub")).unwrap();
+
+        crate::store::projects::add(&repo.to_string_lossy()).unwrap();
+        crate::store::projects::add(&non_git.to_string_lossy()).unwrap();
+
+        let linked_s = canonical(&linked.to_string_lossy());
+        let detached_s = canonical(&detached.to_string_lossy());
+        let moved_s = canonical(&moved.to_string_lossy());
+        let repo_s = canonical(&repo.to_string_lossy());
+        let non_git_s = canonical(&non_git.to_string_lossy());
+
+        assert_eq!(resolve_workspace(&json!({"worktree": linked_s})).unwrap(), Some(linked_s.clone()));
+        assert_eq!(resolve_workspace(&json!({"worktree": "wt-alpha"})).unwrap(), Some(linked_s.clone()));
+        assert_eq!(resolve_workspace(&json!({"worktree": "detached-br"})).unwrap(), Some(detached_s.clone()));
+        assert_eq!(resolve_workspace(&json!({"worktree": detached_s})).unwrap(), Some(detached_s));
+        assert_eq!(resolve_workspace(&json!({"worktree": "wt-new-name"})).unwrap(), Some(moved_s.clone()));
+        assert_eq!(resolve_workspace(&json!({"worktree": moved_s})).unwrap(), Some(moved_s));
+        assert_eq!(resolve_workspace(&json!({"worktree": repo_s})).unwrap(), Some(repo_s));
+        assert_eq!(resolve_workspace(&json!({"worktree": "plain-proj"})).unwrap(), Some(non_git_s.clone()));
+        assert_eq!(resolve_workspace(&json!({"worktree": root.join("does-not-exist").to_string_lossy()})).unwrap_err().code, "not_found");
+
+        #[cfg(unix)]
+        {
+            let link = root.join("symlink-to-alpha");
+            std::os::unix::fs::symlink(&linked, &link).unwrap();
+            assert_eq!(resolve_workspace(&json!({"worktree": link.to_string_lossy()})).unwrap(), Some(linked_s.clone()));
+        }
+
+        assert_eq!(workspace_for_cwd(&linked.join("nested/sub").to_string_lossy()).unwrap(), linked_s);
+        assert_eq!(workspace_for_cwd(&non_git.join("sub").to_string_lossy()).unwrap(), non_git_s);
     }
 }

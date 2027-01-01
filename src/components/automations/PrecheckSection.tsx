@@ -116,7 +116,7 @@ export function PrecheckSection({ input, onChange, onTry, where, elsewhere }: {
               spellCheck={false}
               autoCorrect="off"
               autoCapitalize="off"
-              className={cn(AUTOMATION_TEXTAREA, "px-3 py-2 font-mono text-xs")}
+              className={cn(AUTOMATION_TEXTAREA, "px-3 py-2 font-mono text-code")}
               placeholder="gh pr list --search 'review-requested:@me' --json number,title --jq '.[] | .title'"
             />
           </label>
@@ -144,7 +144,7 @@ export function PrecheckSection({ input, onChange, onTry, where, elsewhere }: {
             >
               {trying ? <><ProcessingMark tone="current" decorative className="size-3.5" /> Trying…</> : <><Play className="size-3" /> Try it</>}
             </Button>}
-            <span className="min-w-0 flex-1 pb-2 text-xs text-faint">
+            <span className="min-w-0 flex-1 pb-2 text-support text-faint">
               {elsewhere && `Runs on ${elsewhere}; it cannot be tried from here. `}
               {where ?? (input.workspace === "session" ? "Runs in the chosen session's folder." : "Runs in the project folder, not in the run's new worktree.")}
             </span>
@@ -152,7 +152,7 @@ export function PrecheckSection({ input, onChange, onTry, where, elsewhere }: {
           {/* A duty's Try it is guarded (PRO-471): its error can offer a restart, after which it is tried again. */}
           {error && (onTry
             ? <MachineHostError error={error} onRestarted={() => { setError(null); void tryIt(); }} onFailed={setError} />
-            : <div role="alert" className="rounded-xl px-3 py-2 text-xs text-destructive bg-destructive/8">{error}</div>)}
+            : <div role="alert" className="rounded-xl px-3 py-2 text-body text-destructive bg-destructive/8">{error}</div>)}
           {trial && <PrecheckTrialResult trial={trial} />}
         </div>
       )}
@@ -169,22 +169,22 @@ function PrecheckTrialResult({ trial }: { trial: PrecheckTrial }) {
     result.truncated ? "output cut short" : null,
   ].filter(Boolean).join(" · ");
   return (
-    <div role="status" aria-label="First check result" className="min-w-0 tx-notice rounded-xl px-3.5 py-3 text-xs">
+    <div role="status" aria-label="First check result" className="min-w-0 tx-notice rounded-xl px-3.5 py-3 text-body">
       <div className="flex flex-wrap items-center gap-2">
         <StateWord tone={pill.tone}>{pill.label}</StateWord>
-        <span className="text-xs tabular-nums text-faint">{facts}</span>
+        <span className="text-support tabular-nums text-faint">{facts}</span>
       </div>
       <div className={cn("mt-1.5 font-medium", trial.outcome === "failed" ? "text-destructive" : "text-foreground")}>{VERDICT[trial.outcome]}</div>
       {trial.reason && <div className="mt-0.5 text-destructive">{trial.reason}</div>}
       {result.stdoutTail.trim() ? (
-        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg px-2.5 py-2 font-mono text-xs text-foreground scrollbar-thin">
+        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg px-2.5 py-2 font-mono text-code text-foreground scrollbar-thin">
           {result.stdoutTail}
         </pre>
       ) : (
-        <div className="mt-2 text-xs text-faint">It printed nothing.</div>
+        <div className="mt-2 text-support text-faint">It printed nothing.</div>
       )}
       {result.stderrTail.trim() && (
-        <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg px-2.5 py-2 font-mono text-xs text-muted-foreground scrollbar-thin">
+        <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg px-2.5 py-2 font-mono text-code text-muted-foreground scrollbar-thin">
           {result.stderrTail}
         </pre>
       )}

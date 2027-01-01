@@ -13,7 +13,7 @@ import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, openBo
 const extra = `(() => {
   const stub = window.__PW_STUB__;
   const answers = stub.answers;
-  answers.experimental_settings = { nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks: false, bots: true };
+  answers.experimental_settings = { nativeCodex: false, showSessionCost: false, orchestratorRuns: false, localVmTasks: false, bots: true };
   const ORG = "Kestrel Studio and a few more words for an organisation with a long name";
   const now = new Date().toISOString();
   const bot = (id, name, title, template, reportsTo, worksIn) => ({ id, slug: name.toLowerCase(), name, roleTitle: title, roleTemplateId: template, harness: "claude", model: "", access: "full",

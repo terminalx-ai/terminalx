@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "@/lib/api";
 import { confirmInApp as ask } from "@/lib/confirm";
 import { getTerminalState, selectSessionTab } from "@/lib/terminal";
-import { conflictTabName, openConflict, setConflictCount, pruneReviewTabs, closeAllEditors, closeEditor, editorLinkContext, fileKind, flushReviewTabsPersistence, getEditors, isExcalidraw, openDiff, openPr, openReviewStack, setDiffMode, serializeReviewTabs, restoreReviewTabs, openAttachment, openFile, openPanelFile, openPanelImage, setEditorDirty, setPaneCollapsed, setViewMode, toggleViewMode, isFileTab, isPanelEditor, isTabEditor } from "./editors";
+import { conflictTabName, openConflict, setConflictCount, pruneReviewTabs, closeAllEditors, closeEditor, editorLinkContext, fileKind, flushReviewTabsPersistence, getEditors, isExcalidraw, openDiff, openPr, openReviewStack, setDiffMode, serializeReviewTabs, restoreReviewTabs, openAttachment, openFile, openPanelFile, openPanelImage, setEditorDirty, setPaneCollapsed, setViewMode, toggleViewMode, isFileTab, isPanelEditor, isTabEditor, unsavedAnywhere, unsavedFiles } from "./editors";
+const quit = vi.hoisted(() => ({ warnings: [] as string[] }));
+vi.mock("@/lib/quitWarning", () => ({
+  holdQuit: (warning: string) => {
+    quit.warnings.push(warning);
+    return () => { quit.warnings.splice(quit.warnings.indexOf(warning), 1); };
+  },
+}));
 // Unsaved changes are asked about in the app's own dialog (PRO-400), not a system alert.
 vi.mock("@/lib/confirm", () => ({ confirmInApp: vi.fn() }));
 
@@ -85,6 +93,60 @@ describe("file opening boundary", () => {
     const entry = getEditors().editors.find((candidate) => candidate.id === id)!;
     expect(entry).toMatchObject({ root: "/tmp", rel: "Outside.md", workspaceRoot: "/workspace" });
     expect(editorLinkContext(entry)).toEqual({ sessionId: "session", cwd: "/workspace", basePath: "/tmp" });
+  });
+});
+
+describe("quitting with unsaved files", () => {
+  it("asks while a file is unsaved, names it, and stops once it is saved", () => {
+    const notes = openFile("session", "/workspace", "docs/notes.txt");
+    expect(quit.warnings).toEqual([]);
+    setEditorDirty(notes, true);
+    expect(quit.warnings).toEqual(["notes.txt has unsaved changes. They are lost unless you save first."]);
+    setEditorDirty(notes, false);
+    expect(quit.warnings).toEqual([]);
+  });
+
+  it("names every unsaved file, a file open twice once, and the first three of many", async () => {
+    const open = (rel: string, session = "session") => setEditorDirty(openFile(session, "/workspace", rel), true);
+    open("a.ts");
+    open("a.ts", "other");
+    expect(quit.warnings).toEqual(["a.ts has unsaved changes. They are lost unless you save first."]);
+    open("b.ts");
+    expect(quit.warnings).toEqual(["2 files have unsaved changes: a.ts, b.ts. They are lost unless you save first."]);
+    open("c.ts");
+    open("d.ts");
+    expect(quit.warnings).toEqual(["4 files have unsaved changes: a.ts, b.ts, c.ts and 1 more. They are lost unless you save first."]);
+    vi.mocked(ask).mockResolvedValue(true);
+    await closeAllEditors("session");
+    expect(quit.warnings).toEqual(["a.ts has unsaved changes. They are lost unless you save first."]);
+    pruneReviewTabs([]);
+    expect(quit.warnings).toEqual([]);
+  });
+
+  it("lists the unsaved files of one session, or of all", () => {
+    setEditorDirty(openFile("session", "/workspace", "a.ts"), true);
+    setEditorDirty(openFile("other", "/workspace", "b.ts"), true);
+    openFile("other", "/workspace", "saved.ts");
+    expect(unsavedFiles("other")).toEqual(["b.ts"]);
+    expect(unsavedFiles()).toEqual(["a.ts", "b.ts"]);
+    expect(unsavedFiles("nobody")).toEqual([]);
+  });
+
+  it("says what a restart would lose in any window, and falls back to this one", async () => {
+    const asked = vi.spyOn(api, "quitWarning").mockResolvedValue(null);
+    expect(await unsavedAnywhere()).toBeNull();
+    asked.mockResolvedValue("b.ts has unsaved changes. They are lost unless you save first.");
+    expect(await unsavedAnywhere()).toMatch(/^b.ts/);
+    setEditorDirty(openFile("session", "/workspace", "a.ts"), true);
+    asked.mockRejectedValue(new Error("not reachable"));
+    expect(await unsavedAnywhere()).toMatch(/^a.ts/);
+    asked.mockRestore();
+  });
+
+  it("names the file of an unsaved diff tab", () => {
+    const id = openDiff("session", "/workspace", "src/app.ts", { scope: "all", range: { base: "b", head: "h" } });
+    setEditorDirty(id, true);
+    expect(quit.warnings).toEqual(["app.ts has unsaved changes. They are lost unless you save first."]);
   });
 });
 

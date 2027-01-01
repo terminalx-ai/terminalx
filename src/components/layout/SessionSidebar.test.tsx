@@ -24,7 +24,7 @@ vi.mock("@/lib/confirm", () => ({ confirmInApp: vi.fn(), chooseInApp: vi.fn() })
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: ({ compact }: { compact?: boolean }) => (compact ? <span data-testid="sidebar-account-compact" /> : null) }));
-vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [], runs: {} }) }));
+vi.mock("@/lib/automations", () => ({ getAutomationStore: () => ({ automations: [], runs: {}, loaded: true }), loadAutomationRuns: vi.fn(async () => {}), subscribeAutomationStore: () => () => {}, useAutomationStore: () => ({ automations: [], runs: {} }) }));
 
 const { ProjectRail } = await import("./ProjectRail");
 const { orderConversations, rowStatusPill } = await import("./SessionSidebar");
@@ -154,7 +154,7 @@ describe("a project's picture", () => {
   it("is the picture of whoever owns the repository on GitHub, until it has a look of its own", async () => {
     const base = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
-      if (command === "github_identity") return { login: "trade100x", source: "ssh", email: null, repo: "acme-inc/web" };
+      if (command === "github_repo") return "acme-inc/web";
       return base(command, args);
     });
     await boot([session("here", "/repos/web", new Date(Date.UTC(2026, 9, 1)).toISOString())]);
@@ -163,8 +163,9 @@ describe("a project's picture", () => {
     const avatar = await within(web).findByTestId("project-avatar");
     expect(avatar.getAttribute("src")).toBe("https://github.com/acme-inc.png?size=32");
     expect(avatar.getAttribute("title")).toBe("On GitHub as acme-inc/web");
-    // The project's first lookup refreshes native metadata for this policy generation.
-    expect(mocks.invoke.mock.calls.filter(([command]) => command === "github_identity").map(([, args]) => args)).toEqual([{ projectPath: "/repos/web", refresh: true }]);
+    // Project rows read local repository metadata without triggering SSH or `gh` probes.
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "github_repo").map(([, args]) => args)).toEqual([{ projectPath: "/repos/web" }]);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "github_identity")).toEqual([]);
   });
 });
 
@@ -194,6 +195,28 @@ describe("a project's fold", () => {
     await act(async () => { fireEvent.click(within(web).getByRole("button", { name: "Expand web" })); });
     expect(within(web).getByTestId("project-branches").getAttribute("class")).toContain("grid-rows-[1fr]");
   });
+
+  it("defers mounting rows inside a project that starts collapsed until expanded, then keeps them for smooth collapse", async () => {
+    const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
+    prefs.setPrefs({ sidebarSections: { "project:/repos/web": "collapsed" } });
+    await boot([session("here", "/repos/web", at(1)), session("there", "/repos/web", at(2), { branch: "dev" })]);
+    mount();
+    const web = screen.getByRole("group", { name: "web" });
+    const branches = within(web).getByTestId("project-branches");
+    expect(branches.hasAttribute("inert")).toBe(true);
+    expect(branches.querySelectorAll("[data-row-sessions]")).toHaveLength(0);
+
+    await act(async () => { fireEvent.click(within(web).getByRole("button", { name: "Expand web" })); });
+    expect(branches.hasAttribute("inert")).toBe(false);
+    expect(branches.querySelectorAll("[data-row-sessions]")).toHaveLength(2);
+
+    // Selecting an expanded row works normally and collapsing afterwards keeps rows mounted for animation.
+    await act(async () => { fireEvent.click(within(web).getByRole("button", { name: /dev/ })); });
+    expect(store.getSessions().selectedSessionId).toBe("there");
+    await act(async () => { fireEvent.click(within(web).getByRole("button", { name: "Collapse web" })); });
+    expect(branches.hasAttribute("inert")).toBe(true);
+    expect(branches.querySelectorAll("[data-row-sessions]")).toHaveLength(2);
+  });
 });
 
 describe("what says that sessions wait for you", () => {
@@ -202,18 +225,23 @@ describe("what says that sessions wait for you", () => {
     return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, status: "waiting" as const })) };
   };
 
-  it("is Overview's row, with no second line for it in the list", async () => {
-    await boot([waiting()]);
+  it("is the line above the list, and the dot on Overview's row", async () => {
+    await boot(["one", "two", "three"].map((id) => ({ ...waiting(), id, tabs: waiting().tabs.map((tab) => ({ ...tab, id: `${id}-tab` })) })));
+    act(() => store.selectSession(null));
+    const { DeskKeeper } = await import("@/lib/desk");
+    render(<DeskKeeper />);
     mount();
     expect(screen.getByRole("button", { name: /^Overview, .*needs? you/i }).querySelector(".bg-warning")).toBeTruthy();
-    expect(screen.queryByTestId("needs-you-line")).toBeNull();
+    expect(screen.getByTestId("needs-you-line").textContent).toContain("3 things need you");
   });
 
-  it("is the line above the list where the sidebar has no Overview", async () => {
+  it("is the line alone where the sidebar has no Overview", async () => {
     await boot([waiting()]);
+    const { DeskKeeper } = await import("@/lib/desk");
+    render(<DeskKeeper />);
     mount({ showOverview: false });
     expect(screen.queryByRole("button", { name: /^Overview/ })).toBeNull();
-    expect(screen.getByTestId("needs-you-line").textContent).toContain("1 session needs you");
+    expect(screen.getByTestId("needs-you-line").textContent).toContain("1 thing needs you");
   });
 });
 
@@ -854,6 +882,7 @@ describe("renaming from the sidebar", () => {
       "Rename",
       expect.stringMatching(/^Pin$/),
       "Mark as unread",
+      "Set aside",
       expect.stringMatching(/^New session on/),
       "Fork into a new session",
       "Share…",
@@ -1567,6 +1596,31 @@ describe("custom order (PRO-169)", () => {
     expect(grouped(true).groups[1].sessions.map((s) => s.id)).toEqual(["older", "recent"]);
     expect(grouped(true, [...entries, session("new", "/repos/web", "2026-11-03")]).groups[1].sessions.map((s) => s.id)).toEqual(["new", "older", "recent"]);
   });
+
+  it("matches projects by canonical path with first-match precedence in groupConversations", async () => {
+    const { groupConversations } = await import("./SessionSidebar");
+    const manyProjects = [
+      { path: "/repos/alpha/", name: "Alpha First", kind: "git" as const },
+      { path: "/repos/alpha", name: "Alpha Duplicate", kind: "git" as const },
+      { path: "/repos/beta", name: "Beta", kind: "git" as const },
+      ...Array.from({ length: 40 }, (_, i) => ({ path: `/repos/p-${i}`, name: `Project ${i}`, kind: "git" as const })),
+    ];
+    const entries = [
+      session("a1", "/repos/alpha", "2026-11-03"),
+      session("b1", "/repos/beta/", "2026-11-02"),
+      session("linked-chat", chatsPath, "2026-11-04", { link: { path: "/repos/alpha/", branch: "main" } }),
+      session("unlinked-chat", chatsPath, "2026-11-01"),
+      session("external", "/repos/unregistered", "2026-11-05"),
+    ];
+    const { groups, chats } = groupConversations(entries, manyProjects, chatsPath, {}, null, false, false);
+    const byName = new Map(groups.map((g) => [g.name, g]));
+    expect(byName.get("Alpha First")?.project?.name).toBe("Alpha First");
+    expect(byName.get("Alpha First")?.sessions.map((s) => s.id)).toEqual(["linked-chat", "a1"]);
+    expect(byName.get("Beta")?.project?.name).toBe("Beta");
+    expect(byName.get("Beta")?.sessions.map((s) => s.id)).toEqual(["b1"]);
+    expect(byName.get("unregistered")?.project).toBeNull();
+    expect(chats.map((s) => s.id)).toEqual(["unlinked-chat"]);
+  });
   it("uses one mutually exclusive View sort in both sidebar layouts", async () => {
     const ordering = await import("@/lib/sidebarOrder");
     let saved = { custom: false, sessions: ["older", "recent"], projects: [], revision: 10 };
@@ -1763,6 +1817,121 @@ describe("calm sidebar status pills", () => {
 
     expect(within(idleRow).queryByTestId("row-status-pill")).toBeNull();
     expect(within(idleRow).getByRole("button", { name: "feat/quiet, Quiet chat" })).toBeTruthy();
+  });
+});
+
+describe("what a waiting session wants, for a screen reader and in the hover card", () => {
+  const at = "2026-12-30T09:00:00Z";
+  // Each on a branch of its own: chats on one branch share a row.
+  const wanting = (id: string, activity: string | null, status = "waiting") => session(id, "/repos/web", at, {
+    title: `Talk ${id}`, branch: id, worktreeName: id, cwd: `/repos/web/.worktrees/${id}`,
+    rowStatus: { tabs: [{ status, activity }] } as never,
+    tabs: [{ id: `${id}-tab`, title: `Talk ${id}`, harness: "claude", model: "", permissionMode: "auto", status, activity, created: at, modified: at } as never],
+  });
+
+  it("tells a question and a plan from an approval, and has only the mark in the list", async () => {
+    await boot([wanting("asks", "needs_answer"), wanting("runs", "needs_permission"), wanting("plans", "review_plan"), wanting("setup", "setup_failed", "idle")]);
+    mount();
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-row-sessions="${id}"]`)!;
+    const said = (id: string) => document.getElementById(row(id).querySelector("[data-row-trigger]")!.getAttribute("aria-describedby")!)!.textContent;
+    expect(["asks", "runs", "plans", "setup"].map(said)).toEqual(["Question", "Needs approval", "Plan to read", "Setup failed"]);
+    for (const id of ["asks", "runs", "plans", "setup"]) {
+      expect(within(row(id)).queryByTestId("row-status-pill")).toBeNull();
+      expect(within(row(id)).getByTestId("row-status-dot").dataset.statusTone).toBe("waiting");
+    }
+  });
+});
+
+describe("setting a chat aside (W10)", () => {
+  const before = "2026-12-30T09:00:00Z";
+  const main = () => [...document.querySelectorAll<HTMLElement>("[data-row-sessions]")].filter((row) => !row.closest('[data-testid="set-aside"]')).map((row) => row.dataset.rowSessions);
+  const calls = () => mocks.invoke.mock.calls.filter(([command]) => command === "set_session_set_aside").map(([, args]) => args);
+  // Without an answer about the rows nothing is left out of the list.
+  beforeEach(() => {
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => (command === "session_row_statuses" ? {} : base(command, args)));
+  });
+
+  it("leaves the list for a line at its end, comes back when it asks, and stays back once that is answered", async () => {
+    await boot([session("aside", "/repos/web", before, { branch: "a" }), session("stays", "/repos/web", before, { branch: "b" })]);
+    act(() => store.selectSession(null));
+    mount();
+    expect(screen.queryByTestId("set-aside")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Menu for Talk aside" }));
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Set aside" }), { key: "ArrowRight" });
+    await act(async () => fireEvent.click(await screen.findByRole("menuitem", { name: /^Until tomorrow/ })));
+    const [{ sessionId, aside, until }] = calls() as { sessionId: string; aside: boolean; until: string }[];
+    expect([sessionId, aside, new Date(until).getHours()]).toEqual(["aside", true, 9]);
+    expect(new Date(until).getTime()).toBeGreaterThan(Date.now());
+    await waitFor(() => expect(main()).toEqual(["stays"]));
+    const line = screen.getByRole("button", { name: "Set aside, 1" });
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(line);
+    expect(within(screen.getByTestId("set-aside")).getByRole("button", { name: "Bring back Talk aside" })).toBeTruthy();
+
+    // It asks: it is in the list at once, and its mark goes.
+    await act(async () => store.patchTab("aside", "aside-tab", { status: "waiting" }));
+    await waitFor(() => expect(main()).toContain("aside"));
+    expect(screen.queryByTestId("set-aside")).toBeNull();
+    await waitFor(() => expect(calls().at(-1)).toEqual({ sessionId: "aside", aside: false, until: null }));
+    // Answered, it must not be gone again.
+    await act(async () => store.patchTab("aside", "aside-tab", { status: "in_progress" }));
+    expect(main()).toContain("aside");
+  });
+
+  it("brings a chat back by hand, and keeps the open one in the list", async () => {
+    await boot([session("aside", "/repos/web", before, { branch: "a", setAside: { until: null, at: before } }), session("stays", "/repos/web", before, { branch: "b" })]);
+    act(() => store.selectSession("aside"));
+    mount();
+    expect(main()).toContain("aside");
+    expect(screen.queryByTestId("set-aside")).toBeNull();
+    act(() => store.selectSession("stays"));
+    expect(main()).toEqual(["stays"]);
+    fireEvent.click(screen.getByRole("button", { name: "Set aside, 1" }));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Bring back Talk aside" })));
+    await waitFor(() => expect(main()).toContain("aside"));
+  });
+
+  it("comes back with a chat it started that asks something", async () => {
+    await boot([
+      session("lead", "/repos/web", before, { branch: "a", setAside: { until: null, at: before } }),
+      session("started", "/repos/web", before, { branch: "b", parent: { sessionId: "lead" } as never }),
+      session("other", "/repos/web", before, { branch: "c" }),
+    ]);
+    act(() => store.selectSession(null));
+    mount();
+    expect(main()).toEqual(["other"]);
+    await act(async () => store.patchTab("started", "started-tab", { status: "waiting" }));
+    await waitFor(() => expect(main()).toEqual(expect.arrayContaining(["lead", "started", "other"])));
+  });
+
+  it("shows it while the row states cannot be read, and leaves it again once they can", async () => {
+    const base = mocks.invoke.getMockImplementation()!;
+    let readable = false;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command !== "session_row_statuses") return base(command, args);
+      if (!readable) throw new Error("the runtime is away");
+      return {};
+    });
+    const rows = await import("@/lib/sessionRowStatus");
+    await boot([session("aside", "/repos/web", before, { branch: "a", setAside: { until: null, at: before } }), session("stays", "/repos/web", before, { branch: "b" })]);
+    act(() => store.selectSession(null));
+    mount();
+    await waitFor(() => expect(main()).toEqual(expect.arrayContaining(["aside", "stays"])));
+    // Shown, but its mark is not taken off.
+    expect(calls()).toEqual([]);
+    readable = true;
+    await act(async () => rows.refreshSessionRowSoon("aside"));
+    await waitFor(() => expect(main()).toEqual(["stays"]));
+  });
+
+  it("does not offer it for a chat that needs the person now, and says why", async () => {
+    await boot([session("asks", "/repos/web", before, { branch: "a", tabs: [{ id: "asks-tab", title: "Talk asks", harness: "claude", model: "", permissionMode: "auto", status: "waiting", created: before, modified: before }] })]);
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "Menu for Talk asks" }));
+    const item = await screen.findByRole("menuitem", { name: /^Set aside/ });
+    expect(item.textContent).toContain("Not while it needs you");
+    expect(item.hasAttribute("data-disabled")).toBe(true);
   });
 });
 

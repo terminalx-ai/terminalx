@@ -2,6 +2,7 @@ import { Cloud, FolderGit2, GitMerge, GitPullRequest, GitPullRequestClosed, Lapt
 import { MachineIcon } from "@/components/machines/connectionStatus";
 import type { PairedMachine } from "@/types/machines";
 import { Button } from "@/components/ui/button";
+import { useMinute } from "@/lib/statusTime";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { relativeTime } from "@/lib/time";
 import type { TicketPlace } from "@terminalx/portable/tickets";
@@ -37,6 +38,7 @@ export function TicketCard({ view, placeName, machine, now, otherPlaces, focused
   /** Offered for one that failed: nobody else says that it has been dealt with. */
   onDismiss: () => void;
 }) {
+  useMinute();
   const { card, title } = useCardFocus(focused, focusSignal);
   const { ticket, headline } = view;
   const over = ticketOver(ticket);
@@ -72,15 +74,15 @@ export function TicketCard({ view, placeName, machine, now, otherPlaces, focused
         >
           {ticket.issue?.title || ticketTitle(ticket)}
         </button>
-        {view.at > 0 && <time dateTime={new Date(view.at).toISOString()} title={new Date(view.at).toLocaleString()} className="shrink-0 pt-0.5 text-xs tabular-nums text-faint">{over ? whenText(view.at, now) : relativeTime(new Date(view.at).toISOString())}</time>}
+        {view.at > 0 && <time dateTime={new Date(view.at).toISOString()} title={new Date(view.at).toLocaleString()} className="shrink-0 pt-0.5 text-support tabular-nums text-faint">{over ? whenText(view.at, now) : relativeTime(new Date(view.at).toISOString())}</time>}
       </div>
       <div className="flex min-w-0 items-center gap-1">
-        {ticket.issue && (ticket.issue.url ? <IssuePill issue={{ ...ticket.issue, url: ticket.issue.url }} /> : <span className="shrink-0 rounded-sm bg-veil-raised px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{ticket.issue.identifier}</span>)}
-        <span className="flex min-w-0 items-center gap-1 px-1 text-xs text-muted-foreground" title={placeName}>
+        {ticket.issue && (ticket.issue.url ? <IssuePill issue={{ ...ticket.issue, url: ticket.issue.url }} /> : <span className="shrink-0 rounded-sm bg-veil-raised px-1.5 py-0.5 font-mono text-code text-muted-foreground">{ticket.issue.identifier}</span>)}
+        <span className="flex min-w-0 items-center gap-1 px-1 text-support text-muted-foreground" title={placeName}>
           <TicketPlaceIcon place={ticket.place} machine={machine} className="size-3 shrink-0" />
           <span className="truncate">{placeName}</span>
         </span>
-        {view.fresh && <span className="ms-auto shrink-0 text-xs font-medium text-info">New</span>}
+        {view.fresh && <span className="ms-auto shrink-0 text-body font-medium text-info">New</span>}
       </div>
       {staged ? <PipelineLines pipeline={staged} asking={view.asking ? { label: view.asking, text: ticket.note } : null} /> : (
         <>
@@ -88,20 +90,20 @@ export function TicketCard({ view, placeName, machine, now, otherPlaces, focused
             <PipelineChip headline={over ? { ...headline, label: ticketEnd(ticket) } : headline} className="flex-1" />
             {ticket.pr && PrIcon && (ticket.pr.url
               ? <button type="button" aria-label={`Open pull request #${ticket.pr.number}`} onClick={(event) => { event.stopPropagation(); void openExternalWebUrl(ticket.pr!.url!); }}
-                  className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm text-xs tabular-nums text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+                  className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm text-support tabular-nums text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
                   <PrIcon aria-hidden className="size-3" />#{ticket.pr.number}
                 </button>
-              : <span className="shrink-0 text-xs tabular-nums text-muted-foreground">#{ticket.pr.number}</span>)}
+              : <span className="shrink-0 text-support tabular-nums text-muted-foreground">#{ticket.pr.number}</span>)}
           </div>
-          {ticket.note && headline.tone !== "merged" && <p className="line-clamp-2 text-xs leading-snug text-muted-foreground" title={ticket.note}>{ticket.note}</p>}
+          {ticket.note && headline.tone !== "merged" && <p className="line-clamp-2 text-support leading-snug text-muted-foreground" title={ticket.note}>{ticket.note}</p>}
         </>
       )}
-      {ticket.asOf !== null && <p className="text-xs text-warning">Last read {whenText(ticket.asOf, now)}.{over ? "" : " It may have moved on since."}</p>}
+      {ticket.asOf !== null && <p className="text-body text-warning">Last read {whenText(ticket.asOf, now)}.{over ? "" : " It may have moved on since."}</p>}
       {ticket.unfinished && (
         <Button size="xs" variant="secondary" aria-label={`Dismiss ${ticketTitle(ticket)}`} title="It leaves Needs you. Nothing changes on GitHub or on the machine." onClick={(event) => { event.stopPropagation(); onDismiss(); }}
           className="relative z-10 self-start">Dismiss</Button>
       )}
-      <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-xs text-faint">
+      <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-support text-faint">
         {repository && <><FolderGit2 aria-hidden className="size-3 shrink-0" /><span className="min-w-0 truncate" title={repository}>{repository.split("/").at(-1)}</span></>}
         {older > 0 && <span className="min-w-0 truncate">{repository && "· "}{older === 1 ? "1 other run" : `${older} other runs`}{otherPlaces.length > 0 && `: ${otherPlaces.join(", ")}`}</span>}
         {staged ? <PipelineChecks checks={staged.checks} /> : ticket.use && <span className="ml-auto shrink-0 tabular-nums" title="Computer time only. Storage and model usage are not included.">{ticket.use}</span>}

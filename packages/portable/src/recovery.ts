@@ -320,16 +320,63 @@ export function classifyRecovery(message: string): RecoveryKind {
   return "failed";
 }
 
-export function recoveryFromEvents(events: AgentEvent[]): RecoveryKind | null {
-  let kind: RecoveryKind | null = null;
-  for (const event of events) {
+interface RecoverySnapshotCache {
+  len: number;
+  first: AgentEvent | undefined;
+  last: AgentEvent | undefined;
+  kind: RecoveryKind | null;
+}
+
+const recoverySnapshotCache = new WeakMap<readonly AgentEvent[], RecoverySnapshotCache>();
+
+/**
+ * Record the exact recovery state for an immutable event snapshot (such as
+ * `ConversationView.events()`), avoiding a rescan when callers pass it to
+ * `recoveryFromEvents`.
+ */
+export function cacheRecoveryForSnapshot(events: readonly AgentEvent[], kind: RecoveryKind | null): void {
+  recoverySnapshotCache.set(events, {
+    len: events.length,
+    first: events[0],
+    last: events[events.length - 1],
+    kind,
+  });
+}
+
+/** Advance recovery state by one event in O(1), matching `recoveryFromEvents`. */
+export function stepRecovery(current: RecoveryKind | null, event: AgentEvent): RecoveryKind | null {
+  if (event.subagent) return current;
+  const p = event.payload;
+  if (p.type === "recovery") return p.kind;
+  if (p.type === "user_message" && !p.queued) return null;
+  if (current === "timeout" && isTimeoutClearingProgress(p)) return null;
+  return current;
+}
+
+export function recoveryFromEvents(events: readonly AgentEvent[]): RecoveryKind | null {
+  const len = events.length;
+  if (len === 0) return null;
+  const cached = recoverySnapshotCache.get(events);
+  if (cached && cached.len === len && cached.first === events[0] && cached.last === events[len - 1]) {
+    return cached.kind;
+  }
+  // Scan backwards from the tail: the latest `recovery` or non-queued `user_message`
+  // fully determines the result, and any timeout-clearing progress after a `timeout`
+  // clears it immediately.
+  let sawTimeoutProgress = false;
+  for (let i = len - 1; i >= 0; i--) {
+    const event = events[i];
     if (event.subagent) continue;
     const p = event.payload;
-    if (p.type === "recovery") kind = p.kind;
-    else if (p.type === "user_message" && !p.queued) kind = null;
-    else if (kind === "timeout" && isTimeoutClearingProgress(p)) kind = null;
+    if (p.type === "user_message" && !p.queued) return null;
+    if (p.type === "recovery") {
+      return p.kind === "timeout" && sawTimeoutProgress ? null : p.kind;
+    }
+    if (!sawTimeoutProgress && isTimeoutClearingProgress(p)) {
+      sawTimeoutProgress = true;
+    }
   }
-  return kind;
+  return null;
 }
 
 function isTimeoutClearingProgress(p: AgentEvent["payload"]): boolean {

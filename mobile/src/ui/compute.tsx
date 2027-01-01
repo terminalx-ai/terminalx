@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useRef, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { useFocusEffect } from "expo-router";
@@ -61,5 +62,5 @@ export function TitleWithOrganization({ title, organization }: { title: string; 
 const styles = StyleSheet.create({
   title: { alignItems: "center", maxWidth: 220 },
   name: { fontSize: 17, fontWeight: "600" },
-  organization: { fontSize: 12, lineHeight: 16 },
+  organization: { ...typography.support },
 });

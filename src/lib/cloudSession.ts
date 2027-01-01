@@ -449,6 +449,7 @@ export function tabEntry(tab: CloudAgentTab, asleep: boolean, listed?: RuntimeSe
     permissionMode: info.permissionMode,
     requestedPermissionMode: info.requestedPermissionMode,
     status: failed ? "completed" : statusShown(tab, asleep),
+    markedUnread: tab.unread,
     ...(failed ? { turnFailed: true } : {}),
     ...(goesOnAt ? { goesOnAt } : {}),
     created: info.created,

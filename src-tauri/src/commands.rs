@@ -3667,6 +3667,12 @@ pub async fn tab_state() -> CmdResult<index::TabState> {
         .map_err(err)?
 }
 
+/// What became of a damaged session list, told once: the window says it after the start.
+#[tauri::command]
+pub async fn take_session_list_notice() -> CmdResult<Option<index::ListNotice>> {
+    tauri::async_runtime::spawn_blocking(index::take_notice).await.map_err(err)?.map_err(err)
+}
+
 #[tauri::command]
 pub async fn sidebar_order() -> CmdResult<index::SidebarOrder> {
     tauri::async_runtime::spawn_blocking(index::sidebar_order).await.map_err(err)?.map_err(err)
@@ -3977,11 +3983,24 @@ pub async fn set_session_archived(app: AppHandle, session_id: String, archived: 
 /// all of them, or none when one is not a session (#718).
 #[tauri::command]
 pub async fn set_sessions_archived(app: AppHandle, session_ids: Vec<String>, archived: bool) -> CmdResult<Vec<SessionEntry>> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let app_for_reclaim = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         crate::session_archive::set_archived(&app, &session_ids, archived, crate::session_archive::By::Person).map_err(err)
     })
     .await
-    .map_err(err)?
+    .map_err(err)??;
+    if archived && !result.is_empty() {
+        let ids: Vec<String> = result.iter().filter(|s| s.archived).map(|s| s.id.clone()).collect();
+        if !ids.is_empty() {
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = app_for_reclaim.state::<crate::AppState>();
+                if let Ok(sessions) = state.sessions() {
+                    let _ = sessions.workspace::<serde_json::Value>("reclaimArchivedSwarms", serde_json::json!({ "sessionIds": ids }));
+                }
+            });
+        }
+    }
+    Ok(result)
 }
 
 /// The session each window shows, by the window's label: the idle sweep
@@ -4075,6 +4094,20 @@ pub async fn set_archive_idle_days(window: tauri::WebviewWindow, days: u32) -> C
 pub async fn set_session_pinned(app: AppHandle, session_id: String, pinned: bool) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         patch_session(&app, &session_id, crate::session_ops::SessionPatch { pinned: Some(pinned), ..Default::default() })
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Set a session aside until `until` (RFC 3339; none: until it needs the person), or bring it back.
+#[tauri::command]
+pub async fn set_session_set_aside(app: AppHandle, session_id: String, aside: bool, until: Option<String>) -> CmdResult<()> {
+    if until.as_deref().is_some_and(|until| chrono::DateTime::parse_from_rfc3339(until).is_err()) {
+        return Err("That time could not be read.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let set_aside = aside.then(|| crate::store::index::SetAside { until, at: crate::store::index::now() });
+        patch_session(&app, &session_id, crate::session_ops::SessionPatch { set_aside: Some(set_aside), ..Default::default() })
     })
     .await
     .map_err(err)?
@@ -4200,10 +4233,15 @@ pub async fn sole_workspace_of(session_id: String) -> CmdResult<Option<String>> 
 // ------------------------------------------------------------------ harnesses
 
 #[tauri::command]
-pub async fn list_harnesses() -> CmdResult<Vec<harness::HarnessInfo>> {
-    // Re-reads the login shell's PATH, so it runs off the async runtime.
-    tauri::async_runtime::spawn_blocking(|| {
-        crate::binpath::recheck_missing();
+pub async fn list_harnesses(refresh: Option<bool>) -> CmdResult<Vec<harness::HarnessInfo>> {
+    let refresh = refresh.unwrap_or(false);
+    // Re-reads the login shell's PATH on explicit refresh, or scans PATH directories
+    // on a cold cache, so run off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || {
+        if refresh {
+            crate::binpath::recheck_missing();
+        }
+        crate::binpath::warm_duplicate_candidates();
         harness::offered()
     })
     .await
@@ -4361,10 +4399,11 @@ pub async fn branch_merge_into(cwd: String, into: String) -> CmdResult<String> {
     tauri::async_runtime::spawn_blocking(move || crate::branch_overview::merge_into(Path::new(&cwd), &into).map_err(err)).await.map_err(err)?
 }
 
-/// Brings the remote's branches up to date for the Branch tab; false when it could not.
+/// Brings the remote's branches up to date for the Branch tab; false when
+/// there is no remote, and an error with the reason when it could not.
 #[tauri::command]
 pub async fn branch_fetch(cwd: String) -> CmdResult<bool> {
-    github_work(move || crate::branch_overview::fetch(Path::new(&cwd))).await.map_err(err)
+    github_work(move || crate::branch_overview::fetch_or_why(Path::new(&cwd))).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -4816,6 +4855,14 @@ pub async fn ensure_tab_started(state: State<'_, AppState>, session_id: String, 
 pub async fn stop_tab(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<()> {
     let m = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || m.stop(&session_id, &tab_id).map_err(err)).await.map_err(err)?
+}
+
+/// Start a tab's agent again with the secrets the person approved for it.
+/// `false` where it gets them with the next message.
+#[tauri::command]
+pub async fn restart_tab_with_approvals(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<bool> {
+    let m = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || m.restart_with_approvals(&session_id, &tab_id).map_err(err)).await.map_err(err)?
 }
 
 /// Change a reader-owned follow-up queue, persisting before acknowledging.
@@ -5625,7 +5672,7 @@ pub async fn generate_commit_message(cwd: String, agent: String) -> CmdResult<St
         let p = Path::new(&cwd);
         let diff = git::staged_diff(p, 48 * 1024).map_err(err)?;
         let prompt = format!("Write one concise conventional commit subject for these staged changes. Return only the subject, with no quotes or markdown.\n\n{diff}");
-        let mut command = std::process::Command::new(crate::binpath::resolve(&agent).unwrap_or_else(|| std::path::PathBuf::from(&agent)));
+        let mut command = crate::binpath::command_for(crate::binpath::resolve(&agent).unwrap_or_else(|| std::path::PathBuf::from(&agent)));
         // Keep repository instructions and hooks out of this one-shot request;
         // the only repository content provided to the model is the staged diff.
         command.env("PATH", crate::binpath::login_path()).current_dir(std::env::temp_dir());
@@ -6329,23 +6376,24 @@ pub async fn list_dir(root: String, rel: String) -> CmdResult<Vec<crate::files::
 }
 
 #[tauri::command]
-pub async fn read_text_file(window: tauri::WebviewWindow, path: String) -> CmdResult<crate::files::TextFile> {
+pub async fn read_text_file(window: tauri::WebviewWindow, path: String, to_edit: Option<bool>) -> CmdResult<crate::files::TextFile> {
     let allow_link_grants = require_main_window(&window).is_ok();
-    tauri::async_runtime::spawn_blocking(move || crate::files::read_text_confined(Path::new(&path), allow_link_grants))
+    let read = if to_edit == Some(true) { crate::files::read_to_edit_confined } else { crate::files::read_text_confined };
+    tauri::async_runtime::spawn_blocking(move || read(Path::new(&path), allow_link_grants))
         .await
         .map_err(err)?
         .map_err(err)
 }
 
 #[tauri::command]
-pub async fn write_text_file(path: String, content: String) -> CmdResult<u64> {
-    tauri::async_runtime::spawn_blocking(move || crate::files::write_text_confined(Path::new(&path), &content)).await.map_err(err)?.map_err(err)
+pub async fn write_text_file(path: String, content: String, base_mtime_ms: Option<u64>, encoding: Option<String>) -> CmdResult<u64> {
+    tauri::async_runtime::spawn_blocking(move || crate::files::write_text_confined(Path::new(&path), &content, base_mtime_ms, encoding.as_deref())).await.map_err(err)?.map_err(err)
 }
 
 /// Exclusive create: refused when the path already exists.
 #[tauri::command]
-pub async fn create_text_file(path: String, content: String) -> CmdResult<u64> {
-    tauri::async_runtime::spawn_blocking(move || crate::files::create_text_confined(Path::new(&path), &content)).await.map_err(err)?.map_err(err)
+pub async fn create_text_file(path: String, content: String, encoding: Option<String>) -> CmdResult<u64> {
+    tauri::async_runtime::spawn_blocking(move || crate::files::create_text_confined(Path::new(&path), &content, encoding.as_deref())).await.map_err(err)?.map_err(err)
 }
 
 #[tauri::command]
@@ -6929,7 +6977,7 @@ pub async fn linear_teams() -> CmdResult<Vec<crate::issues::IssueTeam>> {
 
 #[tauri::command]
 pub async fn github_repo(project_path: String) -> CmdResult<Option<String>> {
-    tauri::async_runtime::spawn_blocking(move || crate::issues::github_repo(Path::new(&project_path)))
+    tauri::async_runtime::spawn_blocking(move || crate::github_identity::github_repo_fast(Path::new(&project_path)))
         .await
         .map_err(err)
 }
@@ -8452,7 +8500,7 @@ mod command_tests {
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             tabs: Vec::new(),
             link: None,
             parent: None,
@@ -8704,6 +8752,8 @@ pub struct MergedCleanupPatch {
     enabled: Option<bool>,
     delete_conversations: Option<bool>,
     grace_minutes: Option<u32>,
+    clean_stale_no_pr: Option<bool>,
+    stale_grace_hours: Option<u32>,
     project: Option<MergedCleanupProjectPatch>,
 }
 
@@ -8722,6 +8772,11 @@ pub async fn set_merged_cleanup_settings(app: AppHandle, window: tauri::WebviewW
             return Err(format!("The grace period cannot be {value} minutes."));
         }
     }
+    if let Some(value) = patch.stale_grace_hours {
+        if !crate::store::settings::STALE_GRACE_HOURS.contains(&value) {
+            return Err(format!("The idle window cannot be {value} hours."));
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let mut settings = store::settings::load();
         let cleanup = &mut settings.merged_cleanup;
@@ -8733,6 +8788,12 @@ pub async fn set_merged_cleanup_settings(app: AppHandle, window: tauri::WebviewW
         }
         if let Some(value) = patch.grace_minutes {
             cleanup.grace_minutes = value;
+        }
+        if let Some(value) = patch.clean_stale_no_pr {
+            cleanup.clean_stale_no_pr = value;
+        }
+        if let Some(value) = patch.stale_grace_hours {
+            cleanup.stale_grace_hours = value;
         }
         if let Some(project) = patch.project {
             match project.enabled {
@@ -9085,11 +9146,9 @@ pub async fn set_experimental_settings(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     native_codex: Option<bool>,
-    session_cost: Option<bool>,
+    show_session_cost: Option<bool>,
     orchestrator_runs: Option<bool>,
     local_vm_tasks: Option<bool>,
-    opencode: Option<bool>,
-    cursor: Option<bool>,
     custom_agents: Option<bool>,
     jira: Option<bool>,
     gitlab: Option<bool>,
@@ -9116,12 +9175,6 @@ pub async fn set_experimental_settings(
     if let Some(on) = bots {
         settings.experimental.bots = on;
     }
-    if let Some(on) = opencode {
-        settings.experimental.opencode = on;
-    }
-    if let Some(on) = cursor {
-        settings.experimental.cursor = on;
-    }
     if let Some(on) = custom_agents {
         settings.experimental.custom_agents = on;
     }
@@ -9134,7 +9187,7 @@ pub async fn set_experimental_settings(
     if let Some(on) = native_codex {
         settings.experimental.native_codex = on;
     }
-    if let Some(on) = session_cost {
+    if let Some(on) = show_session_cost {
         settings.experimental.session_cost = on;
     }
     let _ = orchestrator_runs;
@@ -11361,6 +11414,12 @@ pub async fn review_comments(workspace: String, action: crate::store::review_com
     tauri::async_runtime::spawn_blocking(move || {
         crate::store::review_comments::apply(&crate::store::root().map_err(err)?, &workspace, action).map_err(err)
     }).await.map_err(err)?
+}
+
+/// Whether the agent of this chat may answer under the notes sent to it.
+#[tauri::command]
+pub async fn review_answers_allowed(session_id: String, tab_id: String) -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || crate::control::review::may_answer(&session_id, &tab_id)).await.map_err(err)
 }
 
 #[tauri::command]

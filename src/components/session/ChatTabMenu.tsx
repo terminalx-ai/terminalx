@@ -67,14 +67,18 @@ const TAB_POSITION_SHORTCUTS = [
 const MENU_WIDTH = 328;
 const MENU_MARGIN = 8;
 
-function statusWord(status: ReturnType<typeof peerShownStatus>): string {
+function isTabUnread(tab: AgentPeer): boolean {
+  return Boolean(tab.tab.markedUnread) || peerShownStatus(tab) === "completed";
+}
+
+function statusWord(status: ReturnType<typeof peerShownStatus>, unread: boolean): string {
   switch (status) {
     case "in_progress":
       return "Working";
     case "waiting":
       return "Needs you";
     default:
-      return "Idle";
+      return unread ? "Unread" : "Idle";
   }
 }
 
@@ -206,6 +210,7 @@ export function ChatTabMenu({
   const otherTabs = chatTabs.filter((tab) => tab.key !== activePeer.key);
   const otherNeedsYou = otherTabs.some((tab) => peerShownStatus(tab) === "waiting");
   const otherWorking = !otherNeedsYou && otherTabs.some((tab) => peerShownStatus(tab) === "in_progress");
+  const otherUnread = !otherNeedsYou && !otherWorking && otherTabs.some(isTabUnread);
 
   // Compute split availability against chat-only panes (matches #2043 WorkspacePanes / TabMenu).
   const chatKeys = chatTabs.map((tab) => tab.key);
@@ -306,11 +311,11 @@ export function ChatTabMenu({
         type="button"
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={`Chats in this session (${activeIndex + 1} of ${chatTabs.length}): ${activeLabel}${otherNeedsYou ? ". Another chat needs you" : otherWorking ? ". Another chat is working" : ""}`}
+        aria-label={`Chats in this session (${activeIndex + 1} of ${chatTabs.length}): ${activeLabel}${otherNeedsYou ? ". Another chat needs you" : otherWorking ? ". Another chat is working" : otherUnread ? ". Another chat is unread" : ""}`}
         onClick={() => setOpen((current) => !current)}
         data-testid="session-chat-tab-menu-trigger"
         className={cn(
-          "inline-flex h-6 min-w-min max-w-52 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+          "inline-flex h-6 min-w-min max-w-52 items-center gap-1.5 rounded-md border px-2 text-dense transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
           open
             ? "border-accent/50 bg-selected text-foreground"
             : "border-hairline-strong bg-raised/70 text-muted-foreground hover:bg-raised hover:text-foreground",
@@ -330,6 +335,13 @@ export function ChatTabMenu({
             className="size-1.5 shrink-0 rounded-full bg-info"
           />
         )}
+        {otherUnread && (
+          <span
+            aria-label="Another chat is unread"
+            data-testid="session-chat-tab-menu-dot-unread"
+            className="size-1.5 shrink-0 rounded-full bg-info"
+          />
+        )}
         <span className="grid min-w-0 grid-cols-[minmax(0,max-content)]" data-testid="session-chat-tab-menu-name">
           {/* One line high: with no room for a readable prefix the name wraps below it, out of sight, and no 2-letter stub is left. */}
           <span className="flex h-4 min-w-0 flex-wrap overflow-hidden leading-4">
@@ -337,7 +349,7 @@ export function ChatTabMenu({
             <span className="min-w-[6ch] grow basis-0 truncate font-medium text-foreground">{activeLabel}</span>
           </span>
         </span>
-        <span className="shrink-0 font-mono text-xs tabular-nums text-faint" data-testid="session-chat-tab-menu-position">
+        <span className="shrink-0 font-mono text-code tabular-nums text-faint" data-testid="session-chat-tab-menu-position">
           {activeIndex + 1}/{chatTabs.length}
         </span>
         <ChevronDown className={cn("size-3 shrink-0 text-faint transition-transform @max-[430px]/session-header:hidden", open && "rotate-180")} />
@@ -352,7 +364,7 @@ export function ChatTabMenu({
           className="absolute top-full z-(--z-menu) mt-1.5 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-2xl"
         >
           <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2">
-            <span className="text-2xs font-medium text-faint">
+            <span className="text-support font-medium text-faint">
               Chats in this session · {chatTabs.length}
             </span>
             {!noNewTab && (
@@ -362,11 +374,11 @@ export function ChatTabMenu({
                 size="xs"
                 onClick={() => void handleNewChat()}
                 data-testid="chat-tab-menu-new"
-                className="h-6 gap-1 px-2 text-2xs"
+                className="h-6 gap-1 px-2 text-support"
               >
                 <Plus className="size-3" />
                 <span>New chat</span>
-                {newTabKey && <span className="font-mono text-2xs text-faint">{newTabKey}</span>}
+                {newTabKey && <span className="font-mono text-support text-faint">{newTabKey}</span>}
               </Button>
             )}
           </div>
@@ -377,6 +389,9 @@ export function ChatTabMenu({
               const isEditing = editingKey === tab.key;
               const label = labelOf(tab);
               const status = peerShownStatus(tab);
+              const failed = tabTurnFailed(tab.tab);
+              const unread = isTabUnread(tab);
+              const leadingUnread = !isActive && status !== "waiting" && status !== "in_progress" && unread;
               const shortcutId: ShortcutId | null =
                 index < TAB_POSITION_SHORTCUTS.length
                   ? TAB_POSITION_SHORTCUTS[index]!
@@ -411,7 +426,7 @@ export function ChatTabMenu({
                           setEditingKey(null);
                         }
                       }}
-                      className="h-6 min-w-0 flex-1 rounded border border-hairline-strong bg-background px-2 text-xs text-foreground outline-none focus:border-ring"
+                      className="h-6 min-w-0 flex-1 rounded border border-hairline-strong bg-background px-2 text-dense text-foreground outline-none focus:border-ring"
                       data-testid="chat-tab-rename-input"
                     />
                     <Button
@@ -460,28 +475,43 @@ export function ChatTabMenu({
                         <span className="size-2 rounded-full bg-warning" />
                       ) : status === "in_progress" ? (
                         <span className="size-2 rounded-full bg-info" />
+                      ) : leadingUnread ? (
+                        <span
+                          aria-label="Unread"
+                          data-testid={`chat-tab-unread-${tab.id}`}
+                          className="size-1.5 rounded-full bg-info"
+                        />
                       ) : (
                         <span className="size-1.5 rounded-full bg-muted-foreground/40" />
                       )}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className={cn("block truncate text-xs", isActive ? "font-medium text-foreground" : "text-foreground/90")}>
-                        {label}
+                      <span className="flex items-center gap-1.5">
+                        <span className={cn("min-w-0 truncate text-body", isActive || unread ? "font-medium text-foreground" : "text-foreground/90")}>
+                          {label}
+                        </span>
+                        {unread && !leadingUnread && (
+                          <span
+                            aria-label="Unread"
+                            data-testid={`chat-tab-unread-${tab.id}`}
+                            className="size-1.5 shrink-0 rounded-full bg-info"
+                          />
+                        )}
                       </span>
                       <span
                         className={cn(
-                          "block truncate text-2xs",
-                          status === "waiting" ? "text-warning" : status === "in_progress" ? "text-info" : "text-faint",
+                          "block truncate text-support",
+                          failed ? "text-destructive" : status === "waiting" ? "text-warning" : status === "in_progress" || unread ? "text-info" : "text-faint",
                         )}
                       >
-                        {harnessLabel(tab.tab.harness)} · {tabTurnFailed(tab.tab) ? "Failed" : statusWord(status)}
+                        {harnessLabel(tab.tab.harness)} · {failed ? "Failed" : statusWord(status, unread)}
                       </span>
                     </span>
                   </button>
 
                   <div className="flex shrink-0 items-center gap-0.5">
                     {shortcut && (
-                      <span className="mr-1 font-mono text-2xs text-faint group-hover/tabrow:hidden group-focus-within/tabrow:hidden">
+                      <span className="mr-1 font-mono text-support text-faint group-hover/tabrow:hidden group-focus-within/tabrow:hidden">
                         {shortcut}
                       </span>
                     )}
@@ -555,7 +585,7 @@ export function ChatTabMenu({
           </ul>
 
           {(prevTabKey || nextTabKey || reopenTabKey) && (
-            <div className="flex items-center justify-between border-t border-hairline bg-well/40 px-3 py-1.5 text-2xs text-faint">
+            <div className="flex items-center justify-between border-t border-hairline bg-well/40 px-3 py-1.5 text-support text-faint">
               <span>
                 {prevTabKey || nextTabKey ? `Switch: ${[prevTabKey, nextTabKey].filter(Boolean).join(" / ")}` : ""}
               </span>

@@ -1,9 +1,11 @@
-import type { AgentEvent, BackgroundTask, BotMessage, FileEdit, FileRef, Goal, HandoffNote, Payload, PermissionOption, Question, ScreenPrompt, ToolResult, Usage } from "./events";
+import type { AgentEvent, BackgroundTask, BotMessage, FileEdit, FileRef, Goal, HandoffNote, HeldQueue, Payload, PermissionOption, Question, RecoveryKind, ScreenPrompt, ToolResult, Usage } from "./events";
 import { contextMaxForUsage } from "./events";
 import { shellRecord, withoutHarnessBlocks, type ShellRecord } from "./harnessText";
 import { compactionOperationKey, emptyCompactionLifecycle, reduceCompactionLifecycle, type CompactionLifecycle, type CompactionOperation } from "./compactionLifecycle";
 import { BackgroundTaskReplay } from "./backgroundTasks";
 import { nativeApproval } from "./nativeApproval";
+import { cacheHeldQueueForSnapshot, EMPTY_HELD_QUEUE, stepHeldQueue } from "./heldQueue";
+import { cacheRecoveryForSnapshot, RECOVERY_PROMPT, stepRecovery } from "./recovery";
 
 export { backgroundTaskReport } from "./backgroundTasks";
 export * from "./swarmLinks";
@@ -324,17 +326,111 @@ export function withoutAuthorBrief(text: string): string {
 }
 
 const STATUS_FENCE = "terminalx-status";
+const STATUS_CACHE_MIN_LEN = 4096;
+const STATUS_CACHE_MAX_ENTRIES = 4;
 
-function trimBlankBoundaryLines(lines: string[], trimStart: boolean, trimEnd: boolean): string[] {
-  let start = 0;
-  let end = lines.length;
+interface StatusScanCheckpoint {
+  text: string;
+  /** Start of the final (possibly incomplete) line in `text`; all lines before this offset are immutable. */
+  scanPos: number;
+  inOther: { char: "`" | "~"; len: number } | null;
+  inStatusLen: number;
+  segStart: number | null;
+  keptSpans: ReadonlyArray<[number, number] | null>;
+  removed: boolean;
+  hasCr: boolean;
+  hasCrLf: boolean;
+  lastStreaming: boolean;
+  lastResult: string;
+}
+
+const statusScanCache: StatusScanCheckpoint[] = [];
+
+function isPotentialTrailingStatusFence(text: string): boolean {
+  const lineStart = text.lastIndexOf("\n") + 1;
+  let lineEnd = text.length;
+  if (lineEnd > lineStart && text.charCodeAt(lineEnd - 1) === 13) lineEnd--;
+  let p = lineStart;
+  const maxIndent = Math.min(lineEnd, lineStart + 3);
+  while (p < maxIndent && text.charCodeAt(p) === 32) p++;
+  if (p + 3 > lineEnd) return false;
+  if (text.charCodeAt(p) !== 96 || text.charCodeAt(p + 1) !== 96 || text.charCodeAt(p + 2) !== 96) {
+    return false;
+  }
+  p += 3;
+  while (p < lineEnd && text.charCodeAt(p) === 96) p++;
+  // CommonMark §4.5: backtick info strings cannot contain backticks.
+  for (let k = p; k < lineEnd; k++) {
+    if (text.charCodeAt(k) === 96) return false;
+  }
+  const lower = text.slice(p, lineEnd).trim().toLowerCase();
+  return lower === "" || STATUS_FENCE.startsWith(lower);
+}
+
+/**
+ * Case-insensitive search for `"terminalx-status"` using the case-less `"-"`
+ * separator so V8 scans with SIMD `indexOf` instead of a full-string `/i` regex.
+ */
+function hasStatusKeyword(text: string): boolean {
+  const len = text.length;
+  let pos = 9;
+  while (pos < len) {
+    const dash = text.indexOf("-", pos);
+    if (dash < 0 || dash + 7 > len) return false;
+    if (
+      (text.charCodeAt(dash - 1) | 32) === 120 &&
+      (text.charCodeAt(dash + 1) | 32) === 115 &&
+      text.slice(dash - 9, dash + 7).toLowerCase() === STATUS_FENCE
+    ) {
+      return true;
+    }
+    pos = dash + 1;
+  }
+  return false;
+}
+
+function isBlankLineInRange(text: string, start: number, end: number): boolean {
+  if (end > start && text.charCodeAt(end - 1) === 13) end--;
+  for (let i = start; i < end; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 32 || c === 9) continue;
+    if (c > 127 && /\s/.test(text[i])) continue;
+    return false;
+  }
+  return true;
+}
+
+function trimBlankBoundarySpan(text: string, spanStart: number, spanEnd: number, trimStart: boolean, trimEnd: boolean): [number, number] | null {
+  let start = spanStart;
+  let end = spanEnd;
   if (trimStart) {
-    while (start < end && lines[start].trim() === "") start++;
+    for (;;) {
+      const nl = text.indexOf("\n", start);
+      const lineEnd = nl < 0 || nl > end ? end : nl;
+      if (!isBlankLineInRange(text, start, lineEnd)) break;
+      if (nl < 0 || nl >= end) return null;
+      start = nl + 1;
+    }
   }
   if (trimEnd) {
-    while (end > start && lines[end - 1].trim() === "") end--;
+    for (;;) {
+      const prevNl = end > start ? text.lastIndexOf("\n", end - 1) : -1;
+      const lineStart = prevNl < start ? start : prevNl + 1;
+      if (!isBlankLineInRange(text, lineStart, end)) break;
+      if (lineStart === start) return null;
+      end = lineStart - 1;
+    }
   }
-  return lines.slice(start, end);
+  return [start, end];
+}
+
+function storeStatusCheckpoint(entry: StatusScanCheckpoint, replaceIndex: number): void {
+  if (replaceIndex >= 0) {
+    statusScanCache.splice(replaceIndex, 1);
+  } else if (statusScanCache.length >= STATUS_CACHE_MAX_ENTRIES) {
+    statusScanCache.pop();
+  }
+  statusScanCache.unshift(entry);
 }
 
 /**
@@ -345,30 +441,133 @@ function trimBlankBoundaryLines(lines: string[], trimStart: boolean, trimEnd: bo
  * is withheld so the block never flickers into view.
  */
 export function withoutStatusBlock(text: string, options?: { streaming?: boolean }): string {
-  if (!text.includes("```")) return text;
+  const len = text.length;
   const streaming = options?.streaming === true;
-  if (!streaming && !/terminalx-status/i.test(text)) return text;
 
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const lines = text.split("\n");
-  const segments: string[][] = [];
-  let current: string[] = [];
-  let inOther: { char: string; len: number } | null = null;
+  // Check if `text` is an exact hit or verified append-only continuation of a cached stream.
+  let cached: StatusScanCheckpoint | null = null;
+  let cachedIndex = -1;
+  if (len >= STATUS_CACHE_MIN_LEN) {
+    for (let idx = 0; idx < statusScanCache.length; idx++) {
+      const entry = statusScanCache[idx];
+      if (text === entry.text) {
+        if (entry.lastStreaming === streaming) return entry.lastResult;
+        cached = entry;
+        cachedIndex = idx;
+        break;
+      }
+      if (len >= entry.text.length && text.slice(0, entry.text.length) === entry.text) {
+        cached = entry;
+        cachedIndex = idx;
+        break;
+      }
+    }
+  }
+
+  let startPos = 0;
+  let inOther: { char: "`" | "~"; len: number } | null = null;
   let inStatusLen = 0;
+  let segStart: number | null = 0;
+  let keptSpans: Array<[number, number] | null> = [];
+  let keptSpansOwned = true;
   let removed = false;
+  let hasCr = false;
+  let hasCrLf = false;
 
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+  if (cached) {
+    startPos = cached.scanPos;
+    inOther = cached.inOther;
+    inStatusLen = cached.inStatusLen;
+    segStart = cached.segStart;
+    keptSpans = cached.keptSpans as Array<[number, number] | null>;
+    keptSpansOwned = false;
+    removed = cached.removed;
+    hasCr = cached.hasCr;
+    hasCrLf = cached.hasCrLf;
+  } else {
+    // Fast cold path for short or one-off replies: skip scanning when no status block is possible.
+    if (len < STATUS_CACHE_MIN_LEN) {
+      const firstTick = text.indexOf("```");
+      if (firstTick < 0) return text;
+      const hasTrailingCandidate = streaming && isPotentialTrailingStatusFence(text);
+      if (!hasTrailingCandidate && !hasStatusKeyword(text)) return text;
+    }
+  }
+
+  const lastNl = text.lastIndexOf("\n");
+  const lastLineStart = lastNl + 1;
+  const shouldCache = len >= STATUS_CACHE_MIN_LEN;
+
+  // Track CR/CRLF in complete lines `[startPos, lastLineStart)` for the checkpoint,
+  // and in the trailing line `[lastLineStart, len)` for this call's output.
+  if (!hasCr && startPos < lastLineStart) {
+    const crAt = text.indexOf("\r", startPos);
+    if (crAt >= 0 && crAt < lastLineStart) hasCr = true;
+  }
+  if (hasCr && !hasCrLf && startPos < lastLineStart) {
+    const crlfAt = text.indexOf("\r\n", startPos);
+    if (crlfAt >= 0 && crlfAt < lastLineStart) hasCrLf = true;
+  }
+
+  let pos = startPos;
+  let nextTick = text.indexOf("```", pos);
+  let nextTilde = text.indexOf("~~~", pos);
+
+  // Checkpoint state captured right before the incomplete final line (`lastLineStart`).
+  let checkpointCaptured = false;
+  let cpInOther: { char: "`" | "~"; len: number } | null = null;
+  let cpInStatusLen = 0;
+  let cpSegStart: number | null = 0;
+  let cpKeptSpans: ReadonlyArray<[number, number] | null> = [];
+  let cpRemoved = false;
+
+  const captureCheckpoint = () => {
+    checkpointCaptured = true;
+    cpInOther = inOther;
+    cpInStatusLen = inStatusLen;
+    cpSegStart = segStart;
+    cpKeptSpans = keptSpansOwned ? keptSpans.slice() : keptSpans;
+    cpRemoved = removed;
+  };
+
+  while (pos < len) {
+    let hit: number;
+    if (inStatusLen > 0) {
+      if (nextTick < 0) break;
+      hit = nextTick;
+    } else if (inOther) {
+      hit = inOther.char === "`" ? nextTick : nextTilde;
+      if (hit < 0) break;
+    } else {
+      if (nextTick < 0 && nextTilde < 0) break;
+      hit = nextTick < 0 ? nextTilde : nextTilde < 0 ? nextTick : Math.min(nextTick, nextTilde);
+    }
+
+    const ls = hit === 0 ? 0 : text.lastIndexOf("\n", hit - 1) + 1;
+    if (!checkpointCaptured && ls >= lastLineStart) {
+      captureCheckpoint();
+    }
+
+    const nl = text.indexOf("\n", hit);
+    const rawEnd = nl < 0 ? len : nl;
+    const lineEnd = rawEnd > ls && text.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
+    const isLastLine = nl < 0;
+    const line = text.slice(ls, lineEnd);
+
+    pos = nl < 0 ? len : nl + 1;
+    if (nextTick >= 0 && nextTick < pos) nextTick = pos < len ? text.indexOf("```", pos) : -1;
+    if (nextTilde >= 0 && nextTilde < pos) nextTilde = pos < len ? text.indexOf("~~~", pos) : -1;
 
     if (inStatusLen > 0) {
       const close = /^ {0,3}(`{3,})[ \t]*$/.exec(line);
-      if (close && close[1].length >= inStatusLen) inStatusLen = 0;
+      if (close && close[1].length >= inStatusLen) {
+        inStatusLen = 0;
+        segStart = nl < 0 ? null : nl + 1;
+      }
       continue;
     }
 
     if (inOther) {
-      current.push(line);
       const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
       if (close && close[1][0] === inOther.char && close[1].length >= inOther.len) {
         inOther = null;
@@ -382,40 +581,85 @@ export function withoutStatusBlock(text: string, options?: { streaming?: boolean
       // CommonMark §4.5: a backtick code fence's info string cannot contain backticks,
       // so a line starting with a triple-backtick inline code span is prose, not a fence.
       if (marker[0] === "`" && open[2].includes("`")) {
-        current.push(line);
         continue;
       }
       const info = open[2].trim();
       if (marker[0] === "`") {
         const lower = info.toLowerCase();
         if (lower === STATUS_FENCE) {
+          if (!keptSpansOwned) {
+            keptSpans = keptSpans.slice();
+            keptSpansOwned = true;
+          }
+          keptSpans.push(segStart !== null && ls > segStart ? [segStart, ls - 1] : null);
+          segStart = null;
           inStatusLen = marker.length;
           removed = true;
-          segments.push(current);
-          current = [];
           continue;
         }
-        if (streaming && i === lines.length - 1 && (lower === "" || STATUS_FENCE.startsWith(lower))) {
+        if (streaming && isLastLine && (lower === "" || STATUS_FENCE.startsWith(lower))) {
+          if (!keptSpansOwned) {
+            keptSpans = keptSpans.slice();
+            keptSpansOwned = true;
+          }
+          keptSpans.push(segStart !== null && ls > segStart ? [segStart, ls - 1] : null);
+          segStart = null;
           removed = true;
-          segments.push(current);
-          current = [];
           break;
         }
       }
-      inOther = { char: marker[0], len: marker.length };
+      inOther = { char: marker[0] as "`" | "~", len: marker.length };
     }
-    current.push(line);
   }
 
-  if (!removed) return text;
-  segments.push(current);
-
-  const cleaned: string[] = [];
-  for (let i = 0; i < segments.length; i++) {
-    const trimmed = trimBlankBoundaryLines(segments[i], i > 0, i < segments.length - 1);
-    if (trimmed.length > 0) cleaned.push(trimmed.join(eol));
+  if (!checkpointCaptured) {
+    captureCheckpoint();
   }
-  return cleaned.join(`${eol}${eol}`);
+
+  let result = text;
+  if (removed) {
+    const finalSpans: Array<[number, number] | null> = [
+      ...keptSpans,
+      segStart !== null ? [segStart, len] : null,
+    ];
+    const totalHasCr = hasCr || (lastLineStart < len && text.indexOf("\r", lastLineStart) >= 0);
+    const eol = hasCrLf ? "\r\n" : "\n";
+    const cleaned: string[] = [];
+    for (let i = 0; i < finalSpans.length; i++) {
+      const span = finalSpans[i];
+      if (!span) continue;
+      const trimmed = trimBlankBoundarySpan(text, span[0], span[1], i > 0, i < finalSpans.length - 1);
+      if (!trimmed) continue;
+      let part = text.slice(trimmed[0], trimmed[1]);
+      if (totalHasCr) {
+        part = part.replace(/\r(?=\n|$)/g, "");
+        if (eol === "\r\n") part = part.replace(/\n/g, "\r\n");
+      }
+      cleaned.push(part);
+    }
+    result = cleaned.join(`${eol}${eol}`);
+  }
+
+  if (shouldCache) {
+    storeStatusCheckpoint(
+      {
+        text,
+        scanPos: lastLineStart,
+        inOther: cpInOther,
+        inStatusLen: cpInStatusLen,
+        segStart: cpSegStart,
+        keptSpans: cpKeptSpans,
+        removed: cpRemoved,
+        hasCr,
+        hasCrLf,
+        lastStreaming: streaming,
+        lastResult: result,
+      },
+      cachedIndex,
+    );
+  }
+
+  return result;
 }
 
 const EFFECTIVE_USER_PREFIX = "[TerminalX Effective User v1] ";
@@ -1544,6 +1788,8 @@ export function isAppendOnlyContinuation(
   return { ok: false, usageReplacementVersion: latestVersion };
 }
 
+const EMPTY_AGENT_EVENTS: AgentEvent[] = [];
+
 /**
  * One conversation of a tab's log as the log grows (#727): its events and
  * its transcript, built on from what was there before. A log that was
@@ -1560,9 +1806,17 @@ export class ConversationView {
   private own: AgentEvent[] = [];
   private ownView: AgentEvent[] = [];
   private ownViewDirty = false;
+  private ownVersion = 0;
   private talked = new Set<string | null>();
   private talkedView: ReadonlySet<string | null> = new Set();
   private talkedViewDirty = false;
+  private recoveryState: RecoveryKind | null = null;
+  private heldState: HeldQueue = EMPTY_HELD_QUEUE;
+  private changeBaseEvent: AgentEvent | null = null;
+  private changeBaseSeq = -1;
+  private changeEventsView: AgentEvent[] = EMPTY_AGENT_EVENTS;
+  private lastNonRecoveryPromptSeq: number | undefined = undefined;
+  private tailEventsView: readonly AgentEvent[] = EMPTY_AGENT_EVENTS;
   private reducer: TranscriptReducer;
 
   /**
@@ -1583,6 +1837,26 @@ export class ConversationView {
     return new TranscriptReducer(this.whole
       ? { compactionContinuityKnown: this.compactionContinuityKnown }
       : { conversationId: this.conversation, compactionContinuityKnown: this.compactionContinuityKnown });
+  }
+
+  private applyDerivedEvent(event: AgentEvent): void {
+    this.recoveryState = stepRecovery(this.recoveryState, event);
+    this.heldState = stepHeldQueue(this.heldState, event);
+    const p = event.payload;
+    if (p.type === "turn_checkpoint") {
+      this.changeBaseEvent = event;
+      this.changeBaseSeq = event.seq;
+      this.changeEventsView = [event];
+    } else if (p.type === "user_message" && !p.queued && p.baseline) {
+      this.changeBaseEvent = event;
+      this.changeBaseSeq = event.seq;
+      this.changeEventsView = [event];
+    } else if (p.type === "turn_completed" && p.head && event.seq > this.changeBaseSeq) {
+      this.changeEventsView = this.changeBaseEvent ? [this.changeBaseEvent, event] : [event];
+    }
+    if (!event.subagent && p.type === "user_message" && !p.queued && p.text !== RECOVERY_PROMPT) {
+      this.lastNonRecoveryPromptSeq = event.seq;
+    }
   }
 
   /** Read what was appended to `events` since the last call. */
@@ -1659,6 +1933,13 @@ export class ConversationView {
       this.talked = new Set();
       this.talkedView = new Set();
       this.talkedViewDirty = false;
+      this.recoveryState = null;
+      this.heldState = EMPTY_HELD_QUEUE;
+      this.changeBaseEvent = null;
+      this.changeBaseSeq = -1;
+      this.changeEventsView = EMPTY_AGENT_EVENTS;
+      this.lastNonRecoveryPromptSeq = undefined;
+      this.tailEventsView = EMPTY_AGENT_EVENTS;
       this.reducer = this.fresh();
     }
     const before = this.own.length;
@@ -1670,13 +1951,20 @@ export class ConversationView {
       if (!this.whole && !inConversation(event, this.under, this.conversation)) continue;
       this.own.push(event);
       this.reducer.push(event);
+      this.applyDerivedEvent(event);
     }
     this.consumed = events.length;
     this.firstSeen = events[0];
     this.lastSeen = events[events.length - 1];
     // Defer copying `own` and `talked` until a caller actually reads them so
     // transcript-only consumers avoid O(N) array copies on every appended event.
-    if (this.own.length !== before || !appended || appliedUsageUpdate) this.ownViewDirty = true;
+    if (this.own.length !== before || !appended || appliedUsageUpdate) {
+      this.ownViewDirty = true;
+      this.ownVersion++;
+      const last = this.own.length > 0 ? this.own[this.own.length - 1] : undefined;
+      if (!last) this.tailEventsView = EMPTY_AGENT_EVENTS;
+      else if (this.tailEventsView[0] !== last) this.tailEventsView = [last];
+    }
     if (this.talked.size !== talkedBefore || !appended) this.talkedViewDirty = true;
     return this;
   }
@@ -1686,8 +1974,43 @@ export class ConversationView {
     if (this.ownViewDirty) {
       this.ownView = this.own.slice();
       this.ownViewDirty = false;
+      cacheRecoveryForSnapshot(this.ownView, this.recoveryState);
+      cacheHeldQueueForSnapshot(this.ownView, this.heldState);
     }
     return this.ownView;
+  }
+
+  /** Monotonic version incremented only when this conversation's own events change. */
+  eventVersion(): number {
+    return this.ownVersion;
+  }
+
+  /** Incremental recovery state for this conversation, matching `recoveryFromEvents(view.events())` in O(1). */
+  recovery(): RecoveryKind | null {
+    return this.recoveryState;
+  }
+
+  /** Incremental held follow-up queue for this conversation, matching `heldQueueFrom(view.events())` in O(1). */
+  heldQueue(): HeldQueue {
+    return this.heldState;
+  }
+
+  /**
+   * Minimal 0-, 1-, or 2-event slice sufficient for `changeRange(events, fallbackBase)`,
+   * keeping the same array reference across non-checkpoint/non-boundary events.
+   */
+  changeRangeEvents(): AgentEvent[] {
+    return this.changeEventsView;
+  }
+
+  /** Sequence number of the latest non-queued, non-recovery `user_message` in this conversation. */
+  lastUserTurnSeq(): number | undefined {
+    return this.lastNonRecoveryPromptSeq;
+  }
+
+  /** Immutable 0- or 1-element array containing this conversation's newest event. */
+  tailEvents(): readonly AgentEvent[] {
+    return this.tailEventsView;
   }
 
   /** The conversations of the log, this one or not, with a message in them. */

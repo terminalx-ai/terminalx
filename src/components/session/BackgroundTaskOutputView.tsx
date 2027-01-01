@@ -258,7 +258,7 @@ export function useBackgroundTaskLiveOutput({
   };
 }
 
-/** Full-height Right Panel tab showing a background task's command, continuously updating output, and Kill button. */
+/** Full-height Right Panel tab showing a background task's command, continuously updating output, and Stop button. */
 export function RightPanelBackgroundTaskTab({
   sessionId,
   tabId,
@@ -333,10 +333,10 @@ export function RightPanelBackgroundTaskTab({
           )}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-medium text-foreground" title={task.label}>
+          <div className="truncate text-body font-medium text-foreground" title={task.label}>
             {task.label}
           </div>
-          <div className="flex items-center gap-1.5 text-2xs text-faint">
+          <div className="flex items-center gap-1.5 text-support text-faint">
             <span
               data-testid="panel-task-status"
               className={cn(
@@ -382,18 +382,18 @@ export function RightPanelBackgroundTaskTab({
               variant="ghost"
               size="xs"
               data-testid={`panel-task-kill-${task.id}`}
-              aria-label={`Kill ${task.label}`}
-              title="Kill background task"
+              aria-label={`Stop ${task.label}`}
+              title="Stop background task"
               disabled={killing}
               onClick={() => void handleKill()}
-              className="h-6 gap-1 rounded-md px-2 text-2xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+              className="h-6 gap-1 rounded-md px-2 text-support text-destructive hover:bg-destructive/10 hover:text-destructive"
             >
               {killing ? (
                 <ProcessingMark size={12} tone="destructive" decorative />
               ) : (
                 <Square className="size-2.5 fill-current" aria-hidden />
               )}
-              <span>{killing ? "Stopping…" : "Kill"}</span>
+              <span>{killing ? "Stopping…" : "Stop"}</span>
             </Button>
           )}
         </div>
@@ -403,7 +403,7 @@ export function RightPanelBackgroundTaskTab({
       {(command || task.cwd || outputFile) && (
         <div
           data-testid="panel-task-command"
-          className="shrink-0 px-3 py-2 font-mono text-xs text-foreground/90 select-text"
+          className="shrink-0 px-3 py-2 font-mono text-code text-foreground/90 select-text"
         >
           {command && (
             <div className="whitespace-pre-wrap break-words">
@@ -412,7 +412,7 @@ export function RightPanelBackgroundTaskTab({
             </div>
           )}
           {(task.cwd || outputFile) && (
-            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs text-faint">
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-support text-faint">
               {task.cwd && <span className="truncate" title={task.cwd}>cwd: {task.cwd}</span>}
               {outputFile && <span className="truncate" title={outputFile}>log: {outputFile}</span>}
             </div>
@@ -423,7 +423,7 @@ export function RightPanelBackgroundTaskTab({
       {/* Live Output viewport */}
       <div className="relative flex min-h-0 flex-1 flex-col bg-well/60">
         {truncated && (
-          <div className="shrink-0 px-3 py-1 text-2xs text-faint">
+          <div className="shrink-0 px-3 py-1 text-support text-faint">
             Showing latest output tail
           </div>
         )}
@@ -431,7 +431,7 @@ export function RightPanelBackgroundTaskTab({
           ref={scrollerRef}
           onScroll={handleScroll}
           data-testid="panel-task-output"
-          className="min-h-0 flex-1 overflow-auto scrollbar-thin px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground/90 select-text"
+          className="min-h-0 flex-1 overflow-auto scrollbar-thin px-3 py-2.5 font-mono text-code leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground/90 select-text"
         >
           {output ? (
             output
@@ -456,7 +456,7 @@ export function RightPanelBackgroundTaskTab({
                 const el = scrollerRef.current;
                 if (el) el.scrollTop = el.scrollHeight;
               }}
-              className="pointer-events-auto h-6 gap-1 rounded-[8px] border border-border-control bg-popover px-2.5 text-2xs shadow-elevated"
+              className="pointer-events-auto h-6 gap-1 rounded-md border border-border-control bg-popover px-2.5 text-support shadow-elevated"
             >
               <ArrowDown className="size-3" aria-hidden />
               Follow output
@@ -520,7 +520,7 @@ export function InlineBackgroundTaskOutput({
     >
       <div
         data-testid={`chat-background-task-command-${task.id}`}
-        className="flex min-w-0 items-start gap-2 px-3 py-2 font-mono text-xs leading-relaxed select-text"
+        className="flex min-w-0 items-start gap-2 px-3 py-2 font-mono text-code leading-relaxed select-text"
       >
         <span className="max-w-[35%] shrink-0 truncate text-faint select-none" title={promptPath}>
           {promptPath ? `${promptPath} $ ` : "$ "}
@@ -533,18 +533,18 @@ export function InlineBackgroundTaskOutput({
             <button
               type="button"
               data-testid={`chat-background-task-inline-kill-${task.id}`}
-              aria-label={`Cancel ${task.label}`}
-              title="Cancel running task"
+              aria-label={`Stop ${task.label}`}
+              title="Stop background task"
               disabled={killing}
               onClick={onKill}
-              className="inline-flex h-5 items-center gap-1 rounded px-1.5 font-sans text-2xs font-medium text-destructive/90 transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
+              className="inline-flex h-5 items-center gap-1 rounded px-1.5 font-sans text-support font-medium text-destructive/90 transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
             >
               {killing ? (
                 <ProcessingMark size={12} tone="destructive" decorative />
               ) : (
                 <Square aria-hidden className="size-2.5 fill-current" />
               )}
-              <span>{killing ? "Cancelling…" : "Cancel"}</span>
+              <span>{killing ? "Stopping…" : "Stop"}</span>
             </button>
           )}
           <button
@@ -575,7 +575,7 @@ export function InlineBackgroundTaskOutput({
         <pre
           ref={scrollerRef}
           data-testid={`chat-background-task-output-pre-${task.id}`}
-          className="max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin bg-well/60 px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
+          className="max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin bg-well/60 px-3 py-2.5 font-mono text-code leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
         >
           {output ? (
             <LinkedText text={output} context={linkContext} />
@@ -590,7 +590,7 @@ export function InlineBackgroundTaskOutput({
           )}
         </pre>
         {outputFile && (
-          <div className="border-t border-hairline/60 bg-surface-subtle/40 px-3 py-1 font-mono text-2xs text-faint truncate" title={outputFile}>
+          <div className="border-t border-hairline/60 bg-surface-subtle/40 px-3 py-1 font-mono text-support text-faint truncate" title={outputFile}>
             log: {outputFile}
           </div>
         )}

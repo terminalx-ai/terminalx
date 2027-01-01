@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { thisComputer } from "@/lib/platform";
 import { ChevronDown, Folder, FolderGit2, Plus, RotateCw, ShieldX, SquareTerminal, WifiOff } from "@/icons";
@@ -17,10 +17,10 @@ import { cn } from "@/lib/cn";
 import { machineSectionKey } from "@/types/target";
 import type { MachineConnectionState, PairedMachine } from "@/types/machines";
 import { MachineIcon, MachineStateMark, isSshTunnelRoute, lastSeenSentence, machineStateHint, machineStateLabel, useTick } from "./connectionStatus";
-import { AddMachineDialog } from "./AddMachineDialog";
-import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
+const AddMachineDialog = lazy(() => import("./AddMachineDialog").then((m) => ({ default: m.AddMachineDialog })));
+const AddMachineProjectDialog = lazy(() => import("./AddMachineProjectDialog").then((m) => ({ default: m.AddMachineProjectDialog })));
 import { MachineProjectGroup, shownMachineSessions } from "./MachineSidebarRows";
-import { OpenSshHostDialog } from "./OpenSshHostDialog";
+const OpenSshHostDialog = lazy(() => import("./OpenSshHostDialog").then((m) => ({ default: m.OpenSshHostDialog })));
 import { startMachineSession } from "./machineNewSession";
 
 /**
@@ -41,7 +41,7 @@ export function MachinesSection({ archivedOnly = false }: { archivedOnly?: boole
   return (
     <div role="group" aria-label="Machines" className="group/machines min-w-0" data-testid="machines-section">
       <div className="flex h-7 min-w-0 items-center gap-1 pl-2.5 pr-1" data-testid="machines-heading">
-        <span className="min-w-0 truncate text-xs font-medium text-faint">Machines</span>
+        <span className="min-w-0 truncate text-body font-medium text-faint">Machines</span>
         <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-60 transition-opacity group-hover/machines:opacity-100 focus-within:opacity-100">
           <WithTooltip label="Connect SSH host…">
             <Button
@@ -71,7 +71,11 @@ export function MachinesSection({ archivedOnly = false }: { archivedOnly?: boole
           />
         );
       })}
-      <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
+      {sshHostOpen && (
+        <Suspense fallback={null}>
+          <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
+        </Suspense>
+      )}
     </div>
   );
 }
@@ -127,7 +131,7 @@ function MachineSection({ machine, state, client, attachError, selected, archive
             className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg pl-2.5 pr-2 text-left outline-none"
           >
             <MachineIcon machine={machine} className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className={cn("min-w-0 flex-1 truncate text-xs font-medium transition-colors", selected ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")} title={machine.name}>
+            <span className={cn("min-w-0 flex-1 truncate text-body font-medium transition-colors", selected ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")} title={machine.name}>
               {machine.name}
             </span>
             <span
@@ -136,14 +140,14 @@ function MachineSection({ machine, state, client, attachError, selected, archive
               data-testid="machine-state-badge"
             >
               <MachineStateMark state={state} />
-              <span className="text-xs text-faint" title={fullLabel !== label ? fullLabel : undefined} data-testid="machine-state-label">
+              <span className="text-support text-faint" title={fullLabel !== label ? fullLabel : undefined} data-testid="machine-state-label">
                 {label}
               </span>
             </span>
           </button>
         </div>
         {attachError && formattedError && (
-          <div className="mx-2 mt-1 flex items-start gap-1.5 rounded-md px-2 py-1.5 text-xs text-destructive bg-destructive/8" role="alert" title={attachError}>
+          <div className="mx-2 mt-1 flex items-start gap-1.5 rounded-md px-2 py-1.5 text-body text-destructive bg-destructive/8" role="alert" title={attachError}>
             <span className="min-w-0 flex-1 leading-snug">{formattedError.message}</span>
             {formattedError.action === "pair-again" ? (
               <button
@@ -237,15 +241,17 @@ function NewMachineSession({
           </Button>
         </WithTooltip>
         {addingProject && client && (
-          <AddMachineProjectDialog
-            machine={machine}
-            client={client}
-            onClose={() => setAddingProject(false)}
-            onAdded={(project) => {
-              setAddingProject(false);
-              startMachineSession(machine.machineId, project.projectId);
-            }}
-          />
+          <Suspense fallback={null}>
+            <AddMachineProjectDialog
+              machine={machine}
+              client={client}
+              onClose={() => setAddingProject(false)}
+              onAdded={(project) => {
+                setAddingProject(false);
+                startMachineSession(machine.machineId, project.projectId);
+              }}
+            />
+          </Suspense>
         )}
       </>
     );
@@ -315,11 +321,11 @@ export function MachineAwayCard({ machine, state }: { machine: PairedMachine; st
   );
   return (
     <div className="tx-quiet mx-1 mt-1.5 grid gap-1.5 rounded-lg p-3" role="status" data-testid="machine-away-card" data-state={state.state}>
-      <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
+      <div className="flex min-w-0 items-center gap-2 text-body font-medium text-foreground">
         <Icon className="size-3.5 shrink-0 text-destructive" aria-hidden />
         <span className="min-w-0 truncate">{title}</span>
       </div>
-      <p className="text-xs leading-[18px] text-muted-foreground">{detail}</p>
+      <p className="text-support leading-[1.4] text-muted-foreground">{detail}</p>
       <div className="mt-1 flex flex-wrap items-center gap-2">
         {removed ? (
           <Button size="sm" onClick={() => setPairing(true)}>
@@ -332,7 +338,11 @@ export function MachineAwayCard({ machine, state }: { machine: PairedMachine; st
         )}
         {settings}
       </div>
-      {removed && <AddMachineDialog open={pairing} onOpenChange={setPairing} onPaired={() => void refreshPairedMachines().then(() => reconnectMachine(machine.machineId))} />}
+      {removed && pairing && (
+        <Suspense fallback={null}>
+          <AddMachineDialog open={pairing} onOpenChange={setPairing} onPaired={() => void refreshPairedMachines().then(() => reconnectMachine(machine.machineId))} />
+        </Suspense>
+      )}
     </div>
   );
 }

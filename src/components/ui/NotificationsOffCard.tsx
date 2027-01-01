@@ -186,8 +186,8 @@ export function NotificationsOffCard() {
     >
       <span className="[overflow-wrap:anywhere]">
         {off.asking
-          ? <>“{title}” needs you. Allow notifications, and you hear about that while you are in another app.</>
-          : <>“{title}” needs your approval, but {family === "macos" ? "macOS blocks TerminalX banners and the dock badge" : `${currentProfile.osName} blocks TerminalX notifications`}.</>}
+          ? <>Allow notifications to hear when “{title}” needs you, even in another app.</>
+          : <>“{title}” tried to notify you. {family === "macos" ? "macOS blocks TerminalX banners and the dock badge" : `${currentProfile.osName} blocks TerminalX notifications`}.</>}
         {!canOpenDirectly && " Enable notifications for TerminalX in your desktop environment’s Settings → Notifications."}
       </span>
     </CornerNotice>
@@ -289,8 +289,8 @@ export function NotificationSettingsStatusCard({
       role={isDenied ? "alert" : "status"}
       className={
         isDenied
-          ? "mb-3 flex flex-wrap items-center justify-between gap-3 rounded-panel bg-surface-subtle px-3.5 py-3 text-xs"
-          : "mb-3 flex flex-wrap items-center justify-between gap-3 tx-card-calm px-3.5 py-3 text-xs"
+          ? "mb-3 flex flex-wrap items-center justify-between gap-3 rounded-panel bg-surface-subtle px-3.5 py-3 text-body"
+          : "mb-3 flex flex-wrap items-center justify-between gap-3 tx-card-calm px-3.5 py-3 text-body"
       }
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">

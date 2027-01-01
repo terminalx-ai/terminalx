@@ -22,6 +22,7 @@ pub mod workstreams;
 pub mod environment;
 pub mod configuration;
 mod config_files;
+pub mod unsaved;
 pub(crate) mod managed_configuration;
 // Dormant transactional journal primitive; no live event publisher uses it.
 #[allow(dead_code)]
@@ -61,6 +62,12 @@ pub(crate) struct FileStamp {
     ctime_nsec: i64,
 }
 
+impl FileStamp {
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+}
+
 pub(crate) fn file_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
     match fs::metadata(path) {
         Ok(meta) => {
@@ -92,7 +99,16 @@ pub(crate) fn file_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
 pub fn root() -> Result<PathBuf> {
     let root = match state_home_env() {
         Some(p) => PathBuf::from(p),
-        None => dirs::home_dir().context("no home directory")?.join(".raccoon"),
+        None => {
+            #[cfg(test)]
+            anyhow::bail!(
+                "refusing to use a live TerminalX data directory in tests; call crate::store::temp_home() or set an isolated TERMINALX_HOME"
+            );
+            #[cfg(not(test))]
+            {
+                dirs::home_dir().context("no home directory")?.join(".raccoon")
+            }
+        }
     };
     #[cfg(windows)]
     harden_root(&root)?;
@@ -127,8 +143,188 @@ fn harden_root(root: &Path) -> Result<()> {
 
 /// Resolve the state directory. TERMINALX_HOME is canonical; RACCOON_HOME is
 /// accepted during migration when the canonical variable is unset.
+///
+/// Under `cfg(test)`, a live TerminalX data directory (such as `~/.raccoon`,
+/// `~/.terminalx/data`, or an inherited `TERMINALX_HOME` belonging to a parent
+/// TerminalX runtime whose hook/control socket lives inside it) is ignored so
+/// unit tests run inside a TerminalX agent session can never mutate live state.
 pub fn state_home_env() -> Option<String> {
-    std::env::var("TERMINALX_HOME").ok().or_else(|| std::env::var("RACCOON_HOME").ok())
+    let value = std::env::var("TERMINALX_HOME")
+        .ok()
+        .or_else(|| std::env::var("RACCOON_HOME").ok())?;
+    #[cfg(test)]
+    if is_protected_live_home_in_test(Path::new(&value)) {
+        return None;
+    }
+    Some(value)
+}
+
+#[cfg(test)]
+static INHERITED_CONTROL_SOCKETS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
+    [crate::hooks::CONTROL_SOCKET_ENV, crate::hooks::SOCKET_ENV]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .collect()
+});
+
+#[cfg(test)]
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(component.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+fn same_path_or_canonical(a: &Path, b: &Path) -> bool {
+    if normalize_lexical(a) == normalize_lexical(b) {
+        return true;
+    }
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(ca), Ok(cb)) if ca == cb)
+}
+
+#[cfg(test)]
+fn dir_contains_path(dir: &Path, child: &Path) -> bool {
+    let lex_dir = normalize_lexical(dir);
+    let lex_child = normalize_lexical(child);
+    if lex_child.starts_with(&lex_dir) {
+        return true;
+    }
+    if let Ok(canon_dir) = fs::canonicalize(dir) {
+        if let Ok(canon_child) = fs::canonicalize(child) {
+            return canon_child.starts_with(&canon_dir);
+        }
+        if let Some(parent) = child.parent() {
+            if let Ok(canon_parent) = fs::canonicalize(parent) {
+                return canon_parent.starts_with(&canon_dir);
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+fn windows_pipe_prefix_for(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(path.to_string_lossy().to_lowercase().as_bytes());
+    format!(r"\\.\pipe\terminalx-{:x}", digest)
+}
+
+#[cfg(test)]
+fn socket_matches_windows_pipe(candidate: &Path, socket: &Path) -> bool {
+    let socket_str = socket.to_string_lossy().to_lowercase();
+    if !socket_str.starts_with(r"\\.\pipe\terminalx-") {
+        return false;
+    }
+    let matches_prefix = |prefix: String| {
+        socket_str == prefix
+            || socket_str
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.starts_with('-'))
+    };
+    if let Ok(canon) = crate::paths::Canonical::canonical(candidate) {
+        if matches_prefix(windows_pipe_prefix_for(&canon)) {
+            return true;
+        }
+    }
+    matches_prefix(windows_pipe_prefix_for(&normalize_lexical(candidate)))
+        || matches_prefix(windows_pipe_prefix_for(candidate))
+}
+
+#[cfg(test)]
+fn unix_long_path_socket_fallback(candidate: &Path, socket: &Path) -> bool {
+    // Match `hooks::own_socket_path`'s Unix temp-dir fallback: when
+    // `<candidate>/run/hooks-<suffix>.sock` exceeds `sun_path`, the live
+    // runtime listens at `<temp>/terminalx-<suffix>-<rand>/hooks.sock`.
+    if socket.file_name().and_then(|name| name.to_str()) != Some("hooks.sock") {
+        return false;
+    }
+    let Some(dir_name) = socket
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    let Some(rest) = dir_name.strip_prefix("terminalx-") else {
+        return false;
+    };
+    let Some((suffix, rand)) = rest.rsplit_once('-') else {
+        return false;
+    };
+    if suffix.is_empty()
+        || rand.is_empty()
+        || !suffix.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    {
+        return false;
+    }
+    const SUN_PATH: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+        108
+    } else {
+        104
+    };
+    let socket_name = format!("hooks-{suffix}.sock");
+    let lexical_len = normalize_lexical(candidate)
+        .join("run")
+        .join(&socket_name)
+        .to_string_lossy()
+        .len();
+    let canonical_len = fs::canonicalize(candidate)
+        .ok()
+        .map(|canon| {
+            canon
+                .join("run")
+                .join(&socket_name)
+                .to_string_lossy()
+                .len()
+        })
+        .unwrap_or(0);
+    lexical_len >= SUN_PATH || canonical_len >= SUN_PATH
+}
+
+#[cfg(test)]
+fn is_protected_live_home(
+    candidate: &Path,
+    user_home: Option<&Path>,
+    inherited_sockets: &[PathBuf],
+) -> bool {
+    if candidate.to_string_lossy().trim().is_empty() {
+        return true;
+    }
+    if let Some(home) = user_home {
+        for protected in [
+            home.join(".raccoon"),
+            home.join(".terminalx"),
+            home.join(".terminalx").join("data"),
+        ] {
+            if same_path_or_canonical(candidate, &protected) {
+                return true;
+            }
+        }
+    }
+    inherited_sockets.iter().any(|socket| {
+        dir_contains_path(candidate, socket)
+            || socket_matches_windows_pipe(candidate, socket)
+            || unix_long_path_socket_fallback(candidate, socket)
+    })
+}
+
+#[cfg(test)]
+fn is_protected_live_home_in_test(candidate: &Path) -> bool {
+    let home = dirs::home_dir();
+    is_protected_live_home(candidate, home.as_deref(), &INHERITED_CONTROL_SOCKETS)
 }
 
 pub fn ensure_dir(p: PathBuf) -> Result<PathBuf> {
@@ -206,6 +402,87 @@ fn invalidate_log_path_cache(path: &Path) {
     }
 }
 
+fn classify_reset_log_value(val: Option<&serde_json::Value>) -> Option<ResetLogEntry> {
+    match val {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(id)) if uuid::Uuid::parse_str(id).is_ok() => {
+            Some(ResetLogEntry::Valid(id.clone()))
+        }
+        Some(_) => Some(ResetLogEntry::Invalid),
+    }
+}
+
+/// Advance a warm `LOG_PATH_CACHE` entry's stamp after an index write that left
+/// every tab's `resetLogId` untouched, avoiding a disk re-read and JSON re-parse
+/// on the next `log_path_in` call. Evicts the entry if stamps disagree.
+pub(crate) fn refresh_log_path_cache_stamp(
+    index_path: &Path,
+    prev_stamp: Option<FileStamp>,
+    post_stamp: Option<FileStamp>,
+) {
+    let mut cache = LOG_PATH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    match (prev_stamp, post_stamp) {
+        (Some(prev), Some(post)) => {
+            if let Some(entry) = cache.by_index.get_mut(index_path) {
+                if entry.stamp == Some(prev) {
+                    entry.stamp = Some(post);
+                    return;
+                }
+                if entry.stamp == Some(post) {
+                    return;
+                }
+            }
+            cache.by_index.remove(index_path);
+        }
+        _ => {
+            cache.by_index.remove(index_path);
+        }
+    }
+}
+
+/// Refresh an existing `LOG_PATH_CACHE` entry directly from an already-in-memory
+/// index snapshot after writing `sessions/index.json` so `log_path_in` never
+/// re-reads and re-parses the file just written by this process.
+pub(crate) fn sync_log_path_cache_from_index(
+    index_path: &Path,
+    post_stamp: Option<FileStamp>,
+    sessions: &[index::SessionEntry],
+    closed_tabs: &[index::ClosedTab],
+) {
+    let mut cache = LOG_PATH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(stamp) = post_stamp else {
+        cache.by_index.remove(index_path);
+        return;
+    };
+    if !cache.by_index.contains_key(index_path) {
+        return;
+    }
+    let mut entries = HashMap::new();
+    // Active tabs take precedence over closed tabs, matching `parse_reset_log_entries`.
+    for session in sessions {
+        for tab in &session.tabs {
+            if let Some(entry) = classify_reset_log_value(tab.unknown.get("resetLogId")) {
+                entries.entry((session.id.clone(), tab.id.clone())).or_insert(entry);
+            }
+        }
+    }
+    for closed in closed_tabs {
+        if let Some(entry) = classify_reset_log_value(closed.tab.unknown.get("resetLogId")) {
+            entries.entry((closed.session_id.clone(), closed.tab.id.clone())).or_insert(entry);
+        }
+    }
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    cache.by_index.insert(
+        index_path.to_path_buf(),
+        CachedLogPaths {
+            stamp: Some(stamp),
+            entries,
+            last_used: tick,
+        },
+    );
+}
+
 fn parse_reset_log_entries(index_path: &Path) -> Result<HashMap<(String, String), ResetLogEntry>> {
     #[derive(serde::Deserialize, Default)]
     #[serde(rename_all = "camelCase")]
@@ -241,7 +518,11 @@ fn parse_reset_log_entries(index_path: &Path) -> Result<HashMap<(String, String)
     #[cfg(test)]
     TEST_LOG_PATH_PARSES.with(|count| count.set(count.get() + 1));
 
-    let minimal: MinimalIndex = read_json_or_quarantine(index_path)?;
+    let minimal: MinimalIndex = match read_json(index_path) {
+        Ok(Some(minimal)) => minimal,
+        // Missing or damaged: the list's own reader puts its last good copy back.
+        _ => read_json_or_quarantine(&index::readable_at(index_path)?)?,
+    };
     let mut entries = HashMap::new();
     let classify = |val: Option<serde_json::Value>| -> Option<ResetLogEntry> {
         match val {
@@ -341,7 +622,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Atomic write+rename without `fsync`/`F_FULLFSYNC`, for derived or ephemeral
 /// caches that can be rebuilt on crash and must not stall on NVMe flush barriers.
 pub fn write_atomic_nosync(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic_inner(path, bytes, false, || false).map(|_| ())
+    write_atomic_inner(path, bytes, false, true, || false).map(|_| ())
 }
 
 /// [`write_atomic`], asking `abandon` once the new bytes are written and
@@ -351,14 +632,20 @@ pub fn write_atomic_nosync(path: &Path, bytes: &[u8]) -> Result<()> {
 /// which another program's write to `path` is lost: one landing after
 /// `abandon` answered and before the rename is still replaced.
 pub fn write_atomic_unless(path: &Path, bytes: &[u8], abandon: impl FnOnce() -> bool) -> Result<bool> {
-    write_atomic_inner(path, bytes, true, abandon)
+    write_atomic_inner(path, bytes, true, true, abandon)
 }
 
 fn temp_path(path: &Path) -> PathBuf {
     path.with_extension(format!("tmp.{}", std::process::id()))
 }
 
-fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool, abandon: impl FnOnce() -> bool) -> Result<bool> {
+fn write_atomic_inner(
+    path: &Path,
+    bytes: &[u8],
+    sync: bool,
+    invalidate_log_cache: bool,
+    abandon: impl FnOnce() -> bool,
+) -> Result<bool> {
     let _guard = write_lock_for(path).lock().unwrap_or_else(|e| e.into_inner());
     let tmp = temp_path(path);
     let written = (|| -> Result<()> {
@@ -393,7 +680,9 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool, abandon: impl FnOnc
     if sync {
         sync_parent_dir(path);
     }
-    invalidate_log_path_cache(path);
+    if invalidate_log_cache {
+        invalidate_log_path_cache(path);
+    }
     Ok(true)
 }
 
@@ -513,6 +802,12 @@ pub fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     write_atomic(path, &bytes)
 }
 
+/// Write pre-serialized bytes atomically, optionally letting the caller manage
+/// `LOG_PATH_CACHE` synchronization for `sessions/index.json`.
+pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8], invalidate_log_cache: bool) -> Result<()> {
+    write_atomic_inner(path, bytes, true, invalidate_log_cache, || false).map(|_| ())
+}
+
 pub fn write_json_nosync<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value)?;
     write_atomic_nosync(path, &bytes)
@@ -612,13 +907,18 @@ pub fn quarantine_corrupt_file(path: &Path, reason: &str) -> Option<PathBuf> {
 /// Read a JSON file, quarantining it if it is 0-byte, NUL-filled, truncated,
 /// or otherwise malformed so a single corrupt file never blocks startup.
 pub fn read_json_opt_or_quarantine<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    Ok(read_json_bytes_or_quarantine(path)?.map(|(value, _)| value))
+}
+
+/// [`read_json_opt_or_quarantine`], with the bytes the value was read from.
+fn read_json_bytes_or_quarantine<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<(T, Vec<u8>)>> {
     match fs::read(path) {
         Ok(bytes) if bytes.is_empty() => {
             quarantine_corrupt_file(path, "0-byte empty JSON file");
             Ok(None)
         }
         Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(value) => Ok(Some(value)),
+            Ok(value) => Ok(Some((value, bytes))),
             Err(error) => {
                 quarantine_corrupt_file(path, &error.to_string());
                 Ok(None)
@@ -635,28 +935,83 @@ pub fn read_json_or_quarantine<T: serde::de::DeserializeOwned + Default>(path: &
     Ok(read_json_opt_or_quarantine(path)?.unwrap_or_default())
 }
 
+/// Whether something could not be saved yet and is in this process alone.
+pub fn has_unsaved() -> bool {
+    unsaved::has_kept() || index::has_kept()
+}
+
+/// Put all of that on the disk now, or say why it cannot be done. For a
+/// program about to end, or to hand over to another one.
+pub fn save_unsaved() -> Result<()> {
+    // Both are tried, though one of them fails.
+    let chats = unsaved::save_now();
+    index::save_kept().context("Sessions could not be saved")?;
+    anyhow::ensure!(chats, "A chat can't be saved right now");
+    Ok(())
+}
+
 /// Append one line to an event log.
 pub fn append_line(path: &Path, line: &str) -> Result<()> {
-    let mut f = fs::OpenOptions::new().create(true).append(true).open(path)?;
-    f.write_all(line.as_bytes())?;
-    f.write_all(b"\n")?;
+    unsaved::append(path, line, false)
+}
+
+/// [`append_line`], on the disk before it returns.
+pub fn append_line_durable(path: &Path, line: &str) -> Result<()> {
+    unsaved::append(path, line, true)
+}
+
+/// [`append_line`] for an entry of a chat, which has happened whether it can be saved or not: kept until it can.
+pub fn append_or_keep(path: &Path, line: &str) {
+    unsaved::append_or_keep(path, line);
+}
+
+/// A line that could not be written whole is taken off again, and one that was cut short earlier (a full disk, a power
+/// cut) is ended first: the next one glued to it would be lost with it.
+fn append_raw(path: &Path, line: &str, durable: bool) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
+    let before = f.metadata()?.len();
+    let mut bytes = Vec::with_capacity(line.len() + 2);
+    if before > 0 {
+        let mut last = [0u8];
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+        if last != *b"\n" {
+            bytes.push(b'\n');
+        }
+    }
+    bytes.extend_from_slice(line.as_bytes());
+    bytes.push(b'\n');
+    let written = f.write_all(&bytes).and_then(|()| if durable { f.sync_data() } else { Ok(()) });
+    if let Err(error) = written {
+        // Windows does not shorten a file that is open for appending.
+        drop(f);
+        if let Ok(f) = fs::OpenOptions::new().write(true).open(path) {
+            if f.metadata().is_ok_and(|now| now.len() <= before + bytes.len() as u64) {
+                let _ = f.set_len(before);
+            }
+        }
+        return Err(error.into());
+    }
     Ok(())
 }
 
 /// Read every line of a log as `T`, skipping lines that no longer parse so one
-/// event written by a newer build can't hide the whole conversation.
+/// event written by a newer build can't hide the whole conversation, nor one cut
+/// short in the middle of a character.
 pub fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    let (bytes, kept) = unsaved::with(path, || fs::read(path));
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.into()),
     };
     let mut out = Vec::new();
-    for line in text.lines() {
-        if line.trim().is_empty() {
+    for line in bytes.split(|byte| *byte == b'\n').chain(kept.iter().map(|line| line.as_bytes())) {
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        match serde_json::from_str::<T>(line) {
+        match serde_json::from_slice::<T>(line) {
             Ok(v) => out.push(v),
             Err(e) => {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log");
@@ -667,30 +1022,59 @@ pub fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>>
     Ok(out)
 }
 
+/// The lines of a log as text, the first `max` bytes of it, and what waits to be saved behind it, also when nothing is. A line that was cut
+/// short within a character is one that cannot be read, and not the end of the log.
+pub fn log_lines(path: &Path, max: u64) -> std::io::Result<impl Iterator<Item = String>> {
+    use std::io::{BufRead, Read};
+    let (opened, kept) = unsaved::with(path, || {
+        let file = fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok::<_, std::io::Error>((file, len))
+    });
+    let read: Box<dyn Read> = match opened {
+        // Kept entries that are written meanwhile are not read twice.
+        Ok((file, len)) => Box::new(file.take(if kept.is_empty() { max } else { max.min(len) })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !kept.is_empty() => Box::new(std::io::empty()),
+        Err(error) => return Err(error),
+    };
+    let lines = std::io::BufReader::new(read).split(b'\n').map_while(std::result::Result::ok);
+    Ok(lines.map(|line| String::from_utf8_lossy(&line).into_owned()).chain(kept.into_iter().map(|line| line.to_string())))
+}
+
 /// The last `seq` in a log, read from the tail so a long log is not parsed whole
-/// just to continue the counter.
+/// just to continue the counter: further back only while no whole line with a number is found.
 pub fn last_seq(path: &Path) -> Result<u64> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = match fs::File::open(path) {
+    #[derive(serde::Deserialize)]
+    struct Numbered {
+        seq: u64,
+    }
+    let (f, kept) = unsaved::with(path, || fs::File::open(path));
+    if let Some(last) = kept.iter().rev().find_map(|line| serde_json::from_str::<Numbered>(line).ok()) {
+        return Ok(last.seq);
+    }
+    let mut f = match f {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e.into()),
     };
     let len = f.metadata()?.len();
-    let window = len.min(64 * 1024);
-    f.seek(SeekFrom::Start(len - window))?;
-    let mut buf = String::new();
-    f.read_to_string(&mut buf)?;
-    let mut best = 0u64;
-    for line in buf.lines().rev() {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-            if let Some(seq) = v.get("seq").and_then(|s| s.as_u64()) {
-                best = seq;
-                break;
-            }
+    let mut window = 64 * 1024u64;
+    let mut buf = Vec::new();
+    loop {
+        let from = len.saturating_sub(window);
+        f.seek(SeekFrom::Start(from))?;
+        buf.clear();
+        f.read_to_end(&mut buf)?;
+        let last = buf.split(|byte| *byte == b'\n').rev().find_map(|line| serde_json::from_slice::<Numbered>(line).ok());
+        if let Some(last) = last {
+            return Ok(last.seq);
         }
+        if from == 0 {
+            return Ok(0);
+        }
+        window = window.saturating_mul(8);
     }
-    Ok(best)
 }
 
 /// Tests that touch `~/.raccoon` point it at a temp dir. The env var is
@@ -784,6 +1168,86 @@ mod tests {
         }
         assert_eq!(last_seq(&p).unwrap(), 500);
         assert_eq!(last_seq(&dir.path().join("none")).unwrap(), 0);
+
+        // One entry that is longer than what is read first, and special characters where that begins.
+        append_line(&p, &format!("{{\"seq\":501,\"pad\":\"{}\"}}", "ü".repeat(400_000))).unwrap();
+        assert_eq!(last_seq(&p).unwrap(), 501);
+        for more in 0..3 {
+            append_line(&p, &format!("{{\"seq\":{},\"pad\":\"{}{}\"}}", 502 + more, "x".repeat(more), "€".repeat(30_000))).unwrap();
+            assert_eq!(last_seq(&p).unwrap(), 502 + more as u64);
+        }
+        // The last line was cut short: the one before it counts.
+        fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"seq\":505,\"pad\":\"").unwrap();
+        assert_eq!(last_seq(&p).unwrap(), 504);
+    }
+
+    #[test]
+    fn a_line_cut_short_costs_only_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("log.jsonl");
+        append_line(&p, "{\"seq\":1}").unwrap();
+        // The disk was full, or the power went, in the middle of a character.
+        let whole = "{\"seq\":2,\"text\":\"ü".as_bytes();
+        fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(&whole[..whole.len() - 1]).unwrap();
+        let seqs = || read_lines::<serde_json::Value>(&p).unwrap().iter().map(|v| v["seq"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(seqs(), [1], "the rest can still be read");
+        append_line(&p, "{\"seq\":3}").unwrap();
+        append_line_durable(&p, "{\"seq\":4}").unwrap();
+        assert_eq!(seqs(), [1, 3, 4], "what comes after it is whole");
+        assert!(!fs::read(&p).unwrap().windows(2).any(|two| two == b"\n\n"), "no empty lines in between");
+        // As text, too: the cut one can't be read, and the others are there behind it.
+        let lines: Vec<String> = log_lines(&p, u64::MAX).unwrap().collect();
+        assert_eq!((lines.len(), lines[0].as_str(), lines[3].as_str()), (4, "{\"seq\":1}", "{\"seq\":4}"));
+        assert_eq!(log_lines(&p, 10).unwrap().count(), 1, "no further than asked");
+        unsaved::keep(&p, "{\"seq\":5}", true);
+        assert_eq!(log_lines(&p, u64::MAX).unwrap().last().unwrap(), "{\"seq\":5}");
+        // Nor is a chat empty of which nothing could be saved yet.
+        let new = dir.path().join("new.jsonl");
+        assert!(log_lines(&new, u64::MAX).is_err());
+        unsaved::keep(&new, "{\"seq\":1}", true);
+        assert_eq!(log_lines(&new, u64::MAX).unwrap().collect::<Vec<_>>(), ["{\"seq\":1}"]);
+    }
+
+    #[test]
+    fn last_seq_is_found_wherever_the_window_cuts_a_character_and_behind_a_long_event() {
+        let dir = tempfile::tempdir().unwrap();
+        // Two bytes a letter: with one more byte before it, the window begins in the middle of one.
+        for shift in ["", "x"] {
+            let p = dir.path().join(format!("log{shift}.jsonl"));
+            append_line(&p, &format!("{{\"seq\":1,\"pad\":\"{}\"}}", "é".repeat(80 * 1024))).unwrap();
+            append_line(&p, &format!("{{\"seq\":2,\"pad\":\"{shift}\"}}")).unwrap();
+            assert_eq!(last_seq(&p).unwrap(), 2);
+        }
+        let long = dir.path().join("long.jsonl");
+        append_line(&long, "{\"seq\":6}").unwrap();
+        append_line(&long, &format!("{{\"seq\":7,\"pad\":\"{}\"}}", "é".repeat(200 * 1024))).unwrap();
+        assert_eq!(last_seq(&long).unwrap(), 7);
+    }
+
+    #[test]
+    fn a_line_appended_after_an_unfinished_end_is_a_line_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, end) in [("zeros", &[0u8; 16][..]), ("cut", &b"{\"seq\":2,\"te"[..])] {
+            let p = dir.path().join(name);
+            append_line(&p, "{\"seq\":1}").unwrap();
+            fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(end).unwrap();
+            append_line(&p, "{\"seq\":3}").unwrap();
+            append_line(&p, "{\"seq\":4}").unwrap();
+            let v: Vec<serde_json::Value> = read_lines(&p).unwrap();
+            assert_eq!(v.iter().map(|v| v["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 3, 4], "{name}");
+            // What was there is kept as it was, and no empty line is written.
+            let bytes = fs::read(&p).unwrap();
+            assert_eq!(bytes, [&b"{\"seq\":1}\n"[..], end, &b"\n{\"seq\":3}\n{\"seq\":4}\n"[..]].concat());
+        }
+    }
+
+    #[test]
+    fn one_damaged_byte_costs_its_line_and_not_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("log.jsonl");
+        fs::write(&p, b"{\"seq\":1}\r\n{\"seq\":2,\"text\":\"\xFF\"}\n \n{\"seq\":3}").unwrap();
+        let v: Vec<serde_json::Value> = read_lines(&p).unwrap();
+        assert_eq!(v.iter().map(|v| v["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 3]);
     }
 
     #[test]
@@ -883,6 +1347,185 @@ mod tests {
             "denied",
         )));
         assert!(!is_ignorable_dir_sync_error(&std::io::Error::from_raw_os_error(libc::EIO)));
+    }
+
+    #[test]
+    fn protected_live_home_classifier_catches_default_and_inherited_runtime_homes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_home = dir.path().join("home");
+        let custom_live = dir.path().join("srv-terminalx-data");
+        let long_live = dir.path().join("a".repeat(95)).join("live-data");
+        let isolated_tmp = dir.path().join("iso");
+        fs::create_dir_all(fake_home.join(".raccoon")).unwrap();
+        fs::create_dir_all(fake_home.join(".terminalx/data")).unwrap();
+        fs::create_dir_all(custom_live.join("run")).unwrap();
+        fs::create_dir_all(long_live.join("run")).unwrap();
+        fs::create_dir_all(&isolated_tmp).unwrap();
+
+        let socket = custom_live.join("run/hooks-4242.sock");
+        let sockets = vec![socket];
+
+        assert!(is_protected_live_home(Path::new(""), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&fake_home.join(".raccoon"), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&fake_home.join(".raccoon/"), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&fake_home.join(".terminalx/data"), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&custom_live, Some(&fake_home), &sockets));
+        assert!(
+            !is_protected_live_home(&isolated_tmp, Some(&fake_home), &sockets),
+            "an explicit test tempdir must remain usable even when parent runtime sockets are inherited"
+        );
+
+        // Windows named pipes hash the home path into `\\.\pipe\terminalx-<sha256>[-<pid>]`.
+        let win_home = Path::new(r"C:\Users\Tester\CustomTerminalXData");
+        let win_other = Path::new(r"C:\Temp\IsolatedTestHome");
+        let shared_pipe = PathBuf::from(windows_pipe_prefix_for(win_home));
+        let launch_pipe = PathBuf::from(format!("{}-4242", windows_pipe_prefix_for(win_home)));
+        assert!(is_protected_live_home(win_home, Some(&fake_home), &[shared_pipe]));
+        assert!(is_protected_live_home(win_home, Some(&fake_home), std::slice::from_ref(&launch_pipe)));
+        assert!(
+            !is_protected_live_home(win_other, Some(&fake_home), std::slice::from_ref(&launch_pipe)),
+            "an isolated Windows tempdir must remain usable when a parent runtime pipe is inherited"
+        );
+
+        // Unix long-path socket fallbacks live under `<temp>/terminalx-<pid>-<rand>/hooks.sock`.
+        let fallback_socket = PathBuf::from("/tmp/terminalx-4242-abc123/hooks.sock");
+        assert!(is_protected_live_home(&long_live, Some(&fake_home), std::slice::from_ref(&fallback_socket)));
+        assert!(
+            !is_protected_live_home(&isolated_tmp, Some(&fake_home), std::slice::from_ref(&fallback_socket)),
+            "a short isolated tempdir must remain usable when a long-path fallback socket is inherited"
+        );
+    }
+
+    #[test]
+    fn eval_store_root_refuses_live_terminalx_home_in_tests() {
+        const CHILD_CASE: &str = "TERMINALX_TEST_STORE_LIVE_HOME_CASE";
+        if let Ok(case) = std::env::var(CHILD_CASE) {
+            match case.as_str() {
+                "unset"
+                | "live-socket"
+                | "live-windows-pipe"
+                | "live-unix-long-fallback"
+                | "default-raccoon"
+                | "default-terminalx-data" => {
+                    assert!(
+                        state_home_env().is_none(),
+                        "{case}: state_home_env() must ignore protected live home"
+                    );
+                    assert!(
+                        root().is_err(),
+                        "{case}: store::root() must refuse to touch live home"
+                    );
+                    assert!(
+                        crate::status::usage::pace::history_path().is_none(),
+                        "{case}: usage pace history_path() must not resolve into live home"
+                    );
+                    assert!(
+                        crate::agent_data::claude_projects_root().is_none(),
+                        "{case}: agent_data::claude_projects_root() must not resolve into live home"
+                    );
+                }
+                "isolated-with-parent-socket" | "isolated-with-parent-pipe" => {
+                    let expected = std::env::var("TERMINALX_TEST_EXPECTED_HOME").unwrap();
+                    assert_eq!(state_home_env().as_deref(), Some(expected.as_str()));
+                    assert_eq!(root().unwrap(), PathBuf::from(expected));
+                }
+                other => panic!("unexpected eval case: {other}"),
+            }
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let canary = dir.path().join("live-ssh-host-data");
+        let long_canary = dir.path().join("x".repeat(95)).join("live-data");
+        let isolated = dir.path().join("iso");
+        fs::create_dir_all(canary.join("run")).unwrap();
+        fs::create_dir_all(long_canary.join("run")).unwrap();
+        fs::create_dir_all(&isolated).unwrap();
+        let canary_socket = canary.join("run/hooks-12345.sock");
+        fs::write(&canary_socket, b"").unwrap();
+        let canary_pipe = PathBuf::from(format!(
+            "{}-12345",
+            windows_pipe_prefix_for(
+                &crate::paths::Canonical::canonical(&canary).unwrap_or_else(|_| canary.clone())
+            )
+        ));
+        let fallback_socket = PathBuf::from("/tmp/terminalx-12345-rand99/hooks.sock");
+
+        // On Unix, `dirs::home_dir()` honors `HOME`, so we test against a temp
+        // fake home. On Windows, `dirs::home_dir()` queries `FOLDERID_Profile`
+        // and ignores `HOME`/`USERPROFILE`, so we pass `<real_home>/.raccoon`
+        // without creating anything there (the guard rejects it before `ensure_dir`).
+        #[cfg(unix)]
+        let default_home = {
+            let fake_home = dir.path().join("fake-home");
+            fs::create_dir_all(fake_home.join(".raccoon")).unwrap();
+            fs::create_dir_all(fake_home.join(".terminalx/data")).unwrap();
+            fake_home
+        };
+        #[cfg(windows)]
+        let default_home = dirs::home_dir().expect("Windows user profile directory");
+
+        let exe = std::env::current_exe().unwrap();
+        let run_case = |case: &str, configure: &dyn Fn(&mut std::process::Command)| {
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.arg("--exact")
+                .arg("store::tests::eval_store_root_refuses_live_terminalx_home_in_tests")
+                .arg("--nocapture")
+                .env(CHILD_CASE, case)
+                .env_remove("TERMINALX_HOME")
+                .env_remove("RACCOON_HOME")
+                .env_remove(crate::hooks::CONTROL_SOCKET_ENV)
+                .env_remove(crate::hooks::SOCKET_ENV);
+            #[cfg(unix)]
+            cmd.env("HOME", &default_home);
+            configure(&mut cmd);
+            let output = cmd.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success(),
+                "eval case '{case}' failed:\nstdout:\n{stdout}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                stdout.contains("1 passed;"),
+                "eval case '{case}' ran 0 tests:\nstdout:\n{stdout}"
+            );
+        };
+
+        run_case("unset", &|_| {});
+        run_case("live-socket", &|cmd| {
+            cmd.env("TERMINALX_HOME", &canary)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_socket)
+                .env(crate::hooks::SOCKET_ENV, &canary_socket);
+        });
+        run_case("live-windows-pipe", &|cmd| {
+            cmd.env("TERMINALX_HOME", &canary)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_pipe)
+                .env(crate::hooks::SOCKET_ENV, &canary_pipe);
+        });
+        run_case("live-unix-long-fallback", &|cmd| {
+            cmd.env("TERMINALX_HOME", &long_canary)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &fallback_socket)
+                .env(crate::hooks::SOCKET_ENV, &fallback_socket);
+        });
+        run_case("default-raccoon", &|cmd| {
+            cmd.env("TERMINALX_HOME", default_home.join(".raccoon"));
+        });
+        run_case("default-terminalx-data", &|cmd| {
+            cmd.env("TERMINALX_HOME", default_home.join(".terminalx/data"));
+        });
+        run_case("isolated-with-parent-socket", &|cmd| {
+            cmd.env("TERMINALX_HOME", &isolated)
+                .env("TERMINALX_TEST_EXPECTED_HOME", &isolated)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_socket)
+                .env(crate::hooks::SOCKET_ENV, &canary_socket);
+        });
+        run_case("isolated-with-parent-pipe", &|cmd| {
+            cmd.env("TERMINALX_HOME", &isolated)
+                .env("TERMINALX_TEST_EXPECTED_HOME", &isolated)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_pipe)
+                .env(crate::hooks::SOCKET_ENV, &canary_pipe);
+        });
     }
 }
 

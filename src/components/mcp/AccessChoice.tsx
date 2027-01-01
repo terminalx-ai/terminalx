@@ -5,10 +5,10 @@ import type { OutsideAccess } from "@/lib/externalMcp";
 export function AccessChoice({ access, onChange, disabled }: { access: OutsideAccess; onChange: (access: OutsideAccess) => void; disabled?: boolean }) {
   return (
     <div className="flex flex-col gap-2.5">
-      <p className="text-xs text-muted-foreground">What it may do</p>
+      <p className="text-support text-muted-foreground">What it may do</p>
       <Segmented aria-label="What it may do" disabled={disabled} value={access.work ? "work" : "look"} onChange={(value) => onChange({ ...access, work: value === "work" })}
         options={[{ value: "work", label: "Start and steer work" }, { value: "look", label: "Only look" }]} />
-      <p className="text-xs text-muted-foreground">
+      <p className="text-support text-muted-foreground">
         {access.work ? "It can start sessions, write to agents, answer their questions and change things." : "It can read projects, sessions, changes and terminals. It can change nothing."}
       </p>
       <div className="flex flex-wrap gap-x-5 gap-y-1.5">

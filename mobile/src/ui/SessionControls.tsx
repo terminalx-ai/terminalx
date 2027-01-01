@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -470,8 +471,8 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
   if (children) return <>{children({ chips, settings, panel, busy, working, interrupt, stop })}</>;
   return <View style={styles.wrap}>
     {busy ? <View style={styles.row}>
-      <Button label="Interrupt" kind="secondary" disabled={working} onPress={interrupt} style={styles.flex} />
-      <Button label="Stop" kind="danger" disabled={working} onPress={stop} style={styles.flex} />
+      <Button label="Stop" kind="secondary" disabled={working} onPress={interrupt} style={styles.flex} />
+      <Button label="Stop session" kind="danger" disabled={working} onPress={stop} style={styles.flex} />
     </View> : null}
     <View style={styles.row}>{chips}</View>
     {panel}
@@ -559,10 +560,10 @@ const styles = StyleSheet.create({
   chip: { minHeight: 32, justifyContent: "center", borderRadius: 14, paddingHorizontal: 9, paddingVertical: 6, maxWidth: 180 },
   sheetChip: { minHeight: 44, justifyContent: "center", borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8, maxWidth: 220 },
   disabled: { opacity: 0.4 },
-  note: { fontSize: 13, lineHeight: 18 },
+  note: { ...typography.support },
   recovery: { padding: 16, gap: 6 },
-  title: { fontSize: 15, fontWeight: "600" },
-  message: { fontSize: 13, lineHeight: 18 },
+  title: { ...typography.body, fontWeight: "600" },
+  message: { ...typography.body },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
   backdrop: { flex: 1, backgroundColor: "#00000080" },
   sheet: { paddingHorizontal: 16, paddingTop: 8, gap: 10, maxHeight: "76%", borderTopLeftRadius: 18, borderTopRightRadius: 18, borderTopWidth: StyleSheet.hairlineWidth, borderColor: "#80808040" },
@@ -571,21 +572,21 @@ const styles = StyleSheet.create({
   list: { flexGrow: 0 },
   choice: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 9, paddingHorizontal: 8, borderRadius: 12 },
   choiceLabel: { fontSize: 16, lineHeight: 21 },
-  choiceHint: { fontSize: 13, lineHeight: 18, marginTop: 1 },
+  choiceHint: { ...typography.support, marginTop: 1 },
   field: { gap: 4, marginBottom: 8 },
   extrasSection: { gap: 10, marginBottom: 10 },
   fastRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 10 },
   fastLabelGroup: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
-  fastTitle: { fontSize: 15, fontWeight: "600" },
+  fastTitle: { ...typography.body, fontWeight: "600" },
   fastToggle: { minWidth: 50, minHeight: 32, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center", paddingHorizontal: 10 },
-  fastToggleText: { fontSize: 12, fontWeight: "600" },
+  fastToggleText: { ...typography.support, fontWeight: "600" },
   loadoutsWrap: { gap: 6 },
   loadoutsHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   loadoutsTitleRow: { flexDirection: "row", alignItems: "center", gap: 5 },
-  loadoutsTitle: { fontSize: 12, fontWeight: "600" },
+  loadoutsTitle: { ...typography.support, fontWeight: "600" },
   loadoutGrid: { gap: 6 },
   loadoutChip: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 7 },
-  loadoutSlotNum: { fontSize: 12, fontWeight: "600", minWidth: 22 },
-  loadoutModel: { fontSize: 13, fontWeight: "600" },
-  loadoutMeta: { fontSize: 12 },
+  loadoutSlotNum: { ...typography.support, fontWeight: "600", minWidth: 22 },
+  loadoutModel: { ...typography.body, fontWeight: "600" },
+  loadoutMeta: { ...typography.support },
 });

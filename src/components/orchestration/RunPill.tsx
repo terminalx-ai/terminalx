@@ -34,7 +34,7 @@ export function RunPill({ run, onOpen }: { run: Run | null | undefined; onOpen: 
       role="button" tabIndex={0} data-testid="run-pill" data-pill={pill.kind} title={pill.why}
       onClick={onOpen} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } }}
       className={cn(
-        "mr-1.5 inline-flex h-7 shrink-0 cursor-default items-center gap-1.5 self-center rounded-md border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+        "mr-1.5 inline-flex h-7 shrink-0 cursor-default items-center gap-1.5 self-center rounded-md border px-2.5 text-body font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         pill.kind === "running" || pill.kind === "waiting"
           ? "border-hairline bg-veil-raised text-muted-foreground hover:border-hairline-strong hover:text-foreground"
           : "border-transparent bg-warning/14 text-warning hover:bg-warning/20",
@@ -58,7 +58,7 @@ export function RunViewHint({ className }: { className?: string }) {
   if (!keys.length) return null;
   const text = joinKeycaps(keys);
   return (
-    <span data-testid="run-view-hint" title="Open the Run view (Go → Run view)" className={cn("mr-1.5 inline-flex shrink-0 items-center gap-1 self-center whitespace-nowrap text-xs text-faint", className)}>
+    <span data-testid="run-view-hint" title="Open the Run view (Go → Run view)" className={cn("mr-1.5 inline-flex shrink-0 items-center gap-1 self-center whitespace-nowrap text-support text-faint", className)}>
       <kbd className="font-sans text-muted-foreground">{text}</kbd>
       <span>run</span>
     </span>

@@ -46,7 +46,7 @@ function some(paths: string[]): string {
 }
 
 function Heading({ children }: { children: React.ReactNode }) {
-  return <h3 className="px-3 pb-1 pt-3 text-xs font-medium text-faint">{children}</h3>;
+  return <h3 className="px-3 pb-1 pt-3 text-dense font-medium text-faint">{children}</h3>;
 }
 
 /** A row of the merge's lists: badge, name, directory, and what is on the right. Clickable when it opens something. */
@@ -55,8 +55,8 @@ function Row({ badge, path, title, trailing, onOpen, current = false }: { badge:
   current?: boolean }) {
   const inner = <>
     {badge}
-    <span className="min-w-0 shrink truncate font-mono text-xs">{fileName(path)}</span>
-    <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint">{dirName(path)}</span>
+    <span className="min-w-0 shrink truncate font-mono text-dense">{fileName(path)}</span>
+    <span className="min-w-0 flex-1 truncate font-mono text-dense text-faint">{dirName(path)}</span>
     <span className="ml-auto shrink-0 whitespace-nowrap">{trailing}</span>
   </>;
   const className = "flex h-8 w-full min-w-0 items-center gap-2 px-3 text-left";
@@ -70,8 +70,8 @@ function FileRows({ files, onOpenFile }: { files: ChangedFile[]; onOpenFile?: (f
   return <div className="flex flex-col">{files.map((file) => {
     const status = LETTER[file.status];
     return <Row key={file.path} path={file.path} title={`${status.word} · ${file.path}`} onOpen={onOpenFile && (() => onOpenFile(file))}
-      badge={<span className={cn("w-3 shrink-0 font-mono text-xs", status.tone)} aria-label={status.word}>{status.letter}</span>}
-      trailing={<span className="font-mono text-xs tabular-nums">
+      badge={<span className={cn("w-3 shrink-0 font-mono text-dense", status.tone)} aria-label={status.word}>{status.letter}</span>}
+      trailing={<span className="font-mono text-dense tabular-nums">
         {file.additions > 0 && <span className="text-add">+{file.additions}</span>}{" "}
         {file.deletions > 0 && <span className="text-destructive">−{file.deletions}</span>}
       </span>} />;
@@ -142,14 +142,14 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
   const here = groups.find((group) => group.key === "here")?.files ?? [];
   const base = groups.find((group) => group.key === "base")?.files ?? [];
 
-  return <div className="text-xs">
+  return <div className="text-dense">
     <section aria-label="Merge in progress" className="mx-3 mt-2 tx-notice grid gap-1.5 rounded-xl px-4 py-3" data-tone="attention">
       <div className="flex items-center gap-2">
         <GitMerge className="size-3.5 shrink-0 text-warning" aria-hidden />
-        <span className="text-xs font-medium text-foreground">Merge in progress</span>
+        <span className="text-dense font-medium text-foreground">Merge in progress</span>
       </div>
-      <p className="-mt-1 truncate pl-[22px] font-mono text-xs text-faint" title={`${what} → ${mergeInto(merge)}`}>{what} → {mergeInto(merge)}</p>
-      <p className="text-xs text-muted-foreground">{conflicts > 0
+      <p className="-mt-1 truncate pl-[22px] font-mono text-dense text-faint" title={`${what} → ${mergeInto(merge)}`}>{what} → {mergeInto(merge)}</p>
+      <p className="text-support text-muted-foreground">{conflicts > 0
         ? resolvesHere ? "Resolve the conflicts and stage them to commit the merge, or ask the agent to do it." : "Resolve the conflicts and stage them to commit the merge."
         : "Every conflict is resolved. Commit the merge to finish it."}</p>
       {error && <div role="alert" className="rounded bg-destructive/10 px-2 py-1 text-destructive">{error}</div>}
@@ -163,7 +163,7 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
         </Button>}
         {canAct && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setConfirming(true)}>Abort merge…</Button>}
       </div>}
-      {conflicts > 0 && resolvesHere && ask.unavailable && <p className="text-xs text-faint">{ask.unavailable}</p>}
+      {conflicts > 0 && resolvesHere && ask.unavailable && <p className="text-support text-faint">{ask.unavailable}</p>}
     </section>
 
     {conflicts > 0 && <section aria-label="Unresolved conflicts">
@@ -171,8 +171,8 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
       <div className="flex flex-col">{merge.conflicted.map((path) => {
         const n = merge.conflictCounts[path] ?? 0;
         return <Row key={path} path={path} title={`Unresolved · ${path}`} onOpen={onOpenConflict && (() => onOpenConflict(path))} current={!!onOpenConflict && openPath === path}
-          badge={<span className="w-3 shrink-0 font-mono text-xs text-destructive" aria-label="Unresolved">U</span>}
-          trailing={<span className="text-xs text-warning">{n > 0 ? count(n, "conflict", "conflicts") : "Whole file"}</span>} />;
+          badge={<span className="w-3 shrink-0 font-mono text-dense text-destructive" aria-label="Unresolved">U</span>}
+          trailing={<span className="text-dense text-warning">{n > 0 ? count(n, "conflict", "conflicts") : "Whole file"}</span>} />;
       })}</div>
     </section>}
     {here.length > 0 && <section aria-label="Changed here">
@@ -183,7 +183,7 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
       <Heading>Brought in by the merge · {base.length}</Heading>
       <FileRows files={base} onOpenFile={onOpenFile} />
     </section>}
-    {canAct && <p className="mx-3 mt-3 flex items-start gap-1.5 text-xs text-faint">
+    {canAct && <p className="mx-3 mt-3 flex items-start gap-1.5 text-support text-faint">
       <Info className="mt-0.5 size-3 shrink-0" aria-hidden />
       <span>Aborting puts the branch back at {short(merge.head)} and keeps your uncommitted work.</span>
     </p>}
@@ -194,12 +194,12 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
           <DialogTitle>Abort the merge of {what}?</DialogTitle>
           <DialogDescription>The checkout goes back to {short(merge.head)}, as it was before the merge (git merge --abort).</DialogDescription>
         </DialogHeader>
-        <ul aria-label="What aborting does" className="ml-5 list-disc space-y-1 text-xs">
+        <ul aria-label="What aborting does" className="ml-5 list-disc space-y-1 text-dense">
           {changed.length > 0 && <li className="text-warning">What was done while merging is lost, in {some(changed)}.</li>}
           {merge.fromBase.length > 0 && <li>{count(merge.fromBase.length, "file", "files")} from {what} leave the checkout. {what} still has them.</li>}
           <li className="text-muted-foreground">Untracked files stay. Git changes nothing if aborting would throw away an edit it cannot put back.</li>
         </ul>
-        {error && <div role="alert" className="mt-3 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{error}</div>}
+        {error && <div role="alert" className="mt-3 rounded-md bg-destructive/10 px-2 py-1 text-dense text-destructive">{error}</div>}
         <DialogFooter>
           <Button variant="ghost" disabled={!!busy} onClick={() => setConfirming(false)}>Keep the merge</Button>
           <Button variant="destructive" disabled={!!busy} onClick={() => void act("abort", () => source.abortMerge!(merge))}>

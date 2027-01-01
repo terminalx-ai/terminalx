@@ -515,12 +515,12 @@ function OverviewSection({
         onClick={onToggle}
         className="group/sec flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-veil-card/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       >
-        <span className="min-w-0 truncate text-xs font-medium text-muted-foreground group-hover/sec:text-foreground">
+        <span className="min-w-0 truncate text-body font-medium text-muted-foreground group-hover/sec:text-foreground">
           {label}
         </span>
         <span
           data-testid={`overview-section-count-${sectionKey}`}
-          className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-[10px] bg-veil-raised px-1.5 py-0.5 font-mono text-3xs font-medium tabular-nums text-muted-foreground"
+          className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-lg bg-veil-raised px-1.5 py-0.5 font-mono text-support font-medium tabular-nums text-muted-foreground"
         >
           {count}
         </span>
@@ -538,13 +538,13 @@ function OverviewSection({
 }
 
 const ACTION_ROW_CLASS =
-  "flex h-8 w-full items-center gap-2 rounded-lg px-1.5 text-left text-sm font-normal text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40";
+  "flex h-8 w-full items-center gap-2 rounded-lg px-1.5 text-left text-body font-normal text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40";
 
 const ITEM_ROW_CLASS =
-  "flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-xs text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
+  "flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-body text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
 
 const SEE_ALL_CLASS =
-  "mt-0.5 self-start rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+  "mt-0.5 self-start rounded-md px-1.5 py-1 text-body font-medium text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
 /**
  * Right-side Session Overview popover menu anchored in the top-right session header
@@ -915,11 +915,11 @@ export function SessionOverviewMenu({
             if (!cancelled) setSwarmSnapshot(null);
             return;
           }
-          const remoteSnap = await cloudClient.getSwarmSnapshot(matched.swarmId);
+          const remoteSnap = await cloudClient.getSwarmSnapshot(matched.swarmId, { withMessages: false });
           if (!cancelled) setSwarmSnapshot(remoteSnap as unknown as SwarmSnapshot);
           return;
         }
-        const snap = await getSwarmSnapshot(resolvedSessionSwarmId!);
+        const snap = await getSwarmSnapshot(resolvedSessionSwarmId!, undefined, { withMessages: false });
         if (!cancelled) setSwarmSnapshot(snap);
       } catch {
         if (!cancelled) setSwarmSnapshot(null);
@@ -1285,7 +1285,7 @@ export function SessionOverviewMenu({
             aria-label="Session overview"
             aria-expanded={open}
             className={cn(
-              "rounded-[9px] transition-colors",
+              "rounded-md transition-colors",
               open
                 ? "bg-veil-strong text-foreground ring-1 ring-hairline-strong"
                 : calmHeader
@@ -1325,7 +1325,7 @@ export function SessionOverviewMenu({
         >
           {/* Sticky card header */}
           <div className="sticky top-0 z-10 flex items-center justify-between bg-popover/95 px-3 py-2 backdrop-blur-sm">
-            <h2 id={titleId} className="text-xs font-medium text-muted-foreground">
+            <h2 id={titleId} className="text-body font-medium text-muted-foreground">
               Overview
             </h2>
             <button
@@ -1355,7 +1355,7 @@ export function SessionOverviewMenu({
                     type="button"
                     data-testid="overview-more-expand-all"
                     onClick={() => setAllSections(true)}
-                    className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                    className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-body text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
                     <span className="truncate">Expand all sections</span>
                   </button>
@@ -1363,7 +1363,7 @@ export function SessionOverviewMenu({
                     type="button"
                     data-testid="overview-more-collapse-all"
                     onClick={() => setAllSections(false)}
-                    className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                    className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-body text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
                     <span className="truncate">Collapse all sections</span>
                   </button>
@@ -1373,7 +1373,7 @@ export function SessionOverviewMenu({
                 type="button"
                 data-testid="overview-more-refresh"
                 onClick={handleRefresh}
-                className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-body text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 <RefreshCw aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                 <span className="truncate">Refresh overview</span>
@@ -1385,7 +1385,7 @@ export function SessionOverviewMenu({
                   setPrefs({ panelOpen: !prefs.panelOpen });
                   closeMenu();
                 }}
-                className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-body text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 <span className="truncate">{prefs.panelOpen ? "Hide right panel" : "Show right panel"}</span>
               </button>
@@ -1406,7 +1406,7 @@ export function SessionOverviewMenu({
               {(diffTotals.additions > 0 || diffTotals.deletions > 0) && (
                 <span
                   data-testid="overview-review-diff-stat"
-                  className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums"
+                  className="inline-flex shrink-0 items-center gap-1 font-mono text-support tabular-nums"
                 >
                   {diffTotals.additions > 0 && <span className="text-added">+{diffTotals.additions}</span>}
                   {diffTotals.deletions > 0 && <span className="text-removed">-{diffTotals.deletions}</span>}
@@ -1494,12 +1494,12 @@ export function SessionOverviewMenu({
                     onClick={() => handleSelectPr(pr)}
                     title={`#${pr.number} ${pr.title}`}
                     className={cn(
-                      "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+                      "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                       pr.url && "group-hover/row:pr-8 group-focus-within/row:pr-8",
                     )}
                   >
                     <PrStateIcon state={pr.state} />
-                    <span className="shrink-0 font-mono text-xs font-medium text-foreground">
+                    <span className="shrink-0 font-mono text-code font-medium text-foreground">
                       #{pr.number}
                     </span>
                     <span className="min-w-0 flex-1 truncate text-muted-foreground">
@@ -1701,7 +1701,7 @@ export function SessionOverviewMenu({
                   >
                     <FileTypeIcon name={name} isDir={false} size={14} className="shrink-0" />
                     <span className={cn("truncate font-medium text-foreground", dir ? "max-w-[65%]" : "min-w-0")}>{name}</span>
-                    {dir && <span className="min-w-0 flex-1 truncate text-2xs text-faint">{dir}</span>}
+                    {dir && <span className="min-w-0 flex-1 truncate text-support text-faint">{dir}</span>}
                   </button>
                 );
               })}

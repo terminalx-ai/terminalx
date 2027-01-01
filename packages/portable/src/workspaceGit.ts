@@ -214,7 +214,8 @@ export interface PrConversation {
 export type PrConversationAction =
   | { kind: "edit"; title: string; body: string; expectedTitle: string; expectedBody: string }
   | { kind: "request" | "remove"; login: string; team: boolean }
-  | { kind: "approve"; viewer: string };
+  | { kind: "approve"; viewer: string }
+  | { kind: "requestChanges"; viewer: string; body: string };
 /** Readback belongs to the same native request as the completed mutation. */
 export interface PrConversationUpdate {
   conversation: PrConversation | null;

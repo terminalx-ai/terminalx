@@ -160,7 +160,7 @@ export const BotInspectorPanel = memo(function BotInspectorPanel({
               onClick={() => onTabChange(entry.id)}
               data-testid={`inspector-tab-${entry.id}`}
               className={cn(
-                "-mx-1 h-6 shrink-0 rounded-md px-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+                "-mx-1 h-6 shrink-0 rounded-md px-1 text-dense outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
                 selected ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -194,7 +194,7 @@ function ReadAgain({ what, error, onRetry, testId }: { what: string; error: stri
   };
   if (restartRequired(error)) return <MachineHostError error={error} onRestarted={retry} stacked className="px-2" />;
   return (
-    <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2 px-2 text-xs" data-testid={testId}>
+    <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2 px-2 text-body" data-testid={testId}>
       <p className="min-w-0 flex-1 basis-40 break-words text-destructive">Couldn't read {what}: {error}</p>
       <Button size="xs" variant="secondary" busy={busy} onClick={retry}>Try again</Button>
     </div>
@@ -309,11 +309,11 @@ function HomeTab({
             {activeItems.map((item) => <InspectorItemRow key={item.number} item={item} onOpen={onOpenItem} />)}
           </ul>
         ) : list === null && itemsError ? null : (
-          <p className="px-2 py-1 text-xs text-muted-foreground" data-testid="inspector-no-items">Nothing in hand. What {bot.name} takes on shows here, with what it needs from you.</p>
+          <p className="px-2 py-1 text-support text-muted-foreground" data-testid="inspector-no-items">Nothing in hand. What {bot.name} takes on shows here, with what it needs from you.</p>
         )}
         {doneToday.length > 0 && (
           <>
-            <button type="button" onClick={() => setShowDone((v) => !v)} aria-expanded={showDone} className="flex w-fit items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
+            <button type="button" onClick={() => setShowDone((v) => !v)} aria-expanded={showDone} className="flex w-fit items-center gap-1 rounded-md px-2 py-1 text-support text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
               <ChevronRight aria-hidden className={cn("size-3.5 text-faint transition-transform duration-150", showDone && "rotate-90")} /> Done today <span className="text-faint tabular-nums">{doneToday.length}</span>
             </button>
             <FoldBody open={showDone}>
@@ -326,7 +326,7 @@ function HomeTab({
       {checkins.length > 0 && (
         <section aria-label="Check-ins" className="flex min-w-0 flex-col gap-1" data-testid="inspector-checkins">
           <PanelHeading title="Check-ins" />
-          {checkinError && <p role="alert" className="px-2 text-xs text-destructive">{checkinError}</p>}
+          {checkinError && <p role="alert" className="px-2 text-body text-destructive">{checkinError}</p>}
           <ul className="flex flex-col">
             {checkins.map((checkin) => (
               <li
@@ -336,8 +336,8 @@ function HomeTab({
                 data-checkin-id={checkin.id}
               >
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm text-foreground" title={checkin.title}>{checkin.title}</div>
-                  <p className="truncate text-xs tabular-nums text-muted-foreground">
+                  <div className="truncate text-body text-foreground" title={checkin.title}>{checkin.title}</div>
+                  <p className="truncate text-support tabular-nums text-muted-foreground">
                     {formatRemainingCount(checkin.remaining)} · {formatCheckinIn(checkin.nextAt, checkinNow)}
                   </p>
                 </div>
@@ -373,7 +373,7 @@ function HomeTab({
             </>
           }
         />
-        {dutyError && <p role="alert" className="px-2 text-xs text-destructive">{dutyError}</p>}
+        {dutyError && <p role="alert" className="px-2 text-body text-destructive">{dutyError}</p>}
 
         {duties.length > 0 && (
           <ul className="flex flex-col">
@@ -392,11 +392,11 @@ function HomeTab({
                   data-duty={duty.id}
                 >
                   <div className="min-w-0 flex-1">
-                    <button type="button" onClick={() => onOpenDrawer("duties")} className="tx-row-target block max-w-full truncate text-start text-sm text-foreground outline-none" title={`${duty.name}. ${when}. Reports to ${reportsToLabel(duty.bot?.reportsTo, bot, bots)}.`}>{duty.name}</button>
+                    <button type="button" onClick={() => onOpenDrawer("duties")} className="tx-row-target block max-w-full truncate text-start text-body text-foreground outline-none" title={`${duty.name}. ${when}. Reports to ${reportsToLabel(duty.bot?.reportsTo, bot, bots)}.`}>{duty.name}</button>
                     {running ? <span className="flex" data-testid="inspector-duty-running"><StateWord tone="working" live>Running</StateWord></span>
                       : quarantined ? <span className="flex" title="It came with a shell command from elsewhere, and does not run until you have read and saved it" data-testid="inspector-duty-quarantined"><StateWord tone="attention">Check its command first</StateWord></span>
                       // A failure is read whole, over two lines where the panel is narrow: cut short, only its colour would say it.
-                      : <p className={cn("text-xs", failed ? "line-clamp-2 break-words text-destructive" : "truncate text-muted-foreground")}>{when}{last ? ` · ${runOutcome(last, leadName)} ${clockOf(runAt(last))}` : ""}</p>}
+                      : <p className={cn("text-body", failed ? "line-clamp-2 break-words text-destructive" : "truncate text-muted-foreground")}>{when}{last ? ` · ${runOutcome(last, leadName)} ${clockOf(runAt(last))}` : ""}</p>}
                   </div>
                   {/* Clear of the switch, which stays at the row's end. */}
                   <span className="tx-row-actions relative z-10 flex shrink-0 items-center [--row-actions-end:2.25rem]">
@@ -429,10 +429,10 @@ function HomeTab({
           </ul>
         )}
 
-        {duties.length === 0 && <p className="px-2 text-xs text-muted-foreground">None yet. Ask {bot.name} in chat to do something on a schedule, or when something happens.</p>}
+        {duties.length === 0 && <p className="px-2 text-support text-muted-foreground">None yet. Ask {bot.name} in chat to do something on a schedule, or when something happens.</p>}
 
         {dutyState?.quietHours && (
-          <p className="flex items-center gap-1.5 px-2 pt-1 text-xs text-muted-foreground" data-testid="inspector-quiet-hours">
+          <p className="flex items-center gap-1.5 px-2 pt-1 text-support text-muted-foreground" data-testid="inspector-quiet-hours">
             <Moon className="size-3.5 shrink-0 text-faint" />
             <span className="min-w-0 truncate" title={quietSummary(dutyState.quietHours)}>Quiet {quietSummary(dutyState.quietHours)}</span>
           </p>
@@ -563,7 +563,7 @@ function ConnectorsTab({ bot }: { bot: Bot }) {
       <section aria-label="Apps it can use" className="min-w-0" data-testid="inspector-connected-apps">
         <PanelHeading title="Apps it can use" actions={<Button variant="ghost" size="xs" onClick={() => openAppsModal()} data-testid="inspector-add-connector"><Plus /> Add</Button>} />
         {selectedCatalogApps.length + connectedApps.custom.length === 0 ? (
-          <p className="px-2 text-xs text-muted-foreground">None yet. Add Google, Notion or another app for {bot.name} to work with.</p>
+          <p className="px-2 text-support text-muted-foreground">None yet. Add Google, Notion or another app for {bot.name} to work with.</p>
         ) : (
           <ul className="flex flex-col">
             {selectedCatalogApps.map((item) => (
@@ -772,7 +772,7 @@ function QuickGiveTask({ bot }: { bot: Bot }) {
   };
   return (
     <form onSubmit={submit} className="flex min-w-0 flex-col gap-1" data-testid="inspector-give-task">
-      <div className="tx-field mb-1 flex h-8 min-w-0 items-center gap-1.5 rounded-[10px] ps-3 pe-1">
+      <div className="tx-field mb-1 flex h-8 min-w-0 items-center gap-1.5 rounded-lg ps-3 pe-1">
         <input
           spellCheck={false}
           maxLength={200}
@@ -780,11 +780,11 @@ function QuickGiveTask({ bot }: { bot: Bot }) {
           onChange={(event) => setTitle(event.target.value)}
           placeholder={`Give ${bot.name} a task…`}
           aria-label={`Give ${bot.name} a task`}
-          className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint"
+          className="min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-faint"
         />
         {title.trim() !== "" && <Button type="submit" size="icon-xs" busy={busy} aria-label="Give task"><ArrowUp /></Button>}
       </div>
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
     </form>
   );
 }
@@ -803,9 +803,9 @@ function InspectorItemRow({ item, onOpen }: { item: BotItem; onOpen: (number: nu
       >
         <StateIcon item={item} className="mt-0.5 size-4 shrink-0" />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm text-foreground" title={item.title}>{item.title}</span>
+          <span className="block truncate text-body text-foreground" title={item.title}>{item.title}</span>
           {/* One line of words, cut at its end where the panel is narrow. */}
-          <span className="block truncate text-xs text-muted-foreground">
+          <span className="block truncate text-support text-muted-foreground">
             #{item.number}
             {item.state === "needsYou" && <> · <span className="text-warning">needs you</span></>}
             {lines.length > 0 && ` · ${met} of ${lines.length} done`}
@@ -813,7 +813,7 @@ function InspectorItemRow({ item, onOpen }: { item: BotItem; onOpen: (number: nu
             {` · ${relativeTime(item.modified)}`}
           </span>
         </span>
-        {item.spentUsd > 0 && <span className="shrink-0 pt-0.5 text-xs tabular-nums text-faint" data-testid="inspector-item-spend">{usd.format(item.spentUsd)}</span>}
+        {item.spentUsd > 0 && <span className="shrink-0 pt-0.5 text-support tabular-nums text-faint" data-testid="inspector-item-spend">{usd.format(item.spentUsd)}</span>}
       </button>
     </li>
   );
@@ -853,7 +853,7 @@ function NewChatMenu({ bot, places, busy, onNewChat }: { bot: Bot; places: BotPl
 function PanelHeading({ title, actions }: { title: string; actions?: ReactNode }) {
   return (
     <div className="flex h-7 min-w-0 items-center justify-between gap-2 ps-2">
-      <h2 className="truncate text-xs font-medium text-muted-foreground">{title}</h2>
+      <h2 className="truncate text-body font-medium text-muted-foreground">{title}</h2>
       {actions && <div className="flex shrink-0 items-center gap-0.5">{actions}</div>}
     </div>
   );
@@ -866,8 +866,8 @@ function PanelRow({ title, note, lead, onOpen, openLabel, testId }: { title: str
       <button type="button" onClick={onOpen} title={openLabel} className="flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/45" data-testid={testId}>
         {lead}
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm text-foreground">{title}</span>
-          {note && <span className="block truncate text-xs text-muted-foreground">{note}</span>}
+          <span className="block truncate text-body text-foreground">{title}</span>
+          {note && <span className="block truncate text-support text-muted-foreground">{note}</span>}
         </span>
         <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
       </button>
@@ -904,9 +904,9 @@ function ChannelRow({
   onAction: () => void;
 }) {
   return (
-    <li className="flex h-9 min-w-0 items-center gap-2.5 ps-2 @max-[260px]:gap-1.5">
+    <li className="flex h-9 min-w-0 items-center gap-2.5 ps-2 @max-[260px]:gap-1">
       {icon}
-      <span className="min-w-0 flex-1 truncate text-sm text-foreground">{name}</span>
+      <span className="min-w-0 flex-1 truncate text-body text-foreground">{name}</span>
       {/* The narrowest panel has room for the name or for this: the tick on the icon and Manage say it too. */}
       {connected && <StateWord tone="done" className="shrink-0 @max-[260px]:hidden">On</StateWord>}
       <Button size="xs" variant={connected ? "ghost" : "secondary"} disabled={disabled} onClick={onAction} aria-label={`${actionLabel} ${name}`} className="@max-[260px]:px-1.5">{actionLabel}</Button>

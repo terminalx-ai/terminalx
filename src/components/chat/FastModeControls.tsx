@@ -66,7 +66,7 @@ export function FastModeMenuRow({
               : `Not available for ${modelLabel}`
           }
           data-testid="model-picker-fast-mode"
-          className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs"
+          className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-body"
         >
           <span className="inline-flex min-w-0 items-center gap-1.5">
             <Zap className={cn("size-3.5 shrink-0", effectiveOn ? "text-warning" : "text-faint")} />
@@ -76,7 +76,7 @@ export function FastModeMenuRow({
             aria-hidden
             data-testid="fast-mode-state"
             className={cn(
-              "inline-flex h-4 w-7 shrink-0 items-center rounded-[8px] p-0.5 transition-colors",
+              "inline-flex h-4 w-7 shrink-0 items-center rounded-md p-0.5 transition-colors",
               effectiveOn ? "justify-end bg-accent" : "justify-start bg-veil-strong",
               !supported && "opacity-40",
             )}
@@ -85,7 +85,7 @@ export function FastModeMenuRow({
           </span>
         </DropdownMenuItem>
         {pending && (
-          <div className="px-2 pt-0.5 text-2xs text-faint" data-testid="fast-mode-pending">
+          <div className="px-2 pt-0.5 text-support text-faint" data-testid="fast-mode-pending">
             {requested ? "turning on…" : "turning off…"} (effective: {effectiveOn ? "On" : "Off"})
           </div>
         )}
@@ -111,12 +111,12 @@ export function FastModeMenuRow({
           <span className="flex items-center gap-1.5">
             <span>Fast</span>
             {pending && (
-              <span className="text-2xs text-faint" data-testid="fast-mode-pending">
+              <span className="text-support text-faint" data-testid="fast-mode-pending">
                 {requested ? "turning on…" : "turning off…"} (effective: {effectiveOn ? "On" : "Off"})
               </span>
             )}
           </span>
-          <span className="block text-2xs text-faint">
+          <span className="block text-support text-faint">
             {supported ? "Uses credits 2× faster" : `Not available for ${modelLabel}`}
           </span>
         </span>
@@ -146,7 +146,7 @@ export function FastModeChip({ effective, requested }: { effective?: boolean | n
     <span
       data-testid="fast-mode-chip"
       className={cn(
-        "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-2xs font-medium",
+        "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-support font-medium",
         effectiveOn ? "bg-warning/15 text-warning" : "bg-veil text-muted-foreground",
       )}
       title={mismatch ? `Requested Fast ${requested ? "on" : "off"}; effective: ${effectiveOn ? "on" : "off"}` : "Fast mode is on"}
@@ -181,7 +181,7 @@ export function FastModeNoticeBar({
     <div
       role="status"
       data-testid="fast-mode-notice"
-      className="mb-2 flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs text-warning bg-warning/8"
+      className="mb-2 flex items-center gap-2 rounded-lg px-3 py-1.5 text-body text-warning bg-warning/8"
     >
       <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1 text-foreground/90">

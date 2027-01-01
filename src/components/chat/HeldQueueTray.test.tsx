@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HeldQueueTray, againNow } from "./HeldQueueTray";
 import type { HeldQueue } from "@/types/events";
 import type { HeldQueueChange } from "@/lib/heldQueue";
 import { dismissError, getErrorToasts, runErrorAction } from "@/lib/errorToasts";
+import { getDraft, setDraft } from "@/lib/drafts";
 
 /** A change commits the queue inside act(); the tray unlocks after it resolves, a scheduler task later. */
 async function enabled(element: HTMLElement) {
@@ -283,4 +284,65 @@ it("omits the drag handle spacer when only one message is queued", () => {
   expect(screen.getByLabelText("Send follow-up 1 now")).toBeTruthy();
   expect(screen.getByLabelText("Edit follow-up 1")).toBeTruthy();
   expect(screen.getByLabelText("Delete follow-up 1")).toBeTruthy();
+});
+
+it("puts an edit back into the composer when its message went out before it was saved", async () => {
+  setDraft("t1", "typed since");
+  const { rerender } = render(<HeldQueueTray queue={initial} busy scope="t1" onChange={async () => {}} />);
+  fireEvent.click(screen.getByLabelText("Edit follow-up 1"));
+  fireEvent.change(await screen.findByLabelText("Edit held follow-up"), { target: { value: "first, but better" } });
+  rerender(<HeldQueueTray queue={{ ...initial, items: initial.items.slice(1) }} busy scope="t1" onChange={async () => {}} />);
+  await waitFor(() => expect(getDraft("t1")).toBe("first, but better\n\ntyped since"));
+  expect(getErrorToasts().at(-1)?.action).toBe("It went to the agent as it was, before the edit was saved. Your edit is in the message box");
+  // One that was not changed has nothing to give back.
+  setDraft("t1", "");
+  fireEvent.click(screen.getByLabelText("Edit follow-up 1"));
+  await screen.findByLabelText("Edit held follow-up");
+  rerender(<HeldQueueTray queue={{ ...initial, items: initial.items.slice(2) }} busy scope="t1" onChange={async () => {}} />);
+  await waitFor(() => expect(screen.queryByLabelText("Edit held follow-up")).toBeNull());
+  expect(getDraft("t1")).toBe("");
+  expect(getErrorToasts().at(-1)?.action).toBe("It went to the agent before the edit was saved, as it was");
+});
+
+describe("at the plan's limit", () => {
+  const until = new Date();
+  until.setHours(until.getHours() + 3, 10, 0, 0);
+  const at = until.toLocaleTimeString(undefined, { timeStyle: "short" });
+  const show = (change: Partial<HeldQueue>, limitSaid = false) => {
+    const onChange = vi.fn(async (_change: HeldQueueChange) => {});
+    render(<HeldQueueTray queue={{ ...initial, ...change }} busy={false} limitSaid={limitSaid} onChange={onChange} />);
+    return onChange;
+  };
+
+  it("says when the messages go out, with a way to send now and to hold them", async () => {
+    const onChange = show({ waitsForLimit: { until: until.getTime() } });
+    expect(screen.getByTestId("held-waits-for-limit").textContent).toBe(`Go out at ${at}, when the limit resets`);
+    expect(screen.queryByText("Paused")).toBeNull();
+    expect(screen.queryByText("Send next")).toBeNull();
+    fireEvent.click(screen.getByText("Send now"));
+    expect(onChange).toHaveBeenLastCalledWith({ type: "sendNow", id: "first" });
+    fireEvent.click(await enabled(screen.getByText("Hold")));
+    expect(onChange).toHaveBeenLastCalledWith({ type: "pause", paused: true });
+  });
+
+  it("leaves the time to the limit's card above it", () => {
+    show({ waitsForLimit: { until: until.getTime() } }, true);
+    expect(screen.getByTestId("held-waits-for-limit").textContent).toBe("Go out after the limit resets");
+    expect(screen.getByText("Send now")).toBeTruthy();
+    expect(screen.getByText("Hold")).toBeTruthy();
+  });
+
+  it("does not promise a time it does not know", () => {
+    const onChange = show({ paused: true, waitsForLimit: {} });
+    expect(screen.getByTestId("held-paused").textContent).toBe("Paused by the usage limit. When it resets is not known.");
+    fireEvent.click(screen.getByText("Try now"));
+    expect(onChange).toHaveBeenLastCalledWith({ type: "pause", paused: false });
+  });
+
+  it("stays paused, in the usual words, when the person paused it", () => {
+    show({ paused: true, waitsForLimit: { until: until.getTime() } });
+    expect(screen.getByTestId("held-paused").textContent).toBe("Paused");
+    expect(screen.getByText("Resume")).toBeTruthy();
+    expect(screen.queryByTestId("held-waits-for-limit")).toBeNull();
+  });
 });

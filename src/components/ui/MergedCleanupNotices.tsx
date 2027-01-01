@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { CornerNotice } from "@/components/ui/CornerNotice";
 import { cn } from "@/lib/cn";
 import { errorMessage } from "@/lib/api";
-import { branchOutcome, dismissMergedNotice, holdMergedWorkspace, mergedDue, restoreMergedRemoval, useMergedCleanup, type MergedNotice } from "@/lib/mergedCleanup";
+import { branchOutcome, dismissMergedNotice, holdMergedWorkspace, isStaleNoPr, mergedDue, restoreMergedRemoval, useMergedCleanup, type MergedNotice } from "@/lib/mergedCleanup";
 
 /** How many notices are shown at once; the rest are in Settings → Storage. */
 const SHOWN = 3;
@@ -26,18 +26,19 @@ function NoticeCard({ notice }: { notice: MergedNotice }) {
   };
   const [details, setDetails] = useState(false);
   const Icon = removed ? Trash2 : GitMerge;
+  const stale = isStaleNoPr(status);
   // What became of the branches can run long: the card says it in two lines, and the rest is a click away.
   const body = notes
     ? notes.join(" ")
     : removed
-      ? `Its pull request #${status.pr.number} was merged. ${status.record ? branchOutcome(status.record) : ""}`
+      ? `${stale ? "It was idle with no local commits." : `Its pull request #${status.pr.number} was merged.`} ${status.record ? branchOutcome(status.record) : ""}`.trim()
       : `The workspace ${status.name} and its branch will be deleted ${mergedDue(status)}.`;
   const long = body.length > 140;
   return (
     <CornerNotice
       data-testid="merged-notice"
       lead={<Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-merged" />}
-      title={notes ? `Brought back ${status.name}` : removed ? `Deleted workspace ${status.name}` : `Pull request #${status.pr.number} merged`}
+      title={notes ? `Brought back ${status.name}` : removed ? `Deleted workspace ${status.name}` : stale ? `Idle workspace ${status.name}` : `Pull request #${status.pr.number} merged`}
       error={error}
       busy={busy}
       onDismiss={() => dismissMergedNotice(notice.id)}

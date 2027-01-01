@@ -23,7 +23,7 @@ try {
         localStorage.setItem("raccoon.mode", "dark");
         const exp = {
           nativeCodex: false,
-          sessionCost: false,
+          showSessionCost: false,
           orchestratorRuns: true,
           localVmTasks: false,
           opencode: false,

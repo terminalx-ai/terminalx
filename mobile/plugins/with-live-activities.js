@@ -176,6 +176,29 @@ export function buildWidgetExtensionInfoPlist({
 }
 
 /**
+ * Writes `content` to `destPath` only when the file does not exist or its bytes differ,
+ * preserving mtimes across repeated prebuilds so Xcode incremental caches stay warm.
+ */
+function writeFileIfChanged(destPath, content) {
+  const next = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+  try {
+    if (fs.readFileSync(destPath).equals(next)) return false;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  fs.writeFileSync(destPath, next);
+  return true;
+}
+
+/**
+ * Copies `srcPath` to `destPath` only when the destination does not exist or its bytes differ,
+ * preserving mtimes across repeated prebuilds so Xcode does not recompile unchanged Swift sources.
+ */
+function copyFileIfChanged(srcPath, destPath) {
+  return writeFileIfChanged(destPath, fs.readFileSync(srcPath));
+}
+
+/**
  * Materializes `ios/TerminalXAgentActivityWidget/` containing `Info.plist`,
  * `LiveActivityAttributes.swift`, and `TerminalXAgentActivityWidget.swift`
  * synced from `mobile/modules/tx-live-activities/ios/`. Idempotent across runs.
@@ -190,7 +213,7 @@ export function materializeWidgetExtensionFiles({
   fs.mkdirSync(extensionDir, { recursive: true });
 
   const infoPlistPath = path.join(extensionDir, "Info.plist");
-  fs.writeFileSync(infoPlistPath, buildWidgetExtensionInfoPlist({ displayName }), "utf8");
+  writeFileIfChanged(infoPlistPath, buildWidgetExtensionInfoPlist({ displayName }));
 
   const copiedFiles = [];
   for (const fileName of WIDGET_EXTENSION_SWIFT_FILES) {
@@ -199,7 +222,7 @@ export function materializeWidgetExtensionFiles({
       throw new Error(`with-live-activities: missing required widget Swift source ${srcPath}`);
     }
     const destPath = path.join(extensionDir, fileName);
-    fs.copyFileSync(srcPath, destPath);
+    copyFileIfChanged(srcPath, destPath);
     copiedFiles.push(destPath);
   }
 

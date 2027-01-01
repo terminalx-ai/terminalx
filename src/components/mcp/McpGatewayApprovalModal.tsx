@@ -237,18 +237,18 @@ export function McpGatewayApprovalModal({
         }}
       >
         <div>
-          <DialogTitle className="text-base font-semibold text-foreground">
+          <DialogTitle className="text-heading font-semibold text-foreground">
             Let agents use <span data-testid="mcp-approval-server-name" className="break-all">{proposal.name}</span>?
           </DialogTitle>
-          <DialogDescription className="mt-1 text-sm text-muted-foreground">
+          <DialogDescription className="mt-1 text-body text-muted-foreground">
             {sourceLabel} asked for this MCP server in <span data-testid="mcp-approval-session" className="break-all text-foreground">{sessionLabel}</span>. Once added, every agent that goes through the gateway at {gatewayHostLabel} can use it.
           </DialogDescription>
         </div>
 
         <div className="mt-4 flex flex-col gap-4">
           <div>
-            <p className="mb-1.5 text-xs text-muted-foreground">{connection.local ? "Command it runs" : "Address"}</p>
-            <code data-testid="mcp-approval-target" className="tx-notice block max-h-28 overflow-y-auto break-all rounded-xl px-3.5 py-2.5 font-mono text-xs text-foreground scrollbar-thin">{proposal.target}</code>
+            <p className="mb-1.5 text-support text-muted-foreground">{connection.local ? "Command it runs" : "Address"}</p>
+            <code data-testid="mcp-approval-target" className="tx-notice block max-h-28 overflow-y-auto break-all rounded-xl px-3.5 py-2.5 font-mono text-code text-foreground scrollbar-thin">{proposal.target}</code>
           </div>
           <Facts
             facts={[
@@ -258,7 +258,7 @@ export function McpGatewayApprovalModal({
                 value: (
                   <span data-testid="mcp-approval-scopes">
                     {scopes.length > 0 ? (
-                      <span className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs leading-5">
+                      <span className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-code leading-5">
                         {scopes.map((scope) => <span key={scope} title={isElevatedScope(scope) ? "This can change or read a lot" : undefined} className={cn("break-all", isElevatedScope(scope) && "text-warning")}>{scope}</span>)}
                       </span>
                     ) : connection.local ? "Whatever that program does. It asks for no permissions of its own." : "What it asks for when it is first signed in to."}
@@ -267,14 +267,14 @@ export function McpGatewayApprovalModal({
               },
             ]}
           />
-          <p data-testid="mcp-approval-return-notice" className="text-xs text-muted-foreground">
+          <p data-testid="mcp-approval-return-notice" className="text-support text-muted-foreground">
             Its sign-in stays with TerminalX; agents only get what the tools answer. Return does nothing here, so typing cannot approve it by accident.
           </p>
           {error && <Notice tone="failed"><span className="break-words text-foreground">{error}</span></Notice>}
         </div>
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-faint">The agent waits for you{pendingCount > 1 ? `, and ${pendingCount - 1} more after this` : ""}.</p>
+          <p className="text-support text-faint">The agent waits for you{pendingCount > 1 ? `, and ${pendingCount - 1} more after this` : ""}.</p>
           <div className="flex items-center gap-2">
             <Button
               type="button"

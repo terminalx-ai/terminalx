@@ -78,6 +78,12 @@ function named(field: CronField, text: string): number | null {
   return field.names[text.toLowerCase()] ?? null;
 }
 
+/** The code of a weekday field that names one day, as its number or its name, or `null`. */
+export function cronOneWeekday(text: string): string | null {
+  const number = /^\d$/.test(text) ? Number(text) : named(CRON_FIELDS[4], text);
+  return number === null ? null : cronWeekdayCode(number);
+}
+
 /** The values of a range or name range (`N-M`, `NAME-NAME`), or `null` when it is not one or runs out of bounds or backwards. */
 function rangeValues(field: CronField, text: string): number[] | null {
   const bounds = text.split("-");

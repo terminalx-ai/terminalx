@@ -21,7 +21,7 @@ WORKFLOW = ROOT / ".github/workflows/ci.yml"
 RUN_ALL = ROOT / "scripts/webkit/run-all.mjs"
 NEXTEST = ROOT / "src-tauri/.config/nextest.toml"
 SERVE_TESTS = ROOT / "src-tauri/serve/tests"
-HOSTED = {"ubuntu-latest", "macos-latest", "windows-latest"}
+HOSTED = {"ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "windows-latest"}
 MAIN_RUNNER = "${{ github.ref == 'refs/heads/main' && contains(fromJSON('[\"push\",\"schedule\",\"workflow_dispatch\"]'), github.event_name) && vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}"
 CACHE_SCOPE = "${{ github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}"
 
@@ -33,6 +33,7 @@ SELECTED = {
     "linux-rust-tests": "rust",
     "linux-rust-extras": "rust",
     "headless-serve": "rust",
+    "serve-tests-build": "rust",
     "serve-tests": "rust",
     "machines-e2e": "machines",
     "vitest": "frontend",
@@ -87,26 +88,35 @@ BUILD_ONCE_CALLS = {
     "linux-rust-extras": "../infra/ci-runners/cargo-build-once.sh --bins --test '*'",
 }
 # The cargo cache each job restores. linux-rust-extras and serve-tests restore
-# linux-rust-tests and headless-serve caches respectively and save none.
+# their matching build caches (linux-rust-tests for desktop binaries,
+# headless-serve for local-ui and serve-tests) and save none.
 CARGO_CACHES = {
     "linux-rust": "linux-rust",
     "linux-rust-build": "linux-rust-tests",
-    "linux-rust-extras": "linux-rust-tests",
+    "linux-rust-extras": "${{ matrix.part == 'local-ui' && 'headless-serve' || 'linux-rust-tests' }}",
     "macos-native": "macos-native",
     "headless-serve": "headless-serve",
-    "serve-tests": "headless-serve",
+    "serve-tests-build": "headless-serve",
     "machine-compat": "machine-compat",
     "machines-e2e": "machines-e2e",
     "desktop-platforms": "desktop-platforms",
 }
-CARGO_RESTORE_ONLY = {"linux-rust-extras", "serve-tests"}
+CARGO_RESTORE_ONLY = {"linux-rust-extras", "serve-tests-build"}
 SERVE_ELSEWHERE = {
     "machine_compat": "machine-compat",
     "machines_e2e": "machines-e2e",
     "machine_routes": "machines-e2e",
     "local_issue_start": "headless-serve",
 }
-SERVE_NEXTEST = 'cargo nextest run --locked --profile ci --bins "${tests[@]}" --partition count:${{ matrix.part }}/2 2>&1 | tee "$RUNNER_TEMP/nextest.log"'
+SERVE_ARCHIVE = 'cargo nextest archive --locked --bins "${tests[@]}" --archive-file "$RUNNER_TEMP/serve-tests.tar.zst"'
+SERVE_NEXTEST = (
+    'set -o pipefail\n'
+    '# Extract into `src-tauri` itself so `target/debug/terminalx-serve`\n'
+    '# lands at the exact compile-time `env!("CARGO_BIN_EXE_terminalx-serve")` path.\n'
+    'cargo nextest run --archive-file "$RUNNER_TEMP/serve-tests.tar.zst" '
+    '--workspace-remap . --extract-to . --extract-overwrite '
+    '--profile ci --partition count:${{ matrix.part }}/2 2>&1 | tee "$RUNNER_TEMP/nextest.log"\n'
+)
 SERVE_CARGO = ROOT / "src-tauri/serve/Cargo.toml"
 FLAKY_SUMMARY = "grep -aE '^[[:space:]]*(FLAKY|LEAK)[[:space:]]' \"$RUNNER_TEMP/nextest.log\" | sort -u || echo \"none\""
 STAND_IN = "mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\\n' > dist/index.html"
@@ -127,7 +137,7 @@ def without_harness():
 
 
 def cargo_cache_key(name, scope, lock=LOCK):
-    return f"ci-v7-{name}-{scope}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.toolchain.outputs.rustc }}}}-{lock}"
+    return f"ci-v8-{name}-{scope}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.toolchain.outputs.rustc }}}}-{lock}"
 
 
 def load(path):
@@ -294,14 +304,14 @@ def validate(workflow):
     assert workflow["on"]["push"]["branches"] == ["main"], "push scope"
     env = workflow["env"]
     assert env["CI_CACHE_SCOPE"] == CACHE_SCOPE, "cache trust scope"
-    assert env.get("CARGO_PROFILE_DEV_OPT_LEVEL") == "0" and env.get("CARGO_PROFILE_DEV_DEBUG") == "0" and env.get("CARGO_PROFILE_TEST_DEBUG") == "0", "CI Rust builds stay unoptimized and debuginfo-free"
+    assert env.get("CARGO_INCREMENTAL") == "0" and env.get("CARGO_PROFILE_DEV_OPT_LEVEL") == "0" and env.get("CARGO_PROFILE_DEV_DEBUG") == "0" and env.get("CARGO_PROFILE_TEST_DEBUG") == "0", "CI Rust builds stay unoptimized, debuginfo-free, and non-incremental"
     jobs = workflow["jobs"]
     assert {"check", "check-macos", "frontend", "webkit-layout"} <= jobs.keys(), "required status names"
     assert set(jobs["check"]["needs"]) == jobs.keys() - {"check", "check-macos", *NOT_HELD}, "aggregate must require every non-macOS job"
     assert jobs["check"]["if"] == "always()", "aggregate must report failures and cancellations"
     held = jobs["check-macos"]
     assert set(held["needs"]) == {"check", "macos-rust-changes", *NOT_HELD} and held["if"] == "always()", "check-macos holds main, nightly and manual runs to check and the selected macOS jobs"
-    assert held["runs-on"] == "ubuntu-latest" and "permissions" not in held and len(held["steps"]) == 1, "a gate and nothing else"
+    assert held["runs-on"] in {"ubuntu-latest", "ubuntu-24.04-arm"} and "permissions" not in held and len(held["steps"]) == 1, "a gate and nothing else"
     gate = jobs["check"]["steps"][0]["run"]
     assert '$selector.result == "success"' in gate, "a skip is accepted on a failed selector's word"
     accepted = re.search(r"(\{[^{}]*\}) as \$selected", gate)
@@ -314,6 +324,9 @@ def validate(workflow):
         if name == "linux-rust-tests":
             assert job.get("if") == "needs.macos-rust-changes.outputs.rust == 'true' && needs.linux-rust-build.result == 'success'", "linux-rust-tests runs after linux-rust-build succeeds"
             assert set(job["needs"]) == {"macos-rust-changes", "linux-rust-build"}, "linux-rust-tests depends on selector and build"
+        elif name == "serve-tests":
+            assert job.get("if") == "needs.macos-rust-changes.outputs.rust == 'true' && needs.serve-tests-build.result == 'success'", "serve-tests runs after serve-tests-build succeeds"
+            assert set(job["needs"]) == {"macos-rust-changes", "serve-tests-build"}, "serve-tests depends on selector and build"
         elif name in SELECTED:
             assert job.get("if") == f"needs.macos-rust-changes.outputs.{SELECTED[name]} == 'true'", f"{name} job selection"
             assert job["needs"] == "macos-rust-changes", f"{name} selection dependency"
@@ -357,9 +370,13 @@ def validate(workflow):
                         assert any(s.get("id") == "toolchain" and 'echo "rustc=$(rustc --version' in s.get("run", "") for s in job["steps"]), "cache key names the compiler"
                         restored_cargo = True
                 else:
-                    # Non-cargo caches (pnpm store, Playwright WebKit) must also be scoped and lockfile-keyed.
+                    # Non-cargo caches (pnpm store, pip, tsc incremental, Playwright WebKit, Swift) must be scoped and safe.
                     if "/restore@" in action:
-                        assert "${{ env.CI_CACHE_SCOPE }}" in inputs["key"] and "${{ hashFiles('pnpm-lock.yaml') }}" in inputs["key"], f"{name}: pnpm/playwright cache key must be scoped and lockfile-keyed"
+                        assert "${{ env.CI_CACHE_SCOPE }}" in inputs["key"], f"{name}: cache key must be scoped"
+                        if step.get("id") == "swift-cache":
+                            assert "native/computer-use-macos/" in inputs["key"] and "${{ steps.swift-toolchain.outputs.swift }}" in inputs["key"], f"{name}: swift cache key must name toolchain and Swift inputs"
+                        elif step.get("id") not in ("pip-cache", "tsc-cache"):
+                            assert "${{ hashFiles('pnpm-lock.yaml') }}" in inputs["key"], f"{name}: pnpm/playwright cache key must be lockfile-keyed"
                         for fallback in inputs.get("restore-keys", "").splitlines():
                             assert "-main-" in fallback, f"{name}: cache fallback must be main-scoped"
                     else:
@@ -369,11 +386,13 @@ def validate(workflow):
     assert sum("pnpm exec tsc --noEmit" in run for job in jobs.values() for run in runs(job)) == 1, "tsc runs once"
     frontend = jobs["frontend"]
     assert any("python3 -m unittest discover -s infra/ci-runners -p 'test_*.py'" in s.get("run", "") and "if" not in s for s in frontend["steps"]), "the CI policy tests always run"
+    assert any("python3 scripts/linux-runtime-probe.test.py" in s.get("run", "") and "if" not in s for s in frontend["steps"]), "legacy runtime probe runs in frontend"
+    assert any("python3 native/computer-use-linux/runtime_render_test.py" in s.get("run", "") and "if" not in s for s in frontend["steps"]), "Linux render tests run in frontend"
     icons = next((i for i, s in enumerate(frontend["steps"]) if "python3 scripts/test_icons.py" in s.get("run", "")), None)
-    assert icons is not None and all("if" not in s or s.get("name") == "Save pnpm store cache" for s in frontend["steps"][: icons + 1]), "the icon check and install always run"
+    assert icons is not None and all("if" not in s or s.get("name") in ("Save pnpm store cache", "Save pip cache") for s in frontend["steps"][: icons + 1]), "the icon check and install always run"
     assert any("pnpm install --frozen-lockfile" in s.get("run", "") for s in frontend["steps"][:icons]), "the icon check runs after the packages are installed"
-    assert any(s.get("run") == "pnpm exec tsc --noEmit" and s.get("if") == "needs.macos-rust-changes.outputs.frontend == 'true'" for s in frontend["steps"]), "tsc when the frontend changed"
-    assert "pnpm --dir mobile test" in runs(jobs["phone-app"]) and "pnpm --dir mobile exec tsc --noEmit" in runs(jobs["phone-app"]), "the phone app's checks"
+    assert any("pnpm exec tsc --noEmit" in s.get("run", "") and s.get("if") == "needs.macos-rust-changes.outputs.frontend == 'true'" for s in frontend["steps"]), "tsc when the frontend changed"
+    assert "pnpm --dir mobile test" in runs(jobs["phone-app"]) and any("pnpm --dir mobile exec tsc --noEmit" in r for r in runs(jobs["phone-app"])), "the phone app's checks"
     rust = jobs["linux-rust"]["steps"]
     assert any(s.get("run") == "cargo clippy --locked --all-targets -- -D warnings" for s in rust), "Linux Clippy"
     # Single-compile Linux library tests: linux-rust-build archives once; linux-rust-tests runs 4 shards from the archive.
@@ -450,24 +469,28 @@ def validate(workflow):
         assert "continue-on-error" not in job and all("continue-on-error" not in s for s in job["steps"]), f"{name} hides a failure"
     for check in ("swift test --package-path native/computer-use-macos", "node scripts/build-computer-macos.mjs"):
         assert any(s.get("run") == check and "if" not in s for s in native["steps"]), "the Swift tests and the helper build whenever macOS runs"
-    # Serve tests coverage.
+    # Serve tests coverage: single-compile serve-tests-build -> zero-compile serve-tests shards.
+    serve_build = jobs["serve-tests-build"]
     serve_job = jobs["serve-tests"]
     assert serve_job["strategy"] == {"fail-fast": "false", "matrix": {"part": SERVE_PARTS}}, "serve-tests runs in two parts"
     serve_steps = serve_job["steps"]
-    serve = next(run for run in runs(serve_job) if "tests/*.rs" in run)
-    left_out = re.findall(r"^\s*([\w|]+)\) ;;$", serve, re.MULTILINE)
-    assert len(left_out) == 2 and set(left_out[0].split("|")) == set(SERVE_ELSEWHERE), "serve-tests leaves out only the binaries another job runs"
+    serve_archive_run = next(run for run in runs(serve_build) if "tests/*.rs" in run)
+    left_out = re.findall(r"^\s*([\w|]+)\) ;;$", serve_archive_run, re.MULTILINE)
+    assert len(left_out) == 2 and set(left_out[0].split("|")) == set(SERVE_ELSEWHERE), "serve-tests-build leaves out only the binaries another job runs"
     harnessless = without_harness()
     assert sorted(left_out[1].split("|")) == harnessless, "nextest leaves out the serve binaries without libtest's harness, and only those"
     for binary in harnessless:
-        assert any(s.get("run") == f"cargo test --locked --test {binary}" and s.get("working-directory") == "src-tauri/serve" and s.get("if") == "${{ !cancelled() && matrix.part == 1 }}" for s in serve_steps), f"{binary} has no libtest harness and serve-tests part 1 does not run it"
-    assert serve.startswith("set -o pipefail\n") and '*) tests+=(--test "$name") ;;' in serve and serve.rstrip("\n").endswith("\n" + SERVE_NEXTEST), "every other serve test binary, sharded under nextest's ci profile"
+        assert any(s.get("run") == f"cargo test --locked --test {binary}" and s.get("working-directory") == "src-tauri/serve" and "if" not in s for s in jobs["headless-serve"]["steps"]), f"{binary} has no libtest harness and headless-serve does not run it"
+    assert serve_archive_run.startswith("set -o pipefail\n") and '*) tests+=(--test "$name") ;;' in serve_archive_run and serve_archive_run.rstrip("\n").endswith("\n" + SERVE_ARCHIVE), "every other serve test binary archived once under nextest"
+    assert any(s.get("run") == SERVE_NEXTEST and "if" not in s for s in serve_steps), "serve-tests shards run from the prebuilt archive"
     headless_runs = "\n".join(runs(jobs["headless-serve"]))
     for binary in SERVE_DEDUP_BINARIES:
         assert not re.search(rf"--test\s+{binary}\b", headless_runs), f"headless-serve duplicates {binary}, which serve-tests already runs"
+    serve_build_install = next((s for s in serve_build["steps"] if s.get("name") == "Install cargo-nextest"), None)
+    assert serve_build_install and "if" not in serve_build_install and {k: v for k, v in serve_build_install.items()} == {k: v for k, v in build_nextest.items() if k != "if"}, "serve-tests-build installs the same nextest release, checked the same way"
     serve_install = next((s for s in serve_steps if s.get("name") == "Install cargo-nextest"), None)
     assert serve_install and "if" not in serve_install and {k: v for k, v in serve_install.items()} == {k: v for k, v in build_nextest.items() if k != "if"}, "serve-tests installs the same nextest release, checked the same way"
-    assert serve_steps.index(serve_install) < next(i for i, s in enumerate(serve_steps) if s.get("run") == serve), "nextest is installed before the tests"
+    assert serve_steps.index(serve_install) < next(i for i, s in enumerate(serve_steps) if s.get("run") == SERVE_NEXTEST), "nextest is installed before the tests"
     summary = next((s for s in serve_steps if s.get("name") == "Name the flaky and leaky tests in the summary"), None)
     assert summary and FLAKY_SUMMARY in summary["run"] and '>> "$GITHUB_STEP_SUMMARY"' in summary["run"] and summary.get("if") == "${{ !cancelled() }}", "serve-tests names its flaky and leaky tests"
     junit = [s for s in serve_steps if s.get("uses", "").startswith("actions/upload-artifact@")]
@@ -490,7 +513,7 @@ def validate(workflow):
     assert WEBKIT_PART_RUN in runs(parts), "every WebKit check, in exactly one part"
     assert any("playwright install --with-deps webkit" in run for run in runs(parts)), "WebKit and its libraries on Linux"
     gate = jobs["webkit-layout"]
-    assert gate["runs-on"] == "ubuntu-latest", "the required WebKit status on Linux"
+    assert gate["runs-on"] in {"ubuntu-latest", "ubuntu-24.04-arm"}, "the required WebKit status on Linux"
     assert set(gate["needs"]) == {"macos-rust-changes", "webkit-layout-linux"}, "webkit-layout stands for the Linux parts"
     assert int(gate["timeout-minutes"]) <= 10, "webkit-layout waits for nothing but its parts"
     assert gate["steps"][0].get("env") == {"RESULTS": "${{ toJSON(needs) }}"} and "if" not in gate["steps"][0], "the verdict reads every part's result"
@@ -541,20 +564,54 @@ class WorkflowSecurity(unittest.TestCase):
     def step(self, w, job, **match):
         return next(s for s in w["jobs"][job]["steps"] if all(s.get(key, "").startswith(value) for key, value in match.items()))
 
-    def test_zero_pull_request_triggers_across_all_workflows(self):
-        """No workflow may trigger on pull_request or pull_request_target."""
+    def test_pull_request_triggers_stay_strictly_sandboxed_to_pr_ci(self):
+        """Only pr-ci.yml may trigger on pull_request (never pull_request_target), with read-only caches and zero secrets."""
         self.assertFalse((ROOT / ".github/workflows/stop-closed-pr-runs.yml").exists())
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
             w = load(path)
             with self.subTest(workflow=path.name):
-                self.assertNotIn("pull_request", w.get("on", {}), f"{path.name} must not run on pull requests")
-                self.assertNotIn("pull_request_target", w.get("on", {}), f"{path.name} must not run on pull_request_target")
+                self.assertNotIn("pull_request_target", w.get("on", {}), f"{path.name} must never run on pull_request_target")
+                if path.name == "pr-ci.yml":
+                    self.assertEqual(set(w.get("on", {})), {"pull_request"}, "pr-ci.yml triggers only on pull_request")
+                    self.assertIn("ready_for_review", w["on"]["pull_request"].get("types", []), "pr-ci.yml runs when Draft PRs become ready")
+                    self.assertEqual(w.get("permissions"), {"contents": "read"}, "pr-ci.yml token must be read-only")
+                    self.assertEqual(w.get("concurrency", {}).get("cancel-in-progress"), "true", "pr-ci.yml cancels superseded runs")
+                    for expr in re.findall(r"\$\{\{.*?\}\}", str(w), re.DOTALL):
+                        self.assertNotRegex(expr, r"(?i)\bsecrets\b", "no secret expressions anywhere in pr-ci.yml")
+                    for jname, job in w["jobs"].items():
+                        self.assertNotIn("permissions", job, f"{jname}: no job token escalation")
+                        self.assertNotIn("secrets", job, f"{jname}: no secrets in PR CI")
+                        self.assertNotIn("continue-on-error", job, f"{jname}: required PR job failure ignored")
+                        self.assertIn(job["runs-on"], {"ubuntu-latest", "ubuntu-24.04-arm"}, f"{jname}: PR CI uses hosted Linux only")
+                        for step in job["steps"]:
+                            self.assertNotIn("continue-on-error", step, f"{jname}: required PR step failure ignored")
+                            action = step.get("uses", "")
+                            inputs = step.get("with", {})
+                            if action:
+                                self.assertRegex(action, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$", f"{jname}: pinned actions only")
+                            self.assertNotIn("/save@", action, f"{jname}: PR CI must never write caches")
+                            if action.startswith("actions/setup-node@"):
+                                self.assertNotIn("cache", inputs, f"{jname}: no implicit Node cache write on PRs")
+                            if action.startswith("actions/cache"):
+                                self.assertIn("/restore@", action, f"{jname}: PR CI must only restore caches")
+                                self.assertIn("-main-", inputs["key"], f"{jname}: PR CI restores main caches only")
+                                for fb in inputs.get("restore-keys", "").splitlines():
+                                    self.assertIn("-main-", fb, f"{jname}: PR CI restore-keys must be main-scoped")
+                            if action.startswith("actions/checkout@"):
+                                self.assertEqual(inputs.get("persist-credentials"), "false")
+                            run_cmd = step.get("run", "")
+                            if re.search(r"apt-get\b.*\binstall\b", run_cmd):
+                                self.assertTrue(run_cmd.startswith("sudo infra/ci-runners/apt-mirrors.sh && "), f"{jname}: apt must use apt-mirrors.sh")
+                                for opt in ("Acquire::Retries=5", "Acquire::http::Timeout=30", "Acquire::https::Timeout=30"):
+                                    self.assertIn(opt, run_cmd, f"{jname}: apt missing {opt}")
+                else:
+                    self.assertNotIn("pull_request", w.get("on", {}), f"{path.name} must not run on pull requests")
 
     def test_unguarded_runner_variable_is_rejected(self):
         self.rejects(lambda w: w["jobs"]["linux-rust"].update({"runs-on": "${{ vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}"}))
 
     def test_custom_matrix_runner_is_rejected(self):
-        self.rejects(lambda w: w["jobs"]["legacy-runtime-probe"]["strategy"]["matrix"].update(os=["self-hosted"]))
+        self.rejects(lambda w: w["jobs"]["desktop-platforms"]["strategy"]["matrix"].update(os=["self-hosted"]))
 
     def test_privileged_or_pr_trigger_is_rejected(self):
         self.rejects(lambda w: w["on"].update(pull_request=""))
@@ -573,7 +630,7 @@ class WorkflowSecurity(unittest.TestCase):
     def test_shared_cache_fallback_is_rejected(self):
         def change(w):
             cache = self.step(w, "linux-rust", id="cargo-cache")
-            cache["with"]["restore-keys"] = "ci-v7-linux-rust-"
+            cache["with"]["restore-keys"] = "ci-v8-linux-rust-"
         self.rejects(change)
 
     def test_all_cargo_jobs_require_main_fallback_without_shared_writes(self):
@@ -596,7 +653,7 @@ class WorkflowSecurity(unittest.TestCase):
         self.rejects(change)
 
     def test_fallback_to_another_job_platform_or_compiler_is_rejected(self):
-        for old, new in [("ci-v7-linux-rust-main", "ci-v7-main"), ("-${{ runner.os }}", ""), ("-${{ steps.toolchain.outputs.rustc }}", "")]:
+        for old, new in [("ci-v8-linux-rust-main", "ci-v8-main"), ("-${{ runner.os }}", ""), ("-${{ steps.toolchain.outputs.rustc }}", "")]:
             with self.subTest(dropped=old):
                 def change(w):
                     cache = self.step(w, "linux-rust", id="cargo-cache")
@@ -643,7 +700,7 @@ class WorkflowSecurity(unittest.TestCase):
 
     def test_cache_saved_by_a_job_that_only_restores_is_rejected(self):
         def change(w):
-            w["jobs"]["serve-tests"]["steps"] += deepcopy([s for s in w["jobs"]["headless-serve"]["steps"] if s.get("run") == CLEAN or s.get("name") == "Save the cargo cache"])
+            w["jobs"]["serve-tests-build"]["steps"] += deepcopy([s for s in w["jobs"]["headless-serve"]["steps"] if s.get("run") == CLEAN or s.get("name") == "Save the cargo cache"])
         self.rejects(change)
 
     def test_narrowed_vitest_run_is_rejected(self):
@@ -708,7 +765,7 @@ class WorkflowSecurity(unittest.TestCase):
     def test_macos_runner_outside_the_selected_jobs_is_rejected(self):
         self.rejects(lambda w: w["jobs"]["frontend"].update({"runs-on": "macos-latest"}))
         self.rejects(lambda w: w["jobs"]["serve-tests"].update({"runs-on": "macos-latest"}))
-        self.rejects(lambda w: w["jobs"]["legacy-runtime-probe"]["strategy"]["matrix"].update(os=["ubuntu-latest", "macos-latest"]))
+        self.rejects(lambda w: w["jobs"]["desktop-platforms"]["strategy"]["matrix"].update(os=["windows-latest", "macos-latest"]))
 
     def test_unselected_job_condition_is_rejected(self):
         self.rejects(lambda w: w["jobs"]["linux-rust"].update({"if": "needs.macos-rust-changes.outputs.frontend == 'true'"}))
@@ -724,9 +781,9 @@ class WorkflowSecurity(unittest.TestCase):
         self.rejects(lambda w: w["jobs"]["headless-serve"]["steps"].append({"name": "Dup", "run": "cargo test --locked --test owner_pretool"}))
 
     def test_policy_tests_that_could_be_skipped_are_rejected(self):
-        for name in ("Verify the CI policy", "Verify portable source icons", "Install npm dependencies"):
+        for name in ("Verify the CI policy and Linux diagnostic scripts", "Verify portable source icons and off-macOS helper no-op", "Install npm dependencies"):
             self.rejects(lambda w, name=name: self.step(w, "frontend", name=name).update({"if": "needs.macos-rust-changes.outputs.frontend == 'true'"}))
-        self.rejects(lambda w: w["jobs"]["frontend"]["steps"].insert(1, w["jobs"]["frontend"]["steps"].pop(next(i for i, s in enumerate(w["jobs"]["frontend"]["steps"]) if s.get("name") == "Verify portable source icons"))))
+        self.rejects(lambda w: w["jobs"]["frontend"]["steps"].insert(1, w["jobs"]["frontend"]["steps"].pop(next(i for i, s in enumerate(w["jobs"]["frontend"]["steps"]) if s.get("name") == "Verify portable source icons and off-macOS helper no-op"))))
 
     def test_a_second_tsc_is_rejected(self):
         self.rejects(lambda w: self.step(w, "webkit-layout-linux", name="Build the frontend").update({"run": "pnpm build"}))
@@ -786,22 +843,21 @@ class WorkflowSecurity(unittest.TestCase):
 
     def test_serve_test_binary_run_by_no_job_is_rejected(self):
         def run(w):
-            return next(s for s in w["jobs"]["serve-tests"]["steps"] if "tests/*.rs" in s.get("run", ""))
+            return next(s for s in w["jobs"]["serve-tests-build"]["steps"] if "tests/*.rs" in s.get("run", ""))
         self.rejects(lambda w: run(w).update({"run": run(w)["run"].replace("machine_compat|", "machine_compat|local_lifetime|")}))
         self.rejects(lambda w: run(w).update({"run": run(w)["run"].replace('*) tests+=(--test "$name") ;;', "owner_pretool) tests+=(--test owner_pretool) ;;")}))
         self.rejects(lambda w: run(w).update({"run": run(w)["run"].replace("local_supervisor) ;;", "local_supervisor|scheduled_run) ;;")}))
-        self.rejects(lambda w: w["jobs"]["serve-tests"]["steps"].remove(self.step(w, "serve-tests", run="cargo test --locked --test local_supervisor")))
-        self.rejects(lambda w: self.step(w, "serve-tests", run="cargo test --locked --test local_supervisor").update({"if": "github.event_name != 'push'"}))
+        self.rejects(lambda w: w["jobs"]["headless-serve"]["steps"].remove(self.step(w, "headless-serve", run="cargo test --locked --test local_supervisor")))
+        self.rejects(lambda w: self.step(w, "headless-serve", run="cargo test --locked --test local_supervisor").update({"if": "github.event_name != 'push'"}))
         self.rejects(lambda w: w["jobs"]["headless-serve"]["steps"].remove(self.step(w, "headless-serve", name="CLI issue starts")))
 
     def test_serve_tests_off_nextest_or_without_their_reports_are_rejected(self):
         def run(w):
-            return next(s for s in w["jobs"]["serve-tests"]["steps"] if "tests/*.rs" in s.get("run", ""))
+            return self.step(w, "serve-tests", name="cargo nextest")
         self.rejects(lambda w: w["jobs"]["serve-tests"]["strategy"]["matrix"]["part"].pop())
         for old, new in [
-            (SERVE_NEXTEST, 'cargo test --locked --bins "${tests[@]}"'),
+            (SERVE_NEXTEST, 'cargo test --locked --bins'),
             (" --profile ci", ""),
-            (" --bins", ""),
             (" --partition count:${{ matrix.part }}/2", ""),
             ("set -o pipefail\n", ""),
             (SERVE_NEXTEST, SERVE_NEXTEST + " -E 'not test(/slow/)'"),
@@ -987,6 +1043,81 @@ class WorkflowSecurity(unittest.TestCase):
             install["run"] = install["run"].replace(" ripgrep", "")
         self.rejects(change)
 
+    def test_companion_workflows_stay_synced_to_ci_cargo_cache_and_hardening(self):
+        """Companion workflows that restore ci.yml caches must match its version prefix, Cargo env, linker, and security rules."""
+        ci_machines_key = cargo_cache_key("machines-e2e", "main")
+        ci_linux_tests_key = cargo_cache_key("linux-rust-tests", "main")
+        ci_linux_rust_key = cargo_cache_key("linux-rust", "main")
+        expected_cargo_env = {
+            "CARGO_INCREMENTAL": "0",
+            "CARGO_PROFILE_DEV_OPT_LEVEL": "0",
+            "CARGO_PROFILE_DEV_DEBUG": "0",
+            "CARGO_PROFILE_TEST_DEBUG": "0",
+        }
+        expected_linker_env = {
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER": "clang",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-C link-arg=-fuse-ld=lld",
+        }
+
+        def assert_readonly_hardened(wf, filename):
+            self.assertEqual(wf.get("permissions"), {"contents": "read"}, f"{filename}: read-only token")
+            for jname, job in wf["jobs"].items():
+                self.assertNotIn("permissions", job, f"{filename}/{jname}: no job token escalation")
+                for step in job["steps"]:
+                    action = step.get("uses", "")
+                    if action:
+                        self.assertRegex(action, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$", f"{filename}/{jname}: pinned action")
+                    self.assertNotIn("/save@", action, f"{filename}/{jname}: restore-only workflow must not save caches")
+                    if action.startswith("actions/checkout@"):
+                        self.assertEqual(step.get("with", {}).get("persist-credentials"), "false")
+                    if action.startswith("actions/cache"):
+                        self.assertIn("/restore@", action, f"{filename}/{jname}: restore-only cache")
+                        self.assertIn("-main-", step["with"]["key"], f"{filename}/{jname}: main-scoped restore")
+                    run_cmd = step.get("run", "")
+                    if re.search(r"apt-get\b.*\binstall\b", run_cmd):
+                        self.assertTrue(run_cmd.startswith("sudo infra/ci-runners/apt-mirrors.sh && "), f"{filename}/{jname}: apt-mirrors.sh required")
+                        calls = run_cmd.count("apt-get ")
+                        for opt in ("Acquire::Retries=5", "Acquire::http::Timeout=30", "Acquire::https::Timeout=30"):
+                            self.assertEqual(run_cmd.count(opt), calls, f"{filename}/{jname}: apt missing {opt}")
+
+        # 1. machines-e2e-breaks.yml must stay synced to ci.yml machines-e2e cache & fingerprints.
+        breaks_wf = load(ROOT / ".github/workflows/machines-e2e-breaks.yml")
+        assert_readonly_hardened(breaks_wf, "machines-e2e-breaks.yml")
+        breaks_job = breaks_wf["jobs"]["breaks"]
+        merged_breaks_env = {**breaks_wf.get("env", {}), **breaks_job.get("env", {})}
+        for key, value in {**expected_cargo_env, **expected_linker_env}.items():
+            self.assertEqual(merged_breaks_env.get(key), value, f"machines-e2e-breaks.yml missing {key}={value}")
+        breaks_cache = self.step(breaks_wf, "breaks", id="cargo-cache")
+        self.assertEqual(breaks_cache["with"]["key"], ci_machines_key, "machines-e2e-breaks.yml cache key drifted from ci.yml")
+        self.assertTrue(any("clang lld" in s.get("run", "") for s in breaks_job["steps"]), "machines-e2e-breaks.yml must install clang + lld")
+
+        # 2. repeat-flaky-tests.yml must stay synced to ci.yml linux-rust-tests cache, swap, stand-in dist, and vite build.
+        repeat_wf = load(ROOT / ".github/workflows/repeat-flaky-tests.yml")
+        assert_readonly_hardened(repeat_wf, "repeat-flaky-tests.yml")
+        repeat_rust = repeat_wf["jobs"]["repeat-linux-rust"]
+        merged_repeat_env = {**repeat_wf.get("env", {}), **repeat_rust.get("env", {})}
+        for key, value in {**expected_cargo_env, **expected_linker_env}.items():
+            self.assertEqual(merged_repeat_env.get(key), value, f"repeat-flaky-tests.yml missing {key}={value}")
+        repeat_cache = self.step(repeat_wf, "repeat-linux-rust", name="Restore the cargo cache")
+        self.assertEqual(repeat_cache["with"]["key"], ci_linux_tests_key, "repeat-flaky-tests.yml cache key drifted from ci.yml")
+        self.assertTrue(any(s.get("run") == STAND_IN for s in repeat_rust["steps"]), "repeat-linux-rust must use stand-in dist/index.html")
+        self.assertTrue(any("fallocate -l 12G /swapfile-build" in s.get("run", "") and "swapon /swapfile-build" in s.get("run", "") for s in repeat_rust["steps"]), "repeat-linux-rust must add 12G swapfile")
+        for jname, job in repeat_wf["jobs"].items():
+            self.assertFalse(any(re.search(r"pnpm build(?!:)", s.get("run", "")) for s in job["steps"]), f"repeat-flaky-tests.yml/{jname} should not run pnpm build")
+
+        # 3. pr-ci.yml must stay synced to ci.yml's linux-rust cache key, blobless selector checkout, and wired PR optimizations.
+        pr_wf = load(ROOT / ".github/workflows/pr-ci.yml")
+        self.assertEqual(self.step(pr_wf, "pr-rust-clippy", id="cargo-cache")["with"]["key"], ci_linux_rust_key)
+        self.assertEqual(self.step(pr_wf, "changes", uses="actions/checkout@")["with"].get("filter"), "blob:none")
+        self.assertEqual(self.step(self.workflow, "macos-rust-changes", uses="actions/checkout@")["with"].get("filter"), "blob:none")
+        self.assertEqual(self.step(pr_wf, "pr-vitest", name="Install shells").get("if"), "needs.changes.outputs.needs_zsh == 'true'")
+        self.assertEqual(self.step(pr_wf, "pr-typecheck-lint", id="pip-cache")["with"]["key"], "ci-v1-pip-main-${{ runner.os }}-${{ runner.arch }}-Pillow-11.1.0-PyYAML-6.0.2")
+        self.assertNotIn("fetch-depth", self.step(pr_wf, "pr-phone", uses="actions/checkout@")["with"])
+        self.assertIn("ci-v1-tsc-mobile-main-", self.step(pr_wf, "pr-phone", id="tsc-cache")["with"]["key"])
+        # Non-main runs must not save duplicate Playwright caches.
+        self.assertIn("env.CI_CACHE_SCOPE == 'main'", self.step(self.workflow, "webkit-layout-linux", name="Save Playwright WebKit cache")["if"])
+        self.assertIn("env.CI_CACHE_SCOPE == 'main'", self.step(self.workflow, "webkit-mac-only", name="Save Playwright WebKit cache")["if"])
+
 
 class NextestProfile(unittest.TestCase):
     def setUp(self):
@@ -1029,14 +1160,67 @@ class NextestProfile(unittest.TestCase):
 
 
 RELEASE_DESKTOP = ROOT / ".github/workflows/release-desktop.yml"
+RELEASE_SERVE = ROOT / ".github/workflows/release-serve.yml"
 RELEASE_DESKTOP_SECRETS = {("plan", "secrets"), ("sign-windows", "import-cert"), ("sign-updater", "Sign for the updater")}
+RELEASE_DESKTOP_BUILD_JOBS = ("build-windows", "build-linux")
+RELEASE_DESKTOP_TRUSTED_JOBS = ("sign-windows", "sign-updater", "publish")
+RELEASE_CARGO_CLEAN = "cargo clean --locked --release -p raccoon -p terminalx-serve"
+TRUSTED_MAIN_REF = "github.ref == 'refs/heads/main'"
+PNPM_LOCK = "${{ hashFiles('pnpm-lock.yaml') }}"
+PNPM_CACHE_MISS = "!endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml'))"
+
+
+def _validate_release_cargo_cache(job_name, job, expected_prefix):
+    steps = job["steps"]
+    restores = [s for s in steps if s.get("id") == "cargo-cache"]
+    saves = [(i, s) for i, s in enumerate(steps) if s.get("name") == "Save the cargo cache"]
+    assert len(restores) == 1, f"{job_name}: expected one cargo-cache restore step"
+    restore = restores[0]
+    assert "/restore@" in restore.get("uses", ""), f"{job_name}: cargo cache must use actions/cache/restore"
+    key = restore.get("with", {}).get("key", "")
+    assert key.startswith(expected_prefix) and "${{ steps.toolchain.outputs.rustc }}" in key and LOCK in key, f"{job_name}: cargo cache key must name prefix, compiler, and Cargo.lock"
+    assert any(s.get("id") == "toolchain" and 'echo "rustc=$(rustc --version' in s.get("run", "") for s in steps), f"{job_name}: cargo cache must name the compiler"
+    assert len(saves) == 1, f"{job_name}: expected one cargo-cache save step"
+    save_idx, save = saves[0]
+    assert "/save@" in save.get("uses", ""), f"{job_name}: cargo save must use actions/cache/save"
+    assert save.get("with", {}).get("key") == "${{ steps.cargo-cache.outputs.cache-primary-key }}", f"{job_name}: save must use restored primary key"
+    clean = steps[save_idx - 1]
+    assert clean.get("name") == "Leave this crate's own output out of the cache", f"{job_name}: cargo clean must immediately precede save"
+    assert clean.get("working-directory") == "src-tauri", f"{job_name}: cargo clean must run in src-tauri"
+    assert RELEASE_CARGO_CLEAN in clean.get("run", ""), f"{job_name}: cargo clean must strip release artifacts of raccoon and terminalx-serve"
+    clean_if = clean.get("if", "")
+    assert TRUSTED_MAIN_REF in clean_if, f"{job_name}: cargo cache saves must be gated on refs/heads/main"
+    assert "github.event_name == 'release'" not in clean_if, f"{job_name}: release tag runs must not save unreachable tag-scoped cargo caches"
+    assert CACHE_MISS in clean_if, f"{job_name}: clean/save must run only on a Cargo.lock miss"
+    assert save.get("if") == save_condition(clean), f"{job_name}: cargo cache save must require clean step success"
+
+
+def _validate_release_pnpm_cache(job_name, job):
+    steps = job["steps"]
+    restores = [s for s in steps if s.get("id") == "pnpm-cache"]
+    saves = [s for s in steps if s.get("name") == "Save pnpm store cache"]
+    assert len(restores) == 1, f"{job_name}: expected one pnpm-cache restore step"
+    restore = restores[0]
+    assert "/restore@" in restore.get("uses", ""), f"{job_name}: pnpm cache must use actions/cache/restore"
+    key = restore.get("with", {}).get("key", "")
+    assert key.startswith("ci-v1-pnpm-main-") and PNPM_LOCK in key, f"{job_name}: pnpm cache key must be main-scoped and hash pnpm-lock.yaml"
+    assert len(saves) == 1, f"{job_name}: expected one pnpm-cache save step"
+    save = saves[0]
+    assert "/save@" in save.get("uses", ""), f"{job_name}: pnpm save must use actions/cache/save"
+    assert save.get("with", {}).get("key") == "${{ steps.pnpm-cache.outputs.cache-primary-key }}", f"{job_name}: pnpm save must use restored primary key"
+    save_if = save.get("if", "")
+    assert TRUSTED_MAIN_REF in save_if, f"{job_name}: pnpm cache saves must be gated on refs/heads/main"
+    assert "github.event_name == 'release'" not in save_if, f"{job_name}: release tag runs must not save unreachable tag-scoped pnpm caches"
+    assert PNPM_CACHE_MISS in save_if, f"{job_name}: pnpm save must run only on a pnpm-lock.yaml miss"
 
 
 def validate_release_desktop(workflow):
     triggers = workflow["on"]
     assert set(triggers) == {"release", "workflow_dispatch"}, "a desktop release runs only for a release or by hand"
     assert workflow["permissions"] == {"contents": "read"}, "the workflow's token is read-only"
-    for name, job in workflow["jobs"].items():
+    jobs = workflow["jobs"]
+    assert "build" not in jobs and set(RELEASE_DESKTOP_BUILD_JOBS) <= jobs.keys(), "Windows and Linux builds run as separate parallel jobs"
+    for name, job in jobs.items():
         assert "timeout-minutes" in job, f"{name} has no time limit"
         if name == "publish":
             assert job.get("permissions") == {"contents": "write"}, "publish writes only contents"
@@ -1051,20 +1235,81 @@ def validate_release_desktop(workflow):
                 assert step.get("with", {}).get("persist-credentials") == "false", "checkout token persisted"
             if action.startswith("actions/setup-node@"):
                 assert "cache" not in step.get("with", {}), "implicit shared Node cache"
+            if action.startswith("actions/cache"):
+                assert "/restore@" in action or "/save@" in action, f"{name}: self-saving actions/cache is disallowed"
+            if action.startswith("actions/upload-artifact@"):
+                assert step.get("with", {}).get("compression-level") == "0", f"{name}: release artifact upload must disable redundant zip compression"
             if "secrets." in str(step):
                 assert label in RELEASE_DESKTOP_SECRETS, f"{label} reads a secret"
             if re.search(r"apt-get\b.*\binstall\b", step.get("run", "")):
                 assert step["run"].startswith("sudo infra/ci-runners/apt-mirrors.sh && "), "a package install that leaves the runner's mirror as it is"
                 calls = step["run"].count("apt-get ")
                 assert all(step["run"].count(option) == calls for option in ("Acquire::Retries=5", "Acquire::http::Timeout=30", "Acquire::https::Timeout=30")), "apt without retries and stall limits"
-    build = workflow["jobs"]["build"]
-    assert "GH_TOKEN" not in str(build), "build scripts run with a token that can call the API"
-    builds = [step for step in build["steps"] if "tauri build" in step.get("run", "")]
-    assert builds and all('"createUpdaterArtifacts":false' in step["run"] for step in builds), "the build makes updater artifacts it cannot sign"
-    assert "TAURI_SIGNING_PRIVATE_KEY" not in str(build), "the updater key reaches the build"
-    assert "WINDOWS_CERTIFICATE" not in str(build), "the Windows signing certificate reaches the build"
-    assert "needs.plan.outputs.tag != ''" in workflow["jobs"]["sign-windows"]["if"], "Windows signing runs on an untagged build"
-    assert "needs.plan.outputs.tag != ''" in workflow["jobs"]["sign-updater"]["if"], "the updater key signs an untagged build"
+    for build_name in RELEASE_DESKTOP_BUILD_JOBS:
+        build_job = jobs[build_name]
+        assert "GH_TOKEN" not in str(build_job), f"{build_name}: build scripts run with a token that can call the API"
+        builds = [step for step in build_job["steps"] if "tauri build" in step.get("run", "")]
+        assert builds and all('"createUpdaterArtifacts":false' in step["run"] for step in builds), f"{build_name}: the build makes updater artifacts it cannot sign"
+        assert "TAURI_SIGNING_PRIVATE_KEY" not in str(build_job), f"{build_name}: the updater key reaches the build"
+        assert "WINDOWS_CERTIFICATE" not in str(build_job), f"{build_name}: the Windows signing certificate reaches the build"
+        assert "CARGO_PROFILE_RELEASE_LTO" not in str(build_job) and "CARGO_PROFILE_RELEASE_CODEGEN_UNITS" not in str(build_job), f"{build_name}: build must inherit [profile.release] from Cargo.toml"
+        _validate_release_pnpm_cache(build_name, build_job)
+        _validate_release_cargo_cache(build_name, build_job, "release-desktop-v1-main-")
+    linux_steps = jobs["build-linux"]["steps"]
+    linux_names = [s.get("name") for s in linux_steps]
+    assert "Add swap for the compiler" in linux_names and linux_names.index("Add swap for the compiler") < linux_names.index("Build the installers"), "build-linux must add swap before building"
+    linux_swap = linux_steps[linux_names.index("Add swap for the compiler")]
+    assert "fallocate -l 12G /swapfile-build" in linux_swap["run"] and "swapon /swapfile-build" in linux_swap["run"], "build-linux swap step must allocate and enable 12G swapfile"
+    assert any("lld" in s.get("run", "") for s in linux_steps if "apt-get" in s.get("run", "")), "build-linux must install lld"
+    assert set(jobs["sign-windows"]["needs"]) == {"plan", "build-windows"}, "sign-windows must depend only on plan and build-windows so it overlaps with build-linux"
+    assert set(jobs["sign-updater"]["needs"]) == {"plan", "build-linux", "build-windows", "sign-windows"}, "sign-updater must wait on both build jobs and sign-windows"
+    for trusted_job in RELEASE_DESKTOP_TRUSTED_JOBS:
+        assert not any(s.get("uses", "").startswith("actions/cache") for s in jobs[trusted_job]["steps"]), f"{trusted_job}: signing and publishing jobs must never restore or save mutable caches"
+    assert "needs.plan.outputs.tag != ''" in jobs["sign-windows"]["if"], "Windows signing runs on an untagged build"
+    assert "needs.plan.outputs.tag != ''" in jobs["sign-updater"]["if"], "the updater key signs an untagged build"
+
+
+def validate_release_serve(workflow):
+    triggers = workflow["on"]
+    assert set(triggers) == {"workflow_run", "workflow_dispatch"}, "release-serve runs only after CI on main or by manual dispatch"
+    assert workflow["permissions"] == {"contents": "read"}, "release-serve workflow token must be read-only"
+    for expr in re.findall(r"\$\{\{.*?\}\}", str(workflow), re.DOTALL):
+        assert not re.search(r"\bsecrets\b", expr, re.IGNORECASE), "release-serve must never read secrets (prereleases are signed locally)"
+    jobs = workflow["jobs"]
+    for name, job in jobs.items():
+        assert "timeout-minutes" in job, f"{name} has no time limit"
+        if name == "publish":
+            assert job.get("permissions") == {"contents": "write"}, "publish writes only contents"
+        else:
+            assert "permissions" not in job, f"{name} widens the token"
+        for step in job["steps"]:
+            action = step.get("uses", "")
+            if action:
+                assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", action), "mutable action reference"
+            if action.startswith("actions/checkout@"):
+                assert step.get("with", {}).get("persist-credentials") == "false", "checkout token persisted"
+            if action.startswith("actions/cache"):
+                assert "/restore@" in action or "/save@" in action, f"{name}: self-saving actions/cache is disallowed"
+    plan = jobs["plan"]
+    plan_checkout = next(s for s in plan["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+    assert plan_checkout.get("with", {}).get("filter") == "blob:none", "plan checkout must use blobless partial clone"
+    assert any("macos-rust.py" in s.get("run", "") for s in plan["steps"]), "plan must gate builds using macos-rust.py"
+    build_job = jobs["build"]
+    assert "GH_TOKEN" not in str(build_job), "build runs with a token that can call the API"
+    assert "CARGO_PROFILE_RELEASE_LTO" not in str(build_job) and "CARGO_PROFILE_RELEASE_CODEGEN_UNITS" not in str(build_job), "build must inherit [profile.release] from Cargo.toml"
+    assert build_job.get("concurrency") == {"group": "release-serve-build-${{ matrix.asset }}", "cancel-in-progress": "true"}, "build must cancel superseded in-flight builds per matrix leg without cancelling siblings"
+    assert build_job.get("strategy", {}).get("fail-fast") == "false", "build strategy must report every platform"
+    _validate_release_cargo_cache("build", build_job, "release-serve-v1-main-")
+    uploads = [s for s in build_job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert uploads and all(s.get("with", {}).get("compression-level") == "0" for s in uploads), "serve upload must disable redundant zip compression"
+    publish_job = jobs["publish"]
+    assert publish_job.get("concurrency", {}).get("cancel-in-progress") == "false", "publish must serialize without cancellation"
+    publish_runs = "\n".join(s.get("run", "") for s in publish_job["steps"])
+    assert publish_runs.count("repos/$GH_REPO/releases?per_page=100") == 1, "publish must paginate the releases API once and reuse it for pruning"
+    create_pos = publish_runs.find('gh release create "$TAG" --draft')
+    upload_pos = publish_runs.find('gh release upload "$TAG"')
+    publish_pos = publish_runs.find('gh release edit "$TAG" --draft=false')
+    assert 0 <= create_pos < upload_pos < publish_pos, "publish must atomically create a draft, upload assets, then flip --draft=false"
 
 
 class ReleaseDesktop(unittest.TestCase):
@@ -1087,13 +1332,18 @@ class ReleaseDesktop(unittest.TestCase):
         self.rejects(lambda w: w["on"].update(pull_request=""))
         self.rejects(lambda w: w["on"].update(push={"tags": ["v*"]}))
         self.rejects(lambda w: w.update(permissions={"contents": "write"}))
-        self.rejects(lambda w: w["jobs"]["build"].update(permissions={"contents": "write"}))
+        for build_job in RELEASE_DESKTOP_BUILD_JOBS:
+            with self.subTest(job=build_job):
+                self.rejects(lambda w, j=build_job: w["jobs"][j].update(permissions={"contents": "write"}))
+                self.rejects(lambda w, j=build_job: w["jobs"][j].pop("timeout-minutes"))
         self.rejects(lambda w: w["jobs"]["publish"].update(permissions={"contents": "write", "actions": "write"}))
-        self.rejects(lambda w: w["jobs"]["build"].pop("timeout-minutes"))
 
     def test_a_secret_or_token_where_build_scripts_run_is_rejected(self):
-        self.rejects(lambda w: self.step(w, "build", "Build the installers").update(env={"TAURI_SIGNING_PRIVATE_KEY": "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"}))
-        self.rejects(lambda w: self.step(w, "build", "Build the installers").update(env={"GH_TOKEN": "${{ github.token }}"}))
+        for build_job in RELEASE_DESKTOP_BUILD_JOBS:
+            with self.subTest(job=build_job):
+                self.rejects(lambda w, j=build_job: self.step(w, j, "Build the installers").update(env={"TAURI_SIGNING_PRIVATE_KEY": "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"}))
+                self.rejects(lambda w, j=build_job: self.step(w, j, "Build the installers").update(env={"WINDOWS_CERTIFICATE": "cert"}))
+                self.rejects(lambda w, j=build_job: self.step(w, j, "Build the installers").update(env={"GH_TOKEN": "${{ github.token }}"}))
         self.rejects(lambda w: self.step(w, "sign-updater", "Write the update feeds").update(env={"KEY": "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"}))
 
     def test_signing_an_untagged_build_is_rejected(self):
@@ -1101,14 +1351,77 @@ class ReleaseDesktop(unittest.TestCase):
         self.rejects(lambda w: w["jobs"]["sign-windows"].update({"if": "needs.plan.outputs.sign_windows == 'true'"}))
 
     def test_updater_artifacts_in_the_build_are_rejected(self):
-        def unsigned(w):
-            step = self.step(w, "build", "Build the installers")
-            step["run"] = step["run"].replace(' --config \'{"bundle":{"createUpdaterArtifacts":false}}\'', "")
-        self.rejects(unsigned)
+        for build_job in RELEASE_DESKTOP_BUILD_JOBS:
+            with self.subTest(job=build_job):
+                def unsigned(w, j=build_job):
+                    step = self.step(w, j, "Build the installers")
+                    step["run"] = step["run"].replace(' --config \'{"bundle":{"createUpdaterArtifacts":false}}\'', "")
+                self.rejects(unsigned)
 
     def test_an_unpinned_action_or_kept_credentials_are_rejected(self):
-        self.rejects(lambda w: w["jobs"]["build"]["steps"][1].update(uses="actions/checkout@v4"))
-        self.rejects(lambda w: w["jobs"]["build"]["steps"][1]["with"].update({"persist-credentials": "true"}))
+        for build_job in RELEASE_DESKTOP_BUILD_JOBS:
+            with self.subTest(job=build_job):
+                def unpin(w, j=build_job):
+                    checkout = next(s for s in w["jobs"][j]["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+                    checkout["uses"] = "actions/checkout@v4"
+                def persist(w, j=build_job):
+                    checkout = next(s for s in w["jobs"][j]["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+                    checkout["with"]["persist-credentials"] = "true"
+                self.rejects(unpin)
+                self.rejects(persist)
+
+    def test_cache_hygiene_and_parallel_signing_contract_are_enforced(self):
+        self.rejects(lambda w: w["jobs"]["sign-windows"]["needs"].append("build-linux"))
+        self.rejects(lambda w: self.step(w, "build-linux", "cargo-cache").update(uses="actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830"))
+        self.rejects(lambda w: self.step(w, "build-windows", "Leave this crate's own output out of the cache").update(run="true"))
+        self.rejects(lambda w: self.step(w, "build-windows", "Leave this crate's own output out of the cache").update({"if": f"${{{{ {CACHE_MISS} }}}}"}))
+        self.rejects(lambda w: self.step(w, "build-linux", "Leave this crate's own output out of the cache").update({"if": f"${{{{ (github.event_name == 'release' || {TRUSTED_MAIN_REF}) && {CACHE_MISS} }}}}"}))
+        self.rejects(lambda w: self.step(w, "build-linux", "Save the cargo cache").update({"if": "always()"}))
+        self.rejects(lambda w: self.step(w, "build-windows", "Save pnpm store cache").update({"if": f"${{{{ {PNPM_CACHE_MISS} }}}}"}))
+        self.rejects(lambda w: self.step(w, "build-linux", "Save pnpm store cache").update({"if": f"${{{{ (github.event_name == 'release' || {TRUSTED_MAIN_REF}) && {PNPM_CACHE_MISS} }}}}"}))
+        self.rejects(lambda w: self.step(w, "build-windows", "pnpm-cache")["with"].update(key="ci-v1-pnpm-pr-key"))
+        for trusted_job in RELEASE_DESKTOP_TRUSTED_JOBS:
+            with self.subTest(trusted_job=trusted_job):
+                self.rejects(lambda w, j=trusted_job: w["jobs"][j]["steps"].append({"name": "Bad restore", "uses": "actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830"}))
+                self.rejects(lambda w, j=trusted_job: w["jobs"][j]["steps"].append({"name": "Bad save", "uses": "actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830"}))
+
+
+class ReleaseServe(unittest.TestCase):
+    def setUp(self):
+        self.workflow = load(RELEASE_SERVE)
+
+    def test_the_runtime_release_enforces_security_caching_and_atomic_publish(self):
+        validate_release_serve(self.workflow)
+
+    def rejects(self, mutate):
+        workflow = deepcopy(self.workflow)
+        mutate(workflow)
+        with self.assertRaises(AssertionError):
+            validate_release_serve(workflow)
+
+    def step(self, workflow, job, name):
+        return next(step for step in workflow["jobs"][job]["steps"] if step.get("name") == name or step.get("id") == name)
+
+    def test_secrets_tokens_or_unpinned_actions_are_rejected(self):
+        self.rejects(lambda w: w.update(permissions={"contents": "write"}))
+        self.rejects(lambda w: w["jobs"]["build"].update(permissions={"contents": "write"}))
+        self.rejects(lambda w: w["jobs"]["build"].setdefault("env", {}).update(GH_TOKEN="${{ github.token }}"))
+        self.rejects(lambda w: w["jobs"]["publish"].setdefault("env", {}).update(SIGN_KEY="${{ secrets.SIGNING_KEY }}"))
+        self.rejects(lambda w: w["jobs"]["build"]["steps"][0].update(uses="actions/checkout@v4"))
+        self.rejects(lambda w: w["jobs"]["build"]["steps"][0]["with"].update({"persist-credentials": "true"}))
+
+    def test_unsafe_caching_or_non_atomic_publish_is_rejected(self):
+        self.rejects(lambda w: w["jobs"]["build"]["concurrency"].update(group="release-serve-build"))
+        self.rejects(lambda w: self.step(w, "build", "cargo-cache").update(uses="actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830"))
+        self.rejects(lambda w: self.step(w, "build", "Leave this crate's own output out of the cache").update(run="cargo clean --locked -p raccoon"))
+        self.rejects(lambda w: self.step(w, "build", "Leave this crate's own output out of the cache").update({"if": f"${{{{ {CACHE_MISS} }}}}"}))
+        self.rejects(lambda w: self.step(w, "build", "Save the cargo cache").update({"if": "always()"}))
+        self.rejects(lambda w: self.step(w, "publish", "Publish the runtime prerelease").update(
+            run=self.step(w, "publish", "Publish the runtime prerelease")["run"].replace('gh release create "$TAG" --draft', 'gh release create "$TAG"')
+        ))
+        self.rejects(lambda w: self.step(w, "publish", "Publish the runtime prerelease").update(
+            run=self.step(w, "publish", "Publish the runtime prerelease")["run"].replace('gh release edit "$TAG" --draft=false', 'echo done')
+        ))
 
 
 if __name__ == "__main__":

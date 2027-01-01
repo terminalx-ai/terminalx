@@ -79,7 +79,7 @@ export function ShortcutCheatSheet({
       >
         <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-2 pe-11">
           <div className="flex min-w-0 items-center gap-2.5">
-            <DialogTitle className="text-base font-semibold">Keyboard shortcuts</DialogTitle>
+            <DialogTitle className="text-heading font-semibold">Keyboard shortcuts</DialogTitle>
             {sheetBindings[0] && <ChordCap binding={sheetBindings[0]} />}
           </div>
           <DialogDescription className="sr-only">
@@ -88,7 +88,7 @@ export function ShortcutCheatSheet({
         </div>
 
         <div className="border-b border-hairline px-5 pt-1 pb-3">
-          <div className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-3">
+          <div className="tx-field flex h-8 items-center gap-2 rounded-lg px-3">
             <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
             <input
               ref={inputRef}
@@ -99,7 +99,7 @@ export function ShortcutCheatSheet({
               aria-label="Filter shortcuts"
               autoComplete="off"
               spellCheck={false}
-              className="h-7 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
+              className="h-7 min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint"
             />
             {query && (
               <Button
@@ -118,7 +118,7 @@ export function ShortcutCheatSheet({
             )}
           </div>
           {filtering && filtered.length > 0 && (
-            <p className="mt-1.5 text-xs text-muted-foreground" role="status">
+            <p className="mt-1.5 text-support text-muted-foreground" role="status">
               {filtered.length} {filtered.length === 1 ? "shortcut matches" : "shortcuts match"} “{query.trim()}”
             </p>
           )}
@@ -140,14 +140,14 @@ export function ShortcutCheatSheet({
                         <li
                           key={action.id}
                           data-cheatsheet-shortcut={action.id}
-                          className="flex min-h-8 break-inside-avoid items-center justify-between gap-3 text-sm"
+                          className="flex min-h-8 break-inside-avoid items-center justify-between gap-3 text-body"
                         >
                           <span className="min-w-0 flex-1 truncate">{action.label}</span>
                           <span className="flex shrink-0 items-center gap-1">
                             {bindings.length ? (
                               bindings.map((binding) => <ChordCap key={binding} binding={binding} />)
                             ) : (
-                              <span className="text-xs text-faint">Not set</span>
+                              <span className="text-support text-faint">Not set</span>
                             )}
                           </span>
                         </li>
@@ -160,8 +160,8 @@ export function ShortcutCheatSheet({
             </div>
           ) : (
             <div className="flex flex-col items-center gap-2 py-10 text-center" role="status" data-testid="cheatsheet-empty">
-              <p className="text-sm text-muted-foreground">No shortcuts match “{query.trim()}”</p>
-              <p className="text-xs text-faint">To find a shortcut by its keys, use Press keys to find in Settings.</p>
+              <p className="text-body text-muted-foreground">No shortcuts match “{query.trim()}”</p>
+              <p className="text-support text-faint">To find a shortcut by its keys, use Press keys to find in Settings.</p>
               <Button
                 type="button"
                 size="sm"
@@ -178,7 +178,7 @@ export function ShortcutCheatSheet({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-5 py-2.5 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-5 py-2.5 text-support text-muted-foreground">
           <button
             type="button"
             onClick={() => {

@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { PermissionAnswerOutcome } from "@/lib/agentEvents";
 import type { PendingAsk } from "@/lib/transcript";
 import { Button } from "@/components/ui/button";
+import { noteResolvedSecret } from "@/lib/secretApprovals";
 import {
   extractSecretRequestData,
   extractSecretRequestScopes,
@@ -100,6 +101,7 @@ export function SecretRequestApproval({
         const handleId = result.resolvedHandle.handleId;
         latestHandleIdRef.current = handleId;
         inFlightHandoverRef.current = true;
+        noteResolvedSecret(result.resolvedHandle, ask);
         try {
           const outcome = await onAnswer(resolveSecretRequestOptionId(ask, "approve"), handleId);
           inFlightHandoverRef.current = false;
@@ -174,12 +176,6 @@ export function SecretRequestApproval({
 
   const effectiveBusy = busy || resolving;
   const interactive = !effectiveBusy && !blockedReason && !closedElsewhere;
-  const providerLabel =
-    resolvedHandle?.provider === "1password-connect"
-      ? "1Password Connect"
-      : resolvedHandle?.provider === "1password-cli"
-        ? "1Password CLI"
-        : resolvedHandle?.provider ?? "1Password";
 
   return (
     <div data-testid="secret-request-approval" className="space-y-2">
@@ -198,19 +194,16 @@ export function SecretRequestApproval({
         <p
           role="status"
           data-testid="secret-request-handle-status"
-          className="tx-quiet rounded-control px-3 py-1.5 text-xs text-muted-foreground"
+          className="tx-quiet rounded-control px-3 py-1.5 text-support text-muted-foreground"
         >
-          Authorized via {providerLabel}.{" "}
-          <span className="font-mono">{resolvedHandle.envVar}</span> is bound to isolated child-env
-          handle <span className="font-mono">{resolvedHandle.handleId}</span> with automatic{" "}
-          <span className="font-mono">[REDACTED]</span> output scrubbing and never enters chat or
-          agent context.
+          Approved. Start the agent again within 5 minutes to give it{" "}
+          <span className="font-mono">{resolvedHandle.envVar}</span>. Stop gives the approval up.
         </p>
       )}
       {blockedReason && (
         <p
           role="status"
-          className="tx-quiet rounded-control px-3 py-2 text-xs text-muted-foreground"
+          className="tx-quiet rounded-control px-3 py-2 text-support text-muted-foreground"
         >
           {blockedReason}
         </p>
@@ -219,7 +212,7 @@ export function SecretRequestApproval({
         <div
           role="alert"
           data-testid="secret-request-validation-error"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-control px-3 py-2 text-xs text-destructive bg-pill-error-bg"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-control px-3 py-2 text-body text-destructive bg-pill-error-bg"
         >
           <span className="min-w-0 flex-1">{validationError}</span>
           {cardState === "pending" && interactive && (

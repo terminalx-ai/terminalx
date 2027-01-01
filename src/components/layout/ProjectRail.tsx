@@ -1,7 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionRowData } from "./SessionRowExtras";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { CalendarClock, CircleDot, Cloud, Folder, Home, Layers, Plus, Puzzle, Search } from "@/icons";
+import { CalendarClock, CircleDot, Cloud, Folder, Home, Layers, LayoutList, Plus, Puzzle, Search } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -262,7 +262,7 @@ export function AppDestinations({
   const active = onNavView ? store.view : null;
   const newSession = { id: "new", label: "New session", shortcut: "app.newSession", kbd: true, primary: true, icon: <Plus />, onOpen: onNewSession } satisfies Destination;
   const home = { id: "home", label: "Home", shortcut: "app.home", kbd: true, icon: <Home />, onOpen: onOpenHome } satisfies Destination;
-  const overview = { id: "agents", label: "Overview", shortcut: "app.agentDashboard", kbd: true, icon: <Home />, onOpen: onOpenAgents, ...dashboardStatus(dashboardBuckets) } satisfies Destination;
+  const overview = { id: "agents", label: "Overview", shortcut: "app.agentDashboard", kbd: true, icon: <LayoutList />, onOpen: onOpenAgents, ...dashboardStatus(dashboardBuckets) } satisfies Destination;
   const portfolio: Destination = {
     id: "portfolio",
     label: "Portfolio",
@@ -375,11 +375,11 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
             key={destination.id}
             variant="ghost"
             className={cn(
-              "w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
+              "w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-body font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
               destination.primary
-                ? cn("h-8 rounded-[9px] border-transparent font-medium text-foreground hover:bg-surface-hover", pressed && "bg-selected")
+                ? cn("h-8 rounded-md border-transparent font-medium text-foreground hover:bg-surface-hover", pressed && "bg-selected")
                 : cn(
-                    "h-8 rounded-[9px] border-transparent",
+                    "h-8 rounded-md border-transparent",
                     pressed
                       ? "bg-selected font-medium text-foreground"
                       : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -405,7 +405,7 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                     aria-hidden
                     data-testid={destination.id === "portfolio" ? "portfolio-nav-pill" : undefined}
                     className={cn(
-                      "min-w-4 px-1 text-end text-xs tabular-nums",
+                      "min-w-4 px-1 text-end text-support tabular-nums",
                       destination.badgeTone === "error"
                         ? "text-destructive"
                         : destination.badgeTone === "warning"
@@ -420,7 +420,7 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                     aria-hidden
                     data-testid={destination.id === "cloud" ? "cloud-vms-running-count" : undefined}
                     className={cn(
-                      "min-w-4 px-1 text-end text-xs tabular-nums",
+                      "min-w-4 px-1 text-end text-support tabular-nums",
                       destination.dot?.tone === "warning" ? "text-warning" : destination.dot?.tone === "add" ? "text-muted-foreground" : "text-info",
                     )}
                   >
@@ -456,7 +456,11 @@ function dashboardStatus(buckets: Record<ColumnId, readonly unknown[]>): { statu
 export function ProjectGlyph({ project, size = 16 }: { project: Project; size?: number }) {
   // A repository with no look of its own wears its GitHub picture: the one of
   // the organisation or user that owns it, as GitHub shows it. A plain folder has none.
-  const identity = useGithubIdentity(project.logo || project.icon || project.mascot || project.kind === "folder" ? null : project.path);
+  // Project rows only need `owner/repo` from local git config, never an SSH or `gh` probe.
+  const identity = useGithubIdentity(
+    project.logo || project.icon || project.mascot || project.kind === "folder" ? null : project.path,
+    { localOnly: true },
+  );
   const [unavailable, setUnavailable] = useState<string | null>(null);
   if (project.logo) {
     return <PrivacyImage src={convertFileSrc(project.logo)} alt="" width={size} height={size} className="shrink-0 rounded-sm object-cover" style={{ width: size, height: size }} />;
@@ -546,7 +550,7 @@ export function ProjectAppearance({ project }: { project: Project }) {
           }
           e.stopPropagation();
         }}
-        className="mb-2.5 h-8 w-full rounded-md bg-well px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
+        className="mb-2.5 h-8 w-full rounded-md bg-well px-2 text-body outline-none focus:ring-2 focus:ring-ring/40"
         aria-label="Project name"
       />
       <ProjectIconPicker project={project} />

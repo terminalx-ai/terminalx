@@ -150,7 +150,7 @@ describe("a file dropped on a cloud terminal", () => {
     await waitFor(() => expect(unifiedRequest).toHaveBeenCalledWith("pty.control", { ptyId: "pty1", cols: 100, rows: 30 }));
     expect(legacyCall).not.toHaveBeenCalled();
 
-    const err = await screen.findByText("control_denied");
+    const err = await screen.findByText("You could not take control: it did not go through. Try again.");
     expect(err.className).toContain("text-destructive");
     expect(err.className).not.toContain("text-red-500");
     resetCloudTerminals();

@@ -226,7 +226,7 @@ describe("VisualAnnotatorOverlay (PRO-615)", () => {
 
     fireEvent.click(screen.getByTestId("visual-annotator-stage"), { clientX: 20, clientY: 20 });
     expect(await screen.findByTestId("visual-annotator-style-tweaks")).toBeTruthy();
-    expect(onReadStyles).toHaveBeenCalledWith(".card-box");
+    await waitFor(() => expect(onReadStyles).toHaveBeenCalledWith(".card-box"));
 
     const paddingInput = (await screen.findByTestId("visual-annotator-style-padding")) as HTMLInputElement;
     expect(paddingInput.value).toBe("8px");

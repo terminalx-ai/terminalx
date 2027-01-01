@@ -8,7 +8,7 @@ import { StatusPinwheel } from "./StatusPinwheel";
 export function SignalLine({ signal }: { signal: StatusSignal | null }) {
   if (!signal) return null;
   return (
-    <span className="inline-flex min-w-0 items-center gap-2 text-xs text-muted-foreground" data-testid="status-signal" data-signal={signal.state}>
+    <span className="inline-flex min-w-0 items-center gap-2 text-support text-muted-foreground" data-testid="status-signal" data-signal={signal.state}>
       <StatusPinwheel state={signal.state} decorative />
       <span className="min-w-0 truncate">{signal.label}</span>
     </span>
@@ -20,7 +20,7 @@ export function RowSignal({ signal }: { signal: StatusSignal | null }) {
   if (!signal) return null;
   return (
     <>
-      <span data-row-meta="signal" className="shrink-0 text-2xs text-muted-foreground">{signal.short}</span>
+      <span data-row-meta="signal" className="shrink-0 text-support text-muted-foreground">{signal.short}</span>
       <StatusPinwheel state={signal.state} label={signal.label} />
     </>
   );

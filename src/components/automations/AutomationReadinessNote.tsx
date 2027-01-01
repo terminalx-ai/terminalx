@@ -105,7 +105,7 @@ function Command({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <span className="mt-1.5 flex min-w-0 items-center gap-1.5">
-      <code className="tx-quiet min-w-0 flex-1 truncate rounded-lg px-2 py-1 font-mono text-xs text-foreground">{text}</code>
+      <code className="tx-quiet min-w-0 flex-1 truncate rounded-lg px-2 py-1 font-mono text-code text-foreground">{text}</code>
       <Button
         type="button"
         variant="ghost"
@@ -135,14 +135,14 @@ export function AutomationReadinessNote({ state, place, onAutopilot, onTrust }: 
   const items = (state.report?.items ?? []).filter((item) => item.standing !== "ready");
   if (state.checking && !state.report) {
     return (
-      <p role="status" className="mt-2 flex items-center gap-1.5 text-xs text-faint">
+      <p role="status" className="mt-2 flex items-center gap-1.5 text-support text-faint">
         <ProcessingMark tone="current" decorative className="size-3" /> Checking what {place} has…
       </p>
     );
   }
   if (state.error) {
     return (
-      <p role="note" className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+      <p role="note" className="mt-2 flex flex-wrap items-center gap-1.5 text-support text-muted-foreground">
         Could not check what {place} has: {state.error}
         <Button type="button" variant="ghost" size="xs" onClick={state.check}>Check again</Button>
       </p>
@@ -154,7 +154,7 @@ export function AutomationReadinessNote({ state, place, onAutopilot, onTrust }: 
       aria-label={state.held ? `${place} is not ready` : `About ${place}`}
       data-testid="automation-readiness"
       data-tone={state.held ? "attention" : undefined}
-      className={"tx-notice mt-3 rounded-xl px-3.5 py-3 text-xs"}
+      className={"tx-notice mt-3 rounded-xl px-3.5 py-3 text-body"}
     >
       <div className="flex flex-wrap items-center gap-2">
         {state.held && <CircleAlert aria-hidden className="size-3.5 shrink-0 text-warning" />}

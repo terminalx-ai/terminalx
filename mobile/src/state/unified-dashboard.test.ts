@@ -74,6 +74,8 @@ describe("unified dashboard lane classification", () => {
     expect(classifyHostSessionLane(session).lane).toBe(needsPerson ? "needs_you" : working ? "working" : "done");
     // An agent that asks comes first, whatever the run is at.
     expect(classifyHostSessionLane({ ...session, tabs: [{ id: "t1", harness: "claude", status: "waiting" }] }).lane).toBe("needs_you");
+    // An actively running agent supersedes a stale Needs you pipeline stop.
+    expect(classifyHostSessionLane({ ...session, tabs: [{ id: "t1", harness: "claude", status: "in_progress" }] }).lane).toBe("working");
     // A computer that sends no pipeline: the lane the session's own status gives.
     expect(classifyHostSessionLane({ ...session, pipeline: undefined }).lane).toBe("done");
   });
@@ -357,6 +359,8 @@ describe("buildUnifiedDashboard grouping, filtering, and banners", () => {
           sessions: hostSources[0].sessions,
           features: null,
           lastUpdatedAt: 1000,
+          listed: true,
+          epoch: 1,
           error: null,
           lightweight: false,
         },

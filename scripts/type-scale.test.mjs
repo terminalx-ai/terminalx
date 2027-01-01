@@ -7,12 +7,15 @@ import { nearestTypeToken, runCodemod, transformSource, TYPE_SCALE } from "./cod
 import { findArbitraryTextSizes, lintTypeScale } from "./lint-type-scale.mjs";
 
 describe("PRO-176 shared type scale, codemod and lint rule", () => {
-  it("defines tokens from 3xs to 5xl with line-height, tracking and 450 weight in CSS", () => {
+  it("defines tokens from 2xs to 5xl with line-height and tracking in CSS", () => {
     const typeScaleCss = readFileSync(new URL("../src/styles/typeScale.css", import.meta.url), "utf8");
     const appCss = readFileSync(new URL("../src/styles/app.css", import.meta.url), "utf8");
 
-    expect(typeScaleCss).toContain("--font-weight-book: 450;");
-    expect(appCss).toContain("--font-weight-book: var(--font-weight-book);");
+    for (const role of ["title", "heading", "body", "prose", "support", "code", "dense"]) {
+      expect(typeScaleCss).toContain(`--type-${role}: max(0.75rem,`);
+      expect(appCss).toContain(`--text-${role}--font-weight: var(--type-${role}-weight);`);
+    }
+    expect(findArbitraryTextSizes("text-3xs leading-[19px]")).toHaveLength(2);
 
     for (const { token } of TYPE_SCALE) {
       expect(typeScaleCss, `--type-${token}`).toContain(`--type-${token}:`);
@@ -23,12 +26,10 @@ describe("PRO-176 shared type scale, codemod and lint rule", () => {
   });
 
   it("maps arbitrary pixel text sizes to the nearest type scale token", () => {
-    expect(nearestTypeToken(9)).toEqual({ token: "3xs", targetPx: 9, diff: 0 });
-    expect(nearestTypeToken(10)).toEqual({ token: "2xs", targetPx: 10.5, diff: 0.5 });
-    expect(nearestTypeToken(11)).toEqual({ token: "2xs", targetPx: 10.5, diff: 0.5 });
-    expect(nearestTypeToken(12)).toEqual({ token: "xs", targetPx: 12, diff: 0 });
-    expect(nearestTypeToken(12.5)).toEqual({ token: "xs", targetPx: 12, diff: 0.5 });
-    expect(nearestTypeToken(13)).toEqual({ token: "xs", targetPx: 12, diff: 1 });
+    for (const px of [9, 10, 11, 12, 12.5]) {
+      expect(nearestTypeToken(px)).toEqual({ token: "2xs", targetPx: 12, diff: Math.abs(12 - px) });
+    }
+    expect(nearestTypeToken(13)).toEqual({ token: "xs", targetPx: 13, diff: 0 });
     expect(nearestTypeToken(14)).toEqual({ token: "sm", targetPx: 14, diff: 0 });
     expect(nearestTypeToken(15)).toEqual({ token: "sm", targetPx: 14, diff: 1 });
     expect(nearestTypeToken(16)).toEqual({ token: "base", targetPx: 16, diff: 0 });
@@ -58,7 +59,7 @@ describe("PRO-176 shared type scale, codemod and lint rule", () => {
       const before = lintTypeScale([dir]);
       expect(before.filesScanned).toBe(1);
       expect(before.violations).toHaveLength(2);
-      expect(before.violations[0]).toMatchObject({ match: "text-[11.5px]", suggestion: "text-xs" });
+      expect(before.violations[0]).toMatchObject({ match: "text-[11.5px]", suggestion: "text-2xs" });
 
       const codemodResult = runCodemod({ roots: [dir], dryRun: false });
       expect(codemodResult.filesChanged).toBe(1);

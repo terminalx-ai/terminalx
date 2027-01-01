@@ -146,7 +146,7 @@ use crate::events::*;
 use crate::recovery::{self, RecoveryKind};
 use crate::session_recovery::cut_off;
 use crate::session_recovery::owner::TurnOwner;
-use crate::harness::host::{Host, LiveChild, Sink, SpawnSpec};
+use crate::harness::host::{Awaited, Host, LiveChild, Sink, SpawnSpec};
 use crate::harness::settings::{self, Apply, Setting, Settings, Signal};
 use crate::harness::{acp, claude, codex, opencode, tui, Action, CliKind, HarnessId};
 use crate::hooks::{HookFrame, HookReply, Origin};
@@ -210,6 +210,18 @@ pub struct EventsTailPage {
     /// older runtime sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<LiveText>,
+    /// The newest page only: the held follow-ups. The change that says so can
+    /// be older than the page. An older runtime sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<HeldSnapshot>,
+}
+
+/// A tab's held follow-ups after its event `seq`: a later change is an event with a higher one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldSnapshot {
+    pub seq: u64,
+    pub held: held::Queue,
 }
 
 /// Select a contiguous newest-first suffix of events (strictly before `before` when set)
@@ -281,7 +293,7 @@ pub fn select_events_tail(
     }
     events.reverse();
     let oldest_seq = events.first().map(|event| event.seq);
-    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None })
+    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None, held: None })
 }
 
 /// Skip a JSON string starting at the opening `"` byte. Returns false if unterminated.
@@ -572,9 +584,16 @@ fn line_clears_timeout_recovery(line: &[u8]) -> bool {
 /// lines (`tool_call_completed`, `assistant_text`, `reasoning`, etc.).
 fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
     use std::io::BufRead;
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, Vec::new())),
+    let (opened, unsaved) = store::unsaved::with(path, || {
+        let file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok::<_, std::io::Error>((file, len))
+    });
+    let mut unsaved = unsaved.into_iter();
+    let file: Box<dyn std::io::Read> = match opened {
+        // Kept entries that are written meanwhile are not read twice.
+        Ok((file, len)) => Box::new(std::io::Read::take(file, if unsaved.len() == 0 { u64::MAX } else { len })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Box::new(std::io::empty()),
         Err(error) => return Err(error.into()),
     };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
@@ -589,7 +608,8 @@ fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
         buf.clear();
         let n = reader.read_until(b'\n', &mut buf)?;
         if n == 0 {
-            break;
+            let Some(line) = unsaved.next() else { break };
+            buf.extend_from_slice(line.as_bytes());
         }
         let line = buf.trim_ascii();
         if line.is_empty() {
@@ -712,6 +732,10 @@ fn read_line_seq_at(file: &mut std::fs::File, start: u64, len: u64) -> std::io::
 /// shortly after the first line with `seq >= before`, so `TailLines::open_at_offset`
 /// starts right next to the requested page instead of scanning from EOF.
 pub(crate) fn find_before_offset(path: &Path, before: u64) -> std::io::Result<Option<u64>> {
+    // What waits to be saved may be written behind this place before the page is read, which would leave it out.
+    if store::unsaved::waiting(path).is_some() {
+        return Ok(None);
+    }
     const MIN_BINARY_SEARCH_BYTES: u64 = 128 * 1024;
     const WINDOW_BYTES: u64 = 64 * 1024;
     let mut file = std::fs::File::open(path)?;
@@ -846,31 +870,38 @@ fn read_forward_page_from_disk(
 ) -> Result<EventsForwardPage> {
     use std::io::{BufRead, Seek, SeekFrom};
     let start_offset = match since {
-        Some(cursor) => match find_after_offset(path, cursor) {
-            Ok(offset) => offset.unwrap_or(0),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
-            }
-            Err(_) => 0,
-        },
+        // Also where there is no file: all there is may wait to be saved.
+        Some(cursor) => find_after_offset(path, cursor).ok().flatten().unwrap_or(0),
         None => 0,
     };
-    let mut file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
-        }
+    let (opened, unsaved) = store::unsaved::with(path, || {
+        let file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok::<_, std::io::Error>((file, len))
+    });
+    let (file, len) = match opened {
+        Ok((file, len)) => (Some(file), len),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, 0),
         Err(error) => return Err(error.into()),
     };
-    let len = file.metadata()?.len();
-    if start_offset >= len {
+    // What waits to be saved comes behind the end of the file.
+    let mut unsaved = unsaved.into_iter();
+    if start_offset >= len && unsaved.len() == 0 {
         return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
     }
-    if start_offset > 0 {
-        file.seek(SeekFrom::Start(start_offset))?;
-    }
+    let file: Box<dyn std::io::Read> = match file {
+        Some(mut file) => {
+            if start_offset > 0 {
+                file.seek(SeekFrom::Start(start_offset))?;
+            }
+            Box::new(file)
+        }
+        None => Box::new(std::io::empty()),
+    };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
-    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+    // Kept entries that are written meanwhile are not read twice.
+    let limit = if unsaved.len() == 0 { u64::MAX } else { len.saturating_sub(start_offset) };
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, std::io::Read::take(file, limit));
     let mut buf = Vec::with_capacity(4096);
     let mut events = Vec::new();
     let mut has_more = false;
@@ -880,7 +911,8 @@ fn read_forward_page_from_disk(
         buf.clear();
         let n = reader.read_until(b'\n', &mut buf)?;
         if n == 0 {
-            break;
+            let Some(line) = unsaved.next() else { break };
+            buf.extend_from_slice(line.as_bytes());
         }
         let trimmed = buf.trim_ascii();
         if trimmed.is_empty() {
@@ -922,6 +954,65 @@ fn read_forward_page_from_disk(
     Ok(EventsForwardPage { events, has_more })
 }
 
+fn read_tail_count_from_disk(
+    path: &Path,
+    since: Option<u64>,
+    count: usize,
+) -> Result<Vec<AgentEvent>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut lines = match crate::summaries::TailLines::open_unbounded(path) {
+        Ok(lines) => lines,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
+    let mut events = Vec::with_capacity(count.min(256));
+    let mut last_seq: Option<u64> = None;
+    let mut monotonic: Option<bool> = None;
+    let check_monotonic = |last: u64, cached: &mut Option<bool>| -> bool {
+        *cached.get_or_insert_with(|| {
+            let Ok(mut file) = std::fs::File::open(path) else { return false };
+            let Ok(len) = file.metadata().map(|m| m.len()) else { return false };
+            matches!(read_line_seq_at(&mut file, 0, len), Ok(Some((_, _, first))) if first <= last)
+        })
+    };
+    while let Some(line) = lines.next_line()? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if monotonic == Some(false) {
+            if let Some(cursor) = since {
+                if fast_scan_event_header(line.as_bytes()).0.is_some_and(|seq| seq <= cursor) {
+                    continue;
+                }
+            }
+        }
+        let mut event = match serde_json::from_str::<AgentEvent>(&line) {
+            Ok(event) => event,
+            Err(error) => {
+                log::warn!("skipping unreadable log line in {name}: {error}");
+                continue;
+            }
+        };
+        let newest = *last_seq.get_or_insert(event.seq);
+        if since.is_some_and(|cursor| event.seq <= cursor) {
+            if check_monotonic(newest, &mut monotonic) {
+                break;
+            }
+            continue;
+        }
+        recovery::sanitize(&mut event.payload);
+        events.push(event);
+        if events.len() >= count {
+            break;
+        }
+    }
+    events.reverse();
+    Ok(events)
+}
+
 fn read_tail_page_from_disk(
     path: &Path,
     before: Option<u64>,
@@ -941,6 +1032,7 @@ fn read_tail_page_from_disk(
                     oldest_seq: None,
                     leading_conversation: None,
                     live: None,
+                    held: None,
                 });
             }
             Err(_) => None,
@@ -960,6 +1052,7 @@ fn read_tail_page_from_disk(
                 oldest_seq: None,
                 leading_conversation: None,
                 live: None,
+                held: None,
             });
         }
         Err(error) => return Err(error.into()),
@@ -1038,7 +1131,7 @@ fn read_tail_page_from_disk(
     }
     events.reverse();
     let oldest_seq = events.first().map(|event| event.seq);
-    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None })
+    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None, held: None })
 }
 
 #[cfg(test)]
@@ -1288,6 +1381,40 @@ mod events_tail_tests {
         assert_eq!(collected, expected_seqs);
     }
 
+    /// Entries that wait to be saved are part of the chat for everybody who reads it, in pages too.
+    #[test]
+    fn pages_and_the_count_go_on_behind_the_disk_with_what_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        // One that is read from its start, and one long enough to be searched.
+        for turns in [2u64, 100] {
+            let path = dir.path().join(format!("kept-{turns}.jsonl"));
+            let pad = "b".repeat(2048);
+            let line = |seq: u64| serde_json::to_string(&if seq % 2 == 1 { user_event(seq, "turn") } else { text_event(seq, &pad) }).unwrap();
+            let last = turns * 2;
+            for seq in 1..=last {
+                store::append_line(&path, &line(seq)).unwrap();
+            }
+            for seq in last + 1..=last + 4 {
+                store::unsaved::keep(&path, &line(seq), true);
+            }
+            let seqs = |events: Vec<AgentEvent>| events.iter().map(|event| event.seq).collect::<Vec<_>>();
+            let after = |since: u64| seqs(read_forward_page_from_disk(&path, Some(since), None, 512 * 1024).unwrap().events);
+            assert_eq!(after(last - 1), (last..=last + 4).collect::<Vec<_>>());
+            assert_eq!(after(last), (last + 1..=last + 4).collect::<Vec<_>>());
+            assert_eq!(after(last + 3), [last + 4]);
+            assert!(after(last + 4).is_empty());
+            let before = |cursor: Option<u64>| {
+                let page = read_tail_page_from_disk(&path, cursor, 2, 1024 * 1024, None, false, false).unwrap();
+                assert!(page.has_more_older || turns == 2);
+                seqs(page.events)
+            };
+            assert_eq!(before(None), [last + 1, last + 2, last + 3, last + 4]);
+            assert_eq!(before(Some(last + 3)), [last - 1, last, last + 1, last + 2]);
+            assert_eq!(before(Some(last + 1)), [last - 3, last - 2, last - 1, last]);
+            assert_eq!(scan_reconciliation_events(&path).unwrap().0, last + 4);
+        }
+    }
+
     #[test]
     fn find_after_offset_and_read_forward_page_paginate_large_log_without_gaps_or_duplicates() {
         let dir = tempfile::tempdir().unwrap();
@@ -1338,6 +1465,76 @@ mod events_tail_tests {
         }
         assert!(pages >= 4, "expected multiple forward pages across the large log, got {pages}");
         assert_eq!(collected, expected_seqs);
+    }
+
+    #[test]
+    fn what_a_chat_gets_while_its_log_cannot_be_written_is_there_after_a_restart() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("unsaved-checkout");
+        std::fs::create_dir(&cwd).unwrap();
+        let session: index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "s-unsaved", "projectPath": cwd, "cwd": cwd, "title": "Unsaved", "created": "now", "modified": "now",
+            "tabs": [{ "id": "t", "harness": "antigravity", "model": "", "created": "now" }]
+        }))
+        .unwrap();
+        index::save(std::slice::from_ref(&session)).unwrap();
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sink = Arc::new(crate::sink::BroadcastSink::new(64));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = told.clone();
+        sink.listen("agent_event", Box::new(move |raw| {
+            let event: Value = serde_json::from_str(raw).unwrap();
+            if event["payload"]["delta"] == "unsaved" {
+                heard.lock().unwrap().push(event["payload"]["waiting"] == true);
+            }
+        }));
+        let until = |what: &str, done: &dyn Fn(&[bool]) -> bool| {
+            let began = Instant::now();
+            while !done(&told.lock().unwrap()) {
+                assert!(began.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let start = || SessionManager::new(
+            sink.clone(),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(pty::Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let manager = start();
+        let say = |manager: &SessionManager, text: &str| manager.publish_external("s-unsaved", "t", Payload::Status { text: text.into(), handoff: None }).unwrap().seq;
+        let said = |manager: &SessionManager| {
+            let texts = |events: Vec<AgentEvent>| events.into_iter().filter_map(|event| match event.payload { Payload::Status { text, .. } => Some((event.seq, text)), _ => None }).collect::<Vec<_>>();
+            let all = texts(manager.load_events("s-unsaved", "t").unwrap());
+            assert_eq!(texts(manager.load_events_tail("s-unsaved", "t", None, Some(5), true).unwrap().events), all);
+            all
+        };
+        let first = say(&manager, "one");
+        let log = store::log_path("s-unsaved", "t").unwrap();
+        let aside = log.with_extension("aside");
+        std::fs::rename(&log, &aside).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        let second = say(&manager, "two");
+        let third = say(&manager, "three");
+        until("the windows are told, and again for one that comes later", &|told| told.len() > 2 && told.iter().all(|waits| *waits));
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&aside, &log).unwrap();
+        assert!(first < second && second < third);
+        let all = vec![(first, "one".to_string()), (second, "two".into()), (third, "three".into())];
+        assert_eq!(said(&manager), all, "shown before it is saved");
+        // An orderly end saves it.
+        manager.kill_all();
+        let on_disk = std::fs::read_to_string(&log).unwrap();
+        assert!(on_disk.contains("two") && on_disk.contains("three"), "{on_disk}");
+        until("and once when all is saved", &|told| told.last() == Some(&false));
+        assert_eq!(told.lock().unwrap().iter().filter(|waits| !**waits).count(), 1);
+        drop(manager);
+        let again = start();
+        assert_eq!(said(&again), all);
+        assert_eq!(say(&again, "four"), third + 1);
     }
 
     #[test]
@@ -2220,6 +2417,8 @@ fn same_words(a: &str, b: &str) -> bool {
 /// How long a composer prompt waits for its echo once no turn is running.
 /// Longer than the ready wait, so a slow start is not mistaken for a miss.
 const COMPOSER_ECHO_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+/// How often a chat that waits to be saved is said to be so again.
+const UNSAVED_AGAIN: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 60 } else { 10_000 });
 /// How long a queued prompt waits once the turn it was queued behind is
 /// over. A CLI that held it that long takes it at once, so this is short: a
 /// queue the CLI discarded must not go on swallowing the same words typed
@@ -3117,6 +3316,8 @@ pub struct TabRuntime {
     /// fencing in-flight foreground startups, prewarms, and queued dispatches even
     /// after `stop_with` finishes and resets `rt.stopping = false`.
     stop_rev: u64,
+    /// How often somebody asked for a stop, which the stop of the tab's own restart or change of account is not.
+    stops_asked: u64,
     /// Monotonic token matching the active `StructuredStdio` callback closure.
     /// Cleared on Stop / grant retirement and rotated on replacement launches so
     /// late asynchronous callbacks from retired drivers are dropped under `rt` lock.
@@ -3194,7 +3395,13 @@ pub struct TabRuntime {
     route_unsettled_told: bool,
     pub stopping: bool,
     pub stop_in_flight: bool,
-    pub stopping_pid: Option<u32>,
+    /// The process a Stop ends, kept until its exit is confirmed, also over a
+    /// Stop that could not.
+    stopping_process: Option<Awaited>,
+    /// The same one where it is a headless agent's: only through this may it
+    /// be ended, since of a process that is merely waited for nobody knows
+    /// whether it was the agent's.
+    stopping_child: Option<Arc<LiveChild>>,
     /// What the app's Claude CLI in this tab started that it is still waiting
     /// on (a background command, a monitor, a wakeup, a cron job), read from
     /// its transcript when an idle stop is weighed (#696). `None` for any
@@ -3208,6 +3415,9 @@ pub struct TabRuntime {
     structured_active_subagents: HashSet<String>,
     /// Calls allowed to update the background task list, consumed by their result.
     structured_task_calls: HashMap<String, StructuredTaskCall>,
+    /// Tool call ids already registered or finished for structured background
+    /// tracking so duplicate `ToolUse` frames cannot re-insert stale tasks.
+    structured_seen_bg_calls: HashSet<String>,
     /// The transcript the tab's last CLI was writing, and how far it had been
     /// read when that CLI was let go of: where to read on from if a CLI is
     /// started on the same conversation by hand (#437).
@@ -3225,6 +3435,8 @@ pub struct TabRuntime {
     /// could not append it to disk, so multi-page forward replays still deliver
     /// it on the final page until a subsequent `save_held` persists cleanly.
     pub(crate) unsaved_held_event: Option<AgentEvent>,
+    /// Somebody tells the windows for as long as entries of this chat wait to be saved ([`SessionManager::tell_unsaved`]).
+    pub(crate) unsaved_told: bool,
     pub log_path: std::path::PathBuf,
     /// Back-reference so work finished off-thread (an HTTP reply) can re-enter.
     pub me: std::sync::Weak<Mutex<TabRuntime>>,
@@ -3279,6 +3491,11 @@ impl PtyCompletion {
 }
 
 impl TabRuntime {
+    /// The process of its headless agent, or the one a Stop still waits for.
+    fn process(&self) -> Option<Awaited> {
+        self.child_pid.and_then(Awaited::of).or_else(|| self.stopping_process.clone())
+    }
+
     /// A prompt sent now would be queued behind the open turn (and so take
     /// no baseline). A slash command's turn that saw no work is not one.
     fn turn_open_for_prompts(&self) -> bool {
@@ -3468,6 +3685,9 @@ pub fn idle_orphaned_tabs() {
 ///
 /// Nor does a chat that needed a person go quiet: it is returned, and still says that it waits until
 /// [`SessionManager::settle_left_waiting`] has looked at what it waited for.
+///
+/// What a tab was doing is forgotten here, so a session set aside until it
+/// needs the person comes back now: its question went with its agent.
 pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, String)>, panes: &std::collections::HashSet<String>) -> Vec<(String, String)> {
     // Before the index is held: this asks other stores.
     let waiting: std::collections::HashSet<(String, String)> = index::load().unwrap_or_default().iter()
@@ -3477,15 +3697,17 @@ pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, Strin
         .filter(|tab| !tabs.contains(tab))
         .collect();
     let saved = index::update(|sessions| {
+        let mut cut_off = Vec::new();
         for s in sessions.iter_mut() {
             for t in s.tabs.iter_mut() {
                 let key = (s.id.clone(), t.id.clone());
                 if !tabs.contains(&key) {
                     // Its timer ended with the runtime.
                     t.set_goes_on_at(None);
-                    if matches!(t.status, TabStatus::InProgress | TabStatus::Waiting) && !waiting.contains(&key) {
+                    if matches!(t.status, TabStatus::InProgress | TabStatus::Waiting) {
+                        cut_off.push(s.id.clone());
                         // A failed turn nobody has looked at is still news.
-                        t.status = if t.turn_failed() { TabStatus::Completed } else { TabStatus::Idle };
+                        if !waiting.contains(&key) { t.status = if t.turn_failed() { TabStatus::Completed } else { TabStatus::Idle }; }
                     }
                 }
                 // Nor does any pane.
@@ -3494,6 +3716,7 @@ pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, Strin
                 }
             }
         }
+        for id in cut_off { index::bring_back(sessions, &id); }
         Ok(())
     });
     if let Err(error) = saved { log::warn!("put the chats the last runtime left right: {error:#}"); }
@@ -3573,8 +3796,8 @@ pub struct SessionManager {
     shutting_down: Arc<std::sync::atomic::AtomicBool>,
     /// Only callers hold this sender; its last drop wakes and ends the watcher.
     watcher_lifetime: Option<std::sync::mpsc::Sender<()>>,
-    stop_pids: Arc<Mutex<Vec<u32>>>,
-    session_stop_pids: Arc<Mutex<HashMap<String, Vec<u32>>>>,
+    stop_pids: Arc<Mutex<Vec<Awaited>>>,
+    session_stop_pids: Arc<Mutex<HashMap<String, Vec<Awaited>>>>,
     /// Exact detached launches survive a failed Stop; retry never resolves a
     /// pane name again and accidentally targets its replacement.
     stopping_ptys: Arc<Mutex<HashMap<String, Vec<pty::StoppingPane>>>>,
@@ -4002,6 +4225,8 @@ impl Drop for Ticket {
 
 /// How long a restart waits for the outgoing CLI to let go of its conversation.
 const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+/// How long [`SessionManager::restart_with_approvals`] waits to see that the agent it started took them.
+const APPROVALS_TAKEN_WITHIN: Duration = Duration::from_secs(10);
 /// How long a stop waits, from its signal, for the agent's exit to be
 /// confirmed: what a tab's close tells the reader it waited (PRO-291).
 const STOP_CONFIRM_WAIT: Duration = Duration::from_secs(recovery::CLOSE_WAIT_SECS);
@@ -4036,6 +4261,21 @@ fn pending_memory() -> std::time::Duration {
         }
     }
     PENDING_MEMORY
+}
+
+/// The answer to a structured request, whether it allows, and the word its card keeps. Words typed with a denial go
+/// with it: on a plan they are the changes asked for.
+fn structured_decision(tool: &str, option_id: &str, message: Option<&str>) -> (crate::structured_chat::provider::StructuredDecision, bool, String) {
+    use crate::structured_chat::provider::StructuredDecision;
+    match option_id {
+        "allow_session" | "allow_always" => (StructuredDecision::AllowSession, true, "Allowed for this session".into()),
+        "allow" | "allow_once" => (StructuredDecision::AllowOnce, true, "Allowed".into()),
+        _ => {
+            let message = message.map(str::trim).filter(|words| !words.is_empty()).map(String::from);
+            let label = if message.is_some() && tool == "ExitPlanMode" { "Requested changes" } else { "Denied" };
+            (StructuredDecision::Deny { message }, false, label.into())
+        }
+    }
 }
 
 /// What a terminal shows in place of an empty input box, for a person who has
@@ -4966,12 +5206,11 @@ impl SessionManager {
             inherited.sort();
             inherited.dedup();
         }
-        let _ = index::update_tab(session_id, tab_id, |t| {
+        index::keep_tab_change(session_id, tab_id, "fork", move |t| {
             t.fork_from = None;
             if !inherited.is_empty() {
                 t.unknown.insert("forkInheritedUuids".into(), serde_json::json!(inherited));
             }
-            Ok(())
         });
     }
 
@@ -5315,10 +5554,7 @@ impl SessionManager {
                     None,
                 );
             }
-            let _ = index::update_tab(&session_id, &tab_id, |t| {
-                t.fork_from = None;
-                Ok(())
-            });
+            index::keep_tab_change(&session_id, &tab_id, "fork lost", |t| t.fork_from = None);
         }
 
         // Propagate explicit env removals into `StructuredSessionConfig::env` via
@@ -5498,6 +5734,9 @@ impl SessionManager {
         }
         if let StructuredEvent::BackgroundTask { task_id, tool_use_id, running, label, output_file } = event {
             let mut rt = rt_arc.lock().unwrap();
+            if let Some(id) = tool_use_id {
+                rt.structured_seen_bg_calls.insert(id.clone());
+            }
             let provisional = tool_use_id.as_ref().and_then(|id| rt.structured_bg_tasks.remove(id));
             if *running {
                 let task = rt.structured_bg_tasks.entry(task_id.clone()).or_insert_with(|| {
@@ -5565,10 +5804,7 @@ impl SessionManager {
                     .as_deref()
                     != Some(psid.as_str());
                 if needs_index_update {
-                    let _ = index::update_tab(session_id, tab_id, |t| {
-                        t.provider_session_id = Some(psid.clone());
-                        Ok(())
-                    });
+                    index::save_conversation(session_id, tab_id, psid, false);
                 }
                 Self::clear_fork_from_if_materialized(session_id, tab_id);
             }
@@ -5640,6 +5876,7 @@ impl SessionManager {
         let mut ended_on: Option<(RecoveryKind, crate::recovery_log::Source)> = None;
         let mut claim_queued = false;
         let mut reopened_turn = false;
+        let mut settled_status = TabStatus::Completed;
         let retire_signed_out = {
             let mut rt = rt_arc.lock().unwrap();
             // Re-validate active structured callback token and open request status
@@ -5733,7 +5970,7 @@ impl SessionManager {
                     rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Launch { label: label.clone(), command, full_command: full_command.clone(), explicit });
                 }
                 let mut bg_changed = false;
-                if provisional {
+                if provisional && rt.structured_seen_bg_calls.insert(call_id.clone()) {
                     let kind = if name == "Monitor" { "a monitor" } else if name == "Bash" { "a background command" } else { "a background task" };
                     rt.structured_bg_tasks.insert(
                         call_id.clone(),
@@ -5764,6 +6001,7 @@ impl SessionManager {
                 }
             }
             if let StructuredEvent::ToolResult { call_id, output, is_error, exit_code } = event {
+                rt.structured_seen_bg_calls.insert(call_id.clone());
                 let call = rt.structured_task_calls.remove(call_id);
                 let mut bg_changed = false;
                 if *is_error {
@@ -5966,15 +6204,31 @@ impl SessionManager {
                     rt.structured_task_calls.clear();
                     self.clear_structured_accumulated_text(session_id, tab_id);
                     // Independent children can keep working after the parent responds.
-                    if !matches!(turn_done_parts, Some((TurnStatus::Ok, ..))) {
+                    if !matches!(turn_done_parts, Some((TurnStatus::Ok, ..))) && !rt.structured_active_subagents.is_empty() {
                         rt.structured_active_subagents.clear();
+                        self.row_prs.clear_background(&rt.key());
                     }
                     self.clear_asks_cancelling_mcp_questions(&mut rt);
+                    // Match CLI/ACP turn-end status transitions: an aborted turn
+                    // settles to Idle, and an idle/read tab whose provider exits
+                    // with no open turn must not flip back to Completed (unread).
+                    settled_status = match turn_done_parts.as_ref().map(|(status, ..)| *status) {
+                        Some(TurnStatus::Ok) if !refused => TabStatus::Completed,
+                        _ if rt.recovery.is_some_and(|kind| !kind.is_guess() && kind != RecoveryKind::Failed) => TabStatus::Waiting,
+                        Some(TurnStatus::Aborted) => TabStatus::Idle,
+                        _ if matches!(event, StructuredEvent::ProviderExited { .. })
+                            && !turn_was_open
+                            && rt.status == TabStatus::Idle =>
+                        {
+                            TabStatus::Idle
+                        }
+                        _ => TabStatus::Completed,
+                    };
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
                         claim_queued = true;
                     } else {
                         if !late_exit || !matches!(rt.status, TabStatus::Idle | TabStatus::Completed) {
-                            self.settle_structured_end(&mut rt, ended_on, turn_was_open);
+                            self.settle_structured_end(&mut rt, ended_on, turn_was_open, settled_status);
                         }
                         if turn_was_open {
                             if let Some((status, final_text, detail)) = turn_done_parts {
@@ -5984,6 +6238,8 @@ impl SessionManager {
                                     || (status == TurnStatus::Aborted && rt.held_queue.next.is_some())
                                 {
                                     self.schedule_held(&rt);
+                                } else {
+                                    self.limit_timer_changed(session_id, tab_id);
                                 }
                                 automation_turn_done = Some((status, final_text, detail, turn_generation));
                             }
@@ -6006,7 +6262,7 @@ impl SessionManager {
                 // Withdrawn meanwhile: the turn's end still settles the tab.
                 if next_queued.is_none() {
                     rt.asker.turn = false;
-                    self.settle_structured_end(&mut rt, ended_on, true);
+                    self.settle_structured_end(&mut rt, ended_on, true, settled_status);
                 }
             } else if matches!(event, StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. } | StructuredEvent::ProviderExited { .. }) && !rt.turn_open {
                 rt.asker.turn = false;
@@ -6083,12 +6339,13 @@ impl SessionManager {
     /// leaves its warning and waits for the reader, or for its timer. A general
     /// failure is an end, told as failed. An agent that exits after its turn
     /// (`turn_was_open` is false) ends nothing: the warning of that turn stands,
-    /// and so does its timer, which the lists go by.
-    fn settle_structured_end(&self, rt: &mut TabRuntime, ended_on: Option<(RecoveryKind, crate::recovery_log::Source)>, turn_was_open: bool) {
+    /// and so does its timer, which the lists go by. `status` is that of an end
+    /// without a warning.
+    fn settle_structured_end(&self, rt: &mut TabRuntime, ended_on: Option<(RecoveryKind, crate::recovery_log::Source)>, turn_was_open: bool, status: TabStatus) {
         match ended_on {
             Some((kind, source)) => self.needs_recovery(rt, kind, source),
             None if !turn_was_open && rt.recovery.is_some_and(|kind| !kind.is_guess()) => {}
-            None => self.set_status(rt, TabStatus::Completed),
+            None => self.set_status(rt, status),
         }
     }
 
@@ -6111,14 +6368,8 @@ impl SessionManager {
         if !queued_next {
             rt.engine = Engine::None;
         }
-        rt.structured_bg_tasks.clear();
-        rt.structured_task_calls.clear();
+        self.clear_structured_background_state(rt);
         self.clear_structured_accumulated_text(&rt.session_id, &rt.tab_id);
-        if !rt.last_background_tasks.is_empty() {
-            rt.last_background_tasks.clear();
-            self.row_prs.clear_background(&rt.key());
-            self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
-        }
         true
     }
 
@@ -6183,12 +6434,7 @@ impl SessionManager {
                 {
                     Ok(Some(info)) => {
                         if let Some(minted) = minted_provider_session_id.as_ref() {
-                            let _ = index::update_tab(&entry.id, &tab.id, |t| {
-                                if t.provider_session_id.is_none() {
-                                    t.provider_session_id = Some(minted.clone());
-                                }
-                                Ok(())
-                            });
+                            index::save_conversation(&entry.id, &tab.id, minted, true);
                         }
                         let mut latest_provider_session_id = None;
                         if let Ok(latest_session) = index::get(&entry.id) {
@@ -6348,12 +6594,7 @@ impl SessionManager {
             {
                 Ok(info) => {
                     if let Some(minted) = minted_provider_session_id.as_ref() {
-                        let _ = index::update_tab(&session_id, &tab_id, |t| {
-                            if t.provider_session_id.is_none() {
-                                t.provider_session_id = Some(minted.clone());
-                            }
-                            Ok(())
-                        });
+                        index::save_conversation(&session_id, &tab_id, minted, true);
                     }
                     info
                 }
@@ -6463,10 +6704,11 @@ impl SessionManager {
             });
         }
 
-        // If the previous turn stalled and raised `RecoveryKind::Timeout`, let a
-        // fresh user prompt ("continue") clear the stale recovery banner and
-        // dispatch immediately instead of sitting queued behind the timed-out turn.
-        if !needs_start && rt.turn_open && rt.recovery == Some(RecoveryKind::Timeout) {
+        // If the previous turn stalled or entered recovery without an open
+        // permission ask, let a fresh user prompt ("continue") clear the stale
+        // recovery banner and dispatch immediately instead of sitting queued
+        // behind the broken turn and keeping TabStatus::Waiting.
+        if !needs_start && rt.turn_open && rt.recovery.is_some() && rt.pending.is_empty() {
             rt.stalled_at = None;
             rt.recovery = None;
             self.recovery_cleared(&mut rt, "user_continued");
@@ -6491,11 +6733,9 @@ impl SessionManager {
         // surfaces mid-turn waiting state instead of tearing the turn in two.
         let steered_in_turn = steering_mid_turn && !answering_synthetic_tool_ask;
 
-        // If the driver restarted while a synthetic `tool-ask:` card was open
-        // and the user replies directly in chat, clear the stale card now.
-        // When steering an already-live driver, drop the synthetic entry from
-        // `rt.pending` immediately so row status moves from Needs attention to
-        // Running at once while the driver emits `RuntimeRequestResolved`.
+        // If the driver restarted while any ask was open (synthetic or from the
+        // dead previous process), clear those stale asks so row status never
+        // stays stuck on Needs approval / Needs you once the new turn starts.
         if answering_synthetic_tool_ask {
             if needs_start {
                 let stale_ids: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
@@ -6515,6 +6755,8 @@ impl SessionManager {
             } else if steering_mid_turn {
                 rt.pending.clear();
             }
+        } else if needs_start && !rt.pending.is_empty() {
+            self.clear_asks_cancelling_mcp_questions(&mut rt);
         }
 
         if !needs_start && rt.turn_open && !steering_mid_turn {
@@ -6649,22 +6891,7 @@ impl SessionManager {
                 let _ = tx.send(Err(err.to_string()));
             }
             let mut rt = rt_arc.lock().unwrap();
-            if !steering_mid_turn {
-                rt.turn_open = false;
-                self.set_status(&mut rt, TabStatus::Idle);
-            }
-            if steered_in_turn {
-                rt.suppress_unarchive = require_live_portfolio_manager;
-                self.publish(
-                    &mut rt,
-                    Payload::PromptWithdrawn {
-                        prompt_seq: events[0].seq,
-                        unconfirmed: false,
-                    },
-                    None,
-                );
-                rt.suppress_unarchive = false;
-            }
+            self.structured_prompt_undelivered(&mut rt, events[0].seq, steering_mid_turn, require_live_portfolio_manager);
             if require_live_portfolio_manager {
                 self.cancel_shared_prompt(&mut rt, events[0].seq);
                 return Err(anyhow::Error::new(PortfolioRefusal(err.to_string())));
@@ -6680,6 +6907,26 @@ impl SessionManager {
             events,
             in_input: false,
         })
+    }
+
+    /// The structured agent did not take the message at `seq`. The turn it was
+    /// to start is over, and the chat says that it was not sent: its sender
+    /// has the text back, so it must not stand there as sent.
+    fn structured_prompt_undelivered(&self, rt: &mut TabRuntime, seq: u64, steering_mid_turn: bool, suppress_unarchive: bool) {
+        if !steering_mid_turn {
+            rt.turn_open = false;
+            self.set_status(rt, TabStatus::Idle);
+        }
+        rt.suppress_unarchive = suppress_unarchive;
+        self.publish(rt, Payload::PromptWithdrawn { prompt_seq: seq, unconfirmed: false }, None);
+        // A held follow-up stays in the queue and is sent from there: the
+        // message points to it, or the chat would offer to send it as well.
+        let sending = rt.held_queue.sending.clone();
+        let held = rt.held_queue.items.iter_mut().find(|item| sending.as_deref() == Some(item.id.as_str()));
+        if let Some(earlier) = held.and_then(|item| item.replaces.replace(seq)) {
+            self.publish(rt, Payload::PromptJoined { prompt_seq: earlier, into_seq: seq }, None);
+        }
+        rt.suppress_unarchive = false;
     }
 
     /// Returns true when the only pending runtime request(s) on a tab are
@@ -6744,10 +6991,7 @@ impl SessionManager {
                 || crate::structured_chat::vendor_cloud::is_vendor_cloud_harness(&tab.harness))
         {
             tab.transport = index::AgentTransport::StructuredStdio;
-            let _ = index::update_tab(session_id, tab_id, |t| {
-                t.transport = index::AgentTransport::StructuredStdio;
-                Ok(())
-            });
+            index::keep_tab_change(session_id, tab_id, "transport", |t| t.transport = index::AgentTransport::StructuredStdio);
         }
     }
 
@@ -6767,6 +7011,8 @@ impl SessionManager {
         let structured_chat = Arc::new(
             crate::structured_chat::StructuredChatEngine::with_secret_handles(Arc::clone(&secret_handles)),
         );
+        let windows = Arc::clone(&sink);
+        index::on_trouble(move |problem| windows.emit("sessions_unsaved", &serde_json::json!({ "problem": problem })));
         let manager = Self {
             row_prs: Arc::default(),
             mobile: Arc::new(crate::local_runtime::mobile::Registry::default()),
@@ -6841,7 +7087,13 @@ impl SessionManager {
                     Ok(())
                 }
 
-                fn timer_changed(&self, session_id: &str, tab_id: &str) { self.0.note_goes_on(session_id, tab_id); }
+                fn timer_changed(&self, entry: &crate::session_recovery::AutoResumeEntry) {
+                    self.0.note_goes_on(&entry.session_id, &entry.tab_id);
+                    if entry.cut_off.is_some() { return; }
+                    self.0.limit_timer_changed(&entry.session_id, &entry.tab_id);
+                    if self.0.accepting_work().is_err() { return; }
+                    if let Some(host) = self.0.swarm_host_if_loaded() { host.limit_timer(entry); }
+                }
 
                 fn cut_off_timer(&self, entry: &crate::session_recovery::AutoResumeEntry) {
                     // The runtime ends: what becomes of the turn is seen at the next start.
@@ -6940,7 +7192,7 @@ impl SessionManager {
                                                     },
                                                 };
                                                 if let Ok(line) = serde_json::to_string(&ev) {
-                                                    let _ = store::append_line(&rt.log_path, &line);
+                                                    store::append_or_keep(&rt.log_path, &line);
                                                 }
                                                 emitted.push(ev);
                                             }
@@ -6974,7 +7226,7 @@ impl SessionManager {
                                                 },
                                             };
                                             if let Ok(line) = serde_json::to_string(&ev) {
-                                                let _ = store::append_line(&rt.log_path, &line);
+                                                store::append_or_keep(&rt.log_path, &line);
                                             }
                                             emitted.push(ev);
                                         }
@@ -7010,7 +7262,7 @@ impl SessionManager {
                                                 },
                                             };
                                             if let Ok(line) = serde_json::to_string(&ev) {
-                                                let _ = store::append_line(&rt.log_path, &line);
+                                                store::append_or_keep(&rt.log_path, &line);
                                             }
                                             emitted.push(ev);
                                         }
@@ -8024,15 +8276,18 @@ impl SessionManager {
     /// Bind an agent control call to the same launch credential as its hooks.
     /// Session/tab ids alone are selectors, never proof of the caller's identity.
     pub(crate) fn authenticates_cli(&self, session_id: &str, tab_id: &str, token: &str) -> bool {
-        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
-        runtime.is_some_and(|runtime| {
+        let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return false };
+        {
             let rt = runtime.lock().unwrap();
             match &rt.engine {
-                Engine::Cli(cli) => crate::hooks::token_matches(&cli.origin.token, token),
-                Engine::CodexStdio(engine) => crate::hooks::token_matches(&engine.hook_token, token),
-                _ => false,
+                Engine::Cli(cli) => return crate::hooks::token_matches(&cli.origin.token, token),
+                Engine::CodexStdio(engine) => return crate::hooks::token_matches(&engine.hook_token, token),
+                Engine::StructuredStdio(_) => {}
+                _ => return false,
             }
-        })
+        }
+        // Asked without the tab's lock: a start under way holds the engine's for longer.
+        self.structured_chat.runs_with_token(session_id, tab_id, token)
     }
 
     fn runtime(&self, session_id: &str, tab_id: &str) -> Result<Arc<Mutex<TabRuntime>>> {
@@ -8088,6 +8343,10 @@ impl SessionManager {
         };
         let seq = last_seq.max(tab.unknown.get("resetSeq").and_then(Value::as_u64).unwrap_or(0));
         let mut held_queue = held::Queue::replay(&events);
+        // The timer it waited for may have ended with the app.
+        if held_queue.waits_for_limit.is_some_and(|wait| wait.until.is_some()) && !self.auto_resume.get(session_id, tab_id).is_some_and(|timer| timer.status.is_pending()) {
+            held_queue.limit_timer_is_gone();
+        }
         let interrupted = held_queue.sending.take().is_some();
         if held_queue.next.take().is_some() || interrupted {
             held_queue.paused = true;
@@ -8100,7 +8359,9 @@ impl SessionManager {
             bot_builtin: crate::bots::builtins::of_session(&entry),
             harness: tab.harness.clone(),
             seq,
-            status: TabStatus::Idle,
+            // Preserve persisted unread completion on cold load so stop/mark_read
+            // transitions persist Idle cleanly; stale InProgress/Waiting still start Idle.
+            status: if tab.status == TabStatus::Completed { TabStatus::Completed } else { TabStatus::Idle },
             child: None,
             child_pid: None,
             environment: Default::default(),
@@ -8118,7 +8379,7 @@ impl SessionManager {
             source_timestamp: None,
             message_times: HashMap::new(),
             live_text: Default::default(),
-            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: tab.turn_failed(), failure_told: false, usage_limit: tab.usage_limit(), stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
+            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: tab.turn_failed(), failure_told: tab.status == TabStatus::Completed && tab.turn_failed(), usage_limit: tab.usage_limit(), stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
             stdio_retiring: None,
             codex_project_left_out: false,
             turn_started_at: None,
@@ -8130,6 +8391,7 @@ impl SessionManager {
             turn_owner: TurnOwner::default(),
             non_local_input_rev: 0,
             stop_rev: 0,
+            stops_asked: 0,
             structured_callback_token: None,
             lent_grant_id: None,
             pending_api_error: None,
@@ -8154,17 +8416,20 @@ impl SessionManager {
             route_unsettled_told: false,
             stopping: false,
             stop_in_flight: false,
-            stopping_pid: None,
+            stopping_process: None,
+            stopping_child: None,
             background: None,
             last_background_tasks: Vec::new(),
             structured_bg_tasks: HashMap::new(),
             structured_active_subagents: HashSet::new(),
             structured_task_calls: HashMap::new(),
+            structured_seen_bg_calls: HashSet::new(),
             left_at: None,
             prepared_baseline: None,
             asker: Asker::default(),
             history_reconciled: false,
             unsaved_held_event: None,
+            unsaved_told: false,
             log_path,
             me: std::sync::Weak::new(),
         }));
@@ -8233,9 +8498,7 @@ impl SessionManager {
                         },
                     };
                     if let Ok(line) = serde_json::to_string(&ev) {
-                        if let Err(e) = store::append_line(&rt.log_path, &line) {
-                            log::error!("append {}: {e:#}", rt.log_path.display());
-                        }
+                        store::append_or_keep(&rt.log_path, &line);
                     }
                     ev
                 };
@@ -8278,6 +8541,57 @@ impl SessionManager {
         self.publish_event_with_checkpoint(&mut rt, payload, subagent, prompt_request_id, observed)
     }
 
+    /// Have the windows told when entries of this chat wait to be saved.
+    fn watch_unsaved(&self, rt: &mut TabRuntime) {
+        if rt.unsaved_told || store::unsaved::waiting(&rt.log_path).is_none() {
+            return;
+        }
+        let (manager, key) = (self.clone(), key_of(&rt.session_id, &rt.tab_id));
+        rt.unsaved_told = std::thread::Builder::new().name("unsaved-notice".into()).spawn(move || manager.tell_unsaved(&key)).is_ok();
+    }
+
+    /// Say whether entries of a chat wait to be saved: when it changes, and again in between for a window that opened
+    /// the chat since. Ends once all is saved.
+    fn tell_unsaved(&self, key: &str) {
+        let mut said: Option<(store::unsaved::Waiting, Instant)> = None;
+        loop {
+            let Some(rt_arc) = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned() else { return };
+            {
+                let mut rt = rt_arc.lock().unwrap_or_else(|e| e.into_inner());
+                let now = store::unsaved::waiting(&rt.log_path);
+                let news = match (&said, now) {
+                    (None, None) => false,
+                    (Some((before, at)), Some(now)) => *before != now || at.elapsed() >= UNSAVED_AGAIN,
+                    _ => true,
+                };
+                if news {
+                    said = now.map(|now| (now, Instant::now()));
+                    let store::unsaved::Waiting { full, cut } = now.unwrap_or_default();
+                    rt.seq += 1;
+                    let event = AgentEvent {
+                        id: uuid::Uuid::now_v7().to_string(),
+                        session_id: rt.session_id.clone(),
+                        tab_id: rt.tab_id.clone(),
+                        harness: rt.harness.clone(),
+                        seq: rt.seq,
+                        ts: index::now(),
+                        message_ts: None,
+                        prompt_request_id: None,
+                        subagent: None,
+                        payload: Payload::Delta(Delta::Unsaved { waiting: now.is_some(), full, cut }),
+                    };
+                    self.sink.emit("agent_event", &event);
+                }
+                if now.is_none() {
+                    rt.unsaved_told = false;
+                    return;
+                }
+            }
+            drop(rt_arc);
+            std::thread::sleep(Duration::from_millis(if cfg!(test) { 20 } else { 1000 }));
+        }
+    }
+
     fn publish_event(&self, rt: &mut TabRuntime, payload: Payload, subagent: Option<SubagentRef>, prompt_request_id: Option<uuid::Uuid>) -> AgentEvent {
         self.publish_event_with_checkpoint(rt, payload, subagent, prompt_request_id, None)
     }
@@ -8290,9 +8604,11 @@ impl SessionManager {
         prompt_request_id: Option<uuid::Uuid>,
         observed: Option<ObservedCheckpoint>,
     ) -> AgentEvent {
-        if self.secret_handles.has_scrub_targets() {
+        // A terminal chat's words come from its transcript, which nothing cleaned on the way.
+        let given = self.secret_handles.given_to_tab(&rt.session_id, &rt.tab_id);
+        if !given.is_empty() || self.secret_handles.has_scrub_targets() {
             self.secret_handles
-                .scrub_payload(&mut payload, crate::enterprise_secrets::current_unix_ms());
+                .scrub_payload_with(&mut payload, &given, crate::enterprise_secrets::current_unix_ms());
         }
         // Read before the text is cleaned below: the reset time may stand only there.
         let limit = (subagent.is_none() && recovery::failure(&payload) == Some(RecoveryKind::UsageLimit)).then(|| {
@@ -8382,9 +8698,8 @@ impl SessionManager {
         }
         if ev.payload.is_persisted() {
             if let Ok(line) = serde_json::to_string(&ev) {
-                if let Err(e) = store::append_line(&rt.log_path, &line) {
-                    log::error!("append {}: {e:#}", rt.log_path.display());
-                }
+                store::append_or_keep(&rt.log_path, &line);
+                self.watch_unsaved(rt);
             }
         }
         if ev.subagent.is_none() && matches!(&ev.payload, Payload::UserMessage { .. }) {
@@ -8729,6 +9044,9 @@ impl SessionManager {
         }
         if status != TabStatus::Waiting {
             rt.stalled_at = None;
+            if rt.pending.is_empty() {
+                LAST_PENDING.lock().unwrap_or_else(|error| error.into_inner()).remove(&rt.key());
+            }
             if rt.recovery.take().is_some() {
                 // What took it down, as far as this can tell: the agent's
                 // own progress a moment ago, a send or a recovery that set
@@ -8801,13 +9119,13 @@ impl SessionManager {
         // Serialize status writes under the runtime lock so an old running
         // write cannot overwrite a newer waiting/idle state.
         let failed = rt.failure_told;
-        let _ = index::update_tab(&sid, &tid, |t| {
+        index::keep_tab_change(&sid, &tid, "status", move |t| {
             t.status = status;
             t.set_turn_failed(failed);
             if status != TabStatus::Waiting { t.set_goes_on_at(None); }
-            Ok(())
         });
         self.tell_display_status(rt, changed);
+        if status == TabStatus::Waiting { self.bring_back(&sid); }
     }
 
     /// Keep with the tab when it goes on by itself, or that it does not any more, and tell the windows and phones.
@@ -8818,6 +9136,17 @@ impl SessionManager {
         // Asked again under the index's lock: of two changes at once, the last one to write says what is so by then.
         let saved = index::update_tab(session_id, tab_id, |tab| { tab.set_goes_on_at(self.auto_resume.goes_on_at(session_id, tab_id)); Ok(()) });
         if let Ok(session) = saved.and_then(|()| index::get(session_id)) { self.sink.emit("session_updated", &session); }
+    }
+
+    /// A session that wants the person is no longer set aside. Done here and
+    /// not in a window: a question can come and go with none open.
+    pub(crate) fn bring_back(&self, session_id: &str) {
+        match index::bring_back_now(session_id) {
+            Ok(back) => for id in back {
+                if let Ok(session) = index::get(&id) { self.sink.emit("session_updated", &session); }
+            },
+            Err(error) => log::warn!("bring back a session set aside: {error:#}"),
+        }
     }
 
     /// The log, with any ask the running child is not actually waiting on
@@ -8883,7 +9212,7 @@ impl SessionManager {
         let tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
         let terminal = tab.as_ref().is_some_and(TabEntry::is_terminal);
         // A general failure that stands beside an idle tab was looked at: opening the chat again is no new one.
-        if rt.status == TabStatus::Idle && !rt.turn_open && !rt.stopping && !terminal && rt.recovery != Some(RecoveryKind::Failed) {
+        if matches!(rt.status, TabStatus::Idle | TabStatus::Completed) && !rt.turn_open && !rt.stopping && !terminal && rt.recovery != Some(RecoveryKind::Failed) {
             if let Some(kind) = recovery::from_history(&events) {
                 let kind = match &tab {
                     Some(tab) if codex_stdio::selected(tab) => codex_stdio::recovery_on_open(tab, &path, kind),
@@ -8945,7 +9274,7 @@ impl SessionManager {
         let tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
         let terminal = tab.as_ref().is_some_and(TabEntry::is_terminal);
         // A general failure that stands beside an idle tab was looked at: opening the chat again is no new one.
-        if rt.status == TabStatus::Idle && !rt.turn_open && !rt.stopping && !terminal && rt.recovery != Some(RecoveryKind::Failed) {
+        if matches!(rt.status, TabStatus::Idle | TabStatus::Completed) && !rt.turn_open && !rt.stopping && !terminal && rt.recovery != Some(RecoveryKind::Failed) {
             if let Some(kind) = recovery::from_history(&events) {
                 let kind = match &tab {
                     Some(tab) if codex_stdio::selected(tab) => codex_stdio::recovery_on_open(tab, &path, kind),
@@ -8980,7 +9309,15 @@ impl SessionManager {
     ) -> Result<EventsTailPage> {
         let live = before.is_none().then(|| self.live_text(session_id, tab_id));
         let page = self.read_events_tail(session_id, tab_id, before, limit, strip_copies)?;
-        Ok(EventsTailPage { live, ..page })
+        // Taken after the log was read, which is what restores the queue on a cold open.
+        let runtime = before.is_none()
+            .then(|| self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key_of(session_id, tab_id)).cloned())
+            .flatten();
+        let held = runtime.map(|runtime| {
+            let rt = runtime.lock().unwrap();
+            HeldSnapshot { seq: rt.seq, held: rt.held_queue.clone() }
+        });
+        Ok(EventsTailPage { live, held, ..page })
     }
 
     /// The text of a tab's answer still being written, and the newest seq the
@@ -9121,7 +9458,11 @@ impl SessionManager {
     ) -> Result<EventsForwardPage> {
         let key = key_of(session_id, tab_id);
         let live_rt = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
-        let live_tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
+        let live_tab = if live_rt.is_none() {
+            index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned())
+        } else {
+            None
+        };
         let closed_tab = if live_rt.is_none() && live_tab.is_none() {
             index::tab_state().ok().and_then(|state| {
                 state
@@ -9167,6 +9508,107 @@ impl SessionManager {
             }
         }
         Ok(page)
+    }
+
+    fn prepare_bounded_log_read(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+    ) -> Result<(PathBuf, Option<AgentEvent>)> {
+        let key = key_of(session_id, tab_id);
+        let live_rt = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+        let live_tab = if live_rt.is_none() {
+            index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned())
+        } else {
+            None
+        };
+        let closed_tab = if live_rt.is_none() && live_tab.is_none() {
+            index::tab_state().ok().and_then(|state| {
+                state
+                    .closed
+                    .into_iter()
+                    .find(|c| c.session_id == session_id && c.tab.id == tab_id)
+                    .map(|c| c.tab)
+            })
+        } else {
+            None
+        };
+        if live_rt.is_none() && live_tab.is_none() && closed_tab.is_none() {
+            bail!("tab {tab_id} not found");
+        }
+        if live_rt.is_none() && live_tab.is_none() {
+            let tab = closed_tab.as_ref().context("tab not found")?;
+            let path = store::log_path_for_tab(&store::root()?, session_id, tab)?;
+            return Ok((path, None));
+        }
+        let needs_reconcile = !live_rt
+            .as_ref()
+            .is_some_and(|rt_arc| rt_arc.lock().unwrap().history_reconciled);
+        let fallback_held = if needs_reconcile {
+            self.reconcile_history(session_id, tab_id)?
+        } else {
+            None
+        };
+        let rt_arc = match live_rt {
+            Some(rt_arc) => rt_arc,
+            None => self.runtime(session_id, tab_id)?,
+        };
+        let rt = rt_arc.lock().unwrap();
+        let path = rt.log_path.clone();
+        let unsaved_held = fallback_held.or_else(|| rt.unsaved_held_event.clone());
+        Ok((path, unsaved_held))
+    }
+
+    /// Read at most the last `count` events (optionally filtered to `seq > since`)
+    /// directly from the tail of the tab's JSONL log without deserializing earlier
+    /// history or holding `Mutex<TabRuntime>` across disk I/O.
+    pub fn load_events_tail_count(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        since: Option<u64>,
+        count: usize,
+    ) -> Result<Vec<AgentEvent>> {
+        let (path, unsaved_held) = self.prepare_bounded_log_read(session_id, tab_id)?;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut events = read_tail_count_from_disk(&path, since, count)?;
+        if let Some(mut held_ev) = unsaved_held {
+            if since.is_none_or(|cursor| held_ev.seq > cursor)
+                && !events.iter().any(|ev| ev.seq == held_ev.seq)
+            {
+                recovery::sanitize(&mut held_ev.payload);
+                events.push(held_ev);
+                if events.len() > count {
+                    events.drain(..events.len() - count);
+                }
+            }
+        }
+        Ok(events)
+    }
+
+    /// Read the newest `turn_limit` turns directly from the tail of the tab's
+    /// JSONL log without scanning for `leading_conversation` or holding
+    /// `Mutex<TabRuntime>` across disk I/O. Returns `(events, has_more_older)`.
+    pub fn load_events_recent_turns(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        turn_limit: usize,
+    ) -> Result<(Vec<AgentEvent>, bool)> {
+        let turn_limit = turn_limit.clamp(1, MAX_TAIL_TURNS);
+        let (path, _) = self.prepare_bounded_log_read(session_id, tab_id)?;
+        let page = read_tail_page_from_disk(
+            &path,
+            None,
+            turn_limit,
+            DEFAULT_TAIL_MAX_BYTES,
+            None,
+            false,
+            false,
+        )?;
+        Ok((page.events, page.has_more_older))
     }
 
     #[cfg(test)]
@@ -9341,12 +9783,12 @@ impl SessionManager {
     }
 
     /// The process of a tab's agent while it has one: its CLI's, or the child it runs.
-    pub(crate) fn agent_process(&self, session_id: &str, tab_id: &str) -> Option<u32> {
+    pub(crate) fn agent_process(&self, session_id: &str, tab_id: &str) -> Option<Awaited> {
         let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned()?;
         let rt = runtime.lock().unwrap();
         match &rt.engine {
-            Engine::Cli(cli) => self.terminals.pid(&cli.pane_id),
-            _ => rt.child_pid.or(rt.stopping_pid),
+            Engine::Cli(cli) => self.terminals.pid(&cli.pane_id).and_then(Awaited::of),
+            _ => rt.process(),
         }
     }
 
@@ -9521,7 +9963,7 @@ impl SessionManager {
                         payload: Payload::Status { text, handoff: None },
                     };
                     if let Ok(line) = serde_json::to_string(&ev) {
-                        let _ = store::append_line(&rt.log_path, &line);
+                        store::append_or_keep(&rt.log_path, &line);
                     }
                     ev
                 };
@@ -9543,7 +9985,7 @@ impl SessionManager {
                     payload: Payload::Status { text, handoff: None },
                 };
                 if let Ok(line) = serde_json::to_string(&event) {
-                    let _ = store::append_line(&log, &line);
+                    store::append_or_keep(&log, &line);
                 }
                 sink.emit("agent_event", &event);
             }
@@ -10162,7 +10604,10 @@ impl SessionManager {
                     }
                 }
             };
-            let found = Self::pending_of(&runtime);
+            let mut found = Self::pending_of(&runtime);
+            // Shown to the person and sent to their phone: cleaned as the chat's own words are.
+            let given = if found.is_empty() { Vec::new() } else { self.secret_handles.given_to_tab(&runtime.session_id, &runtime.tab_id) };
+            for ask in &mut found { self.secret_handles.scrub_json_value(&mut ask.input, &given, crate::enterprise_secrets::current_unix_ms()); }
             if wait {
                 out.extend(found);
             } else {
@@ -10606,7 +11051,8 @@ impl SessionManager {
         text: String,
     ) -> Result<SendOutcome> {
         // Asked again: a limit lasts for hours, and its bot may have been paused since the timer was set.
-        if !self.goes_on_by_itself(session_id, tab_id)? {
+        // What waits in its queue follows this.
+        if !self.work_may_go_on(session_id, tab_id)? {
             bail!("This session does not go on by itself any more: its bot is paused, it was archived, or others report on its work.");
         }
         // And whether the person it goes on for may still ask for it, right before it is sent.
@@ -11532,6 +11978,9 @@ impl SessionManager {
 
         let tab_cwd = tab.effective_cwd(&entry.cwd);
         if rt.child.is_none() {
+            if !rt.pending.is_empty() {
+                self.clear_asks_cancelling_mcp_questions(&mut rt);
+            }
             match HarnessId::parse(&tab.harness) {
                 HarnessId::Claude | HarnessId::Codex => bail!("that agent runs its own CLI"),
                 HarnessId::ClaudeCloud | HarnessId::CodexCloud => bail!("cloud chats run on structured stdio"),
@@ -12687,12 +13136,7 @@ impl SessionManager {
                     {
                         Ok(Some(info)) => {
                             if let Some(minted) = minted_provider_session_id.as_ref() {
-                                let _ = index::update_tab(session_id, tab_id, |t| {
-                                    if t.provider_session_id.is_none() {
-                                        t.provider_session_id = Some(minted.clone());
-                                    }
-                                    Ok(())
-                                });
+                                index::save_conversation(session_id, tab_id, minted, true);
                             }
                             let mut rt = rt_arc.lock().unwrap();
                             let superseded = rt.stopping
@@ -13162,12 +13606,31 @@ impl SessionManager {
     fn set_stopped_status(&self, rt: &mut TabRuntime) {
         rt.live_text.clear();
         if self.stands_over_the_end(rt) { return; }
+        // Not where the runtime ends: what a chat waited for is looked at by the next one.
+        let was_idle = rt.status == TabStatus::Idle && !self.shutting_down.load(std::sync::atomic::Ordering::SeqCst);
         if rt.recovery == Some(RecoveryKind::SignedOut) {
             // Stopping the process does not authenticate it. Keep the same
             // incident (and banner) until a new authenticated turn starts.
             self.set_display_status(rt, TabStatus::Idle);
         } else {
             self.set_status(rt, TabStatus::Idle);
+        }
+        // A cold runtime starts Idle even when sessions.json still holds a stale
+        // non-Idle status from before restart; persist Idle so the index agrees.
+        if was_idle {
+            let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
+            let persisted_differs = index::get(&sid)
+                .ok()
+                .and_then(|s| s.tab(&tid).map(|t| t.status != TabStatus::Idle))
+                .unwrap_or(false);
+            if persisted_differs {
+                let _ = index::update_tab(&sid, &tid, |t| {
+                    t.status = TabStatus::Idle;
+                    t.set_goes_on_at(None);
+                    Ok(())
+                });
+                self.tell_display_status(rt, true);
+            }
         }
     }
 
@@ -13250,12 +13713,12 @@ impl SessionManager {
             let expected_rev = self.auto_resume.tab_revision(&session_id, &tab_id);
             let mgr = self.clone();
             // The turn's end is told to its swarm at once: it waits for what is found out here.
-            let deciding = lost.then(|| self.auto_resume.deciding(&session_id, &tab_id));
+            let deciding = self.auto_resume.deciding(&session_id, &tab_id);
             // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
             // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
             std::thread::spawn(move || {
                 let _deciding = deciding;
-                match mgr.goes_on_by_itself(&session_id, &tab_id).and_then(|goes_on| Ok(goes_on && mgr.may_still_ask(&session_id, &tab_id, &owner)? && (reset.is_some() || !mgr.has_held_queue(&session_id, &tab_id)?))) {
+                match mgr.work_may_go_on(&session_id, &tab_id).and_then(|goes_on| Ok(goes_on && mgr.may_still_ask(&session_id, &tab_id, &owner)? && (reset.is_some() || !mgr.has_held_queue(&session_id, &tab_id)?))) {
                     Ok(true) => {}
                     Ok(false) => return,
                     Err(error) => { log::warn!("a turn that was cut off does not go on by itself: {error:#}"); return; }
@@ -13311,6 +13774,11 @@ impl SessionManager {
     /// failed by then, and another agent may have it. Nor for a bot that is
     /// paused.
     fn goes_on_by_itself(&self, session_id: &str, tab_id: &str) -> Result<bool> {
+        Ok(self.work_may_go_on(session_id, tab_id)? && !self.has_held_queue(session_id, tab_id)?)
+    }
+
+    /// [`Self::goes_on_by_itself`], whatever waits in the tab's queue.
+    fn work_may_go_on(&self, session_id: &str, tab_id: &str) -> Result<bool> {
         let Ok(entry) = index::get(session_id) else { return Ok(false) };
         let Some(tab) = entry.tab(tab_id) else { return Ok(false) };
         if entry.archived || entry.worktree_removed || tab.is_terminal() || tab.by_hand() { return Ok(false); }
@@ -13411,7 +13879,7 @@ impl SessionManager {
     fn continue_cut_off_turn(&self, session_id: &str, tab_id: &str, seq: u64, owner: TurnOwner, place: usize) -> Result<bool> {
         // Before anything is read: whoever writes or stops meanwhile goes first.
         let expected_rev = self.auto_resume.tab_revision(session_id, tab_id);
-        if !self.goes_on_by_itself(session_id, tab_id)? || !self.may_still_ask(session_id, tab_id, &owner)? || self.has_held_queue(session_id, tab_id)? { return Ok(false); }
+        if !self.goes_on_by_itself(session_id, tab_id)? || !self.may_still_ask(session_id, tab_id, &owner)? { return Ok(false); }
         let Some(req) = self.auto_resume_request(session_id, tab_id) else { return Ok(false) };
         let now_ms = crate::session_recovery::AutoResumeWorker::now();
         // Of the last turn alone, as `unfinished` counts; somebody may have opened the chat already.
@@ -13454,6 +13922,66 @@ impl SessionManager {
 
     /// Kill the agent but keep resume state, so the next prompt resumes.
     pub fn stop(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        // Counted before anything ends: see `restart_with_approvals`.
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        if let Some(runtime) = runtime {
+            let mut rt = runtime.lock().unwrap();
+            rt.stops_asked = rt.stops_asked.wrapping_add(1);
+        }
+        self.stop_now(session_id, tab_id)
+    }
+
+    /// Start the tab's agent again because the person asked for it, so that it
+    /// gets the secrets they approved for this tab and it has not had. Only
+    /// this restart keeps them; they end when they would have. A stop somebody
+    /// asks for meanwhile wins, and one that fails gives them up.
+    ///
+    /// `true` once the agent has them. `false` where it does not start before
+    /// it is written to: the next message then starts it with them, while they hold.
+    pub fn restart_with_approvals(&self, session_id: &str, tab_id: &str) -> Result<bool> {
+        use crate::enterprise_secrets::current_unix_ms;
+        self.accepting_work()?;
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let asked = rt_arc.lock().unwrap().stops_asked;
+        let approvals = self.secret_handles.take_unused_for_tab(session_id, tab_id, current_unix_ms());
+        anyhow::ensure!(!approvals.is_empty(), "This approval is no longer there: it was used, or its 5 minutes are over. The agent can ask again.");
+        self.stop_now(session_id, tab_id)?;
+        {
+            // Under the tab's lock, which a stop takes before it revokes anything.
+            let rt = rt_arc.lock().unwrap();
+            anyhow::ensure!(rt.stops_asked == asked, "The agent was stopped meanwhile, so it was not started again.");
+            anyhow::ensure!(self.secret_handles.put_back(approvals, current_unix_ms()) > 0, "The 5 minutes of this approval are over. The agent can ask again.");
+        }
+        if let Err(error) = self.accepting_work() {
+            self.secret_handles.revoke_for_tab(session_id, tab_id);
+            return Err(error);
+        }
+        let started = self.ensure_started(session_id, tab_id);
+        // A chat over pipes starts on a thread of its own.
+        let until = Instant::now() + if started.is_ok() && self.starts_unasked(session_id, tab_id) { APPROVALS_TAKEN_WITHIN } else { Duration::ZERO };
+        let waits = || self.secret_handles.has_unused_for_tab(session_id, tab_id, current_unix_ms());
+        while waits() && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        if rt_arc.lock().unwrap().stops_asked != asked {
+            // The stop may have come before there was anything to end.
+            self.stop_now(session_id, tab_id)?;
+            bail!("The agent was stopped meanwhile, so it was not started again.");
+        }
+        started?;
+        if !waits() { return Ok(true); }
+        // A message sent while it was being stopped started it first, without them.
+        anyhow::ensure!(!self.is_running(session_id, tab_id), "The agent was started by a message meanwhile and does not have the secret yet. Start it again once it is done.");
+        Ok(false)
+    }
+
+    /// Whether [`Self::ensure_started`] starts this tab's agent, which some
+    /// kinds leave to the first message.
+    fn starts_unasked(&self, session_id: &str, tab_id: &str) -> bool {
+        index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(|tab| {
+            tab.transport == index::AgentTransport::StructuredStdio || (!codex_stdio::selected(tab) && pty_first(&tab.harness).is_some())
+        })).unwrap_or(false)
+    }
+
+    fn stop_now(&self, session_id: &str, tab_id: &str) -> Result<()> {
         self.auto_resume.on_session_stopped(session_id, tab_id);
         // Before it ends, as with a message: from then on it only looks quiet.
         // Ending the whole runtime is no word about any one agent.
@@ -13676,7 +14204,37 @@ impl SessionManager {
     /// A deferred automation still owns work while its CLI waits at a prompt.
     /// Keep this status persisted so all windows and the idle reaper agree.
     pub(crate) fn automation_deferred_status(&self, session_id: &str, tab_id: &str, active: bool) {
-        let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return };
+        let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else {
+            // A cold tab with no in-memory runtime cannot have an active turn, so
+            // clear any persisted deferred InProgress status on disk directly.
+            if !active {
+                let needs_clear = index::get(session_id)
+                    .ok()
+                    .and_then(|s| s.tab(tab_id).map(|t| t.status == TabStatus::InProgress))
+                    .unwrap_or(false);
+                if needs_clear {
+                    let changed = index::update_tab(session_id, tab_id, |t| {
+                        if t.status == TabStatus::InProgress {
+                            t.status = TabStatus::Completed;
+                            Ok(true)
+                        } else {
+                            Ok(false)
+                        }
+                    })
+                    .unwrap_or(false);
+                    if changed {
+                        self.observer.tab_status(key_of(session_id, tab_id), TabStatus::Completed);
+                        self.sink.emit("tab_status", &TabStatusEvent {
+                            session_id: session_id.into(),
+                            tab_id: tab_id.into(),
+                            status: TabStatus::Completed,
+                        });
+                        self.notify_waiters();
+                    }
+                }
+            }
+            return;
+        };
         let mut rt = runtime.lock().unwrap();
         if active {
             if let Some(watch) = &rt.background {
@@ -13690,6 +14248,36 @@ impl SessionManager {
             self.set_display_status(&mut rt, TabStatus::InProgress);
         } else if !active && rt.status == TabStatus::InProgress {
             self.set_display_status(&mut rt, TabStatus::Completed);
+        } else if !active {
+            // A cold-loaded runtime initializes to Idle in memory even when
+            // sessions.json still holds a stale deferred InProgress status.
+            let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
+            let persisted_in_progress = index::get(&sid)
+                .ok()
+                .and_then(|s| s.tab(&tid).map(|t| t.status == TabStatus::InProgress))
+                .unwrap_or(false);
+            if persisted_in_progress {
+                let target = if rt.status == TabStatus::Idle { TabStatus::Completed } else { rt.status };
+                let changed = index::update_tab(&sid, &tid, |t| {
+                    if t.status == TabStatus::InProgress {
+                        t.status = target;
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                })
+                .unwrap_or(false);
+                if changed {
+                    rt.status = target;
+                    self.observer.tab_status(rt.key(), target);
+                    self.sink.emit("tab_status", &TabStatusEvent {
+                        session_id: sid,
+                        tab_id: tid,
+                        status: target,
+                    });
+                    self.notify_waiters();
+                }
+            }
         }
     }
 
@@ -13837,14 +14425,7 @@ impl SessionManager {
                 self.abort_open_turn_directly(&mut rt);
                 rt.engine = Engine::None;
                 rt.structured_callback_token = None;
-                rt.structured_bg_tasks.clear();
-                rt.structured_active_subagents.clear();
-                rt.structured_task_calls.clear();
-                if !rt.last_background_tasks.is_empty() {
-                    rt.last_background_tasks.clear();
-                    self.row_prs.clear_background(&rt.key());
-                    self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
-                }
+                self.clear_structured_background_state(&mut rt);
                 if !(keep_unread && rt.status == TabStatus::Completed) {
                     self.set_stopped_status(&mut rt);
                 }
@@ -13864,7 +14445,7 @@ impl SessionManager {
         }
         let own_pane = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(TabEntry::pane_id)).unwrap_or_else(|| Self::pane_id(tab_id));
         let closes;
-        let (panes, pid, had_structured) = {
+        let (panes, process, child, had_structured) = {
             let mut rt = rt_arc.lock().unwrap();
             if rt.stop_in_flight { bail!("Stop is already in progress."); }
             rt.stop_rev = rt.stop_rev.wrapping_add(1);
@@ -13873,7 +14454,7 @@ impl SessionManager {
             let had_structured = matches!(rt.engine, Engine::StructuredStdio(_));
             // Stopping what does not run closes nothing, and says nothing.
             closes = !matches!(rt.engine, Engine::None) || rt.turn_open || rt.recovery.is_some() || !rt.pending.is_empty()
-                || rt.child.is_some() || rt.child_pid.is_some() || rt.stopping_pid.is_some()
+                || rt.child.is_some() || rt.child_pid.is_some() || rt.stopping_process.is_some()
                 || self.host.is_live(&key) || self.stopping_ptys.lock().unwrap().contains_key(&key)
                 || self.structured_chat.is_alive(session_id, tab_id);
             rt.queued.clear();
@@ -13881,12 +14462,18 @@ impl SessionManager {
             // Only an agent's own process: the shell of a tab that is a
             // terminal is not what Stop is for.
             let agent_pane = matches!(rt.engine, Engine::Cli(_)).then_some(&own_pane);
-            let pid = rt.stopping_pid.or(rt.child_pid).or_else(|| agent_pane.and_then(|pane| self.terminals.panes().iter().find(|p| &p.id == pane).and_then(|p| p.pid)));
+            let process = rt.stopping_process.clone().or_else(|| {
+                let pane_pid = || agent_pane.and_then(|pane| self.terminals.panes().iter().find(|p| &p.id == pane).and_then(|p| p.pid));
+                rt.child_pid.or_else(pane_pid).and_then(Awaited::of)
+            });
             for request_id in rt.pending.drain().map(|(id, _)| id).collect::<Vec<_>>() {
                 self.publish(&mut rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Cancelled".into(), automatic: true }, None);
             }
             rt.mcp_questions.clear();
-            rt.stopping_pid = pid;
+            let pid = process.as_ref().map(Awaited::pid);
+            rt.stopping_process = process.clone();
+            let child = rt.stopping_child.iter().chain(&rt.child).find(|child| Some(child.pid) == pid).cloned();
+            rt.stopping_child = child.clone();
             // Unsent ACP prompts have no provider turn to cancel and cannot
             // be handed to the next launch as local input.
             if let Engine::Acp(a) = &mut rt.engine { a.withdraw_carriers(); }
@@ -13917,7 +14504,7 @@ impl SessionManager {
             if !(keep_unread && rt.status == TabStatus::Completed) {
                 self.set_stopped_status(&mut rt);
             }
-            (panes, pid, had_structured)
+            (panes, process, child, had_structured)
         };
         if had_structured || self.structured_chat.is_alive(session_id, tab_id) {
             let _ = self.structured_chat.stop_session(session_id, tab_id);
@@ -13935,11 +14522,14 @@ impl SessionManager {
         // tab changes to a headless engine. Stop its current host as before.
         if self.host.is_live(&key) {
             self.host.kill(&key);
-        } else if let Some(pid) = pid.filter(|_| panes.is_none()) {
-            crate::harness::host::terminate(pid);
+        } else if let Some(process) = process.as_ref().filter(|_| panes.is_none()) {
+            match &child {
+                Some(child) => child.end(),
+                None => crate::harness::host::terminate(process.pid()),
+            }
         }
         let deadline = signalled + STOP_CONFIRM_WAIT;
-        while pid.is_some_and(crate::harness::host::is_alive) {
+        while process.as_ref().is_some_and(Awaited::alive) {
             if Instant::now() >= deadline {
                 let mut rt = rt_arc.lock().unwrap();
                 rt.stop_in_flight = false;
@@ -13957,9 +14547,10 @@ impl SessionManager {
         }
         rt.stop_rev = rt.stop_rev.wrapping_add(1);
         rt.stopping = false;
-        rt.stopping_pid = None;
+        rt.stopping_process = None;
+        rt.stopping_child = None;
         // It says that nothing is owed any more, which a warning that stays would contradict.
-        if (closes || pid.is_some()) && !(rt.recovery.is_some() && self.stands_over_the_end(&rt)) {
+        if (closes || process.is_some()) && !(rt.recovery.is_some() && self.stands_over_the_end(&rt)) {
             self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
         }
         Ok(())
@@ -14007,6 +14598,7 @@ impl SessionManager {
         crate::session_ops::close_tab_entry(session_id, tab_id).map_err(anyhow::Error::msg)?;
         self.cleanup_tab_maps(session_id, tab_id, &pane);
         self.secret_handles.revoke_for_tab(session_id, tab_id);
+        self.secret_handles.forget_given_to_tab(session_id, tab_id);
         self.observer.automation_failed(session_id, tab_id, "Its tab was closed.");
         self.sink.emit("session_updated", &index::get(session_id)?);
         self.sink.emit("tab_state_changed", &index::tab_state()?);
@@ -14087,14 +14679,13 @@ impl SessionManager {
             let runtime = runtime.lock().unwrap();
             match &runtime.engine {
                 Engine::Cli(cli) => {
-                    if let Some(by) = &cli.by_hand { pids.push(by.agent.job); }
-                    else { pids.extend(self.terminals.pid(&cli.pane_id)); }
+                    if let Some(by) = &cli.by_hand { pids.extend(self.job_by_hand(&cli.pane_id, &by.agent)); }
+                    else { pids.extend(self.terminals.pid(&cli.pane_id).and_then(Awaited::of)); }
                 }
-                _ => pids.extend(runtime.child_pid.or(runtime.stopping_pid)),
+                _ => pids.extend(runtime.process()),
             }
         }
-        pids.sort_unstable();
-        pids.dedup();
+        let mut pids = Awaited::distinct(pids);
         self.session_stop_pids.lock().unwrap().insert(key.clone(), pids.clone());
         let mut failures = Vec::new();
         for tab in entry.tabs.iter().filter(|tab| !tab.is_terminal()) {
@@ -14102,7 +14693,7 @@ impl SessionManager {
         }
         let deadline = Instant::now() + RESTART_WAIT;
         loop {
-            pids.retain(|pid| crate::harness::host::group_or_process_alive(*pid));
+            pids.retain(Awaited::group_alive);
             if pids.is_empty() { break; }
             if Instant::now() >= deadline {
                 self.session_stop_pids.lock().unwrap().insert(key, pids);
@@ -14124,15 +14715,14 @@ impl SessionManager {
         panes.sort();
         panes.dedup();
         let mut pids: Vec<_> = self.terminals.panes().into_iter()
-            .filter(|pane| panes.contains(&pane.id)).filter_map(|pane| pane.pid).collect();
+            .filter(|pane| panes.contains(&pane.id)).filter_map(|pane| pane.pid).filter_map(Awaited::of).collect();
         for tab in &entry.tabs {
             let runtime = self.runtime(&entry.id, &tab.id)?;
             let runtime = runtime.lock().unwrap();
-            pids.extend(runtime.child_pid.or(runtime.stopping_pid));
+            pids.extend(runtime.process());
         }
-        pids.extend(self.session_stop_pids.lock().unwrap().get(&entry.id).into_iter().flatten().copied());
-        pids.sort_unstable();
-        pids.dedup();
+        pids.extend(self.session_stop_pids.lock().unwrap().get(&entry.id).into_iter().flatten().cloned());
+        let mut pids = Awaited::distinct(pids);
         self.session_stop_pids.lock().unwrap().insert(entry.id.clone(), pids.clone());
         // Continue stopping this session after an individual failure, but never
         // convert that failure to permission to remove its history.
@@ -14143,7 +14733,7 @@ impl SessionManager {
         if let Err(error) = self.terminals.kill_all_and_wait_confirmed(&panes, RESTART_WAIT) {
             failures.push(error.to_string());
         }
-        pids.retain(|pid| crate::harness::host::group_or_process_alive(*pid));
+        pids.retain(Awaited::group_alive);
         if !pids.is_empty() {
             self.session_stop_pids.lock().unwrap().insert(entry.id.clone(), pids);
             bail!("Session processes have not all exited. Its history was kept; retry the operation after they stop.");
@@ -14392,12 +14982,7 @@ impl SessionManager {
                 return Ok(());
             }
             Engine::StructuredStdio(_) => {
-                use crate::structured_chat::provider::StructuredDecision;
-                let (decision, allow, label) = match option_id {
-                    "allow_session" | "allow_always" => (StructuredDecision::AllowSession, true, "Allowed for this session".to_string()),
-                    "allow" | "allow_once" => (StructuredDecision::AllowOnce, true, "Allowed".to_string()),
-                    _ => (StructuredDecision::Deny { message: None }, false, "Denied".to_string()),
-                };
+                let (decision, allow, label) = structured_decision(&ask.tool_name, option_id, message);
                 self.structured_chat.respond_request(session_id, tab_id, request_id, decision)?;
                 (allow, label)
             }
@@ -15098,7 +15683,7 @@ impl SessionManager {
     /// to resume on its next prompt); `false` when only the account was
     /// recorded.
     pub fn switch_account(&self, session_id: &str, tab_id: &str, account: &str) -> Result<bool> {
-        let restarted = self.switch_account_on(session_id, tab_id, account)?;
+        let restarted = self.switch_account_on(session_id, tab_id, account, true)?;
         self.auto_resume.on_account_switched(session_id, tab_id);
         // The person's own move: automatic switching leaves it there until
         // that account is full (#981).
@@ -15108,7 +15693,18 @@ impl SessionManager {
 
     /// [`Self::switch_account`]'s restart and resume, which automatic
     /// switching (#981) makes too.
-    fn switch_account_on(&self, session_id: &str, tab_id: &str, account: &str) -> Result<bool> {
+    fn switch_account_on(&self, session_id: &str, tab_id: &str, account: &str, by_hand: bool) -> Result<bool> {
+        let waited = self.queue_waits_for(session_id, tab_id);
+        let word = self.persons_word_on_queue(session_id, tab_id);
+        let outcome = self.move_to_account(session_id, tab_id, account);
+        // Stopped or held by a person meanwhile, it stays as they left it.
+        if self.persons_word_on_queue(session_id, tab_id) == word {
+            self.queue_after_switch(session_id, tab_id, waited, outcome.is_ok(), by_hand);
+        }
+        outcome
+    }
+
+    fn move_to_account(&self, session_id: &str, tab_id: &str, account: &str) -> Result<bool> {
         let account = crate::session_ops::requested_account(Some(account)).map_err(|error| anyhow!(error))?.context("Choose an account to switch to.")?;
         let entry = index::get(session_id)?;
         let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab {tab_id} not found"))?;
@@ -15141,7 +15737,7 @@ impl SessionManager {
             self.restart_for_settings(session_id, tab_id)?;
         } else {
             // Native Codex resumes its thread with the next prompt it is sent.
-            self.stop(session_id, tab_id)?;
+            self.stop_now(session_id, tab_id)?;
         }
         Ok(true)
     }
@@ -15609,6 +16205,9 @@ impl SessionManager {
 
     pub fn kill_all(&self) {
         self.closing();
+        if let Err(error) = store::save_unsaved() {
+            log::error!("what waited to be saved is lost: {error:#}");
+        }
         if let Err(error) = store::activity::shutdown() {
             log::error!("flush activity on shutdown: {error:#}");
         }
@@ -15630,15 +16229,14 @@ impl SessionManager {
         let _admission = crate::issue_pipeline::admission::lock();
         self.begin_shutdown();
         let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
-        let mut pids = self.terminals.census_groups();
+        let mut pids: Vec<_> = self.terminals.census_groups().into_iter().filter_map(Awaited::of).collect();
         for tab in &tabs {
             let tab = tab.lock().unwrap();
-            pids.extend(tab.child_pid.or(tab.stopping_pid));
+            pids.extend(tab.process());
         }
-        pids.extend(self.stop_pids.lock().unwrap().iter().copied());
-        pids.extend(self.session_stop_pids.lock().unwrap().values().flatten().copied());
-        pids.sort_unstable();
-        pids.dedup();
+        pids.extend(self.stop_pids.lock().unwrap().iter().cloned());
+        pids.extend(self.session_stop_pids.lock().unwrap().values().flatten().cloned());
+        let mut pids = Awaited::distinct(pids);
         let mut failures = Vec::new();
         for tab in tabs {
             let (session, id) = { let tab = tab.lock().unwrap(); (tab.session_id.clone(), tab.tab_id.clone()) };
@@ -15654,7 +16252,7 @@ impl SessionManager {
             failures.push(error.to_string());
         }
         self.host.kill_all_and_wait(RESTART_WAIT);
-        pids.retain(|pid| crate::harness::host::group_or_process_alive(*pid));
+        pids.retain(Awaited::group_alive);
         *self.stop_pids.lock().unwrap() = pids.clone();
         if !pids.is_empty() || !self.terminals.owned_groups().is_empty() {
             bail!("Stop all could not confirm every process exited. Retry Stop all; the runtime remains stopping.");
@@ -16698,7 +17296,8 @@ impl SessionManager {
         // Capture the actual group before dropping runtime. A later stop or
         // replacement can reuse the pane name without becoming this work's target.
         let process = self.terminals.begin_stop(&pane);
-        rt.stopping_pid = process.as_ref().and_then(pty::StoppingPane::pid);
+        rt.stopping_process = process.as_ref().and_then(pty::StoppingPane::pid).and_then(Awaited::of);
+        rt.stopping_child = None;
         self.retain_stopping_ptys(&key_of(&rt.session_id, &rt.tab_id), process.as_slice());
         rt.restart_claim = Some(tail.clone());
         Some(CliRestart { tail: tail.clone(), pane, process, _privacy: privacy })
@@ -16709,7 +17308,8 @@ impl SessionManager {
         if !rt.restart_claim.as_ref().is_some_and(|claim| Arc::ptr_eq(claim, &work.tail)) { return Ok(None); }
         rt.restart_claim = None;
         if exited {
-            rt.stopping_pid = None;
+            rt.stopping_process = None;
+            rt.stopping_child = None;
             self.retire_stopping_ptys(&key_of(&rt.session_id, &rt.tab_id), work.process.as_slice());
         }
         // A followed agent or a shell may have taken the slot during the wait.
@@ -16719,7 +17319,8 @@ impl SessionManager {
             self.needs_recovery(&mut rt, RecoveryKind::Disconnected, crate::recovery_log::Source::Connection);
             bail!("Local process exit could not be confirmed. Retry Stop before resuming.");
         }
-        rt.stopping_pid = None;
+        rt.stopping_process = None;
+        rt.stopping_child = None;
         if rt.stopping { bail!("Stop has not confirmed local process exit. Retry Stop before resuming."); }
         self.accepting_work()?;
         Ok(Some(rt))
@@ -16755,14 +17356,8 @@ impl SessionManager {
         rt.restart_claim = None;
         rt.clear_route_mark();
         rt.background = None;
-        rt.structured_bg_tasks.clear();
-        rt.structured_task_calls.clear();
+        self.clear_structured_background_state(rt);
         self.clear_structured_accumulated_text(&rt.session_id, &rt.tab_id);
-        if !rt.last_background_tasks.is_empty() {
-            rt.last_background_tasks.clear();
-            self.row_prs.clear_background(&rt.key());
-            self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
-        }
         self.cli_panes.lock().unwrap_or_else(|e| e.into_inner()).remove(&rt.key());
         let Engine::Cli(p) = &rt.engine else { return None };
         let pane = p.pane_id.clone();
@@ -16830,6 +17425,17 @@ impl SessionManager {
     /// A tab slot survives stop/restart; a tail belongs to exactly one launch.
     fn has_tail(rt: &TabRuntime, tail: &tui::Tail) -> bool {
         matches!(&rt.engine, Engine::Cli(p) if std::ptr::eq(p.tail.as_ref(), tail))
+    }
+
+    fn clear_structured_background_state(&self, rt: &mut TabRuntime) {
+        rt.structured_bg_tasks.clear();
+        rt.structured_task_calls.clear();
+        rt.structured_seen_bg_calls.clear();
+        if !rt.structured_active_subagents.is_empty() {
+            rt.structured_active_subagents.clear();
+            self.row_prs.clear_background(&rt.key());
+        }
+        self.publish_structured_background_tasks(rt);
     }
 
     fn publish_structured_background_tasks(&self, rt: &mut TabRuntime) {
@@ -17196,6 +17802,7 @@ impl SessionManager {
         self.queued_prompts_unsent(&mut rt, &unsent);
         // Codex's record of an end that also says why it gave up. No `Stop` hook follows such an end.
         let (mut at_end, mut gave_up) = (false, false);
+        let mut transcript_completions: Vec<(TurnStatus, PtyCompletion)> = Vec::new();
         for (payload, ts, preceding_mark, record_mark, lineage) in payloads {
             rt.source_timestamp = Some(ts);
             if let Some(mark) = record_mark {
@@ -17382,14 +17989,14 @@ impl SessionManager {
                         self.tell_delivery(&rt.session_id, &rt.tab_id, echo.seq, "delivered");
                     }
                     // A queued prompt the CLI held until its turn was over is the
-                    // start of the next one. The `UserPromptSubmit` hook may have
-                    // opened that turn already, but only a prompt resets the latch
-                    // that lets `Stop` close it, and this record is that prompt.
+                    // start of the next one. A hook may have opened that turn
+                    // already, and then this record is the prompt it was due.
                     // So is one the CLI took after work it did first (#540), or
                     // the first accepted message after Codex's task_started.
                     // So is one that took the place of a prompt the agent
                     // dropped (#722): it is what the agent is answering now.
-                    let starts_turn = echo.overtaken || (index == 0 && replaced.is_some()) || (echo.queued && (!rt.turn_open || (index == 0 && provider_prompt_starts_turn) || matches!(&rt.engine, Engine::Cli(p) if p.turn_tail.is_closed())));
+                    let prompt_due = match &mut rt.engine { Engine::Cli(p) => p.turn_tail.prompt_read(), _ => false };
+                    let starts_turn = echo.overtaken || (index == 0 && replaced.is_some()) || (echo.queued && (!rt.turn_open || (index == 0 && provider_prompt_starts_turn) || prompt_due || matches!(&rt.engine, Engine::Cli(p) if p.turn_tail.is_closed())));
                     if starts_turn {
                         if !rt.turn_open {
                             if let Payload::UserMessage { text, .. } = &payload {
@@ -17499,6 +18106,17 @@ impl SessionManager {
                 // A transcript may supply a completion the hook missed. It
                 // may close actual live work but never open a replayed start.
                 self.record_activity(&rt, TabStatus::Completed, store::activity::Source::Replay);
+                // Capture completion metadata before `apply` closes `rt.turn_open`
+                // so automations still get notified when `pump()` beats `Stop`.
+                if rt.turn_open {
+                    if let Payload::TurnCompleted { status, ref final_text, .. } = payload {
+                        let said = final_text.clone().or_else(|| match &rt.engine {
+                            Engine::Cli(p) => p.turn_tail.last_assistant_message().map(str::to_owned),
+                            _ => None,
+                        });
+                        transcript_completions.push((status, rt.pty_completion(said)));
+                    }
+                }
             }
             self.apply(&mut rt, payload, None);
             // A prompt typed in the terminal: the message just published.
@@ -17520,20 +18138,15 @@ impl SessionManager {
             };
             if mark == Some(tui::TurnMark::Aborted) {
                 // Interrupted in its own screen: not a turn that finished.
+                let completed = rt.pty_completion(said);
                 self.end_open_turn(&mut rt, TurnStatus::Aborted, None);
-                let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
-                drop(rt);
-                drop(application);
-                self.observer.automation_failed(&session, &tab, "The automation turn was interrupted.");
+                transcript_completions.push((TurnStatus::Aborted, completed));
             } else {
                 let completed = rt.pty_completion(said);
                 let (status, text) = completed.boundary(false);
                 self.end_open_turn(&mut rt, status, text);
-                drop(application);
-                self.after_turn_completed(rt_arc, rt, completed);
+                transcript_completions.push((status, completed));
             }
-            self.judge_reported_mode(rt_arc, tail);
-            return;
         }
         // Recorded after the payloads, so an end never gets ahead of the
         // reply before it, and only against an open turn: the end of a turn
@@ -17552,8 +18165,39 @@ impl SessionManager {
                 }
             }
         }
-        // Only record application is serialized. Policy reconciliation takes
-        // sharing and can restart a provider: release both guards first.
+        // Only record application is serialized. Policy reconciliation and
+        // automation callbacks can re-enter the tab: release guards first.
+        if !transcript_completions.is_empty() {
+            drop(application);
+            let mut rt_opt = Some(rt);
+            for (status, mut completed) in transcript_completions {
+                let mut rt = rt_opt.take().unwrap_or_else(|| rt_arc.lock().unwrap());
+                match status {
+                    TurnStatus::Aborted => {
+                        let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+                        let cli_tail = match &rt.engine { Engine::Cli(p) => Some(p.tail.clone()), _ => None };
+                        rt.asker.pipeline_continuation = None;
+                        rt.automation_completions_in_flight += 1;
+                        let completion = AutomationCompletionGuard(rt_arc.clone());
+                        drop(rt);
+                        self.observer.automation_failed(&session, &tab, "The automation turn was interrupted.");
+                        drop(completion);
+                        self.restart_if_due(rt_arc, &session, &tab, cli_tail.as_deref());
+                    }
+                    TurnStatus::Error => {
+                        if completed.result.is_ok() {
+                            completed.result = Err(RecoveryKind::Failed);
+                        }
+                        self.after_turn_completed(rt_arc, rt, completed);
+                    }
+                    TurnStatus::Ok => {
+                        self.after_turn_completed(rt_arc, rt, completed);
+                    }
+                }
+            }
+            self.judge_reported_mode(rt_arc, tail);
+            return;
+        }
         drop(rt);
         drop(application);
         self.judge_reported_mode(rt_arc, tail);
@@ -17653,6 +18297,7 @@ impl SessionManager {
     /// [`Self::close_open_turn`].
     fn fail_open_turn(&self, rt: &mut TabRuntime, exit: &recovery::EarlyExit) {
         rt.setup_failed = true;
+        self.bring_back(&rt.session_id);
         if !rt.turn_open {
             return;
         }
@@ -17745,6 +18390,9 @@ impl SessionManager {
         }
         let tab = entry.tab(&rt.tab_id).ok_or_else(|| anyhow!("tab not found"))?;
         let started = self.start_cli(&mut rt, rt_arc, entry, tab, true)?;
+        if started && !rt.pending.is_empty() {
+            self.clear_asks_cancelling_mcp_questions(&mut rt);
+        }
         if !started && matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Claude) {
             Self::answer_for_a_ticket(entry, tab, account_dirs(CliKind::Claude, Some(tab)).0.as_deref());
         }
@@ -18979,8 +19627,8 @@ impl SessionManager {
             || (kind == CliKind::Codex && frame.event == "SessionStart") {
             let mut rt = rt_arc.lock().unwrap();
             if !mine(&rt) { return HookReply::default(); }
-            // A late result belongs to the failed turn and confirms no new delivery.
-            if frame.event == "PostToolUse" && !rt.turn_open && rt.recovery.is_some() { return HookReply::default(); }
+            // A late result belongs to a turn that has already closed and confirms no new delivery.
+            if frame.event == "PostToolUse" && !rt.turn_open { return HookReply::default(); }
             // Unlike a synthesized Codex transcript start, this hook precedes the tool.
             if frame.event == "PreToolUse" && frame.payload["agent_id"].is_null() {
                 rt.pending_api_error = None;
@@ -19082,6 +19730,11 @@ impl SessionManager {
                 if frame.event == "PreToolUse" && rt.stopping {
                     return refuse("The worker is stopping; no tool decision was admitted".into());
                 }
+                // A late PostToolUse after a turn has already closed must not
+                // reopen the turn or flip status back to InProgress.
+                if frame.event == "PostToolUse" && !rt.turn_open {
+                    return HookReply::default();
+                }
                 if frame.event == "UserPromptSubmit" && source == claude::transcript::PromptSource::Reader {
                     if let Engine::Cli(p) = &mut rt.engine {
                         for echo in p.echoed.iter_mut().filter(|echo| echo.submitted && !echo.queued && !echo.command) {
@@ -19104,14 +19757,33 @@ impl SessionManager {
                 if frame.event == "UserPromptSubmit" {
                     // A slash command the CLI runs on a schedule is work, not
                     // a command typed at it that may never end.
+                    let was_open = rt.turn_open;
                     let command = source == claude::transcript::PromptSource::Reader && frame.payload["prompt"].as_str().is_some_and(tui::is_slash_command);
                     rt.prompt_taken(if command { frame.payload["prompt"].as_str().unwrap_or("") } else { "" }, "hook_user_prompt_submit");
+                    // Reset the TurnTail latch whenever a hook opens a turn so
+                    // the subsequent Stop hook can close it cleanly. The turn's
+                    // prompt is still to be read.
+                    if let Engine::Cli(p) = &mut rt.engine {
+                        if !was_open || p.turn_tail.is_closed() {
+                            p.turn_tail.opened_by_hook();
+                        }
+                        if !was_open {
+                            p.input.made_waiting = false;
+                        }
+                    }
+                    // A prompt accepted by the CLI clears any stale terminal-prompt wait,
+                    // evicting `self.screen_prompts` and emitting `TerminalPrompt { prompt: None }`.
+                    if !was_open {
+                        self.screen_prompt_is(&mut rt, None);
+                    }
                 } else {
                     if !rt.turn_open {
-                        if frame.event == "PostToolUse" && rt.recovery.is_some() { return HookReply::default(); }
                         rt.open_turn();
-                        rt.turn_opener = Some(("hook", if frame.event == "PreToolUse" { "pre_tool_use" } else { "post_tool_use" }));
+                        rt.turn_opener = Some(("hook", "pre_tool_use"));
                         rt.turn_started_at = Some(ActiveInstant::now());
+                        if let Engine::Cli(p) = &mut rt.engine {
+                            p.turn_tail.opened_by_hook();
+                        }
                     }
                     // A tool running is work: the turn is not a bare command's.
                     rt.turn_by_command = false;
@@ -19684,12 +20356,7 @@ impl SessionManager {
         // only edits the index value and never reacquires runtime.
         let rt = rt_arc.lock().unwrap();
         if !Self::has_tail(&rt, tail) { return; }
-        let _ = index::update_tab(&rt.session_id, &rt.tab_id, |t| {
-            if t.provider_session_id.as_deref() != Some(&id) {
-                t.provider_session_id = Some(id);
-            }
-            Ok(())
-        });
+        index::save_conversation(&rt.session_id, &rt.tab_id, &id, false);
     }
 
     /// Turn a permission hook into the chat's own card and wait for it to be
@@ -20306,12 +20973,7 @@ impl SessionManager {
             Payload::TurnStarted { provider_session_id: Some(pid), .. } => {
                 let (s, t, pid) = (rt.session_id.clone(), rt.tab_id.clone(), pid.clone());
                 std::thread::spawn(move || {
-                    let _ = index::update_tab(&s, &t, |tab| {
-                        if tab.provider_session_id.as_deref() != Some(&pid) {
-                            tab.provider_session_id = Some(pid);
-                        }
-                        Ok(())
-                    });
+                    index::save_conversation(&s, &t, &pid, false);
                 });
             }
             Payload::PermissionRequested { request_id, tool_use_id, tool_name, input, .. } => {
@@ -20347,25 +21009,13 @@ impl SessionManager {
                 // Occupancy as the turn left it, and the tab's token and cost
                 // totals read again from its agent's transcript (PRO-273),
                 // both off this thread: a long transcript takes a moment.
-                if let Some(u) = &usage {
-                    let (s, t) = (rt.session_id.clone(), rt.tab_id.clone());
-                    let (cu, cm) = (u.context_used, u.context_max);
-                    std::thread::spawn(move || {
-                        let _ = index::update_tab(&s, &t, |tab| {
-                            if cu.is_some() {
-                                tab.context_used = cu;
-                            }
-                            if cm.is_some() {
-                                tab.context_max = cm;
-                            }
-                            Ok(())
-                        });
-                    });
-                }
+                let context = usage.as_ref().map(|u| crate::session_usage::Context { used: u.context_used, max: u.context_max }).unwrap_or_default();
                 if subagent.is_none() {
                     Self::clear_fork_from_if_materialized(&rt.session_id, &rt.tab_id);
+                }
+                if subagent.is_none() || context != Default::default() {
                     let sink = self.sink.clone();
-                    crate::session_usage::schedule(&rt.session_id, &rt.tab_id, move |entry| sink.emit("session_updated", &entry));
+                    crate::session_usage::schedule(&rt.session_id, &rt.tab_id, context, move |entry| sink.emit("session_updated", &entry));
                 }
                 let duration_ms = duration_ms.or_else(|| rt.turn_started_at.map(|t| t.elapsed().as_millis() as u64));
                 let auth_failed = auth_failed || (subagent.is_none() && std::mem::take(&mut rt.signed_out_in_turn));
@@ -20681,6 +21331,31 @@ mod tests {
     use std::sync::Barrier;
 
     #[test]
+    fn feedback_on_a_plan_reaches_a_structured_agent_with_the_denial() {
+        let told = |tool: &str, option: &str, message: Option<&str>| {
+            let (decision, allow, label) = structured_decision(tool, option, message);
+            let frame = crate::structured_chat::claude_stdio::build_control_response("req-1", &json!({}), None, &decision.into());
+            (allow, label, frame["response"]["response"].clone())
+        };
+        assert_eq!(
+            told("ExitPlanMode", "deny", Some("  use another database \n")),
+            (false, "Requested changes".to_string(), json!({"behavior": "deny", "message": "use another database"}))
+        );
+        assert_eq!(
+            told("Bash", "deny", Some("not on this branch")),
+            (false, "Denied".to_string(), json!({"behavior": "deny", "message": "not on this branch"}))
+        );
+        // Nothing typed is a plain denial.
+        for nothing in [None, Some(""), Some("  \n")] {
+            assert_eq!(
+                told("ExitPlanMode", "deny", nothing),
+                (false, "Denied".to_string(), json!({"behavior": "deny", "message": "Denied by the user"}))
+            );
+        }
+        assert!(told("ExitPlanMode", "allow", Some("ignored")).0);
+    }
+
+    #[test]
     fn set_aside_signed_out_structured_retires_antigravity_and_non_codex_providers() {
         use crate::structured_chat::provider::ProviderKind;
         use crate::structured_chat::TabStructuredState;
@@ -20745,6 +21420,57 @@ mod tests {
         rt.engine = structured(ProviderKind::Codex);
         assert!(!manager.set_aside_signed_out_structured(&mut rt, false));
         assert!(matches!(rt.engine, Engine::StructuredStdio(_)));
+    }
+
+    #[test]
+    fn set_status_evicts_last_pending_cache_when_tab_leaves_waiting() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let entry_id = "sess-evict-last-pending";
+        let tab_id = "tab-evict-last-pending";
+        index::save(&[serde_json::from_value(json!({
+            "id": entry_id,
+            "projectPath": tmp.path(),
+            "cwd": tmp.path(),
+            "title": "evict-last-pending",
+            "created": index::now(),
+            "modified": index::now(),
+            "tabs": [{"id": tab_id, "harness": "claude", "model": "", "permissionMode": "manual", "created": index::now()}]
+        }))
+        .unwrap()])
+        .unwrap();
+        let manager = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(crate::harness::host::Host::new()),
+            Arc::new(crate::pty::Terminals::new()),
+            Arc::new(Default::default()),
+            Arc::new(Default::default()),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        let rt_arc = manager.runtime(entry_id, tab_id).unwrap();
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            rt.pending.insert(
+                "req-stale".into(),
+                PendingAsk {
+                    tool_use_id: "tu-1".into(),
+                    tool_name: "Bash".into(),
+                    input: json!({"command": "ls"}),
+                    suggestions: Vec::new(),
+                },
+            );
+            manager.set_status(&mut rt, TabStatus::Waiting);
+        }
+        // Populate LAST_PENDING with the active ask.
+        assert_eq!(manager.pending_permissions_now().len(), 1);
+
+        // Once the ask is cleared and the tab starts working again, even while the runtime lock
+        // is held (WouldBlock), pending_permissions_now must not resurrect the stale ask.
+        let mut rt = rt_arc.lock().unwrap();
+        rt.pending.clear();
+        manager.set_status(&mut rt, TabStatus::InProgress);
+        assert!(manager.pending_permissions_now().is_empty());
     }
 
     #[test]
@@ -20862,7 +21588,7 @@ mod tests {
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             active_tab: None,
             link: None,
             parent: None,

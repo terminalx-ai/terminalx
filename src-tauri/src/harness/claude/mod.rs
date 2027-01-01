@@ -17,7 +17,7 @@ pub mod trust;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
@@ -93,7 +93,7 @@ pub fn ask_initialize(cwd: &Path, extra: &[&str]) -> Result<Value> {
 pub(crate) const PROBE_EXIT: Duration = Duration::from_secs(60);
 
 fn probe(program: &Path, cwd: &Path, extra: &[&str]) -> Result<Value> {
-    let mut command = Command::new(program);
+    let mut command = crate::binpath::command_for(program);
     command
         .args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"])
         .args(extra);

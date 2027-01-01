@@ -19,14 +19,12 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(target_os = "macos")]
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Environment variable that opts into the target-window indicator rim.
 pub const INDICATOR_RIM_ENV: &str = "TERMINALX_COMPUTER_INDICATOR_RIM";
@@ -822,6 +820,33 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Build the JSON payload for an in-process `showIndicator` RPC to the
+/// persistent macOS helper session, matching the `show-indicator` CLI contract.
+pub fn show_indicator_rpc_params(
+    window_key: &str,
+    bounds: WindowBounds,
+    contract: &IndicatorWindowContract,
+    timeout_ms: u64,
+) -> Value {
+    let capped_timeout_ms = timeout_ms.clamp(MIN_INDICATOR_TIMEOUT_MS, MAX_INDICATOR_TIMEOUT_MS);
+    let mut map = serde_json::Map::new();
+    map.insert("windowKey".into(), json!(window_key));
+    if let Ok(window_id) = window_key.parse::<u32>() {
+        map.insert("windowId".into(), json!(window_id));
+    }
+    map.insert("x".into(), json!(bounds.x));
+    map.insert("y".into(), json!(bounds.y));
+    map.insert("width".into(), json!(bounds.width));
+    map.insert("height".into(), json!(bounds.height));
+    map.insert("rimWidth".into(), json!(contract.rim_width_px));
+    map.insert("timeoutMs".into(), json!(capped_timeout_ms));
+    Value::Object(map)
+}
+
+type InProcessHideFn = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+type InProcessHideRegistry = Arc<Mutex<HashMap<u64, (String, InProcessHideFn)>>>;
+type InProcessHideSlot = (u64, InProcessHideFn, InProcessHideRegistry);
+
 /// Opt-in controller tracking active leased windows and driving a non-activating
 /// indicator rim while a computer-use action is in flight.
 pub struct TargetWindowIndicator {
@@ -829,6 +854,8 @@ pub struct TargetWindowIndicator {
     contract: IndicatorWindowContract,
     backend: Arc<dyn IndicatorBackend>,
     active: Arc<Mutex<HashMap<String, IndicatorState>>>,
+    in_process_hides: InProcessHideRegistry,
+    next_in_process_id: AtomicU64,
 }
 
 impl TargetWindowIndicator {
@@ -838,6 +865,8 @@ impl TargetWindowIndicator {
             contract: IndicatorWindowContract::default(),
             backend,
             active: Arc::new(Mutex::new(HashMap::new())),
+            in_process_hides: Arc::new(Mutex::new(HashMap::new())),
+            next_in_process_id: AtomicU64::new(1),
         }
     }
 
@@ -882,12 +911,33 @@ impl TargetWindowIndicator {
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::SeqCst);
         if !enabled {
+            let mut in_process_keys = std::collections::HashSet::new();
+            let hides: Vec<InProcessHideFn> = {
+                let mut guard = self
+                    .in_process_hides
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard
+                    .drain()
+                    .map(|(_, (key, hide))| {
+                        in_process_keys.insert(key);
+                        hide
+                    })
+                    .collect()
+            };
+            for hide in hides {
+                if let Some(cb) = hide.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    cb();
+                }
+            }
             let keys: Vec<String> = {
                 let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
                 guard.drain().map(|(k, _)| k).collect()
             };
             for key in keys {
-                self.backend.hide(&key);
+                if !in_process_keys.contains(&key) {
+                    self.backend.hide(&key);
+                }
             }
             self.backend.hide_all();
         }
@@ -895,6 +945,83 @@ impl TargetWindowIndicator {
 
     pub fn contract(&self) -> &IndicatorWindowContract {
         &self.contract
+    }
+
+    /// Activate the indicator rim, first attempting an optional in-process
+    /// `showIndicator` RPC on an already running persistent helper session and
+    /// cleanly falling back to [`Self::activate`] (the out-of-process overlay
+    /// helper) when unsupported or unavailable.
+    pub fn activate_with_in_process(
+        &self,
+        window_key: impl Into<String>,
+        bounds: Option<WindowBounds>,
+        try_show_rpc: impl FnOnce(Value) -> bool,
+        make_hide_rpc: impl FnOnce(String) -> Box<dyn FnOnce() + Send>,
+    ) -> IndicatorGuard {
+        let key = window_key.into();
+        if !self.is_enabled() {
+            return IndicatorGuard {
+                window_key: None,
+                overlay: None,
+                in_process_hide: None,
+                backend: self.backend.clone(),
+                active: self.active.clone(),
+            };
+        }
+        let valid_bounds = bounds.filter(WindowBounds::is_valid);
+        if let Some(b) = valid_bounds {
+            if self.contract.is_safe_non_activating() {
+                let rpc_params = show_indicator_rpc_params(
+                    &key,
+                    b,
+                    &self.contract,
+                    DEFAULT_INDICATOR_TIMEOUT_MS,
+                );
+                if try_show_rpc(rpc_params) {
+                    let state = IndicatorState {
+                        window_key: key.clone(),
+                        bounds: Some(b),
+                        active: true,
+                        contract: self.contract.clone(),
+                        activated_at_ms: now_epoch_ms(),
+                    };
+                    {
+                        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.insert(key.clone(), state);
+                    }
+                    let hide_cb = make_hide_rpc(key.clone());
+                    if !self.is_enabled() {
+                        hide_cb();
+                        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.remove(&key);
+                        return IndicatorGuard {
+                            window_key: None,
+                            overlay: None,
+                            in_process_hide: None,
+                            backend: self.backend.clone(),
+                            active: self.active.clone(),
+                        };
+                    }
+                    let id = self.next_in_process_id.fetch_add(1, Ordering::Relaxed);
+                    let shared_hide: InProcessHideFn = Arc::new(Mutex::new(Some(hide_cb)));
+                    {
+                        let mut hides = self
+                            .in_process_hides
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        hides.insert(id, (key.clone(), shared_hide.clone()));
+                    }
+                    return IndicatorGuard {
+                        window_key: Some(key),
+                        overlay: None,
+                        in_process_hide: Some((id, shared_hide, self.in_process_hides.clone())),
+                        backend: self.backend.clone(),
+                        active: self.active.clone(),
+                    };
+                }
+            }
+        }
+        self.activate(key, bounds)
     }
 
     /// Activate the indicator rim for `window_key` and return an RAII guard
@@ -910,6 +1037,7 @@ impl TargetWindowIndicator {
             return IndicatorGuard {
                 window_key: None,
                 overlay: None,
+                in_process_hide: None,
                 backend: self.backend.clone(),
                 active: self.active.clone(),
             };
@@ -941,6 +1069,7 @@ impl TargetWindowIndicator {
             return IndicatorGuard {
                 window_key: None,
                 overlay: None,
+                in_process_hide: None,
                 backend: self.backend.clone(),
                 active: self.active.clone(),
             };
@@ -948,6 +1077,7 @@ impl TargetWindowIndicator {
         IndicatorGuard {
             window_key: Some(key),
             overlay,
+            in_process_hide: None,
             backend: self.backend.clone(),
             active: self.active.clone(),
         }
@@ -964,6 +1094,7 @@ impl TargetWindowIndicator {
 pub struct IndicatorGuard {
     window_key: Option<String>,
     overlay: Option<Arc<OverlayProcessHandle>>,
+    in_process_hide: Option<InProcessHideSlot>,
     backend: Arc<dyn IndicatorBackend>,
     active: Arc<Mutex<HashMap<String, IndicatorState>>>,
 }
@@ -973,6 +1104,14 @@ impl IndicatorGuard {
     /// process confirmed running via `try_wait()`.
     pub fn has_live_overlay(&self) -> bool {
         self.overlay.as_ref().is_some_and(|handle| handle.is_alive())
+    }
+
+    /// True when this guard is backed by an in-process helper `showIndicator`
+    /// RPC rather than an out-of-process overlay subprocess.
+    pub fn is_in_process(&self) -> bool {
+        self.in_process_hide.as_ref().is_some_and(|(_, hide, _)| {
+            hide.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        })
     }
 
     #[cfg(all(test, target_os = "macos"))]
@@ -988,12 +1127,25 @@ impl Drop for IndicatorGuard {
             handle.terminate();
         }
 
+        let handled_in_process = if let Some((id, hide, registry)) = self.in_process_hide.take() {
+            registry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            if let Some(cb) = hide.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                cb();
+            }
+            true
+        } else {
+            false
+        };
+
         if let Some(key) = self.window_key.take() {
             let removed = {
                 let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
                 guard.remove(&key).is_some()
             };
-            if removed {
+            if removed && !handled_in_process {
                 self.backend.hide(&key);
             }
         }
@@ -1058,6 +1210,82 @@ mod tests {
         assert_eq!(
             *backend.events.lock().unwrap(),
             vec!["show:42".to_string(), "hide:42".to_string()]
+        );
+    }
+
+    #[test]
+    fn in_process_indicator_activates_hides_on_drop_and_disable_and_falls_back_when_unsupported() {
+        let backend = Arc::new(RecordingBackend::default());
+        let indicator = TargetWindowIndicator::new(true, backend.clone());
+        let bounds = WindowBounds {
+            x: 15.0,
+            y: 25.0,
+            width: 500.0,
+            height: 350.0,
+        };
+
+        // 1. Supported in-process RPC bypasses backend subprocess and hides on drop.
+        let rpc_events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let show_log = rpc_events.clone();
+        let hide_log = rpc_events.clone();
+        let guard = indicator.activate_with_in_process(
+            "42",
+            Some(bounds),
+            move |params| {
+                assert_eq!(params["windowKey"], "42");
+                assert_eq!(params["windowId"], 42);
+                assert_eq!(params["width"], 500.0);
+                show_log.lock().unwrap().push("rpc-show:42".into());
+                true
+            },
+            move |key| {
+                Box::new(move || {
+                    hide_log.lock().unwrap().push(format!("rpc-hide:{key}"));
+                })
+            },
+        );
+        assert!(guard.is_in_process());
+        assert!(backend.events.lock().unwrap().is_empty());
+        assert_eq!(indicator.active_windows().len(), 1);
+        drop(guard);
+        assert_eq!(
+            *rpc_events.lock().unwrap(),
+            vec!["rpc-show:42".to_string(), "rpc-hide:42".to_string()]
+        );
+        assert!(indicator.active_windows().is_empty());
+
+        // 2. Disabling while active invokes hide immediately (and drop does not double-hide).
+        let disable_hides = Arc::new(Mutex::new(0usize));
+        let disable_hides_cb = disable_hides.clone();
+        let guard2 = indicator.activate_with_in_process(
+            "99",
+            Some(bounds),
+            |_| true,
+            move |_| {
+                Box::new(move || {
+                    *disable_hides_cb.lock().unwrap() += 1;
+                })
+            },
+        );
+        indicator.set_enabled(false);
+        assert_eq!(*disable_hides.lock().unwrap(), 1);
+        assert!(!guard2.is_in_process());
+        drop(guard2);
+        assert_eq!(*disable_hides.lock().unwrap(), 1);
+
+        // 3. Unsupported in-process RPC (returns false) falls back cleanly to backend.
+        indicator.set_enabled(true);
+        let fallback_guard = indicator.activate_with_in_process(
+            "77",
+            Some(bounds),
+            |_| false,
+            |_| Box::new(|| panic!("hide rpc must not run when show fell back")),
+        );
+        assert!(!fallback_guard.is_in_process());
+        drop(fallback_guard);
+        assert_eq!(
+            *backend.events.lock().unwrap(),
+            vec!["show:77".to_string(), "hide:77".to_string()]
         );
     }
 

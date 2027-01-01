@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkspaceYou } from "@terminalx/portable/workspace";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
-import { inputErrorText, viewerText } from "@/components/cloud/CloudTerminalPane";
+import { viewerText } from "@/components/cloud/CloudTerminalPane";
+import { inputErrorText } from "@/lib/cloudTerminals";
 import { useMachinePlace } from "@/components/cloud/workspacePlace";
 import { usePeople } from "@/lib/cloudPeople";
 import {
@@ -204,7 +205,7 @@ export function CloudAgentTerminal({
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-agent-terminal">
       {status && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1 text-xs text-muted-foreground" data-testid="cloud-agent-terminal-status" role="status">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1 text-support text-muted-foreground" data-testid="cloud-agent-terminal-status" role="status">
           <span>{status.text}</span>
           {status.action && (
             <Button size="sm" variant="outline" disabled={busy || !live} onClick={() => void control(status.action!.start)}>
@@ -214,7 +215,7 @@ export function CloudAgentTerminal({
         </div>
       )}
       {failure && client && (
-        <p className="shrink-0 border-b border-destructive/20 px-3 py-1 text-xs text-destructive" data-testid="cloud-agent-terminal-notice" role="alert">
+        <p className="shrink-0 border-b border-destructive/20 px-3 py-1 text-body text-destructive" data-testid="cloud-agent-terminal-notice" role="alert">
           {error ? `That did not work: ${inputErrorText(error, true, machine?.name)}` : `Input was not delivered: ${inputErrorText(failure, true, machine?.name)}`}
         </p>
       )}

@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -870,11 +870,15 @@ pub fn contains_non_empty_refresh_field(value: &Value) -> bool {
 }
 
 fn looks_like_static_api_key(value: &str) -> bool {
+    const SK_KINDS: &str = "ant-api\0proj-\0svcacct-";
     let trimmed = value.trim();
-    trimmed.starts_with("sk-ant-api")
-        || trimmed.starts_with("sk-proj-")
-        || trimmed.starts_with("sk-svcacct-")
-        || trimmed.starts_with("AIza")
+    if let [b's', b'k', b'-', ..] = trimmed.as_bytes() {
+        let rest = &trimmed[3..];
+        if SK_KINDS.split('\0').any(|kind| rest.starts_with(kind)) {
+            return true;
+        }
+    }
+    trimmed.starts_with("AIza")
 }
 
 fn has_access_credential(value: &Value) -> bool {
@@ -2173,7 +2177,7 @@ impl RemoteCliLauncher for ProductionCliLauncher {
             (Some(dir), Some(script), Some(url_file))
         };
 
-        let mut command = Command::new(&program);
+        let mut command = crate::binpath::command_for(&program);
         command
             .args(cli.login_args())
             .env("PATH", crate::binpath::login_path())

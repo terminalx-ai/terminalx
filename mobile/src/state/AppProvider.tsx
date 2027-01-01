@@ -1,4 +1,5 @@
 import { forgetConversationState, sendHeldMessages } from "./conversation-state";
+import { connectPendingSends, forgetPendingSends } from "./pending-sends";
 import { clearLocalStorageKey } from "../data/local-crypto";
 import { cacheEpoch, clearTranscriptCaches, readSaved, reclaimOrphanChunks, writeSaved } from "../data/transcript-cache";
 import { keepPrefetched, startPrefetch, stopPrefetch } from "../data/prefetch";
@@ -10,6 +11,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { AccessCodeAnswer, AccessCodeRequest } from "../auth/access-code";
 import { beginSignIn, finishSignIn, forgetStoredSession, readSession, redeemHeldAccessCode, refreshStoredSession, signOut as revokeCloudSession, type SignInResult } from "../auth/native";
 import { AUTH_CONFIG, isAuthCallbackUrl, REDEEM_NOT_REACHED, revokeSession, type AccessHold, type CloudSession } from "../auth/protocol";
+import { onAnswered } from "../data/answered";
 import { HostApi, isSessionSummary, type SessionSummary } from "../data/host-api";
 import {
   handleNotificationEvent,
@@ -27,7 +29,9 @@ import {
 import {
   clearAllLiveActivities,
   clearHostLiveActivities,
+  forgetLiveActivityRequest,
   syncLiveActivitiesForSettings,
+  setLiveActivityRefresher,
   syncLiveActivitiesFromSessions,
 } from "../notifications/live-activities";
 import { loadNotificationSettings, onNotificationSettingsChanged } from "../notifications/store";
@@ -108,6 +112,8 @@ interface AppContextValue {
   sessions: SessionSummary[];
   /** The selected host has no saved list and its first read has not finished. */
   loadingSessions: boolean;
+  /** The list was read on the connection there is now. False while what is shown is what the computer said before. */
+  sessionsRead: boolean;
   /** A pairing or discovery is under way. Never drawn as a spinner: only a pull to refresh shows one (#983). */
   loadingMachines: boolean;
   error: string | null;
@@ -273,6 +279,11 @@ export function AppProvider({ children }: PropsWithChildren) {
         onSecondaryNotification: ({ hostId, event }) => {
           void handleNotificationEvent(hostId, event);
         },
+        // The Live Activity counts the sessions that the desk counts: those of every computer the phone is connected to.
+        onSecondarySessions: ({ host, sessions, at }) => {
+          void syncLiveActivitiesFromSessions({ hostId: host.id, hostName: hostDisplayName(host), sessions, heardAtMs: at });
+        },
+        onSecondaryGone: (hostId) => { void clearHostLiveActivities(hostId); },
       }),
     [api, device, foregroundProxy],
   );
@@ -313,14 +324,18 @@ export function AppProvider({ children }: PropsWithChildren) {
   // Messages held while not connected go as soon as the phone connects, from whatever screen is open (#983).
   const activeHostId = activeHost?.id;
   useEffect(() => {
-    if (connectionStage === "connected" && activeHostId) sendHeldMessages(activeHostId);
-  }, [activeHostId, connectionStage]);
+    if (connectionStage !== "connected" || !activeHostId) return;
+    sendHeldMessages(activeHostId);
+    // So do those the computer queued over a connection that is gone.
+    return connectPendingSends(activeHostId, api);
+  }, [activeHostId, api, connectionStage]);
   const [online, setOnline] = useState(true);
   const onlineRef = useRef(true);
   // NetInfo hands the fresh reading to its listener (below). Any failure (no native module, say) leaves the last one.
   // On iOS it gives back the last reachability callback's reading, not a new one, so it cannot mend a stale reading there.
   const refreshNetwork = useCallback(() => { void Promise.resolve().then(() => NetInfo.refresh()).catch(() => undefined); }, []);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  const [sessionsRead, setSessionsRead] = useState(false);
   const [sessions, setSessionsState] = useState<SessionSummary[]>([]);
   const sessionsRef = useRef<SessionSummary[]>([]);
   const setSessions = useCallback((next: SessionSummary[]) => {
@@ -423,6 +438,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       setAccountHosts([]);
       hostPool.syncHosts({ hosts: [], accountHosts: [], foregroundHostId: null });
       forgetConversationState("");
+      await forgetPendingSends();
       connectionLogStore.reset();
       await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
       await clearTranscriptCaches();
@@ -444,6 +460,14 @@ export function AppProvider({ children }: PropsWithChildren) {
   const restoringSessions = useRef<Promise<void> | null>(null);
   const summariesRun = useRef<Promise<void> | null>(null);
   const summariesDirty = useRef(false);
+  /** When the computer that is shown last answered for its sessions. A saved list, shown before that, is no news from it. */
+  const heardFrom = useRef<{ hostId: string; at: number } | null>(null);
+  const syncActivities = useCallback((values: SessionSummary[]) => {
+    const host = activeHostRef.current;
+    if (!host || heardFrom.current?.hostId !== host.id) return;
+    void syncLiveActivitiesFromSessions({ hostId: host.id, hostName: hostDisplayName(host), sessions: values, heardAtMs: heardFrom.current.at });
+  }, []);
+
   const refreshSessions = useCallback((): Promise<void> => {
     if (!activeHostRef.current) return Promise.resolve();
     summariesDirty.current = true;
@@ -462,15 +486,31 @@ export function AppProvider({ children }: PropsWithChildren) {
               await restoringSessions.current;
               if (selectionGeneration.current !== generation || activeHostRef.current?.id !== host) continue;
             }
+            const heard = () => {
+              // The computer answered, so what the Live Activity shows is as true as this, changed or not (`live-activity-group.ts`).
+              heardFrom.current = { hostId: host, at: Date.now() };
+              syncActivities(sessionsRef.current);
+            };
             if (typeof api.summariesWithStatus === "function") {
               const result = await api.summariesWithStatus();
               if (selectionGeneration.current === generation && activeHostRef.current?.id === host) {
-                if (result.notModified && result.sessions === sessionsRef.current) continue;
-                if (result.sessions) showSessions(host, result.sessions, epoch);
+                if (result.sessions && connectionStageRef.current === "connected") setSessionsRead(true);
+                if (result.notModified && result.sessions === sessionsRef.current) {
+                  heard();
+                  continue;
+                }
+                if (result.sessions) {
+                  showSessions(host, result.sessions, epoch);
+                  heard();
+                }
               }
             } else {
               const values = await api.summaries();
-              if (values && selectionGeneration.current === generation && activeHostRef.current?.id === host) showSessions(host, values, epoch);
+              if (values && selectionGeneration.current === generation && activeHostRef.current?.id === host) {
+                if (connectionStageRef.current === "connected") setSessionsRead(true);
+                showSessions(host, values, epoch);
+                heard();
+              }
             }
           } catch (cause) {
             // The connection's own failure is shown as the connection state, not as an error (#983).
@@ -487,7 +527,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     })();
     summariesRun.current = run;
     return run;
-  }, [api, connection, showSessions]);
+  }, [api, connection, showSessions, syncActivities]);
 
   const recoverHostCredential = useCallback(async (
     host: StoredHost,
@@ -587,6 +627,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       activeHostRef.current = targetHost;
       setActiveHost(targetHost);
       setSessions([]);
+      setSessionsRead(false);
       setLoadingSessions(true);
       const current = (): boolean => !signal?.aborted && activeHostRef.current?.id === targetHost.id && restoringSessions.current === restore;
       const shown = list.then((saved) => {
@@ -652,6 +693,7 @@ export function AppProvider({ children }: PropsWithChildren) {
         if (outcome.status === "rejected") {
           void clearAllLiveActivities();
           forgetConversationState("");
+          await forgetPendingSends();
           connectionLogStore.reset();
           await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
           rawLogs = null;
@@ -719,6 +761,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     const stage = connection.onStage((next, attempt) => {
       connectionStageRef.current = next;
       setConnectionStage(next);
+      if (next !== "connected") setSessionsRead(false);
       setConnectionAttempt(attempt);
       for (const listener of foregroundListenersRef.current.stage) listener(next, attempt);
       // Counting starts when the phone starts trying; connected, stopped or held on the Mac, it is not trying.
@@ -862,14 +905,14 @@ export function AppProvider({ children }: PropsWithChildren) {
     });
   }, []);
 
+  // Answered on the desk, in the chat or from a notice: what the notice said is not said of the session's next request.
+  useEffect(() => onAnswered(({ sessionId }) => { void forgetLiveActivityRequest(sessionId); }), []);
+
   useEffect(() => {
-    if (!activeHost || loadingSessions) return;
-    void syncLiveActivitiesFromSessions({
-      hostId: activeHost.id,
-      hostName: hostDisplayName(activeHost),
-      sessions,
-    });
-  }, [activeHost, loadingSessions, sessions]);
+    // Before what the activity shows runs out it asks the computer, and is renewed only by an answer.
+    setLiveActivityRefresher(() => void refreshSessions());
+    return () => setLiveActivityRefresher(undefined);
+  }, [refreshSessions]);
 
   // "Send recent sessions ahead of time" (#1283): asked of each connection
   // while the app is on screen, and stopped when it goes to the background.
@@ -1048,6 +1091,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       setActiveHost(null);
       setDashboardMode("host");
       forgetConversationState("");
+      await forgetPendingSends();
       connectionLogStore.reset();
       await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
       await clearTranscriptCaches();
@@ -1181,6 +1225,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       disconnectHost();
     }
     forgetConversationState(JSON.stringify([hostId]).slice(0, -1) + ",");
+    await forgetPendingSends(hostId);
     void clearHostLiveActivities(hostId);
     await removeHost(hostId);
     if (onAccount) setAccountMachinePrefs(await setAccountMachineHidden(onAccount.hostId, true));
@@ -1226,11 +1271,11 @@ export function AppProvider({ children }: PropsWithChildren) {
   const value = useMemo<AppContextValue>(() => ({
     ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode,
     ...connectionState,
-    sessions, loadingSessions, loadingMachines, error,
+    sessions, loadingSessions, sessionsRead, loadingMachines, error,
     get logs() { return connectionLogStore.getSnapshot(); },
     ...actions,
     signingIn, accessCode, pairingProgress,
-  }), [ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode, connectionState, sessions, loadingSessions, loadingMachines, error, actions, signingIn, accessCode, pairingProgress]);
+  }), [ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode, connectionState, sessions, loadingSessions, sessionsRead, loadingMachines, error, actions, signingIn, accessCode, pairingProgress]);
 
   return (
     <AppActionsContext.Provider value={actions}>

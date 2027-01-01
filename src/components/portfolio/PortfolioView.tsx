@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { Notice, Page, PageHeader } from "@/components/ui/page";
+import { useMinute } from "@/lib/statusTime";
 import { errorMessage } from "@/lib/api";
 import { refreshLocalSections, useLocalSections } from "@/lib/localSections";
 import { getSessionStore, setSelectedPortfolioWorkstreamId, useSessionStore } from "@/lib/sessions";
@@ -31,6 +32,7 @@ import { WorkstreamDetailView } from "./WorkstreamDetailView";
 type PortfolioTab = "workstreams" | "quota" | "changelog" | "detail";
 
 export function PortfolioView() {
+  useMinute();
   const store = useSessionStore();
   const { sections } = useLocalSections();
   const reports = usePortfolioReports();

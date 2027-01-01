@@ -24,7 +24,7 @@ use crate::local_runtime::mobile::model::{AccountMirror, DeviceEntry, DeviceProv
 use super::send_ids::{Reply, SendIds, SendKey, ID_REUSED, STILL_SENDING};
 use crate::local_runtime::mobile::Repeat;
 use super::latest_worker::LatestWorker;
-use super::sync_cache::{Reader, Stopped, SyncCache, Verified, Wanted, WANTED_EVERY};
+use super::sync_cache::{ConnectionSyncCache, Reader, Stopped, SyncCache, Verified, Wanted, WANTED_EVERY};
 use super::wire::{megabytes, ReplyLimits, Transport, Wire};
 use super::PhoneHost;
 use crate::events::{AgentEvent, Payload};
@@ -391,6 +391,10 @@ pub(crate) struct MobileRuntime {
     /// Shared by every connection: the retry of a send whose reply was lost
     /// comes over the connection that replaced the one that dropped (#675).
     send_ids: SendIds,
+    /// Verified transcript checkpoints shared across reconnecting and concurrent
+    /// mobile connections so reconnects resume from SHA-256 midstates instead of
+    /// re-reading and re-hashing full JSONL logs from byte 0.
+    sync_cache: Arc<SyncCache>,
     /// The desktop's own Codex model list, so a phone choosing a model for a
     /// new session sees what the new-session view offers.
     codex_models: OnceLock<Arc<crate::harness::codex::models::Cache>>,
@@ -436,6 +440,7 @@ impl MobileRuntime {
             started: Utc::now(),
             notes: Mutex::new(()),
             send_ids: SendIds::new(),
+            sync_cache: Arc::new(SyncCache::default()),
             codex_models: OnceLock::new(),
             cloud_push: OnceLock::new(),
             offline_push_targets: OnceLock::new(),
@@ -447,6 +452,10 @@ impl MobileRuntime {
             updater_provider: OnceLock::new(),
             visual_snapshot_provider: OnceLock::new(),
         }
+    }
+
+    pub(super) fn sync_cache(&self) -> Arc<SyncCache> {
+        self.sync_cache.clone()
     }
 
     pub(super) fn transfers(&self) -> &Arc<super::phase2_fleet_transfer::TransferManager> {
@@ -710,7 +719,7 @@ impl MobileRuntime {
         let Ok(event) = serde_json::from_str::<AgentEvent>(payload) else { return };
         this.broadcast(json!({ "method": "session.event", "params": { "event": event } }));
         this.broadcast_sessions_changed();
-        let Some(notification) = this.agent_notification(&event, || index::get(&event.session_id).ok().map(|session| session.title)) else { return };
+        let Some(notification) = this.agent_notification(&event, || index::get(&event.session_id).ok().map(|session| (session.title, session.cwd))) else { return };
         if notification.kind == NoticeKind::Failed && crate::session_recovery::cut_off::connection_lost(&event.payload) {
             return Self::hold(manager, event.session_id, event.tab_id, notification);
         }
@@ -785,9 +794,10 @@ impl MobileRuntime {
         }
     }
 
-    /// The notice an agent event makes, if it makes one (#990). `title` reads
-    /// the session's title, only for an event that makes a notice.
-    fn agent_notification(&self, event: &AgentEvent, title: impl FnOnce() -> Option<String>) -> Option<MobileNotification> {
+    /// The notice an agent event makes, if it makes one (#990). `session` reads
+    /// the title and working folder only for an event that makes a notice.
+    fn agent_notification(&self, event: &AgentEvent, session: impl FnOnce() -> Option<(String, String)>) -> Option<MobileNotification> {
+        let session = std::cell::LazyCell::new(session);
         let tab_key = format!("{}/{}", event.session_id, event.tab_id);
         let (kind, body, question, approval) = match &event.payload {
             Payload::TurnStarted { .. } => {
@@ -813,11 +823,33 @@ impl MobileRuntime {
                 };
                 (NoticeKind::Question, body, question, None)
             }
-            Payload::PermissionRequested { request_id, tool_name, input, title, description, options, .. } => {
+            Payload::PermissionRequested { request_id, tool_name, input, title, description, options, cwd, reason, .. } => {
                 if !self.first_ask(&tab_key, request_id) { return None; }
-                // A command says what is asked in its own words; anything else, the request's title.
-                let command = input.get("command").and_then(Value::as_str).map(str::trim).filter(|command| !command.is_empty());
-                let shown = command.map(|command| format!("Run: {command}"));
+                // Only known shell-command tools expose `input.command` as "Run: ..."; other tools (such as MCP tools
+                // whose schema happens to accept a `command` field) keep their own title and are answered in the session.
+                let is_shell_tool = matches!(
+                    tool_name.trim().to_ascii_lowercase().as_str(),
+                    "bash" | "shell" | "shell_command" | "exec" | "exec_command"
+                        | "functions.exec_command" | "functions.shell_command"
+                        | "local_shell" | "run_command" | "terminal"
+                );
+                let command = is_shell_tool
+                    .then(|| input.get("command").and_then(Value::as_str).filter(|command| !command.trim().is_empty()))
+                    .flatten();
+                // A tool may override the hook's working folder. Never offer a lock-screen decision
+                // when two sources disagree or the notice cannot show the complete call.
+                let mut folders = ["cwd", "workdir", "working_directory"].into_iter()
+                    .filter_map(|key| input.get(key).and_then(Value::as_str)).chain(cwd.as_deref()).filter(|dir| !dir.is_empty());
+                let folder = folders.next();
+                let ambiguous = folders.any(|dir| folder.is_some_and(|first| Path::new(dir) != Path::new(first)));
+                let shown = command.map(|command| {
+                    let other = folder.filter(|dir| session.as_ref().is_none_or(|(_, own)| Path::new(dir) != Path::new(own)));
+                    match other {
+                        _ if ambiguous => format!("Check the working folder in the session. Run: {command}"),
+                        Some(dir) => format!("Run in {dir}: {command}"),
+                        None => format!("Run: {command}"),
+                    }
+                });
                 let asked = shown.as_deref().or(title.as_deref()).or(description.as_deref()).map(collapse_notification_text).filter(|text| !text.is_empty());
                 let body = asked.unwrap_or_else(|| collapse_notification_text(&format!("{tool_name} wants permission to run.")));
                 // Answerable from the notice's Allow and Deny only when the
@@ -826,7 +858,16 @@ impl MobileRuntime {
                 // else is answered in the session, where the card shows it all.
                 // The phone sends `allow` or `deny`: a request offering both by those ids.
                 let offers = |id: &str, kind: crate::events::PermissionOptionKind| options.iter().any(|option| option.id == id && option.kind == kind);
-                let answerable = shown.as_deref() == Some(body.as_str())
+                let answerable = is_shell_tool
+                    && shown.as_deref() == Some(body.as_str())
+                    && !ambiguous
+                    && input.as_object().is_some_and(|fields| fields.iter().all(|(key, value)| match key.as_str() {
+                        "command" => true,
+                        "description" => value.is_string(),
+                        "cwd" | "workdir" | "working_directory" => value.as_str().is_some_and(|dir| !dir.is_empty()),
+                        _ => false,
+                    }))
+                    && reason.as_deref().is_none_or(|text| text.trim().is_empty())
                     && offers(APPROVAL_ALLOW, crate::events::PermissionOptionKind::AllowOnce)
                     && offers(APPROVAL_DENY, crate::events::PermissionOptionKind::Deny);
                 let approval = answerable.then(|| ApprovalNotice { request_id: request_id.clone() });
@@ -885,7 +926,7 @@ impl MobileRuntime {
             }
             _ => return None,
         };
-        let session_title = title().filter(|title| !title.trim().is_empty());
+        let session_title = session.as_ref().map(|(title, _)| title.clone()).filter(|title| !title.trim().is_empty());
         let name = session_title.clone().unwrap_or_else(|| "An agent".into());
         let title = match kind {
             NoticeKind::Question => format!("{name} needs your answer"),
@@ -1146,8 +1187,9 @@ pub(crate) struct MobileConnection {
     health_wake: Arc<tokio::sync::Notify>,
     invalidations: Arc<super::Invalidations>,
     closed: std::sync::atomic::AtomicBool,
-    /// The transcript checkpoints this connection's `session.sync` replies ended at (#1283).
-    sync_cache: SyncCache,
+    /// This connection's view of `MobileRuntime`'s shared transcript checkpoints,
+    /// with per-connection continuation and recent-read heuristics kept isolated (#1283).
+    sync_cache: ConnectionSyncCache,
     /// Sends what this connection's latest `sync.prefetch` asked for, on one
     /// thread: a newer request or a stop ends the one under way (#1338).
     prefetch: LatestWorker<PrefetchJob>,
@@ -1189,6 +1231,7 @@ impl MobileConnection {
         let notification_filter = ConnectionFilter::default();
         let invalidations = Arc::new(super::Invalidations::default());
         runtime.register_client_with_wake(&id, &device.id, outbound.clone(), overflowed.clone(), health_wake.clone(), notification_filter.clone(), invalidations.clone());
+        let sync_cache = ConnectionSyncCache::shared(runtime.sync_cache(), device.id.clone());
         Ok(Self {
             id, device: device.clone(), owner, actor, overflowed, health_wake, notification_filter, invalidations,
             runtime,
@@ -1200,7 +1243,7 @@ impl MobileConnection {
             opening: Mutex::new(None),
             polling: std::sync::atomic::AtomicBool::new(false),
             closed: std::sync::atomic::AtomicBool::new(false),
-            sync_cache: SyncCache::default(),
+            sync_cache,
             prefetch: LatestWorker::new("mobile-prefetch", run_prefetch),
             fs_peer_id: NEXT_FS_PEER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             active_session: Mutex::new(None),
@@ -2497,7 +2540,11 @@ fn summaries_with_row_statuses(row_statuses: Value) -> Result<Value> {
 }
 
 fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: bool) -> Result<Value> {
-    let snippets: HashMap<_, _> = summaries::collect(None)?
+    let live: Vec<_> = store::conversation_titles::backfill()?
+        .into_iter()
+        .filter(|session| include_archived || !session.archived)
+        .collect();
+    let snippets: HashMap<_, _> = summaries::collect_for_sessions(&live)?
         .into_iter()
         .map(|summary| (summary.session_id.clone(), summary))
         .collect();
@@ -2515,10 +2562,6 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
             }));
         }
     }
-    let live: Vec<_> = store::conversation_titles::backfill()?
-        .into_iter()
-        .filter(|session| include_archived || !session.archived)
-        .collect();
     let ranks = pinned_ranks(&live, &index::sidebar_order()?);
     // Where each session's own pipeline stands; older phones ignore it.
     let mut pipelines = super::phase2_issues_pipeline::pipelines_by_author();
@@ -2541,6 +2584,7 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         // A quick chat has no project: its path is a scratch directory named
         // for the session, which would give the phone one group per chat.
         let quick = session.is_quick();
+        let automation = session.automation.as_ref().map(|automation| automation.id.clone());
         let project = if quick { QUICK_CHATS_PROJECT.to_string() } else { file_name(&session.project_path) };
         let worktree = session_worktree_label(&session);
         let branch = if quick { None } else { row_branch(&session, labels.get(&session.project_path)) };
@@ -2569,6 +2613,10 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
                 .map(str::to_string)
                 .unwrap_or_else(|| session.title.clone())
         };
+        let aside = session.set_aside.clone().map(|aside| {
+            let said = session.tabs.iter().map(|tab| tab.unknown.get("lastMessageAt").cloned().unwrap_or(Value::Null)).collect::<Vec<_>>();
+            (aside, said)
+        });
         let mut row = json!({
             "id": session.id,
             "kind": if quick { "quick" } else { "project" },
@@ -2612,7 +2660,17 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         if let Some(pipeline) = pipeline { row["pipeline"] = pipeline; }
         // The bot it works for, likewise; older phones ignore it.
         if let Some(bot) = bot { row["bot"] = bot; }
+        // The phone's front desk leaves an automation's finished runs out, as the desktop's does.
+        if let Some(id) = automation { row["automation"] = json!({ "id": id }); }
         if let Some(checkin) = checkins_by_session.remove(&session.id) { row["checkIn"] = checkin; }
+        // Put aside by the person, and the session that started this one, whose mark holds for it too: the phone
+        // leaves both out by the desktop's rule (`packages/portable/src/setAside.ts`). Older phones ignore them.
+        if let Some((aside, said)) = aside {
+            row["setAside"] = json!(aside);
+            // What was said since then brings it back.
+            for (tab, said) in row["tabs"].as_array_mut().into_iter().flatten().zip(said) { tab["lastMessageAt"] = said; }
+        }
+        if let Some(parent) = &session.parent { row["parentId"] = json!(parent.session_id); }
         sessions.push(row);
     }
     sessions.sort_by(|left, right| {
@@ -2697,7 +2755,7 @@ fn conditional(mut value: Value, previous: Option<String>) -> Result<Value> {
 fn session_sync(connection: &MobileConnection, request_id: &str, params: SessionSyncParams) -> Result<Value> {
     // Read errors are not deletions. Only an authoritative index absence clears
     // the phone's copy.
-    let present = index::load()?.iter().any(|session|
+    let present = index::stored()?.iter().any(|session|
         session.id == params.session_id && session.tab(&params.tab_id).is_some());
     if !present {
         return Ok(json!({ "deleted": true }));
@@ -2722,7 +2780,7 @@ fn session_sync(connection: &MobileConnection, request_id: &str, params: Session
 /// or hashing the log again (#1283); any other, or a log that is not the one
 /// verified plus appended lines, is checked against the whole log as before.
 /// The page's end is kept as `reader`'s checkpoint, beside the other's.
-fn synced_page(reader: (&SyncCache, Reader), path: &Path, cursor: Option<&SyncCursor>, session: &str, tab: &str, request_id: &str, limits: ReplyLimits) -> Result<Value> {
+fn synced_page(reader: (&ConnectionSyncCache, Reader), path: &Path, cursor: Option<&SyncCursor>, session: &str, tab: &str, request_id: &str, limits: ReplyLimits) -> Result<Value> {
     synced_page_while(reader, path, cursor, session, tab, request_id, limits, Wanted::ALWAYS)
 }
 
@@ -2730,7 +2788,7 @@ fn synced_page(reader: (&SyncCache, Reader), path: &Path, cursor: Option<&SyncCu
 /// prefetch that a newer one replaced stops inside a whole-log read (#1338).
 /// Nothing is kept of a page given up.
 #[allow(clippy::too_many_arguments)]
-fn synced_page_while((cache, reader): (&SyncCache, Reader), path: &Path, cursor: Option<&SyncCursor>, session: &str, tab: &str, request_id: &str, limits: ReplyLimits, wanted: Wanted) -> Result<Value> {
+fn synced_page_while((cache, reader): (&ConnectionSyncCache, Reader), path: &Path, cursor: Option<&SyncCursor>, session: &str, tab: &str, request_id: &str, limits: ReplyLimits, wanted: Wanted) -> Result<Value> {
     if let Some(cursor) = cursor {
         if let Some(verified) = cache.matching(session, tab, cursor) {
             if let Some(tail) = super::sync_cache::read_after(path, &verified, wanted)? {
@@ -2758,7 +2816,7 @@ fn bench_phone_first_page() {
         let mut times = Vec::new();
         let mut page = Value::Null;
         for _ in 0..7 {
-            let cache = SyncCache::default();
+            let cache = ConnectionSyncCache::default();
             let at = std::time::Instant::now();
             page = synced_page((&cache, Reader::Phone), Path::new(path), None, "s", "t", "bench", ReplyLimits { page: TAIL_RESPONSE_BYTES_LIMIT, single: TAIL_RESPONSE_BYTES_LIMIT }).unwrap();
             times.push(at.elapsed().as_millis());
@@ -2971,7 +3029,7 @@ fn prefetch(connection: &Arc<MobileConnection>, params: PrefetchParams) -> Resul
 /// is sent from where its copy ends, not as a newest part it would drop. The
 /// list is at most `PREFETCH_SESSIONS` × `PREFETCH_TABS_PER_SESSION` long.
 fn prefetch_targets_reply() -> Result<Value> {
-    let targets = prefetch_targets(index::load()?);
+    let targets = prefetch_targets(&index::stored()?);
     Ok(json!({ "targets": targets.into_iter().map(|(session, tab)| json!({ "sessionId": session, "tabId": tab })).collect::<Vec<_>>() }))
 }
 
@@ -2990,8 +3048,8 @@ struct PrefetchJob {
 fn run_prefetch(job: PrefetchJob, wanted: &dyn Fn() -> bool) {
     use std::sync::atomic::Ordering;
     let current = |connection: &MobileConnection| !connection.closed.load(Ordering::SeqCst) && wanted();
-    let targets = match index::load() {
-        Ok(sessions) => prefetch_targets(sessions),
+    let targets = match index::stored() {
+        Ok(sessions) => prefetch_targets(&sessions),
         Err(error) => { log::warn!("prefetch skipped: the session index did not load: {error:#}"); return; }
     };
     let mut sent = 0;
@@ -3024,7 +3082,7 @@ fn run_prefetch(job: PrefetchJob, wanted: &dyn Fn() -> bool) {
 /// own list is the whole of it (#1381): one it just closed is sent its new
 /// events. The phone drops a page sent for an open one, and the data it
 /// spent on that page is wasted.
-fn reading_for_itself(cache: &SyncCache, open: Option<&HashSet<(String, String)>>, session: &str, tab: &str) -> bool {
+fn reading_for_itself(cache: &ConnectionSyncCache, open: Option<&HashSet<(String, String)>>, session: &str, tab: &str) -> bool {
     match open {
         Some(open) => open.contains(&(session.to_string(), tab.to_string())),
         None => cache.read_within(session, tab, PREFETCH_READING),
@@ -3033,15 +3091,15 @@ fn reading_for_itself(cache: &SyncCache, open: Option<&HashSet<(String, String)>
 
 /// The conversations a prefetch sends, most recently active first: the
 /// newest tabs of the newest sessions that are not archived.
-fn prefetch_targets(sessions: Vec<SessionEntry>) -> Vec<(String, String)> {
-    let latest = |session: &SessionEntry| session.tabs.iter().map(|tab| tab.modified.as_str())
+fn prefetch_targets(sessions: &[SessionEntry]) -> Vec<(String, String)> {
+    let latest = |session: &&SessionEntry| session.tabs.iter().map(|tab| tab.modified.as_str())
         .chain([session.modified.as_str()]).max().unwrap_or_default().to_string();
-    let mut sessions: Vec<_> = sessions.into_iter().filter(|session| !session.archived).collect();
+    let mut sessions: Vec<_> = sessions.iter().filter(|session| !session.archived).collect();
     sessions.sort_by_cached_key(|session| std::cmp::Reverse(latest(session)));
     sessions.into_iter().take(PREFETCH_SESSIONS).flat_map(|session| {
-        let mut tabs = session.tabs;
+        let mut tabs: Vec<_> = session.tabs.iter().collect();
         tabs.sort_by(|left, right| right.modified.cmp(&left.modified));
-        tabs.into_iter().take(PREFETCH_TABS_PER_SESSION).map(move |tab| (session.id.clone(), tab.id))
+        tabs.into_iter().take(PREFETCH_TABS_PER_SESSION).map(move |tab| (session.id.clone(), tab.id.clone()))
     }).collect()
 }
 
@@ -3105,7 +3163,8 @@ fn sync_raw_count(sizes: impl Iterator<Item = usize>, budget: usize) -> usize {
     count
 }
 
-/// The note that ends a string cut short to fit.
+/// The note that ends a string cut short to fit. The phone knows a cut request by how it starts and then offers no
+/// Allow (`wasCut` in `mobile/src/ui/ask-reading.ts`): both are checked against `phoneCutNoteCases.json`.
 fn cut_note(omitted: usize) -> String {
     crate::platform_profile::localize(&format!("\n\n[Too large to show on mobile: {} not shown. Open this conversation on your Mac to see all of it.]", megabytes(omitted)))
 }
@@ -4301,7 +4360,7 @@ fn attachments_upload_init(connection: &MobileConnection, params: AttachmentUplo
     };
     let _ = std::fs::remove_file(&part_path);
     std::fs::File::create(&part_path)?;
-    std::fs::write(&meta_path, serde_json::to_vec(&meta)?)?;
+    store::write_json(&meta_path, &meta)?;
 
     Ok(json!({
         "uploadId": upload_id,
@@ -4433,7 +4492,7 @@ fn attachments_upload_finish(connection: &MobileConnection, params: AttachmentUp
     let final_path = attachments_dir.join(&final_filename);
     std::fs::rename(&part_path, &final_path)?;
     meta.finalized_filename = Some(final_filename);
-    std::fs::write(&meta_path, serde_json::to_vec(&meta)?)?;
+    store::write_json(&meta_path, &meta)?;
 
     Ok(json!({
         "uploadId": meta.upload_id,
@@ -4540,7 +4599,7 @@ fn prepare_uploaded_attachments(
         // calls can no longer delete the live session attachment file.
         if !meta.attached {
             meta.attached = true;
-            let _ = std::fs::write(&meta_path, serde_json::to_vec(&meta)?);
+            let _ = store::write_json(&meta_path, &meta);
         }
 
         let size = std::fs::metadata(&final_path)?.len();
@@ -4896,7 +4955,7 @@ pub(super) fn validate_session_tab(session_id: &str, tab_id: &str) -> Result<(Se
 }
 
 fn find_tab(tab_id: &str) -> Result<(SessionEntry, TabEntry)> {
-    let mut found = index::load()?
+    let mut found = index::matching(|session| session.tab(tab_id).is_some())?
         .into_iter()
         .filter_map(|session| session.tab(tab_id).cloned().map(|tab| (session, tab)));
     let result = found.next().ok_or_else(|| anyhow!("tab not found"))?;
@@ -5768,6 +5827,27 @@ pub(super) fn is_forbidden_external_media_path(canonical: &Path) -> bool {
     false
 }
 
+/// [`session_transcript_mentions_path`], with the logs read once per connection and file: a video
+/// comes in hundreds of parts, and each part asks. Only a yes is kept, for the resolved path, so
+/// every other check of the path is made again for each part.
+fn session_mentions_media(
+    connection: Option<&MobileConnection>,
+    session: &index::SessionEntry,
+    raw_original: &str,
+    raw_normalized: &str,
+    canonical: &Path,
+) -> bool {
+    let key = format!("mentioned:{}", canonical.display());
+    if connection.is_some_and(|connection| connection.cached_chat_media_token(&session.id, &key).is_some()) {
+        return true;
+    }
+    let mentioned = session_transcript_mentions_path(session, raw_original, raw_normalized, canonical);
+    if let (true, Some(connection)) = (mentioned, connection) {
+        connection.cache_chat_media_token(&session.id, &key, String::new());
+    }
+    mentioned
+}
+
 fn session_transcript_mentions_path(
     session: &index::SessionEntry,
     raw_original: &str,
@@ -5803,9 +5883,11 @@ fn session_transcript_mentions_path(
         let Ok(log_path) = store::log_path(&session.id, &tab.id) else {
             continue;
         };
-        let Ok(contents) = std::fs::read_to_string(&log_path) else {
+        let Ok(contents) = std::fs::read(&log_path) else {
             continue;
         };
+        // One damaged byte in the log must not hide the files it names.
+        let contents = String::from_utf8_lossy(&contents);
         if needles.iter().any(|needle| contents.contains(needle.as_str())) {
             return true;
         }
@@ -6718,7 +6800,7 @@ fn read_session_media_preview_chunk_inner(
                         .file_name()
                         .and_then(|n| n.to_str())
                         .is_some_and(crate::artifacts::is_secret_filename)
-                    || !session_transcript_mentions_path(&session, &raw_target, &normalized, &canonical_target)
+                    || !session_mentions_media(connection, &session, &raw_target, &normalized, &canonical_target)
                 {
                     return Err(forbidden());
                 }
@@ -6747,7 +6829,7 @@ fn read_session_media_preview_chunk_inner(
                     .file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(crate::artifacts::is_secret_filename)
-                || !session_transcript_mentions_path(&session, &raw_target, &normalized, &canonical_target)
+                || !session_mentions_media(connection, &session, &raw_target, &normalized, &canonical_target)
             {
                 return Err(forbidden());
             }
@@ -7218,6 +7300,13 @@ mod tests {
         assert_eq!(invalidations.take(), [json!({"method":"sessions.changed"})]);
         let after = summaries_with_row_statuses(Value::Null).unwrap();
         assert_eq!(after["sessions"][0]["manualStatus"], "in_review");
+        // Only a session that an automation started says so: the phone's front desk leaves its finished work out.
+        assert!(after["sessions"][0].get("automation").is_none());
+        index::update_session("manual", |session| {
+            session.automation = Some(serde_json::from_value(json!({ "id": "nightly", "name": "Nightly", "runId": "r", "runNumber": 1 }))?);
+            Ok(())
+        }).unwrap();
+        assert_eq!(summaries_with_row_statuses(Value::Null).unwrap()["sessions"][0]["automation"], json!({ "id": "nightly" }));
         // Conditional summary reads must also see the metadata change.
         assert_ne!(conditional(before, None).unwrap()["version"], conditional(after, None).unwrap()["version"]);
     }
@@ -7321,6 +7410,34 @@ mod tests {
         let tabs = summaries_with_row_statuses(Value::Null).unwrap()["sessions"][0]["tabs"].clone();
         assert_eq!(tabs[0]["modified"], "2026-01-02T08:00:00Z");
         assert_eq!(tabs[1]["modified"], "2026-01-03T09:30:00Z");
+    }
+
+    /// The phone leaves a session that was put aside out of its list by the
+    /// desktop's rule, which also reads who started a session and when each
+    /// tab last had a message.
+    fn the_phone_summary_says_what_is_set_aside() {
+        let _home = store::temp_home();
+        let session = |id: &str, more: Value| -> SessionEntry {
+            let mut value = json!({
+                "id": id, "projectPath": "/p", "cwd": "/p", "title": id, "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+                "tabs": [{ "id": format!("{id}-tab"), "harness": "claude", "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z" }],
+            });
+            value["tabs"][0]["lastMessageAt"] = json!("2026-01-01T12:34:56Z");
+            value.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        index::save(&[
+            session("lead", json!({ "setAside": { "until": null, "at": "2026-01-02T00:00:00Z" } })),
+            session("child", json!({ "parent": { "sessionId": "lead" } })),
+        ]).unwrap();
+        let summaries = summaries_with_row_statuses(Value::Null).unwrap();
+        let row = |id: &str| summaries["sessions"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap().clone();
+        assert_eq!(row("lead")["setAside"], json!({ "until": null, "at": "2026-01-02T00:00:00Z" }));
+        assert!(row("lead").get("parentId").is_none());
+        assert_eq!(row("child")["parentId"], "lead");
+        assert!(row("child").get("setAside").is_none(), "left out, not null, for a session that is not set aside");
+        assert_eq!(row("lead")["tabs"][0]["lastMessageAt"], "2026-01-01T12:34:56Z");
+        assert!(row("child")["tabs"][0].get("lastMessageAt").is_none());
     }
 
     fn a_prompt_image_is_read_only_from_its_session_attachments() {
@@ -7472,7 +7589,7 @@ mod tests {
 
     /// Reads every page from `checkpoint` to the end with the connection's checkpoints, and checks each
     /// page is the one the whole log gives for the same cursor (#1283).
-    fn drain_cached(cache: &SyncCache, path: &Path, mut checkpoint: Option<SyncCursor>, limits: ReplyLimits) -> (Vec<u64>, SyncCursor, bool) {
+    fn drain_cached(cache: &ConnectionSyncCache, path: &Path, mut checkpoint: Option<SyncCursor>, limits: ReplyLimits) -> (Vec<u64>, SyncCursor, bool) {
         let mut seqs = Vec::new();
         let mut reset = false;
         loop {
@@ -7494,13 +7611,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
         write_log(&path, &(1..=1300).map(prompt).collect::<Vec<_>>());
-        let read = |cache: &SyncCache, cursor: Option<&SyncCursor>, wanted: Wanted| synced_page_while(
+        let read = |cache: &ConnectionSyncCache, cursor: Option<&SyncCursor>, wanted: Wanted| synced_page_while(
             (cache, Reader::Prefetch), &path, cursor, "session", "tab", "prefetch", direct(), wanted);
 
         // How many checks a whole read and hash makes.
         let checks = AtomicUsize::new(0);
         let counting = || { checks.fetch_add(1, Ordering::SeqCst); true };
-        let whole = read(&SyncCache::default(), None, Wanted(&counting)).unwrap();
+        let whole = read(&ConnectionSyncCache::default(), None, Wanted(&counting)).unwrap();
         let total = checks.load(Ordering::SeqCst);
         assert!(total > 1300 / WANTED_EVERY * 2, "the read and the hash both check as they go: {total}");
 
@@ -7508,7 +7625,7 @@ mod tests {
         for stop_at in 1..=total {
             let checks = AtomicUsize::new(0);
             let wanted = || checks.fetch_add(1, Ordering::SeqCst) + 1 < stop_at;
-            let cache = SyncCache::default();
+            let cache = ConnectionSyncCache::default();
             let error = read(&cache, None, Wanted(&wanted)).expect_err("a read no longer wanted stops");
             assert!(error.is::<Stopped>(), "{error:#}");
             assert_eq!(checks.load(Ordering::SeqCst), stop_at, "nothing more is read once it is not wanted");
@@ -7516,7 +7633,7 @@ mod tests {
         }
 
         // From a checkpoint the prefetch kept: the appended part stops too.
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         let page = read(&cache, None, Wanted::ALWAYS).unwrap();
         append_log(&path, &(1301..=2000).map(prompt).collect::<Vec<_>>());
         let never = || false;
@@ -7528,7 +7645,7 @@ mod tests {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         write_log(&path, &(1..=100).map(prompt).collect::<Vec<_>>());
         let (seqs, checkpoint, reset) = drain_cached(&cache, &path, None, direct());
         assert!(reset);
@@ -7587,7 +7704,7 @@ mod tests {
         for size in [1_000u64, 10_000, 50_000] {
             let path = dir.path().join(format!("log-{size}.jsonl"));
             write_log(&path, &(1..=size).map(|seq| if seq % 10 == 0 { prompt(seq) } else { tool(seq) }).collect::<Vec<_>>());
-            let cache = SyncCache::default();
+            let cache = ConnectionSyncCache::default();
             let mut checkpoint = cursor(&synced_page((&cache, Reader::Phone), &path, None, "session", "tab", "test", relay(true)).unwrap());
             let rounds = 20;
             let (mut before, mut after) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
@@ -7611,7 +7728,7 @@ mod tests {
     fn a_checkpoint_is_kept_per_conversation_and_only_for_the_cursor_last_returned() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         write_log(&path, &(1..=30).map(prompt).collect::<Vec<_>>());
         let first = cursor(&synced_page((&cache, Reader::Phone), &path, None, "session", "tab", "test", direct()).unwrap());
         assert!(cache.matching("session", "tab", &first).is_some());
@@ -7628,7 +7745,7 @@ mod tests {
     fn a_page_that_says_there_is_more_is_continued_without_another_reconcile_and_a_prefetch_is_not() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         write_log(&path, &(1..=20).map(prompt).collect::<Vec<_>>());
         let start = cursor(&synced_page((&cache, Reader::Phone), &path, None, "session", "tab", "test", direct()).unwrap());
         assert!(!cache.continuing("session", "tab", &start), "the last page of a read is not continued");
@@ -7651,7 +7768,7 @@ mod tests {
     fn a_named_open_list_replaces_the_recently_read_guess() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         write_log(&path, &(1..=20).map(prompt).collect::<Vec<_>>());
         // The phone read the conversation a moment ago, then closed it; new events follow.
         drain_cached(&cache, &path, None, direct());
@@ -7679,7 +7796,7 @@ mod tests {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
-        let cache = SyncCache::default();
+        let cache = ConnectionSyncCache::default();
         let events: Vec<_> = (1..=300).map(prompt).collect();
         write_log(&path, &events);
         // What the phone saved of this conversation earlier: up to record 200.
@@ -7729,7 +7846,7 @@ mod tests {
             session("recent", "2026-11-10", &[("r-1", "2026-11-10")], false),
         ];
         sessions.extend((0..10).map(|n| session(&format!("filler-{n}"), "2026-10-01", &[("f", "2026-10-01")], false)));
-        let targets = prefetch_targets(sessions);
+        let targets = prefetch_targets(&sessions);
         let ids: Vec<_> = targets.iter().map(|(session, tab)| format!("{session}/{tab}")).collect();
         assert_eq!(&ids[..5], ["busy/b-2", "busy/b-3", "busy/b-4", "recent/r-1", "old/old-1"]);
         assert!(!ids.iter().any(|id| id.starts_with("archived/")));
@@ -7757,7 +7874,7 @@ mod tests {
             { "sessionId": "newer", "tabId": "n-1" },
             { "sessionId": "older", "tabId": "o-1" },
         ] }));
-        let sent: Vec<_> = prefetch_targets(index::load().unwrap()).into_iter()
+        let sent: Vec<_> = prefetch_targets(&index::stored().unwrap()).into_iter()
             .map(|(session, tab)| json!({ "sessionId": session, "tabId": tab })).collect();
         assert_eq!(reply["targets"], json!(sent));
     }
@@ -8711,9 +8828,10 @@ mod tests {
     // ---- notification kinds and filters (#990) ----------------------------------
 
     fn titled() -> Option<String> { Some("Fix login".into()) }
+    fn named_session() -> Option<(String, String)> { Some(("Fix login".into(), "/repo".into())) }
 
     fn notice(runtime: &MobileRuntime, payload: Payload) -> Option<MobileNotification> {
-        runtime.agent_notification(&event(1, payload), titled)
+        runtime.agent_notification(&event(1, payload), named_session)
     }
 
     fn ended(status: TurnStatus, final_text: Option<&str>, auth_failed: bool) -> Payload {
@@ -8884,12 +9002,27 @@ mod tests {
         let approval = notice(&runtime, permission("p1", Some("Run ls"))).unwrap();
         assert_eq!((approval.kind, approval.title.as_str(), approval.body.as_str()), (NoticeKind::Approval, "Fix login needs approval", "Run: ls"), "the command itself, not the request's title");
         assert_eq!(serde_json::to_value(&approval).unwrap()["approval"], json!({"requestId": "p1"}));
+        for (id, folder, expected, allowed) in [
+            ("own", "/repo/", "Run: ls", true),
+            ("other", "/other", "Run in /other: ls", true),
+            ("folded", "/two  spaces", "Run in /two spaces: ls", false),
+        ] {
+            let mut ask = permission(id, None);
+            if let Payload::PermissionRequested { cwd, .. } = &mut ask { *cwd = Some(folder.into()); }
+            let shown = notice(&runtime, ask).unwrap();
+            assert_eq!(shown.body, expected);
+            assert_eq!(shown.approval.is_some(), allowed);
+        }
         // Allow and Deny only where the notice shows all that is allowed.
         let asking = |id: &str, input: Value, title: Option<&str>, options: Vec<crate::events::PermissionOption>| {
             let Payload::PermissionRequested { tool_use_id, tool_name, cwd, description, reason, .. } = permission(id, None) else { unreachable!() };
             Payload::PermissionRequested { request_id: id.into(), tool_use_id, tool_name, input, cwd, title: title.map(str::to_string), description, reason, agent_id: None, agent_type: None, options }
         };
         let Payload::PermissionRequested { options: allow_deny, .. } = permission("p0", None) else { unreachable!() };
+        let tool_folder = notice(&runtime, asking("tool", json!({"command":"ls", "workdir":"/elsewhere"}), None, allow_deny.clone())).unwrap();
+        assert_eq!(tool_folder.body, "Run in /elsewhere: ls");
+        let conflict = notice(&runtime, asking("conflict", json!({"command":"ls", "cwd":"/repo", "workdir":"/elsewhere"}), None, allow_deny.clone())).unwrap();
+        assert!(conflict.approval.is_none());
         let long = "x".repeat(200);
         let cut_short = notice(&runtime, asking("p2", json!({"command": long}), None, allow_deny.clone())).unwrap();
         assert!(cut_short.body.ends_with('…') && cut_short.approval.is_none(), "a command cut short is answered in the session");
@@ -8905,6 +9038,13 @@ mod tests {
         ];
         let unanswerable = notice(&runtime, asking("p6", json!({"command": "ls"}), None, other_ids)).unwrap();
         assert_eq!((unanswerable.kind, unanswerable.approval), (NoticeKind::Approval, None));
+        // Non-shell tools (e.g. MCP tools) with a `command` field never masquerade as "Run: ..." or offer lock-screen Allow.
+        let mut mcp_ask = asking("p7", json!({"command": "status", "description": "prod"}), None, allow_deny.clone());
+        if let Payload::PermissionRequested { tool_name, .. } = &mut mcp_ask { *tool_name = "mcp__ssh__exec".into(); }
+        let mcp_notice = notice(&runtime, mcp_ask).unwrap();
+        assert_eq!((mcp_notice.body.as_str(), mcp_notice.approval), ("mcp__ssh__exec wants permission to run.", None));
+        let bad_desc = notice(&runtime, asking("p8", json!({"command": "ls", "description": {"nested": true}}), None, allow_deny.clone())).unwrap();
+        assert!(bad_desc.approval.is_none(), "non-string description must not allow lock-screen approval");
 
         assert!(notice(&runtime, limited("allowed_warning")).is_none(), "a warning is not a limit");
         let limit = notice(&runtime, limited("rejected")).unwrap();
@@ -8934,15 +9074,15 @@ mod tests {
         let started = || Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: None, started_by: None, initiating_prompt: None };
         // ACP and Codex number their asks per agent process: two tabs' first asks share an id.
         for payload in [|| asked("acp:1", vec![question("Which?", &["A"], false)]), || permission("1", None)] {
-            assert!(runtime.agent_notification(&in_tab("one", payload()), titled).is_some());
-            assert!(runtime.agent_notification(&in_tab("two", payload()), titled).is_some(), "another tab's ask with the same id is news");
-            assert!(runtime.agent_notification(&in_tab("two", payload()), titled).is_none(), "the same ask published again is not");
-            assert!(runtime.agent_notification(&AgentEvent { session_id: "other".into(), ..in_tab("one", payload()) }, titled).is_some(), "nor is a tab of the same id in another session the same");
+            assert!(runtime.agent_notification(&in_tab("one", payload()), named_session).is_some());
+            assert!(runtime.agent_notification(&in_tab("two", payload()), named_session).is_some(), "another tab's ask with the same id is news");
+            assert!(runtime.agent_notification(&in_tab("two", payload()), named_session).is_none(), "the same ask published again is not");
+            assert!(runtime.agent_notification(&AgentEvent { session_id: "other".into(), ..in_tab("one", payload()) }, named_session).is_some(), "nor is a tab of the same id in another session the same");
         }
         // The agent restarted: a new turn, its ids from one again.
-        assert!(runtime.agent_notification(&in_tab("one", started()), titled).is_none());
-        assert!(runtime.agent_notification(&in_tab("one", permission("1", None)), titled).is_some(), "a new turn's ask is news");
-        assert!(runtime.agent_notification(&in_tab("two", permission("1", None)), titled).is_none(), "another tab's turn goes on");
+        assert!(runtime.agent_notification(&in_tab("one", started()), named_session).is_none());
+        assert!(runtime.agent_notification(&in_tab("one", permission("1", None)), named_session).is_some(), "a new turn's ask is news");
+        assert!(runtime.agent_notification(&in_tab("two", permission("1", None)), named_session).is_none(), "another tab's turn goes on");
     }
 
     fn a_pull_request_notice_is_sent_once_for_its_session() {
@@ -9032,8 +9172,8 @@ mod tests {
         let chosen = ConnectionFilter::default();
         *chosen.lock().unwrap() = Some(("subscription".into(), filter(json!({ "kinds": ["question"] }))));
         runtime.register_client("new", new_tx, Default::default(), chosen, Default::default());
-        let ask = runtime.agent_notification(&event(1, asked("q", vec![question("Which?", &["A"], false)])), titled).unwrap();
-        let end = runtime.agent_notification(&event(2, ended(TurnStatus::Ok, None, false)), titled).unwrap();
+        let ask = runtime.agent_notification(&event(1, asked("q", vec![question("Which?", &["A"], false)])), named_session).unwrap();
+        let end = runtime.agent_notification(&event(2, ended(TurnStatus::Ok, None, false)), named_session).unwrap();
         runtime.publish(None, ask);
         runtime.publish(None, end);
         let kinds = |rx: &mut mpsc::Receiver<Value>| std::iter::from_fn(|| rx.try_recv().ok()).map(|message| {
@@ -9063,7 +9203,7 @@ mod tests {
             heard.lock().unwrap().push(result["event"]["kind"].as_str().unwrap().to_string());
         });
         let publish = |payload: Payload| {
-            let notification = runtime.agent_notification(&event(1, payload), titled).unwrap();
+            let notification = runtime.agent_notification(&event(1, payload), named_session).unwrap();
             runtime.publish(Some(&sink), notification);
         };
         let pushed = |client: &mut mpsc::Receiver<Value>| std::iter::from_fn(|| client.try_recv().ok())
@@ -9217,6 +9357,7 @@ mod tests {
         the_phone_summary_carries_pins_and_the_macs_pinned_order();
         the_phone_summary_names_a_tab_by_its_generated_title_beside_its_own();
         summaries_date_each_tab_by_its_own_last_activity();
+        the_phone_summary_says_what_is_set_aside();
         a_prompt_image_is_read_only_from_its_session_attachments();
         a_row_is_named_by_its_branch_as_the_project_list_names_it();
         a_prefetch_read_stops_at_its_next_check_once_it_is_no_longer_wanted();
@@ -9238,6 +9379,16 @@ mod tests {
         a_long_conversation_loads_over_relay_one_frame_at_a_time();
         over_relay_an_event_larger_than_a_page_is_whole_only_when_it_can_be_fragmented();
         fit_event_cuts_the_longest_strings_on_character_boundaries();
+    }
+
+    #[test]
+    fn the_note_on_a_cut_string_is_the_one_the_phone_looks_for() {
+        let cases: Value = serde_json::from_str(include_str!("../../../packages/portable/src/phoneCutNoteCases.json")).unwrap();
+        for case in cases["notes"].as_array().unwrap() {
+            let note = cut_note(case["omitted"].as_u64().unwrap() as usize);
+            assert_eq!(note, crate::platform_profile::localize(case["note"].as_str().unwrap()));
+            assert!(note.contains(cases["starts"].as_str().unwrap()), "{note}");
+        }
     }
 
     #[test]
@@ -9648,6 +9799,7 @@ mod tests {
     fn phase1_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         // Current runtime advertises all four Phase 1 capabilities.
         let caps = capabilities(&current_runtime());
         for flag in ["sessionLifecycle", "composerExtras", "transcriptTools", "shellTerminals"] {
@@ -10062,6 +10214,77 @@ mod tests {
     }
 
     #[test]
+    fn a_file_outside_the_workspace_is_looked_up_in_the_transcript_once_per_connection() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let (repo, outside) = (workspace.path().join("repo"), workspace.path().join("outside"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        index::save(&[session_entry("s-once", "t-once", &repo, None, None)]).unwrap();
+        let (video, other) = (outside.join("clip.mp4"), outside.join("other.mp4"));
+        std::fs::write(&video, b"01234567").unwrap();
+        std::fs::write(&other, b"private").unwrap();
+        let log = store::log_path("s-once", "t-once").unwrap();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        // One damaged byte in the log does not hide what it names.
+        let mut named = json!({ "path": video.to_str().unwrap() }).to_string().into_bytes();
+        named.extend_from_slice(b"\n\xFF\n");
+        std::fs::write(&log, named).unwrap();
+        let part = |connection: &MobileConnection, path: &Path, offset: u64| {
+            read_session_media_preview_chunk_inner(Some(connection), "s-once", path.to_str().unwrap(), Some(offset), Some(4), false, false, 4096)
+        };
+
+        let (_host, connection, _viewer) = test_phone_connection(DeviceScope::Viewer);
+        let mut reply = part(&connection, &video, 0).unwrap();
+        let mut bytes = general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap();
+        assert_eq!(reply["hasMore"], true, "the file must need another part");
+        // Without the log, only what this connection already looked up can be read.
+        std::fs::write(&log, b"").unwrap();
+        // A part is rounded down to whole groups of three bytes, so each one says where the next begins.
+        while reply["hasMore"] == true {
+            reply = part(&connection, &video, reply["nextOffset"].as_u64().unwrap()).unwrap();
+            bytes.extend(general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap());
+        }
+        assert_eq!(bytes, b"01234567");
+        assert!(part(&connection, &other, 0).is_err());
+        let (_other_host, another, _other_viewer) = test_phone_connection(DeviceScope::Viewer);
+        assert!(part(&another, &video, 0).is_err());
+    }
+
+    #[test]
+    fn an_uploads_record_is_replaced_and_never_rewritten_in_place() {
+        let _home = store::temp_home();
+        let repo = tempfile::tempdir().unwrap();
+        index::save(&[session_entry("s-record", "t-record", repo.path(), None, None)]).unwrap();
+        let (host, connection, driver) = test_phone_connection(DeviceScope::Driver);
+        let call = |method: &str, params: Value| dispatch_req(&host, &connection, &driver, method, params).unwrap();
+        let started = call("attachments.uploadInit", json!({ "sessionId": "s-record", "name": "note.txt", "mediaType": "text/plain", "totalBytes": 3 }));
+        let upload = started["uploadId"].as_str().unwrap();
+        let record = upload_staging_dir("s-record").unwrap().join(format!("{upload}.json"));
+        let before = std::fs::read(&record).unwrap();
+        // A second name of the same file: it changes with a write in place, and not when the file is replaced.
+        let second_name = repo.path().join("second-name");
+        std::fs::hard_link(&record, &second_name).unwrap();
+        call("attachments.uploadChunk", json!({ "sessionId": "s-record", "uploadId": upload, "offset": 0, "data": general_purpose::STANDARD.encode(b"abc") }));
+        call("attachments.uploadFinish", json!({ "sessionId": "s-record", "uploadId": upload }));
+        assert_ne!(std::fs::read(&record).unwrap(), before);
+        assert_eq!(std::fs::read(&second_name).unwrap(), before);
+    }
+
+    #[test]
+    fn one_damaged_byte_costs_the_phone_its_line_and_not_the_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        write_log(&path, &(1..=3).map(prompt).collect::<Vec<_>>());
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.windows(8).position(|part| part == b"prompt 2").unwrap();
+        bytes[at] = 0xFF;
+        std::fs::write(&path, bytes).unwrap();
+        let log = super::super::sync_cache::read_log(&path, Wanted::ALWAYS).unwrap();
+        assert_eq!(log.events.iter().map(|event| event.seq).collect::<Vec<_>>(), [1, 3]);
+    }
+
+    #[test]
     fn media_ranges_are_seekable_versioned_and_bounded_on_relay() {
         let _home = store::temp_home();
         let repo = tempfile::tempdir().unwrap();
@@ -10236,6 +10459,7 @@ mod tests {
     fn phase2_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         // Current runtime advertises all five Phase 2 capabilities.
         let caps = capabilities(&current_runtime());
         for flag in [
@@ -10901,6 +11125,7 @@ mod tests {
     fn phase3_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         // Current runtime advertises swarmOrchestration and automations unconditionally,
         // and botsManage ONLY when Bots is switched on.
         let caps_off = capabilities_for(&current_runtime(), false);
@@ -11274,6 +11499,7 @@ mod tests {
     fn phase4_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         let caps = capabilities_for(&current_runtime(), false);
         for flag in [
             "artifacts",
@@ -13553,5 +13779,599 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(super::super::error_response("1", &secret_err)["error"]["code"], "path_forbidden");
+    }
+
+    #[test]
+    fn a_reconnecting_connection_reuses_the_runtimes_sync_cache() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        index::save(&[session_entry("reconn-sess", "tab-1", workspace.path(), None, None)]).unwrap();
+        let path = store::log_path("reconn-sess", "tab-1").unwrap();
+        write_log(&path, &(1..=40).map(prompt).collect::<Vec<_>>());
+
+        let (host, conn1, dev) = test_phone_connection(DeviceScope::Driver);
+        let first = dispatch_req(
+            &host,
+            &conn1,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "reconn-sess", "tabId": "tab-1" }),
+        )
+        .unwrap();
+        let checkpoint = cursor(&first);
+        assert!(conn1.sync_cache.matching("reconn-sess", "tab-1", &checkpoint).is_some());
+        drop(conn1);
+
+        // Reconnect as a brand-new MobileConnection on the same MobileRuntime.
+        let (tx, _rx) = mpsc::channel(16);
+        let conn2 = Arc::new(
+            MobileConnection::new(&host, &dev, host.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+        );
+        assert!(
+            conn2.sync_cache.matching("reconn-sess", "tab-1", &checkpoint).is_some(),
+            "reconnecting connection must reuse MobileRuntime's verified checkpoint"
+        );
+        assert!(
+            !conn2.sync_cache.read_within("reconn-sess", "tab-1", PREFETCH_READING),
+            "reconnecting connection must not inherit dead connection's open-tab read state"
+        );
+        assert!(
+            !conn2.sync_cache.continuing("reconn-sess", "tab-1", &checkpoint),
+            "reconnecting connection must reconcile instead of inheriting continuation"
+        );
+        append_log(&path, &[prompt(41)]);
+        let expected = sync_page(
+            &store::read_lines::<AgentEvent>(&path).unwrap(),
+            Some(&checkpoint),
+            "reconn-sess",
+            "tab-1",
+            "req-1",
+            conn2.wire.reply_limits(TAIL_RESPONSE_BYTES_LIMIT),
+        )
+        .unwrap();
+        let after = dispatch_req(
+            &host,
+            &conn2,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "reconn-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(after, expected, "reconnected cached page must equal whole-log sync");
+        assert_eq!(after["reset"], false);
+        let seqs: Vec<u64> = after["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, vec![41]);
+    }
+
+    #[test]
+    fn a_reconnecting_connection_safely_resets_when_log_is_truncated_rewritten_or_replaced_while_offline() {
+        use std::io::Write;
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        index::save(&[session_entry("mut-sess", "tab-1", workspace.path(), None, None)]).unwrap();
+        let path = store::log_path("mut-sess", "tab-1").unwrap();
+        write_log(&path, &(1..=80).map(prompt).collect::<Vec<_>>());
+
+        let (host, conn1, dev) = test_phone_connection(DeviceScope::Driver);
+        let initial = dispatch_req(
+            &host,
+            &conn1,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1" }),
+        )
+        .unwrap();
+        let mut checkpoint = cursor(&initial);
+        drop(conn1);
+
+        let reconnect = |host: &Arc<PhoneHost>, dev: &DeviceEntry| {
+            let (tx, _rx) = mpsc::channel(16);
+            Arc::new(
+                MobileConnection::new(host, dev, host.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+            )
+        };
+
+        // 1. Rewritten in place at the same length within the 4 KiB fingerprint: must miss and reset.
+        let mut changed = store::read_lines::<AgentEvent>(&path).unwrap();
+        let last = changed.len() - 1;
+        changed[last] = event(
+            80,
+            Payload::UserMessage {
+                author: None,
+                bot: None,
+                text: "prompt 99".into(),
+                images: Vec::new(),
+                files: Vec::new(),
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        );
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .write_all(
+                changed
+                    .iter()
+                    .map(|e| serde_json::to_string(e).unwrap() + "\n")
+                    .collect::<String>()
+                    .as_bytes(),
+            )
+            .unwrap();
+        let conn2 = reconnect(&host, &dev);
+        let rewritten = dispatch_req(
+            &host,
+            &conn2,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(rewritten["reset"], true, "in-place rewrite must miss fingerprint and reset");
+        checkpoint = cursor(&rewritten);
+        drop(conn2);
+
+        // 2. Replaced atomically via rename (new inode, even longer than before): must miss and reset.
+        let replacement = workspace.path().join("rotated.jsonl");
+        write_log(&replacement, &(100..=200).map(prompt).collect::<Vec<_>>());
+        std::fs::rename(&replacement, &path).unwrap();
+        let conn3 = reconnect(&host, &dev);
+        let replaced = dispatch_req(
+            &host,
+            &conn3,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(replaced["reset"], true, "rotated file with new inode must reset");
+        checkpoint = cursor(&replaced);
+        drop(conn3);
+
+        // 3. Truncated in place (shorter file): must miss and reset cleanly.
+        write_log(&path, &(1..=5).map(prompt).collect::<Vec<_>>());
+        let conn4 = reconnect(&host, &dev);
+        let truncated = dispatch_req(
+            &host,
+            &conn4,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(truncated["reset"], true, "truncated file must reset");
+        assert_eq!(truncated["events"].as_array().unwrap().len(), 5);
+        checkpoint = cursor(&truncated);
+        drop(conn4);
+
+        // 4. Partial trailing line written while disconnected: skips partial line via whole-log fallback,
+        // then resumes incrementally once the line completes.
+        let partial = serde_json::to_string(&prompt(6)).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&partial.as_bytes()[..16])
+            .unwrap();
+        let conn5 = reconnect(&host, &dev);
+        let mid_write = dispatch_req(
+            &host,
+            &conn5,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(mid_write["reset"], false);
+        assert!(mid_write["events"].as_array().unwrap().is_empty());
+        drop(conn5);
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(format!("{}\n", &partial[16..]).as_bytes())
+            .unwrap();
+        let conn6 = reconnect(&host, &dev);
+        let finished = dispatch_req(
+            &host,
+            &conn6,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": "mut-sess", "tabId": "tab-1", "cursor": checkpoint }),
+        )
+        .unwrap();
+        assert_eq!(finished["reset"], false);
+        let seqs: Vec<u64> = finished["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, vec![6]);
+    }
+
+    #[test]
+    fn concurrent_devices_share_runtime_sync_cache_without_clobbering_cursors_or_per_connection_state() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        index::save(&[session_entry("shared-sess", "tab-1", workspace.path(), None, None)]).unwrap();
+        let path = store::log_path("shared-sess", "tab-1").unwrap();
+        write_log(&path, &(1..=30).map(prompt).collect::<Vec<_>>());
+
+        let (host, conn_a, dev_a) = test_phone_connection(DeviceScope::Driver);
+        let mut dev_b = dev_a.clone();
+        dev_b.id = "device-b".into();
+        let (tx_b, _rx_b) = mpsc::channel(16);
+        let conn_b = Arc::new(
+            MobileConnection::new(&host, &dev_b, host.mobile.clone(), tx_b, Transport::Direct, None).unwrap(),
+        );
+
+        // Device A syncs at 30 events; Device B has NOT read this tab yet.
+        let page_a1 = dispatch_req(
+            &host,
+            &conn_a,
+            &dev_a,
+            "session.sync",
+            json!({ "sessionId": "shared-sess", "tabId": "tab-1" }),
+        )
+        .unwrap();
+        let cur_a = cursor(&page_a1);
+        assert!(conn_a.sync_cache.read_within("shared-sess", "tab-1", PREFETCH_READING));
+        assert!(
+            !conn_b.sync_cache.read_within("shared-sess", "tab-1", PREFETCH_READING),
+            "Device A's recent-read heuristic must not leak into Device B"
+        );
+
+        // Append more events so Device A gets a multi-page `hasMore` continuation while Device B stays at 30.
+        append_log(&path, &(31..=1250).map(prompt).collect::<Vec<_>>());
+        let page_a2 = dispatch_req(
+            &host,
+            &conn_a,
+            &dev_a,
+            "session.sync",
+            json!({ "sessionId": "shared-sess", "tabId": "tab-1", "cursor": cur_a }),
+        )
+        .unwrap();
+        assert_eq!(page_a2["hasMore"], true);
+        let cur_a2 = cursor(&page_a2);
+        assert!(conn_a.sync_cache.continuing("shared-sess", "tab-1", &cur_a2));
+        assert!(
+            !conn_b.sync_cache.continuing("shared-sess", "tab-1", &cur_a2),
+            "Device A's pagination continuation must stay isolated from Device B"
+        );
+
+        // Device B syncs from scratch (cold reset -> lands at 1250): must NOT clobber Device A's mid-pagination cursor.
+        let page_b1 = dispatch_req(
+            &host,
+            &conn_b,
+            &dev_b,
+            "session.sync",
+            json!({ "sessionId": "shared-sess", "tabId": "tab-1" }),
+        )
+        .unwrap();
+        let cur_b = cursor(&page_b1);
+        assert_ne!(cur_a2, cur_b);
+        assert!(
+            conn_a.sync_cache.matching("shared-sess", "tab-1", &cur_a2).is_some(),
+            "Device B syncing at a different offset must not clobber Device A's checkpoint"
+        );
+        assert!(
+            conn_b.sync_cache.matching("shared-sess", "tab-1", &cur_b).is_some(),
+            "Device B's own checkpoint must also remain cached"
+        );
+
+        // Concurrent reconnects from both devices syncing the same tab in parallel threads.
+        append_log(&path, &[prompt(1251)]);
+        let host_a = host.clone();
+        let host_b = host.clone();
+        let dev_a2 = dev_a.clone();
+        let dev_b2 = dev_b.clone();
+        let expected_b = sync_page(
+            &store::read_lines::<AgentEvent>(&path).unwrap(),
+            Some(&cur_b),
+            "shared-sess",
+            "tab-1",
+            "req-1",
+            conn_b.wire.reply_limits(TAIL_RESPONSE_BYTES_LIMIT),
+        )
+        .unwrap();
+        let t1 = std::thread::spawn(move || {
+            let (tx, _rx) = mpsc::channel(16);
+            let conn = Arc::new(
+                MobileConnection::new(&host_a, &dev_a2, host_a.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+            );
+            let page = dispatch_req(
+                &host_a,
+                &conn,
+                &dev_a2,
+                "session.sync",
+                json!({ "sessionId": "shared-sess", "tabId": "tab-1", "cursor": cur_a2 }),
+            )
+            .unwrap();
+            assert_eq!(page["reset"], false);
+            assert!(!page["events"].as_array().unwrap().is_empty());
+        });
+        let t2 = std::thread::spawn(move || {
+            let (tx, _rx) = mpsc::channel(16);
+            let conn = Arc::new(
+                MobileConnection::new(&host_b, &dev_b2, host_b.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+            );
+            let page = dispatch_req(
+                &host_b,
+                &conn,
+                &dev_b2,
+                "session.sync",
+                json!({ "sessionId": "shared-sess", "tabId": "tab-1", "cursor": cur_b }),
+            )
+            .unwrap();
+            assert_eq!(page, expected_b);
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+    }
+
+    #[test]
+    fn shared_sync_cache_bounds_memory_under_many_tabs_and_devices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        write_log(&path, &(1..=10).map(prompt).collect::<Vec<_>>());
+
+        let shared = Arc::new(SyncCache::default());
+        let conn = ConnectionSyncCache::shared(shared.clone(), "device-0");
+        for i in 0..(super::super::sync_cache::ENTRIES * 3) {
+            let sid = format!("sess-{i}");
+            let _ = synced_page((&conn, Reader::Phone), &path, None, &sid, "tab-1", "test", direct()).unwrap();
+        }
+        assert!(
+            shared.entry_count() <= super::super::sync_cache::ENTRIES,
+            "shared SyncCache must bound conversation count: {}",
+            shared.entry_count()
+        );
+        assert!(
+            conn.local_entry_count() <= super::super::sync_cache::ENTRIES,
+            "per-connection state must bound conversation count: {}",
+            conn.local_entry_count()
+        );
+
+        // Many distinct devices syncing the same conversation must also stay bounded per tab.
+        for d in 0..(super::super::sync_cache::SLOTS_PER_ENTRY * 3) {
+            let dev_cache = ConnectionSyncCache::shared(shared.clone(), format!("dev-{d}"));
+            let _ = synced_page((&dev_cache, Reader::Phone), &path, None, "hot-sess", "hot-tab", "test", direct()).unwrap();
+            let _ = synced_page((&dev_cache, Reader::Prefetch), &path, None, "hot-sess", "hot-tab", "test", direct()).unwrap();
+        }
+        assert!(
+            shared.slot_count("hot-sess", "hot-tab") <= super::super::sync_cache::SLOTS_PER_ENTRY,
+            "shared SyncCache must bound per-tab checkpoint slots: {}",
+            shared.slot_count("hot-sess", "hot-tab")
+        );
+    }
+
+    /// End-to-end reconnect benchmark on real `MobileConnection` + `MobileRuntime`:
+    /// `cargo test --release --locked --lib phone::rpc::tests::reconnect_sync_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn reconnect_sync_cost() {
+        use std::io::Write;
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let tool = |seq: u64| event(seq, Payload::AssistantText { block: None, text: "x".repeat(600) });
+
+        let make_conn = |host: &Arc<PhoneHost>, dev: &DeviceEntry, transport: Transport| {
+            let (tx, _rx) = mpsc::channel(64);
+            Arc::new(
+                MobileConnection::new(host, dev, host.mobile.clone(), tx, transport, None).unwrap(),
+            )
+        };
+
+        // 1. Single-tab reconnect `session.sync` for 1k / 10k / 50k events.
+        for size in [1_000u64, 10_000, 50_000] {
+            let sid = format!("bench-{size}");
+            index::save(&[session_entry(&sid, "tab-1", workspace.path(), None, None)]).unwrap();
+            let path = store::log_path(&sid, "tab-1").unwrap();
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            {
+                let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+                for seq in 1..=size {
+                    let ev = if seq % 10 == 0 { prompt(seq) } else { tool(seq) };
+                    serde_json::to_writer(&mut out, &ev).unwrap();
+                    out.write_all(b"\n").unwrap();
+                }
+                out.flush().unwrap();
+            }
+
+            let (host, conn1, dev) = test_phone_connection(DeviceScope::Driver);
+            let initial = dispatch_req(
+                &host,
+                &conn1,
+                &dev,
+                "session.sync",
+                json!({ "sessionId": sid, "tabId": "tab-1" }),
+            )
+            .unwrap();
+            let mut checkpoint = cursor(&initial);
+            drop(conn1);
+
+            let rounds = 10u64;
+            let mut total = std::time::Duration::ZERO;
+            for n in 0..rounds {
+                append_log(&path, &[tool(size + 1 + n)]);
+                let conn = make_conn(&host, &dev, Transport::Direct);
+                let started = std::time::Instant::now();
+                let page = dispatch_req(
+                    &host,
+                    &conn,
+                    &dev,
+                    "session.sync",
+                    json!({ "sessionId": sid, "tabId": "tab-1", "cursor": checkpoint }),
+                )
+                .unwrap();
+                total += started.elapsed();
+                assert_eq!(page["reset"], false);
+                assert_eq!(page["events"].as_array().unwrap().len(), 1);
+                checkpoint = cursor(&page);
+                drop(conn);
+            }
+            let bytes = std::fs::metadata(&path).unwrap().len();
+            println!(
+                "reconnect session.sync {size:>6} events ({:>5.1} MB): {:>8.3} ms avg over {rounds} reconnects",
+                bytes as f64 / 1e6,
+                total.as_secs_f64() * 1e3 / rounds as f64
+            );
+        }
+
+        // 2. 24-tab reconnect `sync.prefetch` storm (8 sessions x 3 tabs, 50,000 events each).
+        let template_path = workspace.path().join("template-50k.jsonl");
+        {
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&template_path).unwrap());
+            for seq in 1..=50_000u64 {
+                let ev = if seq % 10 == 0 { prompt(seq) } else { tool(seq) };
+                serde_json::to_writer(&mut out, &ev).unwrap();
+                out.write_all(b"\n").unwrap();
+            }
+            out.flush().unwrap();
+        }
+        let mut sessions = Vec::new();
+        let mut targets = Vec::new();
+        for s in 0..PREFETCH_SESSIONS {
+            let sid = format!("storm-s{s}");
+            let mut tabs = Vec::new();
+            for t in 0..PREFETCH_TABS_PER_SESSION {
+                let tid = format!("t{t}");
+                tabs.push(json!({ "id": tid, "harness": "claude", "created": "2026-01-01T00:00:00Z" }));
+                let path = store::log_path(&sid, &tid).unwrap();
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).unwrap();
+                }
+                std::fs::copy(&template_path, &path).unwrap();
+                targets.push((sid.clone(), tid));
+            }
+            sessions.push(
+                serde_json::from_value::<SessionEntry>(json!({
+                    "id": sid,
+                    "projectPath": workspace.path().to_string_lossy(),
+                    "cwd": workspace.path().to_string_lossy(),
+                    "title": sid,
+                    "created": "2026-01-01T00:00:00Z",
+                    "modified": "2026-01-01T00:00:00Z",
+                    "tabs": tabs,
+                }))
+                .unwrap(),
+            );
+        }
+        index::save(&sessions).unwrap();
+
+        let (host, conn1, dev) = test_phone_connection(DeviceScope::Driver);
+        let mut known = Vec::with_capacity(targets.len());
+        for (sid, tid) in &targets {
+            let msg = prefetch_message(&conn1, sid, tid, None, PREFETCH_BYTES, Wanted::ALWAYS)
+                .unwrap()
+                .expect("cold prefetch returns page");
+            known.push((sid.clone(), tid.clone(), cursor(&msg["params"]["page"])));
+        }
+        drop(conn1);
+
+        let conn2 = make_conn(&host, &dev, Transport::Direct);
+        let started = std::time::Instant::now();
+        for (sid, tid, cur) in &known {
+            let msg = prefetch_message(&conn2, sid, tid, Some(cur), PREFETCH_BYTES, Wanted::ALWAYS).unwrap();
+            assert!(msg.is_none(), "unchanged tab sends nothing");
+        }
+        let storm_elapsed = started.elapsed();
+        let total_mb = std::fs::metadata(&template_path).unwrap().len() as f64 * targets.len() as f64 / 1e6;
+        println!(
+            "reconnect sync.prefetch 24x50k tabs ({total_mb:>5.1} MB total): {:>8.3} ms ({:.3} ms/tab)",
+            storm_elapsed.as_secs_f64() * 1e3,
+            storm_elapsed.as_secs_f64() * 1e3 / targets.len() as f64
+        );
+        drop(conn2);
+
+        // 3. Bad conditions: dropped mid-stream (200 appended events), truncated/replaced file, 2 concurrent devices.
+        let (sid_bad, tid_bad) = (&targets[0].0, &targets[0].1);
+        let bad_path = store::log_path(sid_bad, tid_bad).unwrap();
+        let mut bad_cur = known[0].2.clone();
+        append_log(&bad_path, &(50_001..=50_200).map(tool).collect::<Vec<_>>());
+        let conn_mid = make_conn(&host, &dev, Transport::Direct);
+        let started = std::time::Instant::now();
+        let mut drained = 0usize;
+        loop {
+            let page = dispatch_req(
+                &host,
+                &conn_mid,
+                &dev,
+                "session.sync",
+                json!({ "sessionId": sid_bad, "tabId": tid_bad, "cursor": bad_cur }),
+            )
+            .unwrap();
+            assert_eq!(page["reset"], false);
+            drained += page["events"].as_array().unwrap().len();
+            bad_cur = cursor(&page);
+            if page["hasMore"] == false {
+                break;
+            }
+        }
+        println!(
+            "bad-condition dropped mid-stream (+200 events on 50k log): {:>8.3} ms ({drained} events drained)",
+            started.elapsed().as_secs_f64() * 1e3
+        );
+        drop(conn_mid);
+
+        // Truncated/replaced file between reconnects: must safely reset.
+        let replacement = workspace.path().join("replaced.jsonl");
+        write_log(&replacement, &(1..=50).map(prompt).collect::<Vec<_>>());
+        std::fs::rename(&replacement, &bad_path).unwrap();
+        let conn_trunc = make_conn(&host, &dev, Transport::Direct);
+        let started = std::time::Instant::now();
+        let reset_page = dispatch_req(
+            &host,
+            &conn_trunc,
+            &dev,
+            "session.sync",
+            json!({ "sessionId": sid_bad, "tabId": tid_bad, "cursor": bad_cur }),
+        )
+        .unwrap();
+        println!(
+            "bad-condition replaced/truncated log fallback: {:>8.3} ms (reset={})",
+            started.elapsed().as_secs_f64() * 1e3,
+            reset_page["reset"]
+        );
+        assert_eq!(reset_page["reset"], true);
+        drop(conn_trunc);
+
+        // Concurrent reconnects from 2 devices across remaining 50k-event tabs.
+        let mut dev_b = dev.clone();
+        dev_b.id = "phone-b".into();
+        let host_a = host.clone();
+        let host_b = host.clone();
+        let known_a = known[1..13].to_vec();
+        let known_b = known[13..24].to_vec();
+        let dev_a = dev.clone();
+        let started = std::time::Instant::now();
+        let t1 = std::thread::spawn(move || {
+            let conn = make_conn(&host_a, &dev_a, Transport::Direct);
+            for (sid, tid, cur) in &known_a {
+                assert!(prefetch_message(&conn, sid, tid, Some(cur), PREFETCH_BYTES, Wanted::ALWAYS).unwrap().is_none());
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            let conn = make_conn(&host_b, &dev_b, Transport::Direct);
+            for (sid, tid, cur) in &known_b {
+                assert!(prefetch_message(&conn, sid, tid, Some(cur), PREFETCH_BYTES, Wanted::ALWAYS).unwrap().is_none());
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+        println!(
+            "bad-condition 2 concurrent devices reconnecting (23x50k tabs): {:>8.3} ms",
+            started.elapsed().as_secs_f64() * 1e3
+        );
     }
 }

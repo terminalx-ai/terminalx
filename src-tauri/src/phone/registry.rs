@@ -31,8 +31,15 @@ const LOCK_WAIT: Duration = Duration::from_secs(10);
 pub struct DeviceRegistry;
 
 /// An approved phone can keep its Mac's runtime available after the window closes.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub(crate) fn has_paired_phone() -> Result<bool> {
-    Ok(DeviceRegistry.list()?.iter().any(|device| {
+    has_paired_phone_in(&root()?)
+}
+
+/// Same as [`has_paired_phone`], scoped to an explicit data directory.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub(crate) fn has_paired_phone_in(root: &Path) -> Result<bool> {
+    Ok(list_in(root)?.iter().any(|device| {
         device.scope != DeviceScope::Session
             && (device.approved_at.is_some() || device.last_seen_at.is_some())
     }))
@@ -100,6 +107,30 @@ impl DeviceRegistry {
             file.devices.retain(|device| device.id != entry.id);
             file.devices.push(entry);
             Ok(((), true))
+        })
+    }
+
+    /// Moves a list that cannot be read out of the way and says where it is: without it no phone gets
+    /// in, and the person can pair again. A list that can be read stays as it is, and so does a whole
+    /// one in a form this version does not know: a newer version wrote it, and reads it again.
+    pub fn set_aside_unreadable(&self) -> Result<Option<PathBuf>> {
+        let root = root()?;
+        crate::store::transaction::run_with_readers(&root.join(LOCK), &root.join(ADMISSION), LOCK_WAIT, || {
+            let path = root.join(FILE);
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            if serde_json::from_slice::<DeviceFile>(&bytes).is_ok() {
+                return Ok(None);
+            }
+            let Err(error) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                return Err(anyhow!("a newer version of TerminalX wrote it. Install that version again to use the paired phones"));
+            };
+            crate::store::quarantine_corrupt_file(&path, &error.to_string())
+                .map(Some)
+                .ok_or_else(|| anyhow!("the damaged {FILE} could not be moved"))
         })
     }
 

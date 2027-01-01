@@ -99,6 +99,15 @@
   animation: tx-unfold 180ms var(--ease-out-strong) both;
 }
 
+/* Words that take the place of others: they come in where the old ones stood, and nothing moves. */
+@keyframes tx-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.tx-appear {
+  animation: tx-appear 160ms var(--ease-out-strong) both;
+}
+
 /* The thread that ties opened steps to the line they came from. */
 .tx-thread {
   position: relative;

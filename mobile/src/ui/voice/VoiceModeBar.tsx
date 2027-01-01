@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useMemo } from "react";
 import { Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import {
@@ -570,7 +571,7 @@ export function VoiceModeBar({
               <Pressable hitSlop={3}
                 testID="voice-mode-interrupt"
                 accessibilityRole="button"
-                accessibilityLabel={snapshot.phase === "processing" ? "Cancel voice turn" : "Interrupt"}
+                accessibilityLabel={snapshot.phase === "processing" ? "Cancel voice turn" : "Stop"}
                 onPress={onInterrupt}
                 style={[
                   styles.interruptBtn,
@@ -592,7 +593,7 @@ export function VoiceModeBar({
                     },
                   ]}
                 >
-                  {snapshot.phase === "processing" ? "Cancel" : "Interrupt"}
+                  {snapshot.phase === "processing" ? "Cancel" : "Stop"}
                 </Text>
               </Pressable>
             </View>
@@ -627,11 +628,11 @@ const styles = StyleSheet.create({
   phaseBadge: { flexDirection: "row",
     alignItems: "center",
     gap: 5 },
-  phaseBadgeText: { fontSize: 12, fontWeight: "600" },
+  phaseBadgeText: { ...typography.support, fontWeight: "600" },
   metaPill: { flexDirection: "row",
     alignItems: "center",
     gap: 4 },
-  metaPillText: { fontSize: 12, fontWeight: "500" },
+  metaPillText: { ...typography.support, fontWeight: "500" },
   endPill: {
     minHeight: 32,
     paddingHorizontal: 10,
@@ -642,7 +643,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 5,
   },
-  endPillText: { fontSize: 12, fontWeight: "600" },
+  endPillText: { ...typography.support, fontWeight: "600" },
   startPill: {
     minHeight: 32,
     paddingHorizontal: 12,
@@ -650,7 +651,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     justifyContent: "center",
   },
-  startPillText: { fontSize: 12, fontWeight: "600" },
+  startPillText: { ...typography.support, fontWeight: "600" },
   statusStrip: {
     flexDirection: "row",
     alignItems: "center",
@@ -661,7 +662,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   statusTitle: { fontSize: 13, fontWeight: "600", lineHeight: 18 },
-  statusSubtitle: { fontSize: 12, lineHeight: 16, marginTop: 1 },
+  statusSubtitle: { ...typography.support, marginTop: 1 },
   waveBox: {
     width: 108,
     height: 26,
@@ -682,7 +683,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  pttButtonText: { fontSize: 15, fontWeight: "600" },
+  pttButtonText: { ...typography.body, fontWeight: "600" },
   controlsRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -699,7 +700,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  controlBtnText: { fontSize: 13, fontWeight: "600" },
+  controlBtnText: { ...typography.body, fontWeight: "600" },
   interruptBtn: {
     flex: 1,
     minWidth: 96,
@@ -713,7 +714,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  interruptBtnText: { fontSize: 13, fontWeight: "600" },
+  interruptBtnText: { ...typography.body, fontWeight: "600" },
   recoveryBanner: {
     borderRadius: 14,
     borderWidth: 1,
@@ -726,7 +727,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   bannerTitle: { fontSize: 13, fontWeight: "600", lineHeight: 18 },
-  bannerBody: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  bannerBody: { ...typography.body, marginTop: 2 },
   bannerActions: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -742,7 +743,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  bannerActionText: { fontSize: 13, fontWeight: "600" },
+  bannerActionText: { ...typography.body, fontWeight: "600" },
   routeBanner: {
     borderRadius: 14,
     borderWidth: 1,
@@ -753,7 +754,7 @@ const styles = StyleSheet.create({
     gap: 9,
   },
   routeTitle: { fontSize: 13, fontWeight: "600", lineHeight: 18 },
-  routeDetail: { fontSize: 12, lineHeight: 16, marginTop: 1 },
+  routeDetail: { ...typography.support, marginTop: 1 },
   resumeBtn: {
     minHeight: 34,
     paddingHorizontal: 11,
@@ -762,6 +763,6 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
-  resumeBtnText: { fontSize: 13, fontWeight: "600" },
+  resumeBtnText: { ...typography.body, fontWeight: "600" },
   dismissBtn: { padding: 4 },
 });

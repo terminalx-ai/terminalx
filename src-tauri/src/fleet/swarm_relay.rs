@@ -29,7 +29,7 @@ use crate::fleet::placement::{
     FleetPlacementPreview,
 };
 use crate::swarm_board::{
-    extract_mentions, normalize_handle, parse_blocked_marker, parse_done_marker, PostMessageOptions, SwarmBoardMessage,
+    extract_mentions, normalize_handle, parse_blocked_marker, parse_done_marker, parse_failed_marker, PostMessageOptions, SwarmBoardMessage,
     SwarmMachineKind, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
     SwarmTurnOutcome, SwarmWorkspaceMode,
 };
@@ -780,7 +780,7 @@ impl FleetSwarmRelay {
                 .to_string(),
         );
         lines.push(
-            "When you are finished, begin your last answer with [done] @coordinator. If you are stuck, begin it with [blocked] @coordinator and say what you need."
+            "When you are finished, begin your last answer with [done] @coordinator. If you are stuck, begin it with [blocked] @coordinator and say what you need. If you tried and could not do it, begin it with [failed] @coordinator and say what you tried and what stands now."
                 .to_string(),
         );
         lines.push(String::new());
@@ -920,6 +920,7 @@ impl FleetSwarmRelay {
         let trimmed = failed_text.as_deref().unwrap_or(output_text).trim();
         let detected_done = failed_text.is_none() && parse_done_marker(trimmed);
         let detected_blocked = failed_text.is_none() && !detected_done && parse_blocked_marker(trimmed);
+        let detected_failed = failed_text.is_none() && !detected_done && !detected_blocked && parse_failed_marker(trimmed);
         let mentions = extract_mentions(trimmed);
         let mentioned_coordinator = mentions.iter().any(|m| m == "coordinator" || m == "all");
 
@@ -929,6 +930,8 @@ impl FleetSwarmRelay {
                 tags.push("done".to_string());
             } else if detected_blocked {
                 tags.push("blocked".to_string());
+            } else if detected_failed {
+                tags.push("failed".to_string());
             }
             let message = swarm_mgr.post_message_with_options(
                 swarm_id,
@@ -953,7 +956,8 @@ impl FleetSwarmRelay {
         if is_completed && member.is_live() {
             if detected_done {
                 member = swarm_mgr.update_member_state(swarm_id, &handle, SwarmMemberState::Done)?;
-            } else if detected_blocked {
+            } else if detected_blocked || detected_failed {
+                // Held up either way; its last word says which.
                 member =
                     swarm_mgr.update_member_state(swarm_id, &handle, SwarmMemberState::Blocked)?;
             }

@@ -28,7 +28,7 @@ export const PopoverContent = forwardRef<
         className={cn("z-(--z-menu) w-80 max-w-[calc(100vw-1rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-card bg-popover p-3.5 text-popover-foreground shadow-elevated hairline scrollbar-thin outline-none focus-visible:outline-2 focus-visible:outline-foreground motion-safe:data-[state=open]:animate-menu-in", className)}
       >
         <div className="mb-3 flex items-start justify-between gap-2">
-          <h2 id={titleId} className="min-w-0 break-words text-sm font-medium">{label}</h2>
+          <h2 id={titleId} className="min-w-0 break-words text-body font-medium">{label}</h2>
           <Primitive.Close asChild><Button variant="ghost" size="icon-xs" aria-label={`Close ${label}`}><X aria-hidden /></Button></Primitive.Close>
         </div>
         {children}

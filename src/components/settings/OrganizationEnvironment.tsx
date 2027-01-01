@@ -33,8 +33,8 @@ import {
 import { ConfigureEnvironmentWithAgent } from "./ConfigureEnvironmentWithAgent";
 import { EnvironmentRecipes } from "./EnvironmentRecipes";
 
-const inputClass = "h-7 min-w-0 rounded-md border border-hairline bg-background px-2 text-xs disabled:opacity-60";
-const areaClass = "min-h-16 rounded-md border border-hairline bg-background px-2 py-1 font-mono text-xs disabled:opacity-60";
+const inputClass = "h-7 min-w-0 rounded-md border border-hairline bg-background px-2 text-body disabled:opacity-60";
+const areaClass = "min-h-16 rounded-md border border-hairline bg-background px-2 py-1 font-mono text-code disabled:opacity-60";
 const BUILD_POLL_MS = 5000;
 
 function MachineInstallScript({ organizationId, provider, contextRevision, value, disabled, onChange }: {
@@ -48,13 +48,13 @@ function MachineInstallScript({ organizationId, provider, contextRevision, value
   const { enabled, scopeKey, target } = useEnvironmentInfoRuntime({ organizationId, provider, contextRevision });
   const id = useId();
   const Field = enabled ? "div" : "label";
-  return <Field className="flex flex-col gap-1 text-xs text-muted-foreground">
+  return <Field className="flex flex-col gap-1 text-support text-muted-foreground">
     {enabled
       ? <div className="flex flex-wrap items-center justify-between gap-x-2">
-        <label htmlFor={id} className="text-xs font-medium text-foreground">Machine install script</label>
+        <label htmlFor={id} className="text-body font-medium text-foreground">Machine install script</label>
         <EnvironmentInfo scopeKey={scopeKey} {...target} />
       </div>
-      : <span className="text-xs font-medium text-foreground">Machine install script</span>}
+      : <span className="text-body font-medium text-foreground">Machine install script</span>}
     Runs once on the machine, as root, when a version is built. Use it for tools every repository needs.
     <textarea id={enabled ? id : undefined} aria-label="Machine install script" className={areaClass} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} />
   </Field>;
@@ -116,10 +116,10 @@ const definite = (failure: unknown) => typeof (failure as Partial<OrganizationEn
 
 function ActiveVersion({ version }: { version: EnvironmentVersion | null }) {
   if (!version) {
-    return <p className="text-xs text-muted-foreground">No version is published yet. New VMs on this provider clone their repositories when they start.</p>;
+    return <p className="text-support text-muted-foreground">No version is published yet. New VMs on this provider clone their repositories when they start.</p>;
   }
   return (
-    <div className="text-xs" aria-label="Active environment version">
+    <div className="text-body" aria-label="Active environment version">
       <p>
         New VMs start from version {version.number}, published {formatTime(version.publishedAt ?? version.finishedAt)}.
       </p>
@@ -156,15 +156,15 @@ function RepositoryEditor({
   return (
     <li className="tx-quiet flex flex-col gap-1.5 rounded-md p-2" aria-label={`Setup for ${label}`}>
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
-        <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+        <label className="flex min-w-0 flex-col gap-1 text-body text-muted-foreground">
           GitHub owner
           <input aria-label={`Owner of ${label}`} className={inputClass} value={repository.owner} disabled={disabled} onChange={(event) => onChange({ ...repository, owner: event.target.value })} />
         </label>
-        <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+        <label className="flex min-w-0 flex-col gap-1 text-body text-muted-foreground">
           Repository
           <input aria-label={`Name of ${label}`} className={inputClass} value={repository.name} disabled={disabled} onChange={(event) => onChange({ ...repository, name: event.target.value })} />
         </label>
-        <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+        <label className="flex min-w-0 flex-col gap-1 text-body text-muted-foreground">
           Default branch
           <input aria-label={`Default branch of ${label}`} className={inputClass} value={repository.defaultBranch} disabled={disabled} onChange={(event) => onChange({ ...repository, defaultBranch: event.target.value })} />
         </label>
@@ -175,7 +175,7 @@ function RepositoryEditor({
       {repository.setup.map((step, stepIndex) => (
         <div key={stepIndex} className="flex flex-col gap-1">
           <div className="flex items-end gap-2">
-            <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground">
+            <label className="flex min-w-0 flex-1 flex-col gap-1 text-body text-muted-foreground">
               Step {stepIndex + 1} runs in (a folder inside the repository)
               <input
                 aria-label={`Folder of step ${stepIndex + 1} for ${label}`}
@@ -409,7 +409,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
   };
 
   const providerPicker = providers && providers.length > 1 && (
-    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+    <label className="flex items-center gap-2 text-body text-muted-foreground">
       Provider
       <select
         aria-label="Environment provider"
@@ -454,18 +454,18 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
       <div className="flex flex-col gap-3" data-testid="organization-environment">
         {providerPicker}
         {loading ? (
-          <div className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="tx-late flex items-center gap-2 text-support text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading the environment…
           </div>
         ) : error ? (
           <div className="flex items-center gap-2">
-            <p className="text-xs text-destructive" role="alert">{error}</p>
+            <p className="text-body text-destructive" role="alert">{error}</p>
             <Button variant="ghost" size="sm" onClick={() => (provider ? void load(provider) : loadProviders())}>
               Retry
             </Button>
           </div>
         ) : (
-          <p className="text-xs text-muted-foreground">Connect a cloud provider to set up its environment.</p>
+          <p className="text-support text-muted-foreground">Connect a cloud provider to set up its environment.</p>
         )}
         {switchProviderDialog}
       </div>
@@ -495,7 +495,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
   };
   const confirmBuild = (place: "header" | "bar") => (
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Confirm build">
-      <p className="min-w-0 flex-1 text-xs">{spendNote}</p>
+      <p className="min-w-0 flex-1 text-body">{spendNote}</p>
       <Button size="sm" disabled={disabled} onClick={build}>
         {busy === "build" ? <ProcessingMark size="icon" tone="current" decorative /> : "Start build"}
       </Button>
@@ -514,7 +514,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
   return (
     <div className="flex flex-col gap-4" data-testid="organization-environment">
       <div className="flex items-start justify-between gap-3">
-        <p className="text-xs leading-relaxed text-muted-foreground">
+        <p className="text-support leading-relaxed text-muted-foreground">
           The machine image new cloud VMs start from: the tools installed on it, and each repository already cloned and set up. Changes here touch no running VM, and nothing new is used until a version is built.
         </p>
         <Button variant="ghost" size="icon-sm" aria-label="Refresh cloud environment" disabled={loading} onClick={() => void load(status.provider)}>
@@ -523,25 +523,25 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
       </div>
       {providerPicker}
       {error && (
-        <p className="text-xs text-destructive" role="alert">
+        <p className="text-body text-destructive" role="alert">
           {error}
         </p>
       )}
 
       {status.supported && <ActiveVersion version={active} />}
       {!status.supported ? (
-        <p className="text-xs" role="status">
+        <p className="text-body" role="status">
           {name} cannot build environment images yet. VMs on {name} clone their repositories when they start, so there is nothing to configure here.
         </p>
       ) : !status.canManage ? (
         <>
-          <p className="text-xs text-muted-foreground">Organization owners and admins set up the environment and build its versions.</p>
+          <p className="text-support text-muted-foreground">Organization owners and admins set up the environment and build its versions.</p>
         </>
       ) : (
         <>
           <section className="tx-quiet overflow-hidden rounded-lg" aria-label="Environment builds">
             <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 px-3 py-2">
-              <span className="text-xs text-muted-foreground" role="status">
+              <span className="text-support text-muted-foreground" role="status">
                 {template ? summary : "Save a template first; then you can build a version from it."}
               </span>
               <Button size="sm" variant="outline" disabled={!canBuild} onClick={() => setConfirming("build")}>
@@ -553,7 +553,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
               <>
                 <button
                   type="button"
-                  className="flex h-10 w-full items-center justify-between border-t border-hairline px-3 text-xs text-muted-foreground hover:text-foreground"
+                  className="flex h-10 w-full items-center justify-between border-t border-hairline px-3 text-support text-muted-foreground hover:text-foreground"
                   aria-expanded={historyOpen}
                   onClick={() => setHistoryOpen((open) => !open)}
                 >
@@ -566,9 +566,9 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                       <li key={version.id} className="px-3" aria-label={`Version ${version.number}`}>
                         <div className="flex min-h-11 items-center gap-2.5">
                           <VersionIcon version={version} />
-                          <span className="shrink-0 text-xs font-medium">Environment v{version.number}</span>
-                          <span className="shrink-0 text-xs text-muted-foreground">{versionAge(version, now)}</span>
-                          {version.state === "failed" && <span className="min-w-0 truncate text-xs text-destructive">{failureText(version)}</span>}
+                          <span className="shrink-0 text-body font-medium">Environment v{version.number}</span>
+                          <span className="shrink-0 text-support text-muted-foreground">{versionAge(version, now)}</span>
+                          {version.state === "failed" && <span className="min-w-0 truncate text-body text-destructive">{failureText(version)}</span>}
                           <div className="ml-auto flex shrink-0 items-center gap-1">
                             {isBuilding(version) && (
                               <Button size="sm" variant="outline" disabled={disabled} onClick={() => run(`cancel:${version.id}`, (current) => organizationEnvironment.cancel(version.id, current.contextRevision))}>
@@ -579,7 +579,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                               {log?.versionId === version.id ? "Hide log" : "View log"}
                             </Button>
                             {version.publication === "published" && (
-                              <span className="flex h-6 items-center rounded-md px-2 text-xs font-semibold text-add bg-add/8">Active</span>
+                              <span className="flex h-6 items-center rounded-md px-2 text-body font-semibold text-add bg-add/8">Active</span>
                             )}
                             {version.rollbackAvailable && version.publication !== "published" && (
                               <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setConfirming(`rollback:${version.id}`)}>
@@ -589,7 +589,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                           </div>
                         </div>
                         {confirming === `rollback:${version.id}` && (
-                          <div className="flex flex-wrap items-center gap-2 pb-3 text-xs">
+                          <div className="flex flex-wrap items-center gap-2 pb-3 text-body">
                             <p className="min-w-0 flex-1">Make version {version.number} the active one? New VMs will start from it. Running VMs and the template are not changed.</p>
                             <Button size="sm" disabled={disabled} onClick={() => run(`rollback:${version.id}`, (current) => organizationEnvironment.rollback(version.id, current.contextRevision))}>
                               {busy === `rollback:${version.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : `Activate v${version.number}`}
@@ -600,7 +600,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                           </div>
                         )}
                         {log?.versionId === version.id && (
-                          <div className="flex flex-col gap-2 pb-3 text-xs" aria-label={`Build log of version ${version.number}`}>
+                          <div className="flex flex-col gap-2 pb-3 text-body" aria-label={`Build log of version ${version.number}`}>
                             {log.error ? (
                               <p className="text-destructive">{log.error}</p>
                             ) : log.entries === null ? (
@@ -615,7 +615,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                           </div>
                         )}
                         {version.state === "failed" && (
-                          <div className="flex flex-wrap items-center gap-2 pb-3 text-xs">
+                          <div className="flex flex-wrap items-center gap-2 pb-3 text-body">
                             {confirming === `retry:${version.id}` ? (
                               <>
                                 <p className="min-w-0 flex-1">Build version {version.number}'s template again as a new version? {spendNote}</p>
@@ -641,7 +641,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
             )}
           </section>
           {status.retainedVersions !== null && status.versions.length > 0 && (
-            <p className="-mt-2 text-xs text-muted-foreground">
+            <p className="-mt-2 text-support text-muted-foreground">
               {name} keeps {status.retainedVersions} built version{status.retainedVersions === 1 ? "" : "s"}: the active one and the rest to activate again.
             </p>
           )}
@@ -655,8 +655,8 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
             }}
           >
             <div className="flex items-center justify-between">
-              <h4 className="text-sm font-semibold">Template</h4>
-              <span className="text-xs text-muted-foreground">{template ? `Revision ${template.revision}, saved ${formatTime(template.updatedAt)}` : "Not saved yet"}</span>
+              <h4 className="text-body font-semibold">Template</h4>
+              <span className="text-support text-muted-foreground">{template ? `Revision ${template.revision}, saved ${formatTime(template.updatedAt)}` : "Not saved yet"}</span>
             </div>
 
             <MachineInstallScript organizationId={status.provider === provider && status.contextRevision === contextRevision ? organizationId : null}
@@ -664,8 +664,8 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
               value={draft.installScript} disabled={disabled} onChange={(installScript) => change({ ...draft, installScript })} />
 
             <div className="flex flex-col gap-1.5">
-              <span className="text-xs font-medium">Repository setup</span>
-              <span className="text-xs text-muted-foreground">Each repository is cloned into the image, then its own steps run inside it. These are kept apart from the machine script.</span>
+              <span className="text-body font-medium">Repository setup</span>
+              <span className="text-support text-muted-foreground">Each repository is cloned into the image, then its own steps run inside it. These are kept apart from the machine script.</span>
               {draft.repositories.length > 0 && (
                 <ul className="flex flex-col gap-2">
                   {draft.repositories.map((repository, index) => (
@@ -714,15 +714,15 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
               aria-label={bar.title}
             >
               <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="flex items-center gap-2 text-xs font-medium">
+                <span className="flex items-center gap-2 text-body font-medium">
                   <CircleAlert className="size-4 text-warning" aria-hidden />
                   {bar.title}
                 </span>
-                {bar.detail && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{bar.detail}</span>}
+                {bar.detail && <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">{bar.detail}</span>}
                 {outdated ? (
-                  <span className="min-w-0 flex-1 text-xs text-destructive">The template was changed since you started editing (it is now revision {template?.revision ?? 0}). Discard your changes to load it.</span>
+                  <span className="min-w-0 flex-1 text-body text-destructive">The template was changed since you started editing (it is now revision {template?.revision ?? 0}). Discard your changes to load it.</span>
                 ) : !unchanged && problem ? (
-                  <span className="min-w-0 flex-1 text-xs text-destructive">{problem}</span>
+                  <span className="min-w-0 flex-1 text-body text-destructive">{problem}</span>
                 ) : null}
                 <div className="ml-auto flex items-center gap-2">
                   {!unchanged ? (
@@ -743,7 +743,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                   )}
                 </div>
               </div>
-              {!unchanged && <p className="text-xs text-muted-foreground">Saving makes a new revision. It builds nothing.</p>}
+              {!unchanged && <p className="text-support text-muted-foreground">Saving makes a new revision. It builds nothing.</p>}
               {unchanged && confirming === "build-bar" && confirmBuild("bar")}
             </section>
           )}

@@ -136,6 +136,35 @@ describe("sending a message (#727)", () => {
     } });
   });
 
+  it.each([["waits", false], ["is held by the person", true]] as const)("puts a new message in the queue while the plan's limit lasts and the queue %s, and draws it only there", async (_, paused) => {
+    const tabId = session.tabs[0].id;
+    const until = Date.now() + 3 * 3_600_000;
+    const at = (seq: number, payload: unknown) => ({ id: `e${seq}`, seq, sessionId: session.id, tabId, harness: "claude", ts: new Date().toISOString(), payload }) as AgentEvent;
+    saved = [
+      at(1, { type: "user_message", text: "Fix the parser", queued: false }),
+      at(2, { type: "rate_limited", status: "rejected", window: "five_hour", resetsAt: until }),
+      at(3, { type: "recovery", kind: "usage_limit" }),
+      at(4, { type: "held_queue", queue: { items: [{ id: "q1", text: "Then the docs", images: [] }], paused, sending: null, next: null, error: null, ...(paused ? {} : { waitsForLimit: { until } }) } }),
+    ];
+    runtime(false);
+    const answer = mocks.invoke.getMockImplementation()!;
+    let taken = () => {};
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "session_auto_resume_get") return { sessionId: session.id, tabId, dispatchId: "d1", status: "armed", resetsAtMs: until, resumeAtMs: until, armedAtMs: Date.now(), updatedAtMs: Date.now(), window: "five_hour", capped: false, attemptsUsed: 0, maxAttempts: 3, snoozeCount: 0, isSwarmWorker: false };
+      if (command === "change_held_queue") return new Promise((resolve) => { taken = () => resolve({ queued: true, events: [] }); });
+      return answer(command, args);
+    });
+    render(<Tab />);
+    await screen.findByTestId("auto-resume-countdown-chip");
+    fireEvent.change(field(), { target: { value: "Run the tests" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("change_held_queue", { sessionId: session.id, tabId, change: { type: "enqueue", text: "Run the tests", images: [], sendNow: false } }));
+    expect(sendingText()).toBeNull();
+    await act(async () => taken());
+    // Sent past the queue it would end the wait, and the agent would only refuse it.
+    expect(mocks.invoke).not.toHaveBeenCalledWith("send_message", expect.anything());
+  });
+
   it("starts Auto PR's run with a message and gives the agent its instructions, which the reader does not see", async () => {
     const { refreshEverything } = await import("@/lib/sessions");
     session = { ...session, cwd: "/workspace/.raccoon/worktrees/fix", branch: "raccoon/fix" };

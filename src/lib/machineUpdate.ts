@@ -307,6 +307,8 @@ export async function answerAppUpdateRequest(): Promise<void> {
     const after = getUpdateState();
     if (after.kind === "error") await reportAppUpdate({ phase: "failed", message: after.message });
     else if (after.kind === "choosing") await reportAppUpdate({ phase: "installing", step: after.update.version, message: `Waiting for someone at ${thisComputer}: updating now would stop work that is running.` });
+    // Someone here was asked, because a restart loses unsaved work, and said not now.
+    else if (after.kind === "available" || after.kind === "idle") await reportAppUpdate({ phase: "failed", message: `${ThisComputer} did not restart: something there is not saved.` });
     else if (after.kind === "installing" && !restarting) await reportAppUpdate({ phase: "installing", step: after.version });
   } finally {
     stop();

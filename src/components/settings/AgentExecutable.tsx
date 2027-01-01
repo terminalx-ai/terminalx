@@ -90,10 +90,10 @@ export function AgentExecutableRow({ harness, agentName, title = "Program", rese
     if (typeof picked === "string") { setDraft(shortPath(picked) ?? picked); await commit(picked); }
   };
   const label = `${agentName} executable`;
-  return <div className={inCard ? "flex flex-col gap-2 px-4 py-3.5" : cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-executable-${harness}`}>
+  return <div className={inCard ? "flex flex-col gap-2 px-4 py-2" : cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-executable-${harness}`}>
     <div className="min-w-0">
-      <div className={inCard ? "text-sm font-medium text-foreground" : "text-xs font-medium"}>{title}</div>
-      <div className="mt-0.5 text-xs leading-[18px] text-muted-foreground">
+      <div className={inCard ? "text-body font-medium text-foreground" : "text-body font-medium"}>{title}</div>
+      <div className="mt-0.5 text-support leading-[1.4] text-muted-foreground">
         {description ?? "Empty uses the one your terminal finds."}
       </div>
     </div>
@@ -107,7 +107,7 @@ export function AgentExecutableRow({ harness, agentName, title = "Program", rese
             if (event.key === "Enter") { event.preventDefault(); void commit(draft); }
             if (event.key === "Escape") { event.preventDefault(); setDraft(shown); }
           }}
-          className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint disabled:opacity-60" />
+          className="min-w-0 flex-1 bg-transparent font-mono text-code outline-none placeholder:text-faint disabled:opacity-60" />
         {busy
           ? <ProcessingMark label="Checking with --version" className="size-[13px] shrink-0 text-faint" />
           : <button type="button" aria-label="Browse…" title="Browse…" disabled={!value} onClick={() => void browse()}
@@ -125,13 +125,13 @@ export function AgentExecutableRow({ harness, agentName, title = "Program", rese
 
 /** What new tabs run, or why a choice was refused; nothing while it loads. */
 function ExecutableNote({ value, error }: { value: AgentExecutable | null; error: string | null }) {
-  if (error) return <p role="alert" className="text-xs text-destructive">{error}</p>;
+  if (error) return <p role="alert" className="text-body text-destructive">{error}</p>;
   if (!value) return null;
-  if (value.problem) return <p role="alert" className="text-xs text-warning">{value.problem}</p>;
-  if (!value.path) return <p className="text-xs text-faint">Not found on your PATH. Choose the program with Browse…, or install the agent.</p>;
+  if (value.problem) return <p role="alert" className="text-body text-warning">{value.problem}</p>;
+  if (!value.path) return <p className="text-support text-faint">Not found on your PATH. Choose the program with Browse…, or install the agent.</p>;
   const where = value.chosen ? "Chosen" : "From your PATH";
-  return <p className="text-xs text-faint" data-testid="executable-note">
-    {where} · <span className="font-mono text-xs">{shortPath(value.path)}</span>{value.version ? <> · {value.version}</> : " · didn’t report a version"}
+  return <p className="text-support text-faint" data-testid="executable-note">
+    {where} · <span className="font-mono text-code">{shortPath(value.path)}</span>{value.version ? <> · {value.version}</> : " · didn’t report a version"}
   </p>;
 }
 
@@ -156,17 +156,17 @@ export function AgentConfigFileRow({ harness, title, last, inCard }: { harness: 
   const open = (editor: "cursor" | "vscode" | "zed" | null, label?: string) => void agentConfigFiles.open(harness, editor)
     .then(() => agentConfigFiles.get(harness).then(setFile), (e: unknown) => showError(label ? `Couldn’t open ${file.displayPath} in ${label}` : `Couldn’t open ${file.displayPath}`, e));
   const reveal = () => void agentConfigFiles.reveal(harness).catch((e: unknown) => showError(`Couldn’t show ${file.displayPath} in ${fileManager}`, e));
-  return <div className={inCard ? "flex flex-col gap-1.5 border-t border-hairline px-4 py-3.5" : cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-config-${harness}`}>
+  return <div className={inCard ? "flex flex-col gap-1.5 border-t border-hairline px-4 py-2" : cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-config-${harness}`}>
     <div className="flex items-center gap-6">
       <div className="min-w-0 flex-1">
-        <div className={inCard ? "text-sm font-medium text-foreground" : "text-xs font-medium"}>{title}</div>
-        <div className="mt-0.5 text-xs leading-[18px] text-muted-foreground">
-          <span className="font-mono text-xs">{file.displayPath}</span>{!file.exists && <span className="text-faint"> · not made yet; opening it makes an empty one</span>}
+        <div className={inCard ? "text-body font-medium text-foreground" : "text-body font-medium"}>{title}</div>
+        <div className="mt-0.5 text-support leading-[1.4] text-muted-foreground">
+          <span className="font-mono text-code">{file.displayPath}</span>{!file.exists && <span className="text-faint"> · not made yet; opening it makes an empty one</span>}
         </div>
       </div>
       <DropdownMenu open={menu} onOpenChange={setMenu}>
         <DropdownMenuTrigger asChild>
-          <Button size="xs" variant="outline" className="shrink-0 gap-1.5 whitespace-nowrap text-xs" aria-label={`Open ${file.displayPath} in`}>
+          <Button size="xs" variant="outline" className="shrink-0 gap-1.5 whitespace-nowrap text-body" aria-label={`Open ${file.displayPath} in`}>
             <ExternalLink aria-hidden /> Open in <ChevronDown aria-hidden className="opacity-70" />
           </Button>
         </DropdownMenuTrigger>
@@ -177,7 +177,7 @@ export function AgentConfigFileRow({ harness, title, last, inCard }: { harness: 
           {OPEN_IN.map((app) => {
             const Icon = app.icon;
             return <DropdownMenuItem key={app.label} onSelect={() => app.editor ? open(app.editor, app.label) : reveal()}>
-              <span aria-hidden className="grid size-[18px] shrink-0 place-items-center rounded-[4px] bg-veil-strong"><Icon className={cn("size-[11px]!", app.tone)} /></span>
+              <span aria-hidden className="grid size-[18px] shrink-0 place-items-center rounded-xs bg-veil-strong"><Icon className={cn("size-[11px]!", app.tone)} /></span>
               {app.label}
             </DropdownMenuItem>;
           })}

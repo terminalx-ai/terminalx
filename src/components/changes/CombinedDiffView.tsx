@@ -472,16 +472,22 @@ export function CombinedDiffView({
   const shouldSyncViewed = !reviewedStore && Boolean(changedFiles?.length);
   useEffect(() => {
     if (!shouldSyncViewed) return;
+    // Collect all pending changes first so synchronization writes localStorage once instead of once per file.
+    const toMark: Array<{ path: string; contentHash: string }> = [];
+    const toUnmark: string[] = [];
     for (const file of model.files) {
       const cf = changedFileByPath.get(file.path);
       if (!cf?.blobHash) continue;
       const isViewed = viewed.status(cf).viewed;
       const currentStatus = reviewed.getStatus(file.path, file.contentHash);
       if (isViewed && !currentStatus.reviewed) {
-        reviewed.markReviewed(file.path, file.contentHash);
+        toMark.push({ path: file.path, contentHash: file.contentHash });
       } else if (!isViewed && currentStatus.reviewed) {
-        reviewed.unmarkReviewed(file.path);
+        toUnmark.push(file.path);
       }
+    }
+    if (toMark.length > 0 || toUnmark.length > 0) {
+      reviewed.applyBatch({ mark: toMark, unmark: toUnmark });
     }
   }, [shouldSyncViewed, model.files, changedFileByPath, viewed, reviewed]);
 
@@ -511,19 +517,15 @@ export function CombinedDiffView({
 
   const handleMarkAllReviewed = useCallback(() => {
     reviewed.markAll();
-    if (shouldSyncViewed) {
-      for (const cf of changedFiles ?? []) {
-        if (cf.blobHash) viewed.set(cf, true);
-      }
+    if (shouldSyncViewed && changedFiles?.length) {
+      viewed.setMany(changedFiles, true);
     }
   }, [reviewed, shouldSyncViewed, changedFiles, viewed]);
 
   const handleResetAllReviewed = useCallback(() => {
     reviewed.clear();
-    if (shouldSyncViewed) {
-      for (const cf of changedFiles ?? []) {
-        if (cf.blobHash) viewed.set(cf, false);
-      }
+    if (shouldSyncViewed && changedFiles?.length) {
+      viewed.setMany(changedFiles, false);
     }
   }, [reviewed, shouldSyncViewed, changedFiles, viewed]);
 
@@ -765,7 +767,7 @@ export function CombinedDiffView({
       <div
         data-testid="combined-diff-empty"
         className={cn(
-          "flex flex-col items-center justify-center gap-1.5 px-4 py-8 text-center text-xs text-muted-foreground",
+          "flex flex-col items-center justify-center gap-1.5 px-4 py-8 text-center text-support text-muted-foreground",
           className,
         )}
       >
@@ -787,7 +789,7 @@ export function CombinedDiffView({
       {!turnReviewMode && (
       <div
         data-testid="combined-sticky-header"
-        className="shrink-0 bg-popover text-xs"
+        className="shrink-0 bg-popover text-dense"
       >
         <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
           <span data-testid="reviewed-files-bar" className="shrink-0 font-medium tabular-nums text-foreground">
@@ -802,7 +804,7 @@ export function CombinedDiffView({
           )}
           {reviewViewMode === "flat" && effectiveFilter !== "all" && (
             <button type="button" data-testid="reviewed-filter-clear" aria-label={`Remove filter: ${effectiveFilter === "stale" ? "Changed since viewed" : "Not viewed yet"}`} onClick={() => setReviewedFilter("all")}
-              className="tx-control tx-pressable inline-flex h-6 items-center gap-1 rounded-[8px] ps-2 pe-1.5 text-foreground">
+              className="tx-control tx-pressable inline-flex h-6 items-center gap-1 rounded-md ps-2 pe-1.5 text-foreground">
               {effectiveFilter === "stale" ? "Changed since viewed" : "Not viewed yet"}<X aria-hidden className="size-3 text-faint" />
             </button>
           )}
@@ -880,7 +882,7 @@ export function CombinedDiffView({
                   onClick={() => jumpToFile(idx)}
                   title={file.path}
                   className={cn(
-                    "inline-flex shrink-0 items-center gap-1.5 rounded-[8px] border px-2.5 py-0.5 font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                    "inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-0.5 font-mono text-dense transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                     isActive
                       ? "border-accent/50 bg-accent/12 font-medium text-foreground"
                       : status.reviewed
@@ -915,7 +917,7 @@ export function CombinedDiffView({
       {sendNotice && (
         <div
           role="status"
-          className="flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground"
+          className="flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-dense text-foreground"
         >
           <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-add" />
           <span className="min-w-0 flex-1 truncate">{sendNotice}</span>
@@ -975,7 +977,7 @@ export function CombinedDiffView({
           {visibleFiles.length === 0 ? (
             <div
               data-testid="combined-filter-empty"
-              className="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center text-xs text-muted-foreground"
+              className="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center text-support text-muted-foreground"
             >
               <CheckCircle2 aria-hidden className="size-4 text-add" />
               <span>
@@ -1116,7 +1118,7 @@ export function CombinedDiffView({
                   : "hidden w-52 bg-background/85 @[680px]:flex",
               )}
             >
-              <div className="shrink-0 px-3 py-2 text-xs font-medium text-muted-foreground">
+              <div className="shrink-0 px-3 py-2 text-dense font-medium text-muted-foreground">
                 {agentEditsTitle}
               </div>
               <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-3 scrollbar-thin">
@@ -1137,7 +1139,7 @@ export function CombinedDiffView({
                         if (forceAgentEditsRail) onCloseAgentEditsRail?.();
                       }}
                       className={cn(
-                        "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-dense transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         isActive
                           ? "bg-veil-raised text-foreground"
                           : "text-muted-foreground hover:bg-veil hover:text-foreground",
@@ -1155,7 +1157,7 @@ export function CombinedDiffView({
                         {base}
                       </span>
                       {dir && (
-                        <span className="min-w-0 flex-1 truncate text-left text-xs text-muted-foreground/65 [direction:rtl]">
+                        <span className="min-w-0 flex-1 truncate text-left text-support text-muted-foreground/65 [direction:rtl]">
                           <span className="[unicode-bidi:plaintext]">{dir}</span>
                         </span>
                       )}
@@ -1260,15 +1262,15 @@ const UnifiedDiffLineRow = memo(function UnifiedDiffLineRow({
           )}
         </div>
         {turnReviewMode ? (
-          <span className="w-11 shrink-0 select-none bg-well/25 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
+          <span className="w-11 shrink-0 select-none bg-well/25 px-1.5 text-right text-support leading-5 text-faint tabular-nums">
             {line.newLineNumber ?? line.oldLineNumber ?? ""}
           </span>
         ) : (
           <>
-            <span className="w-10 shrink-0 select-none bg-well/35 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
+            <span className="w-10 shrink-0 select-none bg-well/35 px-1.5 text-right text-support leading-5 text-faint tabular-nums">
               {line.oldLineNumber ?? ""}
             </span>
-            <span className="w-10 shrink-0 select-none border-r border-hairline bg-well/35 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
+            <span className="w-10 shrink-0 select-none border-r border-hairline bg-well/35 px-1.5 text-right text-support leading-5 text-faint tabular-nums">
               {line.newLineNumber ?? ""}
             </span>
           </>
@@ -1398,7 +1400,7 @@ const SplitDiffLineRow = memo(function SplitDiffLineRow({
               />
             )}
           </div>
-          <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-xs text-faint tabular-nums">
+          <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-support text-faint tabular-nums">
             {row.old.lineNumber ?? ""}
           </span>
           <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
@@ -1436,7 +1438,7 @@ const SplitDiffLineRow = memo(function SplitDiffLineRow({
               />
             )}
           </div>
-          <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-xs text-faint tabular-nums">
+          <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-support text-faint tabular-nums">
             {row.new.lineNumber ?? ""}
           </span>
           <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
@@ -1639,7 +1641,7 @@ const CombinedFileSection = memo(function CombinedFileSection({
         <div
           key={`hdr-${gapIdx}`}
           className={cn(
-            "border-b border-hairline bg-well/80 px-3 py-1 text-xs text-muted-foreground",
+            "border-b border-hairline bg-well/80 px-3 py-1 text-support text-muted-foreground",
             gapIdx > 0 && "border-t",
           )}
         >
@@ -1676,7 +1678,7 @@ const CombinedFileSection = memo(function CombinedFileSection({
           renderLine={(line, i) => renderUnifiedLine(line, `${gapKey}-top-${i}`)} />
         <div
           data-testid={`diff-gap-${file.path}-${gapIdx}`}
-          className="flex items-center justify-center gap-2 border-y border-hairline/70 bg-well/35 px-3 py-1 font-sans text-xs text-muted-foreground select-none"
+          className="flex items-center justify-center gap-2 border-y border-hairline/70 bg-well/35 px-3 py-1 font-sans text-support text-muted-foreground select-none"
         >
           <button
             type="button"
@@ -1685,7 +1687,7 @@ const CombinedFileSection = memo(function CombinedFileSection({
           >
             +{remaining} more {remaining === 1 ? "line" : "lines"}
           </button>
-          <div className="tx-quiet inline-flex flex-col overflow-hidden rounded font-mono text-xs leading-none">
+          <div className="tx-quiet inline-flex flex-col overflow-hidden rounded font-mono text-dense leading-none">
             {options.allowTop && (
               <button
                 type="button"
@@ -1736,13 +1738,13 @@ const CombinedFileSection = memo(function CombinedFileSection({
       {turnReviewMode ? (
         <header
           className={cn(
-            "sticky top-0 z-10 flex items-center gap-2 bg-popover px-3 py-2 text-xs",
+            "sticky top-0 z-10 flex items-center gap-2 bg-popover px-3 py-2 text-dense",
             !collapsed && "border-b border-hairline",
           )}
         >
           <FileTypeIcon name={baseName} isDir={false} size={14} />
 
-          <span className="min-w-0 flex-1 truncate text-xs" title={file.path}>
+          <span className="min-w-0 flex-1 truncate text-dense" title={file.path}>
             {isRenamed ? (
               <span className="font-medium text-foreground">
                 {file.oldPath} → {file.path}
@@ -1765,13 +1767,13 @@ const CombinedFileSection = memo(function CombinedFileSection({
           </span>
 
           {fileComments.length > 0 && (
-            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-info tabular-nums">
+            <span className="inline-flex shrink-0 items-center gap-1 text-support text-info tabular-nums">
               <MessageSquare aria-hidden className="size-2.5 shrink-0" />
               {fileComments.length}
             </span>
           )}
 
-          <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums">
+          <span className="inline-flex shrink-0 items-center gap-1 font-mono text-dense tabular-nums">
             {file.additions > 0 && <span className="text-add">+{file.additions}</span>}
             {file.deletions > 0 && <span className="text-destructive">-{file.deletions}</span>}
           </span>
@@ -1799,7 +1801,7 @@ const CombinedFileSection = memo(function CombinedFileSection({
       ) : (
         <header
           className={cn(
-            "sticky top-0 z-10 flex items-center gap-2 border-t bg-popover px-3 py-2 text-xs",
+            "sticky top-0 z-10 flex items-center gap-2 border-t bg-popover px-3 py-2 text-dense",
             active ? "border-foreground/40" : "border-transparent",
             !collapsed && "border-b border-b-hairline",
           )}
@@ -1829,7 +1831,7 @@ const CombinedFileSection = memo(function CombinedFileSection({
           <FileTypeIcon name={baseName} isDir={false} size={13} />
 
           <span
-            className="flex min-w-0 flex-1 font-mono text-xs"
+            className="flex min-w-0 flex-1 font-mono text-dense"
             title={file.path}
           >
             {isRenamed ? (
@@ -1854,14 +1856,14 @@ const CombinedFileSection = memo(function CombinedFileSection({
           </span>
 
           {fileComments.length > 0 && (
-            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-info tabular-nums">
+            <span className="inline-flex shrink-0 items-center gap-1 text-support text-info tabular-nums">
               <MessageSquare aria-hidden className="size-2.5 shrink-0" />
               {fileComments.length} {fileComments.length === 1 ? "comment" : "comments"}
             </span>
           )}
 
           {file.isTooLarge && fileSize != null && (
-            <span className="shrink-0 font-mono text-xs text-faint tabular-nums">
+            <span className="shrink-0 font-mono text-dense text-faint tabular-nums">
               {formatSize(fileSize)}
             </span>
           )}
@@ -1880,24 +1882,24 @@ const CombinedFileSection = memo(function CombinedFileSection({
 
       {/* File body */}
       {!collapsed && (
-        <div className={cn("font-mono text-xs scrollbar-thin", mode === "unified" ? "overflow-x-hidden" : "overflow-x-auto")}>
+        <div className={cn("font-mono text-dense scrollbar-thin", mode === "unified" ? "overflow-x-hidden" : "overflow-x-auto")}>
           {loading ? (
-            <div role="status" data-testid={`combined-file-loading-${file.path}`} className="space-y-1.5 p-3 font-sans text-xs text-muted-foreground">
+            <div role="status" data-testid={`combined-file-loading-${file.path}`} className="space-y-1.5 p-3 font-sans text-support text-muted-foreground">
               <div className="h-3 w-3/4 animate-pulse rounded bg-well" />
               <div className="h-3 w-1/2 animate-pulse rounded bg-well" />
             </div>
           ) : loadError ? (
-            <p role="alert" className="p-3 font-sans text-xs text-destructive">
+            <p role="alert" className="p-3 font-sans text-dense text-destructive">
               {loadError}
             </p>
           ) : file.isTooLarge ? (
             <TooLargeState path={file.path} size={fileSize} onOpenFile={onOpenFile} />
           ) : file.isBinary ? (
-            <p className="p-3 font-sans text-xs text-muted-foreground">
+            <p className="p-3 font-sans text-support text-muted-foreground">
               Binary file changed.
             </p>
           ) : file.hunks.length === 0 ? (
-            <p className="p-3 font-sans text-xs text-muted-foreground">
+            <p className="p-3 font-sans text-support text-muted-foreground">
               No text line changes in this file.
             </p>
           ) : mode === "unified" ? (
@@ -1932,7 +1934,7 @@ const CombinedFileSection = memo(function CombinedFileSection({
                   gapEl = (
                     <div
                       className={cn(
-                        "border-b border-hairline bg-well/80 px-3 py-1 text-xs text-muted-foreground",
+                        "border-b border-hairline bg-well/80 px-3 py-1 text-support text-muted-foreground",
                         hunkIdx > 0 && "border-t",
                       )}
                     >
@@ -1971,7 +1973,7 @@ const CombinedFileSection = memo(function CombinedFileSection({
                   <div key={hunk.id}>
                     <div
                       className={cn(
-                        "border-b border-hairline bg-well/80 px-3 py-1 text-xs text-muted-foreground",
+                        "border-b border-hairline bg-well/80 px-3 py-1 text-support text-muted-foreground",
                         hunkIdx > 0 && "border-t",
                       )}
                     >

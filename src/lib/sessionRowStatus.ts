@@ -12,6 +12,10 @@ const listeners = new Set<() => void>();
 let snapshot: Record<string, SessionStatusInput> = {};
 let timer: ReturnType<typeof setTimeout> | undefined;
 let reading = false;
+/** The last read failed: what the rows say now is only what their tabs say. */
+let unreadable = false;
+/** A read has succeeded since the first row was drawn. */
+let told = false;
 /** Asked for while a read was under way: read again as soon as it ends. */
 let again = false;
 /** Monotonic counter incremented on every live tab status transition so an in-flight poll never overwrites a newer idle/active state. */
@@ -84,18 +88,23 @@ async function refresh() {
       for (const [id, epoch] of localEpochBySession) {
         if (epoch <= readEpoch) localEpochBySession.delete(id);
       }
+      const readableAgain = unreadable || !told;
+      unreadable = false;
+      told = true;
       if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
         snapshot = next;
         notify();
-      }
+      } else if (readableAgain) notify();
     }
   } catch {
     // An older/disconnected runtime supplies only lifecycle status. Do not
     // keep showing a stale merge-ready or permission verdict after disconnect.
+    const firstFailure = !unreadable;
+    unreadable = true;
     if (Object.keys(snapshot).length) {
       snapshot = {};
       notify();
-    }
+    } else if (firstFailure) notify();
   } finally {
     reading = false;
     if (visible.size) timer = setTimeout(() => void refresh(), again ? 0 : 10_000);
@@ -171,6 +180,8 @@ function useVisibleRows(sessions: readonly StatusSession[]) {
       }
       if (!visible.size) {
         snapshot = {};
+        unreadable = false;
+        told = false;
         localEpochBySession.clear();
         if (timer) { clearTimeout(timer); timer = undefined; }
       }
@@ -208,6 +219,16 @@ export function useSessionRowStatuses(sessions: readonly StatusSession[]): Recor
     }
     return byId;
   }, [selected]);
+}
+
+/** Whether the last read of the rows failed, so that nothing is known of their branches. False before the first one. */
+export function useRowStatesUnreadable(): boolean {
+  return useSyncExternalStore(subscribe, () => unreadable);
+}
+
+/** Whether the branches of the drawn rows are known: asked for, read, or not to be read now. */
+export function useRowStatesRead(): "asking" | "read" | "failed" {
+  return useSyncExternalStore(subscribe, () => (unreadable ? "failed" : told ? "read" : "asking"));
 }
 
 /** Live local facts for consumers that need to classify sessions, not just display a status label. */

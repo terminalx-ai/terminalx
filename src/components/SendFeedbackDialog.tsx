@@ -9,6 +9,7 @@ import { errorMessage } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import {
+  consumePendingSendFeedbackOpen,
   MAX_FEEDBACK_ATTACHMENTS,
   onOpenSendFeedback,
   sendLocalFeedback,
@@ -34,7 +35,7 @@ function readFileAsBase64(file: File): Promise<string> {
  * Settings → About → Help and the Help menu.
  */
 export function SendFeedbackDialog() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => consumePendingSendFeedbackOpen());
   const [version, setVersion] = useState("");
   const [message, setMessage] = useState("");
   const [includeLogs, setIncludeLogs] = useState(true);
@@ -43,7 +44,10 @@ export function SendFeedbackDialog() {
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => onOpenSendFeedback(() => setOpen(true)), []);
+  useEffect(() => onOpenSendFeedback(() => {
+    consumePendingSendFeedbackOpen();
+    setOpen(true);
+  }), []);
 
   useEffect(() => {
     if (!open || version) return;
@@ -128,8 +132,8 @@ export function SendFeedbackDialog() {
           <DialogTitle>Send feedback</DialogTitle>
           <DialogDescription>A bug, or something that would make TerminalX better. Goes with your version: <span data-testid="feedback-version">TerminalX {version || "…"} on {profile.osName}</span>.</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-4 text-xs">
-          <div className="tx-field rounded-[12px]">
+        <div className="flex flex-col gap-4 text-body">
+          <div className="tx-field rounded-lg">
             <textarea
               autoFocus
               aria-label="Message"
@@ -140,7 +144,7 @@ export function SendFeedbackDialog() {
               maxLength={8000}
               disabled={busy}
               placeholder="What happened, and what did you expect?"
-              className="block w-full resize-y bg-transparent px-3 py-2.5 text-sm text-foreground outline-none placeholder:text-faint"
+              className="block w-full resize-y bg-transparent px-3 py-2.5 text-body text-foreground outline-none placeholder:text-faint"
             />
             <div className="flex flex-wrap items-center gap-1.5 px-2 pb-2">
               <input
@@ -159,7 +163,7 @@ export function SendFeedbackDialog() {
                 <ul className="contents" aria-label="Attached images">
                   {attachments.map((item, index) => (
                     <li key={`${item.name}:${index}`}>
-                      <button type="button" aria-label={`Remove ${item.name}`} title={`Remove ${item.name}`} disabled={busy} onClick={() => removeAttachment(index)} className="tx-control tx-pressable inline-flex h-6.5 max-w-44 items-center gap-1 rounded-[8px] ps-2.5 pe-1.5 text-xs text-foreground">
+                      <button type="button" aria-label={`Remove ${item.name}`} title={`Remove ${item.name}`} disabled={busy} onClick={() => removeAttachment(index)} className="tx-control tx-pressable inline-flex h-6.5 max-w-44 items-center gap-1 rounded-md ps-2.5 pe-1.5 text-body text-foreground">
                         <span className="truncate">{item.name}</span><X aria-hidden className="size-3 shrink-0 text-faint" />
                       </button>
                     </li>

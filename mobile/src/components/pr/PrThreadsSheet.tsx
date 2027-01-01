@@ -5,6 +5,7 @@
  * comments, Driver-only reply composer (with optional Resolve), general PR
  * conversation activity, and sticky "Send unresolved threads to agent" CTA.
  */
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useMemo, useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -474,8 +475,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerMeta: { flex: 1, minWidth: 0 },
-  title: { fontSize: 15, fontWeight: "600" },
-  subtitle: { fontSize: 12, marginTop: 1, fontVariant: ["tabular-nums"] },
+  title: { ...typography.body, fontWeight: "600" },
+  subtitle: { ...typography.support, marginTop: 1, fontVariant: ["tabular-nums"] },
   iconBtn: {
     width: 34,
     height: 34,
@@ -498,13 +499,13 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "transparent",
   },
-  filterTabText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  filterTabText: { ...typography.body, fontWeight: "600", fontVariant: ["tabular-nums"] },
   body: { flex: 1 },
   scrollContent: { padding: 14, gap: 12, paddingBottom: 32 },
   noticeBanner: { padding: 10, borderRadius: 12, borderWidth: 1 },
-  noticeText: { fontSize: 13, fontWeight: "500" },
+  noticeText: { ...typography.body, fontWeight: "500" },
   stateBox: { padding: 24, alignItems: "center" },
-  stateText: { fontSize: 13, textAlign: "center" },
+  stateText: { ...typography.body, textAlign: "center" },
   threadCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -520,22 +521,22 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   threadPathRow: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 },
-  threadPath: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT, flexShrink: 1 },
+  threadPath: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT, flexShrink: 1 },
   threadBadges: { flexDirection: "row", alignItems: "center", gap: 5 },
   badge: {  },
-  badgeText: { fontSize: 12, fontWeight: "600" },
+  badgeText: { ...typography.support, fontWeight: "600" },
   hunkBox: {
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  hunkText: { fontFamily: MONO_FONT, fontSize: 12, lineHeight: 16 },
+  hunkText: { fontFamily: MONO_FONT, ...typography.code },
   commentsWrap: { padding: 12, gap: 10 },
   commentItem: { gap: 4 },
   commentHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  commentAuthor: { fontSize: 13, fontWeight: "600" },
-  commentTime: { fontSize: 12 },
-  commentBody: { fontSize: 13, lineHeight: 18 },
+  commentAuthor: { ...typography.body, fontWeight: "600" },
+  commentTime: { ...typography.support },
+  commentBody: { ...typography.body },
   threadActionRow: { flexDirection: "row", gap: 8, paddingTop: 2 },
   replyComposer: { gap: 8, paddingTop: 4 },
   replyInput: {
@@ -562,7 +563,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  resolveLabel: { fontSize: 12 },
+  resolveLabel: { ...typography.support },
   replyBtns: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
   smallBtn: {
     flexDirection: "row",
@@ -573,7 +574,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  smallBtnText: { fontSize: 12, fontWeight: "600" },
+  smallBtnText: { ...typography.support, fontWeight: "600" },
   sendBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -582,9 +583,9 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 10,
   },
-  sendBtnText: { fontSize: 13, fontWeight: "600" },
+  sendBtnText: { ...typography.body, fontWeight: "600" },
   activitySection: { gap: 8, marginTop: 4 },
-  sectionEyebrow: { fontSize: 15, fontWeight: "600" },
+  sectionEyebrow: { ...typography.body, fontWeight: "600" },
   activityCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -593,7 +594,7 @@ const styles = StyleSheet.create({
   },
   activityAuthorRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   kindPill: {  },
-  kindPillText: { fontSize: 12, fontWeight: "600" },
+  kindPillText: { ...typography.support, fontWeight: "600" },
   generalComposer: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -614,5 +615,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  agentBtnText: { fontSize: 15, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  agentBtnText: { ...typography.body, fontWeight: "600", fontVariant: ["tabular-nums"] },
 });

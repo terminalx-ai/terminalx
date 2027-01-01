@@ -111,7 +111,7 @@ const SESSIONS: SessionSummary[] = [
   session("checks", "Billing webhooks", "acme-api", "acme/billing-webhooks", 95, [{ title: "Claude Code", minutes: 95, facts: { status: "idle", activity: null } }], { ...pr({ checks: "FAILURE" }, "acme/billing-webhooks") }),
   session("phase", "Phase 2 team layer", "acme-app", "acme/pro-120-phase-2", 720, [{ title: "Claude Code", minutes: 720, facts: { status: "idle", activity: null } }], { work: "uncommitted" }),
   session("quick", "Explain the relay cells", "Quick chats", null, 1500, [{ title: "Claude Code", minutes: 1500, facts: { status: "idle", activity: null } }], {}, "quick"),
-];
+].filter((row) => Settings.get("fixtureDesk") !== "calm" || !["question", "approval", "checks"].includes(row.id));
 
 // ---- Conversations (22.03) ----
 
@@ -533,7 +533,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     hosts, accountHosts: ACCOUNT, availableHosts: ACCOUNT.filter((host) => !hosts.some((stored) => stored.publicKeyB64 === host.hostPublicKeyB64)), accountMachinePrefs: prefs,
     installationState: "ready", activeHost: hosts.find((host) => host.id === studio.id) ?? null,
     connectionStage: STAGE[scenario], connectionAttempt: trying ? 1 : 0, connectionEpoch: 1, connectionSince: since, connectionWaiting,
-    online: scenario !== "offline", loadingSessions: false, retryConnection: () => undefined,
+    online: scenario !== "offline", loadingSessions: false, sessionsRead: true, retryConnection: () => undefined,
     sessions: SESSIONS, loadingMachines: false, error: null, logs: [], pairingProgress: null,
     connection, api,
     signIn, signingIn, accessCode, redeemAccessCode: redeem,

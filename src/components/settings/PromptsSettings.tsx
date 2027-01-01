@@ -54,31 +54,31 @@ function PromptRow({ title, description, saved, held, open, onToggle, chips, foo
     try { await onSave(draft); } finally { setSaving(false); }
   };
   return (
-    <li className="border-b border-hairline py-3.5">
+    <li className="border-b border-hairline py-2">
       <button type="button" className="flex w-full items-center gap-3 text-left" aria-expanded={open} onClick={onToggle}>
         <span className="min-w-0 flex-1">
-          <span className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
+          <span className="flex flex-wrap items-center gap-1.5 text-body font-medium">
             {title}
-            {saved.trim() && <span className="rounded bg-accent/15 px-1.5 text-xs font-normal text-accent">Edited</span>}
+            {saved.trim() && <span className="rounded bg-accent/15 px-1.5 text-body font-normal text-accent">Edited</span>}
             {chips}
           </span>
-          <span className="block text-xs text-muted-foreground">{description}</span>
+          <span className="block text-support text-muted-foreground">{description}</span>
         </span>
         {open ? <ChevronUp className="size-4 text-muted-foreground" /> : <ChevronDown className="size-4 text-muted-foreground" />}
       </button>
       {open && (
         <>
         {held != null && (
-          <div className="mt-3 rounded-lg bg-warning/10 px-3 py-2 text-xs">
+          <div className="mt-3 rounded-lg bg-warning/10 px-3 py-2 text-body">
             <p className="font-medium">Saved by someone else meanwhile</p>
             <p className="mt-1 whitespace-pre-wrap text-muted-foreground" data-testid="newer-prompt">{saved.trim() || "Cleared"}</p>
           </div>
         )}
         <div className="mt-3 overflow-hidden rounded-lg border border-hairline-strong focus-within:border-accent/60">
           <textarea {...textProps} aria-label={title} readOnly={readOnly} maxLength={8000} rows={4}
-            className="block w-full resize-y bg-transparent px-3 py-2.5 text-xs leading-relaxed outline-none"
+            className="block w-full resize-y bg-transparent px-3 py-2.5 text-body leading-relaxed outline-none"
             value={draft} onChange={(event) => setDraft(event.target.value)} />
-          <div className="flex items-center gap-3 border-t border-hairline px-3 py-2 text-xs text-muted-foreground">
+          <div className="flex items-center gap-3 border-t border-hairline px-3 py-2 text-support text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">{footer(draft)}</span>
             {!readOnly && <Button size="xs" variant="secondary" disabled={saving || draft.trim() === saved.trim()} onClick={() => void save()}>{saveLabel}</Button>}
           </div>
@@ -150,12 +150,12 @@ export function PromptsSettings() {
         <div role="tablist" aria-label="Prompt layers" className="flex gap-5 border-b border-hairline">
           {tabs.map((tab) => (
             <button key={tab.value} type="button" role="tab" aria-selected={layer === tab.value} onClick={() => setLayer(tab.value)}
-              title={tab.label} className={cn("-mb-px max-w-[16rem] truncate border-b-2 px-0.5 pb-2 text-xs", layer === tab.value ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
+              title={tab.label} className={cn("-mb-px max-w-[16rem] truncate border-b-2 px-0.5 pb-2 text-body", layer === tab.value ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
               {tab.label}
             </button>
           ))}
         </div>
-        <p className="mt-3 text-xs text-muted-foreground">
+        <p className="mt-3 text-support text-muted-foreground">
           {showShared
             ? `Added to everyone’s sessions in ${org.name}, before their personal prompts. ${shared?.canEdit ? "Owners and admins can edit." : "Only owners and admins can edit."}`
             : org ? `Added to your sessions after ${whose(org.name)} shared prompts. Only you see these.` : "Added to your sessions. Only you see these."}
@@ -168,7 +168,7 @@ export function PromptsSettings() {
               return (
                 <PromptRow key={`shared-${action.key}`} title={action.title} description={action.shared} saved={entry?.body ?? ""} held={held[action.key] ?? null}
                   open={open === action.key} onToggle={toggle} readOnly={!shared?.canEdit} saveLabel="Save for everyone"
-                  chips={!!entry?.body.trim() && <span className="flex items-center gap-1 rounded bg-veil-strong px-1.5 text-xs font-normal text-muted-foreground"><Building2 className="size-3" />Set by {orgLabel(org.name)}</span>}
+                  chips={!!entry?.body.trim() && <span className="flex items-center gap-1 rounded bg-veil-strong px-1.5 text-support font-normal text-muted-foreground"><Building2 className="size-3" />Set by {orgLabel(org.name)}</span>}
                   footer={() => entry?.updatedAt ? `Last edited${entry.updatedBy ? ` by ${personName(entry.updatedBy)}` : ""} · ${ago(entry.updatedAt)}` : ""}
                   onSave={(text) => saveShared(action.key, text)} />
               );

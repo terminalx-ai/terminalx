@@ -1,0 +1,276 @@
+name: PR CI
+
+# Fast, public-repo-safe pull request feedback. The full suite still gates main
+# in `.github/workflows/ci.yml`; selection here only narrows PR feedback.
+#
+# Security & speed invariants (enforced by infra/ci-runners/test_workflow_security.py):
+# - Triggered by `pull_request` only (never `pull_request_target`).
+# - Read-only token (`contents: read`), zero secrets, GitHub-hosted runners only.
+# - Read-only caches: restores main-scoped caches only, never writes from PRs
+#   (zero PR upload tax, zero cross-PR cache poisoning).
+# - Cancels superseded commits on the same PR (`cancel-in-progress: true`).
+# - Skips Draft PRs and docs-only diffs.
+# - Uses `ubuntu-24.04-arm` for JS/TS/Python lanes (faster CPU, separate pool).
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  NO_COLOR: "1"
+
+jobs:
+  changes:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      merge_base: ${{ steps.select.outputs.merge_base }}
+      docs_only: ${{ steps.select.outputs.docs_only }}
+      frontend: ${{ steps.select.outputs.frontend }}
+      phone: ${{ steps.select.outputs.phone }}
+      rust: ${{ steps.select.outputs.rust }}
+      ci_policy: ${{ steps.select.outputs.ci_policy }}
+      root_inputs: ${{ steps.select.outputs.root_inputs }}
+      needs_zsh: ${{ steps.select.outputs.needs_zsh }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Select PR lanes
+        id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 infra/ci-runners/pr_select.py --base "$BASE_SHA" --head "$HEAD_SHA"
+
+  pr-typecheck-lint:
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.ci_policy == 'true')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Note when the job started
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          filter: blob:none
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: needs.changes.outputs.ci_policy == 'true'
+        with:
+          python-version: '3.12'
+      - name: Restore pip cache (read-only from main)
+        if: needs.changes.outputs.ci_policy == 'true'
+        id: pip-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip
+          key: ci-v1-pip-main-${{ runner.os }}-${{ runner.arch }}-Pillow-11.1.0-PyYAML-6.0.2
+      - name: Verify the CI policy
+        if: needs.changes.outputs.ci_policy == 'true'
+        run: |
+          python3 -m pip install --quiet Pillow==11.1.0 PyYAML==6.0.2
+          python3 -m unittest discover -s infra/ci-runners -p 'test_*.py'
+          python3 -m unittest discover -s scripts/release -p 'test_desktop_feed.py'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        if: needs.changes.outputs.frontend == 'true'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: needs.changes.outputs.frontend == 'true'
+        with:
+          node-version-file: .nvmrc
+      - name: Locate pnpm store
+        if: needs.changes.outputs.frontend == 'true'
+        id: pnpm-store
+        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store cache (read-only from main)
+        if: needs.changes.outputs.frontend == 'true'
+        id: pnpm-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore TypeScript incremental cache (read-only from main)
+        if: needs.changes.outputs.frontend == 'true'
+        id: tsc-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/terminalx-tsc
+          key: ci-v1-tsc-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tsconfig.json', 'tsconfig.node.json', 'pnpm-lock.yaml') }}-${{ github.event.pull_request.base.sha }}
+          restore-keys: |
+            ci-v1-tsc-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tsconfig.json', 'tsconfig.node.json', 'pnpm-lock.yaml') }}-
+            ci-v1-tsc-main-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install npm dependencies
+        if: needs.changes.outputs.frontend == 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Lint type scale
+        if: needs.changes.outputs.frontend == 'true'
+        run: pnpm lint:type-scale
+      - name: Typecheck (incremental from main)
+        if: needs.changes.outputs.frontend == 'true'
+        run: |
+          mkdir -p ~/.cache/terminalx-tsc
+          pnpm exec tsc --noEmit --pretty false --incremental --tsBuildInfoFile ~/.cache/terminalx-tsc/tsconfig.tsbuildinfo
+      - name: Check warm-cache duration budget
+        if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.ci_policy != 'true'
+        env:
+          WARM: ${{ endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) && steps.tsc-cache.outputs.cache-matched-key != '' }}
+        run: python3 infra/ci-runners/check_budget.py --job "pr-typecheck-lint" --started "$JOB_STARTED" --budget 180 --warm "$WARM"
+
+  pr-vitest:
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Note when the job started
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store cache (read-only from main)
+        id: pnpm-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install npm dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Install shells used by the tests
+        if: needs.changes.outputs.needs_zsh == 'true'
+        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y zsh && command -v zsh
+      - name: Run diff-reachable Vitest tests
+        if: needs.changes.outputs.root_inputs == 'false'
+        env:
+          MERGE_BASE: ${{ needs.changes.outputs.merge_base }}
+        run: pnpm vitest run --changed="$MERGE_BASE" --passWithNoTests
+      - name: Run full Vitest suite when root inputs changed
+        if: needs.changes.outputs.root_inputs == 'true'
+        run: pnpm vitest run
+
+  pr-phone:
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.phone == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store cache (read-only from main)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore TypeScript incremental cache (read-only from main)
+        id: tsc-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/terminalx-tsc-mobile
+          key: ci-v1-tsc-mobile-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/tsconfig.json', 'pnpm-lock.yaml') }}-${{ github.event.pull_request.base.sha }}
+          restore-keys: |
+            ci-v1-tsc-mobile-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/tsconfig.json', 'pnpm-lock.yaml') }}-
+            ci-v1-tsc-mobile-main-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install npm dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Typecheck (phone app, incremental from main)
+        run: |
+          mkdir -p ~/.cache/terminalx-tsc-mobile
+          pnpm --dir mobile exec tsc --noEmit --pretty false --incremental --tsBuildInfoFile ~/.cache/terminalx-tsc-mobile/tsconfig.tsbuildinfo
+      - name: Vitest (phone app)
+        run: pnpm --dir mobile test
+
+  pr-rust-clippy:
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev clang cmake
+      - name: Stand in for the frontend build
+        run: mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
+      - name: Show the Rust toolchain
+        id: toolchain
+        run: |
+          rustup show && cargo --version && cargo clippy --version
+          echo "rustc=$(rustc --version | tr -c '[:alnum:].\n' '-')" >> "$GITHUB_OUTPUT"
+      - name: Restore the cargo cache (read-only from main)
+        id: cargo-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: ci-v8-linux-rust-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ci-v8-linux-rust-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+      - name: Clippy (library fast check)
+        working-directory: src-tauri
+        run: cargo clippy --locked --lib -- -D warnings
+
+  pr-check:
+    if: always() && github.event.pull_request.draft == false
+    needs: [changes, pr-typecheck-lint, pr-vitest, pr-phone, pr-rust-clippy]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected PR check to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -e '
+            .changes as $s
+            | $s.result == "success"
+              and (
+                $s.outputs.docs_only == "true"
+                or (
+                  (.["pr-typecheck-lint"].result == "success" or (.["pr-typecheck-lint"].result == "skipped" and $s.outputs.frontend == "false" and $s.outputs.ci_policy == "false"))
+                  and (.["pr-vitest"].result == "success" or (.["pr-vitest"].result == "skipped" and $s.outputs.frontend == "false"))
+                  and (.["pr-phone"].result == "success" or (.["pr-phone"].result == "skipped" and $s.outputs.phone == "false"))
+                  and (.["pr-rust-clippy"].result == "success" or (.["pr-rust-clippy"].result == "skipped" and $s.outputs.rust == "false"))
+                )
+              )'

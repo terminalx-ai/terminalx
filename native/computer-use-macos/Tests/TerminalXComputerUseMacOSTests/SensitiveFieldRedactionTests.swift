@@ -16,6 +16,101 @@ final class SensitiveFieldRedactionTests: XCTestCase {
         XCTAssertFalse(SensitiveFieldRedaction.isSensitiveMetadata(role: "AXTextField", title: "Spinning wheel"))
     }
 
+    func testSensitiveMetadataZeroAllocScannerMatchesReferenceSemanticsAcrossEdgeCases() {
+        func referenceIsSensitive(
+            role: String,
+            subrole: String? = nil,
+            title: String? = nil,
+            description: String? = nil,
+            placeholder: String? = nil,
+            identifier: String? = nil
+        ) -> Bool {
+            if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
+                return true
+            }
+            let haystack = [
+                role,
+                subrole ?? "",
+                title ?? "",
+                description ?? "",
+                placeholder ?? "",
+                identifier ?? "",
+            ]
+            .joined(separator: " ")
+            .lowercased()
+            if SensitiveFieldRedaction.sensitiveTerms.contains(where: { haystack.contains($0) }) {
+                return true
+            }
+            return haystack.range(of: #"(^|[^a-z0-9])pin([^a-z0-9]|$)"#, options: .regularExpression) != nil
+        }
+
+        let titleCases: [String] = [
+            "",
+            "p",
+            "pi",
+            "pin",
+            "PIN",
+            "Pin",
+            "pin-code",
+            "user_pin_input",
+            "Enter PIN!",
+            "(pin)",
+            "a pin b",
+            "spin pin",
+            "pining pin",
+            "pin1",
+            "2pin",
+            "Spinning wheel",
+            "pinning",
+            "hairpin",
+            "pining",
+            "opinions",
+            "épin",
+            "piné",
+            "🔑pin",
+            "PaSsWoRd",
+            "SeCuRe",
+            "sEcReT",
+            "PASSCODE",
+            "VeRiFiCaTiOn CoDe",
+            "ONE-TIME CODE",
+            "verification  code",
+            "one-time  code",
+            "Submit button",
+            "General Settings",
+        ]
+
+        for sample in titleCases {
+            let expected = referenceIsSensitive(role: "AXTextField", title: sample)
+            let actual = SensitiveFieldRedaction.isSensitiveMetadata(role: "AXTextField", title: sample)
+            XCTAssertEqual(actual, expected, "mismatch for title=\(sample.debugDescription)")
+
+            // Also test non-contiguous bridged NSString (UTF-16) path.
+            let bridged = (NSString(string: sample) as String)
+            let actualBridged = SensitiveFieldRedaction.isSensitiveMetadata(role: "AXTextField", title: bridged)
+            XCTAssertEqual(actualBridged, expected, "mismatch for bridged NSString title=\(sample.debugDescription)")
+        }
+
+        // Cross-field adjacent multi-word matches must match `[...].joined(separator: " ")`.
+        XCTAssertTrue(SensitiveFieldRedaction.isSensitiveMetadata(
+            role: "AXTextField",
+            title: "Verification",
+            description: "Code"
+        ))
+        XCTAssertTrue(SensitiveFieldRedaction.isSensitiveMetadata(
+            role: "AXTextField",
+            description: "One-Time",
+            placeholder: "Code"
+        ))
+        // Non-adjacent (separated by nil/empty slot -> double space) must remain false.
+        XCTAssertFalse(SensitiveFieldRedaction.isSensitiveMetadata(
+            role: "AXTextField",
+            title: "Verification",
+            description: nil,
+            placeholder: "Code"
+        ))
+    }
+
     func testRedactVerificationReplacesPlaintextExpectedAndActualPreview() {
         let raw: [String: Any] = [
             "state": "unverified",

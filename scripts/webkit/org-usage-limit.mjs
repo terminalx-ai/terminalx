@@ -99,7 +99,7 @@ for (const [width, height] of [[960, 600], [1280, 760]]) {
     "it is above the composer": card.aboveComposer,
     "its title names the agent's usage limit": card.title,
     "its body names whose login it is and the organization": card.body.startsWith("Ada Lovelace’s login is out of Claude Code usage until ") && card.body.includes("the Claude Code login Local E2E set for cloud VMs"),
-    "the countdown's Snooze and Cancel stand first": card.controls[0] === "Snooze 15m" && card.controls[1] === "Cancel",
+    "the countdown's Snooze and Not now stand first": card.controls[0] === "Snooze 15m" && card.controls[1] === "Not now",
     "Switch to Codex and Copy request lead its actions": card.controls[2]?.startsWith("Switch to Codex") && card.controls[3] === "Copy request",
     "its usual recovery stays": card.controls.includes("Stop session") && card.controls.includes("Continue in new session"),
     "the hint says what Switch does": card.hint,

@@ -18,6 +18,8 @@ const HARD_CODED: Record<string, string[]> = {
   "components/layout/RightPanelNewTabHub.tsx": ["(⌘↵ to ask)"],
   "components/cloud/PortsPopover.tsx": [">⌘Y<", '"Meta+Y"'],
   "lib/machineConnections.ts": ["missing from Keychain"],
+  "components/settings/AddBotAppsModal.tsx": ["OS Keychain"],
+  "lib/mcpGateway.ts": ["OS Keychain"],
   "lib/pluginEnrichment.ts": ["OS Keychain", "local Keychain OAuth"],
 };
 

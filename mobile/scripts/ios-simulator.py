@@ -140,10 +140,11 @@ def main():
     if len(candidates) != 1:
         raise ValueError("Boot one iPhone in Simulator, or select one with --device <UDID> (xcrun simctl list devices available)")
     device = candidates[0]
+    # Start booting the simulator before prebuild and compilation so boot overlaps with the build;
+    # wait for bootstatus only right before simctl install actually needs a ready simulator.
     if device["state"] != "Booted":
         run("xcrun", "simctl", "boot", device["udid"])
     run("open", "-a", "Simulator")
-    run("xcrun", "simctl", "bootstatus", device["udid"], "-b")
 
     xcodeproj = MOBILE / "ios/TerminalX.xcodeproj"
     workspace = MOBILE / "ios/TerminalX.xcworkspace"
@@ -151,7 +152,9 @@ def main():
     # workspace (for example, after switching from the D-badged dev variant).
     # Fresh checkouts only have ios/TerminalX/Images.xcassets; --clean avoids an
     # interactive prompt when no .xcodeproj exists yet.
-    prebuild = ["pnpm", "exec", "expo", "prebuild", "--platform", "ios",
+    local_expo = MOBILE / "node_modules/.bin/expo"
+    expo_cmd = [str(local_expo)] if local_expo.is_file() else ["pnpm", "exec", "expo"]
+    prebuild = [*expo_cmd, "prebuild", "--platform", "ios",
                 "--no-clean" if xcodeproj.exists() else "--clean"]
     if workspace.exists():
         prebuild.append("--no-install")
@@ -176,11 +179,12 @@ def main():
     run(
         "xcodebuild", "-workspace", str(workspace), "-scheme", "TerminalX",
         "-configuration", "Release", "-destination", f"id={device['udid']}",
-        "-derivedDataPath", str(derived), f"ARCHS={platform.machine()}",
-        "ONLY_ACTIVE_ARCH=YES", *signing_flags, "build",
+        "-derivedDataPath", str(derived), "-parallelizeTargets",
+        f"ARCHS={platform.machine()}", "ONLY_ACTIVE_ARCH=YES", *signing_flags, "build",
     )
     app = derived / "Build/Products/Release-iphonesimulator/TerminalX.app"
     bundle = verify_app(app)
+    run("xcrun", "simctl", "bootstatus", device["udid"], "-b")
     run("xcrun", "simctl", "install", device["udid"], str(app))
     run("xcrun", "simctl", "launch", "--terminate-running-process", device["udid"], bundle)
 

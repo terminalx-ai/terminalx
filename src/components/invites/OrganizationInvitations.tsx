@@ -92,15 +92,15 @@ function InvitationRow({ invite, deferred }: { invite: MyInvite; deferred: boole
       <li className="tx-row flex items-center gap-3 rounded-lg px-3 py-2.5" aria-label={`${name}, expired invitation`}>
         <span className="opacity-60"><InviteOrgMark name={name} size="sm" /></span>
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2.5 text-sm">
+          <div className="flex min-w-0 items-center gap-2.5 text-body">
             <span className="min-w-0 truncate text-muted-foreground" title={name}>{name}</span>
             <StateWord tone="neutral">Expired</StateWord>
           </div>
-          <div className="text-xs text-muted-foreground">
+          <div className="text-support text-muted-foreground">
             {inviter ? `${inviter} invited you` : "You were invited"}
             {invite.createdAt ? ` on ${dayMonth(invite.createdAt)}` : ""}. {first ? `Ask ${first} for a new invitation.` : "Ask an admin for a new invitation."}
           </div>
-          {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="mt-1 text-body text-destructive">{error}</p>}
         </div>
         <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void run("decline")}>
           {busy === "decline" && <ProcessingMark size="icon" tone="current" decorative />}
@@ -114,17 +114,17 @@ function InvitationRow({ invite, deferred }: { invite: MyInvite; deferred: boole
     <li className="tx-row flex flex-wrap items-start gap-x-3 gap-y-3 rounded-lg px-3 py-3" aria-label={`${name} invitation`}>
       <InviteOrgMark name={name} size="sm" />
       <div className="min-w-0 flex-1 basis-64">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 text-sm font-medium">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 text-body font-medium">
           <span className="min-w-0 truncate" title={name}>{name}</span>
           {deferred && <StateWord tone="attention" className="font-normal">You chose Decide later</StateWord>}
         </div>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-support text-muted-foreground">
           {inviter ? `${inviter} invited you as ${role}` : `You were invited as ${role}`}
           {invite.createdAt ? ` · ${ago(invite.createdAt)}` : ""} · Expires on {dayMonth(invite.expiresAt)}
         </p>
-        {welcome && <p className="mt-1.5 text-xs text-foreground">{readinessSummary(welcome)}</p>}
-        {seatCovered && <p className="mt-0.5 text-xs text-muted-foreground">Your seat is covered by {possessive(name)} Teams plan.</p>}
-        {error && <p role="alert" className="mt-1.5 text-xs text-destructive">{error}</p>}
+        {welcome && <p className="mt-1.5 text-body text-foreground">{readinessSummary(welcome)}</p>}
+        {seatCovered && <p className="mt-0.5 text-support text-muted-foreground">Your seat is covered by {possessive(name)} Teams plan.</p>}
+        {error && <p role="alert" className="mt-1.5 text-body text-destructive">{error}</p>}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void run("decline")}>

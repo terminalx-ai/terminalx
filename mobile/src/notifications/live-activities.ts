@@ -23,8 +23,10 @@ import {
   type LiveActivityDismissalPolicy,
   type TxLiveActivitiesNativeModule,
 } from "../../modules/tx-live-activities";
-import { rowFacts, tabAsks } from "../data/goes-on";
+import { rowFacts } from "../data/goes-on";
+import { needWords, sessionNeed, sessionWorks } from "../data/desk";
 import type { SessionSummary } from "../data/host-api";
+import { chatRows } from "../data/session-list";
 import { AUTOMATION_FAILED, BOT_QUESTION, RUN_APPROVAL_GATE, SWARM_NEEDS_YOU, type HostNotification } from "./filter";
 import {
   followedSessions,
@@ -33,10 +35,11 @@ import {
   type LockScreenShow,
   type NotificationSettings,
 } from "./model";
+import { groupLiveActivities } from "./live-activity-group";
 import { loadNotificationSettings } from "./store";
 
 /** Canonical turn lifecycle states for Live Activities & Android 16 Live Updates. */
-export type LiveActivityTurnState = "working" | "needs_approval" | "needs_answer" | "done" | "error";
+export type LiveActivityTurnState = "working" | "needs_approval" | "needs_answer" | "needs_look" | "done" | "error";
 
 /** Active screen target used to suppress and auto-clear Live Activities for the viewed session. */
 export interface ActiveLiveActivityTarget {
@@ -64,6 +67,8 @@ export interface LiveActivitySessionInput {
 export interface LiveActivitiesControllerOptions {
   /** Optional native module override for tests; defaults to dynamic `getTxLiveActivitiesModule()`. */
   nativeModule?: TxLiveActivitiesNativeModule | null;
+  /** Where the native module comes from when none is given; defaults to `getTxLiveActivitiesModule`. */
+  resolveNative?: () => TxLiveActivitiesNativeModule | null;
   /** Optional settings loader override for tests; defaults to `loadNotificationSettings`. */
   loadSettings?: () => Promise<NotificationSettings>;
   /** Optional clock override for deterministic tests. */
@@ -79,6 +84,8 @@ export interface LiveActivitiesController {
     hostId: string;
     hostName: string;
     sessions: readonly SessionSummary[];
+    /** When the computer itself last said that this is how things are. A saved list is no news, however late it is shown. */
+    heardAtMs?: number;
     settings?: NotificationSettings;
   }): Promise<void>;
   syncFromNotification(
@@ -87,6 +94,8 @@ export interface LiveActivitiesController {
     event: HostNotification,
     settingsOverride?: NotificationSettings,
   ): Promise<void>;
+  /** A request of this session was answered: what the notice said of it is not shown for the next one. */
+  forgetRequest(sessionId: string): Promise<void>;
   setActiveTarget(target: ActiveLiveActivityTarget | null): Promise<void>;
   syncSettings(settings: NotificationSettings): Promise<void>;
   clearHost(hostId: string): Promise<void>;
@@ -136,6 +145,8 @@ export function toAgentTurnStatus(state: LiveActivityTurnState): AgentTurnStatus
     case "needs_approval":
       return "waiting_for_approval";
     case "needs_answer":
+    // It stopped and waits, with nothing to choose from: the installed widget says "Needs you" for both.
+    case "needs_look":
       return "waiting_for_input";
     case "done":
       return "completed";
@@ -144,17 +155,20 @@ export function toAgentTurnStatus(state: LiveActivityTurnState): AgentTurnStatus
   }
 }
 
-/** Maps a `SessionSummary` snapshot into the canonical live activity model, or `null` when idle. */
+const NEED_STATES = { allow: "needs_approval", plan: "needs_approval", answer: "needs_answer", stopped: "needs_look" } as const;
+
+/**
+ * Maps a `SessionSummary` snapshot into the canonical live activity model, or `null` when idle. What needs the person
+ * is the desk's rule (`sessionNeed`), so the island and "Needs you" count the same sessions.
+ */
 export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActivityTurnState | null {
+  if (summary.archived) return null;
+  const need = sessionNeed(summary);
+  if (need) return NEED_STATES[need];
+  if (sessionWorks(summary)) return "working";
   if (summary.rowStatus) {
     const resolved = sessionStatus(rowFacts(summary));
     switch (resolved.id) {
-      case "needs_permission":
-      case "review_plan":
-        return "needs_approval";
-      case "needs_answer":
-      case "needs_attention":
-        return "needs_answer";
       case "working":
       case "going_on":
       case "setting_up":
@@ -169,8 +183,6 @@ export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActiv
     }
   }
   const tabs = summary.tabs ?? [];
-  if (tabs.some((tab) => tabAsks(tab) === "needs")) return "needs_answer";
-  if (tabs.some((tab) => tabAsks(tab) === "working")) return "working";
   if (tabs.some((tab) => tabTurnFailed(tab))) return "error";
   if (tabs.some((tab) => tab.status === "completed")) return "done";
   return null;
@@ -201,6 +213,8 @@ function defaultDetailForEverything(state: LiveActivityTurnState): string {
       return "Approval required to continue.";
     case "needs_answer":
       return "Agent is waiting for your answer.";
+    case "needs_look":
+      return "It stopped and waits for you.";
     case "done":
       return "Turn complete.";
     case "error":
@@ -216,6 +230,8 @@ function genericDetailForSessionName(state: LiveActivityTurnState): string {
       return "Open TerminalX to inspect and respond.";
     case "needs_answer":
       return "Open TerminalX to view the question.";
+    case "needs_look":
+      return "Open TerminalX to see why it stopped.";
     case "done":
       return "Open TerminalX to see the result.";
     case "error":
@@ -238,7 +254,7 @@ export function buildLiveActivityPayload(
 ): AgentLiveActivityPayload {
   const status = toAgentTurnStatus(input.state);
   const updatedAtMs = input.updatedAtMs ?? nowMs;
-  const shortChip = shortChipForStatus(status, lockScreenShow);
+  const shortChip = input.state === "needs_look" && lockScreenShow !== "nothing" ? "Needs you" : shortChipForStatus(status, lockScreenShow);
   const accentColorHex = accentColorForStatus(status, lockScreenShow);
 
   if (lockScreenShow === "nothing") {
@@ -278,6 +294,9 @@ export function buildLiveActivityPayload(
       case "needs_answer":
         title = sessionTitle ? `${sessionTitle} needs your answer` : "An agent needs your answer";
         break;
+      case "needs_look":
+        title = sessionTitle ? `${sessionTitle} needs you` : "An agent needs you";
+        break;
       case "done":
         title = sessionTitle ? `${sessionTitle} finished` : "An agent finished";
         break;
@@ -292,6 +311,7 @@ export function buildLiveActivityPayload(
       title,
       detail: genericDetailForSessionName(input.state),
       shortChip,
+      ...(sessionTitle ? { sessionTitle } : {}),
       progress: null,
       updatedAtMs,
       privacyMode: "sessionName",
@@ -321,6 +341,9 @@ export function buildLiveActivityPayload(
     case "needs_answer":
       title = sessionTitle ? `${sessionTitle} · Needs your answer` : "Needs your answer";
       break;
+    case "needs_look":
+      title = sessionTitle ? `${sessionTitle} · Needs you` : "Needs you";
+      break;
     case "done":
       title = sessionTitle ? `${sessionTitle} · Turn finished` : "Turn finished";
       break;
@@ -340,6 +363,7 @@ export function buildLiveActivityPayload(
     sessionId: input.sessionId,
     hostName: combinedHostLabel,
     ...(cleanProject ? { projectName: cleanProject } : {}),
+    ...(sessionTitle ? { sessionTitle } : {}),
     status,
     title,
     detail: specificDetail,
@@ -380,6 +404,11 @@ function payloadDisplayEquals(left: AgentLiveActivityPayload, right: AgentLiveAc
 }
 
 function extractSummaryDetail(summary: SessionSummary, state: LiveActivityTurnState): string | null {
+  // The desk's own words for why it stopped.
+  if (state === "needs_look") {
+    const row = chatRows([summary])[0];
+    return row ? needWords(summary, row.status.words) : null;
+  }
   if (summary.rowStatus) {
     const resolved = sessionStatus(rowFacts(summary));
     if (resolved.detail && resolved.detail !== resolved.label) {
@@ -412,7 +441,7 @@ export function createLiveActivitiesController(
   options: LiveActivitiesControllerOptions = {},
 ): LiveActivitiesController {
   const resolveNative = (): TxLiveActivitiesNativeModule | null =>
-    options.nativeModule !== undefined ? options.nativeModule : getTxLiveActivitiesModule();
+    options.nativeModule !== undefined ? options.nativeModule : (options.resolveNative ?? getTxLiveActivitiesModule)();
   const readSettings = options.loadSettings ?? loadNotificationSettings;
   const now = options.now ?? Date.now;
 
@@ -558,6 +587,7 @@ export function createLiveActivitiesController(
 
     if (payloadDisplayEquals(existing.payload, payload)) {
       existing.input = input;
+      if (input.updatedAtMs !== undefined) await mod?.confirmActivity?.(existing.activityId, input.updatedAtMs).catch(() => undefined);
       return;
     }
 
@@ -658,6 +688,7 @@ export function createLiveActivitiesController(
               sessionTitle,
               state,
               detail,
+              ...(params.heardAtMs !== undefined ? { updatedAtMs: params.heardAtMs } : {}),
             },
             settings,
           );
@@ -705,6 +736,10 @@ export function createLiveActivitiesController(
           settings,
         );
       });
+    },
+
+    forgetRequest(sessionId: string): Promise<void> {
+      return enqueue(async () => { notificationDetails.delete(sessionId); });
     },
 
     setActiveTarget(target: ActiveLiveActivityTarget | null): Promise<void> {
@@ -773,7 +808,26 @@ export function createLiveActivitiesController(
 }
 
 /** Shared app-wide Live Activities runtime controller. */
-export const liveActivitiesController = createLiveActivitiesController();
+let askComputer: (() => void) | undefined;
+/** How to ask the connected computer for its sessions again, before what the activity shows runs out. */
+export function setLiveActivityRefresher(ask: (() => void) | undefined): void {
+  askComputer = ask;
+}
+
+let grouped: TxLiveActivitiesNativeModule | null | undefined;
+/**
+ * iOS shows one activity for all sessions, where the installed app can draw it: its JavaScript may be newer than it is.
+ * Android keeps a notification for each session, as its shade groups them itself.
+ */
+function sharedNative(): TxLiveActivitiesNativeModule | null {
+  if (grouped === undefined) {
+    const native = getTxLiveActivitiesModule();
+    grouped = native?.showsAllSessions?.() ? groupLiveActivities(native, () => askComputer?.()) : native;
+  }
+  return grouped;
+}
+
+export const liveActivitiesController = createLiveActivitiesController({ resolveNative: sharedNative });
 
 export const syncLiveActivitiesFromSessions: LiveActivitiesController["syncSessions"] = (params) =>
   liveActivitiesController.syncSessions(params);
@@ -784,6 +838,9 @@ export const syncLiveActivityFromNotification: LiveActivitiesController["syncFro
   event,
   settingsOverride,
 ) => liveActivitiesController.syncFromNotification(hostId, hostName, event, settingsOverride);
+
+export const forgetLiveActivityRequest: LiveActivitiesController["forgetRequest"] = (sessionId) =>
+  liveActivitiesController.forgetRequest(sessionId);
 
 export const syncLiveActivityActiveTarget: LiveActivitiesController["setActiveTarget"] = (target) =>
   liveActivitiesController.setActiveTarget(target);

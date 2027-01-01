@@ -25,7 +25,7 @@ it("ticks the stages passed, spins on the one under way and leaves the rest empt
   expect(page.styleOf(mark(2)).backgroundColor).toBeUndefined();
   expect(mark(4).children).toHaveLength(0);
   expect(page.styleOf(mark(4))).toMatchObject({ borderWidth: 1, borderColor: "#ffffff26" });
-  expect(page.styleOf(page.byText("Queued"))).toMatchObject({ fontSize: 15, color: "#ffffff" });
+  expect(page.styleOf(page.byText("Queued"))).toMatchObject({ fontSize: 14, color: "#ffffff" });
   expect(page.styleOf(page.byText("Queued")).fontWeight).toBeUndefined();
   expect(page.styleOf(page.byText("Creating the machine"))).toMatchObject({ fontWeight: "600", color: "#ffffff" });
   expect(page.styleOf(page.byText("Ready")).color).toBe("#ababab");
@@ -41,7 +41,7 @@ it("starts with nothing ticked", async () => {
 it("puts the latest event under the stage it belongs to, and nowhere else", async () => {
   await page.show(<OperationStages stages={STAGES} current={3} status="running" detail="Cloning the repository" />);
   expect(row(3).textContent).toBe("Installing the runtimeCloning the repository");
-  expect(page.styleOf(page.byText("Cloning the repository"))).toMatchObject({ fontSize: 13, lineHeight: 18, color: "#ababab" });
+  expect(page.styleOf(page.byText("Cloning the repository"))).toMatchObject({ fontSize: 12, lineHeight: 16, color: "#ababab" });
   expect(page.styleOf(row(3)).minHeight).toBe(56);
   expect(page.styleOf(row(2)).minHeight).toBe(46);
   expect(row(3).getAttribute("aria-label")).toBe("Installing the runtime, in progress: Cloning the repository");

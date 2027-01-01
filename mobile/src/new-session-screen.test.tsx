@@ -37,7 +37,6 @@ vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: vi.fn(), launchCa
 vi.mock("expo-file-system", () => ({ File: class { async base64() { return ""; } } }));
 vi.mock("@mobile/notifications/local", () => ({ localNotificationsEnabled: async () => false, enableLocalNotifications: vi.fn(), disableLocalNotifications: vi.fn() }));
 vi.mock("@mobile/pairing/account", () => ({ accountHostIdentityMatches: () => true }));
-vi.mock("@terminalx/portable/dashboard", () => ({}));
 vi.mock("react-native", () => {
   const Box = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {

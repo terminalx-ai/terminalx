@@ -38,13 +38,15 @@
 // summary and given a warning annotation, so it is still fixed:
 // rerun-tally.mjs counts those over the last CI runs. macOS and `--only
 // mac-only` run each check once.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, freemem, loadavg } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { parkedIn } from "./parked.mjs";
+
+const execFileAsync = promisify(execFile);
 
 /** The checks CI requires, in the order they were added. */
 export const checks = [
@@ -54,7 +56,7 @@ export const checks = [
   "cloud-session", "cloud-approvals", "cloud-move", "cloud-outbox", "cloud-history", "cloud-sidebar", "cloud-attention", "cloud-sections", "same-name-organizations", "cloud-vms-order", "grok-build-cloud-agents", "workspace-sections", "local-sections",
   "session-status", "shortcuts", "start-from", "create-project", "terminal-search", "terminal-places", "worktree-cleanup", "merged-cleanup",
   "dialog-lists",
-  "account-row", "issue-session", "issue-work", "pipeline-checks", "agent-dashboard:1", "agent-dashboard:2", "agent-dashboard:3", "overview", "organization-visibility", "chat-links",
+  "account-row", "issue-session", "issue-work", "pipeline-checks", "agent-dashboard:1", "agent-dashboard:2", "agent-dashboard:3", "overview", "front-desk", "appearance-zoom", "organization-visibility", "chat-links",
   "chat-find", "chat-wrapping", "file-citations", "chat-controls", "link-chat", "app-resources", "usage-refresh",
   "dictation-edits", "environment", "agent-logins", "model-access", "tab-strip", "pane-split", "editor-toolbar", "file-tab", "dock-tabs",
   "machine-name", "account-settings", "mcp-settings", "outside-apps", "context-menus", "attention-approvals", "repository-settings", "sparse-checkout",
@@ -180,32 +182,67 @@ const seconds = (ms) => `${(ms / 1000).toFixed(1)}s`;
 // is hung, and two hung in a row still end inside the job's own limit.
 const limit = 10 * 60_000;
 
+// Cache the async swap/process sample briefly and coalesce concurrent starts so
+// check launches never block the event loop with repeated synchronous ps/sysctl calls.
+const HOST_SAMPLE_TTL_MS = 15_000;
+let hostSample = { at: 0, parts: [] };
+let hostSampleInFlight = null;
+
+async function sampleHostProcesses() {
+  const now = Date.now();
+  if (hostSample.at && now - hostSample.at < HOST_SAMPLE_TTL_MS) return hostSample.parts;
+  if (!hostSampleInFlight) {
+    hostSampleInFlight = (async () => {
+      const parts = [];
+      const tasks = [
+        process.platform === "darwin"
+          ? execFileAsync("sysctl", ["-n", "vm.swapusage"], { encoding: "utf8" })
+          : Promise.resolve(null),
+        execFileAsync("ps", ["-axo", "comm="], { encoding: "utf8" }),
+      ];
+      const [swapResult, psResult] = await Promise.allSettled(tasks);
+      if (process.platform === "darwin") {
+        if (swapResult.status === "fulfilled" && swapResult.value) {
+          parts.push(`swap ${/used = (\S+)/.exec(swapResult.value.stdout)?.[1] ?? "?"}`);
+        } else if (swapResult.status === "rejected") {
+          parts.push(`swap ? (${swapResult.reason?.code ?? swapResult.reason?.message})`);
+        }
+      }
+      if (psResult.status === "fulfilled") {
+        const names = psResult.value.stdout.split("\n");
+        const count = (pattern) => names.filter((name) => pattern.test(name)).length;
+        parts.push(`${count(/WebKit|pw_run|MiniBrowser|Playwright/)} WebKit`, `${count(/(^|\/)node$/)} node`);
+      } else {
+        // The numbers are for the reader of a slow run; a host that cannot give them still runs the checks.
+        parts.push(`no process list: ${psResult.reason?.code ?? psResult.reason?.message}`);
+      }
+      hostSample = { at: Date.now(), parts };
+      return parts;
+    })().finally(() => {
+      hostSampleInFlight = null;
+    });
+  }
+  return hostSampleInFlight;
+}
+
 /**
  * The host's state, said at each check's start, so that a run that gets slower says what grew: the load average, free
  * memory (and on macOS the swap in use, since "free" is small there whatever the pressure), and how many WebKit and
  * node processes exist. On #1515's second run the same checks took 2.8 times as long from the eleventh minute on and
  * nothing in the log said why.
  */
-function host() {
+async function host() {
   const said = [`load ${loadavg()[0].toFixed(1)}`, `free ${Math.round(freemem() / 2 ** 20)} MB`];
-  try {
-    if (process.platform === "darwin") said.push(`swap ${/used = (\S+)/.exec(execFileSync("sysctl", ["-n", "vm.swapusage"], { encoding: "utf8" }))?.[1] ?? "?"}`);
-    const names = execFileSync("ps", ["-axo", "comm="], { encoding: "utf8" }).split("\n");
-    const count = (pattern) => names.filter((name) => pattern.test(name)).length;
-    said.push(`${count(/WebKit|pw_run|MiniBrowser|Playwright/)} WebKit`, `${count(/(^|\/)node$/)} node`);
-  } catch (error) {
-    // The numbers are for the reader of a slow run; a host that cannot give them still runs the checks.
-    said.push(`no process list: ${error.code ?? error.message}`);
-  }
+  said.push(...await sampleHostProcesses());
   return said.join(", ");
 }
 
 /** Run one check to its end. Its output is kept and printed in one piece. */
-function run(name) {
+async function run(name) {
+  const started = Date.now();
+  // Said at once, so a log that stops short shows which checks never ended.
+  console.log(`start ${name} (${await host()})`);
   return new Promise((resolve) => {
-    const started = Date.now();
-    // Said at once, so a log that stops short shows which checks never ended.
-    console.log(`start ${name} (${host()})`);
     const child = spawn(process.execPath, [script(name), ...(entryArguments.get(name) ?? [])], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...environment(name) } });
     const output = [];
     child.stdout?.on("data", (chunk) => output.push(chunk));
@@ -468,6 +505,22 @@ export function stepSummary(results, part) {
   return said.join("\n");
 }
 
+/** Default concurrent checks: 4 on <=8-core CI runners, scaling up to 8 on high-core developer machines. */
+export function defaultJobs(cpus = availableParallelism()) {
+  if (cpus >= 10) return Math.min(8, Math.max(4, Math.floor(cpus / 2)));
+  return Math.min(4, Math.max(1, cpus));
+}
+
+/**
+ * Order checks longest-first by measured seconds (falling back to the median for checks not in check-times.json,
+ * with ties broken by name), so long checks start immediately in unsharded runs instead of trailing at the end.
+ */
+export function orderLongestFirst(names, times = checkTimes()) {
+  const fallback = median(Object.values(times));
+  const duration = (name) => times[name] ?? fallback;
+  return [...names].sort((a, b) => duration(b) - duration(a) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
 /** The command line: run the checks it names, or list them. */
 async function main() {
   const usage = (message) => {
@@ -491,7 +544,7 @@ async function main() {
   }
   const args = parsed.positionals;
   const jobsValue = parsed.values.jobs ?? process.env.WEBKIT_JOBS;
-  const jobs = jobsValue === undefined ? Math.min(4, availableParallelism()) : Number(jobsValue);
+  const jobs = jobsValue === undefined ? defaultJobs() : Number(jobsValue);
   if (!Number.isInteger(jobs) || jobs < 1) usage(`The number of checks to run at once must be a whole number above 0, not ${JSON.stringify(jobsValue)}.`);
   // A script that runs as several entries is named whole (`agent-dashboard`) or by one entry (`agent-dashboard:2`).
   const names = (arg) => checks.filter((name) => name === arg || name.split(":")[0] === arg);
@@ -570,7 +623,9 @@ async function main() {
     }
   }
   try {
-    await pool(selected.filter((name) => !alone.has(name)), jobs, async (name) => { results.push(await run(name)); });
+    const concurrent = selected.filter((name) => !alone.has(name));
+    const ordered = parsed.values.shard === undefined && concurrent.length > 1 ? orderLongestFirst(concurrent) : concurrent;
+    await pool(ordered, jobs, async (name) => { results.push(await run(name)); });
     for (const name of selected.filter((name) => alone.has(name))) {
       console.log(`alone, after the others: ${name}: ${alone.get(name)}`);
       results.push({ ...await run(name), alone: true });

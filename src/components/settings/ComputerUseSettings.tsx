@@ -1,9 +1,10 @@
 import { RegisteredSetting, RowDetail } from "./settingsRegistry";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage, type ComputerPermissionId, type ComputerPermissionStatus } from "@/lib/api";
+import { onAppResume } from "@/lib/appResume";
 
 const COMPUTER_PERMISSIONS: { id: ComputerPermissionId; label: string; description: string }[] = [
   {
@@ -30,34 +31,86 @@ export function ComputerUseRows() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<ComputerPermissionId | "reset" | null>(null);
   const [polling, setPolling] = useState(false);
-  const refresh = async () => {
-    try {
-      const next = await api.computerPermissionStatus();
-      if (next.platform !== "macos") {
-        const setup = await api.computerOpenPermission(null);
-        setPreconditions(setup.nextStep?.split("\n") ?? []);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef<Promise<ComputerPermissionStatus | null> | null>(null);
+  const platformRef = useRef<ComputerPermissionStatus["platform"] | null>(null);
+  const resumeHandlerRef = useRef<(() => void) | null>(null);
+  const refresh = useCallback((): Promise<ComputerPermissionStatus | null> => {
+    if (inFlightRef.current) return inFlightRef.current;
+    const run = (async () => {
+      try {
+        const next = await api.computerPermissionStatus();
+        platformRef.current = next.platform;
+        if (next.platform !== "macos") {
+          const setup = await api.computerOpenPermission(null);
+          if (mountedRef.current) setPreconditions(setup.nextStep?.split("\n") ?? []);
+        }
+        if (mountedRef.current) {
+          setStatus(next);
+          setError(null);
+          if (next.permissions.every((p) => p.status === "granted")) setPolling(false);
+        }
+        return next;
+      } catch (e) {
+        if (mountedRef.current) setError(errorMessage(e));
+        return null;
+      } finally {
+        inFlightRef.current = null;
       }
-      setStatus(next);
-      setError(null);
-      return next;
-    } catch (e) {
-      setError(errorMessage(e));
-      return null;
-    }
-  };
-  useEffect(() => {
-    void refresh();
+    })();
+    inFlightRef.current = run;
+    return run;
   }, []);
   useEffect(() => {
+    mountedRef.current = true;
+    void refresh();
+    const stopResume = onAppResume(() => {
+      if (resumeHandlerRef.current) {
+        resumeHandlerRef.current();
+      } else if (platformRef.current === "macos") {
+        void refresh();
+      }
+    });
+    return () => {
+      mountedRef.current = false;
+      stopResume();
+    };
+  }, [refresh]);
+  useEffect(() => {
     if (!polling) return;
+    let cancelled = false;
     const started = Date.now();
-    const timer = setInterval(async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (cancelled) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        void pollOnce();
+      }, 2000);
+    };
+    const pollOnce = async () => {
+      clearTimeout(timer);
+      timer = undefined;
       const next = await refresh();
+      if (cancelled) return;
       const done = next?.permissions.every((p) => p.status === "granted") ?? false;
-      if (done || Date.now() - started > 5 * 60_000) setPolling(false);
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [polling]);
+      if (done || Date.now() - started > 5 * 60_000) {
+        setPolling(false);
+        return;
+      }
+      schedule();
+    };
+    resumeHandlerRef.current = () => {
+      if (!cancelled) void pollOnce();
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      resumeHandlerRef.current = null;
+    };
+  }, [polling, refresh]);
   const grant = async (id: ComputerPermissionId) => {
     setBusy(id);
     setError(null);
@@ -84,10 +137,10 @@ export function ComputerUseRows() {
   if (status && status.platform !== "macos") return (
     <div className="flex flex-col" data-testid="computer-use-settings">
       <RegisteredSetting setting="general.computerUse" stacked control={null} />
-      <ul className="ml-8 list-disc space-y-1 px-4 pb-3.5 text-xs leading-relaxed text-muted-foreground">
+      <ul className="ml-8 list-disc space-y-1 px-4 pb-3.5 text-support leading-relaxed text-muted-foreground">
         {preconditions.map((item) => <li key={item}>{item}</li>)}
       </ul>
-      {error && <div className="px-4 pb-3 text-xs text-destructive">{error}</div>}
+      {error && <div role="alert" className="px-4 pb-3 text-body text-destructive">{error}</div>}
     </div>
   );
   const unavailable = status?.helperUnavailableReason ?? null;
@@ -124,8 +177,8 @@ export function ComputerUseRows() {
             return (
               <div key={permission.id} className="flex items-center justify-between gap-4 py-1 ps-4">
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-foreground">{permission.label}</div>
-                  <div className="text-xs leading-relaxed text-muted-foreground">{permission.description}</div>
+                  <div className="text-body font-medium text-foreground">{permission.label}</div>
+                  <div className="text-support leading-relaxed text-muted-foreground">{permission.description}</div>
                 </div>
                 <Button
                   size="sm"
@@ -144,7 +197,7 @@ export function ComputerUseRows() {
         </div>
       )}
       {(explainNewHelper || removalFailed) && (
-        <div className="tx-quiet mx-4 mb-3.5 rounded-lg px-3 py-2 text-xs leading-relaxed text-muted-foreground" role="note" data-testid="computer-use-upgrade-note">
+        <div className="tx-quiet mx-4 mb-3.5 rounded-lg px-3 py-2 text-support leading-relaxed text-muted-foreground" role="note" data-testid="computer-use-upgrade-note">
           {explainNewHelper && (
             <p>
               <span className="font-medium text-foreground">If you allowed computer use in an earlier TerminalX:</span> its helper was replaced for security by "TerminalX Computer Use Helper", which only answers TerminalX itself. macOS treats it as a new app, so allow both for it here once more.
@@ -159,9 +212,9 @@ export function ComputerUseRows() {
         </div>
       )}
       {polling && !allGranted && (
-        <div className="px-4 pb-3 text-xs text-muted-foreground">Waiting for the macOS prompt… allow "TerminalX Computer Use Helper" in System Settings.</div>
+        <div role="status" className="px-4 pb-3 text-support text-muted-foreground">Waiting for the macOS prompt… allow “TerminalX Computer Use Helper” in System Settings.</div>
       )}
-      {error && <div className="px-4 pb-3 text-xs text-destructive">{error}</div>}
+      {error && <div role="alert" className="px-4 pb-3 text-body text-destructive">{error}</div>}
     </div>
   );
 }

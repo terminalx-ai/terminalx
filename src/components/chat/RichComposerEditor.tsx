@@ -14,7 +14,7 @@ import { Decoration, EditorView, WidgetType, keymap, placeholder as cmPlaceholde
 import { defaultKeymap, history as cmHistory, historyKeymap } from "@codemirror/commands";
 import { createRoot, type Root } from "react-dom/client";
 import { PluginGlyph } from "@/components/skills/PluginLogo";
-import { findCatalogPluginForCommand } from "@/lib/pluginCatalog";
+import { findPluginCommandMeta } from "@/lib/pluginCommandMeta";
 import { deleteChipBeforeCaret, findComposerChips, type ChipParseContext, type ComposerChipToken, type PastedSnippetChip } from "@/lib/composerChips";
 import { cn } from "@/lib/cn";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -68,13 +68,13 @@ class ComposerChipWidget extends WidgetType {
 
     const plugin =
       this.chip.kind === "command" || this.chip.kind === "skill"
-        ? findCatalogPluginForCommand(this.chip.raw.replace(/^\//, ""))
+        ? findPluginCommandMeta(this.chip.raw.replace(/^\//, ""))
         : null;
 
     if (plugin) {
       span.setAttribute("data-plugin-chip", plugin.name);
       span.className = cn(
-        "tx-composer-chip mx-0.5 inline-flex max-w-[min(260px,100%)] items-center gap-1.5 truncate rounded-control px-1 py-px align-baseline font-sans text-sm font-medium leading-snug text-accent select-none transition-colors",
+        "tx-composer-chip mx-0.5 inline-flex max-w-[min(260px,100%)] items-center gap-1.5 truncate rounded-control px-1 py-px align-baseline font-sans text-body font-medium leading-snug text-accent select-none transition-colors",
       );
       const iconHost = document.createElement("span");
       iconHost.className = "inline-flex shrink-0 items-center";
@@ -100,7 +100,7 @@ class ComposerChipWidget extends WidgetType {
               ? "bg-warning/16 text-warning"
               : "bg-veil-strong text-foreground";
     span.className = cn(
-      "tx-composer-chip mx-0.5 inline-flex max-w-[min(260px,100%)] items-center gap-1 truncate rounded-control px-1.5 py-px align-baseline font-mono text-xs leading-snug select-none transition-colors",
+      "tx-composer-chip mx-0.5 inline-flex max-w-[min(260px,100%)] items-center gap-1 truncate rounded-control px-1.5 py-px align-baseline font-mono text-code leading-snug select-none transition-colors",
       tone,
     );
     if (this.icon) {
@@ -152,7 +152,7 @@ function buildChipDecorations(docText: string, caret: number | null, context: Ed
 const composerTheme = EditorView.theme({
   "&": {
     backgroundColor: "transparent",
-    fontSize: "var(--text-sm, 0.875rem)",
+    fontSize: "var(--text-body, 0.875rem)",
     lineHeight: "1.625",
     maxHeight: "240px",
     overflowY: "auto",
@@ -578,7 +578,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
     <div
       ref={hostRef}
       data-testid="rich-composer-editor"
-      className={cn("w-full min-w-0 text-sm leading-relaxed", disabled && "pointer-events-none opacity-60", className)}
+      className={cn("w-full min-w-0 text-body leading-relaxed", disabled && "pointer-events-none opacity-60", className)}
     />
   );
 });

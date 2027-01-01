@@ -3,12 +3,12 @@ import type { AgentActivity, SessionStatusInput } from "@terminalx/portable/sess
 import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
 import { isUnread, type DashboardTabStatus } from "@/lib/dashboard";
 import { compareMessageActivity } from "@/lib/messageActivity";
+import { isInFolder, isWindowsPath, trimTrailingSeparators } from "@/lib/paths";
 import type { Project, SessionEntry, Workspace } from "@/types/session";
 
 export type SidebarSort = "updated" | "created" | "custom";
-export const canonicalProject = (path: string) => path === "/" ? path : path.replace(/\/+$/, "");
-
-const holds = (dir: string, path: string) => path === dir || path.startsWith(`${dir}/`);
+/** A project's path without a trailing separator, on POSIX and Windows. Other keys, such as a cloud project's, stay as they are. */
+export const canonicalProject = (path: string) => (isWindowsPath(path) ? trimTrailingSeparators(path) : path === "/" ? path : path.replace(/\/+$/, ""));
 
 /**
  * The listed project a quick chat was pointed into, its folder or one of its
@@ -34,7 +34,7 @@ export function quickChatProject(
     const checkouts = workspaces[project.path] ?? workspaces[root] ?? [];
     const places = [{ path: root, branch: checkouts.find((checkout) => checkout.isMain)?.branch ?? null }, ...checkouts.map((checkout) => ({ path: canonicalProject(checkout.path), branch: checkout.branch }))];
     for (const place of places) {
-      if (!place.path || !holds(place.path, cwd) || (best && best.depth >= place.path.length)) continue;
+      if (!place.path || !isInFolder(place.path, cwd) || (best && best.depth >= place.path.length)) continue;
       best = { depth: place.path.length, project, branch: place.branch };
     }
   }
@@ -133,10 +133,10 @@ export function sidebarStatusOf(
   liveRowStatus?: SessionStatusInput | null,
   pipeline?: SessionPipeline | null,
 ): SidebarStatusGroup {
-  if (pipeline?.group === "needs") return "needs_attention";
   const tabs = session.tabs ?? [];
   const effectiveRowStatus = liveRowStatus ?? session.rowStatus ?? null;
   const statusTabs = effectiveRowStatus?.tabs ?? [];
+  let activeTurn = false;
   let running = pipeline?.group === "working";
 
   for (const tab of tabs) {
@@ -144,7 +144,10 @@ export function sidebarStatusOf(
     if (tabNeedsPerson(tab) || (tab.pendingApprovals ?? 0) > 0 || activityGroup === "needs_attention") {
       return "needs_attention";
     }
-    if (tab.status === "in_progress" || goesOnByItself(tab) || activityGroup === "running") {
+    if (tab.status === "in_progress" || goesOnByItself(tab)) {
+      activeTurn = true;
+      running = true;
+    } else if (activityGroup === "running") {
       running = true;
     }
   }
@@ -163,11 +166,17 @@ export function sidebarStatusOf(
     if ((tabs.length === 0 && tab.status === "waiting") || activityGroup === "needs_attention") {
       return "needs_attention";
     }
-    if ((tabs.length === 0 && tab.status === "in_progress") || activityGroup === "running") {
+    if (tabs.length === 0 && tab.status === "in_progress") {
+      activeTurn = true;
+      running = true;
+    } else if (activityGroup === "running") {
       running = true;
     }
   }
 
+  // An actively working turn (with no tab waiting) supersedes a pipeline stop until that turn ends.
+  if (activeTurn) return "running";
+  if (pipeline?.group === "needs") return "needs_attention";
   if (running) return "running";
 
   if (isUnread({

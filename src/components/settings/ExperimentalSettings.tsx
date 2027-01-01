@@ -7,7 +7,6 @@ import { listen } from "@tauri-apps/api/event";
 import { Switch } from "@/components/ui/controls";
 import { errorMessage, experimental, type ExperimentalSettings } from "@/lib/api";
 import { noteExperimentalSettings } from "@/lib/experimentalSettings";
-import { refreshModels } from "@/lib/models";
 import { refreshHarnesses } from "@/lib/sessions";
 import { familyNow } from "@/lib/platform";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -22,8 +21,6 @@ export function ExperimentalTab() {
   const [nativeCodex, setNativeCodex] = useState<boolean | null>(null);
   const [sessionCost, setSessionCost] = useState<boolean | null>(null);
   const [localVmTasks, setLocalVmTasks] = useState<boolean | null>(null);
-  const [openCode, setOpenCode] = useState<boolean | null>(null);
-  const [cursor, setCursor] = useState<boolean | null>(null);
   const [customAgents, setCustomAgents] = useState<boolean | null>(null);
   const [jira, setJira] = useState<boolean | null>(null);
   const [gitlab, setGitlab] = useState<boolean | null>(null);
@@ -60,10 +57,8 @@ export function ExperimentalTab() {
       .then((settings) => {
         if (!live) return;
         setNativeCodex(settings?.nativeCodex ?? false);
-        setSessionCost(settings?.sessionCost ?? false);
+        setSessionCost(settings?.showSessionCost ?? false);
         setLocalVmTasks(settings?.localVmTasks ?? false);
-        setOpenCode(settings?.opencode ?? false);
-        setCursor(settings?.cursor ?? false);
         setCustomAgents(settings?.customAgents ?? false);
         setJira(settings?.jira ?? false);
         setGitlab(settings?.gitlab ?? false);
@@ -83,7 +78,6 @@ export function ExperimentalTab() {
         setNativeCodex(false);
         setSessionCost(false);
         setLocalVmTasks(false);
-        setCursor(false);
         setCustomAgents(false);
         setJira(false);
         setGitlab(false);
@@ -107,14 +101,12 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean; worktreeFromRemoteMain?: boolean; antigravityClaudeGptLimits?: boolean; portfolio?: boolean }>("experimental_settings_changed", (event) => {
-      if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
-      if (live && typeof event.payload?.cursor === "boolean") setCursor(event.payload.cursor);
+    const unlisten = listen<{ nativeCodex?: boolean; showSessionCost?: boolean; localVmTasks?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean; worktreeFromRemoteMain?: boolean; antigravityClaudeGptLimits?: boolean; portfolio?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.customAgents === "boolean") setCustomAgents(event.payload.customAgents);
       if (live && typeof event.payload?.jira === "boolean") setJira(event.payload.jira);
       if (live && typeof event.payload?.gitlab === "boolean") setGitlab(event.payload.gitlab);
       if (live && typeof event.payload?.nativeCodex === "boolean") setNativeCodex(event.payload.nativeCodex);
-      if (live && typeof event.payload?.sessionCost === "boolean") setSessionCost(event.payload.sessionCost);
+      if (live && typeof event.payload?.showSessionCost === "boolean") setSessionCost(event.payload.showSessionCost);
       if (live && typeof event.payload?.localVmTasks === "boolean") setLocalVmTasks(event.payload.localVmTasks);
       if (live && typeof event.payload?.matrixWorkingIndicator === "boolean") setMatrixWorkingIndicator(event.payload.matrixWorkingIndicator);
       if (live && typeof event.payload?.agentToolsMcp === "boolean") setAgentToolsMcp(event.payload.agentToolsMcp);
@@ -158,38 +150,6 @@ export function ExperimentalTab() {
       noteExperimentalSettings(saved);
     } catch (e) {
       setLocalVmTasks(before);
-      setError(errorMessage(e));
-    }
-  };
-
-  const changeOpenCode = async (on: boolean) => {
-    const before = openCode;
-    setOpenCode(on);
-    setError(null);
-    try {
-      const saved = await experimental.setOpenCode(on);
-      setOpenCode(saved.opencode ?? false);
-      noteExperimentalSettings(saved);
-      // Settings → Agents, the agent pickers and the model picker offer OpenCode, or stop offering it, at once (PRO-157).
-      await Promise.all([refreshHarnesses(), refreshModels()]);
-    } catch (e) {
-      setOpenCode(before);
-      setError(errorMessage(e));
-    }
-  };
-
-  const changeCursor = async (on: boolean) => {
-    const before = cursor;
-    setCursor(on);
-    setError(null);
-    try {
-      const saved = await experimental.setCursor(on);
-      setCursor(saved.cursor ?? false);
-      noteExperimentalSettings(saved);
-      // The agent pickers, Settings → Agents and the model picker offer Cursor, or stop offering it, at once.
-      await Promise.all([refreshHarnesses(), refreshModels()]);
-    } catch (e) {
-      setCursor(before);
       setError(errorMessage(e));
     }
   };
@@ -245,7 +205,7 @@ export function ExperimentalTab() {
     setError(null);
     try {
       const saved: ExperimentalSettings = await experimental.setSessionCost(on);
-      setSessionCost(saved.sessionCost ?? false);
+      setSessionCost(saved.showSessionCost ?? false);
       noteExperimentalSettings(saved);
     } catch (e) {
       setSessionCost(before);
@@ -398,14 +358,8 @@ export function ExperimentalTab() {
   return (
     <div className="flex flex-col gap-6" data-testid="experimental-settings">
       {/* At the top: the switch it is about may be out of view. */}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
       <SettingsCardGroup title="More agents">
-        <RegisteredSetting setting="experimental.opencode"
-          control={<Switch aria-label="OpenCode" checked={openCode ?? false} disabled={openCode === null} onCheckedChange={(on) => void changeOpenCode(on)} />}
-        />
-        <RegisteredSetting setting="experimental.cursor"
-          control={<Switch aria-label="Cursor" checked={cursor ?? false} disabled={cursor === null} onCheckedChange={(on) => void changeCursor(on)} />}
-        />
         <RegisteredSetting setting="experimental.customAgents"
           control={<Switch aria-label="Custom ACP agents" checked={customAgents ?? false} disabled={customAgents === null} onCheckedChange={(on) => void changeCustomAgents(on)} />}
         />
@@ -427,7 +381,7 @@ export function ExperimentalTab() {
         <RegisteredSetting setting="experimental.localVmTasks"
           control={<Switch aria-label="Local VM tasks" checked={!vmOff && (localVmTasks ?? false)} disabled={!!vmOff || localVmTasks === null} onCheckedChange={(on) => void changeLocalVmTasks(on)} />}
         />
-        {vmOff && <p data-testid="experimental-unsupported-note" className="px-4 py-2.5 text-xs leading-relaxed text-muted-foreground">{vmOff}</p>}
+        {vmOff && <p data-testid="experimental-unsupported-note" className="px-4 py-2.5 text-support leading-relaxed text-muted-foreground">{vmOff}</p>}
       </SettingsCardGroup>
       <SettingsCardGroup title="Projects and code">
         <RegisteredSetting setting="experimental.worktreeFromRemoteMain"

@@ -4,6 +4,7 @@ import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { StateWord } from "@/components/ui/page";
+import { useMinute } from "@/lib/statusTime";
 import { agent, errorMessage, type SessionSummary } from "@/lib/api";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import type { CloudDashboardSession } from "@/lib/cloudDashboard";
@@ -47,7 +48,7 @@ export function useCardFocus(focused: boolean, focusSignal: number) {
 
 /** The card's material: a hairline that lights under the pointer. The title is the real button and covers the card. */
 export const cardClass = "tx-work-card group relative flex shrink-0 cursor-default flex-col gap-1.5 rounded-xl p-3 text-start";
-export const cardTitleClass = "line-clamp-2 min-w-0 flex-1 text-start text-sm font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-xl";
+export const cardTitleClass = "line-clamp-2 min-w-0 flex-1 text-start text-body font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-xl";
 
 export function AgentCard({ session, summary, column, project, agentName, answers = false, ...frame }: CardFrame & {
   session: SessionEntry & { pipeline?: PipelineSummary | null };
@@ -99,9 +100,12 @@ function SessionCard({ session, column, project, line, agentName, ask = null, ma
   menu?: ReactNode;
   onOpen: () => void;
 }) {
+  useMinute();
   const { card, title } = useCardFocus(focused, focusSignal);
   const harnesses = [...new Set(session.tabs.map((tab) => tab.harness))];
-  const { pipeline } = session;
+  const { pipeline: rawPipeline } = session;
+  const works = !session.tabs.some((tab) => tab.status === "waiting") && session.tabs.some((tab) => tab.status === "in_progress");
+  const pipeline = works && rawPipeline?.group === "needs" ? null : rawPipeline;
   const issue = ((session as Pick<SessionEntry, "issue">).issue ?? pipeline?.issue) || null;
   const asking = pipeline ? askingFor(session as SessionEntry) : null;
   // Under Needs you the line above has said it already.
@@ -130,7 +134,7 @@ function SessionCard({ session, column, project, line, agentName, ask = null, ma
             aria-label={[session.title, harnesses.map(agentDisplayName).join(", "), where].filter(Boolean).join(", ")}>
             {session.title}
           </button>
-          <span className="shrink-0 pt-0.5 text-xs tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">{relativeTime(session.modified)}</span>
+          <span className="shrink-0 pt-0.5 text-support tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">{relativeTime(session.modified)}</span>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon-xs" aria-label="Session menu" onClick={(event) => event.stopPropagation()}
               className="absolute right-2 top-2 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"><EllipsisVertical /></Button>
@@ -139,14 +143,14 @@ function SessionCard({ session, column, project, line, agentName, ask = null, ma
 
         {pipeline
           ? <PipelineLines pipeline={pipeline} asking={asking ? { label: asking, text: ask ? askTitle(ask.ask) : column === "needs" && testId ? remoteWait(session as CloudDashboardSession) : line } : null} />
-          : ask ? <p className={cn("text-xs text-foreground [overflow-wrap:anywhere]", askClamp(ask.ask, "line-clamp-3"))}>{askTitle(ask.ask)}</p>
-          : (line ?? (column === "needs" ? waitFact(session) : null)) && <p className={cn("text-xs", column === "needs" ? "line-clamp-3 text-foreground" : "line-clamp-2 text-muted-foreground")} title={line ? `${agentName}: ${line}` : undefined}>{line ?? waitFact(session)}</p>}
+          : ask ? <p className={cn("text-body text-foreground [overflow-wrap:anywhere]", askClamp(ask.ask, "line-clamp-3"))}>{askTitle(ask.ask)}</p>
+          : (line ?? (column === "needs" ? waitFact(session) : null)) && <p className={cn("text-body", column === "needs" ? "line-clamp-3 text-foreground" : "line-clamp-2 text-muted-foreground")} title={line ? `${agentName}: ${line}` : undefined}>{line ?? waitFact(session)}</p>}
         {ask && <>
-          {subject && <code className={cn("whitespace-pre-wrap font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]", askClamp(ask.ask, "line-clamp-4"))} title={subject}>{subject}</code>}
+          {subject && <code className={cn("whitespace-pre-wrap font-mono text-code text-muted-foreground [overflow-wrap:anywhere]", askClamp(ask.ask, "line-clamp-4"))} title={subject}>{subject}</code>}
           <div className="relative z-10 pt-0.5"><AskAnswers open={ask} onOpen={press} /></div>
         </>}
 
-        <div className="flex min-w-0 items-center gap-1.5 text-xs text-faint">
+        <div className="flex min-w-0 items-center gap-1.5 text-support text-faint">
           <span className="min-w-8 truncate">{project}</span>
           {place && <span className="flex min-w-0 shrink items-center gap-1" title={place.title + asleep}>{place.icon}<span className="truncate">{place.label}</span></span>}
           {branch && <span className="min-w-0 shrink-[4] truncate font-mono" title={branch}>{branch}</span>}

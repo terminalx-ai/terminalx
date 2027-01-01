@@ -11,7 +11,9 @@ import { ToolCallRow } from "./ToolCallRow";
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn() }));
 vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn().mockResolvedValue(undefined) }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+/** The card has been on screen long enough for Return to be meant for it. */
+const cardHasBeenRead = () => { const now = performance.now(); vi.spyOn(performance, "now").mockReturnValue(now + 1000); };
 
 it("opens a choice's link without selecting an answer and retains keyboard selection", () => {
   const answer = vi.fn();
@@ -448,6 +450,7 @@ it("answers PermissionCard via Backspace, Cmd+Enter, and Enter, and renders the 
   fireEvent.keyDown(window, { key: "Backspace" });
   expect(answer).toHaveBeenCalledWith("deny");
   answer.mockClear();
+  cardHasBeenRead();
 
   // Cmd/Ctrl+Enter picks the second option (Allow for this session)
   fireEvent.keyDown(window, { key: "Enter", metaKey: true });
@@ -459,6 +462,72 @@ it("answers PermissionCard via Backspace, Cmd+Enter, and Enter, and renders the 
   card.focus();
   fireEvent.keyDown(card, { key: "Enter" });
   expect(answer).toHaveBeenCalledWith("allow");
+});
+
+it("does not let the Return that answered one request answer the next one as it appears", () => {
+  const answer = vi.fn();
+  render(<PermissionCard ask={threeWay} onAnswer={answer} takesKeys />);
+  const card = document.querySelector<HTMLElement>("[data-ask-card]")!;
+  expect(document.activeElement).toBe(card);
+  // The same press still going, or a second one meant for the card before it.
+  fireEvent.keyDown(card, { key: "Enter", repeat: true });
+  fireEvent.keyDown(card, { key: "Enter" });
+  fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+  expect(answer).not.toHaveBeenCalled();
+  cardHasBeenRead();
+  // A key held down never answers, however long the card has been there.
+  fireEvent.keyDown(card, { key: "Enter", repeat: true });
+  fireEvent.keyDown(window, { key: "Enter", metaKey: true, repeat: true });
+  fireEvent.keyDown(window, { key: "Backspace", repeat: true });
+  expect(answer).not.toHaveBeenCalled();
+  fireEvent.keyDown(card, { key: "Enter" });
+  expect(answer).toHaveBeenCalledExactlyOnceWith("allow");
+});
+
+it("takes a held Escape for the card and denies nothing with it", () => {
+  const answer = vi.fn();
+  render(<PermissionCard ask={threeWay} onAnswer={answer} takesKeys />);
+  // Taken, so that it does not go on to stop the turn, which would deny the request all the same.
+  expect(fireEvent.keyDown(document.activeElement ?? window, { key: "Escape", repeat: true })).toBe(false);
+  expect(answer).not.toHaveBeenCalled();
+});
+
+it("starts the wait again when the card's view gets the keys, as a tab does that is opened later", () => {
+  const answer = vi.fn();
+  const { rerender } = render(<PermissionCard ask={threeWay} onAnswer={answer} />);
+  cardHasBeenRead();
+  rerender(<PermissionCard ask={threeWay} onAnswer={answer} takesKeys />);
+  const card = document.querySelector<HTMLElement>("[data-ask-card]")!;
+  card.focus();
+  fireEvent.keyDown(card, { key: "Enter" });
+  expect(answer).not.toHaveBeenCalled();
+});
+
+it("does not approve a plan with a Return that is held or that comes as the plan appears", () => {
+  const answer = vi.fn();
+  render(<PlanCard ask={{ ...threeWay, toolName: "ExitPlanMode", input: { plan: "# Plan\n\n- Step" } }} onAnswer={answer} takesKeys />);
+  const card = screen.getByTestId("plan-card");
+  fireEvent.keyDown(card, { key: "Enter" });
+  fireEvent.keyDown(window, { key: "Enter", metaKey: true, shiftKey: true });
+  cardHasBeenRead();
+  fireEvent.keyDown(card, { key: "Enter", repeat: true });
+  fireEvent.keyDown(window, { key: "Enter", metaKey: true, shiftKey: true, repeat: true });
+  expect(answer).not.toHaveBeenCalled();
+  fireEvent.keyDown(card, { key: "Enter" });
+  expect(answer).toHaveBeenCalledExactlyOnceWith("allow");
+});
+
+it("does not run through the questions of a card while Return is held", () => {
+  const answer = vi.fn();
+  render(<QuestionCard ask={questionsAsk([
+    { question: "First?", multiSelect: false, freeText: false, options: [{ label: "A" }] },
+    { question: "Second?", multiSelect: false, freeText: false, options: [{ label: "B" }] },
+  ])} onAnswer={answer} />);
+  fireEvent.keyDown(window, { key: "1" });
+  fireEvent.keyDown(window, { key: "Enter" });
+  fireEvent.keyDown(window, { key: "Enter", repeat: true });
+  expect(answer).not.toHaveBeenCalled();
+  expect(screen.getByTestId("question-stepper").textContent).toContain("2/2");
 });
 
 it("renders collapsed answered and expired ask rows (PRO-221)", () => {
@@ -577,6 +646,7 @@ it("renders PlanCard with markdown, Copy, mode-switch Approve, ⇧⌘↵ Approve
   expect(handOff).toHaveBeenCalledWith("# Phone approvals\n\n- Add card\n- Add keyboard shortcuts");
 
   // ⇧⌘↵ approves primary
+  cardHasBeenRead();
   fireEvent.keyDown(window, { key: "Enter", metaKey: true, shiftKey: true });
   expect(answer).toHaveBeenCalledWith("allow");
 });
@@ -896,6 +966,7 @@ it("approves CloudBrowserCard on Enter, keeps Deny beside aside, opens Desktop s
   expect(details).toEqual([{ sideBySide: true }]);
 
   // Pressing Enter on focused card container approves primary option.
+  cardHasBeenRead();
   const card = document.querySelector<HTMLElement>("[data-ask-card]")!;
   card.focus();
   fireEvent.keyDown(card, { key: "Enter" });

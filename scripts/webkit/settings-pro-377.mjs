@@ -171,7 +171,7 @@ try {
       };
     });
     failed += report(`Shortcuts (${scheme})`, {
-      "the group title is sentence case at 13px": shortcuts.title === "Session" && shortcuts.titleSize === "13px" && shortcuts.titleCase === "none",
+      "the group title is sentence case at 16px": shortcuts.title === "Session" && shortcuts.titleSize === "16px" && shortcuts.titleCase === "none",
       "rows sit on the page, with hairlines between and no frame": !shortcuts.framed && shortcuts.dividers,
       "rows are 35px": shortcuts.rowHeight === 35,
       "one keycap per chord": JSON.stringify(shortcuts.nextKeys) === JSON.stringify(["⇧⌘]", "⌃Tab"]),

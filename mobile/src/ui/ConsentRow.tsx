@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { StyleSheet, Switch, Text, View } from "react-native";
 import { Card } from "./primitives";
 import { useTheme } from "./theme";
@@ -19,5 +20,5 @@ export function ConsentRow({ text, value, onValueChange, disabled, testID }: { t
 
 const styles = StyleSheet.create({
   row: { minHeight: 56, flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
-  text: { flex: 1, fontSize: 15, lineHeight: 21 },
+  text: { flex: 1, ...typography.body },
 });

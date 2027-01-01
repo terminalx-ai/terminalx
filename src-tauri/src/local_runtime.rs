@@ -236,12 +236,24 @@ impl Owner {
     }
 }
 
+/// [`stop_all`] from the menu this runtime shows itself while no window is open: a person chose it there.
+#[cfg_attr(not(all(target_os = "macos", feature = "local-ui")), allow(dead_code))]
+pub(crate) fn stop_all_for_person(manager: &crate::session::SessionManager, lifetime: &Lifetime) -> Result<Value, ControlError> {
+    stop_all(manager, lifetime, json!({"epoch": lifetime.status()["epoch"], "byPerson": true}))
+}
+
 /// Both the control socket and unattached native tray use this stop coordinator.
 /// Refuse unresolved guest work before committing a stop of the host owner.
 pub(crate) fn stop_all(manager: &crate::session::SessionManager, lifetime: &Lifetime, params: Value) -> Result<Value, ControlError> {
     #[cfg(unix)]
     let _vm_stop = crate::local_vm::supervisor::prepare_stop().map_err(|error| ControlError::new("local_vm_unresolved", format!("{error:#}"), None::<String>))?;
+    let by_person = params["byPerson"] == true;
     let result = lifetime.command("runtime.stopAll", params)?;
+    // First of all: it must hold also when an agent does not end, and the person quits all the same.
+    if by_person {
+        // None goes on by itself now, so one that was set aside until it needs the person does need them.
+        for session in manager.auto_resume().all_stopped_by_a_person() { manager.bring_back(&session); }
+    }
     if let Err(error) = manager.stop_all_confirmed() {
         lifetime.stop_failed();
         return Err(ControlError::new("internal", format!("{error:#}"), None::<String>));

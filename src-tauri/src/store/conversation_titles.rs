@@ -1,8 +1,6 @@
 //! Stable conversation titles, derived locally from each tab's first request.
 
 use std::borrow::Cow;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -204,10 +202,8 @@ pub fn first_title_request(session: &SessionEntry) -> Option<String> {
 /// The first top-level request of the conversation that `pick` accepts.
 fn find_request<T>(path: &Path, conversation: Option<&str>, pick: impl Fn(&Value) -> Option<T>) -> Option<T> {
     let scan = if conversation.is_some() { u64::MAX } else { MAX_SCAN };
-    let reader = BufReader::new(File::open(path).ok()?.take(scan));
     let mut under: Option<String> = None;
-    for line in reader.lines() {
-        let line = line.ok()?;
+    for line in super::log_lines(path, scan).ok()? {
         // Most of a long log is neither a request nor a marker.
         if conversation.is_some() && !line.contains(r#""type":"user_message""#) && !line.contains(r#""type":"conversation""#) {
             continue;
@@ -252,14 +248,15 @@ pub fn backfill() -> Result<Vec<SessionEntry>> {
 /// so listing sessions does not block on scanning unnamed JSONL logs (P-17).
 pub fn spawn_backfill_if_needed(sessions: &[SessionEntry]) {
     use std::sync::atomic::{AtomicBool, Ordering};
-    if !sessions.iter().any(|session| !skip_tab_naming(session) && session.tabs.iter().any(unnamed)) {
+    let lacks_a_name = |session: &&SessionEntry| !skip_tab_naming(session) && session.tabs.iter().any(unnamed);
+    if !sessions.iter().any(|session| lacks_a_name(&session)) {
         return;
     }
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
-    let snapshot = sessions.to_vec();
+    let snapshot: Vec<_> = sessions.iter().filter(lacks_a_name).cloned().collect();
     let spawned = std::thread::Builder::new()
         .name("conversation-titles-backfill".into())
         .spawn(move || {
@@ -363,10 +360,7 @@ pub fn name_tab(session_id: &str, tab_id: &str) -> Result<Option<SessionEntry>> 
     let Some(title) = own_session_title(&session, tab, &path).or_else(|| read_title(&path, tab.follow.conversation.as_deref())) else {
         return Ok(None);
     };
-    index::update(|sessions| {
-        let Some(session) = sessions.iter_mut().find(|session| session.id == session_id) else {
-            return Ok(None);
-        };
+    index::try_session(session_id, |session| {
         if skip_tab_naming(session) {
             return Ok(None);
         }
@@ -376,6 +370,7 @@ pub fn name_tab(session_id: &str, tab_id: &str) -> Result<Option<SessionEntry>> 
         tab.title = Some(title);
         Ok(Some(session.clone()))
     })
+    .map(Option::flatten)
 }
 
 #[cfg(test)]

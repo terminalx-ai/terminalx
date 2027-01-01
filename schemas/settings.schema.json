@@ -408,10 +408,6 @@
           "description": "Agents that may use your apps may also see and use TerminalX itself.",
           "type": "boolean"
         },
-        "cursor": {
-          "description": "Cursor’s agent, beside Claude Code and Codex.",
-          "type": "boolean"
-        },
         "customAgents": {
           "description": "Add any agent that speaks ACP: a name, the program and its options.",
           "type": "boolean"
@@ -448,10 +444,6 @@
           "description": "New Codex sessions connect to Codex directly, so the chat shows when it shortens its memory. Needs Codex 0.164.0 or newer.",
           "type": "boolean"
         },
-        "opencode": {
-          "description": "Another agent to choose, with its own providers and models.",
-          "type": "boolean"
-        },
         "orchestratorRuns": {
           "type": "boolean"
         },
@@ -459,7 +451,7 @@
           "description": "One page over all your projects, with the streams of work in each and how fast you use your plans.",
           "type": "boolean"
         },
-        "sessionCost": {
+        "showSessionCost": {
           "description": "What each session has cost so far, in its header.",
           "type": "boolean"
         },
@@ -693,6 +685,10 @@
     "mergedCleanup": {
       "additionalProperties": false,
       "properties": {
+        "cleanStaleNoPr": {
+          "description": "Clean workspaces with zero commits ahead of the default branch go after the idle window.",
+          "type": "boolean"
+        },
         "deleteConversations": {
           "description": "Permanently, with their attachments. Off keeps them under the project.",
           "type": "boolean"
@@ -717,6 +713,17 @@
           },
           "description": "Override automatic merged-workspace cleanup for this repository.",
           "type": "object"
+        },
+        "staleGraceHours": {
+          "description": "How long an unarchived workspace with no pull request or local commits must sit idle first.",
+          "enum": [
+            1,
+            6,
+            24,
+            72,
+            168
+          ],
+          "type": "integer"
         }
       },
       "type": "object"
@@ -1450,6 +1457,16 @@
         "hideSycophanticOpener": {
           "description": "Leaves out the “You’re absolutely right!” that some replies start with.",
           "type": "boolean"
+        },
+        "island": {
+          "description": "Shows what your agents do beside the notch, and opens instead of a banner when one needs you.",
+          "enum": [
+            "everything",
+            "sessionName",
+            "nothing",
+            "off"
+          ],
+          "type": "string"
         },
         "linkActions": {
           "description": "The menu of a link lists TerminalX’s browser and your own.",

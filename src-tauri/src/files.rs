@@ -5,7 +5,7 @@
 //! filename matches. Capped so a monorepo can't pin a core.
 
 use crate::paths::Canonical;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -491,6 +491,12 @@ pub struct TextFile {
     pub size: u64,
     pub binary: bool,
     pub truncated: bool,
+    /// The file is not UTF-8: `content` holds replacement characters where its bytes could not be read,
+    /// so writing `content` back would damage it.
+    pub lossy: bool,
+    /// What `content` was decoded from, when that is not UTF-8. A save hands it back, so the file keeps it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -514,6 +520,15 @@ pub enum LocalPathKind {
 
 const MAX_TEXT: u64 = 4 * 1024 * 1024;
 
+/// The largest file the editor reads whole, and so may write.
+const MAX_EDIT: u64 = 50 * 1024 * 1024;
+
+/// Whether reading `bytes` as text loses something. A character cut in half at the end of a truncated
+/// read is the cut's doing, not the file's.
+fn is_lossy(bytes: &[u8], truncated: bool) -> bool {
+    std::str::from_utf8(bytes).is_err_and(|error| !(truncated && error.error_len().is_none()))
+}
+
 fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
     meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -534,7 +549,8 @@ pub fn read_text(path: &Path) -> Result<TextFile> {
     };
     let binary = bytes.iter().take(8192).any(|&b| b == 0);
     let content = if binary { String::new() } else { String::from_utf8_lossy(&bytes).into_owned() };
-    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated: size > MAX_TEXT })
+    let truncated = size > MAX_TEXT;
+    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated, lossy: !binary && is_lossy(&bytes, truncated), encoding: None })
 }
 
 /// The most a file tab copies to the clipboard (PRO-297): far past what the
@@ -1104,49 +1120,164 @@ pub fn authorize_local_link_file(candidate: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
-/// Canonical roots of registered projects, active session workspaces, and quick-chat folders.
-pub fn registered_workspace_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkspaceRootsKey {
+    store_root: PathBuf,
+    projects_stamp: Option<crate::store::FileStamp>,
+    index_stamp: Option<crate::store::FileStamp>,
+    index_revision: u64,
+    quick_stamp: Option<crate::store::FileStamp>,
+    chats_stamp: Option<crate::store::FileStamp>,
+    attachments_stamp: Option<crate::store::FileStamp>,
+}
+
+struct CachedWorkspaceRoots {
+    key: WorkspaceRootsKey,
+    registered: Arc<Vec<PathBuf>>,
+    allowed_read: Arc<Vec<PathBuf>>,
+}
+
+fn workspace_roots_cache() -> &'static Mutex<Option<CachedWorkspaceRoots>> {
+    static CACHE: OnceLock<Mutex<Option<CachedWorkspaceRoots>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_WORKSPACE_ROOTS_REBUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn workspace_roots_key(store_root: &Path) -> Option<WorkspaceRootsKey> {
+    Some(WorkspaceRootsKey {
+        store_root: store_root.to_path_buf(),
+        projects_stamp: crate::store::file_stamp(&store_root.join("projects.json")).ok()?,
+        index_stamp: crate::store::file_stamp(&store_root.join("sessions/index.json")).ok()?,
+        index_revision: crate::store::index::revision(),
+        quick_stamp: crate::store::file_stamp(&store_root.join("quick")).ok()?,
+        chats_stamp: crate::store::file_stamp(&store_root.join("Chats")).ok()?,
+        attachments_stamp: crate::store::file_stamp(&store_root.join("attachments")).ok()?,
+    })
+}
+
+/// Only store a freshly built snapshot if none of its backing store files or
+/// implicit directories changed while we were reading and canonicalizing them.
+/// Creating `$TERMINALX_HOME/quick` on first use is expected because the
+/// freshly built root list already includes it.
+fn same_roots_key_allowing_quick_init(before: &WorkspaceRootsKey, after: &WorkspaceRootsKey) -> bool {
+    before.store_root == after.store_root
+        && before.projects_stamp == after.projects_stamp
+        && before.index_stamp == after.index_stamp
+        && before.index_revision == after.index_revision
+        && before.chats_stamp == after.chats_stamp
+        && before.attachments_stamp == after.attachments_stamp
+        && (before.quick_stamp == after.quick_stamp
+            || (before.quick_stamp.is_none() && after.quick_stamp.is_some()))
+}
+
+fn compute_workspace_roots(store_root: Option<&Path>) -> (Arc<Vec<PathBuf>>, Arc<Vec<PathBuf>>, bool) {
+    #[cfg(test)]
+    TEST_WORKSPACE_ROOTS_REBUILDS.with(|count| count.set(count.get() + 1));
+
+    let mut cacheable = true;
+    let mut seen_raw: HashSet<PathBuf> = HashSet::new();
+    let mut seen_canonical: HashSet<PathBuf> = HashSet::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
     let mut push_unique = |path: PathBuf| {
-        if let Ok(canonical) = path.canonical() {
-            if !roots.contains(&canonical) {
+        if path.as_os_str().is_empty() || seen_raw.contains(&path) {
+            return;
+        }
+        let canonical = path.canonical().ok();
+        seen_raw.insert(path);
+        if let Some(canonical) = canonical {
+            if !seen_canonical.contains(&canonical) {
+                seen_canonical.insert(canonical.clone());
                 roots.push(canonical);
             }
         }
     };
-    if let Ok((projects, _)) = crate::store::projects::list() {
-        for project in projects {
-            push_unique(PathBuf::from(project.path));
+    match crate::store::projects::list() {
+        Ok((projects, _)) => {
+            for project in projects {
+                push_unique(PathBuf::from(project.path));
+            }
         }
+        Err(_) => cacheable = false,
     }
-    if let Ok(sessions) = crate::store::index::load() {
-        for session in sessions {
-            push_unique(PathBuf::from(session.cwd));
+    match crate::store::index::session_cwds() {
+        Ok(cwds) => {
+            for cwd in cwds {
+                push_unique(PathBuf::from(cwd));
+            }
         }
+        Err(_) => cacheable = false,
     }
     if let Ok(quick_root) = crate::store::quick::root() {
         push_unique(quick_root);
     }
-    if let Ok(store_root) = crate::store::root() {
-        push_unique(store_root.join("Chats"));
+    if let Some(root) = store_root {
+        push_unique(root.join("Chats"));
     }
-    roots
+    let registered = Arc::new(roots);
+    let allowed_read = if let Some(att) = store_root.and_then(|r| r.join("attachments").canonical().ok()) {
+        if seen_canonical.contains(&att) {
+            Arc::clone(&registered)
+        } else {
+            let mut with_att = (*registered).clone();
+            with_att.push(att);
+            Arc::new(with_att)
+        }
+    } else {
+        Arc::clone(&registered)
+    };
+    (registered, allowed_read, cacheable)
 }
 
-/// Canonical root for stored session attachments (`$TERMINALX_HOME/attachments`).
-pub fn attachments_root() -> Option<PathBuf> {
-    crate::store::root().ok()?.join("attachments").canonical().ok()
+fn resolved_workspace_roots() -> (Arc<Vec<PathBuf>>, Arc<Vec<PathBuf>>) {
+    let Ok(store_root) = crate::store::root() else {
+        let (registered, allowed_read, _) = compute_workspace_roots(None);
+        return (registered, allowed_read);
+    };
+    let Some(key_before) = workspace_roots_key(&store_root) else {
+        let (registered, allowed_read, _) = compute_workspace_roots(Some(&store_root));
+        return (registered, allowed_read);
+    };
+    {
+        let cache = workspace_roots_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.as_ref() {
+            if entry.key == key_before {
+                return (Arc::clone(&entry.registered), Arc::clone(&entry.allowed_read));
+            }
+        }
+    }
+    let (registered, allowed_read, cacheable) = compute_workspace_roots(Some(&store_root));
+    if cacheable && crate::store::root().ok().as_deref() == Some(store_root.as_path()) {
+        if let Some(key_after) = workspace_roots_key(&store_root) {
+            if same_roots_key_allowing_quick_init(&key_before, &key_after) {
+                let mut cache = workspace_roots_cache().lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(existing) = cache.as_ref() {
+                    if existing.key == key_after {
+                        return (Arc::clone(&existing.registered), Arc::clone(&existing.allowed_read));
+                    }
+                }
+                *cache = Some(CachedWorkspaceRoots {
+                    key: key_after,
+                    registered: Arc::clone(&registered),
+                    allowed_read: Arc::clone(&allowed_read),
+                });
+            }
+        }
+    }
+    (registered, allowed_read)
+}
+
+/// Canonical roots of registered projects, active session workspaces, and quick-chat folders.
+pub fn registered_workspace_roots() -> Arc<Vec<PathBuf>> {
+    resolved_workspace_roots().0
 }
 
 /// Canonical roots allowed for read/inspect/media operations: registered workspaces + attachments.
-pub fn allowed_read_roots() -> Vec<PathBuf> {
-    let mut roots = registered_workspace_roots();
-    if let Some(att) = attachments_root() {
-        if !roots.contains(&att) {
-            roots.push(att);
-        }
-    }
-    roots
+pub fn allowed_read_roots() -> Arc<Vec<PathBuf>> {
+    resolved_workspace_roots().1
 }
 
 /// Most specific containing root for `canonical`.
@@ -1431,6 +1562,12 @@ fn resolve_write_target_in(path: &Path, allowed_roots: &[PathBuf]) -> Result<(Pa
 /// Write `bytes` to `target` inside `root` without following symlinks in any
 /// ancestor or the leaf file (`O_NOFOLLOW` on Unix; final-path handle check on Windows).
 pub fn write_bytes_in_root(root: &Path, target: &Path, bytes: &[u8], create_new: bool) -> Result<u64> {
+    write_version_in_root(root, target, bytes, create_new, None)
+}
+
+/// Write a file whole. With `base_mtime_ms`, only over the version of that time: nothing is emptied, or made,
+/// before the open file itself has been compared with it.
+fn write_version_in_root(root: &Path, target: &Path, bytes: &[u8], create_new: bool, base_mtime_ms: Option<u64>) -> Result<u64> {
     use std::io::Write;
     let relative = target
         .strip_prefix(root)
@@ -1480,11 +1617,11 @@ pub fn write_bytes_in_root(root: &Path, target: &Path, bytes: &[u8], create_new:
             dir = unsafe { std::fs::File::from_raw_fd(fd) };
         }
         let c_leaf = std::ffi::CString::new(leaf.as_bytes())?;
-        let mut flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let mut flags = libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         if create_new {
-            flags |= libc::O_EXCL;
-        } else {
-            flags |= libc::O_TRUNC;
+            flags |= libc::O_CREAT | libc::O_EXCL;
+        } else if base_mtime_ms.is_none() {
+            flags |= libc::O_CREAT;
         }
         let fd = unsafe { libc::openat(dir.as_raw_fd(), c_leaf.as_ptr(), flags, 0o644 as libc::c_uint) };
         if fd < 0 {
@@ -1492,10 +1629,16 @@ pub fn write_bytes_in_root(root: &Path, target: &Path, bytes: &[u8], create_new:
             if create_new && error.kind() == std::io::ErrorKind::AlreadyExists {
                 anyhow::bail!("A file with that name already exists.");
             }
+            anyhow::ensure!(base_mtime_ms.is_none() || error.kind() != std::io::ErrorKind::NotFound, CHANGED_SINCE_READ);
             return Err(error.into());
         }
         let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
-        anyhow::ensure!(file.metadata()?.is_file(), "Write target is not a regular file");
+        let meta = file.metadata()?;
+        anyhow::ensure!(meta.is_file(), "Write target is not a regular file");
+        anyhow::ensure!(base_mtime_ms.is_none_or(|base| base == mtime_ms(&meta)), CHANGED_SINCE_READ);
+        if !create_new {
+            file.set_len(0)?;
+        }
         file.write_all(bytes)?;
         Ok(mtime_ms(&file.metadata()?))
     }
@@ -1526,12 +1669,15 @@ pub fn write_bytes_in_root(root: &Path, target: &Path, bytes: &[u8], create_new:
             opts.create_new(true);
         } else {
             // Do not truncate before `final_path` confirms confinement inside `root`.
-            opts.create(true);
+            opts.create(base_mtime_ms.is_none());
         }
         let mut file = match opts.open(target) {
             Ok(file) => file,
             Err(error) if create_new && error.kind() == std::io::ErrorKind::AlreadyExists => {
                 anyhow::bail!("A file with that name already exists.");
+            }
+            Err(error) if base_mtime_ms.is_some() && error.kind() == std::io::ErrorKind::NotFound => {
+                anyhow::bail!(CHANGED_SINCE_READ);
             }
             Err(error) => return Err(error.into()),
         };
@@ -1541,6 +1687,8 @@ pub fn write_bytes_in_root(root: &Path, target: &Path, bytes: &[u8], create_new:
             actual.starts_with(crate::paths::simplified(root)),
             "Write target escaped workspace root"
         );
+        let meta = file.metadata()?;
+        anyhow::ensure!(base_mtime_ms.is_none_or(|base| base == mtime_ms(&meta)), CHANGED_SINCE_READ);
         if !create_new {
             file.set_len(0)?;
         }
@@ -1585,16 +1733,89 @@ pub fn open_export_destination(to: &Path) -> Result<std::fs::File> {
     }
 }
 
+fn read_prefix(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    use std::io::Read;
+    let mut read = 0;
+    while read < buf.len() {
+        match file.read(&mut buf[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(read)
+}
+
 fn read_text_from_file(mut file: std::fs::File) -> Result<TextFile> {
     use std::io::Read;
     let meta = file.metadata()?;
     anyhow::ensure!(meta.is_file(), "Not a regular file");
     let size = meta.len();
-    let mut bytes = Vec::with_capacity((size.min(MAX_TEXT)) as usize);
-    file.by_ref().take(MAX_TEXT).read_to_end(&mut bytes)?;
-    let binary = bytes.iter().take(8192).any(|&b| b == 0);
-    let content = if binary { String::new() } else { String::from_utf8_lossy(&bytes).into_owned() };
-    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated: size > MAX_TEXT })
+    let truncated = size > MAX_TEXT;
+    let mut head = [0u8; 8192];
+    let head_len = read_prefix(&mut file, &mut head)?;
+    if head[..head_len].contains(&0) {
+        return Ok(TextFile { content: String::new(), mtime_ms: mtime_ms(&meta), size, binary: true, truncated, lossy: false, encoding: None });
+    }
+    let cap = (size.min(MAX_TEXT) as usize).max(head_len);
+    let mut bytes = Vec::with_capacity(cap);
+    bytes.extend_from_slice(&head[..head_len]);
+    if (bytes.len() as u64) < MAX_TEXT {
+        file.by_ref().take(MAX_TEXT - bytes.len() as u64).read_to_end(&mut bytes)?;
+    }
+    let (content, lossy) = match String::from_utf8(bytes) {
+        Ok(text) => (text, false),
+        Err(error) => {
+            let lossy = !(truncated && error.utf8_error().error_len().is_none());
+            (String::from_utf8_lossy(error.as_bytes()).into_owned(), lossy)
+        }
+    };
+    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary: false, truncated, lossy, encoding: None })
+}
+
+/// A file for the editor: whole up to `MAX_EDIT`, and with its own letters when it is not UTF-8. Of a larger one,
+/// only the start, as [`read_text_from_file`] reads it.
+fn read_to_edit_from_file(mut file: std::fs::File) -> Result<TextFile> {
+    use std::io::Read;
+    let meta = file.metadata()?;
+    anyhow::ensure!(meta.is_file(), "Not a regular file");
+    if meta.len() > MAX_EDIT {
+        return read_text_from_file(file);
+    }
+    // Check the first 8 KB before allocating up to 50 MB so large binaries return immediately.
+    let mut head = [0u8; 8192];
+    let head_len = read_prefix(&mut file, &mut head)?;
+    let mut read = TextFile { content: String::new(), mtime_ms: mtime_ms(&meta), size: meta.len(), binary: false, truncated: false, lossy: false, encoding: None };
+    if head[..head_len].contains(&0) && !crate::text_encoding::is_utf16(&head[..head_len]) {
+        read.binary = true;
+        return Ok(read);
+    }
+    let cap = (meta.len() as usize).max(head_len);
+    let mut bytes = Vec::with_capacity(cap);
+    bytes.extend_from_slice(&head[..head_len]);
+    let remaining = (MAX_EDIT + 1).saturating_sub(bytes.len() as u64);
+    if remaining > 0 {
+        file.by_ref().take(remaining).read_to_end(&mut bytes)?;
+    }
+    // It grew while it was read. What follows is unknown, so cap to MAX_TEXT like the >MAX_EDIT path.
+    if bytes.len() as u64 > MAX_EDIT {
+        read.truncated = true;
+        bytes.truncate(MAX_TEXT as usize);
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => read.content = text,
+        Err(error) => match (!read.truncated).then(|| crate::text_encoding::decode(error.as_bytes())).flatten() {
+            Some(decoded) => (read.content, read.encoding) = (decoded.text, Some(decoded.encoding)),
+            // Zeros and a mark, but no whole UTF-16 text.
+            None if crate::text_encoding::is_utf16(error.as_bytes()) => read.binary = true,
+            None => {
+                let lossy = !(read.truncated && error.utf8_error().error_len().is_none());
+                (read.content, read.lossy) = (String::from_utf8_lossy(error.as_bytes()).into_owned(), lossy);
+            }
+        },
+    }
+    Ok(read)
 }
 
 fn read_whole_text_from_file(mut file: std::fs::File) -> Result<String> {
@@ -1650,19 +1871,141 @@ pub fn read_text_confined(path: &Path, allow_link_grants: bool) -> Result<TextFi
     read_text_from_file(file)
 }
 
+pub fn read_to_edit_confined(path: &Path, allow_link_grants: bool) -> Result<TextFile> {
+    let (_, file) = open_confined_read_with_links(path, &allowed_read_roots(), true, allow_link_grants, true)?;
+    read_to_edit_from_file(file)
+}
+
 pub fn read_whole_text_confined(path: &Path, allow_link_grants: bool) -> Result<String> {
     let (_, file) = open_confined_read_with_links(path, &allowed_read_roots(), true, allow_link_grants, true)?;
     read_whole_text_from_file(file)
 }
 
-pub fn write_text_confined_in(path: &Path, content: &str, allowed_roots: &[PathBuf]) -> Result<u64> {
-    anyhow::ensure!(crate::media_types::media_type(path).is_none(), "Media files are read-only in the file pane");
-    let (root, target) = resolve_write_target_in(path, allowed_roots)?;
-    write_bytes_in_root(&root, &target, content.as_bytes(), false)
+/// What a save answers when the file is not the one the editor read. `localFileSource` in
+/// `src/lib/workspaceFiles.ts` recognises this text and shows the conflict: change both together.
+const CHANGED_SINCE_READ: &str = "The file changed on disk since it was read, so it was not saved.";
+
+/// One save, or one file of a replacement, at a time per canonical file path in this process:
+/// two views of the same file, or two windows, must not race while unrelated files save in parallel.
+fn save_lock_for(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, std::sync::Weak<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.get(path).and_then(std::sync::Weak::upgrade) {
+        return existing;
+    }
+    if guard.len() >= 64 {
+        guard.retain(|_, weak| weak.strong_count() > 0);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    guard.insert(path.to_path_buf(), Arc::downgrade(&lock));
+    lock
 }
 
-pub fn write_text_confined(path: &Path, content: &str) -> Result<u64> {
-    write_text_confined_in(path, content, &registered_workspace_roots())
+/// Validate that a file stream is valid UTF-8 and no larger than `limit` without allocating a full-file buffer.
+/// Returns `(valid_utf8, exceeded_limit)`.
+fn stream_valid_utf8(file: &mut std::fs::File, limit: u64) -> std::io::Result<(bool, bool)> {
+    use std::io::Read;
+    let mut buf = [0u8; 64 * 1024];
+    let mut carry = 0usize;
+    let mut total = 0u64;
+    loop {
+        let n = match file.read(&mut buf[carry..]) {
+            Ok(0) => return Ok((carry == 0, false)),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        total += n as u64;
+        if total > limit {
+            return Ok((false, true));
+        }
+        let len = carry + n;
+        match std::str::from_utf8(&buf[..len]) {
+            Ok(_) => carry = 0,
+            Err(err) => match err.error_len() {
+                Some(_) => return Ok((false, false)),
+                None => {
+                    let valid_up_to = err.valid_up_to();
+                    carry = len - valid_up_to;
+                    buf.copy_within(valid_up_to..len, 0);
+                }
+            },
+        }
+    }
+}
+
+/// Refuse to replace a file an editor cannot have read whole: one that changed (or went away) since
+/// `base_mtime_ms`, one larger than `MAX_EDIT`, or one that is neither UTF-8 nor in the `encoding`
+/// it was read in, whose text in the editor already lost characters. Returns the observed mtime when
+/// the file existed so the subsequent write can verify nothing replaced it in between.
+fn ensure_replaceable(root: &Path, target: &Path, base_mtime_ms: Option<u64>, encoding: Option<&str>) -> Result<Option<u64>> {
+    use std::io::Read;
+    let mut file = match crate::workspace_file::open(root, target) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::ensure!(base_mtime_ms.is_none(), CHANGED_SINCE_READ);
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let meta = file.metadata()?;
+    anyhow::ensure!(meta.is_file(), "Write target is not a regular file");
+    let observed = mtime_ms(&meta);
+    anyhow::ensure!(base_mtime_ms.is_none_or(|base| base == observed), CHANGED_SINCE_READ);
+    anyhow::ensure!(
+        meta.len() <= MAX_EDIT,
+        "This file is too large to save here (limit is {} MB), so it was not saved.",
+        MAX_EDIT / (1024 * 1024)
+    );
+    if encoding.is_none() {
+        let (valid_utf8, exceeded) = stream_valid_utf8(&mut file, MAX_EDIT)?;
+        anyhow::ensure!(
+            !exceeded,
+            "This file is too large to save here (limit is {} MB), so it was not saved.",
+            MAX_EDIT / (1024 * 1024)
+        );
+        anyhow::ensure!(
+            valid_utf8,
+            "This file is not UTF-8 text. Saving it here would damage its special characters, so it was not saved."
+        );
+        return Ok(Some(observed));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.by_ref().take(MAX_EDIT + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_EDIT,
+        "This file is too large to save here (limit is {} MB), so it was not saved.",
+        MAX_EDIT / (1024 * 1024)
+    );
+    // UTF-8 may replace another encoding, but only one that could be read.
+    let known = |name: &str| if name == crate::text_encoding::UTF_8 { crate::text_encoding::decode(&bytes).is_some() } else { crate::text_encoding::holds(&bytes, name) };
+    anyhow::ensure!(
+        !is_lossy(&bytes, false) || encoding.is_some_and(known),
+        "This file is not UTF-8 text. Saving it here would damage its special characters, so it was not saved."
+    );
+    Ok(Some(observed))
+}
+
+/// Save an editor's text. `base_mtime_ms` is the version it was read at; without one, the current version is replaced.
+/// `encoding` is the one it was read in, and none for UTF-8.
+fn save_text_confined_in(path: &Path, content: &str, base_mtime_ms: Option<u64>, encoding: Option<&str>, allowed_roots: &[PathBuf]) -> Result<u64> {
+    anyhow::ensure!(crate::media_types::media_type(path).is_none(), "Media files are read-only in the file pane");
+    let (root, target) = resolve_write_target_in(path, allowed_roots)?;
+    let encoded = encoding.map(|name| crate::text_encoding::encode(content, name)).transpose()?;
+    let lock = save_lock_for(&target);
+    let _turn = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let observed = ensure_replaceable(&root, &target, base_mtime_ms, encoding)?;
+    write_version_in_root(&root, &target, encoded.as_deref().unwrap_or(content.as_bytes()), false, base_mtime_ms.or(observed))
+}
+
+#[cfg(test)]
+pub fn write_text_confined_in(path: &Path, content: &str, allowed_roots: &[PathBuf]) -> Result<u64> {
+    save_text_confined_in(path, content, None, None, allowed_roots)
+}
+
+pub fn write_text_confined(path: &Path, content: &str, base_mtime_ms: Option<u64>, encoding: Option<&str>) -> Result<u64> {
+    save_text_confined_in(path, content, base_mtime_ms, encoding, &registered_workspace_roots())
 }
 
 pub fn create_text_confined_in(path: &Path, content: &str, allowed_roots: &[PathBuf]) -> Result<u64> {
@@ -1671,8 +2014,13 @@ pub fn create_text_confined_in(path: &Path, content: &str, allowed_roots: &[Path
     write_bytes_in_root(&root, &target, content.as_bytes(), true)
 }
 
-pub fn create_text_confined(path: &Path, content: &str) -> Result<u64> {
-    create_text_confined_in(path, content, &registered_workspace_roots())
+/// `encoding` as for a save: a file that is brought back keeps the one it had.
+pub fn create_text_confined(path: &Path, content: &str, encoding: Option<&str>) -> Result<u64> {
+    let Some(name) = encoding else { return create_text_confined_in(path, content, &registered_workspace_roots()) };
+    anyhow::ensure!(crate::media_types::media_type(path).is_none(), "Media files are read-only in the file pane");
+    let bytes = crate::text_encoding::encode(content, name)?;
+    let (root, target) = resolve_write_target_in(path, &registered_workspace_roots())?;
+    write_bytes_in_root(&root, &target, &bytes, true)
 }
 
 pub fn stat_mtime_confined(path: &Path, allow_link_grants: bool) -> Option<u64> {
@@ -2188,6 +2536,8 @@ pub fn replace_text(
     };
     let mut report = ReplaceReport { files: 0, replacements: 0 };
     for (path, lines) in jobs {
+        let lock = save_lock_for(&path);
+        let _turn = lock.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(file) = crate::workspace_file::open(&root, &path) else { continue };
         let Some(bytes) = searchable_bytes_from_file(file) else { continue };
         let Ok(text) = String::from_utf8(bytes) else { continue };
@@ -2565,6 +2915,138 @@ mod tree_tests {
     }
 
     #[test]
+    fn a_save_refuses_a_version_the_editor_never_read() {
+        let workspace = tempfile::tempdir().unwrap();
+        let roots = vec![workspace.path().canonical().unwrap()];
+        let path = workspace.path().join("notes.txt");
+        std::fs::write(&path, "read").unwrap();
+        let base = read_text_confined_in(&path, &roots).unwrap().mtime_ms;
+
+        // Someone else writes it, a second later.
+        std::fs::write(&path, "theirs").unwrap();
+        let later = std::time::UNIX_EPOCH + std::time::Duration::from_millis(base + 1000);
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(later).unwrap();
+        let error = save_text_confined_in(&path, "mine", Some(base), None, &roots).unwrap_err();
+        // The window knows the refusal by these words.
+        assert!(error.to_string().contains("changed on disk since it was read"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
+
+        // Changed after the first look: the write itself still finds out, before it empties the file.
+        let (root, target) = resolve_write_target_in(&path, &roots).unwrap();
+        assert_eq!(write_version_in_root(&root, &target, b"mine", false, Some(base)).unwrap_err().to_string(), CHANGED_SINCE_READ);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
+
+        // On the version that is there, the save goes through, and the next one follows from its answer.
+        let saved = save_text_confined_in(&path, "mine", Some(base + 1000), None, &roots).unwrap();
+        assert_eq!(stat_mtime(&path), Some(saved));
+        save_text_confined_in(&path, "mine again", Some(saved), None, &roots).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine again");
+
+        // Deleted meanwhile: not brought back without asking.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(save_text_confined_in(&path, "mine", Some(saved), None, &roots).unwrap_err().to_string(), CHANGED_SINCE_READ);
+        assert_eq!(write_version_in_root(&root, &target, b"mine", false, Some(saved)).unwrap_err().to_string(), CHANGED_SINCE_READ);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_reported_and_never_replaced() {
+        let workspace = tempfile::tempdir().unwrap();
+        let roots = vec![workspace.path().canonical().unwrap()];
+        let latin = workspace.path().join("latin.txt");
+        std::fs::write(&latin, [0x63, 0x61, 0x66, 0xe9]).unwrap();
+        let read = read_text_confined_in(&latin, &roots).unwrap();
+        assert!(read.lossy && !read.binary && !read.truncated);
+        for base in [Some(read.mtime_ms), None] {
+            assert!(save_text_confined_in(&latin, &read.content, base, None, &roots).unwrap_err().to_string().contains("not UTF-8"));
+        }
+        assert_eq!(std::fs::read(&latin).unwrap(), [0x63, 0x61, 0x66, 0xe9]);
+
+        // UTF-8 with a replacement character of its own is ordinary text.
+        let utf8 = workspace.path().join("utf8.txt");
+        std::fs::write(&utf8, "caf\u{e9} \u{fffd}").unwrap();
+        assert!(!read_text_confined_in(&utf8, &roots).unwrap().lossy);
+
+        // A character that only the 4 MB cut splits does not make the file unreadable text.
+        let big = workspace.path().join("big.txt");
+        std::fs::write(&big, format!("{}\u{e9} and more", "a".repeat(MAX_TEXT as usize - 1))).unwrap();
+        let read = read_text_confined_in(&big, &roots).unwrap();
+        assert!(read.truncated && !read.lossy);
+    }
+
+    /// As the editor reads a file, by its path.
+    fn to_edit(path: &Path) -> TextFile {
+        read_to_edit_from_file(std::fs::File::open(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_file_in_another_encoding_is_edited_and_keeps_it() {
+        let workspace = tempfile::tempdir().unwrap();
+        let roots = vec![workspace.path().canonical().unwrap()];
+        let path = workspace.path().join("customers.csv");
+        let before = b"name;note\r\nJos\xE9;prefers caf\xE9\r\nAnna;tea\r\n";
+        std::fs::write(&path, before).unwrap();
+        let read = to_edit(&path);
+        assert_eq!((read.lossy, read.binary, read.encoding), (false, false, Some("windows-1252")));
+        assert!(read.content.contains("José;prefers café"));
+
+        // Saved with nothing typed, it is the same file; with a line changed, only that line is.
+        let saved = save_text_confined_in(&path, &read.content, Some(read.mtime_ms), read.encoding, &roots).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let edited = read.content.replace("tea", "crème");
+        save_text_confined_in(&path, &edited, Some(saved), read.encoding, &roots).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"name;note\r\nJos\xE9;prefers caf\xE9\r\nAnna;cr\xE8me\r\n");
+
+        // A character without a place in it changes nothing on the disk; asked for UTF-8, the file is.
+        let now = std::fs::read(&path).unwrap();
+        let wide = edited.replace("crème", "日本");
+        let error = save_text_confined_in(&path, &wide, None, read.encoding, &roots).unwrap_err().to_string();
+        assert!(error.contains("“日” cannot be written in this file's encoding"), "{error}");
+        // Nor is it written in an encoding the file is not in, or in none.
+        for wrong in [Some("UTF-16LE"), None] {
+            assert!(save_text_confined_in(&path, &wide, None, wrong, &roots).is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), now);
+        save_text_confined_in(&path, &wide, None, Some(crate::text_encoding::UTF_8), &roots).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), wide);
+        assert_eq!(to_edit(&path).encoding, None);
+
+        // UTF-8 with a broken byte is nobody's other encoding: it is shown, and not written over, in UTF-8 either.
+        let damaged = b"Jos\xC3\xA9;caf\xC3\xA9\nBj\xF6rn\n";
+        std::fs::write(&path, damaged).unwrap();
+        let read = to_edit(&path);
+        assert_eq!((read.lossy, read.encoding), (true, None));
+        for encoding in [None, Some(crate::text_encoding::UTF_8)] {
+            assert!(save_text_confined_in(&path, &read.content, None, encoding, &roots).is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), damaged);
+    }
+
+    #[test]
+    fn the_editor_reads_a_large_file_whole_and_a_larger_one_not_at_all_to_write() {
+        let workspace = tempfile::tempdir().unwrap();
+        let roots = vec![workspace.path().canonical().unwrap()];
+        let path = workspace.path().join("orders.sql");
+        let row = "INSERT INTO orders VALUES (1, 'paid');\n";
+        std::fs::write(&path, row.repeat(5 * 1024 * 1024 / row.len())).unwrap();
+        let read = to_edit(&path);
+        assert!(!read.truncated && read.content.len() as u64 == read.size && read.size > MAX_TEXT);
+        // Everybody else still gets the start only.
+        assert!(read_text_confined_in(&path, &roots).unwrap().truncated);
+        save_text_confined_in(&path, &format!("{}-- end\n", read.content), Some(read.mtime_ms), None, &roots).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), read.size + 7);
+
+        let huge = workspace.path().join("huge.log");
+        std::fs::write(&huge, "a".repeat(9000)).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&huge).unwrap().set_len(MAX_EDIT + 1).unwrap();
+        let read = to_edit(&huge);
+        assert!(read.truncated && read.content.len() as u64 == MAX_TEXT);
+        let err = save_text_confined_in(&huge, "small", None, None, &roots).unwrap_err().to_string();
+        assert!(err.contains("too large"), "{err}");
+        assert_eq!(std::fs::metadata(&huge).unwrap().len(), MAX_EDIT + 1);
+    }
+
+    #[test]
     fn hits_carry_every_match_and_its_preview() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
@@ -2697,5 +3179,284 @@ mod tree_tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn workspace_roots_cache_reuses_arc_and_invalidates_immediately_on_store_changes() {
+        use crate::store::index::{SessionEntry, SessionKind};
+        use std::collections::BTreeMap;
+
+        let _home = crate::store::temp_home();
+        let rebuilds = || TEST_WORKSPACE_ROOTS_REBUILDS.with(std::cell::Cell::get);
+
+        let container = tempfile::tempdir().unwrap();
+        // Same-length directory names verify atomic same-size replacement invalidates too.
+        let proj_a = container.path().join("proj-aaa");
+        let proj_b = container.path().join("proj-bbb");
+        let wt_dir = container.path().join("wt-001");
+        let outside = container.path().join("outside");
+        for d in [&proj_a, &proj_b, &wt_dir, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let file_a = proj_a.join("a.txt");
+        let file_b = proj_b.join("b.txt");
+        let file_wt = wt_dir.join("wt.txt");
+        let file_out = outside.join("secret.txt");
+        std::fs::write(&file_a, "alpha").unwrap();
+        std::fs::write(&file_b, "beta").unwrap();
+        std::fs::write(&file_wt, "worktree").unwrap();
+        std::fs::write(&file_out, "outside").unwrap();
+
+        // Warm cache on an empty store; subsequent reads reuse the exact same Arc with 0 rebuilds.
+        let r0 = rebuilds();
+        let first = allowed_read_roots();
+        assert_eq!(rebuilds(), r0 + 1);
+        let second = allowed_read_roots();
+        assert_eq!(rebuilds(), r0 + 1, "cache hit must not rebuild roots");
+        assert!(Arc::ptr_eq(&first, &second), "cache hit must share Arc without cloning");
+
+        // Outside and unregistered directories are strictly rejected.
+        assert!(read_text_confined(&file_out, false).is_err());
+        assert!(read_text_confined(&file_a, false).is_err());
+        assert!(write_text_confined(&proj_a.join("new.txt"), "x", None, None).is_err());
+        assert!(search_confined(&proj_a, "a", 10, false).is_err());
+        assert!(stat_mtime_confined(&file_a, false).is_none());
+
+        // Adding a project immediately invalidates the cache and grants confined access.
+        let added_a = crate::store::projects::add(proj_a.to_str().unwrap()).unwrap();
+        let r_after_add = rebuilds();
+        assert_eq!(read_text_confined(&file_a, false).unwrap().content, "alpha");
+        assert_eq!(rebuilds(), r_after_add + 1);
+        assert!(write_text_confined(&proj_a.join("written.txt"), "ok", None, None).is_ok());
+        assert!(search_confined(&proj_a, "a.txt", 10, false).is_ok());
+        assert!(stat_mtime_confined(&file_a, false).is_some());
+        assert!(list_dir_confined(&proj_a, "").is_ok());
+        assert_eq!(rebuilds(), r_after_add + 1, "repeated confined calls must hit the cache");
+        assert!(read_text_confined(&file_out, false).is_err());
+
+        // Removing the project immediately revokes all confined access.
+        crate::store::projects::remove(&added_a.path).unwrap();
+        assert!(read_text_confined(&file_a, false).is_err());
+        assert!(write_text_confined(&proj_a.join("after_remove.txt"), "no", None, None).is_err());
+        assert!(create_text_confined(&proj_a.join("after_remove_create.txt"), "no", None).is_err());
+        assert!(search_confined(&proj_a, "a.txt", 10, false).is_err());
+        assert!(stat_mtime_confined(&file_a, false).is_none());
+        assert!(list_dir_confined(&proj_a, "").is_err());
+
+        // Rapid same-length atomic replacement of projects.json immediately swaps roots.
+        let projects_path = crate::store::root().unwrap().join("projects.json");
+        let canon_a = proj_a.canonical().unwrap();
+        let canon_b = proj_b.canonical().unwrap();
+        crate::store::write_json(
+            &projects_path,
+            &serde_json::json!({ "projects": [{ "path": canon_a.to_string_lossy(), "name": "proj-aaa", "kind": "folder" }] }),
+        )
+        .unwrap();
+        assert_eq!(read_text_confined(&file_a, false).unwrap().content, "alpha");
+        assert!(read_text_confined(&file_b, false).is_err());
+
+        crate::store::write_json(
+            &projects_path,
+            &serde_json::json!({ "projects": [{ "path": canon_b.to_string_lossy(), "name": "proj-bbb", "kind": "folder" }] }),
+        )
+        .unwrap();
+        assert!(read_text_confined(&file_a, false).is_err());
+        assert_eq!(read_text_confined(&file_b, false).unwrap().content, "beta");
+
+        // Deleting projects.json externally immediately revokes access.
+        std::fs::remove_file(&projects_path).unwrap();
+        assert!(read_text_confined(&file_b, false).is_err());
+
+        // Adding and removing a session worktree immediately updates confined roots.
+        let session = SessionEntry {
+            auto_pr: Default::default(),
+            id: "sess-1".into(),
+            kind: SessionKind::Project,
+            project_path: canon_a.to_string_lossy().into_owned(),
+            cwd: wt_dir.canonical().unwrap().to_string_lossy().into_owned(),
+            worktree_name: Some("wt-001".into()),
+            branch: None,
+            base_ref: None,
+            worktree_base: None,
+            worktree_removed: false,
+            removed_workspace: None,
+            issue: None,
+            issue_work: Default::default(),
+            automation: None,
+            title: "t".into(),
+            created: "2026-06-01T00:00:00.000Z".into(),
+            modified: "2026-06-01T00:00:00.000Z".into(),
+            archived: false,
+            archive: Default::default(),
+            pinned: false,
+            manual_status: None,
+            set_aside: None,
+            tabs: vec![],
+            active_tab: None,
+            link: None,
+            parent: None,
+            unknown: BTreeMap::new(),
+        };
+        crate::store::index::save(&[session]).unwrap();
+        assert_eq!(read_text_confined(&file_wt, false).unwrap().content, "worktree");
+        assert!(write_text_confined(&wt_dir.join("wt_new.txt"), "ok", None, None).is_ok());
+
+        crate::store::index::update(|sessions| {
+            sessions.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert!(read_text_confined(&file_wt, false).is_err());
+        assert!(write_text_confined(&wt_dir.join("wt_after.txt"), "no", None, None).is_err());
+
+        // Creating Chats and attachments after warmup invalidates cache immediately;
+        // attachments is read-only (in allowed_read_roots, not registered_workspace_roots).
+        let store_root = crate::store::root().unwrap();
+        let chats_dir = store_root.join("Chats");
+        std::fs::create_dir_all(&chats_dir).unwrap();
+        let chat_file = chats_dir.join("note.md");
+        std::fs::write(&chat_file, "chat").unwrap();
+        assert_eq!(read_text_confined(&chat_file, false).unwrap().content, "chat");
+        assert!(write_text_confined(&chats_dir.join("chat_w.md"), "ok", None, None).is_ok());
+
+        let att_dir = store_root.join("attachments/s1");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        let att_file = att_dir.join("clip.txt");
+        std::fs::write(&att_file, "attached").unwrap();
+        assert_eq!(read_text_confined(&att_file, false).unwrap().content, "attached");
+        assert!(
+            write_text_confined(&att_dir.join("evil.txt"), "no", None, None).is_err(),
+            "attachments must remain read-only"
+        );
+        std::fs::remove_dir_all(store_root.join("attachments")).unwrap();
+        assert!(read_text_confined(&att_file, false).is_err());
+    }
+
+    #[test]
+    fn workspace_roots_deduplicates_aliases_handles_missing_dangling_and_isolates_store_homes() {
+        use crate::store::index::{SessionEntry, SessionKind};
+        use std::collections::BTreeMap;
+
+        let _home = crate::store::temp_home();
+        let container = tempfile::tempdir().unwrap();
+        let real_proj = container.path().join("real-proj");
+        std::fs::create_dir_all(&real_proj).unwrap();
+        let canon_proj = real_proj.canonical().unwrap();
+        let missing_dir = container.path().join("does-not-exist");
+
+        let added = crate::store::projects::add(real_proj.to_str().unwrap()).unwrap();
+        assert_eq!(added.path, canon_proj.to_string_lossy());
+
+        #[cfg(unix)]
+        let (alias_cwd, dangling_cwd) = {
+            let link_to_proj = container.path().join("proj-symlink");
+            std::os::unix::fs::symlink(&real_proj, &link_to_proj).unwrap();
+
+            let dangling = container.path().join("dangling-symlink");
+            std::os::unix::fs::symlink(container.path().join("gone-target"), &dangling).unwrap();
+            (
+                link_to_proj.to_string_lossy().into_owned(),
+                dangling.to_string_lossy().into_owned(),
+            )
+        };
+        #[cfg(not(unix))]
+        let (alias_cwd, dangling_cwd) = (
+            canon_proj.to_string_lossy().into_owned(),
+            missing_dir.to_string_lossy().into_owned(),
+        );
+
+        let make_s = |id: &str, cwd: &str| SessionEntry {
+            auto_pr: Default::default(),
+            id: id.into(),
+            kind: SessionKind::Project,
+            project_path: canon_proj.to_string_lossy().into_owned(),
+            cwd: cwd.into(),
+            worktree_name: None,
+            branch: None,
+            base_ref: None,
+            worktree_base: None,
+            worktree_removed: false,
+            removed_workspace: None,
+            issue: None,
+            issue_work: Default::default(),
+            automation: None,
+            title: "t".into(),
+            created: "2026-06-01T00:00:00.000Z".into(),
+            modified: "2026-06-01T00:00:00.000Z".into(),
+            archived: false,
+            archive: Default::default(),
+            pinned: false,
+            manual_status: None,
+            set_aside: None,
+            tabs: vec![],
+            active_tab: None,
+            link: None,
+            parent: None,
+            unknown: BTreeMap::new(),
+        };
+
+        crate::store::index::save(&[
+            make_s("s1", &alias_cwd),
+            make_s("s2", &canon_proj.to_string_lossy()),
+            make_s("s3", &missing_dir.to_string_lossy()),
+            make_s("s4", &dangling_cwd),
+            make_s("s5", ""),
+        ])
+        .unwrap();
+
+        let roots = registered_workspace_roots();
+        assert_eq!(
+            roots.iter().filter(|r| **r == canon_proj).count(),
+            1,
+            "canonical aliases must be deduplicated"
+        );
+        assert!(roots.iter().all(|r| r.exists()), "missing and dangling roots must be omitted");
+
+        // Switching TERMINALX_HOME must never leak cached roots from the previous home.
+        let prev_home = std::env::var_os("TERMINALX_HOME");
+        let second_home = tempfile::tempdir().unwrap();
+        std::env::set_var("TERMINALX_HOME", second_home.path());
+        let file_in_first_home_proj = real_proj.join("probe.txt");
+        std::fs::write(&file_in_first_home_proj, "probe").unwrap();
+        let second_roots = registered_workspace_roots();
+        assert!(
+            !second_roots.contains(&canon_proj),
+            "roots from previous TERMINALX_HOME must not leak into a new store home"
+        );
+        assert!(read_text_confined(&file_in_first_home_proj, false).is_err());
+
+        // Restore the first home and verify concurrent readers stay consistent with mid-flight updates.
+        if let Some(prev) = prev_home {
+            std::env::set_var("TERMINALX_HOME", prev);
+        }
+        assert!(read_text_confined(&file_in_first_home_proj, false).is_ok());
+
+        let other_proj = container.path().join("other-proj");
+        std::fs::create_dir_all(&other_proj).unwrap();
+        let other_file = other_proj.join("data.txt");
+        std::fs::write(&other_file, "ok").unwrap();
+        let other_str = other_proj.to_string_lossy().to_string();
+
+        std::thread::scope(|s| {
+            let reader_file = file_in_first_home_proj.clone();
+            for _ in 0..4 {
+                let f = reader_file.clone();
+                s.spawn(move || {
+                    for _ in 0..30 {
+                        assert!(read_text_confined(&f, false).is_ok());
+                    }
+                });
+            }
+            let writer_path = other_str.clone();
+            s.spawn(move || {
+                for _ in 0..5 {
+                    let added = crate::store::projects::add(&writer_path).unwrap();
+                    crate::store::projects::remove(&added.path).unwrap();
+                }
+            });
+        });
+
+        // After writer removes `other_proj`, cache must not retain stale access to it.
+        assert!(read_text_confined(&other_file, false).is_err());
     }
 }

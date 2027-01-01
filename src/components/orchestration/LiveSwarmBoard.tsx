@@ -325,6 +325,9 @@ export function LiveSwarmBoard({
     killWorker,
     markRead,
     refresh,
+    loadEarlier,
+    loadingEarlier,
+    earlierError,
   } = useLiveSwarmBoard(activeViewSwarmId, currentHandle, remoteOptions);
 
   const hasSnapshot = Boolean(snapshot);
@@ -410,11 +413,11 @@ export function LiveSwarmBoard({
         {showLocalOnlyHint ? (
           <Blank title="Teams start on this computer">
             Start one in a session on this computer. Its agents can still work on a cloud machine, with{" "}
-            <code className="whitespace-nowrap font-mono text-xs text-foreground">--target cloud-vm:&lt;name&gt;</code>.
+            <code className="whitespace-nowrap font-mono text-code text-foreground">--target cloud-vm:&lt;name&gt;</code>.
           </Blank>
         ) : (
           <Blank title="No team at work">
-            Write <code className="whitespace-nowrap font-mono text-xs text-foreground">/swarm &lt;goal&gt;</code> in the chat, and the main agent splits the goal between agents. What they do shows up here.
+            Write <code className="whitespace-nowrap font-mono text-code text-foreground">/swarm &lt;goal&gt;</code> in the chat, and the main agent splits the goal between agents. What they do shows up here.
           </Blank>
         )}
       </div>
@@ -423,7 +426,7 @@ export function LiveSwarmBoard({
 
   if ((resolving || loading || probingRemoteSwarm) && !state) {
     return (
-      <div data-testid="live-swarm-loading" className={cn("flex h-full items-center justify-center gap-2.5 p-8 text-xs text-muted-foreground", className)}>
+      <div data-testid="live-swarm-loading" className={cn("flex h-full items-center justify-center gap-2.5 p-8 text-support text-muted-foreground", className)}>
         <StatusPinwheel state="working" decorative />
         <span>Reading what the team does…</span>
       </div>
@@ -502,6 +505,9 @@ export function LiveSwarmBoard({
       onSelectRun={handleSelectRun}
       onSendMessage={isInspectingSuperseded ? undefined : handleSendMessage}
       onMarkRead={isInspectingSuperseded ? undefined : markRead}
+      onLoadEarlier={loadEarlier}
+      loadingEarlier={loadingEarlier}
+      earlierError={earlierError}
       onSelectWorker={onSelectWorker}
       onOpenWorkerTab={onOpenWorkerTab}
       onAddWorker={isInspectingSuperseded ? undefined : handleAddWorker}

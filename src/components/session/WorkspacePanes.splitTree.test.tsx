@@ -422,4 +422,28 @@ describe("WorkspacePanes SplitPaneTree integration", () => {
 
     expect(screen.getByTestId("mock-tab-view-tab-chat-2").getAttribute("data-mounted-for")).toBe("tab-chat-2");
   });
+
+  it("says so when a preview or a cloud terminal cannot be opened in a split", async () => {
+    const { getErrorToasts, dismissError } = await import("@/lib/errorToasts");
+    const { openBrowserPage } = await import("@/lib/browser");
+    vi.mocked(openBrowserPage).mockRejectedValueOnce(new Error("the page process ended"));
+    const { session, layout } = makeSessionAndLayout();
+    const props = { session, selected: { kind: "agent" as const, id: "tab-chat-1" }, strip: true, layout, selectionRequested: false, continuationOpen: false };
+    const said = () => getErrorToasts().map(({ action, cause }) => [action, cause]);
+    const view = render(<WorkspacePanes {...props} />);
+    act(() => { openWorkspaceSplitPane(layout.row.workspace, { initialKind: "chat", direction: "horizontal", newKind: "preview" }); });
+    await act(async () => { fireEvent.click(screen.getByText("Open preview")); });
+    expect(said()).toContainEqual(["Couldn't open the preview", "the page process ended"]);
+    view.unmount();
+    resetWorkspaceSplitTreesForTest();
+    const openTerminal = vi.fn().mockRejectedValue(new Error("the workspace did not wake up"));
+    const remote = { cloud: { connected: true, canWakeForTerminal: false, backend: {}, terminals: [], openTerminal } } as unknown as Parameters<typeof WorkspacePanes>[0]["remote"];
+    // A row without a shell, or the split would show that one.
+    const bare = { ...layout, row: { ...layout.row, tabs: layout.row.tabs.filter((tab) => tab.kind !== "terminal") } };
+    render(<WorkspacePanes {...props} layout={bare} remote={remote} />);
+    act(() => { openWorkspaceSplitPane(layout.row.workspace, { initialKind: "chat", direction: "horizontal", newKind: "terminal" }); });
+    await act(async () => { fireEvent.click(screen.getByText("Open shell terminal")); });
+    expect(said()).toContainEqual(["Couldn't open a terminal", "the workspace did not wake up"]);
+    for (const toast of getErrorToasts()) dismissError(toast.id);
+  });
 });

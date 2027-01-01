@@ -126,7 +126,7 @@ export function McpServerBadge({
       data-testid={`mcp-server-badge-${name.toLowerCase()}`}
       data-known={info.known ? "true" : "false"}
       className={cn(
-        "tx-quiet inline-flex size-5 shrink-0 items-center justify-center rounded font-mono text-3xs font-semibold leading-none tracking-tight select-none",
+        "tx-quiet inline-flex size-5 shrink-0 items-center justify-center rounded font-mono text-support font-semibold leading-none tracking-tight select-none",
         info.toneClass,
         className,
       )}

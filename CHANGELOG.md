@@ -1,5 +1,34 @@
 # TerminalX changelog
 
+## 0.2.93
+
+- Attention UX & Dynamic Island: cleared stale **Needs you** tags, improved cross-device attention UX, and added scrolling and scroller hit refinements for the Dynamic Island (#2290).
+- Bots & worktree hygiene: fixed bot chat composer options and narrow-window bot UI layout, hardened bot harness enforcement, accessibility, and list performance (#2291), and added automatic cleanup of stale no-PR, automation, and swarm worktrees with hardened safety guards (#2292).
+- Windows process & test safety: ensured Windows ends only TerminalX-owned agents and helpers (never by PID alone), kept terminal PID tracking alive until child processes exit (#2287), and gated a Unix-only `session_follow_tests` test on `cfg(unix)` so Windows builds stay green (#2295).
+- Build, release & runtime pipeline: optimized and hardened the Cargo release profile, release orchestrator, secret scanner, runtime signing/distribution, CI selectors, native build stamps, and native `--skip-tests` support (#2293).
+- Mobile release: bumped mobile to `0.1.27` (build `31`), aligned across Android APK and iOS TestFlight.
+
+## 0.2.92
+
+- Computer-use engine & performance: added the SkyCUA real-time dual-path engine with fast `captureFrame` and `executeBatch` (#2285); batched macOS Accessibility IPC, top-down redaction, and GPU-scaled ScreenCaptureKit capture (#2281); eliminated Rust bridge mutex blocking, cold-start stalls, and sanitizer overhead (#2284); accelerated Linux and Windows computer-use providers with a persistent NDJSON worker and O(1) caches (#2283); eliminated UI polling and Docker CLI storms (#2282); and fixed computer-use Clippy lints (#2288).
+- Front desk, typography & polish: unified front-desk session, merge, and notification handling across Home, Overview, Dynamic Island, and phone, refined typography roles, gutters, spacing, and the shared TerminalX mark across Home, phone, and menu bar, and kept controls usable at larger text sizes (#2279).
+- Crash recovery, save safety & automations: hardened file saves, Git recovery, damaged session-list recovery, unsaved-editor guards, full-disk message handling, and notification/update flows (#2239), and fixed failing and disappearing build automations with manual precheck history, repeat guards, and isolated mobile polling (#2280).
+- Mobile release: bumped mobile to `0.1.26` (build `30`), aligned across Android APK and iOS TestFlight.
+
+## 0.2.91
+
+- Dynamic Island & Live Activities: added a macOS session island beside the notch and unified iOS Live Activities to display active sessions with direct controls (#2276).
+- Long chats, teams & session reliability: kept long sessions and teams consistent across disk-full errors, slow links, and newer tails (#2251), unified front-desk session state and phone responsiveness (#2245), auto-loaded older chat messages when scrolling up (#2248), resumed waiting messages after usage-limit resets with inline notice actions and set-aside chats (#2225), and added SSH host disconnect diagnostics and eval checks (#2263).
+- Performance & startup speed: split heavy non-boot modules out of the desktop cold-boot bundle (#2264); accelerated streaming text, chat search, event prepending, session store deltas, sidebar folding, CommandPalette indexing, Myers word diffs, and thread-routed Codex dispatch (#2240, #2241, #2242, #2243, #2261, #2266, #2269); cached checkpoints, automations, issue pipelines, workspace ports, worktree lookups, PR associations, and per-day transcript costs (#2244, #2246, #2247, #2252, #2253, #2254, #2259, #2262, #2267, #2268, #2270, #2273, #2274, #2277); and pipelined remote RPCs, bounded tail reads, and remote git watchers (#2250, #2256, #2257, #2258, #2271).
+- Mobile & release security: shared phone sync caches across reconnects (#2249), sped up mobile streaming chat and terminal replay (#2265), sharded AsyncStorage offline caches and virtualized CheckLogTab (#2272), required verified release APK signing before publication (#2260), updated `ws` to 8.23.4 (#2255), improved CI speed (#2275), and bumped mobile to `0.1.25` (build `29`), aligned across Android APK and iOS TestFlight.
+
+## 0.2.90
+
+- Software factory & cloud delegation: added software factory upgrades across desktop, headless runtime, and mobile (#2228), supported Codex Cloud and Claude Cloud chat delegation across local, Cloud VM, and SSH hosts (#2230), and connected ChatGPT, Claude, Grok Bot, and Cursor from one dialog while keeping full-control MCP servers scoped to external apps (#2221, #2227).
+- Bots, swarms & command guards: hardened shell command and bot credential guards to parse folder changes, redirections, calculations, case patterns, brace expansions, and handed-on commands across shells (#2229, #2236); fixed stuck bot progress, Done Means layout, narrow bot pages, and Windows bot launches (#2216, #2217, #2223, #2237); and chunked remote swarm wakes under the 48 KB relay limit while letting Auto target Windows computers and notifying parent agents when restarts cut off workers (#2218, #2224, #2233).
+- Sessions, runtime & UI polish: fixed unread state on closed sessions, remote new-session composers, locked Keychain reads, and remote root permission handling (#2214, #2220, #2231, #2237); restored chat timestamps, model shortcuts, and the usage status bar (#2219); delivered runtime performance improvements (#2222); and removed unnecessary UI borders while keeping Machines names readable in narrow windows (#2232, #2234, #2235).
+- Mobile release: enabled switching Autopilot on from the phone merge sheet (#2215), fixed dark-mode phone status bar and header clock visibility (#2234, #2235), and bumped mobile to `0.1.24` (build `28`), aligned across Android APK and iOS TestFlight.
+
 ## 0.2.89
 
 - Unified desktop & mobile redesign: redesigned every desktop and phone screen around one page system, restoring keyboard and mobile accessibility, empty-org automation refresh, copy toasts, Escape dismissal, frozen merge confirmations, narrow sidebar footers, and consistent corner notices (#2190, #2194, #2195, #2198, #2199, #2202, #2207).

@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Alert, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -52,9 +53,9 @@ const styles = StyleSheet.create({
   block: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 11, paddingTop: 9, paddingBottom: 9, gap: 4 },
   head: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
   headText: { flex: 1, gap: 2 },
-  author: { fontSize: 12, lineHeight: 16 },
+  author: { ...typography.support },
   mono: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 13, lineHeight: 18 },
   copy: { paddingTop: 1 },
   more: { borderTopWidth: StyleSheet.hairlineWidth, marginTop: 4, paddingTop: 7, minHeight: 32, justifyContent: "center" },
-  moreText: { fontSize: 13 },
+  moreText: { ...typography.body },
 });

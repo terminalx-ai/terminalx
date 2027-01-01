@@ -343,28 +343,48 @@ fn repeated_results_fold_into_one_record_and_the_pending_run_is_removed() {
     let mut events_seen = host.0.subscribe();
     let automation = saved(project.path(), Some("true"), 30, "2099-01-01T00:00:00Z");
     for _ in 0..3 {
-        run_now(&host, &automation.id).unwrap();
-        settle();
+        let mut run = pending(&automation, AutomationTrigger::Scheduled);
+        assert!(gate(&host, &automation, &mut run, automation.prompt.clone()).unwrap().is_none());
     }
     let run = only_run(&automation);
     assert_eq!((run.status, run.repeat_count), (AutomationRunStatus::SkippedPrecheck, 3));
     assert!(run.last_repeat_at.is_some());
     assert_eq!(events(&mut events_seen, "automation_run_removed").len(), 2);
 
-    // A failure is a record of its own; the same failure again folds into it.
+    // A failure is a record of its own; the same scheduled failure again folds into it.
+    let mut failing = automation.clone();
+    failing.precheck = Some(AutomationPrecheck { command: "exit 2".into(), timeout_seconds: 30 });
     automation_store::update(&automation.id, |value| {
-        value.precheck = Some(AutomationPrecheck { command: "exit 2".into(), timeout_seconds: 30 });
+        value.precheck = failing.precheck.clone();
         Ok(())
     })
     .unwrap();
     for _ in 0..2 {
-        run_now(&host, &automation.id).unwrap();
-        settle();
+        let mut run = pending(&failing, AutomationTrigger::Scheduled);
+        assert!(gate(&host, &failing, &mut run, failing.prompt.clone()).unwrap().is_none());
     }
     let all = runs(&automation);
     assert_eq!(all.len(), 2);
     assert_eq!((all[0].status, all[0].repeat_count), (AutomationRunStatus::Failed, 2));
     assert_eq!(all[1].repeat_count, 3);
+}
+
+fn manual_run_now_keeps_distinct_records_for_repeated_precheck_outcomes() {
+    let _home = crate::store::temp_home();
+    let project = tempfile::tempdir().unwrap();
+    let host = host();
+    let mut events_seen = host.0.subscribe();
+    let automation = saved(project.path(), Some("echo 'merge conflict' >&2; exit 1"), 30, "2099-01-01T00:00:00Z");
+    for expected_number in 1..=3 {
+        let started = run_now(&host, &automation.id).unwrap();
+        assert_eq!(started.run_number, expected_number);
+        settle();
+    }
+    let all = runs(&automation);
+    assert_eq!(all.len(), 3, "each manual Run now must keep its own history record");
+    assert_eq!(all.iter().map(|run| run.run_number).collect::<Vec<_>>(), vec![3, 2, 1]);
+    assert!(all.iter().all(|run| run.status == AutomationRunStatus::Failed && run.repeat_count == 1));
+    assert!(events(&mut events_seen, "automation_run_removed").is_empty(), "manual runs must never be removed after starting");
 }
 
 fn output_goes_ahead_with_the_output_in_the_prompt() {
@@ -755,6 +775,7 @@ fn automation_precheck_batch_2() {
 #[test]
 fn automation_precheck_batch_3() {
     repeated_results_fold_into_one_record_and_the_pending_run_is_removed();
+    manual_run_now_keeps_distinct_records_for_repeated_precheck_outcomes();
     output_goes_ahead_with_the_output_in_the_prompt();
     an_automation_without_a_check_is_untouched();
     a_missing_agent_is_reported_without_running_the_check();

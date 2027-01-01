@@ -83,33 +83,33 @@ export function RemoveMachineDialog({ machine, onClose, onRemoved }: { machine: 
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent width="max-w-[440px]" data-testid="remove-machine">
         <DialogHeader>
-          <DialogTitle className="pe-8 text-base font-semibold break-words">Remove {machine.name}?</DialogTitle>
-          <DialogDescription className="grid gap-2 text-xs text-muted-foreground">
+          <DialogTitle className="pe-8 text-heading font-semibold break-words">Remove {machine.name}?</DialogTitle>
+          <DialogDescription className="grid gap-2 text-support text-muted-foreground">
             <span>It leaves your list, and {thisComputer} can no longer reach it. Pair it again to bring it back.</span>
             <span>Its sessions stay there and keep running. {phonesToo && mine.length > 0 ? `Only the ${mine.length === 1 ? "phone" : "phones"} below ${mine.length === 1 ? "is" : "are"} removed there.` : "Nothing on it is changed or deleted."}</span>
           </DialogDescription>
         </DialogHeader>
         {mine.length > 0 && (
-          <div className="grid gap-2 text-xs text-muted-foreground" data-testid="remove-machine-phones">
+          <div className="grid gap-2 text-support text-muted-foreground" data-testid="remove-machine-phones">
             <p>
               You let {mine.length === 1 ? "a phone" : `${mine.length} phones`} in to {machine.name} from here: {mine.map((phone) => phone.label).join(", ")}. {mine.length === 1 ? "It stays" : "They stay"} unless you remove {mine.length === 1 ? "it" : "them"} too.
             </p>
-            <Checkbox label="Remove its phones too" checked={phonesToo} disabled={busy} onChange={setPhonesToo} className="text-xs text-foreground">
+            <Checkbox label="Remove its phones too" checked={phonesToo} disabled={busy} onChange={setPhonesToo} className="text-body text-foreground">
               {mine.length === 1 ? "Remove this phone too" : "Remove these phones too"}
             </Checkbox>
           </div>
         )}
         {unknown.length > 0 && (
-          <p className="mt-3 text-xs text-muted-foreground" data-testid="remove-machine-unknown-phones">
+          <p className="mt-3 text-support text-muted-foreground" data-testid="remove-machine-unknown-phones">
             Not known where {unknown.length === 1 ? "it was" : "they were"} let in from: {unknown.map((phone) => phone.label).join(", ")}. {unknown.length === 1 ? "It stays." : "They stay."}
           </p>
         )}
         {outOfReach && (
-          <p className="mt-3 text-xs text-muted-foreground" data-testid="remove-machine-phones-unreachable">
+          <p className="mt-3 text-support text-muted-foreground" data-testid="remove-machine-phones-unreachable">
             {machine.name} cannot be asked about its phones now. Any phone you let in to it stays. To remove one later, run <code className="font-mono">~/.terminalx/current/terminalx-serve devices</code> on {machine.name}.
           </p>
         )}
-        {error && <p role="alert" className="mt-3 text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="mt-3 text-body text-destructive">{error}</p>}
         <DialogFooter>
           <Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button variant="danger" busy={busy} onClick={() => void remove()}>Remove</Button>

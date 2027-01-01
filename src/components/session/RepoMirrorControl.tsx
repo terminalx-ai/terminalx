@@ -75,14 +75,14 @@ export function useRepoMirror(session: SessionEntry): RepoMirror {
               : "Copy this workspace’s committed changes, edits and new files into the repository root, then keep them in sync every few seconds. The root must be clean. Ignored files are left alone."}
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-3 text-xs text-muted-foreground">
-          <Facts className="text-xs" facts={[
+        <div className="space-y-3 text-support text-muted-foreground">
+          <Facts className="text-body" facts={[
             { label: "From", value: <span className="break-all font-mono">{status?.source ?? session.cwd}</span> },
             { label: "Into", value: <span className="break-all font-mono">{status?.root ?? session.projectPath}</span> },
           ]} />
           {!on && <p>Edit in the workspace while mirroring. Changes go one way. Stop mirroring restores the root; closing this dialog keeps mirroring on. If TerminalX quits, reopen it and stop mirroring to restore the root.</p>}
         </div>
-        {(error || readError || status?.error) && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-xs text-destructive">{error || readError || status?.error}</p>}
+        {(error || readError || status?.error) && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-body text-destructive">{error || readError || status?.error}</p>}
         <DialogFooter>
           <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
           <Button disabled={busy || !status || (!on && !eligible)} onClick={() => void change()}>{busy ? "Working…" : on ? "Stop mirroring" : "Mirror into repo root"}</Button>

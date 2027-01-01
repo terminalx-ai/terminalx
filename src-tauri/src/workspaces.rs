@@ -83,18 +83,284 @@ fn unpushed(cwd: &Path, branch: Option<&str>) -> u32 {
         .unwrap_or(0)
 }
 
+/// Lightweight workspace identity: enough to match a selector, verify worktree
+/// ownership, or resolve a workspace path without running per-worktree git
+/// status, diffstat, rev-list, or landed checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceEntry {
+    pub path: String,
+    /// Folder name for worktrees; the project's own name for the root.
+    pub name: String,
+    pub is_main: bool,
+    /// Created by Raccoon (lives under the project's worktree folder).
+    pub managed: bool,
+}
+
+fn non_git_workspace(root: &Path) -> Workspace {
+    Workspace {
+        name: crate::store::projects::project_name(&root.to_string_lossy()),
+        path: root.to_string_lossy().into_owned(),
+        branch: None, head: None, is_main: true, managed: false,
+        uncommitted: 0, additions: 0, deletions: 0, branch_additions: 0, branch_deletions: 0, placeholder: false, unpushed: 0, ahead: 0, behind: 0,
+        state: crate::landed::State::Unknown,
+    }
+}
+
+fn has_git_env_override() -> bool {
+    std::env::var_os("GIT_DIR").is_some()
+        || std::env::var_os("GIT_WORK_TREE").is_some()
+        || std::env::var_os("GIT_COMMON_DIR").is_some()
+}
+
+/// Whether `root` has no `.git` entry in itself or any ancestor (and no git
+/// environment override), proving it is not inside any git repository without
+/// spawning `git`.
+fn definitely_not_git_repo(root: &Path) -> bool {
+    !has_git_env_override() && !root.ancestors().any(|dir| dir.join(".git").exists())
+}
+
+/// Whether `root` is a standard non-bare repository root with a `.git`
+/// directory on disk, so worktree paths can be resolved directly from
+/// `.git/worktrees/*/gitdir` without spawning `git`.
+fn is_standard_repo_root(root: &Path) -> bool {
+    if has_git_env_override() {
+        return false;
+    }
+    let dot_git = root.join(".git");
+    if !dot_git.is_dir() || !dot_git.join("HEAD").is_file() {
+        return false;
+    }
+    if let Ok(config) = std::fs::read_to_string(dot_git.join("config")) {
+        let mut in_core = false;
+        for line in config.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                in_core = trimmed.eq_ignore_ascii_case("[core]");
+            } else if in_core {
+                if let Some((key, value)) = trimmed.split_once('=') {
+                    if key.trim().eq_ignore_ascii_case("bare") && value.trim().eq_ignore_ascii_case("true") {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Parse a linked worktree's `.git` file (`gitdir: <path>`) and return its
+/// canonicalized admin directory path.
+fn read_gitfile_target(worktree: &Path) -> Option<PathBuf> {
+    let dot_git = worktree.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&dot_git).ok()?;
+    let line = raw.lines().next()?.trim_end_matches(['\r', '\n']);
+    let target = line.strip_prefix("gitdir:")?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let path = Path::new(target);
+    let resolved = if path.is_absolute() { path.to_path_buf() } else { worktree.join(path) };
+    crate::paths::canonicalize(&resolved).ok()
+}
+
+/// Read `<admin_dir>/gitdir` and return the linked worktree directory it points
+/// to, matching `git worktree list --porcelain`. Returns `None` for unusual
+/// layouts so callers fall back to `git`.
+fn worktree_path_from_admin_gitdir(admin_dir: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(admin_dir.join("gitdir")).ok()?;
+    let line = raw.trim_end_matches(['\r', '\n']);
+    if line.is_empty() {
+        return None;
+    }
+    let gitfile = Path::new(line);
+    let resolved = if gitfile.is_absolute() { gitfile.to_path_buf() } else { admin_dir.join(gitfile) };
+    if resolved.file_name() != Some(std::ffi::OsStr::new(".git")) {
+        return None;
+    }
+    resolved.parent().map(Path::to_path_buf)
+}
+
+fn make_entry(root: &Path, project_name: &str, managed_root: &Path, path: &Path) -> WorkspaceEntry {
+    let is_main = path == root;
+    let managed = path.parent().map(|parent| parent == managed_root).unwrap_or(false);
+    let name = if is_main {
+        project_name.to_string()
+    } else {
+        path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned())
+    };
+    WorkspaceEntry {
+        path: path.to_string_lossy().into_owned(),
+        name,
+        is_main,
+        managed,
+    }
+}
+
+/// Verify in O(1) whether `target` (already canonicalized and known to exist)
+/// is a registered linked worktree of standard repo root `root` by checking
+/// both directions of the gitdir link (`target/.git` -> `<root>/.git/worktrees/<id>`
+/// and `<id>/gitdir` -> `target/.git`).
+fn is_direct_linked_worktree(root: &Path, target: &Path) -> bool {
+    let Some(admin_dir) = read_gitfile_target(target) else {
+        return false;
+    };
+    let Ok(worktrees_dir) = crate::paths::canonicalize(root.join(".git").join("worktrees")) else {
+        return false;
+    };
+    if admin_dir.parent() != Some(worktrees_dir.as_path()) {
+        return false;
+    }
+    let Some(wt_path) = worktree_path_from_admin_gitdir(&admin_dir) else {
+        return false;
+    };
+    crate::paths::canonicalize(&wt_path).unwrap_or(wt_path) == target
+}
+
+/// Lightweight list of a project's workspaces without per-worktree git status,
+/// diffstat, rev-list, or landed checks. Reads `.git/worktrees/*/gitdir`
+/// directly on standard repository layouts and falls back to `git worktree list
+/// --porcelain` otherwise.
+pub fn list_entries(project: &Path) -> Result<Vec<WorkspaceEntry>> {
+    let root = PathBuf::from(crate::store::projects::canonical_directory(&project.to_string_lossy())?);
+    let project_name = crate::store::projects::project_name(&root.to_string_lossy());
+    if definitely_not_git_repo(&root) {
+        return Ok(vec![WorkspaceEntry {
+            path: root.to_string_lossy().into_owned(),
+            name: project_name,
+            is_main: true,
+            managed: false,
+        }]);
+    }
+    let managed_root = git::worktree_root(project);
+    let managed_root = crate::paths::canonicalize(&managed_root).unwrap_or(managed_root);
+    if is_standard_repo_root(&root) {
+        let mut out = vec![make_entry(&root, &project_name, &managed_root, &root)];
+        let worktrees_dir = root.join(".git").join("worktrees");
+        let mut fallback = false;
+        if worktrees_dir.is_dir() {
+            match std::fs::read_dir(&worktrees_dir) {
+                Ok(read_dir) => {
+                    for entry in read_dir {
+                        let Ok(entry) = entry else {
+                            fallback = true;
+                            break;
+                        };
+                        let admin_dir = entry.path();
+                        if !admin_dir.is_dir() {
+                            continue;
+                        }
+                        let Some(wt_path) = worktree_path_from_admin_gitdir(&admin_dir) else {
+                            fallback = true;
+                            break;
+                        };
+                        let p = crate::paths::canonicalize(&wt_path).unwrap_or(wt_path);
+                        if p.exists() && p != root {
+                            out.push(make_entry(&root, &project_name, &managed_root, &p));
+                        }
+                    }
+                }
+                Err(_) => fallback = true,
+            }
+        }
+        if !fallback {
+            out.sort_by_key(|w| (!w.is_main, !w.managed));
+            return Ok(out);
+        }
+    }
+    if !git::is_repo(&root) {
+        return Ok(vec![WorkspaceEntry {
+            path: root.to_string_lossy().into_owned(),
+            name: project_name,
+            is_main: true,
+            managed: false,
+        }]);
+    }
+    let entries = git::list_worktrees_detailed(project)?;
+    let mut out: Vec<WorkspaceEntry> = entries
+        .into_iter()
+        .filter_map(|entry| {
+            let p = PathBuf::from(&entry.path);
+            let p = crate::paths::canonicalize(&p).unwrap_or(p);
+            p.exists().then(|| make_entry(&root, &project_name, &managed_root, &p))
+        })
+        .collect();
+    out.sort_by_key(|w| (!w.is_main, !w.managed));
+    Ok(out)
+}
+
+/// Resolve a single workspace of `project` by path in O(1) without scanning
+/// sibling worktrees on standard repository layouts. Returns `Ok(None)` when
+/// `path` does not exist or is not registered with `project`.
+pub fn find_entry_by_path(project: &Path, path: &Path) -> Result<Option<WorkspaceEntry>> {
+    let root = PathBuf::from(crate::store::projects::canonical_directory(&project.to_string_lossy())?);
+    let target = crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !target.exists() {
+        return Ok(None);
+    }
+    let project_name = crate::store::projects::project_name(&root.to_string_lossy());
+    if definitely_not_git_repo(&root) {
+        return Ok((target == root).then(|| WorkspaceEntry {
+            path: root.to_string_lossy().into_owned(),
+            name: project_name,
+            is_main: true,
+            managed: false,
+        }));
+    }
+    if is_standard_repo_root(&root) && (target == root || is_direct_linked_worktree(&root, &target)) {
+        let managed_root = git::worktree_root(project);
+        let managed_root = crate::paths::canonicalize(&managed_root).unwrap_or(managed_root);
+        return Ok(Some(make_entry(&root, &project_name, &managed_root, &target)));
+    }
+    Ok(list_entries(project)?.into_iter().find(|entry| Path::new(&entry.path) == target))
+}
+
+/// Whether `path` is an existing, non-main worktree registered with `project`.
+pub fn is_removable_worktree(project: &Path, path: &Path) -> Result<bool> {
+    Ok(find_entry_by_path(project, path)?.is_some_and(|entry| !entry.is_main))
+}
+
+/// Inspect a single workspace of `project` by path, producing the exact same
+/// `Workspace` fields as [`list`] without inspecting any sibling worktrees.
+pub fn find_by_path(project: &Path, path: &Path) -> Result<Option<Workspace>> {
+    let root = PathBuf::from(crate::store::projects::canonical_directory(&project.to_string_lossy())?);
+    let target = crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !target.exists() {
+        return Ok(None);
+    }
+    if definitely_not_git_repo(&root) {
+        return Ok((target == root).then(|| non_git_workspace(&root)));
+    }
+    let managed_root = git::worktree_root(project);
+    let managed_root = crate::paths::canonicalize(&managed_root).unwrap_or(managed_root);
+    let single = if is_standard_repo_root(&root) && (target == root || is_direct_linked_worktree(&root, &target)) {
+        git::WorktreeEntry { path: target.to_string_lossy().into_owned(), head: None, branch: None }
+    } else {
+        if !git::is_repo(&root) {
+            return Ok((target == root).then(|| non_git_workspace(&root)));
+        }
+        let Some(entry) = git::list_worktrees_detailed(project)?
+            .into_iter()
+            .find(|entry| {
+                let p = PathBuf::from(&entry.path);
+                crate::paths::canonicalize(&p).unwrap_or(p) == target
+            })
+        else {
+            return Ok(None);
+        };
+        entry
+    };
+    Ok(inspect_all(&root, &managed_root, &[single])?.into_iter().next())
+}
+
 /// The project root plus every worktree, root first, Raccoon's own after,
 /// then the rest in git's order.
 pub fn list(project: &Path) -> Result<Vec<Workspace>> {
     let root = PathBuf::from(crate::store::projects::canonical_directory(&project.to_string_lossy())?);
     if !git::is_repo(&root) {
-        return Ok(vec![Workspace {
-            name: crate::store::projects::project_name(&root.to_string_lossy()),
-            path: root.to_string_lossy().into_owned(),
-            branch: None, head: None, is_main: true, managed: false,
-            uncommitted: 0, additions: 0, deletions: 0, branch_additions: 0, branch_deletions: 0, placeholder: false, unpushed: 0, ahead: 0, behind: 0,
-            state: crate::landed::State::Unknown,
-        }]);
+        return Ok(vec![non_git_workspace(&root)]);
     }
     let managed_root = git::worktree_root(project);
     let managed_root = crate::paths::canonicalize(&managed_root).unwrap_or(managed_root);
@@ -356,6 +622,43 @@ pub struct DeleteOptions<'a> {
     pub verified_head: Option<&'a str>,
 }
 
+/// How long a program is given to leave a workspace before it is not removed.
+/// Git commands of this app's own work in one for a moment at a time.
+#[cfg(windows)]
+const LEAVE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The programs that keep Windows from deleting `dir`: those whose current
+/// folder is in it, and those started from a file in it. Name and process id.
+#[cfg(windows)]
+fn programs_in(dir: &Path) -> Vec<String> {
+    use crate::win::process;
+    let inside = |path: PathBuf| crate::paths::canonicalize(&path).unwrap_or(path).starts_with(dir);
+    let Ok(table) = process::processes() else { return Vec::new() };
+    table
+        .iter()
+        .filter(|entry| process::working_directory(entry.pid).is_some_and(inside) || process::image_path(entry.pid).is_ok_and(inside))
+        .map(|entry| format!("{} (process {})", entry.name, entry.pid))
+        .collect()
+}
+
+/// Windows deletes no folder a program works in, but Git finds out only after
+/// it deleted the files around it and its own record of the worktree. So ask
+/// first, and say which program it is.
+#[cfg(windows)]
+fn require_no_program_in(dir: &Path) -> Result<()> {
+    let until = std::time::Instant::now() + LEAVE_WITHIN;
+    loop {
+        let found = programs_in(dir);
+        if found.is_empty() {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= until {
+            anyhow::bail!("No files were removed from {}, because Windows cannot delete a folder that is in use. Close {}, then remove the workspace again.", dir.display(), found.join(", "));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 /// Remove a worktree that is not the project root, and its branch if asked.
 ///
 /// When git cannot remove it and `direct` allows, a worktree Raccoon made is
@@ -378,6 +681,9 @@ pub fn delete(project: &Path, path: &Path, options: DeleteOptions<'_>) -> Result
     if let Some(url) = crate::remote::git::pending_pr_creation_in(&p).map_err(|error| anyhow::anyhow!("Pull requests created from it could not be checked: {}", error.message))? {
         anyhow::bail!("Verify the pull request at {url} before removing this workspace.");
     }
+    // Before anything is changed: git's record, the files or the branch.
+    #[cfg(windows)]
+    require_no_program_in(&p)?;
     let mut removal = git::WorktreeRemoval::default();
     // Asked of a directory that is not a working tree of this project, git
     // would name some other repository's branch.
@@ -602,6 +908,38 @@ mod tests {
         assert!(has_branch());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_workspace_a_program_works_in_is_left_whole_and_the_program_is_named() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("project");
+        std::fs::create_dir_all(p.join("web")).unwrap();
+        sh(&p, &["init", "-q", "-b", "main"]);
+        std::fs::write(p.join("a.txt"), "a").unwrap();
+        std::fs::write(p.join("web/b.txt"), "b").unwrap();
+        sh(&p, &["add", "."]);
+        sh(&p, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+        let wt = dir.path().join("wt-feature");
+        sh(&p, &["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap()]);
+        let head = git::run(&wt, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let mut program = Command::new("ping").args(["-n", "60", "127.0.0.1"]).current_dir(wt.join("web")).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let whole = || wt.join("a.txt").exists() && wt.join("web/b.txt").exists() && git::is_worktree_of(&p, &wt);
+        for (direct, verified_head) in [(git::DirectDelete::Never, Some(head.as_str())), (git::DirectDelete::Never, None), (git::DirectDelete::Allowed, None)] {
+            let error = delete(&p, &wt, DeleteOptions { delete_branch: true, direct, verified_head }).map(|_| ()).map_err(|error| error.to_string());
+            if error.is_ok() || !whole() {
+                let _ = program.kill();
+            }
+            let error = error.unwrap_err();
+            assert!(error.to_lowercase().contains(&format!("ping.exe (process {})", program.id())), "{error}");
+            assert!(whole(), "{error}");
+        }
+        program.kill().unwrap();
+        program.wait().unwrap();
+        delete(&p, &wt, DeleteOptions { delete_branch: true, direct: git::DirectDelete::Never, verified_head: Some(&head) }).unwrap();
+        assert!(!wt.exists());
+    }
+
     #[test]
     fn a_verified_removal_does_not_force_and_stops_at_a_file_written_since() {
         let _home = crate::store::temp_home();
@@ -660,5 +998,340 @@ mod tests {
         let error = format!("{:#}", delete(p, &by_hand, DeleteOptions { delete_branch: false, direct: git::DirectDelete::Allowed, verified_head: None }).unwrap_err());
         assert!(error.contains("wt-feature"), "{error}");
         assert!(by_hand.exists(), "a directory outside the worktree folder is never deleted directly");
+    }
+
+    #[test]
+    fn direct_lookup_and_list_entries_match_list_across_normal_and_edge_cases() {
+        use std::process::Stdio;
+
+        fn git_quiet(cwd: &Path, args: &[&str]) {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("spawn git");
+            assert!(status.success(), "git {args:?} failed in {}", cwd.display());
+        }
+
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonicalize(tmp.path()).unwrap();
+
+        let repo = root.join("project");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_quiet(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("base.txt"), "one\n").unwrap();
+        git_quiet(&repo, &["add", "base.txt"]);
+        git_quiet(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+
+        // Normal linked worktree with committed + uncommitted edits.
+        let linked = root.join("wt-linked");
+        git_quiet(&repo, &["worktree", "add", "-q", "-b", "feature", linked.to_str().unwrap()]);
+        std::fs::write(linked.join("base.txt"), "one\ntwo\n").unwrap();
+        git_quiet(&linked, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "commit"]);
+        std::fs::write(linked.join("base.txt"), "one\ntwo\nthree\n").unwrap();
+
+        // Managed worktree created by TerminalX.
+        let managed = git::create_worktree(&repo, "bright-cedar-owl", None).unwrap();
+        let managed_path = crate::paths::canonicalize(&managed.path).unwrap();
+
+        // Detached HEAD worktree.
+        let detached = root.join("wt-detached");
+        git_quiet(&repo, &["worktree", "add", "-q", "--detach", detached.to_str().unwrap()]);
+
+        // Worktree renamed cleanly via `git worktree move` (folder name differs from admin dir name).
+        let move_orig = root.join("wt-before-move");
+        let moved_git = root.join("wt-after-move");
+        git_quiet(&repo, &["worktree", "add", "-q", "-b", "moved", move_orig.to_str().unwrap()]);
+        git_quiet(&repo, &["worktree", "move", move_orig.to_str().unwrap(), moved_git.to_str().unwrap()]);
+
+        // Worktree moved on disk with raw rename (not registered at new path).
+        let raw_orig = root.join("wt-raw-orig");
+        let raw_moved = root.join("wt-raw-moved");
+        git_quiet(&repo, &["worktree", "add", "-q", "-b", "rawmv", raw_orig.to_str().unwrap()]);
+        std::fs::rename(&raw_orig, &raw_moved).unwrap();
+
+        // Deleted / missing worktree.
+        let missing = root.join("wt-missing");
+        git_quiet(&repo, &["worktree", "add", "-q", "-b", "missing", missing.to_str().unwrap()]);
+        std::fs::remove_dir_all(&missing).unwrap();
+
+        // Broken worktree whose `.git` file was deleted while its folder remains on disk.
+        let broken = root.join("wt-broken");
+        git_quiet(&repo, &["worktree", "add", "-q", "-b", "broken", broken.to_str().unwrap()]);
+        std::fs::remove_file(broken.join(".git")).unwrap();
+
+        // Forged directory whose `.git` file points at a real admin dir of `repo`.
+        let forged = root.join("forged-dir");
+        std::fs::create_dir_all(&forged).unwrap();
+        let real_gitfile = std::fs::read_to_string(linked.join(".git")).unwrap();
+        std::fs::write(forged.join(".git"), real_gitfile).unwrap();
+
+        // Separate unrelated repository and its linked worktree.
+        let other_repo = root.join("other-repo");
+        std::fs::create_dir_all(&other_repo).unwrap();
+        git_quiet(&other_repo, &["init", "-q", "-b", "main"]);
+        git_quiet(&other_repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        let other_wt = root.join("other-wt");
+        git_quiet(&other_repo, &["worktree", "add", "-q", "-b", "other", other_wt.to_str().unwrap()]);
+
+        // Non-git directory.
+        let non_git = root.join("plain-folder");
+        std::fs::create_dir_all(&non_git).unwrap();
+
+        // Symlinks to both the main repo and a linked worktree.
+        #[cfg(unix)]
+        let (repo_link, wt_link) = {
+            let rl = root.join("project-link");
+            let wl = root.join("linked-symlink");
+            std::os::unix::fs::symlink(&repo, &rl).unwrap();
+            std::os::unix::fs::symlink(&linked, &wl).unwrap();
+            (rl, wl)
+        };
+
+        // Compare `list_entries` against `list` projected to `WorkspaceEntry` (order-insensitive within same sort bucket, exact set).
+        let full = list(&repo).unwrap();
+        let entries = list_entries(&repo).unwrap();
+        let mut expected_entries: Vec<WorkspaceEntry> = full
+            .iter()
+            .map(|w| WorkspaceEntry { path: w.path.clone(), name: w.name.clone(), is_main: w.is_main, managed: w.managed })
+            .collect();
+        let mut actual_entries = entries.clone();
+        expected_entries.sort_by(|a, b| (!a.is_main, !a.managed, &a.path).cmp(&(!b.is_main, !b.managed, &b.path)));
+        actual_entries.sort_by(|a, b| (!a.is_main, !a.managed, &a.path).cmp(&(!b.is_main, !b.managed, &b.path)));
+        assert_eq!(actual_entries, expected_entries, "list_entries must match list()");
+
+        let mut probe_paths: Vec<(&str, PathBuf)> = vec![
+            ("main", repo.clone()),
+            ("linked", linked.clone()),
+            ("managed", managed_path.clone()),
+            ("detached", detached.clone()),
+            ("moved_git", moved_git.clone()),
+            ("raw_moved", raw_moved.clone()),
+            ("raw_orig_gone", raw_orig.clone()),
+            ("missing", missing.clone()),
+            ("broken_no_dot_git", broken.clone()),
+            ("forged", forged.clone()),
+            ("other_repo", other_repo.clone()),
+            ("other_wt", other_wt.clone()),
+            ("non_git_as_target", non_git.clone()),
+        ];
+        #[cfg(unix)]
+        probe_paths.push(("symlink_to_linked", wt_link.clone()));
+
+        for (label, target) in &probe_paths {
+            let target_canon = crate::paths::canonicalize(target).unwrap_or_else(|_| target.clone());
+            let expected_ws = full.iter().find(|w| Path::new(&w.path) == target_canon).cloned();
+            let expected_entry = expected_ws.as_ref().map(|w| WorkspaceEntry {
+                path: w.path.clone(),
+                name: w.name.clone(),
+                is_main: w.is_main,
+                managed: w.managed,
+            });
+            let expected_removable = expected_ws.as_ref().is_some_and(|w| !w.is_main);
+
+            assert_eq!(find_entry_by_path(&repo, target).unwrap(), expected_entry, "find_entry_by_path mismatch for {label}");
+            assert_eq!(find_by_path(&repo, target).unwrap(), expected_ws, "find_by_path mismatch for {label}");
+            assert_eq!(is_removable_worktree(&repo, target).unwrap(), expected_removable, "is_removable_worktree mismatch for {label}");
+        }
+
+        // Security assertions: forged and raw-moved directories are never removable worktrees.
+        assert!(!is_removable_worktree(&repo, &forged).unwrap());
+        assert!(!is_removable_worktree(&repo, &raw_moved).unwrap());
+        assert!(!is_removable_worktree(&repo, &repo).unwrap());
+        assert!(is_removable_worktree(&repo, &linked).unwrap());
+        assert!(is_removable_worktree(&repo, &detached).unwrap());
+        assert!(is_removable_worktree(&repo, &moved_git).unwrap());
+
+        // Symlinked project path resolves identically.
+        #[cfg(unix)]
+        {
+            assert_eq!(find_entry_by_path(&repo_link, &wt_link).unwrap(), find_entry_by_path(&repo, &linked).unwrap());
+            assert_eq!(find_by_path(&repo_link, &wt_link).unwrap(), find_by_path(&repo, &linked).unwrap());
+            assert!(is_removable_worktree(&repo_link, &wt_link).unwrap());
+        }
+
+        // Non-git project directory parity.
+        let non_git_full = list(&non_git).unwrap();
+        assert_eq!(non_git_full.len(), 1);
+        assert_eq!(find_by_path(&non_git, &non_git).unwrap(), Some(non_git_full[0].clone()));
+        assert_eq!(find_by_path(&non_git, &linked).unwrap(), None);
+        assert!(!is_removable_worktree(&non_git, &non_git).unwrap());
+        assert_eq!(
+            list_entries(&non_git).unwrap(),
+            vec![WorkspaceEntry {
+                path: non_git.to_string_lossy().into_owned(),
+                name: "plain-folder".into(),
+                is_main: true,
+                managed: false,
+            }]
+        );
+
+        // Linked worktree passed as the `project` argument (non-standard layout fallback).
+        let via_linked_full = list(&linked).unwrap();
+        let via_linked_entries = list_entries(&linked).unwrap();
+        assert_eq!(via_linked_entries.len(), via_linked_full.len());
+        assert_eq!(find_by_path(&linked, &detached).unwrap(), via_linked_full.iter().find(|w| Path::new(&w.path) == detached).cloned());
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_worktree_lookup_after() {
+        use std::process::Stdio;
+        use std::time::Instant;
+
+        fn git_quiet(cwd: &Path, args: &[&str]) {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("spawn git");
+            assert!(status.success(), "git {args:?} failed in {}", cwd.display());
+        }
+
+        fn make_repo(parent: &Path, name: &str, count: usize) -> (PathBuf, Vec<PathBuf>) {
+            let repo = parent.join(name);
+            std::fs::create_dir_all(&repo).unwrap();
+            git_quiet(&repo, &["init", "-q", "-b", "main"]);
+            git_quiet(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+            let mut wts = Vec::with_capacity(count);
+            for i in 0..count {
+                let wt = parent.join(format!("{name}-wt-{i:02}"));
+                let branch = format!("br-{i:02}");
+                git_quiet(&repo, &["worktree", "add", "-q", "--no-checkout", "-b", &branch, wt.to_str().unwrap()]);
+                wts.push(crate::paths::canonicalize(&wt).unwrap_or(wt));
+            }
+            (crate::paths::canonicalize(&repo).unwrap_or(repo), wts)
+        }
+
+        fn measure_us<F: FnMut()>(iters: usize, mut f: F) -> f64 {
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                f();
+            }
+            t0.elapsed().as_secs_f64() * 1_000_000.0 / (iters as f64)
+        }
+
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonicalize(tmp.path()).unwrap();
+
+        let sink: std::sync::Arc<dyn crate::sink::EventSink> = std::sync::Arc::new(crate::sink::BroadcastSink::new(64));
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let manager = crate::session::SessionManager::new(
+            sink.clone(),
+            std::sync::Arc::new(crate::sink::NoObserver),
+            std::sync::Arc::new(crate::harness::host::Host::new()),
+            std::sync::Arc::new(crate::pty::Terminals::new()),
+            std::sync::Arc::new(Default::default()),
+            std::sync::Arc::new(Default::default()),
+            endpoint.clone(),
+        );
+        let service = crate::control::ControlService::headless(sink, manager, endpoint, "bench".into());
+
+        for &count in &[10usize, 40usize] {
+            let (repo, wts) = make_repo(&root, &format!("repo-{count}"), count);
+            let repo_str = repo.to_string_lossy().into_owned();
+            crate::store::projects::add(&repo_str).unwrap();
+            let target = &wts[count / 2];
+            let target_str = target.to_string_lossy().into_owned();
+            let target_name = target.file_name().unwrap().to_string_lossy().into_owned();
+
+            let archive_us = measure_us(50, || {
+                assert!(is_removable_worktree(&repo, target).unwrap());
+            });
+            #[cfg(feature = "desktop")]
+            let browser_name_us = measure_us(50, || {
+                let res = crate::browser::control::resolve_workspace(&serde_json::json!({"worktree": target_name})).unwrap();
+                assert_eq!(res.as_deref(), Some(target_str.as_str()));
+            });
+            #[cfg(feature = "desktop")]
+            let browser_path_us = measure_us(50, || {
+                let res = crate::browser::control::resolve_workspace(&serde_json::json!({"worktree": target_str})).unwrap();
+                assert_eq!(res.as_deref(), Some(target_str.as_str()));
+            });
+            #[cfg(feature = "desktop")]
+            let browser_cwd_us = measure_us(50, || {
+                let res = crate::browser::control::workspace_for_cwd(&target_str).unwrap();
+                assert_eq!(res, target_str);
+            });
+            let control_name_us = measure_us(50, || {
+                let res = service.execute_for_tests("sessions.list", serde_json::json!({"project": repo_str, "worktree": target_name})).unwrap();
+                assert_eq!(res["worktree"].as_str(), Some(target_str.as_str()));
+            });
+            let control_path_us = measure_us(50, || {
+                let res = service.execute_for_tests("sessions.list", serde_json::json!({"project": repo_str, "worktree": target_str})).unwrap();
+                assert_eq!(res["worktree"].as_str(), Some(target_str.as_str()));
+            });
+            let control_dry_run_us = measure_us(5, || {
+                let res = service.execute_for_tests("worktrees.delete", serde_json::json!({"project": repo_str, "worktree": target_name, "dryRun": true})).unwrap();
+                assert_eq!(res["worktree"]["path"].as_str(), Some(target_str.as_str()));
+            });
+
+            println!("AFTER count={count}: archive={:.3}ms ({:.1}us) | control_name={:.3}ms ({:.1}us) | control_path={:.3}ms ({:.1}us) | control_dry_run={:.2}ms",
+                archive_us / 1000.0, archive_us, control_name_us / 1000.0, control_name_us, control_path_us / 1000.0, control_path_us, control_dry_run_us / 1000.0);
+            #[cfg(feature = "desktop")]
+            println!("AFTER count={count} browser: by_name={:.3}ms ({:.1}us) | by_path={:.3}ms ({:.1}us) | cwd={:.3}ms ({:.1}us)",
+                browser_name_us / 1000.0, browser_name_us, browser_path_us / 1000.0, browser_path_us, browser_cwd_us / 1000.0, browser_cwd_us);
+
+            crate::store::projects::remove(&repo_str).unwrap();
+        }
+
+        // Bad conditions repo (10 worktrees + edge cases)
+        let (bad_repo, bad_wts) = make_repo(&root, "repo-bad", 10);
+        let bad_repo_str = bad_repo.to_string_lossy().into_owned();
+        let detached = root.join("bad-detached");
+        git_quiet(&bad_repo, &["worktree", "add", "-q", "--no-checkout", "--detach", detached.to_str().unwrap()]);
+        let detached = crate::paths::canonicalize(&detached).unwrap_or(detached);
+
+        let moved_orig = root.join("bad-move-orig");
+        let moved_dest = root.join("bad-moved-git");
+        git_quiet(&bad_repo, &["worktree", "add", "-q", "--no-checkout", "-b", "br-move", moved_orig.to_str().unwrap()]);
+        git_quiet(&bad_repo, &["worktree", "move", moved_orig.to_str().unwrap(), moved_dest.to_str().unwrap()]);
+        let moved_dest = crate::paths::canonicalize(&moved_dest).unwrap_or(moved_dest);
+
+        let mv_orig = root.join("bad-mv-orig");
+        let mv_dest = root.join("bad-mv-raw");
+        git_quiet(&bad_repo, &["worktree", "add", "-q", "--no-checkout", "-b", "br-mv", mv_orig.to_str().unwrap()]);
+        std::fs::rename(&mv_orig, &mv_dest).unwrap();
+
+        let missing = root.join("bad-missing");
+        git_quiet(&bad_repo, &["worktree", "add", "-q", "--no-checkout", "-b", "br-miss", missing.to_str().unwrap()]);
+        std::fs::remove_dir_all(&missing).unwrap();
+
+        let symlink = root.join("bad-symlink");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&bad_wts[3], &symlink).unwrap();
+
+        let non_git = root.join("non-git-dir");
+        std::fs::create_dir_all(&non_git).unwrap();
+
+        crate::store::projects::add(&bad_repo_str).unwrap();
+        crate::store::projects::add(&non_git.to_string_lossy()).unwrap();
+
+        let cases: Vec<(&str, &Path, &Path, bool)> = vec![
+            ("detached", &bad_repo, &detached, true),
+            ("renamed_git", &bad_repo, &moved_dest, true),
+            ("renamed_raw_mv", &bad_repo, &mv_dest, false),
+            ("main_checkout", &bad_repo, &bad_repo, false),
+            ("symlink_target", &bad_repo, &symlink, true),
+            ("missing_wt", &bad_repo, &missing, false),
+            ("non_git_root", &non_git, &non_git, false),
+        ];
+        for (label, proj, target, expect_removable) in cases {
+            let us = measure_us(50, || {
+                let ok = is_removable_worktree(proj, target).unwrap();
+                assert_eq!(ok, expect_removable, "case {label}");
+            });
+            println!("AFTER bad_case={label}: {:.3}ms ({:.1}us) removable={expect_removable}", us / 1000.0, us);
+        }
     }
 }

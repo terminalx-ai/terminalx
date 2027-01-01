@@ -22,6 +22,7 @@ import { setPrefs } from "@/lib/prefs";
 import { copyText } from "@/lib/clipboard";
 import { EditorSplit, FileViewer } from "./EditorSplit";
 import { useChatFind } from "@/components/chat/ChatFind";
+import { FileToChatContext } from "@/components/chat/SelectionToChat";
 import { buildTranscript } from "@/lib/transcript";
 import { useShortcut } from "@/lib/hotkeys";
 
@@ -91,7 +92,7 @@ it("dispatches media before text reading and keeps SVG save behavior while navig
   act(() => liveEditorsFor("/workspace/logo.svg")[0].view.dispatch({ changes: { from: 0, to: 6, insert: '<svg id="edited"/>' } }));
   expect(getEditors().editors.find((e) => e.id === svg)?.dirty).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(fs.writeText).toHaveBeenCalledWith("/workspace/logo.svg", '<svg id="edited"/>'));
+  await waitFor(() => expect(fs.writeText).toHaveBeenCalledWith("/workspace/logo.svg", '<svg id="edited"/>', 1));
   act(() => { expect(openSplitFile(CHECKOUT, "/workspace", "photo.png")).toBe(image); });
   expect(container.querySelectorAll('[role="tab"]')).toHaveLength(2);
   expect(fs.readText).toHaveBeenCalledTimes(1);
@@ -155,7 +156,7 @@ it("keeps the diff, entire file, and unsaved editor mounted across guarded mode 
   expect(liveEditorsFor("/workspace/app.ts")[0].view).toBe(editor);
   fireEvent.click(screen.getByRole("radio", { name: "Edit" }));
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(fs.writeText).toHaveBeenCalledWith("/workspace/app.ts", "unsaved\n"));
+  await waitFor(() => expect(fs.writeText).toHaveBeenCalledWith("/workspace/app.ts", "unsaved\n", 1));
 });
 
 it("warns on external changes and protects a dirty buffer on re-entering Edit", async () => {
@@ -442,4 +443,26 @@ it("shows or hides the editor pane with one toggle at a time: Hide last in the s
 
   fireEvent.click(show);
   expect(screen.getByRole("button", { name: "Hide editor pane" })).toBeTruthy();
+});
+
+it("adds the lines selected in a file to the chat beside it, with their place, and offers nothing where there is no chat", async () => {
+  vi.mocked(fs.readText).mockResolvedValue({ content: "one\ntwo\nthree\nfour\n", binary: false, truncated: false, mtimeMs: 1, size: 19 });
+  const add = vi.fn();
+  openSplitFile("split", "/workspace", "src/app.txt");
+  const pane = (chat: boolean) => <TooltipProvider><FileToChatContext value={chat ? { cwd: "/workspace", add } : null}><EditorSplit sessionId="split" active /></FileToChatContext></TooltipProvider>;
+  const { rerender } = render(pane(false));
+  await waitFor(() => expect(liveEditorsFor("/workspace/src/app.txt")).toHaveLength(1));
+  const { view } = liveEditorsFor("/workspace/src/app.txt")[0];
+  vi.spyOn(view, "coordsAtPos").mockReturnValue({ left: 10, right: 40, top: 20, bottom: 36 });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 400, 500));
+  // The second and the third line, with the break after them: the fourth is not in it.
+  act(() => view.dispatch({ selection: { anchor: 4, head: 14 } }));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); });
+  expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+
+  rerender(pane(true));
+  fireEvent.click(await screen.findByRole("button", { name: "Add to chat" }));
+  expect(add).toHaveBeenCalledExactlyOnceWith("src/app.txt, lines 2–3:\n> two\n> three");
+  expect(view.state.selection.main.empty).toBe(true);
+  expect((await screen.findByText("Added to chat draft")).getAttribute("role")).toBe("status");
 });

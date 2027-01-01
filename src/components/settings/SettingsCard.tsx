@@ -5,7 +5,7 @@ import { FoldBody } from "@/components/ui/Fold";
 import { cn } from "@/lib/cn";
 
 /** The heading of a group of settings. */
-export const SETTINGS_CARD_TITLE_CLASS = "mb-2 text-xs font-medium text-foreground";
+export const SETTINGS_CARD_TITLE_CLASS = "mb-2 text-heading text-foreground";
 
 /**
  * A group of settings: rows on the page itself, with a hairline between two of them and no frame around them. The
@@ -16,18 +16,18 @@ export const SETTINGS_CARD_CONTAINER_CLASS =
   "tx-setting-rows -mx-4 divide-y divide-hairline "
   + "[&_[data-setting-id]>.border-hairline-strong]:border-b-0 "
   + "[&_[data-setting-id]>.border-hairline-strong]:px-4 "
-  + "[&_[data-setting-id]>.border-hairline-strong]:py-3.5";
+  + "[&_[data-setting-id]>.border-hairline-strong]:py-2";
 
 /** Standard row padding and alignment inside a SettingsCardGroup. */
-export const SETTINGS_CARD_ROW_CLASS = "flex items-center justify-between gap-4 px-4 py-3.5";
+export const SETTINGS_CARD_ROW_CLASS = "flex items-center justify-between gap-4 px-4 py-2";
 
 /** The frame of every pull-down in Settings. */
 export const SETTINGS_PILL_SELECT_WRAPPER_CLASS =
-  "tx-field relative inline-flex h-8 min-w-[8.75rem] max-w-full items-center rounded-[10px] text-xs";
+  "tx-field relative inline-flex h-8 min-w-[8.75rem] max-w-full items-center rounded-lg text-body";
 
 /** Native select element styled cleanly inside SETTINGS_PILL_SELECT_WRAPPER_CLASS. */
 export const SETTINGS_PILL_SELECT_CLASS =
-  "h-full w-full min-w-0 cursor-default appearance-none truncate bg-transparent pl-3 pr-8 text-xs text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50";
+  "h-full w-full min-w-0 cursor-default appearance-none truncate bg-transparent pl-3 pr-8 text-body text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50";
 
 /** One pull-down for the whole of Settings. The system's own list opens from it, so it works with every keyboard and reader. */
 export function SettingsSelect({ className, children, ...props }: ComponentPropsWithoutRef<"select">) {
@@ -60,7 +60,7 @@ export function SettingsCardGroup({
   return (
     <div {...props} role="region" aria-label={ariaLabel ?? title} className={className}>
       {title && <h3 className={cn(SETTINGS_CARD_TITLE_CLASS, note && "mb-0")}>{title}</h3>}
-      {note && <p className="mb-2 mt-0.5 text-xs text-muted-foreground">{note}</p>}
+      {note && <p className="mb-2 mt-0.5 text-support text-muted-foreground">{note}</p>}
       <div data-settings-card="" className={cn(SETTINGS_CARD_CONTAINER_CLASS, cardClassName)}>
         {children}
       </div>
@@ -101,13 +101,13 @@ export function SettingsFold({ title, note, children, defaultOpen = false, open:
   }, []);
   return (
     <section ref={root} {...props} aria-labelledby={id} data-settings-fold={open ? "open" : "closed"} className="min-w-0">
-      <button type="button" aria-expanded={open} aria-labelledby={id} onClick={() => change(!open)} className="-mx-1.5 flex max-w-full items-center gap-2 rounded-lg px-1.5 py-1 text-start text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
+      <button type="button" aria-expanded={open} aria-labelledby={id} onClick={() => change(!open)} className="-mx-1.5 flex max-w-full items-center gap-2 rounded-lg px-1.5 py-1 text-start text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150 motion-reduce:transition-none", open && "rotate-90")} />
         <span id={id} className="shrink-0 font-medium text-foreground">{title}</span>
         {note && !open && <span className="min-w-0 truncate text-muted-foreground">{note}</span>}
       </button>
       {/* Room inside the clip for a focus ring, given back outside it so the cards keep the page's edge. */}
-      <FoldBody open={open} className="-mx-1 px-1 pb-1"><div className="flex flex-col gap-6 pt-3">{children}</div></FoldBody>
+      <FoldBody open={open} className="-mx-1 px-1 pb-1"><div className="flex flex-col gap-8 pt-2">{children}</div></FoldBody>
     </section>
   );
 }
@@ -141,12 +141,12 @@ export function SettingsCardRow({
   tabIndex?: number;
 }) {
   return (
-    <div {...anchor} className={cn("flex flex-col gap-2 px-4 py-3.5 outline-none", disabled && "opacity-60", className)}>
+    <div {...anchor} className={cn("flex flex-col gap-2 px-4 py-2 outline-none", disabled && "opacity-60", className)}>
       <div className={cn("flex items-center justify-between gap-4", wrap && "flex-wrap")}>
         <div className={cn("min-w-0", wrap && "flex-1 basis-56")}>
-          <div className="text-sm font-medium text-foreground">{label}</div>
+          <div className="text-body font-medium text-foreground">{label}</div>
           {description && (
-            <p className="mt-0.5 max-w-[62ch] text-xs leading-relaxed text-muted-foreground">{description}</p>
+            <p className="mt-0.5 max-w-[62ch] text-support leading-relaxed text-muted-foreground">{description}</p>
           )}
         </div>
         {control && <div className="shrink-0">{control}</div>}

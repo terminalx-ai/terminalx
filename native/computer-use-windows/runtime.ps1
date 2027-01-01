@@ -1,6 +1,7 @@
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$OperationPath
+    [Parameter(Position = 0)]
+    [string]$OperationPath = "",
+    [switch]$Worker
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,6 +12,7 @@ $OutputEncoding = $utf8NoBom
 
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName WindowsBase
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 
@@ -18,6 +20,8 @@ $script:TerminalXWin32TypeSource = @"
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Automation;
 
 public static class TerminalXDesktopWin32 {
     [StructLayout(LayoutKind.Sequential)]
@@ -65,6 +69,103 @@ public static class TerminalXDesktopWin32 {
         public uint flags;
         public uint time;
         public UIntPtr extraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_BASIC_INFORMATION {
+        public IntPtr ExitStatus;
+        public IntPtr PebBaseAddress;
+        public UIntPtr AffinityMask;
+        public IntPtr BasePriority;
+        public UIntPtr UniqueProcessId;
+        public UIntPtr InheritedFromUniqueProcessId;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private const uint TH32CS_SNAPPROCESS = 0x00000002;
+    private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(
+        IntPtr processHandle,
+        int processInformationClass,
+        ref PROCESS_BASIC_INFORMATION processInformation,
+        int processInformationLength,
+        out int returnLength
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", EntryPoint = "Process32FirstW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", EntryPoint = "Process32NextW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    public static int GetParentProcessId(int processId) {
+        if (processId <= 0) return 0;
+        IntPtr handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+        if (handle != IntPtr.Zero) {
+            try {
+                PROCESS_BASIC_INFORMATION pbi = new PROCESS_BASIC_INFORMATION();
+                int returnLength = 0;
+                int status = NtQueryInformationProcess(
+                    handle,
+                    0,
+                    ref pbi,
+                    Marshal.SizeOf(typeof(PROCESS_BASIC_INFORMATION)),
+                    out returnLength
+                );
+                if (status == 0) {
+                    ulong parent = pbi.InheritedFromUniqueProcessId.ToUInt64();
+                    if (parent > 0 && parent <= int.MaxValue) {
+                        return (int)parent;
+                    }
+                }
+            } finally {
+                CloseHandle(handle);
+            }
+        }
+        IntPtr snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == IntPtr.Zero || snapshot == INVALID_HANDLE_VALUE) {
+            return 0;
+        }
+        try {
+            PROCESSENTRY32W entry = new PROCESSENTRY32W();
+            entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(snapshot, ref entry)) {
+                do {
+                    if ((int)entry.th32ProcessID == processId) {
+                        return (int)entry.th32ParentProcessID;
+                    }
+                } while (Process32NextW(snapshot, ref entry));
+            }
+        } finally {
+            CloseHandle(snapshot);
+        }
+        return 0;
     }
 
     [DllImport("user32.dll")]
@@ -183,6 +284,236 @@ public static class TerminalXDesktopWin32 {
             }
         };
     }
+
+    public static void SendUnicodeText(string text) {
+        if (string.IsNullOrEmpty(text)) return;
+        const uint keyboardInput = 1;
+        const uint keyUp = 0x0002;
+        const uint keyUnicode = 0x0004;
+        const ushort vkReturn = 0x0D;
+        var inputs = new List<INPUT>(text.Length * 2);
+        for (int i = 0; i < text.Length; i++) {
+            char ch = text[i];
+            if (ch == '\r') continue;
+            if (ch == '\n') {
+                inputs.Add(new INPUT {
+                    type = keyboardInput,
+                    data = new INPUTUNION {
+                        keyboard = new KEYBDINPUT { virtualKey = vkReturn, flags = 0 }
+                    }
+                });
+                inputs.Add(new INPUT {
+                    type = keyboardInput,
+                    data = new INPUTUNION {
+                        keyboard = new KEYBDINPUT { virtualKey = vkReturn, flags = keyUp }
+                    }
+                });
+                continue;
+            }
+            inputs.Add(new INPUT {
+                type = keyboardInput,
+                data = new INPUTUNION {
+                    keyboard = new KEYBDINPUT { virtualKey = 0, scanCode = (ushort)ch, flags = keyUnicode }
+                }
+            });
+            inputs.Add(new INPUT {
+                type = keyboardInput,
+                data = new INPUTUNION {
+                    keyboard = new KEYBDINPUT { virtualKey = 0, scanCode = (ushort)ch, flags = keyUnicode | keyUp }
+                }
+            });
+        }
+        if (inputs.Count == 0) return;
+        int inputSize = Marshal.SizeOf(typeof(INPUT));
+        const int chunkSize = 512;
+        for (int offset = 0; offset < inputs.Count; offset += chunkSize) {
+            int count = Math.Min(chunkSize, inputs.Count - offset);
+            INPUT[] batch = inputs.GetRange(offset, count).ToArray();
+            uint sent = SendInput((uint)count, batch, inputSize);
+            if (sent != (uint)count) {
+                throw new InvalidOperationException("SendInput did not deliver all Unicode text events");
+            }
+        }
+    }
+}
+
+public sealed class TerminalXCachedElementData {
+    public int[] RuntimeId;
+    public string AutomationId;
+    public string Name;
+    public string ControlType;
+    public string LocalizedControlType;
+    public string ClassName;
+    public string Value;
+    public bool IsPassword;
+    public bool IsSelected;
+    public long NativeWindowHandle;
+    public bool HasBounds;
+    public double BoundsX;
+    public double BoundsY;
+    public double BoundsWidth;
+    public double BoundsHeight;
+    public string[] Actions;
+}
+
+public static class TerminalXUiaHelper {
+    private static readonly CacheRequest ElementChildrenRequest = BuildCacheRequest();
+
+    private static CacheRequest BuildCacheRequest() {
+        CacheRequest req = new CacheRequest();
+        req.TreeScope = TreeScope.Element | TreeScope.Children;
+        req.AutomationElementMode = AutomationElementMode.Full;
+        req.TreeFilter = Automation.RawViewCondition;
+        req.Add(AutomationElement.ControlTypeProperty);
+        req.Add(AutomationElement.LocalizedControlTypeProperty);
+        req.Add(AutomationElement.AutomationIdProperty);
+        req.Add(AutomationElement.NameProperty);
+        req.Add(AutomationElement.ClassNameProperty);
+        req.Add(AutomationElement.NativeWindowHandleProperty);
+        req.Add(AutomationElement.IsPasswordProperty);
+        req.Add(AutomationElement.BoundingRectangleProperty);
+        req.Add(AutomationElement.RuntimeIdProperty);
+        req.Add(AutomationElement.IsInvokePatternAvailableProperty);
+        req.Add(AutomationElement.IsTogglePatternAvailableProperty);
+        req.Add(AutomationElement.IsSelectionItemPatternAvailableProperty);
+        req.Add(AutomationElement.IsScrollPatternAvailableProperty);
+        req.Add(AutomationElement.IsValuePatternAvailableProperty);
+        req.Add(ValuePattern.ValueProperty);
+        req.Add(SelectionItemPattern.IsSelectedProperty);
+        return req;
+    }
+
+    public static AutomationElement GetUpdatedWithChildren(AutomationElement element) {
+        if (element == null) return null;
+        try {
+            return element.GetUpdatedCache(ElementChildrenRequest);
+        } catch {
+            return null;
+        }
+    }
+
+    public static AutomationElement[] GetCachedChildrenArray(AutomationElement cachedElement) {
+        if (cachedElement == null) return new AutomationElement[0];
+        try {
+            AutomationElementCollection col = cachedElement.CachedChildren;
+            if (col == null || col.Count == 0) return new AutomationElement[0];
+            AutomationElement[] items = new AutomationElement[col.Count];
+            for (int i = 0; i < col.Count; i++) {
+                items[i] = col[i];
+            }
+            return items;
+        } catch {
+            return new AutomationElement[0];
+        }
+    }
+
+    private static bool GetCachedBool(AutomationElement element, AutomationProperty property) {
+        try {
+            object val = element.GetCachedPropertyValue(property, true);
+            if (val != null && val != AutomationElement.NotSupported && val is bool) {
+                return (bool)val;
+            }
+        } catch {}
+        return false;
+    }
+
+    public static TerminalXCachedElementData ReadCachedData(AutomationElement element, int textLimit) {
+        TerminalXCachedElementData data = new TerminalXCachedElementData();
+        data.RuntimeId = new int[0];
+        data.AutomationId = "";
+        data.Name = "";
+        data.ControlType = "";
+        data.LocalizedControlType = "";
+        data.ClassName = "";
+        data.Value = "";
+        data.Actions = new string[0];
+        if (element == null) return data;
+
+        try {
+            object rid = element.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty, true);
+            if (rid != null && rid != AutomationElement.NotSupported && rid is int[]) {
+                data.RuntimeId = (int[])rid;
+            } else {
+                int[] liveRid = element.GetRuntimeId();
+                if (liveRid != null) data.RuntimeId = liveRid;
+            }
+        } catch {}
+
+        try {
+            ControlType ct = element.Cached.ControlType;
+            if (ct != null && ct.ProgrammaticName != null) data.ControlType = ct.ProgrammaticName;
+        } catch {}
+        try { data.LocalizedControlType = element.Cached.LocalizedControlType ?? ""; } catch {}
+        try { data.AutomationId = element.Cached.AutomationId ?? ""; } catch {}
+        try { data.Name = element.Cached.Name ?? ""; } catch {}
+        try { data.ClassName = element.Cached.ClassName ?? ""; } catch {}
+        try { data.NativeWindowHandle = (long)element.Cached.NativeWindowHandle; } catch {}
+        try { data.IsPassword = element.Cached.IsPassword; } catch {}
+
+        try {
+            Rect bounds = element.Cached.BoundingRectangle;
+            if (!bounds.IsEmpty && bounds.Width > 0 && bounds.Height > 0) {
+                data.HasBounds = true;
+                data.BoundsX = bounds.X;
+                data.BoundsY = bounds.Y;
+                data.BoundsWidth = bounds.Width;
+                data.BoundsHeight = bounds.Height;
+            }
+        } catch {}
+
+        if (data.IsPassword) {
+            data.Value = "[redacted]";
+        } else {
+            try {
+                object rawVal = element.GetCachedPropertyValue(ValuePattern.ValueProperty, true);
+                if (rawVal != null && rawVal != AutomationElement.NotSupported) {
+                    string text = rawVal.ToString();
+                    if (text.Length > textLimit) {
+                        data.Value = text.Substring(0, textLimit) + "...";
+                    } else {
+                        data.Value = text;
+                    }
+                }
+            } catch {}
+        }
+
+        data.IsSelected = GetCachedBool(element, SelectionItemPattern.IsSelectedProperty);
+
+        var actions = new List<string>(5);
+        if (GetCachedBool(element, AutomationElement.IsInvokePatternAvailableProperty)) actions.Add("Invoke");
+        if (GetCachedBool(element, AutomationElement.IsTogglePatternAvailableProperty)) actions.Add("Toggle");
+        if (GetCachedBool(element, AutomationElement.IsSelectionItemPatternAvailableProperty)) actions.Add("Select");
+        if (GetCachedBool(element, AutomationElement.IsScrollPatternAvailableProperty)) actions.Add("Scroll");
+        if (GetCachedBool(element, AutomationElement.IsValuePatternAvailableProperty)) actions.Add("SetValue");
+        data.Actions = actions.ToArray();
+        return data;
+    }
+
+    public static bool TryGetValueText(AutomationElement element, int textLimit, out string value) {
+        value = "";
+        if (element == null) return false;
+        object patternObj = null;
+        try {
+            if (element.TryGetCurrentPattern(ValuePattern.Pattern, out patternObj) && patternObj is ValuePattern) {
+                string raw = ((ValuePattern)patternObj).Current.Value;
+                if (raw == null) raw = "";
+                value = raw.Length > textLimit ? raw.Substring(0, textLimit) + "..." : raw;
+                return true;
+            }
+        } catch {}
+        return false;
+    }
+
+    public static bool TryGetIsSelected(AutomationElement element) {
+        if (element == null) return false;
+        object patternObj = null;
+        try {
+            if (element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out patternObj) && patternObj is SelectionItemPattern) {
+                return ((SelectionItemPattern)patternObj).Current.IsSelected;
+            }
+        } catch {}
+        return false;
+    }
 }
 "@
 
@@ -244,13 +575,29 @@ function Get-TerminalXWin32CachePath([string]$CacheDirectory = "", [string]$Sour
     Join-Path $directory "TerminalXDesktopWin32-$key.dll"
 }
 
+function Get-TerminalXWin32ReferencedAssemblies([string]$Source) {
+    if ($Source -match "Windows\.Automation") {
+        return @(
+            [Windows.Automation.AutomationElement].Assembly.Location,
+            [Windows.Automation.ControlType].Assembly.Location,
+            [System.Windows.Rect].Assembly.Location
+        )
+    }
+    return @()
+}
+
 function Initialize-TerminalXWin32Type([string]$CacheDirectory = "", [string]$Source = $script:TerminalXWin32TypeSource) {
     if ($null -ne ("TerminalXDesktopWin32" -as [type])) { return }
 
     $key = Get-TerminalXWin32CacheKey $Source
     $dllPath = Get-TerminalXWin32CachePath $CacheDirectory $Source
+    $refAssemblies = @(Get-TerminalXWin32ReferencedAssemblies $Source)
     if ([string]::IsNullOrWhiteSpace($dllPath)) {
-        Add-Type -TypeDefinition $Source
+        if ($refAssemblies.Count -gt 0) {
+            Add-Type -TypeDefinition $Source -ReferencedAssemblies $refAssemblies
+        } else {
+            Add-Type -TypeDefinition $Source
+        }
         return
     }
     $cacheDir = [System.IO.Path]::GetDirectoryName($dllPath)
@@ -297,7 +644,11 @@ function Initialize-TerminalXWin32Type([string]$CacheDirectory = "", [string]$So
         }
 
         $tempDllPath = Join-Path $cacheDir ("TerminalXDesktopWin32-$key-" + [Guid]::NewGuid().ToString("N") + ".tmp.dll")
-        Add-Type -TypeDefinition $Source -OutputAssembly $tempDllPath -OutputType Library
+        if ($refAssemblies.Count -gt 0) {
+            Add-Type -TypeDefinition $Source -ReferencedAssemblies $refAssemblies -OutputAssembly $tempDllPath -OutputType Library
+        } else {
+            Add-Type -TypeDefinition $Source -OutputAssembly $tempDllPath -OutputType Library
+        }
         $compiledHash = Get-TerminalXFileSha256 $tempDllPath
         if (-not [System.IO.File]::Exists($dllPath)) {
             try {
@@ -326,11 +677,18 @@ function Initialize-TerminalXWin32Type([string]$CacheDirectory = "", [string]$So
     }
 
     if ($null -eq ("TerminalXDesktopWin32" -as [type])) {
-        Add-Type -TypeDefinition $Source
+        if ($refAssemblies.Count -gt 0) {
+            Add-Type -TypeDefinition $Source -ReferencedAssemblies $refAssemblies
+        } else {
+            Add-Type -TypeDefinition $Source
+        }
     }
 }
 
 Initialize-TerminalXWin32Type
+
+$script:TerminalXElementCache = @{}
+$script:TerminalXElementCacheWindowHandle = [IntPtr]::Zero
 
 $MaxNodes = 1200
 $MaxDepth = 64
@@ -418,10 +776,7 @@ function Get-TerminalXWindowProcesses {
 function Get-TerminalXProcessParentId([int]$ProcessId) {
     if ($ProcessId -le 0) { return 0 }
     try {
-        $proc = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
-        if ($null -ne $proc -and $null -ne $proc.ParentProcessId) {
-            return [int]$proc.ParentProcessId
-        }
+        return [TerminalXDesktopWin32]::GetParentProcessId($ProcessId)
     } catch {}
     0
 }
@@ -557,17 +912,20 @@ function Find-TerminalXProcess([string]$Query, $OwnApp = $null) {
     if ($null -ne $Query) { $needle = $Query.Trim() }
     if ([string]::IsNullOrWhiteSpace($needle)) { throw 'appNotFound("")' }
     Assert-TerminalXQueryAllowed $needle $OwnApp
-    if ($needle.StartsWith("pid:", [System.StringComparison]::OrdinalIgnoreCase)) {
+    $isExplicitPid = $needle.StartsWith("pid:", [System.StringComparison]::OrdinalIgnoreCase)
+    if ($isExplicitPid) {
         $needle = $needle.Substring(4).Trim()
     }
 
     $parsedProcessId = 0
-    $processes = Get-TerminalXWindowProcesses
-    if ([int]::TryParse($needle, [ref]$parsedProcessId)) {
-        $match = $processes | Where-Object { $_.Id -eq $parsedProcessId } | Select-Object -First 1
-        if ($null -ne $match) {
-            Assert-TerminalXProcessAllowed $match $OwnApp
-            return $match
+    if ([int]::TryParse($needle, [ref]$parsedProcessId) -and $parsedProcessId -gt 0) {
+        $direct = Get-Process -Id $parsedProcessId -ErrorAction SilentlyContinue
+        if ($null -ne $direct -and $direct.MainWindowHandle -ne 0) {
+            Assert-TerminalXProcessAllowed $direct $OwnApp
+            return $direct
+        }
+        if ($isExplicitPid) {
+            throw "appNotFound(`"$Query`")"
         }
     }
 
@@ -576,15 +934,17 @@ function Find-TerminalXProcess([string]$Query, $OwnApp = $null) {
         $processNeedle = $processNeedle.Substring(0, $processNeedle.Length - 4)
     }
 
-    $match = $processes | Where-Object {
-        $_.ProcessName -ieq $processNeedle -or
-        "$($_.ProcessName).exe" -ieq $needle -or
-        $_.MainWindowTitle -ieq $needle -or
-        $_.MainWindowTitle -ilike "*$needle*"
-    } | Select-Object -First 1
-    if ($null -ne $match) {
-        Assert-TerminalXProcessAllowed $match $OwnApp
-        return $match
+    $processes = Get-TerminalXWindowProcesses
+    foreach ($proc in $processes) {
+        if (
+            $proc.ProcessName -ieq $processNeedle -or
+            "$($proc.ProcessName).exe" -ieq $needle -or
+            $proc.MainWindowTitle -ieq $needle -or
+            $proc.MainWindowTitle -ilike "*$needle*"
+        ) {
+            Assert-TerminalXProcessAllowed $proc $OwnApp
+            return $proc
+        }
     }
 
     throw "appNotFound(`"$Query`")"
@@ -786,6 +1146,13 @@ function Get-TerminalXValueText(
 ) {
     try {
         if (Test-TerminalXSensitiveElement $Element $LocalizedControlType $ControlType $Name $AutomationId $ClassName) { return "[redacted]" }
+        if ($Element -is [Windows.Automation.AutomationElement]) {
+            $valText = ""
+            if ([TerminalXUiaHelper]::TryGetValueText($Element, $TextLimit, [ref]$valText)) {
+                return $valText
+            }
+            return ""
+        }
         $pattern = $Element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
         $rawValue = $pattern.Current.Value
         $text = if ($null -eq $rawValue) { "" } else { [string]$rawValue }
@@ -798,20 +1165,32 @@ function Get-TerminalXValueText(
 
 function Get-TerminalXActions($Element) {
     $actions = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object System.Collections.Generic.HashSet[string]
     foreach ($pattern in $Element.GetSupportedPatterns()) {
         $name = [string]$pattern.ProgrammaticName
-        if ($name -like "InvokePatternIdentifiers.Pattern") { $actions.Add("Invoke") }
-        elseif ($name -like "TogglePatternIdentifiers.Pattern") { $actions.Add("Toggle") }
-        elseif ($name -like "SelectionItemPatternIdentifiers.Pattern") { $actions.Add("Select") }
-        elseif ($name -like "ScrollPatternIdentifiers.Pattern") { $actions.Add("Scroll") }
-        elseif ($name -like "ValuePatternIdentifiers.Pattern") { $actions.Add("SetValue") }
+        $label = $null
+        if ($name -eq "InvokePatternIdentifiers.Pattern") { $label = "Invoke" }
+        elseif ($name -eq "TogglePatternIdentifiers.Pattern") { $label = "Toggle" }
+        elseif ($name -eq "SelectionItemPatternIdentifiers.Pattern") { $label = "Select" }
+        elseif ($name -eq "ScrollPatternIdentifiers.Pattern") { $label = "Scroll" }
+        elseif ($name -eq "ValuePatternIdentifiers.Pattern") { $label = "SetValue" }
+        if ($null -ne $label -and $seen.Add($label)) {
+            $actions.Add($label)
+        }
     }
-    @($actions | Select-Object -Unique)
+    return ,$actions.ToArray()
 }
 
 function Get-TerminalXMeaningfulActions($Actions) {
-    $noisy = @("Invoke", "ScrollToVisible", "ShowMenu")
-    @($Actions | Where-Object { $noisy -notcontains $_ })
+    $result = New-Object System.Collections.Generic.List[string]
+    if ($null -ne $Actions) {
+        foreach ($action in $Actions) {
+            if ($action -ne "Invoke" -and $action -ne "ScrollToVisible" -and $action -ne "ShowMenu") {
+                $result.Add([string]$action)
+            }
+        }
+    }
+    return ,$result.ToArray()
 }
 
 function Format-TerminalXSnapshotText([string]$Text) {
@@ -875,6 +1254,42 @@ function Get-TerminalXDirectChildren($Node, $Walker = $null, [int]$Limit = 0) {
     return ,$result.ToArray()
 }
 
+function New-TerminalXElementRecordFromCached($CachedData, [int]$Index, $WindowFrame) {
+    $frame = $null
+    if ($CachedData.HasBounds) {
+        if ($null -eq $WindowFrame) {
+            $frame = New-TerminalXFrame $CachedData.BoundsX $CachedData.BoundsY $CachedData.BoundsWidth $CachedData.BoundsHeight
+        } else {
+            $frame = New-TerminalXFrame ($CachedData.BoundsX - $WindowFrame.x) ($CachedData.BoundsY - $WindowFrame.y) $CachedData.BoundsWidth $CachedData.BoundsHeight
+        }
+    }
+    $value = [string]$CachedData.Value
+    if ($value -ne "[redacted]") {
+        $haystack = (("$($CachedData.LocalizedControlType) $($CachedData.ControlType) $($CachedData.Name) $($CachedData.AutomationId) $($CachedData.ClassName)") -replace "\s+", " ").ToLowerInvariant()
+        $sensitive = $false
+        foreach ($term in @("password", "passcode", "secret", "one-time code", "verification code")) {
+            if ($haystack.Contains($term)) { $sensitive = $true; break }
+        }
+        if ($sensitive -or ($haystack -match "(^|[^a-z0-9])pin([^a-z0-9]|$)")) {
+            $value = "[redacted]"
+        }
+    }
+    [pscustomobject]@{
+        index = $Index
+        runtimeId = @($CachedData.RuntimeId)
+        automationId = [string]$CachedData.AutomationId
+        name = [string]$CachedData.Name
+        controlType = [string]$CachedData.ControlType
+        localizedControlType = [string]$CachedData.LocalizedControlType
+        className = [string]$CachedData.ClassName
+        value = $value
+        isSelected = [bool]$CachedData.IsSelected
+        nativeWindowHandle = [int64]$CachedData.NativeWindowHandle
+        frame = $frame
+        actions = @($CachedData.Actions)
+    }
+}
+
 function New-TerminalXElementRecord($Element, [int]$Index, $WindowFrame) {
     $controlType = try { [string]$Element.Current.ControlType.ProgrammaticName } catch { "" }
     $localizedControlType = Get-TerminalXProperty $Element "LocalizedControlType"
@@ -899,6 +1314,9 @@ function New-TerminalXElementRecord($Element, [int]$Index, $WindowFrame) {
 }
 
 function Test-TerminalXElementSelected($Element) {
+    if ($Element -is [Windows.Automation.AutomationElement]) {
+        return [TerminalXUiaHelper]::TryGetIsSelected($Element)
+    }
     try {
         $pattern = $Element.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
         return [bool]$pattern.Current.IsSelected
@@ -913,6 +1331,8 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
     $seen = New-Object System.Collections.Generic.HashSet[string]
     $nodeCache = @{}
     $plainTextRejected = New-Object System.Collections.Generic.HashSet[string]
+    $useUiaCache = ($RootElement -is [Windows.Automation.AutomationElement]) -and ($null -eq $Walker)
+    $liveElementCache = if ($useUiaCache) { @{} } else { $null }
     $truncation = [pscustomobject]@{
         truncated = $false
         maxNodes = $MaxNodes
@@ -920,26 +1340,36 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
         maxDepthReached = $false
     }
 
-    function Get-TerminalXNodeCacheKey($Node) {
-        $runtimeId = @(Get-TerminalXRuntimeId $Node)
-        if ($runtimeId.Count -gt 0) {
+    function Get-TerminalXNodeCacheKey($Node, $CachedData = $null) {
+        $runtimeId = if ($null -ne $CachedData) { $CachedData.RuntimeId } else { @(Get-TerminalXRuntimeId $Node) }
+        if ($null -ne $runtimeId -and $runtimeId.Count -gt 0) {
             return ($runtimeId -join ".")
         }
         "obj:" + [System.Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($Node)
     }
 
-    function Get-TerminalXCachedNode($Node) {
-        $key = Get-TerminalXNodeCacheKey $Node
+    function Get-TerminalXCachedNode($Node, [bool]$HasCachedProps = $false) {
+        $cachedData = $null
+        if ($HasCachedProps -and $useUiaCache) {
+            $cachedData = [TerminalXUiaHelper]::ReadCachedData($Node, $TextLimit)
+        }
+        $key = Get-TerminalXNodeCacheKey $Node $cachedData
         if ($nodeCache.ContainsKey($key)) {
-            return $nodeCache[$key]
+            $existing = $nodeCache[$key]
+            if ($null -ne $cachedData -and $null -eq $existing.cachedData) {
+                $existing.cachedData = $cachedData
+            }
+            return $existing
         }
         $entry = [pscustomobject]@{
             key = $key
             node = $Node
+            cachedData = $cachedData
             record = $null
             meaningfulActions = $null
             children = $null
             childrenLoaded = $false
+            childrenHaveCachedProps = $false
         }
         $nodeCache[$key] = $entry
         $entry
@@ -947,7 +1377,11 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
 
     function Get-TerminalXCachedRecord($Entry) {
         if ($null -eq $Entry.record) {
-            $Entry.record = New-TerminalXElementRecord $Entry.node 0 $WindowFrame
+            if ($null -ne $Entry.cachedData) {
+                $Entry.record = New-TerminalXElementRecordFromCached $Entry.cachedData 0 $WindowFrame
+            } else {
+                $Entry.record = New-TerminalXElementRecord $Entry.node 0 $WindowFrame
+            }
             $Entry.meaningfulActions = @(Get-TerminalXMeaningfulActions $Entry.record.actions)
         }
         $Entry.record
@@ -956,7 +1390,23 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
     function Get-TerminalXCachedChildren($Entry) {
         if (-not $Entry.childrenLoaded) {
             $Entry.childrenLoaded = $true
-            $Entry.children = Get-TerminalXDirectChildren $Entry.node $Walker
+            if ($useUiaCache) {
+                $updated = [TerminalXUiaHelper]::GetUpdatedWithChildren($Entry.node)
+                if ($null -ne $updated) {
+                    $Entry.node = $updated
+                    if ($null -eq $Entry.cachedData) {
+                        $Entry.cachedData = [TerminalXUiaHelper]::ReadCachedData($updated, $TextLimit)
+                    }
+                    $Entry.children = [TerminalXUiaHelper]::GetCachedChildrenArray($updated)
+                    $Entry.childrenHaveCachedProps = $true
+                } else {
+                    $Entry.children = Get-TerminalXDirectChildren $Entry.node $Walker
+                    $Entry.childrenHaveCachedProps = $false
+                }
+            } else {
+                $Entry.children = Get-TerminalXDirectChildren $Entry.node $Walker
+                $Entry.childrenHaveCachedProps = $false
+            }
         }
         return ,$Entry.children
     }
@@ -981,7 +1431,7 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
             }
             $childNodes = Get-TerminalXCachedChildren $CandidateEntry
             for ($i = 0; $i -lt $childNodes.Count; $i++) {
-                $childEntry = Get-TerminalXCachedNode $childNodes[$i]
+                $childEntry = Get-TerminalXCachedNode $childNodes[$i] ([bool]$CandidateEntry.childrenHaveCachedProps)
                 Collect-TerminalXCachedText $childEntry ($Depth + 1)
                 if ($values.Count -ge $Limit) { return }
             }
@@ -999,16 +1449,17 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
         $state = [pscustomobject]@{ sawText = $false }
 
         function Visit-TerminalXCachedPlainText($CandidateEntry, [int]$Depth) {
-            if ($Depth -gt $MaxDepth -or $plainTextRejected.Contains($CandidateEntry.key)) { return $false }
+            if ($plainTextRejected.Contains($CandidateEntry.key)) { return -1 }
+            if ($Depth -gt $MaxDepth) { return 0 }
             $rec = Get-TerminalXCachedRecord $CandidateEntry
             $roleKey = ([string]$rec.localizedControlType).ToLowerInvariant()
             if ($allowed -notcontains $roleKey) {
                 [void]$plainTextRejected.Add($CandidateEntry.key)
-                return $false
+                return -1
             }
             if ($CandidateEntry.meaningfulActions.Count -gt 0) {
                 [void]$plainTextRejected.Add($CandidateEntry.key)
-                return $false
+                return -1
             }
             if ($roleKey -match "text|link") {
                 $state.sawText = $true
@@ -1025,27 +1476,32 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
             }
             $childNodes = Get-TerminalXCachedChildren $CandidateEntry
             for ($i = 0; $i -lt $childNodes.Count; $i++) {
-                $childEntry = Get-TerminalXCachedNode $childNodes[$i]
-                if (-not (Visit-TerminalXCachedPlainText $childEntry ($Depth + 1))) {
-                    return $false
+                $childEntry = Get-TerminalXCachedNode $childNodes[$i] ([bool]$CandidateEntry.childrenHaveCachedProps)
+                $status = Visit-TerminalXCachedPlainText $childEntry ($Depth + 1)
+                if ($status -eq -1) {
+                    [void]$plainTextRejected.Add($CandidateEntry.key)
+                    return -1
+                }
+                if ($status -eq 0) {
+                    return 0
                 }
             }
-            return $true
+            return 1
         }
 
-        if (-not (Visit-TerminalXCachedPlainText $Entry 0) -or -not $state.sawText -or $values.Count -lt 2) {
+        if ((Visit-TerminalXCachedPlainText $Entry 0) -ne 1 -or -not $state.sawText -or $values.Count -lt 2) {
             return $null
         }
         ($values.ToArray() -join " ")
     }
 
-    function Visit-TerminalXNode($Node, [int]$Depth) {
+    function Visit-TerminalXNode($Node, [int]$Depth, [bool]$HasCachedProps = $false, $ParentTabLines = $null) {
         if ($records.Count -ge $MaxNodes -or $Depth -gt $MaxDepth) {
             $truncation.truncated = $true
             if ($Depth -gt $MaxDepth) { $truncation.maxDepthReached = $true }
             return
         }
-        $entry = Get-TerminalXCachedNode $Node
+        $entry = Get-TerminalXCachedNode $Node $HasCachedProps
         if (-not $seen.Add($entry.key)) { return }
 
         $record = Get-TerminalXCachedRecord $entry
@@ -1062,7 +1518,7 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
                     $children = Get-TerminalXCachedChildren $entry
                     if ($children.Count -le 1) {
                         for ($i = 0; $i -lt $children.Count; $i++) {
-                            Visit-TerminalXNode $children[$i] $Depth
+                            Visit-TerminalXNode $children[$i] $Depth ([bool]$entry.childrenHaveCachedProps) $ParentTabLines
                         }
                         return
                     }
@@ -1072,6 +1528,9 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
 
         $record.index = $records.Count
         $records.Add($record)
+        if ($null -ne $liveElementCache -and -not $entry.key.StartsWith("obj:")) {
+            $liveElementCache[$entry.key] = $entry.node
+        }
 
         $line = "$($record.index) $role $(Format-TerminalXSnapshotText $title)".TrimEnd()
         $line += Format-TerminalXValueSegment $roleKey $title $record.value
@@ -1086,40 +1545,61 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
         if ($meaningfulActions.Count -gt 0) {
             $line += ", Secondary Actions: " + ($meaningfulActions -join ", ")
         }
-        $lines.Add(("`t" * $Depth) + $line)
+        $renderedLine = ("`t" * $Depth) + $line
+        $lineIndex = $lines.Count
+        $lines.Add($renderedLine)
+        if ($null -ne $ParentTabLines -and (Test-TerminalXDirectRenderedBrowserTabLine $renderedLine $Depth)) {
+            $ParentTabLines.Add($lineIndex)
+        }
 
         if (-not [string]::IsNullOrWhiteSpace($genericSummary) -or (Test-TerminalXSuppressChildren $roleKey $title $record.value $genericSummary)) { return }
         if ($null -eq $children) {
             $children = Get-TerminalXCachedChildren $entry
         }
         $childLineStart = $lines.Count
+        $childTabLines = if ($CompactBrowserTabs) { New-Object System.Collections.Generic.List[int] } else { $null }
         for ($i = 0; $i -lt $children.Count; $i++) {
-            Visit-TerminalXNode $children[$i] ($Depth + 1)
+            Visit-TerminalXNode $children[$i] ($Depth + 1) ([bool]$entry.childrenHaveCachedProps) $childTabLines
         }
-        if ($CompactBrowserTabs) {
-            Compress-TerminalXRenderedBrowserTabs $records $lines $childLineStart ($Depth + 1)
+        if ($CompactBrowserTabs -and $null -ne $childTabLines -and $childTabLines.Count -ge 10) {
+            Compress-TerminalXRenderedBrowserTabs $records $lines $childLineStart ($Depth + 1) $childTabLines
         }
     }
 
-    Visit-TerminalXNode $RootElement 0
+    $walkRoot = $RootElement
+    $rootHasCache = $false
+    if ($useUiaCache) {
+        $updatedRoot = [TerminalXUiaHelper]::GetUpdatedWithChildren($RootElement)
+        if ($null -ne $updatedRoot) {
+            $walkRoot = $updatedRoot
+            $rootHasCache = $true
+        }
+    }
+    Visit-TerminalXNode $walkRoot 0 $rootHasCache $null
+    if ($null -ne $liveElementCache) {
+        $script:TerminalXElementCache = $liveElementCache
+        $script:TerminalXElementCacheWindowHandle = try { [IntPtr]$RootElement.Current.NativeWindowHandle } catch { [IntPtr]::Zero }
+    }
     [pscustomobject]@{ elements = @($records.ToArray()); lines = @($lines.ToArray()); truncation = $truncation }
 }
 
-function Compress-TerminalXRenderedBrowserTabs($Records, $Lines, [int]$StartLine, [int]$Depth) {
-    $tabLineIndexes = New-Object System.Collections.Generic.List[int]
-    for ($lineIndex = $StartLine; $lineIndex -lt $Lines.Count; $lineIndex++) {
-        if (Test-TerminalXDirectRenderedBrowserTabLine ([string]$Lines[$lineIndex]) $Depth) {
-            $tabLineIndexes.Add($lineIndex)
+function Compress-TerminalXRenderedBrowserTabs($Records, $Lines, [int]$StartLine, [int]$Depth, $TabLineIndexes = $null) {
+    if ($null -eq $TabLineIndexes) {
+        $TabLineIndexes = New-Object System.Collections.Generic.List[int]
+        for ($lineIndex = $StartLine; $lineIndex -lt $Lines.Count; $lineIndex++) {
+            if (Test-TerminalXDirectRenderedBrowserTabLine ([string]$Lines[$lineIndex]) $Depth) {
+                $TabLineIndexes.Add($lineIndex)
+            }
         }
     }
-    if ($tabLineIndexes.Count -lt 10) { return }
+    if ($TabLineIndexes.Count -lt 10) { return }
 
     $recordsByIndex = @{}
     foreach ($record in @($Records.ToArray())) {
         $recordsByIndex[[int]$record.index] = $record
     }
     $activeLineIndexes = New-Object System.Collections.Generic.HashSet[int]
-    foreach ($lineIndex in $tabLineIndexes) {
+    foreach ($lineIndex in $TabLineIndexes) {
         if (Test-TerminalXActiveRenderedBrowserTabLine ([string]$Lines[$lineIndex]) $Depth $recordsByIndex) {
             [void]$activeLineIndexes.Add($lineIndex)
         }
@@ -1128,9 +1608,9 @@ function Compress-TerminalXRenderedBrowserTabs($Records, $Lines, [int]$StartLine
 
     $omittedRecordIndexes = New-Object System.Collections.Generic.HashSet[int]
     $omittedCount = 0
-    $insertionIndex = $tabLineIndexes[0]
-    for ($i = $tabLineIndexes.Count - 1; $i -ge 0; $i--) {
-        $lineIndex = $tabLineIndexes[$i]
+    $insertionIndex = $TabLineIndexes[0]
+    for ($i = $TabLineIndexes.Count - 1; $i -ge 0; $i--) {
+        $lineIndex = $TabLineIndexes[$i]
         if ($activeLineIndexes.Contains($lineIndex)) { continue }
         $recordIndex = Get-TerminalXRenderedElementIndex ([string]$Lines[$lineIndex]) $Depth
         if ($null -ne $recordIndex) {
@@ -1399,6 +1879,24 @@ function Find-TerminalXElement($RootElement, $Record, $Walker = $null) {
     if ($Record.index -eq 0) { return $RootElement }
     $targetRuntimeId = @($Record.runtimeId)
     if ($targetRuntimeId.Count -eq 0) { return $null }
+    $targetKey = ($targetRuntimeId -join ".")
+
+    # O(1) fast path in persistent worker mode: reuse live AutomationElement
+    # cached during the previous snapshot render after verifying its RuntimeId.
+    if ($null -eq $Walker -and ($RootElement -is [Windows.Automation.AutomationElement]) -and $null -ne $script:TerminalXElementCache -and $script:TerminalXElementCache.ContainsKey($targetKey)) {
+        $rootHwnd = try { [IntPtr]$RootElement.Current.NativeWindowHandle } catch { [IntPtr]::Zero }
+        if ($rootHwnd -eq [IntPtr]::Zero -or $script:TerminalXElementCacheWindowHandle -eq [IntPtr]::Zero -or $rootHwnd -eq $script:TerminalXElementCacheWindowHandle) {
+            $cachedElement = $script:TerminalXElementCache[$targetKey]
+            if ($null -ne $cachedElement) {
+                $cachedRid = @(Get-TerminalXRuntimeId $cachedElement)
+                if (Test-TerminalXSameRuntimeId $cachedRid $targetRuntimeId) {
+                    return $cachedElement
+                }
+            }
+            $script:TerminalXElementCache.Remove($targetKey)
+        }
+    }
+
     $rootRuntimeId = @(Get-TerminalXRuntimeId $RootElement)
     if (Test-TerminalXSameRuntimeId $rootRuntimeId $targetRuntimeId) {
         return $RootElement
@@ -1465,6 +1963,19 @@ function Find-TerminalXElement($RootElement, $Record, $Walker = $null) {
 }
 
 function Invoke-TerminalXPrimaryAction($Element) {
+    if ($Element -is [Windows.Automation.AutomationElement]) {
+        $patternObj = $null
+        if ($Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$patternObj)) {
+            $patternObj.Invoke(); return $true
+        }
+        if ($Element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$patternObj)) {
+            $patternObj.Select(); return $true
+        }
+        if ($Element.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$patternObj)) {
+            $patternObj.Toggle(); return $true
+        }
+        return $false
+    }
     foreach ($pattern in @(
         [Windows.Automation.InvokePattern]::Pattern,
         [Windows.Automation.SelectionItemPattern]::Pattern,
@@ -1483,6 +1994,32 @@ function Invoke-TerminalXPrimaryAction($Element) {
 function Invoke-TerminalXNamedAction($Element, [string]$Action) {
     $wanted = ""
     if ($null -ne $Action) { $wanted = $Action.Trim().ToLowerInvariant() }
+    if ($Element -is [Windows.Automation.AutomationElement]) {
+        $patternObj = $null
+        switch ($wanted) {
+            "invoke" {
+                if ($Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$patternObj)) {
+                    $patternObj.Invoke(); return $true
+                }
+                return $false
+            }
+            "select" {
+                if ($Element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$patternObj)) {
+                    $patternObj.Select(); return $true
+                }
+                return $false
+            }
+            "toggle" {
+                if ($Element.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$patternObj)) {
+                    $patternObj.Toggle(); return $true
+                }
+                return $false
+            }
+            default {
+                return $false
+            }
+        }
+    }
     switch ($wanted) {
         "invoke" {
             $pattern = $Element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
@@ -1507,6 +2044,16 @@ function Invoke-TerminalXNamedAction($Element, [string]$Action) {
 
 function Set-TerminalXElementValue($Element, [string]$Value) {
     try {
+        if ($Element -is [Windows.Automation.AutomationElement]) {
+            $patternObj = $null
+            if ($Element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$patternObj)) {
+                if (-not $patternObj.Current.IsReadOnly) {
+                    $patternObj.SetValue($Value)
+                    return $true
+                }
+            }
+            return $false
+        }
         $pattern = $Element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
         if (-not $pattern.Current.IsReadOnly) {
             $pattern.SetValue($Value)
@@ -1696,10 +2243,7 @@ function Send-TerminalXText([IntPtr]$WindowHandle, [string]$Text) {
         if ([int][char]$character -gt 0x7F) { $hasNonAscii = $true; break }
     }
     if ($hasNonAscii) {
-        foreach ($character in $Text.ToCharArray()) {
-            [void][TerminalXDesktopWin32]::PostMessage($WindowHandle, $WindowsMessages.Char, [IntPtr][int][char]$character, [IntPtr]::Zero)
-            Start-Sleep -Milliseconds 8
-        }
+        [TerminalXDesktopWin32]::SendUnicodeText($Text)
         return
     }
     [System.Windows.Forms.SendKeys]::SendWait((ConvertTo-TerminalXSendKeysText $Text))
@@ -1955,9 +2499,31 @@ function Invoke-TerminalXOperation($Operation) {
     [pscustomobject]@{ ok = $true; action = $action; snapshot = $snapshot }
 }
 
-try {
-    $operation = Read-TerminalXOperation $OperationPath
-    Write-TerminalXJson (Invoke-TerminalXOperation $operation)
-} catch {
-    Write-TerminalXJson ([pscustomobject]@{ ok = $false; error = [string]$_.Exception.Message })
+if ($Worker) {
+    $stdin = [Console]::In
+    while ($true) {
+        $line = $stdin.ReadLine()
+        if ($null -eq $line) { break }
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        try {
+            $operation = $line | ConvertFrom-Json
+            $response = Invoke-TerminalXOperation $operation
+            $json = Write-TerminalXJson $response
+        } catch {
+            $json = Write-TerminalXJson ([pscustomobject]@{ ok = $false; error = [string]$_.Exception.Message })
+        }
+        $json = ($json -replace "[\r\n]+", " ")
+        [Console]::Out.WriteLine($json)
+        [Console]::Out.Flush()
+    }
+} else {
+    try {
+        if ([string]::IsNullOrWhiteSpace($OperationPath)) {
+            throw "OperationPath is required unless -Worker is specified"
+        }
+        $operation = Read-TerminalXOperation $OperationPath
+        Write-TerminalXJson (Invoke-TerminalXOperation $operation)
+    } catch {
+        Write-TerminalXJson ([pscustomobject]@{ ok = $false; error = [string]$_.Exception.Message })
+    }
 }

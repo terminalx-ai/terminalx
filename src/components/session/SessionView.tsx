@@ -47,6 +47,7 @@ import { tabNodeId, tabPanelId } from "@/lib/sessionTabs";
 import { runTerminalOpen } from "@/lib/errorToasts";
 import { activateLatestTerminal, selectSessionTab, setSelectedBrowser, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
 import { TerminalChatProvider } from "@/components/terminal/TerminalChat";
+import { FileToChatContext } from "@/components/chat/SelectionToChat";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { bootBrowser, getBrowserState, pagesFor, useBrowser } from "@/lib/browser";
 import { setLastFocused, useEditors } from "@/lib/editors";
@@ -497,7 +498,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
     }
     return (
       <CloudPanelPlaceholder testId="cloud-panel-offline">
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-support text-muted-foreground">
           {cloud.connected && !cloud.gitSource && cloud.repositoriesError ? (
             <div role="alert" className="flex flex-col items-center gap-2" data-testid="panel-repositories-error">
               <span className="text-foreground">Couldn't read the repository</span>
@@ -713,7 +714,7 @@ function CloudLastSaved({ cloud }: { cloud: CloudSessionModel }) {
   const item = findCloudWorkspace(useCloudCatalog(), cloud.orgId, cloud.workspaceId);
   const saved = item ? lastSavedText(item) : null;
   return saved ? (
-    <span className="max-w-md px-6 text-center text-xs text-faint" data-testid="cloud-last-saved">
+    <span className="max-w-md px-6 text-center text-support text-faint" data-testid="cloud-last-saved">
       {saved}
     </span>
   ) : null;
@@ -737,8 +738,8 @@ function CloudSessionEmpty({
   };
   const wayOn = (
     <>
-      {start.note && <span role="alert" className="max-w-sm px-6 text-center text-xs text-destructive">{start.note}</span>}
-      {start.answer && <span role="status" className="max-w-sm px-6 text-center text-xs text-muted-foreground">{start.answer}</span>}
+      {start.note && <span role="alert" className="max-w-sm px-6 text-center text-body text-destructive">{start.note}</span>}
+      {start.answer && <span role="status" className="max-w-sm px-6 text-center text-support text-muted-foreground">{start.answer}</span>}
       {start.action && (
         <Button size="xs" variant={cloud.asleep && !cloud.comingUp ? "default" : "outline"} className="mt-2" disabled={start.busy} onClick={start.action.run}>
           {start.busy ? start.action.busyLabel : start.action.label}
@@ -747,7 +748,7 @@ function CloudSessionEmpty({
     </>
   );
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-muted-foreground">
+    <div className="flex flex-1 flex-col items-center justify-center gap-1 text-body text-muted-foreground">
       {cloud.locked ? (
         // No access (never shared, or removed): the lock pane replaces the whole session body.
         <NotSharedNotice kind={cloud.locked} onBack={() => selectSession(null)} onOverview={openHome} onRecheck={cloud.recheckAccess}
@@ -760,7 +761,7 @@ function CloudSessionEmpty({
           ) : (
             <>
               <span>No chats in this session</span>
-              <span className="text-xs text-faint">Start a new chat, or open a terminal on {machine.name} from the right panel.</span>
+              <span className="text-support text-faint">Start a new chat, or open a terminal on {machine.name} from the right panel.</span>
               {cloud.canAddTabs && cloud.manage && (
                 <Button size="xs" variant="default" className="mt-2" disabled={startingTab} onClick={startNewChat} data-testid="machine-session-new-chat">
                   {startingTab ? "Starting chat…" : "New chat"}
@@ -777,7 +778,7 @@ function CloudSessionEmpty({
         ) : cloud.asleep ? (
           <>
             <span>VM stopped</span>
-            <span className="text-xs text-faint">
+            <span className="text-support text-faint">
               {cloud.backend.readOnlyReason ? "Its saved conversations appear here; nothing runs while it is stopped." : "Its saved conversations appear here; nothing runs until you start it or send a message."}
             </span>
             {wayOn}
@@ -786,13 +787,13 @@ function CloudSessionEmpty({
         ) : !cloud.connected ? (
           <>
             <span data-testid="cloud-session-loading">Loading the session…</span>
-            {start.action && <span className="text-xs text-faint">The connection is taking longer than usual.</span>}
+            {start.action && <span className="text-support text-faint">The connection is taking longer than usual.</span>}
             {wayOn}
           </>
         ) : (
           <>
             <span>No chats in this session</span>
-            <span className="text-xs text-faint">
+            <span className="text-support text-faint">
               {cloud.manage ? "Start a new chat or open a terminal in the right panel." : "Only this VM's creator or an organization owner or admin can start a chat or open a terminal."}
             </span>
             {cloud.canAddTabs && cloud.manage && (
@@ -840,7 +841,7 @@ function CloudLocation({
     : undefined;
   const [error, run] = useLifecycleRun();
   const title = `Runs in the cloud VM ${cloud.workspaceName} (${location.provider}, ${location.org}), not on this computer.`;
-  const chipClass = cn("tx-quiet ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md px-1.5 text-2xs text-muted-foreground", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
+  const chipClass = cn("tx-quiet ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md px-1.5 text-support text-muted-foreground", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
   const chip = (
     <>
       <Cloud className={HEADER_CHIP_ICON} />
@@ -903,7 +904,7 @@ function CloudLocation({
         </span>
       )}
       {error && (
-        <span className="ml-1 truncate text-2xs text-destructive" role="alert">
+        <span className="ml-1 truncate text-support text-destructive" role="alert">
           {error}
         </span>
       )}
@@ -915,7 +916,7 @@ function CloudLocation({
       {!cloud.locked && (
         <span
           className={cn(
-            "tx-quiet ml-1 flex shrink-0 items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-2xs",
+            "tx-quiet ml-1 flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-support",
             connection.tone === "live" ? "text-foreground" : "text-muted-foreground",
           )}
           data-testid="session-connection"
@@ -1278,6 +1279,12 @@ export const SessionView = memo(function SessionView({
     [fallbackChatTabId, session.id, session.activeTab],
   );
 
+  // What is selected in a file beside the chat goes into the same box, and the file stays in view.
+  const fileToChat = useMemo(
+    () => (fallbackChatTabId ? { cwd: session.cwd, add: (text: string) => { appendToDraftAndFocus(fallbackChatTabId, text); } } : null),
+    [fallbackChatTabId, session.cwd],
+  );
+
   // Opening a session shows that session (#721). One with no tabs shows its
   // own page (`EmptySession`): its closed tabs, a new tab, Reopen. It is
   // never swapped for another session in the same folder, and nothing is
@@ -1355,6 +1362,7 @@ export const SessionView = memo(function SessionView({
   );
   return (
     <TerminalChatProvider session={local && !cloud ? session : undefined}>
+    <FileToChatContext value={fileToChat}>
     <div className="relative flex h-full min-h-0 min-w-0 flex-1">
       {/* "Port N forwarded to 127.0.0.1:N" for each forward that opened unasked (14.10). */}
       {cloud?.ports.offered && <PortToasts connectionId={cloud.ports.connectionId} where={machine ? `on ${machine.name}` : `in ${cloud.workspaceName}`} />}
@@ -1379,10 +1387,10 @@ export const SessionView = memo(function SessionView({
           )}
           {!compact && (!calmHeader || !sidebarOpen) && <NavigationButtons className={calmHeader && !cloud ? cn("flex shrink-0 items-center gap-0.5", HEADER_TIGHT) : undefined} />}
           {compact ? (
-            <div className="flex min-w-0 flex-1 items-center gap-1 text-sm" data-testid="session-compact-leading">{chrome?.leading}</div>
+            <div className="flex min-w-0 flex-1 items-center gap-1 text-body" data-testid="session-compact-leading">{chrome?.leading}</div>
           ) : (
           /* A cloud header in a narrow window gives way in order (see HEADER_CHIP_YIELDS), and clips rather than run under the buttons on the right. */
-          <div className={cn("flex min-w-0 flex-1 items-center gap-1.5 px-1 text-sm", calmHeader && !cloud && cn(HEADER_CROWDED, HEADER_DRAG_ROOM), cloud && "overflow-hidden @max-[430px]/session-header:gap-0.5 @max-[430px]/session-header:px-0 @max-[430px]/session-header:[&>*]:ml-0")} data-testid="session-breadcrumb">
+          <div className={cn("flex min-w-0 flex-1 items-center gap-1.5 px-1 text-body", calmHeader && !cloud && cn(HEADER_CROWDED, HEADER_DRAG_ROOM), cloud && "overflow-hidden @max-[430px]/session-header:gap-0.5 @max-[430px]/session-header:px-0 @max-[430px]/session-header:[&>*]:ml-0")} data-testid="session-breadcrumb">
             {/* Where the project lives, first: hidden in the calm header, kept for legacy mode. */}
             {!calmHeader && identityPath && githubIdentity && <ProjectHome identity={githubIdentity} onRefresh={() => void refreshGithubIdentity(identityPath)} />}
             {/* A machine session names its machine first, with how it is reached (21.08); the sidebar names its project. */}
@@ -1436,7 +1444,7 @@ export const SessionView = memo(function SessionView({
                   />
                 )}
                 {chrome?.bot?.state}
-                {session.worktreeRemoved && <span className="min-w-0 shrink-[200] truncate text-2xs text-faint">· workspace removed</span>}
+                {session.worktreeRemoved && <span className="min-w-0 shrink-[200] truncate text-support text-faint">· workspace removed</span>}
                 {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
                 {costChip}
               </>
@@ -1478,7 +1486,7 @@ export const SessionView = memo(function SessionView({
                 ) : (
                   <span className="truncate">{workspaceLabel}</span>
                 )}
-                {session.worktreeRemoved && <span className="shrink-0 text-2xs text-faint">· workspace removed</span>}
+                {session.worktreeRemoved && <span className="shrink-0 text-support text-faint">· workspace removed</span>}
                 {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
               </span>
               {costChip}
@@ -1506,7 +1514,7 @@ export const SessionView = memo(function SessionView({
                 <button
                   type="button"
                   onClick={() => void openExternalWebUrl(session.issue!.url)}
-                  className={cn("ml-1 flex items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline transition-colors hover:bg-veil-strong hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
+                  className={cn("ml-1 flex items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-support text-muted-foreground hairline transition-colors hover:bg-veil-strong hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
                 >
                   <CircleDot className={HEADER_CHIP_ICON} />
                   {/* Whole or not at all: "#4…" would name another issue. */}
@@ -1515,7 +1523,7 @@ export const SessionView = memo(function SessionView({
               </WithTooltip>
             )}
             {/* The account the open tab's agent runs on, only when that agent has several (#980). */}
-            {((local && !cloud) || machine) && activeTab && <TabAccountLabel tab={activeTab} className={cn("ml-1 max-w-40 min-w-0 shrink-[1000] truncate text-xs text-muted-foreground", HEADER_TIGHT)} />}
+            {((local && !cloud) || machine) && activeTab && <TabAccountLabel tab={activeTab} className={cn("ml-1 max-w-40 min-w-0 shrink-[1000] truncate text-support text-muted-foreground", HEADER_TIGHT)} />}
             {/* Who else works on the issue now (#441). It is the first to go when the header narrows. */}
             {session.issue && <SessionIssueWork session={session} sessions={store.sessions} className={cn("ml-1 max-w-48 min-w-0 shrink-[1000] overflow-hidden", HEADER_TIGHT)} />}
             {/* Autopilot is set up in the Branch tab; the header shows it only while it runs (docs/AUTOPILOT-PLACEMENT.md). */}
@@ -1526,7 +1534,7 @@ export const SessionView = memo(function SessionView({
                   type="button"
                   onClick={() => showPanelTab("branch")}
                   // It gives way like the other chips, down to the dot that says where the pipeline stands (#584 left it rigid, and it ran under the actions).
-                  className={cn("ml-1 flex max-w-48 items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline transition-colors hover:bg-veil-strong hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT, "gap-x-1.5")}
+                  className={cn("ml-1 flex max-w-48 items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-support text-muted-foreground hairline transition-colors hover:bg-veil-strong hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT, "gap-x-1.5")}
                   data-testid="session-pipeline"
                 >
                   {/* The status laid out as the chip's own icon and label: the dot or pinwheel leads and stays, and the words are one label that is cut, then gone. */}
@@ -1546,7 +1554,7 @@ export const SessionView = memo(function SessionView({
                 <button
                   type="button"
                   onClick={() => openAutomation(session.automation!.id)}
-                  className={cn("ml-1 flex max-w-40 items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline transition-colors hover:bg-veil-strong hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
+                  className={cn("ml-1 flex max-w-40 items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 text-support text-muted-foreground hairline transition-colors hover:bg-veil-strong hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
                   data-testid="session-automation"
                 >
                   <CalendarClock className={HEADER_CHIP_ICON} />
@@ -1556,7 +1564,7 @@ export const SessionView = memo(function SessionView({
             )}
             {quick && !chrome?.bot && (
               // Where a quick chat runs: it has no project to say so.
-              <span className="tx-quiet ml-1 flex h-6 min-w-6 max-w-[35%] shrink-[1000] items-center gap-1 overflow-hidden rounded-md px-1.5 text-2xs text-muted-foreground" title={session.cwd} data-testid="session-quick-place">
+              <span className="tx-quiet ml-1 flex h-6 min-w-6 max-w-[35%] shrink-[1000] items-center gap-1 overflow-hidden rounded-md px-1.5 text-support text-muted-foreground" title={session.cwd} data-testid="session-quick-place">
                 <FolderOpen className="size-3 shrink-0" />
                 <span className="truncate">{quickChatPlace(session)}</span>
               </span>
@@ -1565,7 +1573,7 @@ export const SessionView = memo(function SessionView({
             {!calmHeader && !local && workspaceLabel && (
               <span
                 className={cn(
-                  "tx-quiet ml-1 flex max-w-[35%] items-center overflow-hidden rounded-md px-1.5 text-2xs text-muted-foreground",
+                  "tx-quiet ml-1 flex max-w-[35%] items-center overflow-hidden rounded-md px-1.5 text-support text-muted-foreground",
                   cloud ? cn(HEADER_CHIP_YIELDS, HEADER_TIGHT) : "h-6 min-w-0 gap-1",
                 )}
                 title={workspaceTitle}
@@ -1590,7 +1598,7 @@ export const SessionView = memo(function SessionView({
             )}
             {!calmHeader && machine && <MachineDiffSize branch={machineBranch} className={cn("ml-1.5 flex shrink-0 items-center", HEADER_TIGHT)} />}
             {!calmHeader && machine && machineBranch.prCount !== null && (
-              <span className={cn("ml-1.5 shrink-0 text-xs text-muted-foreground", HEADER_TIGHT)}>
+              <span className={cn("ml-1.5 shrink-0 text-support text-muted-foreground", HEADER_TIGHT)}>
                 {machineBranch.prCount} {machineBranch.prCount === 1 ? "PR" : "PRs"}
               </span>
             )}
@@ -1600,7 +1608,7 @@ export const SessionView = memo(function SessionView({
                 <span
                   role="status"
                   className={cn(
-                    "ml-1 flex max-w-48 items-center overflow-hidden gap-1 px-1 text-xs text-pill-waiting-fg",
+                    "ml-1 flex max-w-48 items-center overflow-hidden gap-1 px-1 text-body text-pill-waiting-fg",
                     HEADER_CHIP_YIELDS,
                     "shrink-[2000]",
                     HEADER_TIGHT,
@@ -1615,7 +1623,7 @@ export const SessionView = memo(function SessionView({
                 </span>
               ) : (
                 <span
-                  className={cn("ml-1 truncate text-2xs text-muted-foreground", HEADER_TIGHT)}
+                  className={cn("ml-1 truncate text-support text-muted-foreground", HEADER_TIGHT)}
                   title={`Base commit: ${session.worktreeBase.commit}`}
                 >
                   {`Base ${session.worktreeBase.commit.slice(0, 7)}${session.worktreeBase.fetched ? " · fetched at creation" : ""}`}
@@ -1624,7 +1632,7 @@ export const SessionView = memo(function SessionView({
             )}
             {cloud && !machine && <CloudLocation cloud={cloud} yields={switchInHeader} calm={calmHeader} onShowPorts={showPorts} startLabel={start?.label} />}
             {renameError && (
-              <span role="alert" className="ml-1 max-w-64 truncate text-2xs text-destructive" title={renameError}>
+              <span role="alert" className="ml-1 max-w-64 truncate text-support text-destructive" title={renameError}>
                 {renameError}
               </span>
             )}
@@ -1729,7 +1737,7 @@ export const SessionView = memo(function SessionView({
                   aria-label={sandboxPill.ariaLabel}
                   onClick={() => openSettingRow("securitySandbox.profile")}
                   className={cn(
-                    "mr-1 inline-flex h-6 max-w-52 shrink-0 items-center gap-1.5 rounded-[8px] border px-2.5 text-2xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "mr-1 inline-flex h-6 max-w-52 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-support outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
                     sandboxPill.dotTone === "error"
                       ? "border-pill-error-border bg-pill-error-bg text-pill-error-fg hover:bg-pill-error-bg/80"
                       : "border-hairline-strong bg-card text-secondary-foreground hover:bg-selected hover:text-foreground",
@@ -1920,7 +1928,7 @@ export const SessionView = memo(function SessionView({
         {/* Only a session that leads a run, or has its Run view open, has the two views: one with no run looks like any other (#1404). */}
         {runOffered && (!!run || runShown) && <RunStrip runShown={runShown} waiting={run?.state === "awaitingApproval"} paused={run?.state === "needsYou"} onChange={(shown) => showRunView(session.id, shown)} />}
         {runShown && (
-          <Suspense fallback={<div className="tx-late flex min-h-0 flex-1 items-center justify-center text-xs text-faint">Loading run view…</div>}>
+          <Suspense fallback={<div className="tx-late flex min-h-0 flex-1 items-center justify-center text-support text-faint">Loading run view…</div>}>
             <RunView session={session} pieceColumn={pieceColumn} onShowChat={() => showRunView(session.id, false)} />
           </Suspense>
         )}
@@ -1966,7 +1974,7 @@ export const SessionView = memo(function SessionView({
           </Suspense>
         )}
         {/* Fix errors at work, or what it sent. A failure is a toast with Try again (PRO-394, design 05.17). */}
-        {(checkFix.busy || checkFix.notice) && <div className="flex items-center gap-2 border-b border-hairline px-3 py-2 text-xs" role="status">
+        {(checkFix.busy || checkFix.notice) && <div className="flex items-center gap-2 border-b border-hairline px-3 py-2 text-body" role="status">
           <span className="min-w-0 flex-1 text-muted-foreground">{checkFix.busy ? "Collecting failed check logs…" : checkFix.notice}</span>
           {!checkFix.busy && <Button size="sm" variant="ghost" className="h-6" onClick={checkFix.clear}>Dismiss</Button>}
         </div>}
@@ -2051,7 +2059,7 @@ export const SessionView = memo(function SessionView({
                 >
                   <TerminalView id={pane.id} visible={pane.id === activeShell?.id} moveToDock={!compact} shell />
                   {pane.exited && (
-                    <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">
+                    <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-support text-muted-foreground hairline">
                       Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
                     </div>
                   )}
@@ -2120,8 +2128,8 @@ export const SessionView = memo(function SessionView({
       {!compact && !zenMode && prefs.panelOpen && cloud && (start ? (
         <CloudPanelPlaceholder testId="cloud-start-panel">
           <div className="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
-            <p className="text-sm">Nothing to show yet</p>
-            <p className="text-xs text-muted-foreground">Changes, checks and files appear once the VM is connected.</p>
+            <p className="text-body">Nothing to show yet</p>
+            <p className="text-support text-muted-foreground">Changes, checks and files appear once the VM is connected.</p>
           </div>
         </CloudPanelPlaceholder>
       ) : <CloudPanelHost session={session} cloud={cloud} tab={activeTab} checkFix={canFixMachineChecks ? checkFix : undefined} cloudDesktop={renderSideBySideDesktop} />)}
@@ -2159,6 +2167,7 @@ export const SessionView = memo(function SessionView({
         <SessionFileDialogs sessionId={session.id} root={session.cwd} branch={session.branch} />
       )}
     </div>
+    </FileToChatContext>
     </TerminalChatProvider>
   );
 });
@@ -2193,8 +2202,12 @@ function CloudChatTabMenu({
   const labelOf = (tab: SessionEntry["tabs"][number]) =>
     tab.title?.trim() || harnesses.find((h) => h.id === tab.harness)?.name || tab.harness;
   const otherTabs = session.tabs.filter((tab) => tab.id !== activeTab.id);
-  const otherNeedsYou = otherTabs.some((tab) => tabNeedsPerson(tab));
+  const waitingOtherTabs = otherTabs.filter((tab) => tabNeedsPerson(tab));
+  const otherNeedsYou = waitingOtherTabs.length > 0;
   const otherWorking = !otherNeedsYou && otherTabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab));
+  const otherNeedsLabel = otherNeedsYou
+    ? `Needs you in ${waitingOtherTabs.map(labelOf).join(", ")}`
+    : undefined;
 
   return (
     <DropdownMenu>
@@ -2202,7 +2215,8 @@ function CloudChatTabMenu({
         <button
           type="button"
           data-testid="chat-tab-menu-trigger"
-          className="tx-control ml-1 inline-flex h-6 max-w-44 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          title={otherNeedsLabel}
+          className="tx-control ml-1 inline-flex h-6 max-w-60 shrink-0 items-center gap-1.5 rounded-md px-2 text-support text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {(otherNeedsYou || otherWorking) && (
             <span
@@ -2211,7 +2225,8 @@ function CloudChatTabMenu({
             />
           )}
           <span className="min-w-0 truncate">{labelOf(activeTab)}</span>
-          <span className="shrink-0 font-mono text-xs tabular-nums text-faint">
+          {otherNeedsYou && <span className="shrink-0 text-warning">Needs you</span>}
+          <span className="shrink-0 font-mono text-code tabular-nums text-faint">
             {activeIndex + 1}/{session.tabs.length}
           </span>
           <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />
@@ -2227,9 +2242,9 @@ function CloudChatTabMenu({
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="min-w-0 flex-1 truncate">{labelOf(tab)}</span>
-                {tabNeedsPerson(tab) && <span className="shrink-0 text-xs text-warning">Needs you</span>}
-                {tabTurnFailed(tab) && <span className="shrink-0 text-xs text-destructive">Failed</span>}
-                {(tab.status === "in_progress" || goesOnByItself(tab)) && <span className="shrink-0 text-xs text-muted-foreground">Working</span>}
+                {tabNeedsPerson(tab) && <span className="shrink-0 text-body text-warning">Needs you</span>}
+                {tabTurnFailed(tab) && <span className="shrink-0 text-body text-destructive">Failed</span>}
+                {(tab.status === "in_progress" || goesOnByItself(tab)) && <span className="shrink-0 text-support text-muted-foreground">Working</span>}
                 {isActive && <Check aria-hidden className="size-3.5 shrink-0 text-foreground" />}
               </span>
             </DropdownMenuItem>

@@ -595,7 +595,7 @@ describe("Live Activity state mapping (working, needs_approval, done, error) & t
 
     expect(shortChipForStatus("failed")).toBe("Failed");
     expect(shortChipForStatus("failed", "nothing")).toBe("Active");
-    expect(accentColorForStatus("failed")).toBe("#db695f");
+    expect(accentColorForStatus("failed")).toBe("#ff7a7a");
     expect(accentColorForStatus("failed", "nothing")).toBe("#a0a0a6");
 
     const errorEverything = buildLiveActivityPayload(
@@ -615,7 +615,7 @@ describe("Live Activity state mapping (working, needs_approval, done, error) & t
       title: "fix/live-updates · Turn failed",
       detail: "xcodebuild exited with status 65",
       shortChip: "Failed",
-      accentColorHex: "#db695f",
+      accentColorHex: "#ff7a7a",
       progress: null,
       redacted: false,
       allowInlineActions: false,
@@ -746,7 +746,7 @@ describe("Live Activity state mapping (working, needs_approval, done, error) & t
     expect(updated[1]?.payload).toMatchObject({
       status: "failed",
       shortChip: "Failed",
-      accentColorHex: "#db695f",
+      accentColorHex: "#ff7a7a",
       detail: "Linker failed",
     });
     expect(ended).toEqual([{ id: "act-err-1", policy: "default" }]);
@@ -828,7 +828,7 @@ describe("Live Activity state mapping (working, needs_approval, done, error) & t
     expect(updated[0]?.payload).toMatchObject({
       status: "failed",
       shortChip: "Failed",
-      accentColorHex: "#db695f",
+      accentColorHex: "#ff7a7a",
       title: "CI Check · Turn failed",
       detail: "Test suite failed",
     });
@@ -860,6 +860,10 @@ describe("Live Activity state mapping (working, needs_approval, done, error) & t
     expect(widgetSwift).toContain("compactTrailing:");
     expect(widgetSwift).toContain("minimal:");
     expect(widgetSwift).toContain("DynamicIslandExpandedRegion(.bottom)");
+
+    // A button that only opens the session must not say that it allows (it did, beside a command cut to two lines).
+    expect(widgetSwift).not.toMatch(/"(Allow|Deny|Review & Allow)"/);
+    expect(widgetSwift).toContain("context.isStale");
 
     // Android 16 promotion uses reflection + extras so older compileSdk builds stay green
     expect(kotlinModule).toContain("android.requestPromotedOngoing");

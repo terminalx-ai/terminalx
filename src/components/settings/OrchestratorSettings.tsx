@@ -23,8 +23,8 @@ import { RoutingTableSettings } from "./RoutingTableSettings";
 const MAX_PIECES = 50;
 /** The modes a worker may start in (`WORKER_MODES` in store/settings.rs), in the picker's own words. */
 const WORKER_MODES = ["plan", "manual", "acceptEdits", "auto", "bypassPermissions"];
-const selectClass = "tx-field h-8 rounded-[10px] bg-transparent px-2.5 text-xs text-foreground outline-none disabled:opacity-50";
-const numberClass = "h-7 w-16 rounded-md border border-hairline bg-background px-2 text-right text-xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
+const selectClass = "tx-field h-8 rounded-lg bg-transparent px-2.5 text-body text-foreground outline-none disabled:opacity-50";
+const numberClass = "h-7 w-16 rounded-md border border-hairline bg-background px-2 text-right text-support tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
 
 const SWARM_WORKSPACE_MODES = [
   { value: "inherit", label: "As the main agent" },
@@ -146,7 +146,7 @@ function NumberField({ value, placeholder, disabled, label, min, max, step = 1, 
       max={max}
       step={step}
       aria-label={label}
-      className={prefix || suffix ? "w-14 bg-transparent text-right text-xs tabular-nums outline-none disabled:opacity-60" : wide ? numberClass.replace("w-16", "w-20") : numberClass}
+      className={prefix || suffix ? "w-14 bg-transparent text-right text-support tabular-nums outline-none disabled:opacity-60" : wide ? numberClass.replace("w-16", "w-20") : numberClass}
       value={shown}
       placeholder={placeholder}
       disabled={disabled}
@@ -159,7 +159,7 @@ function NumberField({ value, placeholder, disabled, label, min, max, step = 1, 
   );
   if (!prefix && !suffix) return input;
   return (
-    <span className="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-background px-2 text-xs focus-within:ring-2 focus-within:ring-ring/40">
+    <span className="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-background px-2 text-body focus-within:ring-2 focus-within:ring-ring/40">
       {prefix && <span className="text-faint">{prefix}</span>}
       {input}
       {suffix && <span className="text-faint">{suffix}</span>}
@@ -178,10 +178,10 @@ function CapField({ value, placeholder, label, offLabel, offText, fallback, disa
   const off = value === "none";
   return (
     <span className={stack ? "inline-flex flex-col items-end gap-1" : "inline-flex flex-wrap items-center justify-end gap-x-3 gap-y-1"}>
-      {off ? offText && <span className={stack ? "max-w-[9.5rem] text-right text-xs text-muted-foreground" : "text-xs text-muted-foreground"}>{offText}</span> : (
+      {off ? offText && <span className={stack ? "max-w-[9.5rem] text-right text-support text-muted-foreground" : "text-support text-muted-foreground"}>{offText}</span> : (
         <NumberField label={label} value={value} placeholder={placeholder} disabled={disabled} {...bounds} onSave={onSave} />
       )}
-      <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      <label className="inline-flex items-center gap-1.5 text-body text-muted-foreground">
         <Switch size="sm" aria-label={`${label}: ${offLabel}`} checked={off} disabled={disabled} onCheckedChange={(on) => onSave(on ? "none" : (fallback ?? null))} />
         {offLabel}
       </label>
@@ -221,7 +221,7 @@ const AUTO_SWITCHES = [
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div role="group" aria-label={title} className="min-w-0">
-      <div className="mb-2 text-xs font-medium text-foreground">{title}</div>
+      <div className="mb-2 text-body font-medium text-foreground">{title}</div>
       <div className="tx-quiet overflow-hidden rounded-xl">{children}</div>
     </div>
   );
@@ -230,7 +230,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
 /** One row of a card, with a single crisp hairline between rows. */
 function CardRow({ children }: { children: ReactNode }) {
   return (
-    <div className="min-w-0 border-b border-hairline px-4 last:border-b-0 [&_[data-setting-id]>.border-hairline-strong]:border-b-0 [&_[data-setting-id]>.border-hairline-strong]:py-3.5">
+    <div className="min-w-0 border-b border-hairline px-4 last:border-b-0 [&_[data-setting-id]>.border-hairline-strong]:border-b-0 [&_[data-setting-id]>.border-hairline-strong]:py-2">
       {children}
     </div>
   );
@@ -293,13 +293,13 @@ export function OrchestratorTab() {
         </Card>
       </div>
       <Card title="Checking results">
-        <p className="border-b border-hairline px-4 py-2 text-xs leading-relaxed text-muted-foreground">When an agent reports done, TerminalX checks the result itself before the piece is done: its report, the files it touched, its branch, and the plan's commands. None of that uses a model. A verifier session reads the diff only when the piece has no command, the change touches a security area, the piece is a refactor, the plan asks for a review, or the diff is large. The verifier's model is the <span className="font-mono">verify</span> row of the table below.</p>
+        <p className="border-b border-hairline px-4 py-2 text-support leading-relaxed text-muted-foreground">When an agent reports done, TerminalX checks the result itself before the piece is done: its report, the files it touched, its branch, and the plan's commands. None of that uses a model. A verifier session reads the diff only when the piece has no command, the change touches a security area, the piece is a refactor, the plan asks for a review, or the diff is large. The verifier's model is the <span className="font-mono">verify</span> row of the table below.</p>
         <CardRow><RegisteredSetting setting="orchestrator.reviewDiffLines"
           control={<NumberField wide min={1} max={MAX_DIFF_LINES} label="Changed lines a result is accepted at without a verifier, at most" value={settings?.reviewDiffLines} disabled={!ready} onSave={(lines) => void save({ reviewDiffLines: lines })} />}
         /></CardRow>
       </Card>
       <Card title="Deciding on its own">
-        <p className="border-b border-hairline px-4 py-2 text-xs leading-relaxed text-muted-foreground">Some stops have one clear, safe next step. With these on, a run takes it without waiting for you, and lists what it did in the Run view and in the main agent's messages. You are still asked about a change of scope, a window past the level above, and a check that fails only with the piece's change.</p>
+        <p className="border-b border-hairline px-4 py-2 text-support leading-relaxed text-muted-foreground">Some stops have one clear, safe next step. With these on, a run takes it without waiting for you, and lists what it did in the Run view and in the main agent's messages. You are still asked about a change of scope, a window past the level above, and a check that fails only with the piece's change.</p>
         {AUTO_SWITCHES.map(({ key, setting, label }) => (
           <CardRow key={key}><RegisteredSetting setting={setting}
             control={<Switch aria-label={label} checked={settings?.[key] ?? true} disabled={!ready} onCheckedChange={(on) => void save({ [key]: on })} />}
@@ -309,7 +309,7 @@ export function OrchestratorTab() {
       <RegisteredSetting setting="orchestrator.routing">
         <div><RoutingTableSettings settings={settings} save={(patch) => void save(patch)} /></div>
       </RegisteredSetting>
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
     </div>
   );
 }
@@ -456,7 +456,7 @@ export function SwarmTab() {
           }
         /></CardRow>
       </Card>
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
     </div>
   );
 }
@@ -475,11 +475,11 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
   return (
     <RegisteredSetting setting="repositories.orchestrator" instance={projectPath}>
       <section className="flex flex-col gap-1" aria-label="Repository runs" data-testid="repository-orchestrator-settings">
-        <div className="mb-1 text-xs font-medium text-faint">Runs</div>
+        <div className="mb-1 text-body font-medium text-faint">Runs</div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">Ask before a run starts</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">Off: a main agent in this repository starts its agents without showing you the plan.</div>
+            <div className="text-body font-medium">Ask before a run starts</div>
+            <div className="text-support leading-relaxed text-muted-foreground">Off: a main agent in this repository starts its agents without showing you the plan.</div>
           </div>
           <Segmented<Approval>
             aria-label={`Ask before a run starts in ${project.name}`}
@@ -495,15 +495,15 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">Pieces per run, at most</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">Empty follows the default.</div>
+            <div className="text-body font-medium">Pieces per run, at most</div>
+            <div className="text-support leading-relaxed text-muted-foreground">Empty follows the default.</div>
           </div>
           <NumberField label={`Pieces per run in ${project.name}, at most`} value={own.pieceLimit} placeholder={settings ? String(settings.pieceLimit) : ""} min={1} max={MAX_PIECES} disabled={!ready} onSave={(limit) => void save({ project: projectPath, pieceLimit: limit })} />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">Permission mode of agents</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">Push, merge and deploy stay blocked by deny rules in every mode.</div>
+            <div className="text-body font-medium">Permission mode of agents</div>
+            <div className="text-support leading-relaxed text-muted-foreground">Push, merge and deploy stay blocked by deny rules in every mode.</div>
           </div>
           <select aria-label={`Permission mode of agents in ${project.name}`} className={selectClass} value={own.workerMode ?? ""} disabled={!ready} onChange={(event) => void save({ project: projectPath, workerMode: event.target.value || null })}>
             <option value="">Default ({modeName(settings?.workerMode ?? "bypassPermissions")})</option>
@@ -512,8 +512,8 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">Tries per piece</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">Retry, raise effort, then move up a model. Empty follows the default.</div>
+            <div className="text-body font-medium">Tries per piece</div>
+            <div className="text-support leading-relaxed text-muted-foreground">Retry, raise effort, then move up a model. Empty follows the default.</div>
           </div>
           <NumberField label={`Tries per piece in ${project.name}`} value={own.triesPerPiece} placeholder={settings ? String(settings.triesPerPiece) : ""} min={1} max={MAX_TRIES} disabled={!ready} onSave={(tries) => void save({ project: projectPath, triesPerPiece: tries })} />
         </div>
@@ -524,16 +524,16 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
         ] as const).map(([key, title, hint, offLabel, offText, bounds]) => (
           <div key={key} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
             <div className="min-w-0">
-              <div className="text-xs font-medium">{title}</div>
-              <div className="text-xs leading-relaxed text-muted-foreground">{hint} Empty follows the default.</div>
+              <div className="text-body font-medium">{title}</div>
+              <div className="text-support leading-relaxed text-muted-foreground">{hint} Empty follows the default.</div>
             </div>
             <CapField label={`${title} in ${project.name}`} offLabel={offLabel} offText={offText} value={own[key]} placeholder={capPlaceholder(settings?.[key])} disabled={!ready} {...bounds} onSave={(value) => void save({ project: projectPath, [key]: value })} />
           </div>
         ))}
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">Raise effort no higher than</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">Past this, the next model up is tried.</div>
+            <div className="text-body font-medium">Raise effort no higher than</div>
+            <div className="text-support leading-relaxed text-muted-foreground">Past this, the next model up is tried.</div>
           </div>
           <select aria-label={`Raise effort in ${project.name} no higher than`} className={selectClass} value={own.effortCeiling ?? ""} disabled={!ready} onChange={(event) => void save({ project: projectPath, effortCeiling: event.target.value || null })}>
             <option value="">Default ({effortName(settings?.effortCeiling ?? DEFAULT_EFFORT_CEILING)})</option>
@@ -542,14 +542,14 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">A verifier reads a diff over</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">Changed lines. A smaller result whose commands pass is accepted without a verifier. Empty follows the default.</div>
+            <div className="text-body font-medium">A verifier reads a diff over</div>
+            <div className="text-support leading-relaxed text-muted-foreground">Changed lines. A smaller result whose commands pass is accepted without a verifier. Empty follows the default.</div>
           </div>
           <NumberField wide min={1} max={MAX_DIFF_LINES} label={`Changed lines a result in ${project.name} is accepted at without a verifier, at most`} value={own.reviewDiffLines} placeholder={settings ? String(settings.reviewDiffLines) : ""} disabled={!ready} onSave={(lines) => void save({ project: projectPath, reviewDiffLines: lines })} />
         </div>
         <RoutingTableSettings settings={settings} project={{ path: projectPath, name: project.name }} save={(patch) => void save(patch)} />
-        <p className="text-xs text-muted-foreground">The defaults are in Settings → Runs.</p>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        <p className="text-support text-muted-foreground">The defaults are in Settings → Runs.</p>
+        {error && <p role="alert" className="text-body text-destructive">{error}</p>}
       </section>
     </RegisteredSetting>
   );
@@ -587,8 +587,8 @@ export function RepositorySwarmSettings({ projectPath }: { projectPath: string }
       <section className="flex flex-col gap-1" aria-label="Repository agent team" data-testid="repository-swarm-settings">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">Start new sessions as a team</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">In this project.</div>
+            <div className="text-body font-medium">Start new sessions as a team</div>
+            <div className="text-support leading-relaxed text-muted-foreground">In this project.</div>
           </div>
           <Segmented<Approval>
             aria-label={`Start new sessions as a team in ${project.name}`}
@@ -604,8 +604,8 @@ export function RepositorySwarmSettings({ projectPath }: { projectPath: string }
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">Agents</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">Empty follows the default.</div>
+            <div className="text-body font-medium">Agents</div>
+            <div className="text-support leading-relaxed text-muted-foreground">Empty follows the default.</div>
           </div>
           <NumberField
             label={`Default number of agents in ${project.name}`}
@@ -619,8 +619,8 @@ export function RepositorySwarmSettings({ projectPath }: { projectPath: string }
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">Main agent’s model</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">It splits the work and checks it.</div>
+            <div className="text-body font-medium">Main agent’s model</div>
+            <div className="text-support leading-relaxed text-muted-foreground">It splits the work and checks it.</div>
           </div>
           <ModelSelectionDialog
             label={`Main agent’s model in ${project.name}`}
@@ -645,8 +645,8 @@ export function RepositorySwarmSettings({ projectPath }: { projectPath: string }
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">Other agents’ model</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">Each agent does one part.</div>
+            <div className="text-body font-medium">Other agents’ model</div>
+            <div className="text-support leading-relaxed text-muted-foreground">Each agent does one part.</div>
           </div>
           <ModelSelectionDialog
             label={`Other agents’ model in ${project.name}`}
@@ -671,8 +671,8 @@ export function RepositorySwarmSettings({ projectPath }: { projectPath: string }
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">Where agents change files</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">One folder, or a branch for each.</div>
+            <div className="text-body font-medium">Where agents change files</div>
+            <div className="text-support leading-relaxed text-muted-foreground">One folder, or a branch for each.</div>
           </div>
           <select
             aria-label={`Where agents change files in ${project.name}`}
@@ -698,8 +698,8 @@ export function RepositorySwarmSettings({ projectPath }: { projectPath: string }
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium">Run on</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">This computer, another one, or the cloud.</div>
+            <div className="text-body font-medium">Run on</div>
+            <div className="text-support leading-relaxed text-muted-foreground">This computer, another one, or the cloud.</div>
           </div>
           <select
             aria-label={`Run on, in ${project.name}`}
@@ -718,7 +718,7 @@ export function RepositorySwarmSettings({ projectPath }: { projectPath: string }
             {renderTargetOptionGroups(targetOptions)}
           </select>
         </div>
-        <p className="pt-1 text-xs text-muted-foreground">
+        <p className="pt-1 text-support text-muted-foreground">
           Global defaults live in{" "}
           <button
             type="button"
@@ -729,7 +729,7 @@ export function RepositorySwarmSettings({ projectPath }: { projectPath: string }
           </button>
           .
         </p>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-body text-destructive">{error}</p>}
       </section>
     </RegisteredSetting>
   );

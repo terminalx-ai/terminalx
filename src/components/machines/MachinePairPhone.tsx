@@ -296,10 +296,10 @@ export function PairPhoneModal({
         className="p-6"
         data-testid="ssh-pair-phone-modal"
       >
-        <DialogTitle className="truncate pr-7 text-base font-semibold tracking-tight">
+        <DialogTitle className="truncate pr-7 text-heading">
           {state.phase === "pending" ? "Is this your phone?" : `Pair a phone with ${name}`}
         </DialogTitle>
-        <DialogDescription className="mt-1 text-sm text-muted-foreground">
+        <DialogDescription className="mt-1 text-body text-muted-foreground">
           {state.phase === "pending"
             ? `Once allowed it can read and drive the sessions on ${name}.`
             : "Open TerminalX on the phone, tap Add a machine (+), and scan the code."}
@@ -307,7 +307,7 @@ export function PairPhoneModal({
 
         <div className="mt-5 flex min-w-0 flex-col gap-3">
           {state.phase === "loading" && (
-            <div className="flex h-[248px] flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+            <div className="flex h-[248px] flex-col items-center justify-center gap-2 text-body text-muted-foreground">
               <ProcessingMark tone="current" decorative className="size-5" />
               <span>Starting phone pairing on {name}…</span>
             </div>
@@ -323,8 +323,8 @@ export function PairPhoneModal({
                   className="flex flex-col gap-3"
                 >
                   <div>
-                    <p className="text-sm font-medium text-foreground">Phones cannot reach {name} yet</p>
-                    <p className="mt-0.5 text-sm text-muted-foreground">It answers only over SSH. Sign it in to your TerminalX account, and your phone reaches it from anywhere through the encrypted relay.</p>
+                    <p className="text-body font-medium text-foreground">Phones cannot reach {name} yet</p>
+                    <p className="mt-0.5 text-body text-muted-foreground">It answers only over SSH. Sign it in to your TerminalX account, and your phone reaches it from anywhere through the encrypted relay.</p>
                   </div>
 
                   {loginState.phase === "waiting" ? (
@@ -350,7 +350,7 @@ export function PairPhoneModal({
                       type="button"
                       onClick={() => setShowLoopbackAnyway(true)}
                       data-testid="ssh-phone-show-loopback-toggle"
-                      className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                      className="text-support text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                     >
                       Show a code that works only on that machine
                     </button>
@@ -374,7 +374,7 @@ export function PairPhoneModal({
                     <ProcessingMark decorative className="size-5 text-black/50" />
                   )}
                 </div>
-                <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                <div className="flex items-center gap-1 text-support text-muted-foreground">
                   <StateWord tone="working" live>Waiting for a phone to scan it</StateWord>
                   <Button size="xs" variant="ghost" title={state.session.link} onClick={() => void copyPairingLink(state.session.link)} aria-label={copiedLink ? "Pairing link copied" : "Copy pairing link"}>
                     <CopySwap copied={copiedLink} /> {copiedLink ? "Copied" : "Copy link"}
@@ -384,7 +384,7 @@ export function PairPhoneModal({
                   <button
                     type="button"
                     onClick={() => setShowLoopbackAnyway(false)}
-                    className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    className="text-support text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                   >
                     Back to signing it in
                   </button>
@@ -402,7 +402,7 @@ export function PairPhoneModal({
                 <FingerprintBox fingerprint={state.phone.fingerprint} caption={`Does ${state.phone.deviceName ?? "the phone"} show these same characters?`} />
               </div>
               {road.asksItself ? (
-                <p role="status" className="flex items-center gap-1.5 text-sm text-muted-foreground" data-testid="machine-phone-asked">
+                <p role="status" className="flex items-center gap-1.5 text-body text-muted-foreground" data-testid="machine-phone-asked">
                   <ProcessingMark tone="current" decorative className="size-3" /> Answer the question TerminalX asks about it.
                 </p>
               ) : (
@@ -435,7 +435,7 @@ export function PairPhoneModal({
             >
               <CheckCircle2 className="mb-2 size-7 text-success" aria-hidden />
               <div className="text-base font-medium text-foreground">Phone paired</div>
-              <p className="text-sm text-muted-foreground">
+              <p className="text-body text-muted-foreground">
                 {state.message || `Your phone can now operate ${name}${relay ? " over end-to-end encrypted Relay" : ""}.`}
               </p>
               <Button variant="accent" onClick={onClose} className="mt-4">
@@ -464,7 +464,7 @@ export function RemoteLoginCode({ testId, codeTestId, result, copied, onCopy }: 
   const uri = result.verificationUriComplete ?? result.verificationUri;
   return (
     <div role="status" data-testid={testId} className="flex flex-col gap-2 rounded-2xl bg-(--control) px-4 py-4">
-      <p className="text-sm text-muted-foreground">Approve the sign-in in your browser. It shows this code:</p>
+      <p className="text-body text-muted-foreground">Approve the sign-in in your browser. It shows this code:</p>
       {result.userCode && (
         <div className="flex items-center gap-2">
           <code data-testid={codeTestId} className="font-mono text-xl tracking-wider text-foreground">{result.userCode}</code>

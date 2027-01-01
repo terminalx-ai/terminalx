@@ -119,13 +119,13 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
       </div>
       <h2 className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xl font-semibold tracking-tight text-foreground">
         <span className="truncate" title={duty.name}>{duty.name}</span>
-        {builtin && <span className="text-xs font-normal text-muted-foreground" title="Every bot has it. Switch it off to stop it." data-testid="duty-builtin">Built in</span>}
+        {builtin && <span className="text-support font-normal text-muted-foreground" title="Every bot has it. Switch it off to stop it." data-testid="duty-builtin">Built in</span>}
         {running && <span className="flex font-normal" data-testid="duty-running"><StateWord tone="working" live>Running</StateWord></span>}
         {quarantined && <span className="flex font-normal" data-testid="duty-quarantined"><StateWord tone="attention">Check its command first</StateWord></span>}
         {!running && <span className="flex font-normal" data-testid="duty-status"><StateWord tone={duty.enabled && !bot.paused ? "done" : "neutral"}>{status}</StateWord></span>}
       </h2>
       {quarantined && (
-        <p role="note" data-tone="attention" className="tx-notice mt-3 rounded-xl px-4 py-3 text-xs text-foreground" data-testid="duty-quarantined-banner">
+        <p role="note" data-tone="attention" className="tx-notice mt-3 rounded-xl px-4 py-3 text-body text-foreground" data-testid="duty-quarantined-banner">
           This duty came with a shell command from elsewhere. It does not run until you have read the command and saved the duty here.
         </p>
       )}
@@ -144,7 +144,7 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
 
       <div className="mt-6 flex flex-wrap gap-x-8 gap-y-6">
         <div className="min-w-0 flex-[1_1_520px]">
-          <h3 className="text-xs font-medium text-foreground">What happens each time</h3>
+          <h3 className="text-body font-medium text-foreground">What happens each time</h3>
           <ol className="mt-2 flex flex-col gap-2" data-testid="duty-steps">
             {wakeOf(duty) ? (
               <Step n={1} title="Wakes on an event" action={<Button size="xs" variant="ghost" onClick={onEdit} data-testid="duty-edit"><Pencil /> Edit</Button>}>
@@ -170,7 +170,7 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
             <Step n={2} title="First checks" tag="a script · no model · free">
               {duty.precheck ? (
                 <>
-                  <pre className="overflow-x-auto rounded-md bg-well px-2.5 py-1.5 font-mono text-xs text-foreground scrollbar-thin">{duty.precheck.command}</pre>
+                  <pre className="overflow-x-auto rounded-md bg-well px-2.5 py-1.5 font-mono text-code text-foreground scrollbar-thin">{duty.precheck.command}</pre>
                   <p className="mt-1.5 text-faint">If the script prints nothing, the duty ends here. Nobody is told and nothing is spent.</p>
                   {checkRunsHomeFile(duty.precheck.command, state?.home ?? duty.projectPath) && <HomeFileWarning bot={bot} />}
                 </>
@@ -195,14 +195,14 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
             </Step>
           </ol>
 
-          <h3 className="mt-6 text-sm font-medium text-foreground">Runs</h3>
+          <h3 className="mt-6 text-body font-medium text-foreground">Runs</h3>
           {runs.length === 0 ? (
-            <p className="mt-2 text-xs text-faint">No runs yet.</p>
+            <p className="mt-2 text-support text-faint">No runs yet.</p>
           ) : (
             <div className="mt-2 min-w-0 overflow-x-auto scrollbar-thin">
-              <table className="w-full min-w-[560px] border-collapse text-xs" aria-label={`${duty.name} runs`} data-testid="duty-runs">
+              <table className="w-full min-w-[560px] border-collapse text-body" aria-label={`${duty.name} runs`} data-testid="duty-runs">
                 <thead>
-                  <tr className="border-b border-hairline text-left text-xs text-faint">
+                  <tr className="border-b border-hairline text-left text-support text-faint">
                     <th scope="col" className="px-2 py-2 font-medium">When</th>
                     <th scope="col" className="px-2 py-2 font-medium">The check found</th>
                     <th scope="col" className="px-2 py-2 font-medium">Then</th>
@@ -238,9 +238,9 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
           )}
         </div>
 
-        <aside className="flex w-[280px] min-w-0 shrink-0 flex-col gap-5 text-xs" aria-label="How it runs" data-testid="duty-aside">
+        <aside className="flex w-[280px] min-w-0 shrink-0 flex-col gap-5 text-body" aria-label="How it runs" data-testid="duty-aside">
           <section>
-            <h3 className="text-xs font-medium text-foreground">How it runs</h3>
+            <h3 className="text-body font-medium text-foreground">How it runs</h3>
             <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5">
               {/* Its runs use the bot's model as it is now (`duties::bind`), not the one stored with the duty (PRO-492). */}
               <Fact label="Model">{bot.model || "The agent's default"}</Fact>
@@ -251,10 +251,10 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
             </dl>
           </section>
           <section aria-label="Remembers between runs">
-            <h3 className="text-xs font-medium text-foreground">Remembers between runs</h3>
+            <h3 className="text-body font-medium text-foreground">Remembers between runs</h3>
             <p className="mt-1 text-faint">Kept by the duty, so the same news is not sent twice.</p>
             {note && "text" in note ? (
-              <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md bg-well px-2.5 py-1.5 font-mono text-xs text-muted-foreground scrollbar-thin" data-testid="duty-note">{note.text}{note.cut ? "\n…" : ""}</pre>
+              <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md bg-well px-2.5 py-1.5 font-mono text-code text-muted-foreground scrollbar-thin" data-testid="duty-note">{note.text}{note.cut ? "\n…" : ""}</pre>
             ) : note && "unreadable" in note ? (
               <p className="mt-2 text-destructive">The note cannot be read: {note.unreadable}</p>
             ) : (
@@ -262,11 +262,11 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
             )}
           </section>
           <section aria-label="Quiet hours">
-            <h3 className="text-xs font-medium text-foreground">Quiet hours</h3>
+            <h3 className="text-body font-medium text-foreground">Quiet hours</h3>
             <p className="mt-1 text-muted-foreground">Follows {bot.name}: {quietText(state?.quietHours ?? null)}</p>
           </section>
           <section>
-            <h3 className="text-xs font-medium text-foreground">Made by</h3>
+            <h3 className="text-body font-medium text-foreground">Made by</h3>
             <p className="mt-1 text-muted-foreground">{duty.bot?.template ? `${bot.roleTitle}'s role, at hire` : "You"}</p>
           </section>
         </aside>
@@ -278,7 +278,7 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
 /** The check runs a file the bot can change, as the owner and without asking. */
 export function HomeFileWarning({ bot }: { bot: Pick<Bot, "name"> }) {
   return (
-    <p role="note" className="mt-1.5 text-xs text-warning" data-testid="duty-home-file">
+    <p role="note" className="mt-1.5 text-body text-warning" data-testid="duty-home-file">
       This check runs a file in {bot.name}'s home, which {bot.name} can change. It runs as you, on its schedule, without asking and outside {bot.name}'s access. Keep the script outside the home, or check what it does.
     </p>
   );
@@ -287,21 +287,21 @@ export function HomeFileWarning({ bot }: { bot: Pick<Bot, "name"> }) {
 function Card({ label, value, detail }: { label: string; value: string; detail: string }) {
   return (
     <div className="min-w-0" data-testid="duty-stat">
-      <p className="text-xs text-faint">{label}</p>
-      <p className="mt-0.5 truncate text-sm font-medium text-foreground tabular-nums">{value}</p>
-      <p className="truncate text-xs text-faint">{detail}</p>
+      <p className="text-support text-faint">{label}</p>
+      <p className="mt-0.5 truncate text-body font-medium text-foreground tabular-nums">{value}</p>
+      <p className="truncate text-support text-faint">{detail}</p>
     </div>
   );
 }
 
 function Step({ n, title, tag, action, children }: { n: number; title: string; tag?: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <li className="flex min-w-0 gap-3 py-1.5 text-xs" data-testid="duty-step">
-      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-(--control) text-xs text-muted-foreground tabular-nums">{n}</span>
+    <li className="flex min-w-0 gap-3 py-1.5 text-body" data-testid="duty-step">
+      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-(--control) text-support text-muted-foreground tabular-nums">{n}</span>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-sm font-medium text-foreground">{title}</span>
-          {tag && <span className="truncate text-xs text-faint">{tag}</span>}
+          <span className="truncate text-body font-medium text-foreground">{title}</span>
+          {tag && <span className="truncate text-support text-faint">{tag}</span>}
           {action && <span className="ml-auto shrink-0">{action}</span>}
         </div>
         <div className="mt-1.5 min-w-0">{children}</div>
@@ -324,7 +324,7 @@ function WakeStatus({ duty }: { duty: Automation }) {
   const status = useAutomationStore().issueStates[duty.id];
   if (!status) return null;
   return (
-    <div className="mt-1 flex flex-col gap-0.5 text-xs" data-testid="duty-wake-status">
+    <div className="mt-1 flex flex-col gap-0.5 text-body" data-testid="duty-wake-status">
       {status.lastPolledAt && <span className="text-faint">Last looked at {clockOf(status.lastPolledAt)}</span>}
       {status.lastPollError && <span className="text-destructive">{status.lastPollError}</span>}
       {status.notice && <span className="text-muted-foreground">{status.notice}</span>}

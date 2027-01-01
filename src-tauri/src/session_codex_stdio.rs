@@ -87,6 +87,34 @@ impl std::error::Error for QueueFull {}
 pub(super) struct Followups {
     pub(super) authorities: HashMap<u64, Authority>,
     active: Option<(u64, bool)>, // message sequence, acknowledged by Codex
+    last_assistant_text: Option<String>,
+}
+
+struct CodexTurnCompletion {
+    session: String,
+    tab: String,
+    status: TurnStatus,
+    final_text: Option<String>,
+    detail: Option<String>,
+    auth_failed: bool,
+    generation: u64,
+}
+
+/// The tab whose Codex goes on in thread `id`, saved when it was not known yet. A thread it had already is only read:
+/// on a full disk a chat that is saved must be able to start its agent.
+fn tab_of_thread(session: &str, tab: &str, id: &str) -> Result<TabEntry> {
+    let same = |tab: &TabEntry| -> Result<()> {
+        anyhow::ensure!(selected(tab) && tab.provider_session_id.as_ref().is_none_or(|known| known == id), "Codex thread identity changed");
+        Ok(())
+    };
+    let known = index::get(session)?.tab(tab).context("tab not found")?.clone();
+    same(&known)?;
+    if known.provider_session_id.is_some() { return Ok(known); }
+    index::update_tab(session, tab, |tab| {
+        same(tab)?;
+        tab.provider_session_id = Some(id.to_owned());
+        Ok(tab.clone())
+    })
 }
 
 pub(super) fn selected(tab: &TabEntry) -> bool {
@@ -250,7 +278,7 @@ fn codex_version(program: &Path, patience: Option<Duration>, cancel: &AtomicBool
     }
 
     let patience = patience.ok_or(NoVersion::Silent)?;
-    let mut probe = std::process::Command::new(program);
+    let mut probe = crate::binpath::command_for(program);
     probe.arg("--version").env("PATH", crate::binpath::login_path());
     if workspace { probe.env("CODEX_HOME", codex::home::native_root().map_err(|_| NoVersion::Refused)?); }
     let answer = crate::git::output_within_until(probe, patience, cancel);
@@ -614,6 +642,7 @@ impl SessionManager {
             }
             rt.stdio_receipt = Some((event.seq, receipt));
         }
+        rt.stdio_followups.last_assistant_text = None;
         rt.open_turn();
         rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
@@ -646,6 +675,7 @@ impl SessionManager {
         rt.stdio_authority = rt.stdio_followups.authorities.remove(&seq);
         let Engine::CodexStdio(engine) = &mut rt.engine else { bail!("Codex owner was replaced") };
         let actions = engine.prompt(q.text, q.images)?;
+        rt.stdio_followups.last_assistant_text = None;
         rt.open_turn();
         rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
@@ -677,6 +707,7 @@ impl SessionManager {
         let Engine::CodexStdio(engine) = &mut rt.engine else { bail!("Codex owner was replaced") };
         let started = if refused { Err(anyhow!("the test refused the carried follow-up's start")) } else { engine.start(pending.message.text, pending.message.images) };
         let applied = started.and_then(|actions| {
+            rt.stdio_followups.last_assistant_text = None;
             rt.open_turn();
             rt.turn_started_at = Some(ActiveInstant::now());
             self.set_status(rt, TabStatus::InProgress);
@@ -766,18 +797,40 @@ impl SessionManager {
                 let prepare = || manager.prepare_codex_stdio(&rt_arc, &launch, &session, &tab, &cwd);
                 match &startup_policy { Some(permit) => permit.with(prepare), None => prepare() }
             })();
-            {
+            let startup_failure = {
                 let mut rt = rt_arc.lock().unwrap();
                 if !same_launch(&rt, &launch) { return; }
                 rt.stdio_starting = false;
                 if let Err(error) = result {
                     rt.stdio_writer = None;
+                    let was_open = rt.turn_open;
+                    let generation = rt.turn_generation;
+                    let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
                     manager.codex_stdio_failed(&mut rt, &error, None);
                     // Nothing runs, so nothing has to be stopped first: the
                     // next send chooses the engine again.
                     if error.is::<NotStarted>() { manager.reclaim_ended_codex_stdio(&mut rt); }
-                    return;
+                    if was_open && !rt.turn_open {
+                        rt.automation_completions_in_flight += 1;
+                        Some(CodexTurnCompletion {
+                            session,
+                            tab,
+                            status: TurnStatus::Error,
+                            final_text: None,
+                            detail: Some(format!("{error:#}")),
+                            auth_failed: false,
+                            generation,
+                        })
+                    } else {
+                        return;
+                    }
+                } else {
+                    None
                 }
+            };
+            if let Some(done) = startup_failure {
+                manager.notify_codex_turn_completed(&rt_arc, done);
+                return;
             }
             drop(rt_arc);
             // Only this worker writes. It may wait for admission, but reader
@@ -787,11 +840,35 @@ impl SessionManager {
                 if let Err(error) = manager.write_codex_frame(&runtime, &launch, line, sender, privacy, collaboration) {
                     if error.is::<PartialFrameRetired>() { return; }
                     if let Some(rt_arc) = runtime.upgrade() {
-                        let mut rt = rt_arc.lock().unwrap();
-                        // What Codex wrote before it exited says how the turn went.
-                        let unread = !prompt && matches!(&rt.engine, Engine::CodexStdio(engine) if engine.unread());
-                        if same_launch(&rt, &launch) && !rt.stopping && !unread {
-                            manager.codex_stdio_failed(&mut rt, &error, None);
+                        let notification = {
+                            let mut rt = rt_arc.lock().unwrap();
+                            // What Codex wrote before it exited says how the turn went.
+                            let unread = !prompt && matches!(&rt.engine, Engine::CodexStdio(engine) if engine.unread());
+                            if same_launch(&rt, &launch) && !rt.stopping && !unread {
+                                let was_open = rt.turn_open;
+                                let generation = rt.turn_generation;
+                                let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+                                manager.codex_stdio_failed(&mut rt, &error, None);
+                                if was_open && !rt.turn_open {
+                                    rt.automation_completions_in_flight += 1;
+                                    Some(CodexTurnCompletion {
+                                        session,
+                                        tab,
+                                        status: TurnStatus::Error,
+                                        final_text: None,
+                                        detail: Some(format!("{error:#}")),
+                                        auth_failed: false,
+                                        generation,
+                                    })
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(done) = notification {
+                            manager.notify_codex_turn_completed(&rt_arc, done);
                         }
                     }
                     return;
@@ -1009,7 +1086,8 @@ impl SessionManager {
         let policy = collaboration_v2::current();
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { Self::check_collaboration_permit(permit, &rt_arc.lock().unwrap())?; }
-        let child = self.host.spawn(&key, SpawnSpec { program: &program, args: &native.args, cwd: Path::new(cwd), env: &env, unset: &native.unset }, sink);
+        // With the secrets the person approved for this tab, as every other agent starts.
+        let child = self.host.spawn_with_secret_scope(&key, SpawnSpec { program: &program, args: &native.args, cwd: Path::new(cwd), env: &env, unset: &native.unset }, session, Some(tab), sink);
         let Ok(child) = child else {
             return child.map(|_| ());
         };
@@ -1039,7 +1117,7 @@ impl SessionManager {
         };
         crate::bots::chat::launched(self, &chat, tab, !cancelled);
         if cancelled {
-            crate::harness::host::terminate(child.pid);
+            child.end();
             bail!("Codex startup cancelled; no input was sent");
         }
         Ok(())
@@ -1249,26 +1327,52 @@ impl SessionManager {
                 // A JSON prefix cannot be withdrawn or completed under new
                 // authority. Poison only its original engine; never stop by
                 // tab key, reconnect, replay, or settle a replacement's work.
-                if let Some(rt_arc) = runtime.upgrade() {
-                    let mut rt = rt_arc.lock().unwrap();
-                    if same_launch(&rt, launch) && !rt.stopping
-                        && original_child.as_ref().is_some_and(|original| rt.child.as_ref().is_some_and(|child| Arc::ptr_eq(original, child))) {
-                        // Unsent successors keep their own identity and text.
-                        // Retiring this uncertain frame cannot settle them.
-                        let queued = std::mem::take(&mut rt.queued);
-                        let authorities = std::mem::take(&mut rt.stdio_followups.authorities);
-                        // Its Codex is ended below, and the next message takes
-                        // the engine down: letting it go would withdraw them.
-                        let retiring = rt.stdio_retiring.clone();
-                        self.codex_stdio_failed(&mut rt, error, None);
-                        rt.stdio_retiring = retiring;
-                        rt.queued = queued;
-                        rt.stdio_followups.authorities = authorities;
-                    }
-                }
+                let notification = if let Some(rt_arc) = runtime.upgrade() {
+                    let done = {
+                        let mut rt = rt_arc.lock().unwrap();
+                        if same_launch(&rt, launch) && !rt.stopping
+                            && original_child.as_ref().is_some_and(|original| rt.child.as_ref().is_some_and(|child| Arc::ptr_eq(original, child))) {
+                            let was_open = rt.turn_open;
+                            let generation = rt.turn_generation;
+                            let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+                            // Unsent successors keep their own identity and text.
+                            // Retiring this uncertain frame cannot settle them.
+                            let queued = std::mem::take(&mut rt.queued);
+                            let authorities = std::mem::take(&mut rt.stdio_followups.authorities);
+                            // Its Codex is ended below, and the next message takes
+                            // the engine down: letting it go would withdraw them.
+                            let retiring = rt.stdio_retiring.clone();
+                            self.codex_stdio_failed(&mut rt, error, None);
+                            rt.stdio_retiring = retiring;
+                            rt.queued = queued;
+                            rt.stdio_followups.authorities = authorities;
+                            if was_open && !rt.turn_open {
+                                rt.automation_completions_in_flight += 1;
+                                Some(CodexTurnCompletion {
+                                    session,
+                                    tab,
+                                    status: TurnStatus::Error,
+                                    final_text: None,
+                                    detail: Some(format!("{error:#}")),
+                                    auth_failed: false,
+                                    generation,
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    };
+                    done.map(|done| (rt_arc, done))
+                } else {
+                    None
+                };
                 if let Some(child) = original_child {
-                    child.close_stdin();
-                    crate::harness::host::terminate(child.pid);
+                    child.close_and_end();
+                }
+                if let Some((rt_arc, done)) = notification {
+                    self.notify_codex_turn_completed(&rt_arc, done);
                 }
             }
         }
@@ -1281,10 +1385,16 @@ impl SessionManager {
 
     pub(super) fn apply_codex_actions_with_approval(&self, rt: &mut TabRuntime, actions: Vec<StdioAction>,
         approval: Option<&crate::local_runtime::mobile::WritePermit>) -> Result<()> {
+        self.apply_codex_actions_observing(rt, actions, approval).map(|_| ())
+    }
+
+    fn apply_codex_actions_observing(&self, rt: &mut TabRuntime, actions: Vec<StdioAction>,
+        approval: Option<&crate::local_runtime::mobile::WritePermit>) -> Result<Option<CodexTurnCompletion>> {
         // Approval cancellation can apply nested actions while a completion
         // is still settling. Only the outer boundary may start the next turn.
         let boundary = actions.iter().any(|action| matches!(action,
             StdioAction::Emit(Payload::TurnCompleted { .. }) | StdioAction::CompactEnded));
+        let mut completed: Option<CodexTurnCompletion> = None;
         for action in actions {
             match action {
                 StdioAction::Write(line) => {
@@ -1331,10 +1441,7 @@ impl SessionManager {
                     let Engine::CodexStdio(engine) = &rt.engine else { bail!("Codex owner was replaced") };
                     let identity = compaction::Identity::Stdio { launch: engine.launch.clone(), epoch: rt.child.as_ref().context("Codex child missing")?.epoch };
                     // A resumed thread keeps the identity it was indexed under.
-                    let tab = index::update_tab(&rt.session_id, &rt.tab_id, |tab| {
-                        anyhow::ensure!(selected(tab) && tab.provider_session_id.as_ref().is_none_or(|known| *known == id), "Codex thread identity changed");
-                        tab.provider_session_id = Some(id.clone()); Ok(tab.clone())
-                    })?;
+                    let tab = tab_of_thread(&rt.session_id, &rt.tab_id, &id)?;
                     let scope = CompactionScope { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), provider: "codex".into(), thread_id: id, conversation_id: tab.follow.conversation, subagent_id: None };
                     rt.stdio_compaction = Some(self.bind_compaction_locked(rt, scope, identity)?);
                 }
@@ -1349,12 +1456,18 @@ impl SessionManager {
                         _ => bail!("Invalid Codex lifecycle observation"),
                     };
                     let confirmed = matches!(evidence, CompactionObservation::ItemStarted { .. });
-                    anyhow::ensure!(matches!(self.publish_compaction_locked(rt, &token, evidence, confirmed)?, compaction::Publication::Committed(_)), "Compaction publication uncertain");
+                    self.publish_compaction_locked(rt, &token, evidence, confirmed)?;
                 }
                 StdioAction::Emit(mut payload) => {
                     if let Payload::TurnStarted { prompt_seq, .. } = &mut payload {
                         // One Codex began by itself answers no message.
                         *prompt_seq = rt.stdio_followups.active.take_if(|(_, accepted)| *accepted).map(|(seq, _)| seq);
+                        rt.stdio_followups.last_assistant_text = None;
+                    }
+                    if let Payload::AssistantText { ref text, .. } = payload {
+                        if !text.trim().is_empty() {
+                            rt.stdio_followups.last_assistant_text = Some(text.clone());
+                        }
                     }
                     // A bot's session (PRO-478): native Codex runs no hooks, so its approval
                     // requests are where the bot's gate meets its calls. The card says why it
@@ -1376,7 +1489,29 @@ impl SessionManager {
                         }
                     }
                     let turn_end = matches!(payload, Payload::TurnCompleted { .. });
+                    let turn_done = if rt.turn_open {
+                        if let Payload::TurnCompleted { status, ref final_text, ref detail, auth_failed, .. } = payload {
+                            let last_text = rt.stdio_followups.last_assistant_text.take();
+                            let final_text = final_text.clone().filter(|s| !s.trim().is_empty()).or(last_text);
+                            Some(CodexTurnCompletion {
+                                session: rt.session_id.clone(),
+                                tab: rt.tab_id.clone(),
+                                status,
+                                final_text,
+                                detail: detail.clone(),
+                                auth_failed: auth_failed || rt.signed_out_in_turn,
+                                generation: rt.turn_generation,
+                            })
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     self.apply(rt, payload, None);
+                    if let Some(done) = turn_done {
+                        completed = Some(done);
+                    }
                     if let Some((request, answer)) = settled {
                         let Engine::CodexStdio(engine) = &mut rt.engine else { bail!("Codex owner was replaced") };
                         let actions = engine.answer(&request, answer)?;
@@ -1409,7 +1544,44 @@ impl SessionManager {
             }
         }
         if boundary && !rt.switching_route() { self.deliver_codex_followup(rt)?; }
-        Ok(())
+        Ok(completed)
+    }
+
+    /// Notify automation observers after releasing the tab runtime lock so
+    /// `with_automation_quiescent` can re-acquire it without deadlocking.
+    fn notify_codex_turn_completed(&self, rt_arc: &Arc<Mutex<TabRuntime>>, done: CodexTurnCompletion) {
+        let completion = AutomationCompletionGuard(rt_arc.clone());
+        let CodexTurnCompletion { session, tab, status, final_text, detail, auth_failed, generation } = done;
+        match status {
+            TurnStatus::Ok if !auth_failed => {
+                self.arm_pipeline_continuation(rt_arc, &session, &tab, generation);
+                self.observer.automation_completed(&session, &tab, final_text, generation);
+            }
+            TurnStatus::Error => {
+                rt_arc.lock().unwrap().asker.pipeline_continuation = None;
+                let message = detail
+                    .or(final_text)
+                    .unwrap_or_else(|| "The automation turn failed.".to_string());
+                self.observer.automation_failed(&session, &tab, &message);
+            }
+            TurnStatus::Aborted => {
+                rt_arc.lock().unwrap().asker.pipeline_continuation = None;
+                let message = match (detail, final_text) {
+                    (Some(detail), _) => detail,
+                    (None, Some(text)) => format!("The automation turn was interrupted. {text}"),
+                    (None, None) => "The automation turn was interrupted.".to_string(),
+                };
+                self.observer.automation_failed(&session, &tab, &message);
+            }
+            TurnStatus::Ok => {
+                rt_arc.lock().unwrap().asker.pipeline_continuation = None;
+                let message = detail
+                    .or(final_text)
+                    .unwrap_or_else(|| RecoveryKind::SignedOut.message().to_string());
+                self.observer.automation_failed(&session, &tab, &message);
+            }
+        }
+        drop(completion);
     }
 
     /// `stderr`: what Codex wrote there before its thread was ready, which
@@ -1680,7 +1852,7 @@ impl SessionManager {
                 if signalled != Some(child.epoch) {
                     // Target the retained child, including on retry after Host
                     // removed its leader. A tab-name lookup is not a witness.
-                    crate::harness::host::terminate(child.pid);
+                    child.end();
                     signalled = Some(child.epoch);
                 }
             }
@@ -1798,22 +1970,55 @@ impl Sink for StdioSink {
     fn stdout_line(&self, line: String) {
         #[cfg(test)]
         tests::before_line(&line);
-        let mut rt = self.rt.lock().unwrap();
-        if !self.current(&rt) { return; }
-        // Every frame from Codex is the agent heard from, as every line is
-        // for the other headless engines (`on_line`). Without it the
-        // watcher counted silence from the send, and a turn working for
-        // over five minutes was called stalled at each of its looks (#815).
-        rt.last_activity = Instant::now();
-        let Engine::CodexStdio(engine) = &mut rt.engine else { return };
-        let actions = engine.handle(&line);
-        // The watcher judges this transport by events, not a PTY pane. Renew
-        // its silence clock on current-launch output, even when a frame has
-        // no visible chat action, and withdraw only a watcher-raised stall.
-        rt.last_activity = Instant::now();
-        self.manager.stall_disproved(&mut rt);
-        let result = actions.and_then(|actions| self.manager.apply_codex_actions(&mut rt, actions));
-        if let Err(error) = result { self.manager.codex_stdio_failed(&mut rt, &error, None); }
+        let notification = {
+            let mut rt = self.rt.lock().unwrap();
+            if !self.current(&rt) { return; }
+            // Every frame from Codex is the agent heard from, as every line is
+            // for the other headless engines (`on_line`). Without it the
+            // watcher counted silence from the send, and a turn working for
+            // over five minutes was called stalled at each of its looks (#815).
+            rt.last_activity = Instant::now();
+            let Engine::CodexStdio(engine) = &mut rt.engine else { return };
+            let actions = engine.handle(&line);
+            // The watcher judges this transport by events, not a PTY pane. Renew
+            // its silence clock on current-launch output, even when a frame has
+            // no visible chat action, and withdraw only a watcher-raised stall.
+            rt.last_activity = Instant::now();
+            self.manager.stall_disproved(&mut rt);
+            let was_open = rt.turn_open;
+            let generation = rt.turn_generation;
+            let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+            match actions.and_then(|actions| self.manager.apply_codex_actions_observing(&mut rt, actions, None)) {
+                Ok(done) => {
+                    if done.is_some() && !rt.turn_open {
+                        rt.automation_completions_in_flight += 1;
+                        done
+                    } else {
+                        None
+                    }
+                }
+                Err(error) => {
+                    self.manager.codex_stdio_failed(&mut rt, &error, None);
+                    if was_open && !rt.turn_open {
+                        rt.automation_completions_in_flight += 1;
+                        Some(CodexTurnCompletion {
+                            session,
+                            tab,
+                            status: TurnStatus::Error,
+                            final_text: None,
+                            detail: Some(format!("{error:#}")),
+                            auth_failed: false,
+                            generation,
+                        })
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(done) = notification {
+            self.manager.notify_codex_turn_completed(&self.rt, done);
+        }
     }
     fn stderr_line(&self, line: String) {
         let rt = self.rt.lock().unwrap();
@@ -1837,14 +2042,46 @@ impl Sink for StdioSink {
     fn stdout_closed(&self, _end: crate::harness::host::ReaderEnd) {
         #[cfg(test)]
         tests::before_end();
-        let mut rt = self.rt.lock().unwrap();
-        if !self.current(&rt) { return; }
-        if let Engine::CodexStdio(engine) = &mut rt.engine { engine.read_out(); }
-        rt.stdio_writer = None;
-        self.manager.codex_stdio_loss(&mut rt, CompactionLoss::Disconnected);
-        if !rt.stopping {
-            let stderr = self.startup_stderr();
-            self.manager.codex_stdio_failed(&mut rt, &anyhow!("Codex output connection closed"), Some(&stderr));
+        let notification = {
+            let mut rt = self.rt.lock().unwrap();
+            if !self.current(&rt) { return; }
+            if let Engine::CodexStdio(engine) = &mut rt.engine { engine.read_out(); }
+            rt.stdio_writer = None;
+            self.manager.codex_stdio_loss(&mut rt, CompactionLoss::Disconnected);
+            if !rt.stopping {
+                let was_open = rt.turn_open;
+                let starting = matches!(&rt.engine, Engine::CodexStdio(engine) if !engine.ready);
+                let generation = rt.turn_generation;
+                let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+                let stderr = self.startup_stderr();
+                let detail = if starting && !stderr.trim().is_empty() {
+                    recovery::EarlyExit::said(&format!("Codex output connection closed\n{stderr}"))
+                        .detail
+                        .unwrap_or_else(|| "Codex output connection closed".to_string())
+                } else {
+                    "Codex output connection closed".to_string()
+                };
+                self.manager.codex_stdio_failed(&mut rt, &anyhow!("Codex output connection closed"), Some(&stderr));
+                if was_open && !rt.turn_open {
+                    rt.automation_completions_in_flight += 1;
+                    Some(CodexTurnCompletion {
+                        session,
+                        tab,
+                        status: TurnStatus::Error,
+                        final_text: None,
+                        detail: Some(detail),
+                        auth_failed: false,
+                        generation,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(done) = notification {
+            self.manager.notify_codex_turn_completed(&self.rt, done);
         }
     }
     fn exited(&self, pid: u32, code: Option<i32>) {
@@ -1863,29 +2100,59 @@ impl Sink for StdioSink {
         if !unread { self.manager.codex_stdio_loss(&mut rt, CompactionLoss::Exited); }
     }
     fn drained(&self, receipt: &TerminalReceipt) {
-        let mut rt = self.rt.lock().unwrap();
-        if !self.current(&rt) || !rt.child.as_ref().is_some_and(|c| c.pid == receipt.pid && c.epoch == receipt.epoch) { return; }
-        rt.stdio_writer = None;
-        self.manager.codex_stdio_loss(&mut rt, CompactionLoss::Exited);
-        rt.compaction.stdio_drained(&self.launch, receipt.epoch);
-        let manual = matches!(&rt.engine, Engine::CodexStdio(e) if e.is_manual_compact());
-        let starting = matches!(&rt.engine, Engine::CodexStdio(e) if !e.ready);
-        rt.stdio_compaction = None;
-        self.manager.codex_stdio_unfinished(&mut rt);
-        // Reader drain is not process-group extinction. Keep the engine and
-        // exact child/PID even on spontaneous exit, until Stop confirms both.
-        self.manager.cancel_asks(&mut rt);
-        if manual { rt.turn_open = false; }
-        // Every line of its stderr is in by now: a Codex that exited before
-        // its thread was ready fails the turn with why (#667).
-        else if rt.turn_open && starting && !rt.stopping { self.manager.fail_open_turn(&mut rt, &recovery::EarlyExit::said(&self.startup_stderr())); }
-        else if rt.turn_open { self.manager.close_open_turn(&mut rt, TurnStatus::Aborted, None); }
-        // A refused turn's connection, let go, leaves the refusal shown.
-        // An idle one that ended leaves its last turn as unread as it was.
-        let status = if rt.recovery.is_some() && (!rt.stopping || retiring(&rt, &self.launch)) { TabStatus::Waiting }
-            else if rt.status == TabStatus::Completed && (!rt.stopping || retiring(&rt, &self.launch)) { TabStatus::Completed }
-            else { TabStatus::Idle };
-        self.manager.set_status(&mut rt, status);
+        let notification = {
+            let mut rt = self.rt.lock().unwrap();
+            if !self.current(&rt) || !rt.child.as_ref().is_some_and(|c| c.pid == receipt.pid && c.epoch == receipt.epoch) { return; }
+            rt.stdio_writer = None;
+            self.manager.codex_stdio_loss(&mut rt, CompactionLoss::Exited);
+            rt.compaction.stdio_drained(&self.launch, receipt.epoch);
+            let manual = matches!(&rt.engine, Engine::CodexStdio(e) if e.is_manual_compact());
+            let starting = matches!(&rt.engine, Engine::CodexStdio(e) if !e.ready);
+            let was_open = rt.turn_open;
+            let stopping = rt.stopping;
+            let generation = rt.turn_generation;
+            let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+            rt.stdio_compaction = None;
+            self.manager.codex_stdio_unfinished(&mut rt);
+            // Reader drain is not process-group extinction. Keep the engine and
+            // exact child/PID even on spontaneous exit, until Stop confirms both.
+            self.manager.cancel_asks(&mut rt);
+            let mut failure_detail: Option<String> = None;
+            if manual { rt.turn_open = false; }
+            // Every line of its stderr is in by now: a Codex that exited before
+            // its thread was ready fails the turn with why (#667).
+            else if rt.turn_open && starting && !stopping {
+                let exit = recovery::EarlyExit::said(&self.startup_stderr());
+                failure_detail = exit.detail.clone().or_else(|| Some("Codex exited before its thread was ready.".to_string()));
+                self.manager.fail_open_turn(&mut rt, &exit);
+            } else if rt.turn_open {
+                failure_detail = Some("Codex exited before the automation turn completed.".to_string());
+                self.manager.close_open_turn(&mut rt, TurnStatus::Aborted, None);
+            }
+            // A refused turn's connection, let go, leaves the refusal shown.
+            // An idle one that ended leaves its last turn as unread as it was.
+            let status = if rt.recovery.is_some() && (!stopping || retiring(&rt, &self.launch)) { TabStatus::Waiting }
+                else if rt.status == TabStatus::Completed && (!stopping || retiring(&rt, &self.launch)) { TabStatus::Completed }
+                else { TabStatus::Idle };
+            self.manager.set_status(&mut rt, status);
+            if was_open && !rt.turn_open && !manual && !stopping {
+                rt.automation_completions_in_flight += 1;
+                Some(CodexTurnCompletion {
+                    session,
+                    tab,
+                    status: TurnStatus::Error,
+                    final_text: None,
+                    detail: failure_detail,
+                    auth_failed: false,
+                    generation,
+                })
+            } else {
+                None
+            }
+        };
+        if let Some(done) = notification {
+            self.manager.notify_codex_turn_completed(&self.rt, done);
+        }
     }
 }
 

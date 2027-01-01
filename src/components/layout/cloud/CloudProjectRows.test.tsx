@@ -29,10 +29,13 @@ vi.mock("@/lib/organizationRoster", async (original) => ({
 const checkpointRows = vi.hoisted(() => ({ value: [] as CloudSessionRow[], manage: false }));
 const cloudActions = vi.hoisted(() => ({
   stopCloudAgent: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({})),
+  markCloudAgentRead: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
+  markCloudAgentUnread: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
   forkAgentTab: vi.fn(async () => ({ sessionId: "s-forked", tabId: "t-forked", note: null, tab: null })),
   openWorkspaceSplitPane: vi.fn(),
   connected: false,
   canFork: false,
+  canMarkUnread: false,
 }));
 const presence = vi.hoisted(() => ({ ready: false, workspaces: [] as import("@/lib/api").PresenceReadResponse["workspaces"] }));
 vi.mock("@/lib/cloudPresence", () => ({
@@ -45,6 +48,8 @@ vi.mock("@/lib/workspaceSplitTree", async (original) => ({
 vi.mock("@/lib/cloudAgents", async (original) => ({
   ...await original<typeof import("@/lib/cloudAgents")>(),
   stopCloudAgent: (...args: unknown[]) => cloudActions.stopCloudAgent(...args),
+  markCloudAgentRead: (...args: unknown[]) => cloudActions.markCloudAgentRead(...args),
+  markCloudAgentUnread: (...args: unknown[]) => cloudActions.markCloudAgentUnread(...args),
 }));
 vi.mock("@/lib/cloudConnections", async (original) => ({
   ...await original<typeof import("@/lib/cloudConnections")>(),
@@ -56,7 +61,9 @@ vi.mock("@/lib/cloudConnections", async (original) => ({
     cloudActions.connected
       ? ({
           connection: { state: "connected", authority: "manage" },
-          hasCapability: (cap: string) => cap === "checkpoints/1" && cloudActions.canFork,
+          hasCapability: (cap: string) =>
+            (cap === "checkpoints/1" && cloudActions.canFork) ||
+            (cap === "session/6" && cloudActions.canMarkUnread),
           forkAgentTab: cloudActions.forkAgentTab,
           // After a turn the runtime writes its checkpoint, at which no copy can end.
           subscribeSession: async (_session: string, _tab: string, onEvent: (event: unknown) => void, options: { onReplayed: () => void }) => {
@@ -79,7 +86,7 @@ function project(grouped: boolean): CloudProject {
   const item = { workspace: { id: "one", orgId: "workspace-org", name: "One", state: "ready", provider: "box", authority: "participate", launch: { state: "failed", phase: "failed", category: "agent-sign-in-required", timings: { failedAt: 10 } } }, latestOperation: null } as unknown as CloudWorkspaceListItem;
   return { key: "cloud:workspace-org:github.com/acme/api", orgId: "workspace-org", identity: "github.com/acme/api", fullName: "acme/api", selected: true, pinned: false, blank: false, workspaces: [{ key: "cloud:workspace-org:one", item, placedBy: "server" }, ...(grouped ? [{ key: "cloud:workspace-org:two" as const, item: { workspace: { ...item.workspace, id: "two", name: "Two", launch: null }, latestOperation: null }, placedBy: "server" as const }] : [])] };
 }
-afterEach(() => { owners.enabled = false; owners.members = []; owners.error = null; checkpointRows.value = []; checkpointRows.manage = false; cloudActions.connected = false; cloudActions.canFork = false; cloudActions.stopCloudAgent.mockClear(); cloudActions.forkAgentTab.mockClear(); cloudActions.openWorkspaceSplitPane.mockClear(); presence.ready = false; presence.workspaces = []; cleanup(); takeOrganizationRequest(); takeAgentLoginsRequest("workspace-org"); });
+afterEach(() => { owners.enabled = false; owners.members = []; owners.error = null; checkpointRows.value = []; checkpointRows.manage = false; cloudActions.connected = false; cloudActions.canFork = false; cloudActions.canMarkUnread = false; cloudActions.stopCloudAgent.mockClear(); cloudActions.markCloudAgentRead.mockClear(); cloudActions.markCloudAgentUnread.mockClear(); cloudActions.forkAgentTab.mockClear(); cloudActions.openWorkspaceSplitPane.mockClear(); presence.ready = false; presence.workspaces = []; cleanup(); takeOrganizationRequest(); takeAgentLoginsRequest("workspace-org"); });
 describe("attention under the workspace's sidebar row", () => {
   it.each([false, true])("shows a visible reason and separate accessible button (grouped=%s)", (grouped) => {
     render(<CloudProjectGroup project={project(grouped)} onLifecycle={() => undefined} />);
@@ -501,6 +508,96 @@ describe("B1 & B2: Fork and Stop in cloud session ⋮ menu", () => {
     expect(cloudActions.openWorkspaceSplitPane).toHaveBeenLastCalledWith(
       "remote:cloud:workspace-org:one:s-1",
       expect.objectContaining({ direction: "vertical", newKind: "chat", initialTitle: "Cloud split chat" }),
+    );
+  });
+
+  it("marks all unread tabs of a multi-tab cloud session read when clicking Mark as read", async () => {
+    checkpointRows.manage = true;
+    cloudActions.connected = true;
+    cloudActions.canMarkUnread = true;
+    const base = loadedSidebarSessions()[0]!;
+    checkpointRows.value = [
+      {
+        ...base,
+        orgId: "workspace-org",
+        workspaceId: "one",
+        sessionId: "s-1",
+        key: "cloud:workspace-org:one:s-1",
+        title: "Multi-tab cloud chat",
+        activeTab: "t-1",
+        tabs: [
+          { tabId: "t-1", harness: "claude", title: null, status: "idle", unread: false, pendingApprovals: 0, live: true },
+          { tabId: "t-2", harness: "codex", title: null, status: "completed", unread: true, pendingApprovals: 0, live: true },
+          { tabId: "t-3", harness: "claude", title: null, status: "completed", unread: true, pendingApprovals: 0, live: true },
+        ],
+      },
+    ];
+    const value = project(false);
+    value.workspaces[0].item.workspace.launch = null;
+    render(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
+
+    const menuTrigger = screen.getByRole("button", { name: "Session menu for Multi-tab cloud chat" });
+    fireEvent.pointerDown(menuTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(menuTrigger);
+
+    const markReadItem = await screen.findByRole("menuitem", { name: /^Mark as read$/ });
+    fireEvent.click(markReadItem);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(cloudActions.markCloudAgentRead).toHaveBeenCalledTimes(2);
+    expect(cloudActions.markCloudAgentRead).toHaveBeenCalledWith(
+      { organizationId: "workspace-org", workspaceId: "one" },
+      "t-2",
+      expect.anything(),
+    );
+    expect(cloudActions.markCloudAgentRead).toHaveBeenCalledWith(
+      { organizationId: "workspace-org", workspaceId: "one" },
+      "t-3",
+      expect.anything(),
+    );
+  });
+
+  it("marks both manually unread idle tabs and completed tabs with unread=false in one pass", async () => {
+    checkpointRows.manage = true;
+    cloudActions.connected = true;
+    cloudActions.canMarkUnread = true;
+    const base = loadedSidebarSessions()[0]!;
+    checkpointRows.value = [
+      {
+        ...base,
+        orgId: "workspace-org",
+        workspaceId: "one",
+        sessionId: "s-1",
+        key: "cloud:workspace-org:one:s-1",
+        title: "Mixed unread cloud chat",
+        activeTab: "t-1",
+        tabs: [
+          { tabId: "t-1", harness: "claude", title: null, status: "idle", unread: true, pendingApprovals: 0, live: true },
+          { tabId: "t-2", harness: "codex", title: null, status: "completed", unread: false, pendingApprovals: 0, live: true },
+        ],
+      },
+    ];
+    const value = project(false);
+    value.workspaces[0].item.workspace.launch = null;
+    render(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
+
+    const menuTrigger = screen.getByRole("button", { name: "Session menu for Mixed unread cloud chat" });
+    fireEvent.pointerDown(menuTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(menuTrigger);
+
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Mark as read$/ }));
+    await act(async () => { await Promise.resolve(); });
+
+    expect(cloudActions.markCloudAgentRead).toHaveBeenCalledTimes(2);
+    expect(cloudActions.markCloudAgentRead).toHaveBeenCalledWith(
+      { organizationId: "workspace-org", workspaceId: "one" },
+      "t-1",
+      expect.anything(),
+    );
+    expect(cloudActions.markCloudAgentRead).toHaveBeenCalledWith(
+      { organizationId: "workspace-org", workspaceId: "one" },
+      "t-2",
+      expect.anything(),
     );
   });
 });

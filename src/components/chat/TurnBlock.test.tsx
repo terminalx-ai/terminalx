@@ -747,6 +747,28 @@ describe("a turn's order and its failure", () => {
     expect(onRetryInNewChat).toHaveBeenCalledWith(value);
   });
 
+  it("offers Retry again after a retry that failed before a new turn began, and not while one is on its way", async () => {
+    const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "error", ts: "2026-10-03T00:01:00Z", durationMs: 9000 }, finalText: "Anthropic error: overloaded (529)", work: [{ kind: "error", key: "e8", seq: 8, text: "Anthropic error: overloaded (529)" }] } as unknown as Turn;
+    const answers: { resolve: (sent: boolean) => void; reject: (cause: Error) => void }[] = [];
+    const onRetry = vi.fn(() => new Promise<boolean>((resolve, reject) => { answers.push({ resolve, reject }); }));
+    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} onRetry={onRetry} />);
+    const press = () => fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    press();
+    press();
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    await act(async () => answers[0].reject(new Error("agent did not start")));
+    press();
+    expect(onRetry).toHaveBeenCalledTimes(2);
+    // Said by its answer rather than thrown: the same.
+    await act(async () => answers[1].resolve(false));
+    press();
+    expect(onRetry).toHaveBeenCalledTimes(3);
+    // Sent: the button waits for the turn it started.
+    await act(async () => answers[2].resolve(true));
+    press();
+    expect(onRetry).toHaveBeenCalledTimes(3);
+  });
+
   it("shows Retry in a new chat off, with why, where the session cannot open one (#1289)", () => {
     const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "error", ts: "2026-10-03T00:01:00Z" }, finalText: "overloaded", work: [{ kind: "error", key: "e8", seq: 8, text: "overloaded" }] } as unknown as Turn;
     render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} onRetry={vi.fn()} retryInNewChatUnavailable="not from here" />);
@@ -2360,7 +2382,7 @@ describe("mid-turn inline re-auth recovery and usage-limit auto-resume chip on F
     );
 
     const chip = screen.getByTestId("turn-failure-auto-resume");
-    expect(chip.textContent).toContain("Auto-resuming in");
+    expect(chip.textContent).toMatch(/Goes on at \d{1,2}:\d{2}/);
     fireEvent.click(screen.getByTestId("turn-auto-resume-snooze"));
     expect(onSnooze).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByTestId("turn-auto-resume-cancel"));

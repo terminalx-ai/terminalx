@@ -477,4 +477,11 @@ describe("NewBotModal menus and functionality", () => {
     expect(chosenAccess()).toBe("bots-hire-access-askOutward");
     expect(document.activeElement).toBe(screen.getByTestId("bots-hire-access-askOutward"));
   });
+
+  it("separates the scrollable form body from the pinned footer with a top hairline", () => {
+    render(<NewBotModal open onClose={vi.fn()} />);
+    const footer = screen.getByTestId("bots-hire-submit").parentElement;
+    expect(footer?.className).toContain("border-t");
+    expect(footer?.className).toContain("border-hairline");
+  });
 });

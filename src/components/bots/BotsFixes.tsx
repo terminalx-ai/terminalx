@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Fold, FoldBody } from "@/components/ui/Fold";
 import { Blank, NeedsYou, Notice, Page, Row, Rows, Section, StateWord, Toolbar, type NeedsYouItem } from "@/components/ui/page";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { useMinute } from "@/lib/statusTime";
 import { errorMessage } from "@/lib/api";
 import { botFixesApi, filesChangedLabel, fixStateWord, needsYouNote, suggestedNote, useBotFixes } from "@/lib/botFixes";
 import { useBotStore } from "@/lib/bots";
@@ -156,10 +157,10 @@ export function BotsFixes() {
       detail: (
         <>
           <FoldBody open={isOpen} className="flex flex-col gap-2 pt-1">
-            <p className="text-xs text-muted-foreground" data-testid="bots-fix-summary">{fix.summary}</p>
+            <p className="text-support text-muted-foreground" data-testid="bots-fix-summary">{fix.summary}</p>
             {(fix.filesChanged.length > 0 || fix.diffPreview) && <ChangesFold fix={fix} />}
           </FoldBody>
-          {err && <p role="alert" className="mt-1 text-xs text-destructive">{err}</p>}
+          {err && <p role="alert" className="mt-1 text-body text-destructive">{err}</p>}
         </>
       ),
     };
@@ -187,7 +188,7 @@ export function BotsFixes() {
           </div>
         )
       ) : !list ? (
-        <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="bots-fixes-reading">
+        <p role="status" className="flex items-center gap-2 text-support text-muted-foreground" data-testid="bots-fixes-reading">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the fixes…
         </p>
       ) : (
@@ -281,6 +282,7 @@ function FixRow({
   onToggle: () => void;
   onAct: (kind: "dismiss" | "apply" | "markApplied") => void;
 }) {
+  useMinute();
   const word = fixStateWord(fix.state);
   const when = relativeTime(fix.updatedAt);
   return (
@@ -297,7 +299,7 @@ function FixRow({
       onOpen={onToggle}
     >
       <FoldBody open={isOpen} className="flex flex-col gap-2 pt-1">
-        <p className="text-xs text-muted-foreground" data-testid="bots-fix-summary">{fix.summary}</p>
+        <p className="text-support text-muted-foreground" data-testid="bots-fix-summary">{fix.summary}</p>
         {(fix.filesChanged.length > 0 || fix.diffPreview) && <ChangesFold fix={fix} />}
         {fix.state !== "applied" && (
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -352,7 +354,7 @@ function FixRow({
           </div>
         )}
       </FoldBody>
-      {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="mt-1 text-body text-destructive">{error}</p>}
     </Row>
   );
 }
@@ -363,14 +365,14 @@ function ChangesFold({ fix }: { fix: BotFix }) {
     <Fold label={filesChangedLabel(fix.filesChanged)} lazy testId="bots-fix-changes-fold">
       <div className="flex flex-col gap-2 pt-1.5">
         {fix.filesChanged.length > 0 && (
-          <ul className="flex flex-col gap-0.5 font-mono text-xs text-muted-foreground">
+          <ul className="flex flex-col gap-0.5 font-mono text-code text-muted-foreground">
             {fix.filesChanged.map((file) => (
               <li key={file} className="truncate">{file}</li>
             ))}
           </ul>
         )}
         {fix.diffPreview && (
-          <pre className="tx-quiet max-h-60 overflow-auto rounded-lg p-3 font-mono text-xs leading-relaxed text-muted-foreground">
+          <pre className="tx-quiet max-h-60 overflow-auto rounded-lg p-3 font-mono text-code leading-relaxed text-muted-foreground">
             {fix.diffPreview}
           </pre>
         )}

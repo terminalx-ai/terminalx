@@ -46,7 +46,9 @@ const pingSettingsLink = () => { for (const handler of native.listeners.get("des
 // Where the app was left is the last-view tests' (lastView.test.ts); this shell starts where each test puts it.
 vi.mock("@/lib/lastView", () => ({ bootLastView: vi.fn(), savedPanelTab: () => null, savePanelTab: vi.fn(), resetLastView: vi.fn() }));
 
-vi.mock("@/components/session/LocalSectionDialogs", () => ({ LocalSectionDialogs: () => null }));
+// Both stand in `SessionDialogs`: with it on screen, this mark is too.
+vi.mock("@/components/session/LocalSectionDialogs", () => ({ LocalSectionDialogs: () => <div data-testid="session-dialogs" /> }));
+vi.mock("@/components/session/TabDialogs", () => ({ TabDialogs: () => null }));
 vi.mock("@/components/cloud/CloudWorkspaceLinkHost", () => ({ CloudWorkspaceLinkHost: () => null }));
 vi.mock("@/components/session/GuestSession", () => ({ GuestSessionHost: () => null }));
 vi.mock("@/components/session/ShareSessionDialog", () => ({ ShareSessionDialogHost: () => null }));
@@ -88,6 +90,7 @@ const { sessionStore } = vi.hoisted(() => ({
   },
 }));
 
+vi.mock("@/lib/sessionListNotice", () => ({ showSessionListNotice: vi.fn(async () => {}) }));
 vi.mock("@/lib/sessions", () => ({
   updateProject: scriptSettings.update,
   bootSessions: vi.fn(),
@@ -207,6 +210,8 @@ vi.mock("@/lib/models", async (importOriginal) => ({
     return () => agentSettingsRequests.delete(listener);
   },
 }));
+// It reads every store there is, and says nothing on this page by itself.
+vi.mock("@/lib/desk", () => ({ DeskKeeper: () => null }));
 vi.mock("@/lib/automations", () => ({ bootAutomations: vi.fn() }));
 vi.mock("@/lib/account", () => {
   const account = { status: { state: "signed-out" }, ready: true, busy: false };
@@ -342,6 +347,8 @@ const { claimCloudMirrorOwner, cloudMirrorState, resetCloudMirrors } = await imp
 const { forgetSettingToasts, getSettingToasts } = await import("@/lib/settingsToasts");
 const { openSettingRow, openStatsSettings } = await import("@/lib/settingsLinks");
 const { dismissUnknownSettingLink } = await import("@/lib/settingsDeepLink");
+const dialogs = await import("@/lib/dialogs");
+const { closeSectionDialog, openSectionDialog } = await import("@/lib/localSections");
 
 beforeEach(() => {
   statusBarSetting.visible = true;
@@ -456,6 +463,30 @@ it("shows phone access for a local session unless one of its docks, which have t
     act(() => setPrefs({ terminalDrawerOpen: false, panelTerminalDock: true }));
     sessionStore.sessions = [];
   }
+});
+
+describe("the dialogs about sessions, tabs and sections", () => {
+  const section = { id: "release", name: "Release", emoji: null, sessions: [] };
+  const all: [string, () => void, () => void][] = [
+    ["renaming a session", () => dialogs.openRenameSession("s"), dialogs.closeRenameSession],
+    ["moving a chat to a project", () => dialogs.openMoveToProject("s"), dialogs.closeMoveToProject],
+    ["linking an issue", () => dialogs.openLinkIssue("s"), dialogs.closeLinkIssue],
+    ["linking a pull request", () => dialogs.openLinkPr("s"), dialogs.closeLinkPr],
+    ["renaming a tab", () => dialogs.openRenameTab("s", "agent:t"), dialogs.closeRenameTab],
+    ["closing several tabs", () => dialogs.openCloseTabs("s", "all", null), dialogs.closeCloseTabs],
+    ["handing a chat to another agent", () => dialogs.openAgentHandoff({ id: "s" } as never, { id: "t" } as never, "codex"), dialogs.closeAgentHandoff],
+    ["making a section", () => openSectionDialog({ kind: "create" }), closeSectionDialog],
+    ["renaming a section", () => openSectionDialog({ kind: "rename", section: section as never }), closeSectionDialog],
+    ["deleting a section", () => openSectionDialog({ kind: "delete", section: section as never }), closeSectionDialog],
+  ];
+  it.each(all)("are there for %s, and gone after it", async (_name, open, close) => {
+    render(<AppShell />);
+    expect(screen.queryByTestId("session-dialogs")).toBeNull();
+    act(open);
+    try { expect(await screen.findByTestId("session-dialogs", {}, { timeout: 4_000 })).toBeTruthy(); }
+    finally { act(close); }
+    expect(screen.queryByTestId("session-dialogs")).toBeNull();
+  });
 });
 
 describe("new-session right panel", () => {
@@ -639,6 +670,37 @@ describe("start screen", () => {
     try {
       render(<AppShell />);
       expect(screen.queryByTestId("start-screen")).toBeNull();
+    } finally {
+      sessionStore.loaded = true;
+    }
+  });
+
+  it("says what became of a damaged session list once the list is read", async () => {
+    const { bootSessions } = await import("@/lib/sessions");
+    const { showSessionListNotice } = await import("@/lib/sessionListNotice");
+    vi.mocked(showSessionListNotice).mockClear();
+    let read!: () => void;
+    vi.mocked(bootSessions).mockImplementationOnce(() => new Promise<void>((resolve) => { read = resolve; }));
+    render(<AppShell />);
+    await act(async () => {});
+    expect(showSessionListNotice).not.toHaveBeenCalled();
+    await act(async () => read());
+    await waitFor(() => expect(showSessionListNotice).toHaveBeenCalledOnce());
+  });
+
+  it("says so when the chats cannot be listed at the start, and tries again when asked", async () => {
+    const { bootSessions } = await import("@/lib/sessions");
+    const { getErrorToasts, runErrorAction } = await import("@/lib/errorToasts");
+    vi.mocked(bootSessions).mockRejectedValueOnce(new Error("the runtime did not answer"));
+    sessionStore.loaded = false;
+    try {
+      render(<AppShell />);
+      await waitFor(() => expect(getErrorToasts().map(({ title }) => title)).toContain("Couldn't list your chats"));
+      const toast = getErrorToasts().find(({ title }) => title === "Couldn't list your chats")!;
+      const before = vi.mocked(bootSessions).mock.calls.length;
+      await act(async () => { await runErrorAction(toast.id, toast.actions![0]); });
+      expect(vi.mocked(bootSessions).mock.calls.length).toBe(before + 1);
+      expect(getErrorToasts().map(({ title }) => title)).not.toContain("Couldn't list your chats");
     } finally {
       sessionStore.loaded = true;
     }

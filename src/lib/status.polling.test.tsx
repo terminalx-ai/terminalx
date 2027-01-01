@@ -12,6 +12,7 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ isFocused: async () => false, isMinimized: async () => false }),
 }));
 vi.mock("@/lib/api", () => ({
+  errorMessage: (cause: unknown) => (cause instanceof Error ? cause.message : String(cause)),
   statusBar: {
     settings: async () => mocks.settings,
     setSettings: async (patch: Partial<StatusBarSettings>) => (mocks.settings = { ...mocks.settings, ...patch }),

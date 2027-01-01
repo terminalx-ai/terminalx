@@ -135,7 +135,7 @@ export function WorkspaceActionItems({
       {present && detailsAllowed && <WorkspaceFollowItem item={item} />}
       {present && workspaceWebUrl(workspace, orgSlug) && (
         <DropdownMenuItem onSelect={() => void run(async () => { await copyWorkspaceLink(workspace, orgSlug); })}>
-          <Link /> Copy link <span className="ml-auto text-xs text-faint">{copyKeys.join("")}</span>
+          <Link /> Copy link <span className="ml-auto text-support text-faint">{copyKeys.join("")}</span>
         </DropdownMenuItem>
       )}
       {shareable && shareBlocked && (
@@ -143,7 +143,7 @@ export function WorkspaceActionItems({
           <Users />
           <span className="flex min-w-0 flex-col">
             <span>Share…</span>
-            <span className="whitespace-normal text-xs text-faint">{VISIBILITY_ADMIN_REASON}</span>
+            <span className="whitespace-normal text-support text-faint">{VISIBILITY_ADMIN_REASON}</span>
           </span>
         </DropdownMenuItem>
       )}
@@ -162,7 +162,7 @@ export function WorkspaceActionItems({
           }
         >
           <Users /> {authority.manageShares ? "Share…" : "Who has access…"}
-          {sharedWith > 0 && <span className="ml-auto text-xs text-faint">{sharedWith}</span>}
+          {sharedWith > 0 && <span className="ml-auto text-support text-faint">{sharedWith}</span>}
         </DropdownMenuItem>
       )}
       {/* Design 14.06: the workspace in an editor over SSH. The same setup runs first, so the same people may.
@@ -234,7 +234,7 @@ export function WorkspaceActionItems({
       {/* Destructive items are hidden, not disabled; one line says who has them, so the menu is never empty or silent. */}
       {!lifecycle && offersLifecycle && (
         <DropdownMenuItem disabled data-testid="cloud-lifecycle-locked">
-          <Lock /> <span className="whitespace-normal text-xs">{LIFECYCLE_ADMIN_REASON}</span>
+          <Lock /> <span className="whitespace-normal text-body">{LIFECYCLE_ADMIN_REASON}</span>
         </DropdownMenuItem>
       )}
     </>
@@ -274,7 +274,7 @@ function IdleSuspendItems({ item, run }: { item: CloudWorkspaceListItem; run: (w
     <DropdownMenuSub onOpenChange={(open) => open && load()}>
       <DropdownMenuSubTrigger data-testid="cloud-idle-menu">
         <Clock /> Stop when idle
-        {current !== null && <span className="ml-auto pl-3 text-xs text-faint">{idleSuspendLabel(current)}</span>}
+        {current !== null && <span className="ml-auto pl-3 text-support text-faint">{idleSuspendLabel(current)}</span>}
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="max-w-64">
         {!view && !failed && (
@@ -283,7 +283,7 @@ function IdleSuspendItems({ item, run }: { item: CloudWorkspaceListItem; run: (w
           </DropdownMenuItem>
         )}
         {failed && (
-          <DropdownMenuItem disabled className="whitespace-normal text-xs">
+          <DropdownMenuItem disabled className="whitespace-normal text-body">
             {failed}
           </DropdownMenuItem>
         )}
@@ -302,8 +302,8 @@ function IdleSuspendItems({ item, run }: { item: CloudWorkspaceListItem; run: (w
             )}
           </DropdownMenuRadioGroup>
         )}
-        {note && <DropdownMenuLabel className="whitespace-normal text-xs font-normal">{note}</DropdownMenuLabel>}
-        {view && <DropdownMenuLabel className="whitespace-normal text-xs font-normal">An agent at work or waiting for an approval counts as activity.</DropdownMenuLabel>}
+        {note && <DropdownMenuLabel className="whitespace-normal text-body font-normal">{note}</DropdownMenuLabel>}
+        {view && <DropdownMenuLabel className="whitespace-normal text-body font-normal">An agent at work or waiting for an approval counts as activity.</DropdownMenuLabel>}
       </DropdownMenuSubContent>
     </DropdownMenuSub>
   );

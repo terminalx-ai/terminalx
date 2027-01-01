@@ -160,6 +160,15 @@ pub(crate) mod windows {
         true
     }
 
+    /// The job of `agent`, held, if it is still the one that was seen: a job
+    /// of `shell` with that agent in it.
+    pub(crate) fn hold_job(shell: u32, agent: &super::Agent) -> Option<crate::win::process::Held> {
+        // Held before it is looked at, so that what is seen is about this one.
+        let job = crate::win::process::Held::open(agent.job).ok()?;
+        let now = super::agent_in(&processes_under(shell), agent.job)?;
+        (now.pid == agent.pid && now.harness == agent.harness).then_some(job)
+    }
+
     /// Every process below `shell`, each in the job of the child of the
     /// shell it descends from.
     pub(crate) fn processes_under(shell: u32) -> Vec<Process> {

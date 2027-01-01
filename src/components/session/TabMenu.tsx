@@ -76,15 +76,16 @@ import { IssueLinkContextItems } from "@/components/session/IssueLinkMenuItems";
 import { copyText } from "@/lib/clipboard";
 import { agent as agentApi, errorMessage } from "@/lib/api";
 import { openChatLink, parseChatLink } from "@/lib/chatLinks";
-import { dismissErrorKey, showError, type ErrorToastAction } from "@/lib/errorToasts";
+import { dismissErrorKey, reportError, showError, type ErrorToastAction } from "@/lib/errorToasts";
 import type { SessionEntry, TabEntry } from "@/types/session";
 import { switchTabAccount, useAccountSwitch } from "@/components/session/AccountSwitch";
 
 const BULK: BulkClose[] = ["others", "right", "left", "idle", "all"];
 
-const copy = (text: string) => void copyText(text).catch(() => {});
+const copy = (text: string) => void copyText(text).catch(reportError("Couldn't copy"));
 
-const failed = (what: string) => (error: unknown) => console.error(`${what} failed`, error);
+/** `what`: the action as a noun, "reloading the page". */
+const failed = (what: string) => reportError(`${what.charAt(0).toUpperCase()}${what.slice(1)} failed`);
 
 // ------------------------------------------------- telling a failed open or close (PRO-291)
 
@@ -157,7 +158,7 @@ export async function openAgentTabTelling(session: Pick<SessionEntry, "id" | "cw
     // and what was on screen before is again if this tab still was.
     const now = getTerminalState().selected[session.id];
     const shown = !now || (now.kind === "agent" && now.id === tab.id);
-    await removeTab(session.id, tab.id).catch(failed("closing the tab that did not start"));
+    await removeTab(session.id, tab.id).catch((error) => console.error("closing the tab that did not start failed", error));
     if (shown && before && before.id !== tab.id) activatePeer(session.id, before);
     const [reason, ...rest] = errorMessage(error).trim().split("\n");
     const detail = rest.join("\n").trim();
@@ -442,7 +443,7 @@ export function TabMenuItems({
     await restartTab(row, tab);
   };
   const unread = !!agentTab && (!!agentTab.markedUnread || tabEndUnread(agentTab));
-  const markUnread = () => void agentApi.setUnread(session.id, tab.id, true).catch(failed("marking the tab unread"));
+  const markUnread = () => void agentApi.setUnread(session.id, tab.id, true).catch(failed("marking the tab as unread"));
 
   return (
     <>
@@ -569,7 +570,7 @@ export function TabMenuItems({
             </ContextMenuSubContent>
           </ContextMenuSub>
           {tab.kind !== "browser" ? (
-            <ContextMenuItem onSelect={() => void revealItemInDir(session.cwd).catch(failed("revealing the working directory"))}>
+            <ContextMenuItem onSelect={() => void revealItemInDir(session.cwd).catch(failed(`opening the folder in ${fileManager}`))}>
               <FolderOpen /> Reveal working directory in {fileManager}
             </ContextMenuItem>
           ) : null}
@@ -584,7 +585,7 @@ export function TabMenuItems({
                 <MessageSquare /> <span className="max-w-56 truncate">Session “{owner.title}”</span>
               </ContextMenuSubTrigger>
               <ContextMenuSubContent>
-                <ContextMenuItem disabled={off} onSelect={() => void (owner.archived ? archiveSession(owner.id, false) : archiveWithUndo(owner.id)).catch(failed("archiving the session"))}>
+                <ContextMenuItem disabled={off} onSelect={() => void (owner.archived ? archiveSession(owner.id, false) : archiveWithUndo(owner.id)).catch(failed(owner.archived ? "unarchiving the session" : "archiving the session"))}>
                   <Archive /> {owner.archived ? "Unarchive" : "Archive"}
                 </ContextMenuItem>
                 {/* The floating window has no share dialog to open. */}
@@ -642,7 +643,7 @@ export function TabMenuItems({
                 >
                   <AgentMark id={harness.id} decorative brand />
                   <span>{harness.name}</span>
-                  {!harness.available ? <span className="ml-auto pl-3 text-xs text-faint">not installed</span> : null}
+                  {!harness.available ? <span className="ml-auto pl-3 text-support text-faint">not installed</span> : null}
                 </ContextMenuItem>
               ))}
             </ContextMenuSubContent>

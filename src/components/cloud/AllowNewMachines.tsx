@@ -29,7 +29,7 @@ export function AllowNewMachines({ providers, onAllowed }: { providers: readonly
     }
   };
   return (
-    <div className="flex flex-col gap-2 text-xs" data-testid="allow-new-machines">
+    <div className="flex flex-col gap-2 text-body" data-testid="allow-new-machines">
       <div className="flex flex-wrap gap-2">
         {allowable.map((provider) => (
           <Button key={provider.id} type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void allow(provider)}>

@@ -46,12 +46,10 @@ import {
 } from "@/lib/botChats";
 import { useSessionCheckins } from "@/lib/botCheckins";
 import {
-  answerBotItem,
   entryAsks,
   needsYouCount,
   needsYouOf,
   needsYouTrouble,
-  questionKey,
   tookOpening,
   useBotItems,
   useNeedsYou,
@@ -75,11 +73,12 @@ import { BotAvatar } from "./BotAvatar";
 import { BotMascotAvatar } from "./BotMascotAvatar";
 import { HandoffStrip, TeamBriefEditor } from "./BotHandoffs";
 import { BotInspectorPanel, startedRows, type InspectorDrawer } from "./BotInspectorPanel";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { BotItemPage } from "./BotItemPage";
 import { BotMenu } from "./BotMenu";
 import { RunPlanCards } from "./BotRuns";
 import { BotDetailSettings, type BotSettingsPart } from "@/components/settings/BotDetailSettings";
-import { waited } from "./NeedsYou";
+import { useItemAnswer, waited } from "./NeedsYou";
 
 export { startedRows };
 
@@ -318,7 +317,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
       ) : (
         <>
           <TitleStrip sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} inset={titlebarInset}>
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1 text-sm">{place}{state}</div>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1 text-body">{place}{state}</div>
             {actions}
           </TitleStrip>
           {notices}
@@ -382,6 +381,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
 /** The bot is not in the list: still being read, unreadable, or gone. Each says so, and what to do. */
 function NoBot({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: boolean; onToggleSidebar: () => void; inset: number }) {
   const bots = useBotStore();
+  const privacy = useDataPrivacy();
   const [reading, setReading] = useState(false);
   const [round, setRound] = useState(0);
   const slow = useSlow(!bots.loaded, round);
@@ -408,8 +408,13 @@ function NoBot({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: boolean; 
           </PageNotice>
         ) : bots.unreadable > 0 ? (
           <PageNotice tone="attention" title="This bot cannot be read by this version of TerminalX">
-            <p>A newer TerminalX saved it. Nothing is lost: update the app to see it.</p>
-            <PageActions><Button size="sm" variant="secondary" onClick={() => void checkForUpdate()} data-testid="bot-check-update">Check for updates</Button>{team}</PageActions>
+            <p>
+              A newer TerminalX saved it. Nothing is lost: update the app to see it.
+              {privacy.enabled && (privacy.error
+                ? " TerminalX does not look for new versions until it can read whether data privacy mode is on."
+                : ` Data privacy mode is on, so TerminalX does not look for new versions.${privacy.managed ? "" : " Turn it off under Settings → Account to check."}`)}
+            </p>
+            <PageActions><Button size="sm" variant="secondary" disabled={privacy.enabled} onClick={() => void checkForUpdate()} data-testid="bot-check-update">Check for updates</Button>{team}</PageActions>
           </PageNotice>
         ) : (
           <PageNotice title="This bot is no longer here">
@@ -423,7 +428,7 @@ function NoBot({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: boolean; 
 
 function Waiting({ children }: { children: ReactNode }) {
   return (
-    <p role="status" className="flex items-center gap-2 px-6 py-8 text-sm text-muted-foreground">
+    <p role="status" className="flex items-center gap-2 px-6 py-8 text-body text-muted-foreground">
       <ProcessingMark tone="current" decorative className="size-4" /> {children}
     </p>
   );
@@ -441,7 +446,7 @@ function PageActions({ children }: { children: ReactNode }) {
 function FailureStrip({ failure, onDismiss, onFailed }: { failure: Failure; onDismiss?: () => void; onFailed?: (message: string) => void }) {
   return (
     <div className="flex shrink-0 items-start gap-2 px-4 py-2" data-testid="bot-failure">
-      <MachineHostError error={failure.message} onRestarted={() => (failure.retry ? failure.retry() : onDismiss?.())} onFailed={onFailed} className="min-w-0 flex-1 py-1 text-xs break-words" />
+      <MachineHostError error={failure.message} onRestarted={() => (failure.retry ? failure.retry() : onDismiss?.())} onFailed={onFailed} className="min-w-0 flex-1 py-1 text-body break-words" />
       {failure.retry && !restartRequired(failure.message) && <Button size="xs" variant="secondary" onClick={failure.retry} data-testid="bot-failure-retry">Try again</Button>}
       {onDismiss && <Button size="icon-xs" variant="ghost" aria-label="Dismiss" onClick={onDismiss}><X /></Button>}
     </div>
@@ -514,7 +519,7 @@ function NeedsBadge({ asking, trouble }: { asking: number; trouble: string | nul
         type="button"
         aria-label={label}
         onClick={showBotPanel}
-        className={cn("h-5 min-w-5 shrink-0 rounded-full px-1.5 text-xs font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/50", trouble ? "bg-destructive/15 text-destructive" : "bg-warning/15 text-warning")}
+        className={cn("h-5 min-w-5 shrink-0 rounded-full px-1.5 text-body font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/50", trouble ? "bg-destructive/15 text-destructive" : "bg-warning/15 text-warning")}
         data-testid={trouble ? "bot-inspector-count-error" : "bot-inspector-count"}
       >
         {trouble ? "!" : asking}
@@ -534,8 +539,8 @@ function BotHomeEmptyState({ bot, harnessName, yields, onStart }: { bot: Bot; ha
   return (
     <div className={cn("flex w-full max-w-md flex-col items-center px-4 text-center", yields && "[@media(max-height:600px)]:hidden")} data-testid="bot-home-empty-state">
       <BotMascotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="lg" className="mb-3 rounded-2xl [@media(max-height:600px)]:hidden" />
-      <h2 className="text-base font-medium text-foreground">Tell {bot.name} what you need</h2>
-      <p className="mt-0.5 text-xs text-muted-foreground">{bot.name.trim().toLowerCase() === bot.roleTitle.trim().toLowerCase() ? "" : `${bot.roleTitle}, `}running on {harnessName}. It remembers what you teach it.</p>
+      <h2 className="text-heading font-medium text-foreground">Tell {bot.name} what you need</h2>
+      <p className="mt-0.5 text-support text-muted-foreground">{bot.name.trim().toLowerCase() === bot.roleTitle.trim().toLowerCase() ? "" : `${bot.roleTitle}, `}running on {harnessName}. It remembers what you teach it.</p>
       {onStart && (
         <div className="mt-4 flex flex-wrap justify-center gap-1.5">
           {STARTERS.map((text) => <Button key={text} variant="secondary" size="sm" onClick={() => onStart(text)} data-testid="bot-starter">{text}</Button>)}
@@ -560,31 +565,17 @@ function NeedsYouTopBar({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [all, setAll] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const first = entries[0];
   if (!first) return null;
-
-  const answerRecommended = (entry: Extract<NeedsYouEntry, { kind: "item" }>) => {
-    const question = entry.item.question;
-    const rec = question?.recommended;
-    if (!question || rec == null) return;
-    const key = `item-${entry.item.number}`;
-    setBusyKey(key);
-    setError(null);
-    answerBotItem(bot.id, entry.item.number, { answer: rec }, questionKey(question))
-      .catch((cause) => setError(errorMessage(cause)))
-      .finally(() => setBusyKey(null));
-  };
 
   const renderEntryRow = (entry: NeedsYouEntry, isLead: boolean) => {
     if (entry.kind !== "item") {
       // Answered in its session, on the tab that asks: this line can be cut, and a permission is given on the whole command.
       const prompt = entryAsks(entry, bot.name);
       return (
-        <div key={entry.requestId} className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="min-w-0 flex-1 basis-40 truncate text-sm text-foreground" title={prompt}>{prompt}</span>
-          <span className="shrink-0 text-xs text-faint">{waited(entry.at)}</span>
+        <div key={entry.requestId} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 flex-1 basis-40 truncate text-body text-foreground" title={prompt}>{prompt}</span>
+          <span className="shrink-0 text-support text-faint">{waited(entry.at)}</span>
           <Button size="xs" variant={isLead ? "accent" : "secondary"} onClick={() => openTarget({ sessionId: entry.sessionId, tabId: entry.tabId })}>Answer</Button>
         </div>
       );
@@ -595,20 +586,10 @@ function NeedsYouTopBar({
     const recLabel = rec != null ? question?.answers[rec] : undefined;
     const key = `item-${item.number}`;
     return (
-      <div key={key} className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="line-clamp-2 min-w-0 flex-1 basis-40 text-sm text-foreground" title={`#${item.number} ${item.title}`}>{question?.text ?? item.title}</span>
-        {question && <span className="shrink-0 text-xs text-faint">{waited(question.asked)}</span>}
-        {recLabel && (
-          <Button
-            size="xs"
-            variant={isLead ? "accent" : "secondary"}
-            busy={busyKey === key}
-            onClick={() => answerRecommended(entry)}
-            data-testid="bot-needs-you-quick-answer"
-          >
-            <span className="max-w-44 truncate">{recLabel}</span>
-          </Button>
-        )}
+      <div key={key} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <span data-bot-question-text className="line-clamp-2 min-w-0 flex-1 basis-40 text-body text-foreground" title={`#${item.number} ${item.title}`}>{question?.text ?? item.title}</span>
+        {question && <span className="shrink-0 text-support text-faint">{waited(question.asked)}</span>}
+        {recLabel && rec != null && <QuickAnswer bot={bot} item={item} index={rec} label={recLabel} lead={isLead} onInspectItem={onInspectItem} />}
         <Button size="xs" variant="ghost" onClick={() => onInspectItem(item.number)} aria-label={`Open #${item.number} ${item.title}`} data-testid="bot-needs-you-inspect">Open</Button>
       </div>
     );
@@ -619,38 +600,45 @@ function NeedsYouTopBar({
       role="region"
       aria-label="Needs you"
       data-testid="bot-needs-you-bar"
-      className="flex shrink-0 flex-col gap-1.5 border-b border-hairline px-4 py-2"
+      // Its height is the band's around it, where everything above the chat scrolls as one.
+      className="@container/needs-you flex shrink-0 flex-col gap-2 border-b border-hairline px-4 py-2"
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="shrink-0"><StateWord tone="attention" className="font-medium">{entries.length === 1 ? "Needs you" : `${entries.length} need you`}</StateWord></span>
-        {collapsed ? (
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-            {entryAsks(first, bot.name)}
-          </span>
-        ) : (
-          <div className="min-w-0 flex-1">{renderEntryRow(first, true)}</div>
-        )}
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          className="shrink-0"
+      <div className={cn("flex min-w-0 items-center gap-2", collapsed ? "flex-nowrap" : "flex-wrap @min-[30rem]/needs-you:flex-nowrap")}>
+        {/* Disclosure trigger comes first in DOM so keyboard Tab order matches visual order at every width. */}
+        <button
+          type="button"
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1.5 rounded-md py-0.5 text-left outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/50",
+            !collapsed && "w-full justify-between @min-[30rem]/needs-you:w-auto",
+          )}
           aria-expanded={!collapsed}
           aria-label={collapsed ? "Show what needs you" : "Fold what needs you"}
           onClick={() => setCollapsed((v) => !v)}
           data-testid="bot-needs-you-collapse"
         >
-          {collapsed ? <ChevronDown className="size-3.5" /> : <ChevronUp className="size-3.5" />}
-        </Button>
+          <StateWord tone="attention" className="font-medium">{entries.length === 1 ? "Needs you" : `${entries.length} need you`}</StateWord>
+          {collapsed ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" /> : <ChevronUp className="size-3.5 shrink-0 text-muted-foreground" />}
+        </button>
+        {collapsed ? (
+          <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">
+            {entryAsks(first, bot.name)}
+          </span>
+        ) : (
+          <div className="min-w-0 basis-full @min-[30rem]/needs-you:flex-1 @min-[30rem]/needs-you:basis-auto">{renderEntryRow(first, true)}</div>
+        )}
       </div>
       {!collapsed && entries.length > 1 && (
-        <div className="flex flex-col gap-1.5">
-          {entries.slice(1, all ? undefined : 3).map((entry) => renderEntryRow(entry, false))}
+        <div className="flex flex-col gap-2">
+          {entries.slice(1, all ? undefined : 3).map((entry) => (
+            <div key={entry.kind === "item" ? `extra-item-${entry.item.number}` : `extra-${entry.requestId}`} className="border-t border-hairline pt-2">
+              {renderEntryRow(entry, false)}
+            </div>
+          ))}
           {entries.length > 3 && (
             <Button size="xs" variant="ghost" className="w-fit" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show ${entries.length - 3} more`}</Button>
           )}
         </div>
       )}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
   );
 }
@@ -670,11 +658,11 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
     <div
       role="status"
       className={cn(
-        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2",
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-4 py-2",
       )}
     >
       <Pause className={cn("size-4 shrink-0", asked ? "text-warning" : "text-muted-foreground")} />
-      <p className="min-w-0 flex-1 basis-60 text-xs text-muted-foreground">
+      <p className="min-w-0 flex-1 basis-60 text-support text-muted-foreground">
         {asked ? (
           <>
             <span className="font-medium text-foreground">Resume {bot.name}?</span> The terminalx command line asked to resume it. Only you can, here.
@@ -763,7 +751,7 @@ function InspectorDrawerDialog({
         data-testid={`bot-drawer-${drawer}`}
       >
         <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-5">
-          <DialogTitle className="truncate text-sm font-medium text-foreground">
+          <DialogTitle className="truncate text-heading text-foreground">
             {drawer === "brief" ? meta.title : `${bot.name} · ${meta.title}`}
           </DialogTitle>
           <DialogDescription className="sr-only">{bot.name}'s {meta.title.toLowerCase()}</DialogDescription>
@@ -799,5 +787,39 @@ function InspectorDrawerDialog({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function QuickAnswer({ bot, item, index, label, lead, onInspectItem }: { bot: Bot; item: Extract<NeedsYouEntry, { kind: "item" }>["item"]; index: number; label: string; lead: boolean; onInspectItem: (number: number) => void }) {
+  const { busy, blocked, error, sendReply } = useItemAnswer(bot, item);
+  const labelRef = useRef<HTMLSpanElement | null>(null);
+  return (
+    <>
+      <Button
+        size="xs"
+        variant={lead ? "accent" : "secondary"}
+        busy={busy}
+        disabled={busy || blocked}
+        onClick={(event) => {
+          // Never submit a blind one-click answer when the question or option label was visually truncated.
+          const row = event.currentTarget.parentElement;
+          const questionEl = row?.querySelector<HTMLElement>("[data-bot-question-text]");
+          const labelEl = labelRef.current;
+          const truncated = Boolean(
+            (questionEl && (questionEl.scrollHeight > questionEl.clientHeight + 1 || questionEl.scrollWidth > questionEl.clientWidth + 1))
+            || (labelEl && labelEl.scrollWidth > labelEl.clientWidth + 1),
+          );
+          if (truncated) {
+            onInspectItem(item.number);
+            return;
+          }
+          void sendReply({ answer: index });
+        }}
+        data-testid="bot-needs-you-quick-answer"
+      >
+        <span ref={labelRef} className="max-w-44 truncate">{label}</span>
+      </Button>
+      {error && <p role="alert" className="w-full text-body text-destructive">{error}</p>}
+    </>
   );
 }

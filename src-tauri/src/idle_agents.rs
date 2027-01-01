@@ -110,7 +110,7 @@ pub fn sweep(manager: &SessionManager, limit: Option<Duration>, now: Instant) ->
     if idle.is_empty() {
         return Vec::new();
     }
-    let sessions = match index::load() {
+    let sessions = match index::stored() {
         Ok(sessions) => sessions,
         Err(error) => {
             log::warn!("idle agents: the session index could not be read: {error:#}");

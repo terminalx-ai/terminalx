@@ -34,10 +34,10 @@ export function isActive(person: OverviewPerson, now = Date.now()): boolean {
 /** Initials in a round face; the dot says they are active now. */
 export function PersonFace({ name, size = 22, active = false, className }: { name: string; size?: number; active?: boolean; className?: string }) {
   return (
-    <span aria-hidden className={cn("relative inline-grid shrink-0 place-items-center rounded-[9px] bg-veil-strong font-semibold leading-none text-foreground", className)}
+    <span aria-hidden className={cn("relative inline-grid shrink-0 place-items-center rounded-md bg-veil-strong font-semibold leading-none text-foreground", className)}
       style={{ width: size, height: size, fontSize: Math.round(size * 0.4) }}>
       {name === "You" ? <UserRound className="size-[60%]" /> : initials(name)}
-      {active && <span className="absolute -bottom-px -right-px size-[7px] rounded-[9px] border-2 border-background bg-add" />}
+      {active && <span className="absolute -bottom-px -right-px size-[7px] rounded-md border-2 border-background bg-add" />}
     </span>
   );
 }
@@ -47,7 +47,7 @@ export function ActiveNow({ people }: { people: OverviewPerson[] }) {
   const active = people.filter((person) => !person.you && isActive(person));
   if (!active.length) return null;
   return (
-    <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-xs" aria-label={`Active now: ${active.map((person) => person.name).join(", ")}`} role="group">
+    <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-body" aria-label={`Active now: ${active.map((person) => person.name).join(", ")}`} role="group">
       <span className="text-faint">Active now</span>
       <span className="flex items-center -space-x-1">
         {active.slice(0, 4).map((person) => <span key={person.id} title={person.name}><PersonFace name={person.name} size={24} active className="ring-2 ring-background" /></span>)}
@@ -119,7 +119,7 @@ export function InclusionFilter({ kind, value, onChange }: { kind: keyof typeof 
       <DropdownMenuRadioGroup value={value} onValueChange={(next) => onChange(next as Inclusion)}>
         {(["hide", "show", "only"] as const).map((each) => <DropdownMenuRadioItem key={each} value={each}>{text[each]}</DropdownMenuRadioItem>)}
       </DropdownMenuRadioGroup>
-      {text.note && <p className="max-w-56 px-2.5 pb-1.5 pt-1 text-xs text-faint">{text.note}</p>}
+      {text.note && <p className="max-w-56 px-2.5 pb-1.5 pt-1 text-support text-faint">{text.note}</p>}
     </FilterGroup>
   );
 }
@@ -143,9 +143,9 @@ export function OwnerItems({ filter: { people, selected, choose, saved }, title 
   return <>
     <DropdownMenuLabel>{title}</DropdownMenuLabel>
     {people.length >= SEARCH_FROM && (
-      <div className="tx-field mx-1 mb-1 flex h-7 items-center rounded-[8px] px-2">
+      <div className="tx-field mx-1 mb-1 flex h-7 items-center rounded-md px-2">
         <DropdownMenuSearch {...NO_AUTOCORRECT_INPUT_PROPS} aria-label="Filter people" placeholder="Find a person" value={query} onChange={(event) => setQuery(event.target.value)}
-          className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint" />
+          className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint" />
       </div>
     )}
     <DropdownMenuCheckboxItem indicator="box" checked={!selected.length} onSelect={(event) => event.preventDefault()} onCheckedChange={() => choose([])}>Anyone</DropdownMenuCheckboxItem>
@@ -154,8 +154,8 @@ export function OwnerItems({ filter: { people, selected, choose, saved }, title 
         <PersonFace name={name} size={20} active={active} /><span className="min-w-0 flex-1 truncate">{name}</span>
       </FilterCheck>
     ))}
-    {!shown.length && words && <p className="px-2.5 py-1 text-xs text-faint">No one matches.</p>}
-    {saved && <p className="px-2.5 pb-1.5 pt-1 text-xs whitespace-normal text-faint">Kept on {thisComputer}. Sessions on it count as yours.</p>}
+    {!shown.length && words && <p className="px-2.5 py-1 text-support text-faint">No one matches.</p>}
+    {saved && <p className="px-2.5 pb-1.5 pt-1 text-support whitespace-normal text-faint">Kept on {thisComputer}. Sessions on it count as yours.</p>}
   </>;
 }
 

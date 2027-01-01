@@ -192,6 +192,7 @@ describe("renaming a chat in the list", () => {
       "Rename",
       expect.stringMatching(/^Pin$/),
       "Mark as unread",
+      "Set aside",
       "Fork into a new session",
       "Share…",
       "Move to section",
@@ -431,7 +432,7 @@ describe("row shapes in the status and list layouts", () => {
     expect(busy.className).toContain("h-11.5");
     const subline = within(busy).getByTestId("row-subline");
     expect(subline.textContent).toBe("web · raccoon/fix-login");
-    expect(subline.className).toContain("text-xs");
+    expect(subline.className).toContain("text-support");
     expect(subline.className).toContain("truncate");
     const quiet = rowOf("quiet");
     expect(quiet.getAttribute("data-row-lines")).toBe("1");
