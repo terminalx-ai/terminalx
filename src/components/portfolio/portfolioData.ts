@@ -321,12 +321,25 @@ interface QuotaRangeState {
 const DEFAULT_QUOTA_STATE: QuotaRangeState = { snapshot: null, loaded: false, loading: false, error: null };
 const quotaPaceCache = new Map<QuotaPaceRange, QuotaRangeState>();
 const quotaRequestSeq = new Map<QuotaPaceRange, number>();
+const quotaInFlight = new Map<QuotaPaceRange, Promise<QuotaPaceSnapshot | null>>();
+const quotaEventRefreshTimers = new Map<QuotaPaceRange, ReturnType<typeof setTimeout>>();
+const quotaPendingEventRefresh = new Set<QuotaPaceRange>();
 const quotaListeners = new Set<() => void>();
 let quotaActiveSubscribers = 0;
 let quotaListenerGeneration = 0;
 let quotaUnlisteners: (() => void)[] = [];
 let quotaResetTimer: ReturnType<typeof setTimeout> | null = null;
 const MAX_QUOTA_RESET_TIMER_MS = 6 * 3_600_000;
+const QUOTA_EVENT_DEBOUNCE_MS = 250;
+
+function clearScheduledPortfolioQuotaRefresh(range: QuotaPaceRange) {
+  const timer = quotaEventRefreshTimers.get(range);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    quotaEventRefreshTimers.delete(range);
+  }
+  quotaPendingEventRefresh.delete(range);
+}
 
 function emitQuota() {
   for (const l of quotaListeners) l();
@@ -511,25 +524,45 @@ function normalizeQuotaPaceSnapshot(raw: unknown): QuotaPaceSnapshot | null {
 }
 
 export async function refreshPortfolioQuotaPace(range: QuotaPaceRange = "6h"): Promise<QuotaPaceSnapshot | null> {
+  clearScheduledPortfolioQuotaRefresh(range);
   const gen = quotaListenerGeneration;
   const seq = (quotaRequestSeq.get(range) ?? 0) + 1;
   quotaRequestSeq.set(range, seq);
   setQuotaRangeState(range, { loading: true, error: null });
-  try {
-    const raw = await invoke<unknown>("quota_pace_get", { range });
-    if (gen !== quotaListenerGeneration || quotaRequestSeq.get(range) !== seq) {
-      return getQuotaRangeState(range).snapshot;
+  let selfRequest: Promise<QuotaPaceSnapshot | null> | null = null;
+  const request = (async () => {
+    try {
+      const raw = await invoke<unknown>("quota_pace_get", { range });
+      if (gen !== quotaListenerGeneration || quotaRequestSeq.get(range) !== seq) {
+        return getQuotaRangeState(range).snapshot;
+      }
+      const snapshot = normalizeQuotaPaceSnapshot(raw);
+      setQuotaRangeState(range, { snapshot, loaded: true, loading: false, error: null });
+      return snapshot;
+    } catch (cause) {
+      if (gen !== quotaListenerGeneration || quotaRequestSeq.get(range) !== seq) {
+        return getQuotaRangeState(range).snapshot;
+      }
+      setQuotaRangeState(range, { loaded: true, loading: false, error: errorMessage(cause) });
+      return null;
+    } finally {
+      if (quotaRequestSeq.get(range) === seq) {
+        if (quotaInFlight.get(range) === selfRequest) {
+          quotaInFlight.delete(range);
+        }
+        if (
+          quotaPendingEventRefresh.delete(range) &&
+          quotaActiveSubscribers > 0 &&
+          gen === quotaListenerGeneration
+        ) {
+          void refreshPortfolioQuotaPace(range);
+        }
+      }
     }
-    const snapshot = normalizeQuotaPaceSnapshot(raw);
-    setQuotaRangeState(range, { snapshot, loaded: true, loading: false, error: null });
-    return snapshot;
-  } catch (cause) {
-    if (gen !== quotaListenerGeneration || quotaRequestSeq.get(range) !== seq) {
-      return getQuotaRangeState(range).snapshot;
-    }
-    setQuotaRangeState(range, { loaded: true, loading: false, error: errorMessage(cause) });
-    return null;
-  }
+  })();
+  selfRequest = request;
+  quotaInFlight.set(range, request);
+  return request;
 }
 
 function teardownQuotaSubscriptions() {
@@ -547,6 +580,12 @@ function teardownQuotaSubscriptions() {
     clearTimeout(quotaResetTimer);
     quotaResetTimer = null;
   }
+  for (const timer of quotaEventRefreshTimers.values()) {
+    clearTimeout(timer);
+  }
+  quotaEventRefreshTimers.clear();
+  quotaPendingEventRefresh.clear();
+  quotaInFlight.clear();
   // Drop cached quota state on disable/unmount so re-enabling Portfolio always fetches fresh data.
   // Never reset `quotaRequestSeq` (monotonic) so pre-teardown responses cannot match new requests.
   quotaPaceCache.clear();
@@ -556,14 +595,28 @@ function acquireQuotaSubscription(): () => void {
   quotaActiveSubscribers += 1;
   if (quotaActiveSubscribers === 1) {
     const gen = ++quotaListenerGeneration;
-    const refreshAllCached = () => {
+    const scheduleRefreshAllCached = () => {
       if (quotaActiveSubscribers <= 0 || gen !== quotaListenerGeneration) return;
       for (const range of quotaPaceCache.keys()) {
-        void refreshPortfolioQuotaPace(range);
+        const existingTimer = quotaEventRefreshTimers.get(range);
+        if (existingTimer !== undefined) {
+          clearTimeout(existingTimer);
+        }
+        const timer = setTimeout(() => {
+          quotaEventRefreshTimers.delete(range);
+          if (quotaActiveSubscribers <= 0 || gen !== quotaListenerGeneration) return;
+          if (quotaInFlight.has(range)) {
+            // Avoid overlapping backend scans while guaranteeing one trailing fresh read.
+            quotaPendingEventRefresh.add(range);
+            return;
+          }
+          void refreshPortfolioQuotaPace(range);
+        }, QUOTA_EVENT_DEBOUNCE_MS);
+        quotaEventRefreshTimers.set(range, timer);
       }
     };
     for (const evt of ["quota_pace_updated", "status_usage"]) {
-      void listen(evt, refreshAllCached)
+      void listen(evt, scheduleRefreshAllCached)
         .then((unsub) => {
           if (quotaActiveSubscribers > 0 && gen === quotaListenerGeneration) {
             quotaUnlisteners.push(unsub);

@@ -99,6 +99,8 @@ const activeRangeRefCounts: Record<QuotaPaceRange, number> = {
   "24h": 0,
   "7d": 0,
 };
+const eventRefreshTimers: Partial<Record<QuotaPaceRange, ReturnType<typeof setTimeout>>> = {};
+const pendingEventRefresh: Partial<Record<QuotaPaceRange, boolean>> = {};
 
 let eventListenPromise: Promise<UnlistenFn | null> | null = null;
 let eventUnlisten: UnlistenFn | null = null;
@@ -106,6 +108,7 @@ let usageUnlisten: UnlistenFn | null = null;
 let resetTimer: ReturnType<typeof setTimeout> | null = null;
 
 const MAX_RESET_TIMER_MS = 6 * 3_600_000;
+const EVENT_REFRESH_DEBOUNCE_MS = 250;
 
 function emitChange() {
   for (const listener of listeners) {
@@ -192,12 +195,33 @@ function isFullSnapshot(payload: unknown): payload is QuotaPaceSnapshot {
   );
 }
 
-function refreshActiveRanges() {
+function clearScheduledRefresh(range: QuotaPaceRange) {
+  const timer = eventRefreshTimers[range];
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    delete eventRefreshTimers[range];
+  }
+  delete pendingEventRefresh[range];
+}
+
+function scheduleActiveRangesRefresh() {
   const ranges: QuotaPaceRange[] = ["6h", "24h", "7d"];
   for (const range of ranges) {
-    if (activeRangeRefCounts[range] > 0) {
-      void refreshQuotaPace(range, true);
+    if (activeRangeRefCounts[range] <= 0) continue;
+    const existingTimer = eventRefreshTimers[range];
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
     }
+    eventRefreshTimers[range] = setTimeout(() => {
+      delete eventRefreshTimers[range];
+      if (activeRangeRefCounts[range] <= 0) return;
+      if (inFlight[range]) {
+        // Avoid overlapping force=true storms; guarantee one final fresh read once the in-flight scan settles.
+        pendingEventRefresh[range] = true;
+        return;
+      }
+      void refreshQuotaPace(range);
+    }, EVENT_REFRESH_DEBOUNCE_MS);
   }
 }
 
@@ -205,6 +229,7 @@ function ensureEventListener() {
   if (eventListenPromise) return;
   eventListenPromise = listen<unknown>("quota_pace_updated", (event) => {
     if (isFullSnapshot(event.payload)) {
+      clearScheduledRefresh(event.payload.range);
       requestSeq[event.payload.range] += 1;
       delete inFlight[event.payload.range];
       setRangeState(event.payload.range, {
@@ -214,7 +239,7 @@ function ensureEventListener() {
       });
       return;
     }
-    refreshActiveRanges();
+    scheduleActiveRangesRefresh();
   })
     .then((unlisten) => {
       eventUnlisten = unlisten;
@@ -222,7 +247,7 @@ function ensureEventListener() {
     })
     .catch(() => null);
   void listen<unknown>("status_usage", () => {
-    refreshActiveRanges();
+    scheduleActiveRangesRefresh();
   })
     .then((unlisten) => {
       usageUnlisten = unlisten;
@@ -237,6 +262,7 @@ export function refreshQuotaPace(
   const existing = inFlight[range];
   if (existing && !force) return existing;
 
+  clearScheduledRefresh(range);
   const seq = requestSeq[range] + 1;
   requestSeq[range] = seq;
   setRangeState(range, { loading: true, error: null });
@@ -261,6 +287,12 @@ export function refreshQuotaPace(
     } finally {
       if (requestSeq[range] === seq) {
         delete inFlight[range];
+        if (pendingEventRefresh[range]) {
+          delete pendingEventRefresh[range];
+          if (activeRangeRefCounts[range] > 0) {
+            void refreshQuotaPace(range);
+          }
+        }
       }
     }
   })();
@@ -284,6 +316,9 @@ export function useQuotaPace(range: QuotaPaceRange = DEFAULT_RANGE): UseQuotaPac
     }
     return () => {
       activeRangeRefCounts[range] = Math.max(0, activeRangeRefCounts[range] - 1);
+      if (activeRangeRefCounts[range] === 0) {
+        clearScheduledRefresh(range);
+      }
     };
   }, [range]);
 
@@ -311,6 +346,9 @@ export function __resetQuotaPaceForTests() {
   requestSeq["6h"] = 0;
   requestSeq["24h"] = 0;
   requestSeq["7d"] = 0;
+  clearScheduledRefresh("6h");
+  clearScheduledRefresh("24h");
+  clearScheduledRefresh("7d");
   if (eventUnlisten) {
     eventUnlisten();
     eventUnlisten = null;
