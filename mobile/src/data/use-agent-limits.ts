@@ -8,14 +8,15 @@ import { agentLimits, type AgentLimits } from "./usage-limits";
 const EVERY_MS = 60_000;
 
 /**
- * What is left of the agents' limits on the computer of `api`, kept current while `on`. Empty while nothing is known:
+ * What is left of the agents' limits on the computer `hostId`, which `api` talks to, kept current while `on`. Empty while nothing is known:
  * an older computer does not say, and one without a limit has none to show.
+ * The app has one `api` for whichever computer is in use, so what was read is kept with the computer that said it.
  */
-export function useAgentLimits(api: HostApi | null, on: boolean): AgentLimits[] {
-  const [read, setRead] = useState<{ of: HostApi; quotas: StatusQuotasResult } | null>(null);
+export function useAgentLimits(api: HostApi | null, hostId: string | null, on: boolean): AgentLimits[] {
+  const [read, setRead] = useState<{ of: string; quotas: StatusQuotasResult } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!on || !api || typeof api.hasStatsResources !== "function") return;
+    if (!on || !api || !hostId || typeof api.hasStatsResources !== "function") return;
     let current = true;
     const ask = async () => {
       if (AppState.currentState !== "active") return;
@@ -23,7 +24,7 @@ export function useAgentLimits(api: HostApi | null, on: boolean): AgentLimits[] 
         if (!(await api.hasStatsResources())) return;
         const quotas = await api.statusQuotas();
         if (!current) return;
-        setRead({ of: api, quotas });
+        setRead({ of: hostId, quotas });
         setNow(Date.now());
       } catch {
         // What it last said stays; the next time asks again.
@@ -32,6 +33,6 @@ export function useAgentLimits(api: HostApi | null, on: boolean): AgentLimits[] 
     void ask();
     const timer = setInterval(() => { void ask(); }, EVERY_MS);
     return () => { current = false; clearInterval(timer); };
-  }, [api, on]);
-  return useMemo(() => (api && read?.of === api ? agentLimits(read.quotas, now) : []), [api, now, read]);
+  }, [api, hostId, on]);
+  return useMemo(() => (api && read && read.of === hostId ? agentLimits(read.quotas, now) : []), [api, hostId, now, read]);
 }

@@ -95,7 +95,7 @@ function MachinesScreen() {
   const inSight = useInSight();
   // The phone stays connected to every machine while they are looked at, and only then.
   const fleet = useFleet(paired, inSight);
-  const limits = useAgentLimits(app.activeHost && app.connectionStage === "connected" ? app.api : null, inSight);
+  const limits = useAgentLimits(app.activeHost && app.connectionStage === "connected" ? app.api : null, app.activeHost?.id ?? null, inSight);
 
   useEffect(() => {
     const hostApi = app.api;

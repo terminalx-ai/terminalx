@@ -310,6 +310,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   const watchesAll = dashboardMode === "all" || watching > 0;
   // A machine the person disconnected stays so until they choose it again: showing all machines does not bring it back.
   const [letGo, setLetGo] = useState<ReadonlySet<string>>(() => new Set());
+  const takeBack = useCallback((hostId: string) => setLetGo((ids) => (ids.has(hostId) ? new Set([...ids].filter((id) => id !== hostId)) : ids)), []);
   const [accountHosts, setAccountHostsState] = useState<AccountHost[]>([]);
   const accountHostsRef = useRef<AccountHost[]>([]);
   const setAccountHosts = useCallback((next: AccountHost[]) => {
@@ -607,7 +608,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     if (signal?.aborted) return false;
     const generation = ++selectionGeneration.current;
     setError(null);
-    setLetGo((ids) => (ids.has(host.id) ? new Set([...ids].filter((id) => id !== host.id)) : ids));
+    takeBack(host.id);
     if (activeHostRef.current?.id === host.id) {
       if (connectionStageRef.current === "connected") void refreshSessions();
       else if (!["connecting", "reconnecting"].includes(connectionStageRef.current)) connection.restart("the computer was chosen again", true);
@@ -1169,6 +1170,8 @@ export function AppProvider({ children }: PropsWithChildren) {
       const currentSession = await refreshCloudSession(session);
       if (!currentSession) return;
       await pairDiscoveredMachine(currentSession, host, setPairingProgress);
+      // To pair a machine is to choose it: one that was disconnected before is connected to again.
+      takeBack(host.hostId);
       // A name typed on this phone before pairing stays its name once paired.
       const { prefs, taken } = await takeAccountMachinePrefs(host.hostId);
       if (taken?.customName) await setHostNames(host.hostId, { customName: taken.customName });
@@ -1180,7 +1183,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       setPairingProgress(null);
       setLoadingMachines(false);
     }
-  }, [refreshCloudSession, refreshMachines, session]);
+  }, [refreshCloudSession, refreshMachines, session, takeBack]);
 
   const pairCode = useCallback(async (code: string) => {
     setLoadingMachines(true);
@@ -1190,6 +1193,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       // The link may say what the computer is called; an older desktop's does not, and the fallback label stays until it does.
       const hostName = cleanHostName(extractPairingNameFromUrl(code));
       const paired = await pairFromOffer({ offer, label: FALLBACK_HOST_LABEL, provenance: { kind: "explicit" }, onProgress: setPairingProgress, device });
+      takeBack(paired.id);
       if (pendingCredentialHostRef.current?.id === paired.id || pendingCredentialHostRef.current?.publicKeyB64 === paired.publicKeyB64) pendingCredentialHostRef.current = null;
       if (hostName) await pairingStep("persistence", () => setHostNames(paired.id, { hostName }));
       await pairingStep("persistence", loadHosts);
@@ -1200,13 +1204,14 @@ export function AppProvider({ children }: PropsWithChildren) {
       setPairingProgress(null);
       setLoadingMachines(false);
     }
-  }, [device, loadHosts]);
+  }, [device, loadHosts, takeBack]);
 
   const retryPairing = useCallback(async () => {
     setLoadingMachines(true);
     setError(null);
     try {
-      await recoverPendingPairing({ onProgress: setPairingProgress, device });
+      const recovered = await recoverPendingPairing({ onProgress: setPairingProgress, device });
+      if (recovered) takeBack(recovered.id);
       await pairingStep("persistence", loadHosts);
     } catch (cause) {
       setError(readableError(cause));
@@ -1247,7 +1252,9 @@ export function AppProvider({ children }: PropsWithChildren) {
     await removeHost(hostId);
     if (onAccount) setAccountMachinePrefs(await setAccountMachineHidden(onAccount.hostId, true));
     await loadHosts();
-  }, [accountHosts, api, disconnectHost, loadHosts]);
+    // Nothing is left to keep disconnected. Only now: while it was still listed, it would have been connected to again.
+    takeBack(hostId);
+  }, [accountHosts, api, disconnectHost, loadHosts, takeBack]);
 
   const renameHost = useCallback(async (hostId: string, name: string) => {
     adoptHost(await setHostNames(hostId, { customName: cleanHostName(name) }));

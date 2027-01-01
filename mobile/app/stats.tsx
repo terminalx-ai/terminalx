@@ -59,7 +59,13 @@ function heatmapCellColor(intensity: HeatmapIntensity, palette: Palette): string
  * It opens with the limit that ends first, then what is left of every agent's limits and what the last seven days
  * used. The activity totals, the 15-week heatmap, the cost by provider and the machine's processes are one press away.
  */
+/** One machine's usage: on a tablet the page stays open while another machine is chosen, and then starts over with that one's. */
 export default function StatsScreen() {
+  const app = useApp();
+  return <MachineUsage key={app.activeHost?.id ?? ""} />;
+}
+
+function MachineUsage() {
   const app = useApp();
   const { palette } = useTheme();
   const split = useSplitPane();
@@ -68,8 +74,9 @@ export default function StatsScreen() {
   const [resourcesOpen, setResourcesOpen] = useState(false);
 
   const hostName = app.activeHost ? hostDisplayName(app.activeHost) : "This computer";
+  const connected = (app.connectionStage ?? "connected") === "connected";
   const statsApi =
-    app.activeHost && app.api && typeof app.api.hasStatsResources === "function"
+    connected && app.activeHost && app.api && typeof app.api.hasStatsResources === "function"
       ? app.api
       : null;
 
@@ -237,11 +244,11 @@ export default function StatsScreen() {
             ) : null}
 
             {/* Loading skeleton */}
-            {stats.loading && !stats.usage ? (
+            {(stats.loading || !connected) && !stats.usage ? (
               <Card style={styles.loadingCard}>
                 <Spinner size={18} color={palette.accent} />
                 <Text style={[styles.subcopy, { color: palette.muted }]}>
-                  {`Reading usage and quotas from ${hostName}…`}
+                  {connected ? `Reading usage and limits from ${hostName}…` : `Waiting for ${hostName}…`}
                 </Text>
               </Card>
             ) : null}

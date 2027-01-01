@@ -199,6 +199,17 @@ describe("which machines the phone is connected to", () => {
     expect(app.dashboardMode).toBe("host");
   });
 
+  it("connects to a machine that was forgotten and paired again", async () => {
+    await savePairedHost(OTHER, { v: 1, deviceToken: "other-token" });
+    await launch();
+    await act(async () => app.forgetHost(OTHER.id));
+    expect(app.hosts.map(({ id }) => id)).toEqual([HOST.id]);
+    fake.paired = OTHER;
+    await act(async () => app.pairCode("code"));
+    await settle();
+    expect(pooled()).toEqual([HOST.id, OTHER.id]);
+  });
+
   it("does not bring back machines the person disconnected until each is chosen again", async () => {
     await savePairedHost(OTHER, { v: 1, deviceToken: "other-token" });
     await launch();

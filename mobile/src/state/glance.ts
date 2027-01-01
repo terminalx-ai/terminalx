@@ -16,7 +16,7 @@ export function useGlanceFacts(all = false): GlanceFacts {
   const showsUsage = all || setting.usage;
   useWatchMachines(inSight && showsMachines);
   const here = app.connectionStage === "connected" && app.activeHost ? app.activeHost.id : null;
-  const limits = useAgentLimits(here ? app.api : null, inSight && showsUsage);
+  const limits = useAgentLimits(here ? app.api : null, here, inSight && showsUsage);
   const connected = app.hosts.filter(({ id }) => id === here || (id !== app.activeHost?.id && pool.hosts[id]?.stage === "connected")).length;
   return {
     machines: showsMachines && connected ? { connected, total } : null,

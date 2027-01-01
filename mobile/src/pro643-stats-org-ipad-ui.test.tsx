@@ -518,6 +518,28 @@ describe("PRO-643: Stats & Usage Screen + Host Resources Monitor", () => {
     expect(byId("host-process-row-proc-orphan-2")).toBeNull();
   });
 
+  it("starts over with the other machine's usage when the page stays open while another one is chosen", async () => {
+    const api = { hasStatsResources: vi.fn(async () => true), deviceScope: vi.fn(async () => "driver"), statsUsage: vi.fn(async () => SAMPLE_USAGE), statusQuotas: vi.fn(async () => SAMPLE_QUOTAS), statusResources: vi.fn(async () => SAMPLE_RESOURCES) };
+    mocks.app = { activeHost: HOST_MAC, connectionStage: "connected", api };
+    await render(<StatsScreen />);
+    await settle();
+    expect(byId("usage-headline")).not.toBeNull();
+
+    // The same api object talks to the next machine, which is not reached yet.
+    mocks.app = { activeHost: { ...HOST_MAC, id: "another" }, connectionStage: "connecting", api };
+    await render(<StatsScreen />);
+    await settle();
+    expect(byId("usage-headline")).toBeNull();
+    expect(container.textContent).toContain("Waiting for");
+    expect(api.statusQuotas).toHaveBeenCalledTimes(1);
+
+    mocks.app = { ...mocks.app, connectionStage: "connected" };
+    await render(<StatsScreen />);
+    await settle();
+    expect(api.statusQuotas).toHaveBeenCalledTimes(2);
+    expect(byId("usage-headline")).not.toBeNull();
+  });
+
   it("gates Host Resources button on Machines tab by hasStatsResources and enforces view-only mode", async () => {
     const statusKillProcess = vi.fn();
     mocks.app = {

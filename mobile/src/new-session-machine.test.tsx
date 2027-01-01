@@ -27,7 +27,7 @@ const machineApi = (at: string, cpuPercent: number, availableMemoryMb: number) =
   hasStatsResources: vi.fn(async () => true),
   statusResources: vi.fn(async () => ({ host: { totalMemoryMb: 32_000, availableMemoryMb, cores: 8, cpuPercent } })),
   newSessionOptions: vi.fn(async (): Promise<unknown> => ({
-    projects: [{ id: `api-${at}`, name: "api", git: true, lastUsed: true }],
+    projects: [{ id: `api-${at}`, name: "api", git: true, repository: "repo-api", lastUsed: true }],
     agents: [{ id: "claude", name: "Claude Code", available: true, installHint: "", effort: false, permissionModes: false, models: [{ id: "opus", label: "Opus", isDefault: true, efforts: [], defaultEffort: null }] }],
     modes: [{ id: "manual", label: "Ask every time" }], defaultMode: "manual", nativeCodex: false,
   })),
