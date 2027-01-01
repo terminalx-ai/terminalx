@@ -1,5 +1,5 @@
 import { invoke } from "@/lib/api";
-import { CRON_WEEKDAYS, cronWeekdayCode, describeSchedule } from "@/lib/automationSchedule";
+import { CRON_WEEKDAYS, cronOneWeekday, describeSchedule } from "@/lib/automationSchedule";
 import { newDutyInput } from "@/lib/botDuties";
 import type { AutomationSchedule } from "@/types/automations";
 import type { CalendarBlock, DayCount, DutyLog, DutyWeek, KeptLog } from "@/types/botCalendar";
@@ -408,9 +408,11 @@ export function movedSchedule(schedule: AutomationSchedule, from: { day: number;
   let weekday = dayOfWeek;
   if (days) {
     // The scheduler's numbers (1 = Sunday … 7 = Saturday), never 0.
-    const code = /^\d$/.test(dayOfWeek) ? cronWeekdayCode(Number(dayOfWeek)) : null;
+    const code = cronOneWeekday(dayOfWeek);
     if (!code) return { reason: dayOfWeek === "*" ? "It wakes every day: only its time moves. Drop it on the same day." : CRON_HINT };
-    weekday = String(CRON_WEEKDAYS[CODES[(((CODES.indexOf(code) + days) % 7) + 7) % 7]]);
+    const to = (((CODES.indexOf(code) + days) % 7) + 7) % 7;
+    // A day written as a name stays a name.
+    weekday = /^\d$/.test(dayOfWeek) ? String(CRON_WEEKDAYS[CODES[to]]) : WEEKDAYS[to].toUpperCase();
   }
   return { schedule: { ...schedule, cron: [String(next % 60), moved.sort((a, b) => a - b).join(","), dayOfMonth, month, weekday].join(" ") } };
 }

@@ -207,7 +207,7 @@ pub struct Command<'a> {
     pub access: crate::remote::collab::Access,
     pub(crate) policy_stamp: Option<crate::remote::collab::v2::Stamp>,
     /// The command's body: `text`, `images` and settings for a send or
-    /// steer, `requestId` with `optionId` or `answers` for a decision,
+    /// steer, `requestId` with `optionId` (and `message` with a denial) or `answers` for a decision,
     /// `op` and `followUpId` (and `text` for an edit) for a follow-up.
     pub plaintext: &'a Value,
 }
@@ -590,7 +590,7 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                 }
             } else {
                 match plaintext.get("optionId").and_then(Value::as_str) {
-                    Some(option) => ops.respond(session_id, tab_id, request_id, option),
+                    Some(option) => ops.respond_with_message(session_id, tab_id, request_id, option, plaintext.get("message").and_then(Value::as_str)),
                     None => return ("rejected", Some("payload-invalid"), json!({})),
                 }
             };

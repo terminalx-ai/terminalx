@@ -6,7 +6,7 @@ import { buildCreatePrPrompt } from "@/lib/gitPrompts";
 import { useSharedPromptsFor, withActionPrompt } from "@/lib/sharedSetups";
 import { useTabRead } from "@/lib/useTabRead";
 import { HeldQueueTray } from "@/components/chat/HeldQueueTray";
-import { followUpRoute, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
+import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
 import { noteTabHeldCount } from "@/lib/idleUpdate";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { draftAiEditor, localAiEditor, remoteAiEditor } from "@/lib/aiEdit";
@@ -22,7 +22,7 @@ import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { writeRemoteFile } from "@terminalx/portable/workspaceFiles";
 import { useConversationView } from "@/lib/conversationView";
-import { cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, hasArrived, useComposerSend } from "@/lib/composerSends";
+import { cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, hasArrived, returnToDraft, useComposerSend } from "@/lib/composerSends";
 import { appendToDraftAndFocus, getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts";
 import { runTerminalOpen, showError } from "@/lib/errorToasts";
 import { useSessionIsGit } from "@/lib/quickChats";
@@ -50,6 +50,7 @@ import { FirstMessage } from "@/components/chat/FirstMessage";
 import { hasTextPreview, textSnippet, TEXT_PREVIEW_BYTES } from "@/components/chat/AttachmentPreview";
 import type { EditablePromptFile } from "@/components/chat/MessageActions";
 import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
+import { carryAttachments } from "@/lib/attachmentHandover";
 import { countLines, isPastedTextFileName, longPasteLabel } from "@/lib/smartPaste";
 import { Composer, type Handoff } from "@/components/chat/Composer";
 import type { TurnTrackMode } from "@/components/chat/TurnTrackPill";
@@ -249,6 +250,9 @@ function endedAt(iso: string): string {
   const today = new Date().toDateString() === at.toDateString();
   return at.toLocaleString(undefined, today ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
+
+/** What an edited message is sent with again. */
+interface EditedAttachments { images: ImageInput[]; files: { name: string; path: string; mediaType?: string }[] }
 
 /** What the backend saves on a tab after a chat reset (session_reset.rs). */
 type ResetTab = TabEntry & { resetTurn?: number; resetFilesRestored?: number };
@@ -749,9 +753,12 @@ export function TabView({
   /** While the chat waits for its limit, only "Send now" in the queue goes past the wait, not a new message. */
   const waitsForLimit = useRef(false);
   const localHeldQueue = view.heldQueue();
+  // What waited at the last history read, when it held something: that may not be among the events that are loaded.
+  const waited = log.held?.held.items.length ? log.held : null;
+  const waitedVersion = waited && view.eventVersion();
   const heldQueue = useMemo(
-    () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused) : localHeldQueue),
-    [backend.outbox, remoteFollowUps, remoteFollowUpsPaused, localHeldQueue],
+    () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused) : waited ? heldQueueFrom(view.events(), waited) : localHeldQueue),
+    [backend.outbox, remoteFollowUps, remoteFollowUpsPaused, view, waited, waitedVersion, localHeldQueue],
   );
   useEffect(() => {
     noteTabHeldCount(tab.id, heldQueue.items.length);
@@ -776,7 +783,23 @@ export function TabView({
   );
   const openPlanAskRef = useRef(openPlanAsk);
   openPlanAskRef.current = openPlanAsk;
-  const answerPermissionRef = useRef<(requestId: string, optionId: string, message?: string, secretHandleId?: string) => Promise<PermissionAnswerOutcome | void>>(async () => {});
+  /** Rejects unless the words went out: the composer then has them back. */
+  const sendPlanFeedback = useCallback(async (requestId: string, words: string) => {
+    setError(null);
+    setPermissionNotice(null);
+    let outcome: PermissionAnswerOutcome;
+    try {
+      outcome = await respondPermissionOnce(backend.logSessionId, tab.id, requestId,
+        () => backend.respondPermission(tab.id, requestId, "deny", words));
+    } catch (e) {
+      setError(local ? actionFailure(e, "Couldn’t send your feedback on the plan. It is in the message box; send it again from there.") : commandError(e));
+      throw e;
+    }
+    if (outcome === "sent") return;
+    const answered = "This plan was already answered, so your feedback was not sent. Send it again to give it to the agent as a message.";
+    setError(answered);
+    throw new Error(answered);
+  }, [backend, local, tab.id, setError, commandError]);
   /**
    * After a switch of agent, the first message carries the history the switch held for it. A command goes
    * on its own and the history waits for the next message; a message of only an image or a file carries it.
@@ -793,8 +816,7 @@ export function TabView({
       // Composer text while an ExitPlanMode plan card is open rejects the plan with that feedback message (PRO-221).
       const planAsk = openPlanAskRef.current;
       if (planAsk && text.trim() && !images.length && !files?.length) {
-        setError(null);
-        await answerPermissionRef.current(planAsk.requestId, "deny", text.trim());
+        await sendPlanFeedback(planAsk.requestId, text.trim());
         return;
       }
       currentLogin.current.cancelled = true;
@@ -866,8 +888,12 @@ export function TabView({
         throw e;
       }
     },
-    [backend, local, optimistic, ptyFirst, session, tab, followUps, sendScope, setError, carryHandoff, autoPrProject, autoPrPlace],
+    [backend, local, optimistic, ptyFirst, session, tab, followUps, sendScope, setError, carryHandoff, autoPrProject, autoPrPlace, sendPlanFeedback],
   );
+  const handleCompact = useCallback(() => {
+    // A cloud or machine tab's `send` says why itself; a local tab's leaves it to the composer, which did not send this.
+    send("/compact", []).catch((e) => { if (local) setError(actionFailure(e, "Couldn’t compact the conversation. Try again.")); });
+  }, [send, local, setError]);
 
   // Explicit mid-turn dispatch from `TurnTrackPill` (`Queue` | `Steer` | `Interrupt`, PRO-611).
   const sendWithTrack = useCallback(
@@ -881,8 +907,7 @@ export function TabView({
       }
       const planAsk = openPlanAskRef.current;
       if (planAsk && text.trim() && !images.length && !files?.length) {
-        setError(null);
-        await answerPermissionRef.current(planAsk.requestId, "deny", text.trim());
+        await sendPlanFeedback(planAsk.requestId, text.trim());
         return;
       }
       currentLogin.current.cancelled = true;
@@ -942,7 +967,7 @@ export function TabView({
 
       await send(text, images, track === "interrupt", files);
     },
-    [backend, local, tab.id, tab.harness, tab.transport, send, sendScope, setError, carryHandoff],
+    [backend, local, tab.id, tab.harness, tab.transport, send, sendScope, setError, carryHandoff, sendPlanFeedback],
   );
 
   const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string }): Promise<string | null> => {
@@ -989,27 +1014,36 @@ export function TabView({
   }, [backend.key, backend.logSessionId, backend.modelClient, moveComposer, shared?.you]);
 
   // TerminalX app slash commands (/clear, /restart, /plan, /compact, /fast, /add-dir) (PRO-211).
-  const handleAppSlashCommand = useCallback(async (command: AppSlashCommandName, args: string): Promise<boolean> => {
+  // Words after /plan and /restart are a message: the composer sends them (`send`) once the command is done. It has
+  // cleared its box by then, so a command that fails puts them back.
+  const handleAppSlashCommand = useCallback(async (command: AppSlashCommandName, args: string): Promise<boolean | { send: string }> => {
+    const message = args.trim();
+    const giveBack = () => { if (message) returnToDraft(tab.id, `/${command} ${message}`); };
     if (blockedRef.current || optimistic) return false;
     if (!local && !backend.caps.write) return false;
     if (command === "clear") {
       const mode = tab.permissionMode === MODE_SET_IN_TERMINAL ? getPrefs().lastMode : tab.permissionMode;
       if (local) {
         try {
-          await addTab(session.id, tab.harness, tab.model, tab.effort ?? null, mode);
+          const added = await addTab(session.id, tab.harness, tab.model, tab.effort ?? null, mode);
+          if (message) returnToDraft(added.id, message);
         } catch (e) {
+          giveBack();
           setError(actionFailure(e, "Couldn’t open a new tab. Try again."));
         }
         return true;
       }
       try {
-        return Boolean(await openRemoteAgentTab({
+        const added = await openRemoteAgentTab({
           agent: tab.harness,
           model: tab.model,
           effort: tab.effort ?? null,
           mode,
-        }));
+        });
+        if (added && message) returnToDraft(added, message);
+        return Boolean(added);
       } catch (e) {
+        giveBack();
         setError(commandError(e));
         return true;
       }
@@ -1017,38 +1051,46 @@ export function TabView({
     if (command === "restart") {
       if (byHand) return false;
       if (gate && !gate.mayStop) {
+        giveBack();
         setError(STOP_REFUSED);
         return true;
       }
       try {
         await backend.stop(tab.id);
-        if (local) {
-          await startTabAgent(session, tab);
-        } else if (args.trim()) {
-          await backend.send(tab.id, args.trim(), []);
-        }
+        if (local) await startTabAgent(session, tab);
+        if (message) return { send: message };
       } catch (e) {
+        giveBack();
         setError(local ? actionFailure(e, "Couldn’t restart the session. Try again.") : commandError(e));
       }
       return true;
     }
     if (command === "plan") {
-      if (gate && !gate.mayConfigure) return true;
+      if (gate && !gate.mayConfigure) {
+        giveBack();
+        return true;
+      }
       try {
         await backend.setPermissionMode(tab.id, "plan");
+        if (message) return { send: message };
       } catch (e) {
+        giveBack();
         setError(local ? actionFailure(e, "Couldn’t change the permission mode. Try again.") : commandError(e));
       }
       return true;
     }
     if (command === "fast") {
-      if (gate && !gate.mayConfigure) return true;
+      if (gate && !gate.mayConfigure) {
+        giveBack();
+        return true;
+      }
       if (tab.harness !== "claude" || !backend.setFastMode) return false;
       const arg = args.trim().toLowerCase();
       const next = arg === "on" ? true : arg === "off" ? false : !(tab.fastMode === true);
       try {
         await backend.setFastMode(tab.id, next);
       } catch (e) {
+        giveBack();
         setError(local ? actionFailure(e, "Couldn’t change Fast mode. Try again.") : commandError(e));
       }
       return true;
@@ -1059,6 +1101,7 @@ export function TabView({
         try {
           await filesApi.addTabDirectory(session.id, tab.id, args.trim());
         } catch (e) {
+          giveBack();
           setError(errorMessage(e));
         }
       } else {
@@ -1115,24 +1158,33 @@ export function TabView({
 
   // A message the agent dropped unanswered (#722) goes again as a new message, as it was sent, images and all.
   // Like a recovery, it is sent through the backend: a failure must not land in the composer's draft.
+  // Answers whether it was sent. Asked again while it is on its way, it is the same send.
+  const resends = useRef(new Map<string, Promise<boolean>>());
   const sendAgain = useCallback(
-    (seq: number) => {
+    (seq: number): Promise<boolean> => {
       if (blockedRef.current || !backend.resendMessage) {
         actions.rejected("send_again", blockedRef.current ? "blocked" : "unavailable", "chat");
-        return;
+        return Promise.resolve(false);
       }
+      const key = `${tab.id}:${seq}`;
+      const underWay = resends.current.get(key);
+      if (underWay) return underWay;
       setError(null);
       setBusyRefused(null);
       const done = actions.start("send_again", "chat");
       const settle = trackSend(backend.logSessionId, tab.id, backend.patchTab);
-      backend.resendMessage(tab.id, seq).then((out) => {
+      const sent = backend.resendMessage(tab.id, seq).then((out) => {
         setStopped(false);
         settle(out);
         done("ok");
+        return true;
       }, (e) => {
         refused(e);
         done("failed", failure(e));
-      });
+        return false;
+      }).finally(() => resends.current.delete(key));
+      resends.current.set(key, sent);
+      return sent;
     },
     [backend, tab.id, actions],
   );
@@ -1789,7 +1841,6 @@ export function TabView({
     },
     [backend, local, tab.id, answerTab],
   );
-  answerPermissionRef.current = answerPermission;
 
   const answerQuestions = useCallback(
     async (requestId: string, answers: Record<string, string>) => {
@@ -1954,10 +2005,12 @@ export function TabView({
     setError(null);
     clearComposerSendError(sendScope);
     clearTabViewError(tab.id);
+    // Cleared before it goes: what is typed while it is on its way is the next message.
+    setDraft(tab.id, "");
     try {
       await sendWithTrack("steer", text, []);
-      setDraft(tab.id, "");
     } catch (e) {
+      returnToDraft(tab.id, text);
       setError(local ? actionFailure(e, "Couldn’t send the follow-up. Try again.") : commandError(e));
     }
   }, [local, sendScope, sendWithTrack, setError, tab.id]);
@@ -2385,7 +2438,7 @@ export function TabView({
         onPressed={actions.pressedWith}
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
         onRetry={(model) => void retry(model)} onStop={() => stop("banner")} onSendContinue={() => void sendContinue()} onResend={backend.resendUnsent && !gate?.blocked ? () => void resend() : undefined}
-        onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
+        onCompact={!readOnly && backend.caps.write && !gate?.blocked ? handleCompact : undefined}
         onOpenTerminal={placement === "composer" && ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         signInPending={loginPending === loginIncident && !loginIncident.cancelled}
         signInDisabledReason={signInBlockedReason}
@@ -2476,32 +2529,42 @@ export function TabView({
   }, [local, tab.id, attachmentsRef, setAttachments, focusDraftEnd]);
   const turnsRef = useRef(transcript.turns);
   turnsRef.current = transcript.turns;
-  const sendEditedMessage = useCallback(async (request: EditMessageRequest, originalPromptText?: string) => {
+  /**
+   * What an edited message takes along, read before the chat is rewound: what cannot be sent again
+   * refuses the edit while the message is still there.
+   */
+  const readEditedAttachments = useCallback(async (request: EditMessageRequest): Promise<EditedAttachments> => {
+    if (blockedRef.current) throw new Error(blockedRef.current);
+    if (!local) {
+      // As it was sent: the request leaves out what cannot be drawn on this computer.
+      const sent = turnsRef.current.find((turn) => turn.prompt?.seq === request.seq)?.prompt;
+      if (sent?.images?.length || sent?.files?.length) throw new Error(RESEND_ATTACHMENTS);
+      return { images: [], files: [] };
+    }
+    const lost = (name?: string) => new Error(`Couldn’t read ${name ? `“${name}”` : "an attachment"}, so the message was not changed. Attach the file again in the message box and send your text from there.`);
+    const images: ImageInput[] = [];
+    for (const image of request.images ?? []) {
+      const read = await filesApi.readImage(image.url).catch(() => null);
+      if (!read) throw lost(image.name);
+      images.push({ mediaType: read.mediaType, data: read.data, name: image.name ?? read.name });
+    }
+    const files = (request.files ?? []).map((file) => {
+      if (!file.path) throw lost(file.name);
+      return { name: file.name, path: file.path, ...(file.mediaType ? { mediaType: file.mediaType } : {}) };
+    });
+    return { images, files };
+  }, [local]);
+  const sendEditedMessage = useCallback(async (request: EditMessageRequest, { images, files }: EditedAttachments, originalPromptText?: string) => {
     if (blockedRef.current) throw new Error(blockedRef.current);
     setError(null);
     setBusyRefused(null);
     setStopped(false);
     if (!local) {
-      if (!request.text.trim()) {
-        throw new Error("Re-attach files in the composer before sending an attachment-only message on a cloud VM.");
-      }
       const settle = trackSend(backend.logSessionId, tab.id, backend.patchTab);
       const out = await backend.send(tab.id, request.text, []);
       settle(out);
       return;
     }
-    const images: ImageInput[] = [];
-    if (request.images?.length) {
-      for (const image of request.images) {
-        const read = await filesApi.readImage(image.url).catch(() => null);
-        if (read) images.push({ mediaType: read.mediaType, data: read.data, name: image.name ?? read.name });
-      }
-    }
-    const fileInputs: FileInput[] | undefined = request.files?.length
-      ? request.files
-          .filter((file) => Boolean(file.path))
-          .map((file) => ({ name: file.name, path: file.path, ...(file.mediaType ? { mediaType: file.mediaType } : {}) }))
-      : undefined;
     // Editing the first message after a switch rewinds to before it: the history it carried goes again.
     // Prefer the pre-reset prompt snapshot from handleEditMessage because resetting reloads the tab log
     // and removes the edited turn from turnsRef.current before sendEditedMessage runs.
@@ -2511,15 +2574,30 @@ export function TabView({
       : request.text;
     const pressedAt = Date.now();
     const settle = trackSend(backend.logSessionId, tab.id, backend.patchTab);
-    const out = fileInputs?.length
-      ? await backend.send(tab.id, text, images, { pressedAt, files: fileInputs })
+    const out = files.length
+      ? await backend.send(tab.id, text, images, { pressedAt, files })
       : await backend.send(tab.id, text, images, { pressedAt });
     settle(out);
   }, [backend, local, tab.id, setError]);
+  /** The chat went back but the edited message did not go out, and its editor is gone: it goes to the composer. */
+  const returnEditedMessage = useCallback((request: EditMessageRequest, { images, files }: EditedAttachments, e: unknown) => {
+    setError(local ? actionFailure(e, "Couldn’t send the edited message. It is in the message box; send it again from there.") : commandError(e));
+    if (request.text) {
+      returnToDraft(tab.id, request.text);
+      notifyDraftInjected(tab.id);
+    }
+    const id = () => `returned-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const returned: Attachment[] = [
+      ...images.map((image) => ({ id: id(), name: image.name ?? "image", image, previewUrl: `data:${image.mediaType};base64,${image.data}` })),
+      ...files.map((file) => ({ id: id(), name: file.name, file })),
+    ];
+    if (returned.length) carryAttachments(tab.id, returned);
+  }, [local, tab.id, setError, commandError]);
   const handleEditMessage = useCallback(async (request: EditMessageRequest): Promise<boolean> => {
     if (!turnActions?.reset) return false;
     // Snapshot the original prompt before resetting rewinds the tab log and clears turnsRef.current.
     const originalPromptText = turnsRef.current.find((turn) => turn.prompt?.seq === request.seq)?.prompt?.text;
+    const attached = await readEditedAttachments(request);
     let preview: ResetChatPreview | null = null;
     let previewFailed = false;
     if (turnActions.previewReset) {
@@ -2550,13 +2628,9 @@ export function TabView({
           initialPreview: previewFailed ? undefined : preview,
           onConfirmed: async () => {
             try {
-              await sendEditedMessage(request, originalPromptText);
+              await sendEditedMessage(request, attached, originalPromptText);
             } catch (e) {
-              setError(local ? actionFailure(e, "Couldn’t edit the message. Try again.") : commandError(e));
-              if (!getDraft(tab.id).trim() && request.text) {
-                setDraft(tab.id, request.text);
-                notifyDraftInjected(tab.id);
-              }
+              returnEditedMessage(request, attached, e);
             }
             finish(true);
           },
@@ -2566,9 +2640,13 @@ export function TabView({
     }
     const warning = await turnActions.reset(tab.id, request.seq, false, null, "beforeTurn");
     if (warning) setError(warning);
-    await sendEditedMessage(request, originalPromptText);
+    try {
+      await sendEditedMessage(request, attached, originalPromptText);
+    } catch (e) {
+      returnEditedMessage(request, attached, e);
+    }
     return true;
-  }, [turnActions, tab.id, sendEditedMessage, setError, local, commandError]);
+  }, [turnActions, tab.id, readEditedAttachments, sendEditedMessage, returnEditedMessage, setError]);
   const handleReset = useCallback((endSeq: number, target: ResetTarget) => {
     const boundary = target.boundary ?? "afterTurn";
     setResetTarget({
@@ -2620,9 +2698,6 @@ export function TabView({
   const handleRemoteHandOffPlan = useCallback((plan: string) => {
     if (handoff) setRemoteHandoff({ agent: tab.harness, purpose: { kind: "retry", prompt: plan }, actions: handoff });
   }, [tab.harness, handoff]);
-  const handleCompact = useCallback(() => {
-    void send("/compact", []);
-  }, [send]);
   const handleRetryLoad = useCallback(() => {
     if (local) void retryLoadTab(backend.logSessionId, tab.id);
     else void backend.retryLoad?.(tab.id);

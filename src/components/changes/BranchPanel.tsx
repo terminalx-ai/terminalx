@@ -70,6 +70,10 @@ export function BranchPanel({
   const [reread, setReread] = useState(0);
   const [working, setWorking] = useState<"pull" | "push" | "merge" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  // Why the remote could not be asked, for the folder it was asked for: what is shown is from the last time it answered.
+  const [unchecked, setUnchecked] = useState<{ cwd: string; why: string } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const checkRemote = useRef<() => void>(() => {});
   const [done, setDone] = useState<string | null>(null);
   const [asked, setAsked] = useState<string | null>(null);
   const privacy = useDataPrivacy();
@@ -111,19 +115,34 @@ export function BranchPanel({
   useEffect(() => {
     if (!active || !privacy.ready || privacy.enabled) return;
     let cancelled = false;
-    const check = () => {
+    const check = (manual: boolean) => {
       const current = getDataPrivacy();
       if (cancelled || !current.ready || current.enabled) return;
+      if (manual) setChecking(true);
       return api
         .branchFetch(cwd)
-        .then((fetched) => fetched && !cancelled && setReread((n) => n + 1))
-        .catch(() => {});
+        .then((fetched) => {
+          if (cancelled) return;
+          setUnchecked((prev) => {
+            if (fetched) return prev === null ? prev : null;
+            return prev && prev.cwd === cwd && prev.why === "" ? prev : { cwd, why: "" };
+          });
+          if (fetched) setReread((n) => n + 1);
+        })
+        .catch((e) => {
+          if (cancelled) return;
+          const why = errorMessage(e);
+          setUnchecked((prev) => (prev && prev.cwd === cwd && prev.why === why ? prev : { cwd, why }));
+        })
+        .finally(() => { if (!cancelled && manual) setChecking(false); });
     };
-    void check();
-    const id = window.setInterval(check, FETCH_EVERY);
+    checkRemote.current = () => void check(true);
+    void check(false);
+    const id = window.setInterval(() => void check(false), FETCH_EVERY);
     return () => {
       cancelled = true;
       window.clearInterval(id);
+      setChecking(false);
     };
   }, [cwd, active, privacy.ready, privacy.enabled]);
 
@@ -268,6 +287,15 @@ export function BranchPanel({
           start on it. Only what is inside a box is indented. */}
       {/* A later read failed: what is shown is the last read, and says so. */}
       {error && <div role="alert" className="mx-3 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-dense text-destructive">Couldn’t read the branch again; this is the last read. {error} <Button size="xs" variant="outline" onClick={() => { setError(null); setReread((n) => n + 1); }}>Retry</Button></div>}
+      {unchecked?.cwd === cwd && overview.hasRemote && !privacy.enabled && (
+        <div role="status" className="mx-3 mt-3 flex items-start gap-2 text-support text-muted-foreground" data-testid="branch-unchecked">
+          <div className="min-w-0 flex-1 wrap-anywhere">
+            <p>Could not check the remote. The commits shown may be out of date.</p>
+            {unchecked.why && <p className="line-clamp-3 text-faint" title={unchecked.why}>{unchecked.why}</p>}
+          </div>
+          <Button size="xs" variant="outline" busy={checking} disabled={checking} onClick={() => checkRemote.current()}>Retry</Button>
+        </div>
+      )}
       <div className="flex flex-col gap-3 px-3 py-4">
         <header className="flex min-h-6 min-w-0 items-center gap-2">
           {/* The glyph's drawing starts 3px into its box: pulled left by that, its ink lines up with the text and dots below. */}

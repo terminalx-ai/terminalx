@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { getPrefs } from "@/lib/prefs";
-import { getSessions, selectSession, subscribeSessions } from "@/lib/sessions";
+import { getSessions, openAutomation, selectSession, subscribeSessions } from "@/lib/sessions";
 import { isTabMuted } from "@/lib/tabLayouts";
 import { needsPerson } from "@terminalx/portable/pipelineSummary";
 import { isUnread, sessionColumn, type DashboardSession } from "@/lib/dashboard";
@@ -68,6 +68,8 @@ export interface Notice {
   at: number;
   /** Opened, it also opens this on the session: Share, for someone waiting to be admitted. */
   opens?: "share";
+  /** It is about this automation's run that has no session (`sessionId` is empty): opened, it shows the automation. */
+  automationId?: string;
   /** A chat on this computer waits for an answer: the notice says what it asks, and may take the answer. */
   asks?: true;
   /** Shows an open request, so it does not go by itself. */
@@ -177,6 +179,11 @@ export function focusFromNotification(target: AttentionFocusTarget) {
 }
 
 export function openNotice(n: Notice) {
+  if (n.automationId) {
+    openAutomation(n.automationId);
+    dismissNotice(n.id);
+    return;
+  }
   navigateToSessionTarget(n.sessionId, n.tabId || null, null);
   if (n.opens === "share") openSessionShare(n.sessionId);
   dismissNotice(n.id);
@@ -663,27 +670,46 @@ export function noteDutyReport(report: DutyReportEvent) {
 
 /** Automation failures use the same focus-aware path as agent attention. */
 export function noteAutomationFailure(name: string, run: AutomationRun) {
-  const title = `${name} failed`;
-  const body = run.error ?? `Run ${run.runNumber} did not finish.`;
+  const title = run.status === "timedOut" ? `${name} ran out of time` : run.status === "skippedUnavailable" ? `${name} did not run` : `${name} failed`;
+  noteRun(run, "failed", title, run.error ?? `Run ${run.runNumber} did not finish.`);
+}
+
+/** A run waits behind a paused queue. The app pauses one too, after a Stop for example, and then nobody knows that it waits. */
+export function noteAutomationWaits(name: string, run: AutomationRun) {
+  const title = getSessions().sessions.find((session) => session.id === run.sessionId)?.title;
+  noteRun(run, "waiting", `${name} is waiting`, `The message queue of ${title ? `“${title}”` : "its session"} is paused. Resume it there and the run goes on.`);
+}
+
+function noteRun(run: AutomationRun, kind: "failed" | "waiting", title: string, body: string) {
   if (!focused) {
     if (sendsBanner()) {
       void dispatchDesktopBanner({
         title,
         body,
-        kind: "failed",
+        kind,
         target: run.sessionId ? { sessionId: run.sessionId, tabId: run.tabId ?? null } : undefined,
       });
     }
     return;
   }
-  playSound("failed");
-  if (!run.sessionId || !run.tabId || getSessions().selectedSessionId === run.sessionId) return;
+  playSound(kind);
+  if (!run.sessionId || !run.tabId) {
+    if (!run.automationId || (getSessions().view === "automations" && getSessions().selectedAutomationId === run.automationId)) return;
+    const id = `automation:${run.automationId}:${Date.now()}`;
+    notices = [...notices.filter((notice) => notice.automationId !== run.automationId), {
+      id, sessionId: "", tabId: "", automationId: run.automationId, kind, title, body, at: Date.now(),
+    }];
+    emit();
+    expireNotice(id);
+    return;
+  }
+  if (getSessions().selectedSessionId === run.sessionId) return;
   const id = `${run.sessionId}:${run.tabId}:${Date.now()}`;
   notices = [...notices.filter((notice) => !(notice.sessionId === run.sessionId && notice.tabId === run.tabId)), {
     id,
     sessionId: run.sessionId,
     tabId: run.tabId,
-    kind: "failed",
+    kind,
     title,
     body,
     at: Date.now(),
@@ -696,8 +722,8 @@ export function noteAutomationFailure(name: string, run: AutomationRun) {
  * An automation on a paired machine failed. `run` is missing for one that
  * failed while this computer was away: what is known then is that it did.
  */
-export function noteMachineAutomationFailure(name: string, run: AutomationRun | null, machineName: string) {
-  noteAutomationFailure(`${name} on ${machineName}`, run ?? ({ runNumber: 0, error: `Its last run on ${machineName} did not finish. Open Automations to see why.` } as AutomationRun));
+export function noteMachineAutomationFailure(name: string, run: AutomationRun | null, machineName: string, automationId = "") {
+  noteAutomationFailure(`${name} on ${machineName}`, run ?? ({ runNumber: 0, automationId, error: `Its last run on ${machineName} did not finish. Open Automations to see why.` } as AutomationRun));
 }
 
 /**

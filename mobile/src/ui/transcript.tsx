@@ -244,7 +244,7 @@ export function ReaderBubble({ text, ts, note, steered, images, delivery }: { te
         ))}
       </View>
     ) : null}
-    {note ? <Text style={[styles.deliveryNote, { color: palette.warning }]}>{note}</Text> : null}
+    {note ? <Text accessibilityLiveRegion="polite" style={[styles.deliveryNote, { color: palette.warning }]}>{note}</Text> : null}
     <View style={styles.readerFoot}>
       <MessageTime ts={ts} align="right" />
       {delivery ? <DeliveryMark delivery={delivery} /> : null}

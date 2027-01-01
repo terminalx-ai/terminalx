@@ -37,7 +37,7 @@ import {
 } from "@/icons";
 import type { TabEntry } from "@/types/session";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
-import { runTerminalOpen } from "@/lib/errorToasts";
+import { reportError, runTerminalOpen } from "@/lib/errorToasts";
 import { openTerminal, selectSessionTab, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
 import { setActiveTab } from "@/lib/sessions";
 import { appendToDraftAndFocus } from "@/lib/drafts";
@@ -458,7 +458,7 @@ function SplitTerminalPaneBody({
           onClick={() => {
             setOpening(true);
             void remote.cloud.openTerminal({ wake: remote.cloud.canWakeForTerminal })
-              .catch(() => {})
+              .catch(reportError("Couldn't open a terminal"))
               .finally(() => setOpening(false));
           }}
         >
@@ -529,7 +529,7 @@ function SplitPreviewPaneBody({
                   payload: { pageId },
                 });
               })
-              .catch(() => {})
+              .catch(reportError("Couldn't open the preview"))
               .finally(() => setOpening(false));
           }}
         >

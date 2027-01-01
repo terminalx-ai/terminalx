@@ -265,6 +265,26 @@ fn a_prompt_the_cli_never_took_is_offered_again_and_goes_again_as_it_was_sent() 
     assert_eq!(rig.said().last().map(String::as_str), Some("user: Fix the flaky test"));
 }
 
+/// The button that sends it again knows only of its own press: another
+/// window, or the chat drawn anew, must not be able to send it once more.
+#[test]
+fn a_message_sent_again_is_that_new_message_and_cannot_be_sent_a_third_time() {
+    let rig = Rig::new(claude_tab(None), LISTENS);
+    rig.logged(1, json!({ "type": "user_message", "text": "Fix the flaky test", "queued": false }));
+    rig.logged(2, json!({ "type": "prompt_withdrawn", "promptSeq": 1 }));
+    rig.logged(3, json!({ "type": "turn_completed", "status": "aborted", "durationMs": 1433 }));
+    rig.manager.ensure_started(SESSION, TAB).unwrap();
+    rig.up();
+    let sent = rig.manager.resend_message(SESSION, TAB, 1, true).unwrap();
+    let again = sent.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. })).unwrap().seq;
+    let events = rig.manager.load_events(SESSION, TAB).unwrap();
+    assert!(events.iter().any(|event| matches!(event.payload, Payload::PromptJoined { prompt_seq: 1, into_seq } if into_seq == again)));
+    let error = rig.manager.resend_message(SESSION, TAB, 1, true).unwrap_err();
+    assert!(error.to_string().contains("already sent again"), "{error:#}");
+    let events = rig.manager.load_events(SESSION, TAB).unwrap();
+    assert_eq!(events.iter().filter(|event| matches!(event.payload, Payload::UserMessage { .. })).count(), 2);
+}
+
 #[test]
 fn nothing_is_resent_where_nothing_went_unanswered() {
     let rig = Rig::new(claude_tab(None), LISTENS);

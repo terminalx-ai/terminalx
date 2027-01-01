@@ -1611,6 +1611,67 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     stopSpy.mockRestore();
   });
 
+  it("says that the automations cannot be read, not that there are none", async () => {
+    const before = automationStore.automations;
+    automationStore.automations = [];
+    Object.assign(automationStore, { error: "automations.json is damaged" });
+    try {
+      render(<AutomationsView />);
+      const notice = screen.getByTestId("automations-unreadable");
+      expect(notice.textContent).toContain("cannot be read");
+      expect(notice.textContent).toContain("automations.json is damaged");
+      expect(screen.queryByTestId("automations-empty-state")).toBeNull();
+      const { refreshAutomations } = await import("@/lib/automations");
+      vi.mocked(refreshAutomations).mockClear();
+      fireEvent.click(within(notice).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(refreshAutomations).toHaveBeenCalledTimes(1));
+    } finally {
+      Object.assign(automationStore, { error: null });
+      automationStore.automations = before;
+    }
+  });
+
+  it("takes back the message of a run that still waits in a session, and leaves the turn there alone", async () => {
+    const stopSpy = vi.spyOn(agent, "stop").mockResolvedValue(undefined);
+    const queueSpy = vi.spyOn(agent, "changeHeldQueue").mockResolvedValue({ queued: true, events: [] });
+    automationStore.runs = {
+      "automation-1": [
+        run({ runId: "run-waits", runNumber: 14, status: "pending", endedAt: null, sessionId: "session-7", tabId: "tab-7", finalMessage: null, continued: { item: "held-1" } }),
+      ],
+    };
+
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    fireEvent.click(await screen.findByTestId("stop-active-run"));
+    await waitFor(() => expect(queueSpy).toHaveBeenCalledWith("session-7", "tab-7", { type: "delete", id: "held-1" }));
+    expect(stopSpy).not.toHaveBeenCalled();
+    stopSpy.mockRestore();
+    queueSpy.mockRestore();
+  });
+
+  it("says what a run that waits in a session waits for", async () => {
+    const waits = (paused: boolean) => ({ "automation-1": [run({ runId: "run-waits", runNumber: 14, status: "pending", endedAt: null, sessionId: "session-7", tabId: "tab-7", finalMessage: null, continued: { item: "held-1", paused } })] });
+    automationStore.runs = waits(false);
+    const { unmount } = render(<AutomationsView initialAutomationId="automation-1" />);
+    expect(await screen.findByText("Its message waits in the session until the turn there is over.")).toBeTruthy();
+    unmount();
+    automationStore.runs = waits(true);
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    expect(await screen.findByText(/queue, which is paused\. Resume the queue there/)).toBeTruthy();
+  });
+
+  it("says in the list why an automation found no agent, and not for a look at tickets that failed", async () => {
+    const [first] = automationStore.automations;
+    automationStore.automations = [{ ...first, lastOutcome: "skippedUnavailable" }];
+    const unavailable = run({ runId: "run-none", runNumber: 14, status: "skippedUnavailable", sessionId: null, error: "The selected agent is not available.", trigger: "scheduled" });
+    automationStore.runs = { [first.id]: [unavailable] };
+    const { unmount } = render(<AutomationsView />);
+    expect(screen.getByText("The selected agent is not available.")).toBeTruthy();
+    unmount();
+    automationStore.runs = { [first.id]: [{ ...unavailable, trigger: "issue" }] };
+    render(<AutomationsView />);
+    expect(screen.queryByText("The selected agent is not available.")).toBeNull();
+  });
+
   it("shows and changes every day a weekly automation runs on", async () => {
     render(<AutomationsView />);
     const said = screen.getByRole("textbox", { name: "What should run by itself, and when?" });

@@ -161,6 +161,74 @@ pub(super) fn sent_at(log: &Path, seq: u64) -> Option<Sent> {
     })
 }
 
+/// What became of a message the chat offers to send again.
+#[derive(Debug, Default, PartialEq)]
+struct Fate {
+    /// The agent never took it, and that is certain.
+    undelivered: bool,
+    /// Another message stands for it: it went again.
+    went_again: bool,
+}
+
+fn fate_of(log: &Path, seq: u64) -> Fate {
+    let mut fate = Fate::default();
+    let Ok(lines) = crate::store::log_lines(log, u64::MAX) else { return fate };
+    for line in lines {
+        if !line.contains("\"promptSeq\"") { continue; }
+        let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+        let payload = &event["payload"];
+        if payload["promptSeq"].as_u64() != Some(seq) { continue; }
+        match payload["type"].as_str() {
+            Some("prompt_withdrawn") => fate.undelivered = !payload["unconfirmed"].as_bool().unwrap_or(false),
+            Some("prompt_replaced") => fate.undelivered = true,
+            Some("prompt_absorbed" | "turn_started") => fate.undelivered = false,
+            Some("prompt_joined") => fate.went_again = true,
+            _ => {}
+        }
+    }
+    fate
+}
+
+/// The newest message of this text after `after` that the agent did not take:
+/// what a send that failed left in the chat.
+fn undelivered_since(log: &Path, after: u64, text: &str) -> Option<u64> {
+    let mut tried = Vec::new();
+    let mut undelivered = None;
+    for line in crate::store::log_lines(log, u64::MAX).ok()? {
+        if !line.contains("\"user_message\"") && !line.contains("\"prompt_withdrawn\"") {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+        let payload = &event["payload"];
+        match (payload["type"].as_str(), event["seq"].as_u64(), payload["promptSeq"].as_u64()) {
+            (Some("user_message"), Some(seq), _) if seq > after && payload["text"].as_str() == Some(text) => tried.push(seq),
+            (Some("prompt_withdrawn"), _, Some(seq)) if tried.contains(&seq) => undelivered = Some(seq),
+            _ => {}
+        }
+    }
+    undelivered
+}
+
+/// A message on its way again. Two windows can ask for the same one at once.
+struct UnderWay(PathBuf, u64);
+
+static UNDER_WAY: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+
+impl UnderWay {
+    fn begin(log: &Path, seq: u64) -> Result<Self> {
+        let mut under_way = UNDER_WAY.lock().unwrap_or_else(|e| e.into_inner());
+        anyhow::ensure!(!under_way.iter().any(|(path, at)| path == log && *at == seq), "This message is already being sent again.");
+        under_way.push((log.to_path_buf(), seq));
+        Ok(Self(log.to_path_buf(), seq))
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        UNDER_WAY.lock().unwrap_or_else(|e| e.into_inner()).retain(|(path, at)| *path != self.0 || *at != self.1);
+    }
+}
+
 /// What a launch does about a conversation with no file. `its_own` is
 /// whether what its agent answered would have been in that file: not so for
 /// a fork made again from its parent, nor for a Codex tab that never had a
@@ -280,17 +348,47 @@ impl SessionManager {
 
     /// "Send again" on a message the agent dropped unanswered, taking
     /// another prompt in its place (#722): sent as a new message, as it was
-    /// sent, images and all. The one it replaces stays in the chat as it is,
-    /// marked as never answered.
+    /// sent, images and all. One the agent never took is then the new message:
+    /// left in the chat, any window drawn later would offer to send it again.
+    /// The prompt of a turn that did run stays where it is.
     pub fn resend_message(&self, session_id: &str, tab_id: &str, seq: u64, by_person: bool) -> Result<SendOutcome> {
         let log = store::log_path(session_id, tab_id)?;
         let sent = sent_at(&log, seq).ok_or_else(|| anyhow!("That message is no longer in this conversation's record."))?;
+        let _under_way = UnderWay::begin(&log, seq)?;
+        let fate = fate_of(&log, seq);
+        anyhow::ensure!(!fate.went_again, "This message was already sent again.");
         let images = sent.images.iter().map(image_input).collect::<Result<Vec<_>>>()?;
         let files = crate::attachments::admit_refs(session_id, &sent.files, images.len())?;
         crate::checkpoints::requeue_sent(session_id, tab_id, seq)?;
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let before = rt_arc.lock().unwrap().seq;
+        let text = sent.text.clone();
         // Whose it is now is who sends it again, not who wrote it.
-        if by_person { return self.send_from_person(session_id, tab_id, sent.text, images, None, files, None); }
-        self.send_pressed(session_id, tab_id, sent.text, images, None, files)
+        let outcome = if by_person {
+            self.send_from_person(session_id, tab_id, sent.text, images, None, files, None)
+        } else {
+            self.send_pressed(session_id, tab_id, sent.text, images, None, files)
+        };
+        if fate.undelivered {
+            // Failed, the try stands in the chat as not sent: it is the one to send again.
+            let again = match &outcome {
+                Ok(sent) => sent.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. })).map(|event| event.seq),
+                Err(_) => undelivered_since(&log, before, &text),
+            };
+            let mut rt = rt_arc.lock().unwrap();
+            if let Some(into_seq) = again {
+                self.publish(&mut rt, Payload::PromptJoined { prompt_seq: seq, into_seq }, None);
+            } else if outcome.is_ok() {
+                // A turn began in that instant, and it waits in the queue: from there it goes.
+                let mut queue = rt.held_queue.clone();
+                let at = queue.items.iter().rposition(|item| item.text == text && item.replaces.is_none());
+                if let Some(at) = at {
+                    queue.items[at].replaces = Some(seq);
+                    if let Err(error) = self.save_held(&mut rt, queue) { log::warn!("link a held resend to its message: {error:#}"); }
+                }
+            }
+        }
+        outcome
     }
 
     /// The last prompt the tab's agent never answered, as it was sent: what
@@ -367,6 +465,61 @@ mod tests {
         assert_eq!(restart_of(None), Some(Restart::Unsent(sent(35, "continue"))));
         // A continuation that is not among them was taken long ago.
         assert_eq!(restart_of(Some(99)), Some(Restart::Unsent(sent(35, "continue"))));
+    }
+
+    #[test]
+    fn a_message_is_known_as_undelivered_until_the_agent_takes_it_and_as_sent_again_once_another_stands_for_it() {
+        let withdrawn = |seq: u64, prompt: u64, unconfirmed: bool| line(seq, serde_json::json!({ "type": "prompt_withdrawn", "promptSeq": prompt, "unconfirmed": unconfirmed }));
+        let (_dir, path) = log(&[prompt(1, "A"), withdrawn(2, 1, false), prompt(3, "B"), withdrawn(4, 3, true), prompt(5, "C")]);
+        assert_eq!(fate_of(&path, 1), Fate { undelivered: true, went_again: false });
+        // It may have arrived: the chat keeps saying so.
+        assert_eq!(fate_of(&path, 3), Fate::default());
+        assert_eq!(fate_of(&path, 5), Fate::default());
+        store::append_line(&path, line(6, serde_json::json!({ "type": "prompt_joined", "promptSeq": 1, "intoSeq": 5 })).trim()).unwrap();
+        assert!(fate_of(&path, 1).went_again);
+        assert!(!fate_of(&path, 5).went_again);
+    }
+
+    #[test]
+    fn a_damaged_line_does_not_hide_that_a_message_went_again() {
+        let (_dir, path) = log(&[prompt(1, "A"), line(2, serde_json::json!({ "type": "prompt_withdrawn", "promptSeq": 1 }))]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"{\"seq\":3,\"text\":\"\xFF\n");
+        std::fs::write(&path, bytes).unwrap();
+        store::append_line(&path, prompt(4, "A").trim()).unwrap();
+        assert_eq!(undelivered_since(&path, 2, "A"), None);
+        store::append_line(&path, line(5, serde_json::json!({ "type": "prompt_withdrawn", "promptSeq": 4 })).trim()).unwrap();
+        store::append_line(&path, line(6, serde_json::json!({ "type": "prompt_joined", "promptSeq": 1, "intoSeq": 4 })).trim()).unwrap();
+        assert_eq!(undelivered_since(&path, 2, "A"), Some(4));
+        assert!(fate_of(&path, 1).went_again);
+        // Nor does a full disk: what waits to be saved counts as well.
+        assert!(!fate_of(&path, 4).went_again);
+        store::unsaved::keep(&path, line(7, serde_json::json!({ "type": "prompt_joined", "promptSeq": 4, "intoSeq": 6 })).trim(), true);
+        assert!(fate_of(&path, 4).went_again);
+    }
+
+    #[test]
+    fn a_try_that_failed_is_found_by_its_text_among_what_came_after() {
+        let (_dir, path) = log(&[
+            prompt(1, "A"),
+            line(2, serde_json::json!({ "type": "prompt_withdrawn", "promptSeq": 1 })),
+            prompt(3, "another"),
+            line(4, serde_json::json!({ "type": "prompt_withdrawn", "promptSeq": 3 })),
+            prompt(5, "A"),
+        ]);
+        assert_eq!(undelivered_since(&path, 2, "A"), None, "a try that is not marked as failed may have arrived");
+        store::append_line(&path, line(6, serde_json::json!({ "type": "prompt_withdrawn", "promptSeq": 5 })).trim()).unwrap();
+        assert_eq!(undelivered_since(&path, 2, "A"), Some(5));
+    }
+
+    #[test]
+    fn a_message_is_sent_again_by_one_at_a_time() {
+        let (_dir, path) = log(&[prompt(1, "A")]);
+        let first = UnderWay::begin(&path, 1).unwrap();
+        assert!(UnderWay::begin(&path, 1).is_err());
+        assert!(UnderWay::begin(&path, 2).is_ok());
+        drop(first);
+        assert!(UnderWay::begin(&path, 1).is_ok());
     }
 
     #[test]

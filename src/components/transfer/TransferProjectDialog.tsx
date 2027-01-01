@@ -514,7 +514,7 @@ export function TransferProjectDialog({
                   const disabled = !target.available || running || succeeded;
                   const line = !target.available
                     ? target.reason
-                    : [target.routeLabel, target.existingProject ? "has this repository" : null].filter(Boolean).join(" · ");
+                    : [target.routeLabel, target.existingProject ? "has a project with this name" : null].filter(Boolean).join(" · ");
                   return (
                     <button
                       key={target.id}

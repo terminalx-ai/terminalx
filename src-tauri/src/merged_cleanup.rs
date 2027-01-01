@@ -352,6 +352,8 @@ fn unlanded(landed: &Landed) -> (String, String) {
         format!("its branch is not known to be merged into {base}")
     } else if landed.not_verified.is_some() || !landed.fresh {
         "the merge could not be verified".to_string()
+    } else if !landed.ignored.is_empty() {
+        "it has ignored files that are only there".to_string()
     } else {
         "it is not clean and merged".to_string()
     };
@@ -563,7 +565,7 @@ impl Pass<'_> {
         if matches!(fetched, Fetched::NotYet) {
             *fetched = if checked.fresh { Fetched::Yes } else { Fetched::Failed(checked.losses.join(" ")) };
         }
-        if !checked.safe {
+        if !checked.loses_nothing() {
             let (brief, detail) = unlanded(&checked);
             return keep(self, ids, brief, Some(detail));
         }

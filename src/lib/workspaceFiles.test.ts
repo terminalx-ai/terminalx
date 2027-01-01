@@ -4,7 +4,7 @@ import { WorkspaceRpcClient, type WorkspaceConnectionState, type WorkspaceTransp
 const localFs = vi.hoisted(() => ({ writeText: vi.fn(async () => 2), createText: vi.fn(async () => 1) }));
 vi.mock("@/lib/api", () => ({ fs: localFs, api: {} }));
 
-const { cloudFileSource, localFileSource, registerFileSource, StaleRequestError } = await import("./workspaceFiles");
+const { cloudFileSource, isConflict, localFileSource, registerFileSource, saveBase, StaleRequestError } = await import("./workspaceFiles");
 
 describe("localFileSource.writeText", () => {
   it("creates exclusively when the base says the file must not exist, and overwrites otherwise", async () => {
@@ -14,6 +14,18 @@ describe("localFileSource.writeText", () => {
     expect(localFs.writeText).not.toHaveBeenCalled();
     expect(await source.writeText("docs/new.md", "text", undefined)).toEqual({ version: "2" });
     expect(localFs.writeText).toHaveBeenCalledWith("/repos/alpha/docs/new.md", "text");
+  });
+
+  it("saves over the version it was read at only, and reports another one as a conflict", async () => {
+    const source = localFileSource("/repos/alpha");
+    localFs.writeText.mockClear();
+    expect(saveBase(source, { version: "7" })).toBe("7");
+    expect(await source.writeText("a.ts", "mine", "7")).toEqual({ version: "2" });
+    expect(localFs.writeText).toHaveBeenCalledWith("/repos/alpha/a.ts", "mine", 7);
+    localFs.writeText.mockRejectedValueOnce("The file changed on disk since it was read, so it was not saved.");
+    expect(isConflict(await source.writeText("a.ts", "mine", "7").catch((e: unknown) => e))).toBe(true);
+    localFs.writeText.mockRejectedValueOnce("The disk is full");
+    expect(isConflict(await source.writeText("a.ts", "mine", "7").catch((e: unknown) => e))).toBe(false);
   });
 });
 

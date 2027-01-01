@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@/types/events";
 import type { EventsTailPage } from "@/lib/api";
+import { heldQueueFrom } from "@terminalx/portable/heldQueue";
 
 const mocks = vi.hoisted(() => ({
   sessions: [] as { id: string; tabs: { id: string; status?: string; resetLogId?: string }[] }[],
@@ -516,6 +517,20 @@ it("joins the running text again when the history is read after a resume", async
   await store.reconcileAgentEvents();
   off();
   expect(texts()).toEqual(["one two three four"]);
+});
+
+it("keeps the held follow-ups of a page and lets a change of a restarted runtime through", async () => {
+  const store = await import("./agentEvents");
+  const held = (text: string) => ({ items: [{ id: "h1", text, images: [] }], paused: false, sending: null, next: null, error: null });
+  const event = (seq: number, payload: object) => ({ id: `held-${seq}`, sessionId: "s1", tabId: "t1", harness: "claude", seq, ts: "2026-12-11T10:00:00Z", payload }) as unknown as AgentEvent;
+  mocks.loadEventsTail.mockResolvedValueOnce({ events: [event(700, { type: "assistant_text", text: "Working" })], hasMoreOlder: true, oldestSeq: 700, held: { seq: 730, held: held("then update the docs") } });
+  await store.loadTab("s1", "t1");
+  const queue = () => { const log = store.getTabLog("s1", "t1"); return heldQueueFrom(log.events, log.held).items.map((item) => item.text); };
+  expect(queue()).toEqual(["then update the docs"]);
+  // The runtime starts again and numbers from its last saved event: the page's 730 counted pieces that were never saved.
+  await store.reconcileAgentEvents({ runtimeRestarted: true });
+  store.applyEvent(event(701, { type: "held_queue", queue: { ...held(""), items: [] } }));
+  expect(queue()).toEqual([]);
 });
 
 /** `turns` turns of one message each as the runtime pages them: at most `limit` before the cursor, 15 unless asked for more. */

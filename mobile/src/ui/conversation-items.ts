@@ -3,7 +3,7 @@ import type { ChatNote, QueuedMessage } from "@mobile/data/host-api";
 import { textChunks } from "./markdown-blocks";
 import { richTurnRows, type TurnRow } from "./transcript-rows";
 
-export type ConversationItem = { key: string; kind: "swarm"; swarmId: string } | { key: string; kind: "turn"; row: TurnRow } | { key: string; kind: "note"; note: ChatNote; first: boolean };
+export type ConversationItem = { key: string; kind: "swarm"; swarmId: string } | { key: string; kind: "turn"; row: TurnRow; unsentId?: string } | { key: string; kind: "note"; note: ChatNote; first: boolean };
 
 /** Preserves `ConversationItem` object identity for cached `TurnRow`s so FlatList cells skip re-rendering committed turns. */
 const turnItemCache = new WeakMap<TurnRow, ConversationItem>();

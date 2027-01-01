@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { beginComposerSend, cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, finishComposerSend, hasArrived, noteLocalComposerProgress, useComposerSend } from "./composerSends";
+import { beginComposerSend, cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, finishComposerSend, hasArrived, noteLocalComposerProgress, useComposerSend, withReturned } from "./composerSends";
 
 afterEach(cleanup);
 
@@ -138,4 +138,13 @@ it("knows a message again behind Autopilot's instructions, and no other one", ()
   expect(hasArrived(events(`Fix the date\n\n${brief}`), { text: "Fix the date", afterSeq: 4 })).toBe(true);
   expect(hasArrived(events(`Fix the time\n\n${brief}`), { text: "Fix the date", afterSeq: 4 })).toBe(false);
   expect(hasArrived(events(`Fix the date\n\n${brief}`), { text: "Fix the date", afterSeq: 5 })).toBe(false);
+});
+
+it("brings back a short message whose words the newer draft only contains", () => {
+  expect(withReturned("fix the tests in api", "fix the tests")).toBe("fix the tests\n\nfix the tests in api");
+  expect(withReturned("please fix the tests", "fix the tests")).toBe("fix the tests\n\nplease fix the tests");
+  // A message that is back already, whole, is not put back twice.
+  for (const held of ["fix the tests", "fix the tests, and the docs", "fix the tests\n\nand the docs", "first\n\nfix the tests\n\nand the docs"]) {
+    expect(withReturned(held, "fix the tests")).toBe(held);
+  }
 });

@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Notice } from "@/components/ui/page";
 import { OnyxSelect } from "@/components/ui/select";
 import { cn } from "@/lib/cn";
+import { confirmInApp } from "@/lib/confirm";
 import {
   api,
   type CloudSelectedRepository,
@@ -37,19 +38,77 @@ function createIdempotencyKey(): string {
   return `gb-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
+/** What a start asks for. */
+interface StartRequest {
+  repository: string;
+  platform: GrokBuildPlatform;
+  prompt: string;
+  branch: string | null;
+  model: string | null;
+  autoCreatePr: boolean;
+}
+
+/** What came of a start. Only a start whose outcome is unknown keeps its key. */
+type Outcome = { agent: GrokBuildAgent; run: GrokBuildRun } | { error: string; unknown: boolean };
+
+/** A start that is on its way, or whose outcome is not known. */
+interface UnsettledStart {
+  key: string;
+  request: StartRequest;
+  /** The answer that is still to come. */
+  sending: Promise<Outcome> | null;
+}
+
+/**
+ * The unsettled start of each organization. Each start is billed, and the same key starts nothing twice, so it is kept
+ * when the dialog closes or its page is left.
+ */
+const unsettledStarts = new Map<string, UnsettledStart>();
+
+function failureOf(failure: unknown): Outcome {
+  const record = failure && typeof failure === "object" ? (failure as Record<string, unknown>) : {};
+  const code = typeof record.code === "string" ? record.code : null;
+  const retryAfterSeconds = typeof record.retryAfterSeconds === "number" ? record.retryAfterSeconds : null;
+  return { error: grokBuildErrorMessage(code, { retryAfterSeconds }), unknown: record.retryWithSameIdempotencyKey === true };
+}
+
+/** Send a start, and keep it as the organization's unsettled one until its outcome is known. */
+function send(place: string, organizationId: string | null, key: string, request: StartRequest): UnsettledStart {
+  const before = unsettledStarts.get(place);
+  const start: UnsettledStart = { key, request, sending: null };
+  start.sending = api.grokBuildLaunchAgent(key, request, organizationId).then(
+    ({ agent, run }): Outcome => ({ agent, run }),
+    failureOf,
+  ).then((outcome) => {
+    start.sending = null;
+    if (unsettledStarts.get(place) === start && !("error" in outcome && outcome.unknown)) {
+      // One that certainly did not start says nothing about the one before it.
+      if ("error" in outcome && before && before.key !== key) unsettledStarts.set(place, before);
+      else unsettledStarts.delete(place);
+    }
+    return outcome;
+  });
+  unsettledStarts.set(place, start);
+  return start;
+}
+
 export function GrokBuildLaunchDialog({
   open,
   onOpenChange,
   organizationId,
   platforms = DEFAULT_PLATFORMS,
   onLaunched,
+  onUncertain,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   organizationId: string | null;
   platforms?: readonly GrokBuildPlatformDescriptor[];
   onLaunched: (result: { agent: GrokBuildAgent; run: GrokBuildRun }) => void;
+  /** It is not certain that an agent started: the list of agents may tell. */
+  onUncertain?: () => void;
 }) {
+  const place = organizationId ?? "";
   const [repositories, setRepositories] = useState<CloudSelectedRepository[]>([]);
   const [models, setModels] = useState<GrokBuildModel[]>([]);
   const [repository, setRepository] = useState("");
@@ -60,17 +119,57 @@ export function GrokBuildLaunchDialog({
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [retrySameKey, setRetrySameKey] = useState(false);
-  const idempotencyKeyRef = useRef<string>(createIdempotencyKey());
-  const payloadSignatureRef = useRef<string>("");
+  const [errorUnknown, setErrorUnknown] = useState(false);
+  const [unsettled, setUnsettled] = useState<UnsettledStart | null>(null);
+  const awaited = useRef<UnsettledStart | null>(null);
+  const submittingRef = useRef(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+
+  /** Show what came of `start`, once, whichever dialog sent it. */
+  const settle = async (start: UnsettledStart) => {
+    if (awaited.current === start || !start.sending) return;
+    awaited.current = start;
+    setSubmitting(true);
+    setError(null);
+    setErrorUnknown(false);
+    const outcome = await start.sending;
+    awaited.current = null;
+    setSubmitting(false);
+    setUnsettled(unsettledStarts.get(place) ?? null);
+    if ("error" in outcome) {
+      setError(outcome.error);
+      setErrorUnknown(outcome.unknown);
+      if (outcome.unknown) onUncertain?.();
+      return;
+    }
+    onLaunched(outcome);
+    setPrompt("");
+    onOpenChange(false);
+  };
 
   useEffect(() => {
     if (!open) return;
     let live = true;
     setError(null);
-    setRetrySameKey(false);
-    idempotencyKeyRef.current = createIdempotencyKey();
-    payloadSignatureRef.current = "";
+    setErrorUnknown(false);
+    const left = unsettledStarts.get(place) ?? null;
+    setUnsettled(left);
+    if (left) {
+      const { request } = left;
+      setPrompt(request.prompt);
+      setPlatform(request.platform);
+      setRepository(request.repository);
+      setBranch(request.branch ?? "");
+      setModel(request.model ?? "");
+      setAutoCreatePr(request.autoCreatePr);
+      if (left.sending) void settle(left);
+      else {
+        setError("Look for this task in the list of agents first. Trying again with nothing changed does not start a second one.");
+        setErrorUnknown(true);
+        onUncertain?.();
+      }
+    }
 
     api
       .cloudWorkspaceRepositories(organizationId)
@@ -112,53 +211,46 @@ export function GrokBuildLaunchDialog({
     [repository, platform, effectiveBranch, prompt],
   );
   const canSubmit = !submitting && Object.keys(validation).length === 0;
+  const normalizedRepo = normalizeGrokBuildRepository(repository);
+  const payload: StartRequest | null = normalizedRepo ? {
+    repository: normalizedRepo,
+    platform,
+    prompt: prompt.trim(),
+    branch: branchSupported && branch.trim() ? branch.trim() : null,
+    model: model || null,
+    autoCreatePr,
+  } : null;
+  // The branch as it was sent counts as unchanged too: what the platforms offer can be known only later.
+  const sent = unsettled?.request;
+  const unchanged = !!sent && !!payload && [payload.branch, branch.trim() || null].includes(sent.branch)
+    && JSON.stringify({ ...payload, branch: sent.branch }) === JSON.stringify(sent);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!canSubmit) return;
-    const normalizedRepo = normalizeGrokBuildRepository(repository);
-    if (!normalizedRepo) return;
-
-    const payload = {
-      repository: normalizedRepo,
-      platform,
-      prompt: prompt.trim(),
-      branch: branchSupported && branch.trim() ? branch.trim() : null,
-      model: model || null,
-      autoCreatePr,
-    };
-    const signature = JSON.stringify(payload);
-    // Keep the exact idempotency key when retrying the same payload after a 502/503; rotate on any edit.
-    if (payloadSignatureRef.current && payloadSignatureRef.current !== signature) {
-      idempotencyKeyRef.current = createIdempotencyKey();
-    }
-    payloadSignatureRef.current = signature;
-
-    setSubmitting(true);
-    setError(null);
+    if (submittingRef.current || !canSubmit || !payload) return;
+    submittingRef.current = true;
     try {
-      const response = await api.grokBuildLaunchAgent(idempotencyKeyRef.current, payload, organizationId);
-      setRetrySameKey(false);
-      onLaunched({ agent: response.agent, run: response.run });
-      setPrompt("");
-      onOpenChange(false);
-    } catch (failure) {
-      const record = failure && typeof failure === "object" ? (failure as Record<string, unknown>) : {};
-      const code = typeof record.code === "string" ? record.code : null;
-      const retryAfterSeconds = typeof record.retryAfterSeconds === "number" ? record.retryAfterSeconds : null;
-      const shouldKeepKey = record.retryWithSameIdempotencyKey === true;
-      setRetrySameKey(shouldKeepKey);
-      if (!shouldKeepKey) {
-        idempotencyKeyRef.current = createIdempotencyKey();
+      if (unsettled && unchanged) {
+        await settle(send(place, organizationId, unsettled.key, unsettled.request));
+        return;
       }
-      setError(grokBuildErrorMessage(code, { retryAfterSeconds }));
+      if (unsettled) {
+        const confirmed = await confirmInApp({
+          title: "Start another agent?",
+          body: "It is not certain whether the one before started. If it did, both work, and Grok Build bills both. Look for it in the list of agents first.",
+          action: "Start another",
+          cancel: "Not now",
+        });
+        if (!confirmed || !openRef.current) return;
+      }
+      await settle(send(place, organizationId, createIdempotencyKey(), payload));
     } finally {
-      setSubmitting(false);
+      submittingRef.current = false;
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next && submittingRef.current) return; onOpenChange(next); }}>
       <DialogContent data-testid="grok-build-launch-dialog">
         <DialogHeader>
           <DialogTitle>New Grok Build agent</DialogTitle>
@@ -269,14 +361,14 @@ export function GrokBuildLaunchDialog({
 
           {error && (
             <div data-testid="grok-build-launch-error">
-              <Notice tone="failed" title={retrySameKey ? "It is not certain that the agent started" : "The agent did not start"}>{error}</Notice>
+              <Notice tone="failed" title={errorUnknown ? "It is not certain that the agent started" : "The agent did not start"}>{error}</Notice>
             </div>
           )}
 
           <DialogFooter className="mt-1">
             <Button variant="ghost" disabled={submitting} onClick={() => onOpenChange(false)}>Cancel</Button>
             <Button type="submit" variant="accent" busy={submitting} disabled={!canSubmit} data-testid="grok-build-launch-submit">
-              {retrySameKey ? "Try again" : `Start on ${grokBuildPlatformLabel(platform)}`}
+              {unchanged ? "Try again" : `Start on ${grokBuildPlatformLabel(platform)}`}
             </Button>
           </DialogFooter>
         </form>

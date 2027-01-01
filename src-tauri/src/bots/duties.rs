@@ -1037,7 +1037,10 @@ fn save(sink: &dyn EventSink, bot: &Bot, existing: Option<&Automation>, mut inpu
         now,
     )
     .map_err(|error| refused(format!("{error:#}")))?;
-    let mut owner = previous.unwrap_or(DutyOwner { id: bot.id.clone(), reports_to: DutyReport::TerminalX, template: template.map(str::to_owned), unknown: BTreeMap::new() });
+    let mut owner = previous.unwrap_or_else(|| DutyOwner {
+        id: bot.id.clone(), reports_to: DutyReport::TerminalX, template: template.map(str::to_owned),
+        unknown: template.map(|_| (DAYS_CHECKED.to_owned(), json!(true))).into_iter().collect(),
+    });
     owner.reports_to = input.reports_to;
     if let Some(kind) = builtin {
         owner.unknown.insert(super::builtins::KEY.into(), json!(kind.as_str()));
@@ -1232,6 +1235,34 @@ fn system_timezone() -> Option<String> {
         let name = name.get(..usize::try_from(length).ok()?)?;
         (status <= 0 && !name.is_empty()).then(|| String::from_utf16_lossy(name))
     })
+}
+
+/// On a template's duty: its days of the week are what its template means.
+const DAYS_CHECKED: &str = "daysChecked";
+
+/// Once for each duty hired from a template that wrote its days as numbers: one that still has the template's schedule
+/// gets the days it was meant for. A schedule a person changed is left alone, and so is one they write later.
+pub(crate) fn correct_days(sink: &dyn EventSink) -> Result<()> {
+    let unchecked = |duty: &Automation| owner(duty).filter(|owner| owner.template.is_some() && !owner.unknown.contains_key(DAYS_CHECKED));
+    let mut corrected = false;
+    for duty in automation_store::list()?.iter().filter(|duty| unchecked(duty).is_some()) {
+        automation_store::update(&duty.id, |duty| {
+            let Some(mut owner) = unchecked(duty) else { return Ok(()) };
+            let cron = duty.schedule.cron.as_deref().filter(|_| duty.schedule.kind == ScheduleKind::Cron && duty.event_trigger.is_none());
+            if let Some(cron) = cron.and_then(|cron| super::templates::with_named_days(owner.template.as_deref()?, cron)) {
+                duty.schedule.cron = Some(cron.into());
+                duty.next_run_at = automations::next_run_after(&duty.schedule, Utc::now())?.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                corrected = true;
+            }
+            owner.unknown.insert(DAYS_CHECKED.into(), json!(true));
+            set_owner(duty, &owner);
+            Ok(())
+        })?;
+    }
+    if corrected {
+        announce(sink);
+    }
+    Ok(())
 }
 
 /// At hire: each of the role template's duties that wakes on a schedule or

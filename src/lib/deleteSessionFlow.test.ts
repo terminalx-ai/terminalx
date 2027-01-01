@@ -28,6 +28,7 @@ vi.mock("@/lib/api", () => ({
 
 import { CONVERSATION_DELETION } from "./conversationRetention";
 import { confirmDeleteSession, confirmDeleteSessions } from "./deleteSessionFlow";
+import { getEditors, openFile, setEditorDirty } from "./editors";
 
 const cwd = "/p/.raccoon/worktrees/quiet-amber-fox";
 const session = { id: "s1", title: "Fix login", projectPath: "/p", cwd, worktreeName: "quiet-amber-fox", worktreeRemoved: false } as SessionEntry;
@@ -40,6 +41,22 @@ describe("confirmDeleteSession", () => {
     deleteSession.mockResolvedValue(undefined);
     message.mockResolvedValue(undefined);
     soleWorkspaceOf.mockResolvedValue(null);
+  });
+
+  it("names the unsaved files that would go with a session, one or several, and nothing when all are saved", async () => {
+    ask.mockResolvedValue(false);
+    openFile("s2", "/p", "docs/notes.md");
+    await confirmDeleteSession(atRoot);
+    expect(ask.mock.calls[0][0].body).not.toContain("unsaved");
+    const file = getEditors().editors.find((entry) => entry.rel === "docs/notes.md")!;
+    setEditorDirty(file.id, true);
+    await confirmDeleteSession(atRoot);
+    await confirmDeleteSessions([session, atRoot]);
+    for (const call of [1, 2]) expect(ask.mock.calls[call][0].body).toContain("notes.md has unsaved changes. They are lost unless you save first.");
+    // Another session's file is not this one's to name.
+    await confirmDeleteSession(session);
+    expect(ask.mock.calls[3][0].body).not.toContain("unsaved");
+    setEditorDirty(file.id, false);
   });
 
   it("deletes only the session when others share its workspace, and says the workspace stays", async () => {

@@ -3,12 +3,19 @@ import { message } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "@/lib/api";
 import { chooseInApp, confirmInApp } from "@/lib/confirm";
 import { openWorkspaceDelete } from "@/lib/dialogs";
+import { unsavedFiles, unsavedWarning } from "@/lib/editors";
 import { deleteSession } from "@/lib/sessions";
 import { inScratch, isQuickChat } from "@/lib/quickChats";
 import type { SessionEntry } from "@/types/session";
 
 const SESSION_ONLY = "Delete session";
 const WITH_WORKSPACE = "Also delete the workspace…";
+
+/** Its open files close with a session: those with unsaved changes are named, as a paragraph of the question. */
+function unsavedNote(sessions: SessionEntry[]): string {
+  const warning = unsavedWarning([...new Set(sessions.flatMap((session) => unsavedFiles(session.id)))]);
+  return warning ? `\n\n${warning}` : "";
+}
 
 /**
  * Ask before deleting a session, then delete it. Deleting a session deletes
@@ -28,7 +35,7 @@ export async function confirmDeleteSession(session: SessionEntry) {
     workspace = await api.soleWorkspaceOf(session.id).catch(() => null);
   }
   const title = `Delete “${session.title}”?`;
-  const base = `Its transcript and attachments are removed.\n\n${CONVERSATION_DELETION}`;
+  const base = `Its transcript and attachments are removed.${unsavedNote([session])}\n\n${CONVERSATION_DELETION}`;
   if (isQuickChat(session)) {
     // A quick chat's scratch folder goes with it. Files in it are named
     // before they are deleted; an empty one needs no mention.
@@ -95,7 +102,7 @@ export async function confirmDeleteSessions(sessions: SessionEntry[], options: {
   const single = sessions.length === 1;
   const yes = await confirmInApp({
     title: single ? `Delete “${sessions[0].title}”?` : `Delete ${sessions.length} sessions?`,
-    body: `${single ? "Its transcript and attachments are removed." : "Their transcripts and attachments are removed."}${workspaces}\n\n${CONVERSATION_DELETION}${scratch.text}`,
+    body: `${single ? "Its transcript and attachments are removed." : "Their transcripts and attachments are removed."}${workspaces}${unsavedNote(sessions)}\n\n${CONVERSATION_DELETION}${scratch.text}`,
     action: scratch.files > 0 ? single ? "Delete chat and files" : `Delete ${sessions.length} and files` : single ? "Delete" : `Delete ${sessions.length}`,
     destructive: true,
   });

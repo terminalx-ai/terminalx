@@ -239,7 +239,7 @@ fn snapshot_pending(cwd: &Path, seed: &str, pending: Option<&str>) -> Result<Str
     let directory = tempfile::tempdir()?;
     let index = directory.path().join("index");
     let run = |args: &[&str]| -> Result<String> {
-        Ok(String::from_utf8(output(command(cwd).env("GIT_INDEX_FILE", &index).args(args))?)?
+        Ok(String::from_utf8(output(command(cwd).env("GIT_INDEX_FILE", &index).args(crate::git::checkpoints::refs::DURABLE_OBJECTS).args(args))?)?
             .trim_end()
             .to_owned())
     };
@@ -321,7 +321,16 @@ impl Mirror {
             .into_iter()
             .flatten()
         {
-            git(&self.root, &["update-ref", &format!("{REFS}/{tree}"), tree])?;
+            use crate::git::checkpoints::refs;
+            let name = format!("{REFS}/{tree}");
+            let args: [&str; 5] = [refs::DURABLE[0], refs::DURABLE[1], "update-ref", &name, tree];
+            if let Err(error) = git(&self.root, &args) {
+                // One that a power cut emptied cannot be written over.
+                if refs::set_aside_unreadable(&self.common).is_empty() {
+                    return Err(error);
+                }
+                git(&self.root, &args)?;
+            }
         }
         let mut temporary = tempfile::NamedTempFile::new_in(&self.common)?;
         use std::io::Write;

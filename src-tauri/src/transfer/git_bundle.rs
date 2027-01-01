@@ -260,9 +260,8 @@ impl Drop for DestTempRefGuard<'_> {
             self.repo_root,
             &["for-each-ref", "--format=%(refname)", &self.ref_ns],
         ) {
-            for reference in refs.lines().map(str::trim).filter(|r| !r.is_empty()) {
-                let _ = run_git(self.repo_root, &["update-ref", "-d", reference]);
-            }
+            let all: String = refs.lines().map(str::trim).filter(|r| !r.is_empty()).map(|r| format!("delete {r}\n")).collect();
+            let _ = run_git_feeding(self.repo_root, &["update-ref", "--stdin"], all.into_bytes());
         }
     }
 }
@@ -562,6 +561,8 @@ fn pack_git_bundle(
     {
         let _lock = PACK_REF_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = SourceTempRefGuard { cwd };
+        // One left by a transfer that a power cut ended cannot be written over.
+        crate::git::checkpoints::refs::mend(cwd);
 
         run_git(cwd, &["update-ref", TEMP_REF_TIP, &tip])
             .context("create temporary transfer tip ref")?;
@@ -1063,6 +1064,9 @@ fn apply_git_bundle(
         );
     }
 
+    crate::git::checkpoints::refs::mend(&repo_root);
+    // Read before anything is fetched, which may bring the other project's in.
+    let own_commits = if fresh_repo { BTreeSet::new() } else { commits_held(&repo_root)? };
     let ref_ns = format!("{TEMP_REF_PREFIX}/{}", opts.transfer_id);
     let _ref_cleanup = DestTempRefGuard {
         repo_root: &repo_root,
@@ -1102,24 +1106,51 @@ fn apply_git_bundle(
             .is_ok()
     };
 
+    let mut missing_origin = None;
     if fetch_bundle().is_err() || !has_objects() {
-        let has_origin = run_git(&repo_root, &["remote", "get-url", "origin"]).is_ok();
-        if !has_origin {
-            if let Some(ref url) = remote_url {
-                let _ = run_git(&repo_root, &["remote", "add", "origin", "--", url]);
-            }
-        }
         if run_git(&repo_root, &["remote", "get-url", "origin"]).is_ok() {
             let _ = run_git(
                 &repo_root,
                 &["-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", "origin"],
             );
             let _ = fetch_bundle();
+        } else if let Some(ref url) = remote_url {
+            // Not made a remote yet: only with its commits here can this
+            // repository be told from another one of the same name.
+            let _ = run_git(
+                &repo_root,
+                &[
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "fetch",
+                    "--no-write-fetch-head",
+                    "--no-tags",
+                    "--no-recurse-submodules",
+                    "--",
+                    url,
+                    &format!("+refs/heads/*:{ref_ns}/remote/*"),
+                ],
+            );
+            let _ = fetch_bundle();
+            missing_origin = Some(url);
         }
         if !has_objects() {
             return Err(MissingBaseCommits.into());
         }
     }
+    if !fresh_repo {
+        ensure!(
+            is_same_project(&repo_root, &own_commits, &tip, remote_url.as_deref())?,
+            "{} is a different project that only has the same name, so nothing was changed in it. Choose another destination folder, or rename one of the two projects, then transfer again.",
+            repo_root.display()
+        );
+    }
+    // Only once the work is in: a refused transfer changes no settings.
+    let add_missing_origin = || {
+        if let Some(url) = missing_origin {
+            let _ = run_git(&repo_root, &["remote", "add", "origin", "--", url]);
+        }
+    };
 
     if fresh_repo {
         if let Some(ref b) = branch {
@@ -1220,6 +1251,7 @@ fn apply_git_bundle(
         }
 
         wt_rollback.disarm();
+        add_missing_origin();
         let project_canon = crate::paths::canonicalize(&repo_root)
             .unwrap_or_else(|_| repo_root.clone())
             .to_string_lossy()
@@ -1245,6 +1277,7 @@ fn apply_git_bundle(
         opts.expected_target_fingerprint.as_deref(),
         opts.force_overwrite,
     )?;
+    require_no_commits_lost(&repo_root, branch.as_deref(), &tip)?;
     let checkout_force = target_fp.dirty || opts.force_overwrite;
     if let Some(ref b) = branch {
         let mut args = vec!["-c", "core.hooksPath=/dev/null", "checkout"];
@@ -1265,6 +1298,7 @@ fn apply_git_bundle(
         run_git(&repo_root, &["reset", "--mixed", &tip])
             .context("restore transferred uncommitted changes")?;
     }
+    add_missing_origin();
     let canon = crate::paths::canonicalize(&repo_root)
         .unwrap_or_else(|_| repo_root.clone())
         .to_string_lossy()
@@ -1275,6 +1309,80 @@ fn apply_git_bundle(
         worktree_path: canon,
         branch,
     })
+}
+
+/// The commits the branches of `repo_root` stand at, its remotes' and HEAD's.
+fn commits_held(repo_root: &Path) -> Result<BTreeSet<String>> {
+    let refs = run_git(repo_root, &["for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes"])
+        .context("read the branches of the destination repository")?;
+    let head = run_git(repo_root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).unwrap_or_default();
+    Ok(refs.lines().chain(head.lines()).map(|oid| oid.trim().to_string()).filter(|oid| is_valid_oid(oid)).collect())
+}
+
+/// Whether the transferred work belongs in `repo_root`. A project is found by
+/// its name, and a bundle with its whole history applies in any repository. It
+/// belongs there when nothing is in it yet, when both have the same remote, or
+/// when the history of `tip` has a commit of those in `own`.
+fn is_same_project(repo_root: &Path, own: &BTreeSet<String>, tip: &str, remote_url: Option<&str>) -> Result<bool> {
+    if own.is_empty() {
+        return Ok(true);
+    }
+    if let Some(url) = remote_url {
+        let theirs = run_git(repo_root, &["config", "--get-regexp", r"^remote\..*\.url$"]).unwrap_or_default();
+        let same = |line: &str| {
+            line.split_once(' ')
+                .and_then(|(_, address)| sanitize_remote_url(address))
+                .is_some_and(|address| crate::project_start::same_repository(&address, url))
+        };
+        if theirs.lines().any(same) {
+            return Ok(true);
+        }
+    }
+    let count = |without: &BTreeSet<String>| {
+        let mut revisions = format!("{tip}\n");
+        without.iter().for_each(|oid| revisions.push_str(&format!("^{oid}\n")));
+        run_git_feeding(repo_root, &["rev-list", "--count", "--stdin"], revisions.into_bytes()).context("compare the histories of the two projects")
+    };
+    Ok(count(&BTreeSet::new())?.trim() != count(own)?.trim())
+}
+
+/// Before the checkout in `repo_root` moves to `tip`: refuse when that would
+/// leave commits on no branch, or move a branch another worktree is on. Not
+/// something to force: a confirmation is about the files it listed.
+fn require_no_commits_lost(repo_root: &Path, branch: Option<&str>, tip: &str) -> Result<()> {
+    let in_tip = |commit: &str| run_git(repo_root, &["merge-base", "--is-ancestor", commit, tip]).is_ok();
+    if let Some(branch) = branch {
+        let full_ref = format!("refs/heads/{branch}");
+        if let Ok(at) = run_git(repo_root, &["rev-parse", "--verify", "--quiet", &full_ref]) {
+            ensure!(
+                in_tip(at.trim()),
+                "The branch {branch} in {} has commits that the transferred work does not have. It was not moved and no files were changed. Transfer into a new worktree instead.",
+                repo_root.display()
+            );
+            let open_in = run_git(repo_root, &["for-each-ref", "--format=%(worktreepath)", &full_ref])?;
+            let open_in = Path::new(open_in.trim_end_matches(['\r', '\n']));
+            let resolved = |path: &Path| crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            ensure!(
+                open_in.as_os_str().is_empty() || resolved(open_in) == resolved(repo_root),
+                "The branch {branch} is open in {}. It was not moved and no files were changed. Transfer into a new worktree instead.",
+                open_in.display()
+            );
+        }
+    }
+    // On no branch: only HEAD holds a commit made there.
+    if run_git(repo_root, &["symbolic-ref", "--quiet", "HEAD"]).is_err() {
+        if let Ok(head) = run_git(repo_root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
+            let head = head.trim();
+            let held = in_tip(head)
+                || !run_git(repo_root, &["for-each-ref", "--count=1", "--contains", head, "refs/heads", "refs/remotes", "refs/tags"])?.trim().is_empty();
+            ensure!(
+                held,
+                "{} has commits that are on no branch. No files were changed. Make a branch for them, or transfer into a new worktree instead.",
+                repo_root.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 fn resolve_worktree_parent(repo_root: &Path) -> PathBuf {
@@ -2257,5 +2365,169 @@ mod tests {
             "v2 from source\n"
         );
     }
-}
 
+    /// A source with one commit more than its clone, and that clone.
+    fn source_ahead_of_its_clone(tmp: &Path) -> (PathBuf, PathBuf) {
+        let src = tmp.join("web");
+        init_test_repo(&src, "main");
+        for (at, text) in ["one\n", "two\n"].into_iter().enumerate() {
+            fs::write(src.join("app.txt"), text).unwrap();
+            run_git(&src, &["add", "."]).unwrap();
+            run_git(&src, &["commit", "-m", text.trim()]).unwrap();
+            if at == 0 {
+                run_git(tmp, &["clone", src.to_str().unwrap(), "clone"]).unwrap();
+            }
+        }
+        let clone = tmp.join("clone");
+        run_git(&clone, &["config", "user.name", "Test"]).unwrap();
+        run_git(&clone, &["config", "user.email", "test@example.com"]).unwrap();
+        (src, clone)
+    }
+
+    fn into_checkout(packed: &PackedWorkspace, parent: &Path, target: Option<&Path>, force: Option<String>) -> Result<ApplyWorkspaceResult> {
+        into_repository(packed, parent, target, false, force)
+    }
+
+    fn into_repository(packed: &PackedWorkspace, parent: &Path, target: Option<&Path>, create_worktree: bool, force: Option<String>) -> Result<ApplyWorkspaceResult> {
+        apply_workspace(
+            &packed.payload_path,
+            &ApplyWorkspaceOptions {
+                transfer_id: "tx-into-checkout".into(),
+                kind: packed.kind,
+                project_name: packed.project_name.clone(),
+                destination_parent: parent.to_path_buf(),
+                target_project_path: target.map(Path::to_path_buf),
+                branch: packed.branch.clone(),
+                tip: packed.tip.clone(),
+                snapshot: packed.snapshot.clone(),
+                remote_url: packed.remote_url.clone(),
+                expected_sha256: packed.sha256.clone(),
+                create_worktree,
+                force_overwrite: force.is_some(),
+                expected_target_fingerprint: force,
+            },
+        )
+    }
+
+    #[test]
+    fn a_transfer_never_moves_a_branch_that_has_commits_of_its_own() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, clone) = source_ahead_of_its_clone(tmp.path());
+        fs::write(clone.join("own.txt"), "own\n").unwrap();
+        run_git(&clone, &["add", "."]).unwrap();
+        run_git(&clone, &["commit", "-m", "own"]).unwrap();
+        let own = run_git(&clone, &["rev-parse", "main"]).unwrap();
+        let packed = pack_workspace(&src, None).unwrap();
+
+        let error = into_checkout(&packed, tmp.path(), Some(&clone), None).unwrap_err().to_string();
+        assert!(error.contains("The branch main in"), "{error}");
+        // Confirming that files are overwritten does not say commits may go.
+        let seen = compute_working_tree_fingerprint(&clone).unwrap().tree_digest;
+        assert!(into_checkout(&packed, tmp.path(), Some(&clone), Some(seen)).is_err());
+        assert_eq!(run_git(&clone, &["rev-parse", "main"]).unwrap(), own);
+        assert_eq!(fs::read_to_string(clone.join("app.txt")).unwrap().trim(), "one");
+        assert!(clone.join("own.txt").exists());
+
+        // The same commit on no branch at all.
+        run_git(&clone, &["checkout", "--detach"]).unwrap();
+        run_git(&clone, &["branch", "-f", "main", "main~1"]).unwrap();
+        let error = into_checkout(&packed, tmp.path(), Some(&clone), None).unwrap_err().to_string();
+        assert!(error.contains("on no branch"), "{error}");
+        assert_eq!(run_git(&clone, &["rev-parse", "HEAD"]).unwrap(), own);
+
+        // Kept by a branch, it may be left; and main, with nothing of its own, moves.
+        run_git(&clone, &["branch", "kept"]).unwrap();
+        into_checkout(&packed, tmp.path(), Some(&clone), None).unwrap();
+        assert_eq!(run_git(&clone, &["rev-parse", "main"]).unwrap().trim(), packed.tip.as_deref().unwrap());
+        assert_eq!(run_git(&clone, &["rev-parse", "kept"]).unwrap(), own);
+    }
+
+    #[test]
+    fn a_refused_transfer_adds_no_remote() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, clone) = source_ahead_of_its_clone(tmp.path());
+        let bare = tmp.path().join("origin.git");
+        run_git(tmp.path(), &["init", "--bare", "-b", "main", "origin.git"]).unwrap();
+        run_git(&src, &["remote", "add", "origin", bare.to_str().unwrap()]).unwrap();
+        run_git(&src, &["push", "-u", "origin", "main"]).unwrap();
+        fs::write(src.join("app.txt"), "three\n").unwrap();
+        run_git(&src, &["commit", "-am", "three"]).unwrap();
+        // The bundle needs a commit that the target can only get from the source's remote.
+        run_git(&clone, &["remote", "remove", "origin"]).unwrap();
+        fs::write(clone.join("own.txt"), "own\n").unwrap();
+        run_git(&clone, &["add", "."]).unwrap();
+        run_git(&clone, &["commit", "-m", "own"]).unwrap();
+        // The same once more, without what the refused transfer fetched.
+        run_git(tmp.path(), &["clone", "--no-local", clone.to_str().unwrap(), "other"]).unwrap();
+        let other = tmp.path().join("other");
+        run_git(&other, &["remote", "remove", "origin"]).unwrap();
+        let packed = pack_workspace(&src, None).unwrap();
+        assert!(bundle_has_prerequisites(&packed.payload_path).unwrap());
+        let before = run_git(&clone, &["for-each-ref"]).unwrap();
+
+        let error = into_checkout(&packed, tmp.path(), Some(&clone), None).unwrap_err().to_string();
+        assert!(error.contains("The branch main in"), "{error}");
+        assert!(run_git(&clone, &["remote"]).unwrap().trim().is_empty());
+        assert_eq!(run_git(&clone, &["for-each-ref"]).unwrap(), before);
+
+        // Beside it, in a worktree of its own, nothing is in the way.
+        into_repository(&packed, tmp.path(), Some(&other), true, None).unwrap();
+        assert_eq!(run_git(&other, &["remote", "get-url", "origin"]).unwrap().trim(), bare.to_str().unwrap());
+    }
+
+    #[test]
+    fn a_transfer_never_moves_a_branch_that_is_open_in_another_worktree() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, clone) = source_ahead_of_its_clone(tmp.path());
+        let other = tmp.path().join("other");
+        run_git(&clone, &["checkout", "-b", "elsewhere"]).unwrap();
+        run_git(&clone, &["worktree", "add", other.to_str().unwrap(), "main"]).unwrap();
+        let before = run_git(&clone, &["rev-parse", "main"]).unwrap();
+        let packed = pack_workspace(&src, None).unwrap();
+        let error = into_checkout(&packed, tmp.path(), Some(&clone), None).unwrap_err().to_string();
+        assert!(error.contains("The branch main is open in"), "{error}");
+        assert_eq!(run_git(&clone, &["rev-parse", "main"]).unwrap(), before);
+        assert!(run_git(&other, &["status", "--porcelain"]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn another_project_of_the_same_name_is_not_changed() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, _) = source_ahead_of_its_clone(tmp.path());
+        let packed = pack_workspace(&src, None).unwrap();
+        let parent = tmp.path().join("projects");
+        let there = parent.join(&packed.project_name);
+        init_test_repo(&there, "trunk");
+        fs::write(there.join("theirs.txt"), "theirs\n").unwrap();
+        run_git(&there, &["add", "."]).unwrap();
+        run_git(&there, &["commit", "-m", "theirs"]).unwrap();
+        let refs = run_git(&there, &["for-each-ref"]).unwrap();
+
+        // Chosen by its name or only found there, and as a new worktree too.
+        for (target, create_worktree) in [(None, false), (Some(there.as_path()), false), (Some(there.as_path()), true)] {
+            let error = into_repository(&packed, &parent, target, create_worktree, None).unwrap_err().to_string();
+            assert!(error.contains("is a different project"), "{error}");
+        }
+        assert_eq!(run_git(&there, &["for-each-ref"]).unwrap(), refs);
+        assert!(run_git(&there, &["remote"]).unwrap().trim().is_empty());
+        assert_eq!(run_git(&there, &["worktree", "list", "--porcelain"]).unwrap().matches("worktree ").count(), 1);
+        assert_eq!(run_git(&there, &["symbolic-ref", "--short", "HEAD"]).unwrap().trim(), "trunk");
+        assert!(there.join("theirs.txt").exists());
+
+        // The same remote says it is the same project, however it is written.
+        run_git(&there, &["remote", "add", "origin", "git@example.com:Acme/web.git"]).unwrap();
+        let own = commits_held(&there).unwrap();
+        let tip = run_git(&there, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let unrelated = run_git(&there, &["commit-tree", "-m", "unrelated", "HEAD^{tree}"]).unwrap().trim().to_string();
+        assert!(!is_same_project(&there, &own, &unrelated, None).unwrap());
+        assert!(!is_same_project(&there, &own, &unrelated, Some("git@example.com:Acme/site.git")).unwrap());
+        assert!(is_same_project(&there, &own, &unrelated, Some("git@example.com:Acme/web")).unwrap());
+        assert!(is_same_project(&there, &own, &tip, None).unwrap());
+        // Nothing is in it yet.
+        assert!(is_same_project(&there, &BTreeSet::new(), &unrelated, None).unwrap());
+    }
+}

@@ -83,8 +83,34 @@ impl ProfileStore {
     /// `root/profiles/<id>` and the registry at `root/profiles.json`.
     pub fn open(root: PathBuf) -> anyhow::Result<Self> {
         let file = root.join("profiles.json");
-        let persisted: Persisted = crate::store::read_json(&file)?.unwrap_or_default();
-        Ok(Self { root, file, profiles: Mutex::new(persisted.profiles) })
+        let existed = file.exists();
+        let store = Self { root, file, profiles: Mutex::new(Vec::new()) };
+        let profiles = match crate::store::read_json_opt_or_quarantine::<Persisted>(&store.file)? {
+            Some(persisted) => persisted.profiles,
+            None if existed => store.found_on_disk(),
+            None => Vec::new(),
+        };
+        *store.profiles.lock().unwrap_or_else(|e| e.into_inner()) = profiles;
+        Ok(store)
+    }
+
+    /// The profiles after their list was damaged and set aside: each folder is one, with its logins in
+    /// it. Only the label was in the list alone, so the id stands in for it.
+    fn found_on_disk(&self) -> Vec<BrowserProfile> {
+        let profiles: Vec<_> = self
+            .list_ids()
+            .into_iter()
+            .filter(|id| id != DEFAULT_PROFILE_ID)
+            .map(|id| BrowserProfile { label: id.clone(), id, created: String::new() })
+            .collect();
+        log::warn!("the browser profile list was damaged; found {} profile folder(s)", profiles.len());
+        // Saved at once: the next start finds no damaged list that would make it look again.
+        if !self.file.exists() {
+            if let Err(error) = self.persist(&profiles) {
+                log::warn!("save the browser profiles that were found: {error}");
+            }
+        }
+        profiles
     }
 
     pub fn data_dir(&self, id: &str) -> PathBuf {
@@ -213,6 +239,23 @@ mod tests {
         reopened.delete("work-account").unwrap();
         assert!(!reopened.data_dir("work-account").exists());
         assert!(reopened.get("work-account").is_err());
+    }
+
+    #[test]
+    fn a_damaged_profile_list_is_set_aside_and_the_profiles_are_found_by_their_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(tmp.path().to_path_buf()).unwrap();
+        store.create("Work Account", None).unwrap();
+        drop(store);
+        std::fs::write(tmp.path().join("profiles.json"), [0u8; 64]).unwrap();
+        // The second start reads the list the first one saved.
+        for _ in 0..2 {
+            let store = ProfileStore::open(tmp.path().to_path_buf()).unwrap();
+            assert_eq!(store.get("work-account").unwrap().label, "work-account");
+            assert_eq!(store.list().len(), 2);
+        }
+        let set_aside = std::fs::read_dir(tmp.path()).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt.")).count();
+        assert_eq!(set_aside, 1);
     }
 
     #[test]

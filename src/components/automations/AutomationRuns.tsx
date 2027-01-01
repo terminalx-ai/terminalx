@@ -12,7 +12,8 @@ import { selectSession, useSessionStore } from "@/lib/sessions";
 import { ago, formatDuration } from "@/lib/time";
 import { parseMachineKey } from "@/types/target";
 import type { AutomationRun, PullRequestEvent } from "@/types/automations";
-import { didNotWork, isLive, RUN_LABEL, runTone } from "./automationState";
+import { endedBadly, heldByPause, waitsInQueue } from "@/lib/automationOutcome";
+import { isLive, RUN_LABEL, runTone } from "./automationState";
 
 export type RunFilter = "all" | "active" | "failed" | "completed";
 
@@ -106,7 +107,7 @@ export function LastRun({ run, nowMs, onRunAgain, busy = false }: { run: Automat
         <div className="flex flex-wrap items-center gap-1.5">
           {run.reported?.prUrl && <Button variant="secondary" size="sm" onClick={() => void openExternalWebUrl(run.reported!.prUrl!)}>Open pull request <ExternalLink aria-hidden /></Button>}
           {run.sessionId && <Button variant="secondary" size="sm" onClick={() => openRunSession(run.sessionId!)}>Open session</Button>}
-          {didNotWork(run.status) && onRunAgain && <Button variant="secondary" size="sm" busy={busy} onClick={onRunAgain}>Run again</Button>}
+          {endedBadly(run) && onRunAgain && <Button variant="secondary" size="sm" busy={busy} onClick={onRunAgain}>Run again</Button>}
         </div>
       </div>
       <div className="mt-4"><RunDetails run={run} sessionTitle={title} archived={archived} clamp /></div>
@@ -128,7 +129,7 @@ export function EarlierRuns({ runs, nowMs, expandedRun, onExpandedRunChange, fil
 }) {
   const [all, setAll] = useState(false);
   if (runs.length === 0) return null;
-  const found = runs.filter((run) => filter === "all" || (filter === "active" ? isLive(run.status) : filter === "failed" ? didNotWork(run.status) : run.status === "completed"));
+  const found = runs.filter((run) => filter === "all" || (filter === "active" ? isLive(run.status) : filter === "failed" ? endedBadly(run) : run.status === "completed"));
   const shown = all || found.length <= SHOWN + 1 ? found : found.slice(0, SHOWN);
   return (
     <Section
@@ -206,7 +207,7 @@ function RunAnswer({ text, clamp }: { text: string; clamp: boolean }) {
 }
 
 function RunDetails({ run, sessionTitle, archived, took, clamp = false }: { run: AutomationRun; sessionTitle: string | null; archived: boolean; took?: string | null; clamp?: boolean }) {
-  const failed = didNotWork(run.status);
+  const failed = endedBadly(run);
   const facts = [
     `Run ${run.runNumber}`,
     took && `Took ${took}`,
@@ -227,7 +228,7 @@ function RunDetails({ run, sessionTitle, archived, took, clamp = false }: { run:
       ) : null}
       {run.finalMessage
         ? <RunAnswer text={run.finalMessage} clamp={clamp} />
-        : !run.error && run.status !== "skippedPrecheck" && <p className="text-muted-foreground">{isLive(run.status) ? "The agent is still working." : "The agent did not leave an answer."}</p>}
+        : !run.error && run.status !== "skippedPrecheck" && <p className="text-muted-foreground">{isLive(run.status) ? (heldByPause(run) ? "Its message waits in the session's queue, which is paused. Resume the queue there and the run goes on." : waitsInQueue(run) ? "Its message waits in the session until the turn there is over." : "The agent is still working.") : "The agent did not leave an answer."}</p>}
       {run.ticketNote && <p className="text-support text-muted-foreground">{run.ticketNote}</p>}
       {run.tickets && <RunTickets tickets={run.tickets} />}
       <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-support text-faint">
@@ -274,7 +275,7 @@ function PrecheckDetails({ run }: { run: AutomationRun }) {
     precheck.truncated ? "output cut short" : null,
   ].filter(Boolean).join(" · ");
   const box = "tx-notice max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg px-3 py-2 font-mono text-code scrollbar-thin";
-  const openByDefault = run.status === "skippedPrecheck" || (didNotWork(run.status) && !run.sessionId);
+  const openByDefault = run.status === "skippedPrecheck" || (endedBadly(run) && !run.sessionId);
   return (
     // Where the check ended the run, its output is the answer; otherwise it is there to be looked up.
     <Fold key={`${run.runId}:${openByDefault}`} label={`First check · ${facts}`} defaultOpen={openByDefault}>

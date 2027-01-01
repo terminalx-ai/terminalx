@@ -16,7 +16,7 @@ import { isMac, joinKeycaps } from "@/lib/shortcuts";
 import { useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { BRANCH_ACTIONS, BRANCH_STATES, branchError, branchStep, useBranchStep, type BranchAction, type BranchRequest } from "@/lib/branchStep";
 import { MERGE_VERB, fixChecksLabel, mergeWords, noteBranchStep } from "@/lib/branchStepView";
-import { githubCompareUrl } from "@/lib/gitPrompts";
+import { createPrInstructions, githubCompareUrl } from "@/lib/gitPrompts";
 import { getPrefs } from "@/lib/prefs";
 import { prExternalUrl } from "@/lib/prUrl";
 import { openSettingRow } from "@/lib/settingsLinks";
@@ -123,7 +123,7 @@ export function BranchGitButton({ session, tabId, keysOnly: noPill = false, next
       tabId,
       ...(options?.draft ? { draft: true } : {}),
       ...(options?.agentPrompt ? { agentPrompt: true } : {}),
-      ...(action === "createPr" && options?.agentPrompt ? { extraInstructions: getPrefs().createPrInstructions } : {}),
+      ...(action === "createPr" && options?.agentPrompt ? { extraInstructions: createPrInstructions(getPrefs().createPrInstructions) } : {}),
     };
     try {
       request.authority = await gh.checkAuthority();

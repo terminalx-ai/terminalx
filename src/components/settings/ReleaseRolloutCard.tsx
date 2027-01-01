@@ -214,7 +214,7 @@ export function ReleaseRolloutCard({
             </span>
           </div>
           <p className="mt-1 text-support leading-relaxed text-muted-foreground">
-            A new version goes to a few computers first, then to everyone. Another of your devices can ask this one to update.
+            A new version is offered to everyone on your channel at once.
           </p>
         </div>
 
@@ -361,7 +361,7 @@ export function ReleaseRolloutCard({
       )}
 
       {/* 2-Phase Mobile-Triggered Remote Update Status */}
-      {remoteUpdate && (
+      {remoteUpdate && remoteUpdate.phase !== "idle" && (
         <div
           role="status"
           data-testid="remote-update-status"
@@ -424,10 +424,10 @@ export function ReleaseRolloutCard({
   );
 }
 
-function RemotePhaseChip({ phase }: { phase: RemoteUpdatePhase }) {
+type AskedUpdate = Exclude<RemoteUpdatePhase, { phase: "idle" }>;
+
+function RemotePhaseChip({ phase }: { phase: AskedUpdate }) {
   switch (phase.phase) {
-    case "idle":
-      return <span className="tx-status-pill tx-pill-neutral text-body">None</span>;
     case "prepared":
       return (
         <span className="tx-status-pill tx-pill-working text-body">
@@ -455,10 +455,8 @@ function RemotePhaseChip({ phase }: { phase: RemoteUpdatePhase }) {
   }
 }
 
-function describeRemoteUpdatePhase(phase: RemoteUpdatePhase): string {
+function describeRemoteUpdatePhase(phase: AskedUpdate): string {
   switch (phase.phase) {
-    case "idle":
-      return "No paired device has asked for one.";
     case "prepared":
       return `${phase.requestedByDevice} asked for version ${normalizeVersion(phase.targetVersion)}. Its signature is right (${phase.sha256Hex.slice(0, 12)}…).`;
     case "draining":

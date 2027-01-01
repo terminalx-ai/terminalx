@@ -518,7 +518,7 @@ function SessionMenu({ session }: { session: SessionEntry }) {
       <DropdownMenuItem onSelect={() => void (session.archived ? archiveSession(session.id, false) : archiveWithUndo(session.id)).catch(reportError(`Couldn't ${session.archived ? "unarchive" : "archive"} “${session.title}”`))}>
         <Archive /> {session.archived ? "Unarchive" : "Archive"}
       </DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => void forkSession(session.id, session.activeTab ?? session.tabs[0]?.id ?? "")} disabled={!session.tabs.length}>
+      <DropdownMenuItem onSelect={() => void forkSession(session.id, session.activeTab ?? session.tabs[0]?.id ?? "").catch(reportError(`Couldn't fork “${session.title}”`))} disabled={!session.tabs.length}>
         <GitFork /> Fork into a new session
       </DropdownMenuItem>
       {session.worktreeName && !session.worktreeRemoved ? (

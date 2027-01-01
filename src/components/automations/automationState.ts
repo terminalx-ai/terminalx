@@ -16,6 +16,8 @@ export const RUN_LABEL: Record<AutomationRunStatus, string> = {
 
 export const isLive = (status: AutomationRunStatus | null | undefined) => status === "pending" || status === "running";
 export const didNotWork = (status: AutomationRunStatus | null | undefined) => status === "failed" || status === "timedOut";
+/** One that found no agent did not work either, but a last outcome alone does not tell it from a look that failed. */
+export const mayNotHaveWorked = (status: AutomationRunStatus | null | undefined) => didNotWork(status) || status === "skippedUnavailable";
 
 /** A first check that found nothing to do is a quiet success, and a run someone stopped is nobody's fault. */
 export function runTone(status: AutomationRunStatus | null | undefined): Tone {

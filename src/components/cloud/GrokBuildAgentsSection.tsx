@@ -20,15 +20,18 @@ import { GrokBuildAgentDetailDialog, GrokBuildStatusWord } from "./GrokBuildAgen
  * The Grok Build agents on the Cloud VMs page, below the VMs of the organization.
  * Shown when the account service advertises `cloud.agents.grok-build.v1`.
  */
-export function GrokBuildAgentsSection({
-  organizationId,
-  enabled,
-  onOpenComputeSettings,
-}: {
+export function GrokBuildAgentsSection(props: SectionProps) {
+  // Nothing of one organization is kept, or arrives late, under another: its agents, its choices and its open agent.
+  return <OrganizationAgents key={props.organizationId ?? ""} {...props} />;
+}
+
+interface SectionProps {
   organizationId: string | null;
   enabled: boolean;
   onOpenComputeSettings?: () => void;
-}) {
+}
+
+function OrganizationAgents({ organizationId, enabled, onOpenComputeSettings }: SectionProps) {
   const [provider, setProvider] = useState<GrokBuildProviderSummary | null>(null);
   const [agents, setAgents] = useState<GrokBuildAgent[]>([]);
   const [loading, setLoading] = useState(false);
@@ -146,6 +149,7 @@ export function GrokBuildAgentsSection({
         onOpenChange={setLaunchOpen}
         organizationId={organizationId}
         platforms={provider?.platforms}
+        onUncertain={() => void load()}
         onLaunched={({ agent }) => {
           setAgents((prev) => [agent, ...prev.filter((item) => item.id !== agent.id)]);
           setSelectedAgent(agent);

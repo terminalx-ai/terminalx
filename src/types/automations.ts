@@ -316,6 +316,11 @@ export interface AutomationRun {
   lastRepeatAt?: string | null;
   /** A duty's run: what its reply reported, and to whom (PRO-471). */
   duty?: import("@/types/botDuties").DutyRunReport | null;
+  /**
+   * How a run that goes on in a session was handed to it: its place in that session's queue, and the message that began
+   * its turn once the agent has it. `paused`: that queue is paused, so it waits for a person.
+   */
+  continued?: { item?: string | null; message?: number | null; paused?: boolean } | null;
 }
 
 export interface AutomationIssueRef {
