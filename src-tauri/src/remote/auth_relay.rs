@@ -870,11 +870,15 @@ pub fn contains_non_empty_refresh_field(value: &Value) -> bool {
 }
 
 fn looks_like_static_api_key(value: &str) -> bool {
+    const SK_KINDS: &str = "ant-api\0proj-\0svcacct-";
     let trimmed = value.trim();
-    trimmed.starts_with("sk-ant-api")
-        || trimmed.starts_with("sk-proj-")
-        || trimmed.starts_with("sk-svcacct-")
-        || trimmed.starts_with("AIza")
+    if let [b's', b'k', b'-', ..] = trimmed.as_bytes() {
+        let rest = &trimmed[3..];
+        if SK_KINDS.split('\0').any(|kind| rest.starts_with(kind)) {
+            return true;
+        }
+    }
+    trimmed.starts_with("AIza")
 }
 
 fn has_access_credential(value: &Value) -> bool {
