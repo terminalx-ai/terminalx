@@ -265,7 +265,7 @@ function Facts({ facts, palette }: { facts: readonly Fact[]; palette: Palette })
 const styles = StyleSheet.create({
   desk: { paddingBottom: 10 },
   head: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 14, gap: 4 },
-  title: { fontSize: 24, lineHeight: 30, fontWeight: "700", letterSpacing: -0.4 },
+  title: { ...typography.title, fontWeight: "700" },
   note: { ...typography.support },
   again: { flexDirection: "row", marginTop: 8 },
   heading: { ...typography.heading, fontWeight: "600", marginHorizontal: 20, marginTop: 8, marginBottom: 8, fontVariant: ["tabular-nums"] },
@@ -280,7 +280,7 @@ const styles = StyleSheet.create({
   divider: { height: StyleSheet.hairlineWidth },
   ready: { minHeight: 64, paddingHorizontal: 14, paddingVertical: 12, gap: 3 },
   readyLine: { flexDirection: "row", alignItems: "baseline", gap: 10 },
-  readyTitle: { flex: 1, fontSize: 16, lineHeight: 22, fontWeight: "600" },
+  readyTitle: { flex: 1, ...typography.heading },
   small: { ...typography.body },
   facts: { flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: 1 },
 });

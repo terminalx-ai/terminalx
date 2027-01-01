@@ -694,8 +694,8 @@ const styles = StyleSheet.create({
   // The logo stands above the title, in the middle of the screen (PRO-578).
   logo: { alignItems: "center", paddingBottom: 8 },
   heroTitle: { fontSize: 28, lineHeight: 37, fontWeight: "600", letterSpacing: -0.8 },
-  heroDetail: { ...typography.support },
-  detail: { ...typography.support },
+  heroDetail: { ...typography.body },
+  detail: { ...typography.body },
   mono: { fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", ...typography.code },
   rowDetail: { ...typography.support },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },

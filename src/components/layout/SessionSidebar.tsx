@@ -3168,8 +3168,8 @@ export const ConversationRow = memo(function ConversationRow({
             </span>
             {/* The second line: where it is, or, with draft previews on, the unsent draft in its place (the height stays). */}
             {shape === "two" && (visibility.showDraftPreview && draft
-              ? <span className="col-start-1 flex h-4 w-full min-w-0 items-center"><DraftPreview text={draft} /></span>
-              : <span data-testid="row-subline" className="col-start-1 h-4 w-full min-w-0 truncate text-support leading-4 text-muted-foreground">{subline}</span>)}
+              ? <span className="col-start-1 flex min-h-4 w-full min-w-0 items-center"><DraftPreview text={draft} /></span>
+              : <span data-testid="row-subline" className="col-start-1 min-h-4 w-full min-w-0 truncate text-support text-muted-foreground">{subline}</span>)}
             {shape === "two" && slotted}
             {!shape && worktreeSubtitle && (
               <span data-testid="row-worktree-subtitle" className="flex w-full min-w-0 items-center gap-1 text-support text-faint">

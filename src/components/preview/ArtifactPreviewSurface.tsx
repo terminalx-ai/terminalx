@@ -46,10 +46,10 @@ export function parseArtifactUri(url: string): ParsedArtifactUri | null {
 }
 
 function frameAddress({ artifactId, path }: ParsedArtifactUri): string {
-  // Encode address-bar text once. Keep existing escapes intact for the
+  // Encode address-bar text once. Preserve existing valid percent-escapes for the
   // native handler, which validates and decodes each path segment itself.
   const address = encodeURI(`artifact://${artifactId}${path}`);
-  return address.replaceAll("%25", "%");
+  return address.replace(/%25([0-9a-fA-F]{2})/g, "%$1");
 }
 
 export interface ArtifactPreviewSurfaceProps {

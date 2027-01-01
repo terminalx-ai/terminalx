@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { deskQueue, deskWords, type DeskEntry, type DeskKind, type DeskWords } from "@terminalx/portable/desk";
+import { asideFamilies, readAside } from "@terminalx/portable/setAside";
 import { sessionStatus, type SessionStatusInput } from "@terminalx/portable/sessionStatus";
 import { overviewTickets, ticketSessions, type TicketView } from "@/components/dashboard/overviewTickets";
 import { readyToReview, type OverviewSession } from "@/components/dashboard/sessionFacts";
@@ -10,7 +11,7 @@ import { useCloudCatalog, type CloudCatalogState } from "@/lib/cloudCatalog";
 import { dashboardOrgs, isCloudDashboardSession, useCloudDashboard } from "@/lib/cloudDashboard";
 import { getCollab, subscribeCollab } from "@/lib/cloudCollab";
 import { bucketSessions, filterSessions, NO_FILTERS, type DashboardSession } from "@/lib/dashboard";
-import { publishDesk } from "@/lib/deskState";
+import { publishDesk, subscribeDeskRetry } from "@/lib/deskState";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useIssuePipelines, usePipelinesRead, useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
 import { useMachineCatalog, type MachineCatalogState } from "@/lib/machineCatalog";
@@ -24,7 +25,7 @@ import { cloudAccessBlocked } from "@/lib/remoteWaits";
 import { familyNeeds, pieceOf, runSpend, type Need } from "@/lib/runFamily";
 import { useRowStatesRead, useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { useSessionStore } from "@/lib/sessions";
-import { useSetAsideIds } from "@/lib/useSetAside";
+import { useNowAt } from "@/lib/useSetAside";
 import { useTicketsAtAGlance, type TicketsState } from "@/lib/tickets";
 import type { NeedsYou, NeedsYouEntry } from "@/types/botItems";
 import type { Bot } from "@/types/bots";
@@ -66,6 +67,8 @@ export interface DeskSources {
   pipelines: readonly IssuePipeline[];
   /** The chats the sidebar's list leaves out until later (`useSetAside`). One that wants its person is never among them. */
   aside?: ReadonlySet<string>;
+  /** Whether to classify and sort finished work (`ready`). Skip when Home is not open. */
+  withReady?: boolean;
   now: Date;
 }
 
@@ -166,7 +169,7 @@ const READY_RANK: Record<string, number> = { ready_to_merge: 0, open_pr: 1, chec
 const readyRank = ({ session, view }: ReadyThing) => (view || (session && onlyToMerge(session)) ? 0 : READY_RANK[sessionStatus((session!.rowStatus ?? session!) as SessionStatusInput).id] ?? 3);
 
 /** Every source put together. Pure. */
-export function buildDesk({ sessions, tickets, bots, needs, runs, pipelines, aside, now }: DeskSources): Desk {
+export function buildDesk({ sessions, tickets, bots, needs, runs, pipelines, aside, withReady = true, now }: DeskSources): Desk {
   const listed = filterSessions(sessions as (OverviewSession & DashboardSession)[], { query: "", filters: NO_FILTERS, projectName: () => "" }) as OverviewSession[];
   const { views, folded } = overviewTickets(tickets, listed as (OverviewSession & DashboardSession)[], { now, lookedAt: null });
   const buckets = bucketSessions(listed as (OverviewSession & DashboardSession)[]) as Record<"needs" | "working" | "done", OverviewSession[]>;
@@ -203,14 +206,14 @@ export function buildDesk({ sessions, tickets, bots, needs, runs, pipelines, asi
     ...runThings(runs, sessions, new Set(mine.filter(waits).map((session) => session.id))),
   ]);
   const at = now.getTime();
-  const merges = views.filter(mergeable);
-  const taken = new Set(merges.flatMap((view) => ticketSessions(view.ticket)));
-  const ready = [
+  const merges = withReady ? views.filter(mergeable) : [];
+  const taken = withReady ? new Set(merges.flatMap((view) => ticketSessions(view.ticket))) : null;
+  const ready = withReady ? [
     ...merges.map((view): ReadyThing => ({ id: view.id, view, session: view.session, at: view.at })),
-    ...mine.filter((session) => onlyToMerge(session) && !taken.has(session.id)).map((session): ReadyThing => ({ id: session.id, view: null, session, at: time(session.modified) ?? 0 })),
+    ...mine.filter((session) => onlyToMerge(session) && !taken!.has(session.id)).map((session): ReadyThing => ({ id: session.id, view: null, session, at: time(session.modified) ?? 0 })),
     // Work that was put aside is looked at later. What waits for an answer above is not asked about here: that comes back by itself.
     ...buckets.done.filter((session) => !folded.has(session.id) && !aside?.has(session.id) && readyToReview(session as OverviewSession & DashboardSession, at)).map((session): ReadyThing => ({ id: session.id, view: null, session, at: time(session.lastMessageAt ?? session.modified) ?? 0 })),
-  ].map((entry) => ({ entry, rank: readyRank(entry) })).sort((a, b) => a.rank - b.rank || b.entry.at - a.entry.at || (a.entry.id < b.entry.id ? -1 : 1)).map(({ entry }) => entry);
+  ].map((entry) => ({ entry, rank: readyRank(entry) })).sort((a, b) => a.rank - b.rank || b.entry.at - a.entry.at || (a.entry.id < b.entry.id ? -1 : 1)).map(({ entry }) => entry) : [];
   const working = buckets.working.filter((session) => !folded.has(session.id)).length + views.filter((view) => view.column === "working").length;
   return { things, ready, working };
 }
@@ -296,16 +299,18 @@ export interface FrontDesk extends Desk {
   blank: boolean;
 }
 
-/** Reads every source and keeps `deskState` in step with them. Once in a window, whatever is open in it. */
-export function DeskKeeper() {
-  const desk = useDeskNow();
+const NO_ASIDE: ReadonlySet<string> = new Set();
+
+/** Reads every source and keeps `deskState` in step with them. Once in a window, while a consumer needs it. */
+export function DeskKeeper({ withReady = true }: { withReady?: boolean } = {}) {
+  const desk = useDeskNow(withReady);
   // Before the page is painted: nobody sees a row that was settled with its buttons for one more frame.
   useLayoutEffect(() => publishDesk(desk), [desk]);
   useLayoutEffect(() => () => publishDesk(null), []);
   return null;
 }
 
-function useDeskNow(): FrontDesk {
+function useDeskNow(withReady: boolean): FrontDesk {
   const store = useSessionStore();
   const account = useAccount();
   const { status } = account;
@@ -315,12 +320,20 @@ function useDeskNow(): FrontDesk {
   const { machines, states, ready: machinesReady, error: machinesError } = useMachineConnections();
   const machineCatalog = useMachineCatalog();
   const { visibleIds } = useOrganizationVisibility();
-  const facts = useSessionRowFacts(store.sessions);
-  const { aside } = useSetAsideIds(store.sessions);
+  // Never register archived sessions for live row-status polling; they never appear on Home or in the queue.
+  const activeLocal = useMemo(() => store.sessions.filter((session) => !session.archived), [store.sessions]);
+  const facts = useSessionRowFacts(activeLocal);
   const rowStates = useRowStatesRead();
-  const branches = store.sessions.length ? rowStates : "read";
+  const branches = activeLocal.length ? rowStates : "read";
   const pipelines = useIssuePipelines();
   const summaries = useSessionPipelines();
+  // Compute set-aside inline from the already-fetched facts and pipelines instead of subscribing twice.
+  const families = useMemo(() => (withReady ? asideFamilies(activeLocal, (session) => session.parent?.sessionId) : []), [withReady, activeLocal]);
+  const asideNow = useNowAt(useMemo(() => families.flatMap(({ lead }) => (lead.setAside?.until ? [Date.parse(lead.setAside.until)] : [])), [families]));
+  const aside = useMemo(() => {
+    if (!withReady || !families.length || rowStates === "failed") return NO_ASIDE;
+    return readAside(families, asideNow, (session) => facts[session.id] ?? session.rowStatus, (session) => summaries.get(session.id)).aside;
+  }, [withReady, families, asideNow, facts, summaries, rowStates]);
   const pipelinesRead = usePipelinesRead();
   const experimental = useExperimentalSettings();
   const orchestrating = experimental?.orchestratorRuns === true;
@@ -339,11 +352,11 @@ function useDeskNow(): FrontDesk {
   }, []);
 
   const sessions = useMemo<OverviewSession[]>(() => [
-    ...withPipelines(store.sessions.map((session) => (facts[session.id] ? { ...session, rowStatus: facts[session.id] } : session)), summaries),
+    ...withPipelines(activeLocal.map((session) => (facts[session.id] ? { ...session, rowStatus: facts[session.id] } : session)), summaries),
     // The same rule as the Overview: what needs somebody is shown of every organization, also of one that the sidebar hides.
     ...visibleDashboardSessions(withPipelines(cloud, summaries), visibleIds),
     ...withPipelines(machineSessions, summaries),
-  ] as OverviewSession[], [store.sessions, facts, summaries, cloud, visibleIds, machineSessions]);
+  ] as OverviewSession[], [activeLocal, facts, summaries, cloud, visibleIds, machineSessions]);
   // Who may answer in a VM is said by the catalog and, while it is connected, by the VM itself. `cloudAccessBlocked`
   // reads both, so that a role that changes moves a chat in or out of the queue.
   const vms = JSON.stringify([...new Set(cloud.filter((session) => session.tabs.some((tab) => tab.status === "waiting")).map((session) => cloudWorkspaceKey(session.orgId, session.workspaceId)))]);
@@ -355,7 +368,7 @@ function useDeskNow(): FrontDesk {
     read();
     return subscribeCollab(keys, read);
   }, [vms]);
-  const desk = useMemo(() => buildDesk({ sessions, tickets: tickets.cards, bots: botsOn ? bots : [], needs: botsOn ? needs : null, runs, pipelines, aside, now }), [sessions, tickets.cards, bots, botsOn, needs, runs, pipelines, aside, now, catalog, roles]);
+  const desk = useMemo(() => buildDesk({ sessions, tickets: tickets.cards, bots: botsOn ? bots : [], needs: botsOn ? needs : null, runs, pipelines, aside, withReady, now }), [sessions, tickets.cards, bots, botsOn, needs, runs, pipelines, aside, withReady, now, catalog, roles]);
 
   const sources = useMemo(() => deskSources({
     loaded: store.loaded, branches, account: accountSource(account), switches: experimental ? "read" : "asking", machineList: machinesError ? "failed" : machinesReady ? "read" : "asking", pipelines: pipelinesRead, runs: orchestrating ? runsRead : null,
@@ -365,11 +378,13 @@ function useDeskNow(): FrontDesk {
   const asking = JSON.stringify([...new Set(sources.filter((source) => source.state === "asking").map((source) => source.name))]);
   // Which of them have been asked for too long: they count as not read, so the page does not look for ever.
   const [slow, setSlow] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
+  useEffect(() => subscribeDeskRetry(() => { setSlow(null); setRetryTick((count) => count + 1); }), []);
   useEffect(() => {
     if (asking === "[]") return;
     const timer = window.setTimeout(() => setSlow(asking), ASKED_LONG_ENOUGH_MS);
     return () => window.clearTimeout(timer);
-  }, [asking]);
+  }, [asking, retryTick]);
 
   return useMemo(() => {
     const late = new Set<string>(slow === asking ? JSON.parse(slow) as string[] : []);

@@ -140,7 +140,7 @@ export function ComputerUseRows() {
       <ul className="ml-8 list-disc space-y-1 px-4 pb-3.5 text-support leading-relaxed text-muted-foreground">
         {preconditions.map((item) => <li key={item}>{item}</li>)}
       </ul>
-      {error && <div className="px-4 pb-3 text-body text-destructive">{error}</div>}
+      {error && <div role="alert" className="px-4 pb-3 text-body text-destructive">{error}</div>}
     </div>
   );
   const unavailable = status?.helperUnavailableReason ?? null;
@@ -212,9 +212,9 @@ export function ComputerUseRows() {
         </div>
       )}
       {polling && !allGranted && (
-        <div className="px-4 pb-3 text-support text-muted-foreground">Waiting for the macOS prompt… allow "TerminalX Computer Use Helper" in System Settings.</div>
+        <div role="status" className="px-4 pb-3 text-support text-muted-foreground">Waiting for the macOS prompt… allow “TerminalX Computer Use Helper” in System Settings.</div>
       )}
-      {error && <div className="px-4 pb-3 text-body text-destructive">{error}</div>}
+      {error && <div role="alert" className="px-4 pb-3 text-body text-destructive">{error}</div>}
     </div>
   );
 }

@@ -13,7 +13,7 @@ import { lateAnswer, type PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
 import { heldQueueFrom } from "@terminalx/portable/heldQueue";
 import { useSyncExternalStore } from "react";
-import { sendingAnswer, subscribeSending } from "@mobile/data/answered";
+import { answeredInLog, noteAnswered, sendingAnswer, subscribeSending } from "@mobile/data/answered";
 import { mergeEvents, type AddTabInput, type AttachmentInput, type ChatNote, type DeviceScope, type HostSnippet, type ShellTerminalTab, type TurnCheckpointSummary, type VoiceVadMode } from "@mobile/data/host-api";
 import { useResumableUploader, type ResumableUploadItem } from "@mobile/data/resumable-uploader";
 import { draftContent, draftIdFor, readDraftId, type DraftId } from "@mobile/data/draft-id";
@@ -1509,8 +1509,12 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     setAnsweringPermission(ask.requestId);
     setPermissionErrors((current) => { const next = { ...current }; delete next[ask.requestId]; return next; });
     try {
+      const answeredKey = { hostId, sessionId, tabId, requestId: ask.requestId };
+      // Clear any remembered entry from an earlier turn/restart whose seq is older than this ask.
+      answeredInLog(answeredKey, ask.seq);
       const result = await send();
-      if (!result.answered) setPermissionErrors((current) => ({ ...current, [ask.requestId]: result.message }));
+      if (result.answered) noteAnswered(answeredKey, ask.seq);
+      else setPermissionErrors((current) => ({ ...current, [ask.requestId]: result.message }));
     } catch (error) {
       setPermissionErrors((current) => ({ ...current, [ask.requestId]: screenMessage(error, failed) }));
     } finally {

@@ -91,7 +91,7 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
   const answered = useAnsweredTo(open && openAskKey(open));
   const busy = sending?.choice ?? busyWith(answered);
   const underWay = busy !== null;
-  const closed = answered?.state === "unknown" ? UNKNOWN_WORDS : answered?.state === "late" ? LATE_WORDS : null;
+  const closed = answered?.state === "unknown" ? UNKNOWN_WORDS : answered?.state === "late" || late ? LATE_WORDS : null;
   useEffect(() => {
     // The reader went to the chat by another way: the question is in front of them there.
     if (onScreen) { dismissNotice(notice.id); return; }
@@ -158,8 +158,7 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
   const choices = open && !closed ? askChoices(open.ask) : null;
   const subject = open && askSubject(open.ask);
   const clamp = (lines: string) => (open && choices ? askClamp(open.ask, lines) : lines);
-  const error = closed ?? (late ? "Your last answer came too late and was not used."
-    : failed && failed.requestId === requestId ? `Not sent. Try again, or open the chat. ${failed.why}` : undefined);
+  const error = closed ?? (failed && failed.requestId === requestId ? `Not sent. Try again, or open the chat. ${failed.why}` : undefined);
   return (
     <CornerNotice {...card} data-ask-notice={choices ? "answer" : "open"} error={error}
       title={<span className={cn("block [overflow-wrap:anywhere]", clamp("line-clamp-3"))}>{mark}{open ? askTitle(open.ask) : terminal}</span>}

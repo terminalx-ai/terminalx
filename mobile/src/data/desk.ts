@@ -259,14 +259,19 @@ function ticketAt({ orgId, automationId, card }: CloudTicket, place: string) {
 
 /**
  * The rows of each list of sessions. The desk is put together again for the time, a bot or a run, and the list is the
- * same then. Not where something in it was set aside: that comes back by the clock.
+ * same then. When a session is set aside, the entry remains valid until the soonest `setAside.until` expires.
  */
-const rowsByList = new WeakMap<readonly SessionSummary[], ChatRow[]>();
+const rowsByList = new WeakMap<readonly SessionSummary[], { rows: ChatRow[]; expiresAt: number }>();
 function rowsOf(sessions: readonly SessionSummary[], now: number): ChatRow[] {
   const known = rowsByList.get(sessions);
-  if (known) return known;
+  if (known && now < known.expiresAt) return known.rows;
   const rows = chatRows([...sessions], "", now).filter((row) => !row.archived);
-  if (!sessions.some((session) => session.setAside)) rowsByList.set(sessions, rows);
+  let expiresAt = Infinity;
+  for (const session of sessions) {
+    const until = session.setAside?.until ? Date.parse(session.setAside.until) : NaN;
+    if (!Number.isNaN(until) && until > now && until < expiresAt) expiresAt = until;
+  }
+  rowsByList.set(sessions, { rows, expiresAt });
   return rows;
 }
 

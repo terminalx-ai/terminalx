@@ -418,7 +418,10 @@ function watchCapabilities(connection: HostConnection): void {
 async function deliver(hostId: string, event: HostNotification): Promise<void> {
   // Answered on this phone while its notice was on the way: there is nothing left to tell, here or in the Live Activity.
   const requestId = event.approval?.requestId ?? event.question?.requestId;
-  const settled = () => requestId && event.sessionId && event.tabId && wasAnswered({ hostId, sessionId: event.sessionId, tabId: event.tabId, requestId });
+  const bot = event.botQuestion;
+  const settled = () =>
+    (requestId && event.sessionId && event.tabId && wasAnswered({ hostId, sessionId: event.sessionId, tabId: event.tabId, requestId }))
+    || (bot && wasAnswered({ hostId, sessionId: "", tabId: bot.botId, requestId: JSON.stringify([bot.number, bot.question]) }));
   if (settled()) return;
   const settings = await loadNotificationSettings();
   if (!shouldShow(settings, hostId, event, new Date())) {

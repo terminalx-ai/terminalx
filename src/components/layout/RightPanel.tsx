@@ -2164,14 +2164,17 @@ export const RightPanel = memo(function RightPanel({
                         data-testid={panelEntryTestId(entry, "tab")}
                         aria-selected={active}
                         tabIndex={tabStop ? 0 : -1}
-                        title={panelEntryTitle(entry)}
-                        onClick={() => setActiveAuxTab(key)}
+                        onClick={(event) => {
+                          // WebKit can leave a pointer-selected tab's tooltip over the controls below it.
+                          if (event.detail > 0) event.currentTarget.blur();
+                          setActiveAuxTab(key);
+                        }}
                         className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none"
                       >
                         <PanelEntryIcon entry={entry} />
                         <span className="max-w-32 truncate">{entry.name}</span>
                         {entry.dirty && (
-                          <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved" />
+                          <span role="img" className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved" />
                         )}
                       </button>
                     </WithTooltip>

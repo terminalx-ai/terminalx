@@ -7,7 +7,7 @@ import { getTabLog, loadTab, subscribeTabLog } from "@/lib/agentEvents";
 import { appWindow, inAppWindow } from "@/lib/appWindow";
 import { islandSessions, islandView, isWorking, newsCardId, otherRowId, requestCardId, tabKey, waitingTabs, type IslandNews, type IslandOther, type IslandRequest, type IslandView, type IslandWait } from "@/lib/island";
 import type { DeskThing } from "@/lib/desk";
-import { getDesk, subscribeDesk } from "@/lib/deskState";
+import { getDeskThings, subscribeDeskThings } from "@/lib/deskState";
 import { isMac } from "@/lib/platform";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { sessionProjectName } from "@/lib/quickChats";
@@ -210,7 +210,7 @@ function flush() {
     shows: getPrefs().island, sessions, waits, workingSince, news, away: isAway, put, failed, muted,
     uncertain: (ask) => answeredTo(openAskKey(ask))?.state === "unknown",
     busy: (ask) => busyWith(answeredTo(openAskKey(ask))),
-    projectName, others: islandOthers(getDesk().things, sessions, followed, projectName),
+    projectName, others: islandOthers(getDeskThings(), sessions, followed, projectName),
     sessionTitle: conversationTitle,
   });
   const card = view.card;
@@ -306,7 +306,7 @@ function act({ card, action }: Action) {
     if (action === "overview") openAgents();
     else if (action === "newSession") openNewSession();
     else if (action !== "fold") {
-      const other = getDesk().things.find((thing) => otherRowId(thing.id) === action);
+      const other = getDeskThings().find((thing) => otherRowId(thing.id) === action);
       if (other) void import("@/lib/deskOpen").then(({ openThing }) => openThing(other));
       else if (!action.startsWith(otherRowId(""))) openTarget({ sessionId: action });
       // Settled since the list was drawn: Overview shows how things stand.
@@ -338,7 +338,7 @@ export function startIsland(isAway: () => boolean) {
   subscribeSessions(schedule);
   subscribePrefs(schedule);
   subscribeAnswers(schedule);
-  subscribeDesk(schedule);
+  subscribeDeskThings(schedule);
   for (const event of ["focus", "blur", "storage"]) window.addEventListener(event, schedule);
   schedule();
 }

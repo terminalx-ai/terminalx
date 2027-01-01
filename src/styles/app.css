@@ -830,7 +830,6 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   line-height: var(--type-prose-leading);
   font-weight: var(--type-prose-weight);
   letter-spacing: var(--type-prose-tracking);
-  text-wrap: pretty;
   overflow-wrap: anywhere;
   color: color-mix(in oklab, var(--foreground) 88%, transparent);
 }
@@ -1359,7 +1358,9 @@ body:has([role="alertdialog"]) [data-star-reminder] {
   [data-compact-navigation] [data-right-panel] > [role="separator"] {
     display: none;
   }
-  [data-compact-navigation] main:has(~ [data-side="right"]) {
+  [data-compact-navigation] main:has(~ [data-side="right"]),
+  [data-compact-navigation] [data-conversation-column]:has(~ [data-side="right"]),
+  [data-compact-navigation] [data-testid="run-piece-column"]:has(~ [data-side="right"]) {
     visibility: hidden;
   }
 }

@@ -7,7 +7,7 @@ import { SettingsLeaveBoundaryContext, useSettingsLeaveBoundary } from "@/compon
 import { bootDataPrivacy } from "@/lib/dataPrivacy";
 import { bootSelfUi } from "@/lib/selfUi";
 import { SelfUiAccess } from "@/components/computer/SelfUiAccess";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { WorktreeCopyNotices } from "@/components/ui/WorktreeCopyNotices";
 import { onOpenOrganizationSettings, onOpenSettingRow, onStatsSettingsRequest, type OrganizationSettingsRow } from "@/lib/settingsLinks";
 import { onOpenCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
@@ -324,9 +324,38 @@ export function AppShell() {
   const narrowWindow = useMediaQuery("(max-width: 759px)");
   const compactNavigation = zoom > 1 && narrowWindow;
   const [navigationShown, setNavigationShown] = useState(false);
+  const compactDrawerOpen = compactNavigation && navigationShown && !prefs.zenMode;
+  const wasCompactDrawerOpen = useRef(false);
   useEffect(() => {
     setNavigationShown(false);
   }, [compactNavigation, store.view, store.selectedSessionId, settingsOpen]);
+  useEffect(() => {
+    if (!compactDrawerOpen) {
+      if (wasCompactDrawerOpen.current) {
+        wasCompactDrawerOpen.current = false;
+        requestAnimationFrame(() => {
+          document.querySelector<HTMLElement>("[data-inset-sheet-frame] [aria-label='Show sidebar']")?.focus();
+        });
+      }
+      return;
+    }
+    wasCompactDrawerOpen.current = true;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setNavigationShown(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    const frame = requestAnimationFrame(() => {
+      const aside = document.querySelector<HTMLElement>("[data-workspace-shell] [data-side='left'] [data-sidebar]");
+      const target = aside?.querySelector<HTMLElement>("button:not(:disabled), a[href], input:not(:disabled), [tabindex]:not([tabindex='-1'])");
+      target?.focus();
+    });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      cancelAnimationFrame(frame);
+    };
+  }, [compactDrawerOpen]);
   const toggleSidebar = useCallback(() => {
     if (compactNavigation) setNavigationShown((shown) => !shown);
     else setPrefs({ sidebarOpen: !prefs.sidebarOpen });
@@ -583,11 +612,15 @@ export function AppShell() {
     showRunView(selected.id, true);
   });
 
+  const activeWorkspaceView = opening && !behind ? opening.view : store.view;
+  const homeOpen = !intro && !settingsOpen && !machineSession && !cloudKey && !botView && !selected && !behind && !cloudWorkspace && (activeWorkspaceView === "home" || activeWorkspaceView === "welcome");
+  const deskNeeded = !intro && (homeOpen || sidebarOpen || (isMac && prefs.island !== "off"));
+
   return (
     <SettingsLeaveBoundaryContext.Provider value={settingsBoundary}>
     <div data-app-shell className="flex h-full w-full flex-col bg-(--surface-shell,var(--surface-chrome))">
       <SelfUiAccess />
-      <Suspense fallback={null}><DeskKeeper /></Suspense>
+      {deskNeeded && <Suspense fallback={null}><DeskKeeper withReady={homeOpen} /></Suspense>}
       {/* All in-app notices and toasts (including update notices, merged-workspace clean-up, archive undo,
           close undo, errors, and status notices) club together into the bottom-right deck and expand upward
           on hover. Update notices come first so newer transient/urgent toasts stack in front of them; the
@@ -650,7 +683,15 @@ export function AppShell() {
               // Settings has the window's buttons in its own corner. The scrim is see-through, so these would show as a second set.
               className={cn("flex min-h-0 min-w-0 flex-1", settingsDrawn && "[&_[data-testid='window-controls']]:invisible")}
             >
-            <PanelPresence side="left" open={sidebarOpen}>
+            {compactDrawerOpen && (
+              <div
+                aria-hidden="true"
+                data-testid="compact-navigation-backdrop"
+                onClick={() => setNavigationShown(false)}
+                className="absolute inset-0 z-15 bg-black/25"
+              />
+            )}
+            <PanelPresence side="left" open={sidebarOpen} modalLabel={compactDrawerOpen ? "Navigation" : undefined}>
             {sidebarOpen && (
               <ErrorBoundary label="the sidebar">
                 <Sidebar
@@ -793,7 +834,10 @@ export function AppShell() {
         <NotificationsOffCard />
       </div>
 
-      <div className="flex shrink-0 items-center justify-end px-2 pb-1 empty:hidden">
+      <div
+        inert={compactDrawerOpen || undefined}
+        className="flex shrink-0 items-center justify-end px-2 pb-1 empty:hidden"
+      >
         {((statusBarVisible && !zenMode) || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
           <div className="min-w-0 flex-1">
             <ErrorBoundary label="the status bar" fallback={null}>

@@ -51,7 +51,7 @@ function Facts({ facts }: { facts: readonly Fact[] }) {
  * request panel, passes the same gate and is the same command; where the panel would ask more than this row can show,
  * a stack or a merge queue, the row leads there instead.
  */
-export function ReadyRow({ thing, goneAt = null, closing = false, context, further = false, onMerged }: {
+export function ReadyRow({ thing, goneAt = null, closing = false, context, further = false, onMerged, onSetAside }: {
   thing: ReadyThing;
   /** It is no longer finished work that waits: somebody dealt with it. */
   goneAt?: number | null;
@@ -61,6 +61,8 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   further?: boolean;
   /** Which pull request was merged from here. `late`: found out afterwards, with nobody at the row. */
   onMerged?: (number: number, late: boolean) => void;
+  /** This row was set aside from here, so keep its settled text under the pointer and advance keyboard focus. */
+  onSetAside?: () => void;
 }) {
   const { session, view } = thing;
   const prefs = usePrefs();
@@ -75,6 +77,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   const { row, pr, stacked, stackUnread, proof, recorded, empty, fresh, merged, error, again, current } = useReadyWork(local && known !== null ? local : null, { seen, further, asking });
   const [proving, setProving] = useState(false);
   const [working, setWorking] = useState(false);
+  const [asideDone, setAsideDone] = useState(false);
   const [done, setDone] = useState<{ ok: boolean; text: string } | null>(null);
   const busy = useRef(false);
   /** The merge that was said to have failed, and what was ticked with it. */
@@ -191,7 +194,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-3.5">
             <span aria-hidden className="flex h-4 w-4 shrink-0 items-center justify-center">{harness && <AgentMark id={harness} decorative className="size-4" />}</span>
             <span className="min-w-0 flex-1 truncate text-body font-medium text-muted-foreground">{name}</span>
-            <p role="status" className="flex items-center gap-1.5 text-support text-muted-foreground [overflow-wrap:anywhere]">{done?.ok && <span className="shrink-0 text-success"><DrawnTick /></span>}{done?.ok ? done.text : "No longer waiting"}</p>
+            <p role="status" className="flex items-center gap-1.5 text-support text-muted-foreground [overflow-wrap:anywhere]">{done?.ok && <span className="shrink-0 text-success"><DrawnTick /></span>}{done?.ok ? done.text : asideDone ? "Set aside until tomorrow" : "No longer ready to review"}</p>
             <Button size="sm" variant="ghost" aria-label={`Open ${name}`} onClick={review}>Open</Button>
           </div>
         </div>
@@ -219,7 +222,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             {/* Beside what brings the work forward it only comes when somebody is at the row. Its place is kept. */}
             {later && <WithTooltip label="Set aside until tomorrow"><Button size="icon-sm" variant="ghost" aria-label={`Set ${name} aside until tomorrow`} className="opacity-0 transition-opacity duration-[90ms] group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100"
-              onClick={() => void setAsideWithUndo([local.id], tomorrowMorning(Date.now())).catch((cause: unknown) => showError(`Couldn’t set “${name}” aside`, cause))}><Moon aria-hidden /></Button></WithTooltip>}
+              onClick={() => void setAsideWithUndo([local.id], tomorrowMorning(Date.now())).then(() => { setAsideDone(true); onSetAside?.(); }, (cause: unknown) => showError(`Couldn’t set “${name}” aside`, cause))}><Moon aria-hidden /></Button></WithTooltip>}
             {provable && <Button size="sm" variant={proveFirst ? "secondary" : "ghost"} aria-expanded={proving} aria-label={`${proof.state === "none" ? "Prove it" : "Prove again"}: ${name}`} onClick={() => setProving(!proving)}>{proof.state === "none" ? "Prove it" : "Prove again"}</Button>}
             <Button size="sm" variant={offered || asking ? "ghost" : "secondary"} aria-label={`Review ${name}`} onClick={review}>Review</Button>
             {local && pr && (offered || asking || working) && (

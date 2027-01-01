@@ -319,7 +319,7 @@ export function Blank({ icon: Glyph, title, children, action, secondary, classNa
   return (
     <div {...props} role="status" className={cn("flex flex-col items-center px-6 py-14 text-center", className)}>
       {Glyph && <Glyph aria-hidden className="mb-4 size-6 text-faint" />}
-      <p className="text-base font-medium text-foreground">{title}</p>
+      <p className="text-heading font-medium text-foreground">{title}</p>
       {children && <div className="mt-1 max-w-[46ch] text-body text-muted-foreground">{children}</div>}
       {(action || secondary) && <div className="mt-5 flex flex-wrap justify-center gap-2">{action}{secondary}</div>}
     </div>

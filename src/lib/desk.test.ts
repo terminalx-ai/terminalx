@@ -145,6 +145,27 @@ describe("finished work on the front desk", () => {
     ] });
     expect(ready.map((entry) => entry.id)).toEqual(["merge", "unread"]);
   });
+
+  it("skips finished-work classification when withReady is false", () => {
+    const { things, ready } = buildDesk({ ...nothing, withReady: false, sessions: [chat("asks", "waiting"), chat("done", "completed", 1)] });
+    expect(things.map((thing) => thing.id)).toEqual(["asks"]);
+    expect(ready).toEqual([]);
+  });
+
+  it("notifies desk-things subscribers only when the waiting queue itself changes", async () => {
+    const { getDesk, publishDesk, subscribeDeskThings } = await import("./deskState");
+    const heard = vi.fn();
+    const stop = subscribeDeskThings(heard);
+    const base = getDesk();
+    const ask = { id: "s1", source: "chat", kind: "allow", holds: 1, since: 100, about: ["session:s1"] } as never;
+    publishDesk({ ...base, things: [ask], ready: [], working: 0 });
+    expect(heard).toHaveBeenCalledTimes(1);
+    // Changing `ready` or `working` while `things` stays structurally identical must not wake `things` subscribers.
+    publishDesk({ ...base, things: [{ ...(ask as object) } as never], ready: [{ id: "r1", session: null, view: null, at: 1 }], working: 3 });
+    expect(heard).toHaveBeenCalledTimes(1);
+    publishDesk(null);
+    stop();
+  });
 });
 
 describe("what the front desk could look at", () => {

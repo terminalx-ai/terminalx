@@ -62,7 +62,10 @@ export function asideFamilies<S extends AsideSession & { id: string }>(sessions:
   const children = new Map<string, S[]>();
   for (const session of sessions) {
     const parent = parentOf(session);
-    if (parent && !session.archived) children.set(parent, [...(children.get(parent) ?? []), session]);
+    if (!parent || session.archived) continue;
+    const list = children.get(parent);
+    if (list) list.push(session);
+    else children.set(parent, [session]);
   }
   return marked.map((lead) => {
     const members = new Set([lead]);

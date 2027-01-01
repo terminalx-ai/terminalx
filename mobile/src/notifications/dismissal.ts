@@ -265,8 +265,17 @@ export async function dismissAnsweredNotice({ hostId, sessionId, tabId, requestI
   const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
   for (const { request } of presented) {
     const data = readNativeNotificationData(request);
-    if (!hostId || readNotificationString(data, "hostId") !== hostId || readNotificationString(data, "tabId") !== tabId) continue;
-    if (readNotificationString(data, "sessionId") !== sessionId || readNotificationString(data, "requestId") !== requestId) continue;
+    if (!hostId || !hostIdsOverlap([hostId], readNotificationHostIds(data))) continue;
+    if (sessionId === "") {
+      // Bot question answers are keyed by `{ sessionId: "", tabId: botId, requestId: JSON.stringify([number, question]) }`.
+      const botId = readNotificationString(data, "botId");
+      const question = readNotificationString(data, "question");
+      const number = data?.number;
+      if (botId !== tabId || question === null || !Number.isSafeInteger(number) || JSON.stringify([number, question]) !== requestId) continue;
+    } else {
+      if (readNotificationTabId(data) !== tabId) continue;
+      if (readNotificationString(data, "sessionId") !== sessionId || readNotificationString(data, "requestId") !== requestId) continue;
+    }
     await Notifications.dismissNotificationAsync(request.identifier).catch(() => undefined);
   }
 }

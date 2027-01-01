@@ -575,9 +575,9 @@ function NeedsYouTopBar({
     const key = `item-${item.number}`;
     return (
       <div key={key} className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="line-clamp-2 min-w-0 flex-1 basis-40 text-body text-foreground" title={`#${item.number} ${item.title}`}>{question?.text ?? item.title}</span>
+        <span data-bot-question-text className="line-clamp-2 min-w-0 flex-1 basis-40 text-body text-foreground" title={`#${item.number} ${item.title}`}>{question?.text ?? item.title}</span>
         {question && <span className="shrink-0 text-support text-faint">{waited(question.asked)}</span>}
-        {recLabel && rec != null && <QuickAnswer bot={bot} item={item} index={rec} label={recLabel} lead={isLead} />}
+        {recLabel && rec != null && <QuickAnswer bot={bot} item={item} index={rec} label={recLabel} lead={isLead} onInspectItem={onInspectItem} />}
         <Button size="xs" variant="ghost" onClick={() => onInspectItem(item.number)} aria-label={`Open #${item.number} ${item.title}`} data-testid="bot-needs-you-inspect">Open</Button>
       </div>
     );
@@ -770,14 +770,36 @@ function InspectorDrawerDialog({
   );
 }
 
-function QuickAnswer({ bot, item, index, label, lead }: { bot: Bot; item: Extract<NeedsYouEntry, { kind: "item" }>["item"]; index: number; label: string; lead: boolean }) {
-  const { busy, error, sendReply } = useItemAnswer(bot, item);
+function QuickAnswer({ bot, item, index, label, lead, onInspectItem }: { bot: Bot; item: Extract<NeedsYouEntry, { kind: "item" }>["item"]; index: number; label: string; lead: boolean; onInspectItem: (number: number) => void }) {
+  const { busy, blocked, error, sendReply } = useItemAnswer(bot, item);
+  const labelRef = useRef<HTMLSpanElement | null>(null);
   return (
     <>
-      <Button size="xs" variant={lead ? "accent" : "secondary"} disabled={busy} onClick={() => void sendReply({ answer: index })} data-testid="bot-needs-you-quick-answer">
-        <span className="max-w-44 truncate">{label}</span>
+      <Button
+        size="xs"
+        variant={lead ? "accent" : "secondary"}
+        busy={busy}
+        disabled={busy || blocked}
+        onClick={(event) => {
+          // Never submit a blind one-click answer when the question or option label was visually truncated.
+          const row = event.currentTarget.parentElement;
+          const questionEl = row?.querySelector<HTMLElement>("[data-bot-question-text]");
+          const labelEl = labelRef.current;
+          const truncated = Boolean(
+            (questionEl && questionEl.scrollHeight > questionEl.clientHeight + 1)
+            || (labelEl && labelEl.scrollWidth > labelEl.clientWidth + 1),
+          );
+          if (truncated) {
+            onInspectItem(item.number);
+            return;
+          }
+          void sendReply({ answer: index });
+        }}
+        data-testid="bot-needs-you-quick-answer"
+      >
+        <span ref={labelRef} className="max-w-44 truncate">{label}</span>
       </Button>
-      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
+      {error && <p role="alert" className="w-full text-body text-destructive">{error}</p>}
     </>
   );
 }

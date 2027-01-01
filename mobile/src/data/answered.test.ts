@@ -48,3 +48,12 @@ it("keeps answers local to a computer and lets the same tab ask again in a later
   expect(answeredInLog(first, 19)).toBe(false);
   expect(await answerOnce(first, async () => ({ answered: true }))).toEqual({ answered: true });
 });
+
+it("lets answerOnce send a reused requestId when the transcript seq advanced after a restart", async () => {
+  const calls: number[] = [];
+  const first = { ...request, hostId: "one", seq: 7 };
+  expect(await answerOnce(first, async () => { calls.push(1); return { answered: true }; })).toEqual({ answered: true });
+  expect(await answerOnce({ ...first, seq: 7 }, async () => { calls.push(2); return { answered: true }; })).toEqual({ answered: false, message: "You already answered this." });
+  expect(await answerOnce({ ...first, seq: 12 }, async () => { calls.push(3); return { answered: true }; })).toEqual({ answered: true });
+  expect(calls).toEqual([1, 3]);
+});

@@ -654,9 +654,11 @@ export function TabView({
     }
   }, [live]);
   const projected = view.transcript(live);
-  const transcript = useMemo(() => log.permissionResponses?.size
+  const transcript = useMemo(() => log.permissionResponses?.size && projected.pendingAsks.length
     ? { ...projected, pendingAsks: projected.pendingAsks.filter(ask => log.permissionResponses?.get(ask.requestId) !== "answered") }
     : projected, [projected, log.permissionResponses]);
+  const pendingAsksRef = useRef(transcript.pendingAsks);
+  pendingAsksRef.current = transcript.pendingAsks;
   // The live terminal can need an answer even while the chat's selection is
   // historical. Hidden tabs and history shown in the chat do not hold notices.
   useNoticeDeferral(active && (terminalMode || !readOnly) && (!!recovery || tab.status === "waiting"));
@@ -1763,12 +1765,14 @@ export function TabView({
     ): Promise<PermissionAnswerOutcome | void> => {
       setPermissionNotice(null);
       try {
-        const option = transcript.pendingAsks.find((ask) => ask.requestId === requestId)?.options?.find((o) => o.id === optionId);
+        const option = pendingAsksRef.current.find((ask) => ask.requestId === requestId)?.options?.find((o) => o.id === optionId);
         const id = option?.kind === "allow_once" ? "allow" : option?.kind === "deny" ? "deny" : optionId;
         const key = answerTab.prefix + requestId;
         const outcome = await giveAnswer(key, { id, label: option?.label ?? "Answered" },
-          () => respondPermissionOnce(backend.logSessionId, tab.id, requestId,
-            () => backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId)),
+          () => local
+            ? respondPermissionOnce(backend.logSessionId, tab.id, requestId,
+              () => backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId))
+            : backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId).then(() => "sent" as const),
           answerTab.queuedPermissions && answeredTo(key)?.state === "sent");
         if (outcome === "already_answered") {
           setPermissionNotice("This request was already answered or is no longer open.");
@@ -1783,7 +1787,7 @@ export function TabView({
         }
       }
     },
-    [backend, local, tab.id, transcript.pendingAsks, answerTab],
+    [backend, local, tab.id, answerTab],
   );
   answerPermissionRef.current = answerPermission;
 
@@ -1792,7 +1796,7 @@ export function TabView({
       setAnswering(true);
       try {
         // Never keep typed answers (which can include secrets) in the window's answer history.
-        const question = transcript.pendingAsks.find((ask) => ask.requestId === requestId)?.questions?.[0];
+        const question = pendingAsksRef.current.find((ask) => ask.requestId === requestId)?.questions?.[0];
         const index = question?.options.findIndex((option) => option.label === answers[question.question]) ?? -1;
         await giveAnswer(requestKey(backend.key, tab.id, requestId), { id: index < 0 ? "reply" : String(index), label: "Answered" }, async () => {
           await backend.answerQuestions(tab.id, requestId, answers);
@@ -1805,7 +1809,7 @@ export function TabView({
         setAnswering(false);
       }
     },
-    [backend, local, tab.id, transcript.pendingAsks],
+    [backend, local, tab.id],
   );
 
   // A question the CLI drew in its own terminal (PRO-460): only the runtime's own refusals are said as they are.

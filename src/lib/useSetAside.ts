@@ -11,7 +11,7 @@ const NONE: ReadonlySet<string> = new Set();
 const LOOK_AGAIN_MS = 10 * 60_000;
 
 /** The time, renewed when the next of `times` has come and when the window is looked at again. */
-function useNowAt(times: readonly number[]): number {
+export function useNowAt(times: readonly number[]): number {
   const [now, setNow] = useState(() => Date.now());
   const next = times.reduce((first, time) => (time > now && time < first ? time : first), Infinity);
   useEffect(() => {

@@ -50,17 +50,30 @@ export function ComputerPanel({ active, context }: { active: boolean; context?: 
   const choosing = useExperimentalSettings()?.localVmTasks === true;
   return (
     <div className="flex h-full flex-col" data-testid="panel-computer">
-      <div role="radiogroup" aria-label="Computer" className="flex h-[37px] shrink-0 items-stretch gap-1 px-2 text-body">
+      <div
+        role="radiogroup"
+        aria-label="Computer"
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          const next: Place = place === "local" ? "cloud" : "local";
+          setPlace(next);
+          event.currentTarget.querySelector<HTMLButtonElement>(`[data-computer-place="${next}"]`)?.focus();
+        }}
+        className="flex h-[37px] shrink-0 items-stretch gap-1 px-2 text-body"
+      >
         {(["local", "cloud"] as const).map((id) => (
           <button
             key={id}
             type="button"
             role="radio"
+            data-computer-place={id}
             aria-checked={place === id}
+            tabIndex={place === id ? 0 : -1}
             onClick={() => setPlace(id)}
             // The same height and underline as the chat's tab row, so the two lines meet.
             className={cn(
-              "relative flex items-center px-2 transition-colors",
+              "relative flex items-center rounded-sm px-2 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
               place === id ? "text-foreground after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-foreground" : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -317,7 +330,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
           />
           {control && <div className="pointer-events-none absolute inset-0 rounded-lg ring-2 ring-inset ring-ring/70" aria-hidden />}
           {view !== "connected" && (
-            <div className="absolute inset-0 flex items-center justify-center gap-2 text-support text-muted-foreground">
+            <div role={view === "connecting" ? "status" : undefined} className="absolute inset-0 flex items-center justify-center gap-2 text-support text-muted-foreground">
               {view === "connecting" ? (
                 <>
                   <ProcessingMark tone="current" decorative className="size-3.5" /> Connecting…
@@ -349,7 +362,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
           {quality === "sharp" ? "Sharp" : quality === "low" ? "Low" : "Balanced"}
         </Button>
         {control && (
-          <Button size="xs" variant="ghost" disabled={view !== "connected"} title="Paste clipboard into local VM" onClick={() => void pasteToLocalVm()}>
+          <Button size="xs" variant="ghost" disabled={view !== "connected"} aria-label="Paste clipboard into local VM" title="Paste clipboard into local VM" onClick={() => void pasteToLocalVm()}>
             <Clipboard className="size-3" aria-hidden />
           </Button>
         )}

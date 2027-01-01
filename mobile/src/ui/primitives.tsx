@@ -99,7 +99,7 @@ const styles = StyleSheet.create({
   emptyMark: { marginBottom: 6 },
   emptyAction: { marginTop: 14, alignSelf: "stretch", alignItems: "center", gap: 8 },
   emptyTitle: { fontSize: 17, fontWeight: "600", textAlign: "center" },
-  emptyDetail: { ...typography.support, textAlign: "center" },
+  emptyDetail: { ...typography.body, textAlign: "center" },
   sectionTitle: { ...typography.body, fontWeight: "600", marginLeft: 4, marginTop: 12 },
 });
 

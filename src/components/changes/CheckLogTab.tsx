@@ -309,7 +309,12 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
         : !log.text ? <p className="p-3 text-support text-muted-foreground">{isCloud ? "Full run logs for cloud VMs open on GitHub." : "GitHub has no log output for this check. Open it on GitHub for details."}</p>
         : <>
           {log.truncated && <p className="px-3 pt-2 text-support text-muted-foreground">Showing the last 256 KB. Open on GitHub for the whole log.</p>}
-          <pre tabIndex={0} aria-label="Check log" className="min-w-fit p-3 font-mono text-dense leading-[1.4] whitespace-pre text-foreground select-text">
+          <pre
+            tabIndex={0}
+            aria-label="Check log"
+            style={virtual ? { lineHeight: `${CHECK_LOG_ROW_HEIGHT}px` } : undefined}
+            className="min-w-fit p-3 font-mono text-dense leading-[1.4] whitespace-pre text-foreground select-text"
+          >
             {topSpacerHeight > 0 && <div aria-hidden="true" style={{ height: topSpacerHeight }} />}
             {Array.from({ length: end - start }, (_, offset) => {
               const index = start + offset;
@@ -375,7 +380,7 @@ const LogLineRow = memo(function LogLineRow({
     <div
       data-line={index}
       style={fixedHeight ? { height: CHECK_LOG_ROW_HEIGHT } : undefined}
-      className={cn(active && "bg-warning/15")}
+      className={cn(fixedHeight && "overflow-hidden", active && "bg-warning/15")}
     >
       <span style={marker}>
         {spans.map((span, i) => (

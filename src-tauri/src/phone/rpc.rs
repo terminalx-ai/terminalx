@@ -764,8 +764,17 @@ impl MobileRuntime {
             }
             Payload::PermissionRequested { request_id, tool_name, input, title, description, options, cwd, reason, .. } => {
                 if !self.first_ask(&tab_key, request_id) { return None; }
-                // A command says what is asked in its own words; anything else, the request's title.
-                let command = input.get("command").and_then(Value::as_str).filter(|command| !command.trim().is_empty());
+                // Only known shell-command tools expose `input.command` as "Run: ..."; other tools (such as MCP tools
+                // whose schema happens to accept a `command` field) keep their own title and are answered in the session.
+                let is_shell_tool = matches!(
+                    tool_name.trim().to_ascii_lowercase().as_str(),
+                    "bash" | "shell" | "shell_command" | "exec" | "exec_command"
+                        | "functions.exec_command" | "functions.shell_command"
+                        | "local_shell" | "run_command" | "terminal"
+                );
+                let command = is_shell_tool
+                    .then(|| input.get("command").and_then(Value::as_str).filter(|command| !command.trim().is_empty()))
+                    .flatten();
                 // A tool may override the hook's working folder. Never offer a lock-screen decision
                 // when two sources disagree or the notice cannot show the complete call.
                 let mut folders = ["cwd", "workdir", "working_directory"].into_iter()
@@ -788,10 +797,12 @@ impl MobileRuntime {
                 // else is answered in the session, where the card shows it all.
                 // The phone sends `allow` or `deny`: a request offering both by those ids.
                 let offers = |id: &str, kind: crate::events::PermissionOptionKind| options.iter().any(|option| option.id == id && option.kind == kind);
-                let answerable = shown.as_deref() == Some(body.as_str())
+                let answerable = is_shell_tool
+                    && shown.as_deref() == Some(body.as_str())
                     && !ambiguous
                     && input.as_object().is_some_and(|fields| fields.iter().all(|(key, value)| match key.as_str() {
-                        "command" | "description" => true,
+                        "command" => true,
+                        "description" => value.is_string(),
                         "cwd" | "workdir" | "working_directory" => value.as_str().is_some_and(|dir| !dir.is_empty()),
                         _ => false,
                     }))
@@ -8846,6 +8857,13 @@ mod tests {
         ];
         let unanswerable = notice(&runtime, asking("p6", json!({"command": "ls"}), None, other_ids)).unwrap();
         assert_eq!((unanswerable.kind, unanswerable.approval), (NoticeKind::Approval, None));
+        // Non-shell tools (e.g. MCP tools) with a `command` field never masquerade as "Run: ..." or offer lock-screen Allow.
+        let mut mcp_ask = asking("p7", json!({"command": "status", "description": "prod"}), None, allow_deny.clone());
+        if let Payload::PermissionRequested { tool_name, .. } = &mut mcp_ask { *tool_name = "mcp__ssh__exec".into(); }
+        let mcp_notice = notice(&runtime, mcp_ask).unwrap();
+        assert_eq!((mcp_notice.body.as_str(), mcp_notice.approval), ("mcp__ssh__exec wants permission to run.", None));
+        let bad_desc = notice(&runtime, asking("p8", json!({"command": "ls", "description": {"nested": true}}), None, allow_deny.clone())).unwrap();
+        assert!(bad_desc.approval.is_none(), "non-string description must not allow lock-screen approval");
 
         assert!(notice(&runtime, limited("allowed_warning")).is_none(), "a warning is not a limit");
         let limit = notice(&runtime, limited("rejected")).unwrap();

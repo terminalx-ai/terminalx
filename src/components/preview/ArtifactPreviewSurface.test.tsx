@@ -32,6 +32,8 @@ describe("ArtifactPreviewSurface", () => {
     expect(frame()).toBe(url);
     rerender(<ArtifactPreviewSurface url="artifact://demo-app/notes <v2>.html?x=a%26b&y=1#two words" />);
     expect(frame()).toBe("artifact://demo-app/notes%20%3Cv2%3E.html?x=a%26b&y=1#two%20words");
+    rerender(<ArtifactPreviewSurface url="artifact://demo-app/100%.html" />);
+    expect(frame()).toBe("artifact://demo-app/100%25.html");
     rerender(<ArtifactPreviewSurface url="artifact://missing id/index.html" />);
     expect(screen.queryByTestId("artifact-preview-frame")).toBeNull();
   });

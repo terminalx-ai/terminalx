@@ -41,7 +41,6 @@ import {
 } from "@mobile/state/unified-dashboard";
 import type { HostPoolSnapshot } from "@mobile/transport/host-pool";
 import type { DeskThing, ReadyThing } from "@mobile/data/desk";
-import { useNow } from "@mobile/state/bots";
 import { usePhoneDesk, type DeskForeground } from "@mobile/state/desk";
 import { SETTLED_FOR_MS } from "@mobile/components/desk/desk-rows";
 import { FrontDesk, READY_SHOWN, upTo } from "@mobile/components/desk/FrontDesk";
@@ -361,8 +360,31 @@ function SessionsScreen() {
   const [menuOpen, setMenuOpen] = useState(false);
   // Words typed in the search: results stay by project, pinned ones among them with their pin.
   const querying = query.trim().length > 0;
-  // A set-aside session comes back at its time, also while nothing else changes in the list.
-  const now = useNow();
+  // Wake only at the soonest upcoming set-aside deadline instead of polling every 30s forever.
+  const [asideClock, setAsideClock] = useState(() => Date.now());
+  const nextAsideAt = useMemo(() => {
+    let next = Infinity;
+    const scan = (list: readonly SessionSummary[]) => {
+      for (const session of list) {
+        const until = session.setAside?.until ? Date.parse(session.setAside.until) : NaN;
+        if (!Number.isNaN(until) && until > asideClock && until < next) next = until;
+      }
+    };
+    scan(allSessions);
+    for (const host of Object.values(poolSnapshot.hosts)) scan(host.sessions);
+    return next;
+  }, [allSessions, poolSnapshot.hosts, asideClock]);
+  useEffect(() => {
+    if (!Number.isFinite(nextAsideAt)) return;
+    const tick = () => setAsideClock(Date.now());
+    const timer = setTimeout(tick, Math.min(Math.max(0, nextAsideAt - Date.now()), 10 * 60_000));
+    const sub = AppState.addEventListener("change", (state) => { if (state === "active") tick(); });
+    return () => {
+      clearTimeout(timer);
+      sub.remove();
+    };
+  }, [nextAsideAt]);
+  const now = asideClock;
   const asideNow = useMemo(() => [...sessionsAside(allSessions, now)].sort().join(" "), [allSessions, now]);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `asideNow` says that the rows would be read differently by now
   const rows = useMemo(() => chatRows(allSessions, query), [allSessions, asideNow, query]);

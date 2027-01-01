@@ -122,7 +122,9 @@ export function intentOf(actionIdentifier: string, data: Record<string, unknown>
     if (!hostId || !actionIdentifier.startsWith(BOT_ANSWER) || typeof data.question !== "string") return open;
     const index = Number(actionIdentifier.slice(BOT_ANSWER.length));
     const answers = Array.isArray(data.answers) ? data.answers : [];
-    if (!Number.isInteger(index) || index < 0 || index >= answers.length) return open;
+    const label = answers[index];
+    if (!Number.isInteger(index) || index < 0 || index >= answers.length || typeof label !== "string") return open;
+    if (!(body && questionReads(body, [label]))) return open;
     return { type: "botAnswer", hostId, question: data.question, answer: index, ...where };
   }
   if (!sessionId || !tabId) {
@@ -140,7 +142,7 @@ export function intentOf(actionIdentifier: string, data: Record<string, unknown>
     const index = Number(actionIdentifier.slice(OPTION.length));
     const options = Array.isArray(data.options) ? data.options as unknown[] : [];
     const label = (options[index] as { label?: unknown } | undefined)?.label;
-    if (Number.isInteger(index) && typeof label === "string") return { type: "question", hostId, sessionId, tabId, requestId, answers: { [body]: label } };
+    if (Number.isInteger(index) && typeof label === "string" && questionReads(body, [label])) return { type: "question", hostId, sessionId, tabId, requestId, answers: { [body]: label } };
   }
   return open;
 }

@@ -291,7 +291,7 @@ const styles = StyleSheet.create({
   signedOutBody: { flex: 1, justifyContent: "center", gap: 12, paddingVertical: 24 },
   signedOutText: { gap: 6 },
   signedOutTitle: { fontSize: 17, fontWeight: "600", textAlign: "center" },
-  signedOutDetail: { ...typography.support, textAlign: "center" },
+  signedOutDetail: { ...typography.body, textAlign: "center" },
   screen: { flex: 1 },
   content: { paddingHorizontal: 16, paddingTop: 6 },
   sectionHeader: { marginTop: 18, marginBottom: 8, paddingHorizontal: 4, gap: 3 },

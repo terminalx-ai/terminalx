@@ -118,3 +118,22 @@ it("checks the stack before merging even if the pull request alone was just refr
   expect(mocks.stack).toHaveBeenCalledTimes(2);
   expect(result.current.current()).toBe(true);
 });
+
+it("does not mark an older snapshot current when a background refresh is cancelled before committing", async () => {
+  const pr = { number: 7, state: "OPEN", head: "coupons", headSha: "abc", url: "https://github.com/acme/shop/pull/7", checks: [] };
+  mocks.prs.mockResolvedValue({ rows: [{ current: true, pr }], error: null });
+  const { result, rerender } = renderHook(({ asking }) => useReadyWork(session, { asking }), { initialProps: { asking: false } });
+  await pass(1);
+  expect(result.current.stacked).toBe(false);
+  // Second poll returns a stacked PR, but pauses while fetching proof runs.
+  mocks.stack.mockResolvedValue({ items: [{ state: "OPEN" }, { state: "OPEN" }] } as never);
+  let resolveRuns: (rows: object[]) => void = () => {};
+  mocks.runs.mockImplementationOnce(() => new Promise((resolve) => { resolveRuns = resolve; }));
+  await pass(60);
+  // User opens the merge dialog before the background read commits.
+  await act(async () => { rerender({ asking: true }); });
+  await act(async () => { resolveRuns([]); });
+  await pass(1);
+  expect(result.current.stacked).toBe(true);
+  expect(result.current.current()).toBe(true);
+});

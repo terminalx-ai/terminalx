@@ -129,7 +129,6 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
           if (asking) setWork((before) => (before.fresh ? { ...before, fresh: false } : before));
           github = await askGithub(source);
           if (!live) return;
-          asked.current = github;
         }
         const { rows, error, stacked, stackUnread } = github;
         const row = openPr(rows, branch);
@@ -139,9 +138,11 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
         const proof = proofOf(runs ?? [], pr?.headSha);
         // Only a proof that is said to have passed or failed is asked what it did, and for its recording.
         const record = proof.state === "passed" || proof.state === "failed" ? await verifyPr.status(proof.run.runId).catch(() => null) : null;
-        const recorded = record?.walkthrough?.mode === "video" && !!record.walkthrough.videoPath;
         const empty = proof.state === "passed" && !provesSomething(proof.run, record?.request?.checklist);
+        const recorded = record?.walkthrough?.mode === "video" && !!record.walkthrough.videoPath;
         if (!live) return;
+        // Commit `asked` only with the state that renders it, so an aborted read cannot mark an older snapshot current.
+        asked.current = github;
         readAt.current = Date.now();
         soon.current = proof.state === "running";
         const failed = error ?? rows.find((candidate) => candidate.error)?.error ?? (runs ? null : "The record of proofs could not be read.");

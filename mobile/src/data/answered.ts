@@ -3,7 +3,7 @@
  * notification's button. A request takes one answer. What was answered in one place is gone from the others at once,
  * and a second press sends nothing. Another device can still be first: then the computer refuses this answer itself.
  */
-export interface AnsweredRequest { hostId?: string; sessionId: string; tabId: string; requestId: string }
+export interface AnsweredRequest { hostId?: string; sessionId: string; tabId: string; requestId: string; seq?: number }
 export type AnswerResult = { answered: true } | { answered: false; message: string };
 
 /**
@@ -24,16 +24,19 @@ const listeners = new Set<(request: AnsweredRequest) => void>();
 const keyOf = ({ hostId, sessionId, tabId, requestId }: AnsweredRequest) => JSON.stringify([hostId, sessionId, tabId, requestId]);
 
 export function wasAnswered(request: AnsweredRequest, now = Date.now()): boolean {
-  const entry = answered.get(keyOf(request));
-  return !!entry && now - entry.at < REMEMBERED_FOR_MS;
+  const key = keyOf(request);
+  const entry = answered.get(key);
+  if (!entry) return false;
+  if (request.seq !== undefined && entry.seq !== undefined && request.seq > entry.seq) {
+    answered.delete(key);
+    return false;
+  }
+  return now - entry.at < REMEMBERED_FOR_MS;
 }
 
 /** A later transcript entry is a new question even when an agent has restarted its numbering. */
 export function answeredInLog(request: AnsweredRequest, seq: number): boolean {
-  const key = keyOf(request);
-  const entry = answered.get(key);
-  if (entry?.seq !== undefined && seq > entry.seq) answered.delete(key);
-  return wasAnswered(request);
+  return wasAnswered({ ...request, seq });
 }
 
 /** Hears of each answer that arrived. */
@@ -43,15 +46,16 @@ export function onAnswered(listener: (request: AnsweredRequest) => void): () => 
 }
 
 /** Keeps in mind that a request was answered, and tells the places that show it. */
-export function noteAnswered(request: AnsweredRequest, seq?: number): void {
-  const entry = answered.get(keyOf(request));
-  if (entry && wasAnswered(request)) {
+export function noteAnswered(request: AnsweredRequest, seq = request.seq): void {
+  const key = keyOf(request);
+  const entry = answered.get(key);
+  if (entry && wasAnswered({ ...request, seq })) {
     entry.seq ??= seq;
     return;
   }
   const now = Date.now();
   for (const [old, { at }] of answered) if (now - at >= REMEMBERED_FOR_MS) answered.delete(old);
-  answered.set(keyOf(request), { at: now, seq });
+  answered.set(key, { at: now, seq });
   for (const listener of [...listeners]) listener(request);
 }
 
@@ -64,7 +68,7 @@ export async function answerOnce(request: AnsweredRequest, send: () => Promise<A
   try {
     for (const changed of changes) changed();
     const result = await send();
-    if (result.answered) noteAnswered(request);
+    if (result.answered) noteAnswered(request, request.seq);
     return result;
   } finally {
     underWay.delete(key);

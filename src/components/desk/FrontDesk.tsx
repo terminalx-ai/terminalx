@@ -4,15 +4,15 @@ import { deskReady } from "@terminalx/portable/desk";
 import type { OverviewSession } from "@/components/dashboard/sessionFacts";
 import { Button } from "@/components/ui/button";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
-import { useAccount } from "@/lib/account";
+import { refreshAccount, useAccount } from "@/lib/account";
 import { refreshNeedsYou } from "@/lib/botItems";
 import { refreshCloudCatalog } from "@/lib/cloudCatalog";
 import { isCloudDashboardSession } from "@/lib/cloudDashboard";
 import { cn } from "@/lib/cn";
 import { openPrOf, type ReadyThing } from "@/lib/desk";
-import { useDesk } from "@/lib/deskState";
+import { retryDesk, useDesk } from "@/lib/deskState";
 import { readPipelinesAgain } from "@/lib/issuePipeline";
-import { reconnectMachine, useMachineConnections } from "@/lib/machineConnections";
+import { reconnectMachine, refreshPairedMachines, useMachineConnections } from "@/lib/machineConnections";
 import { lazyView } from "@/lib/lazyView";
 import { isMachineDashboardSession } from "@/lib/machineDashboard";
 import { readRunsAgain } from "@/lib/orchestration";
@@ -75,8 +75,10 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
   const queue = useDeskRows(things);
   /** Which pull request of each was merged here: a later one of the same chat is work to look at again. */
   const [merged, setMerged] = useState<ReadonlyMap<string, number>>(() => new Map());
-  // Finished work also leaves when its facts are read at last. Only a merge from here has something to say.
-  const work = useDeskRows(ready, (id) => merged.has(id));
+  /** Finished rows set aside from here keep their place under the pointer until the pointer leaves. */
+  const [asideIds, setAsideIds] = useState<ReadonlySet<string>>(() => new Set());
+  // Finished work also leaves when its facts are read at last. Only a merge or set-aside from here has something to say.
+  const work = useDeskRows(ready, (id) => merged.has(id) || asideIds.has(id));
   const [waitingShown, setWaitingShown] = useState(WAITING_SHOWN);
   const [readyShown, setReadyShown] = useState(READY_SHOWN);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
@@ -170,14 +172,14 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
     };
     field.addEventListener("keydown", up);
     return () => field.removeEventListener("keydown", up);
-  });
+  }, [box]);
 
   useEffect(() => {
     const row = firstNew.current && page.current?.querySelector<HTMLElement>(firstNew.current);
     if (!row) return;
     firstNew.current = null;
     goTo(row.querySelector<HTMLElement>("[data-desk-open]"));
-  });
+  }, [shown.length, finished.length, unfolded]);
 
   // Whether more lies below the lower edge, and whether the finished work is among it.
   const readyPart = useRef<HTMLElement>(null);
@@ -191,7 +193,7 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
     const out = !!part && root.clientHeight > 0 && (part.offsetTop + 40 > edge);
     setBelow((before) => (before.more === more && before.ready === out ? before : { more, ready: out }));
   }, []);
-  useEffect(look);
+  useEffect(look, [look, shown.length, finished.length, rows.length, work.rows.length]);
   useEffect(() => {
     if (typeof ResizeObserver === "undefined" || !page.current) return;
     const observer = new ResizeObserver(look);
@@ -201,10 +203,13 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
   }, [look]);
 
   const lookAgain = () => {
+    retryDesk();
     readRunsAgain();
     readPipelinesAgain();
     refreshNeedsYou();
     void refreshCloudCatalog().catch(() => {});
+    if (unread.includes("your account")) void refreshAccount().catch(() => {});
+    if (unread.includes("the list of machines")) void refreshPairedMachines().catch(() => {});
     for (const machine of machines) if (unread.includes(machine.name)) void reconnectMachine(machine.machineId).catch(() => {});
   };
 
@@ -269,7 +274,9 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
             <section ref={readyPart} aria-label="Ready to review" data-testid="desk-ready" className="mb-8">
               <h2 className="mb-1 text-body font-medium text-foreground">Ready to review</h2>
               <ul {...work.list}>
-                {finished.map((entry, index) => <ReadyRow key={entry.id} thing={entry.thing} further={index >= READY_SHOWN} goneAt={entry.goneAt} closing={entry.closingAt !== undefined} context={context} onMerged={(number, late) => { setMerged((before) => new Map([...before, [entry.id, number]])); if (!late) next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }} />)}
+                {finished.map((entry, index) => <ReadyRow key={entry.id} thing={entry.thing} further={index >= READY_SHOWN} goneAt={entry.goneAt} closing={entry.closingAt !== undefined} context={context}
+                  onSetAside={() => { setAsideIds((before) => new Set([...before, entry.id])); next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }}
+                  onMerged={(number, late) => { setMerged((before) => new Map([...before, [entry.id, number]])); if (!late) next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }} />)}
               </ul>
               {finished.length < work.rows.length && <Button variant="ghost" size="sm" className="-mx-2.5 mt-1" onClick={() => { firstNew.current = `[data-ready-row="${CSS.escape(work.rows[finished.length]!.id)}"]`; setReadyShown(finished.length + MORE); }}>Show {Math.min(MORE, work.rows.length - finished.length)} more</Button>}
             </section>

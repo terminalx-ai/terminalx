@@ -1,5 +1,4 @@
 import { deliverHere, type AskChoice } from "@/components/dashboard/askInPlace";
-import { respondPermissionOnce } from "@/lib/agentEvents";
 import { answerBotItem, refreshNeedsYou } from "@/lib/botItems";
 import { answerRemote, type RemoteSession } from "@/lib/remoteWaits";
 import { botRequestKey, giveAnswer, requestKey, useAnsweredTo, type Answered, type Delivered } from "@/lib/requestAnswers";
@@ -27,14 +26,10 @@ async function deliver(to: AnswerTo, choice: AskChoice): Promise<Delivered> {
   }
   const { tabId, requestId } = to;
   if (to.at === "here") return deliverHere(to, answer);
-  let given: Delivered = "sent";
-  const send = async () => {
-    const became = await answerRemote(to.session, tabId, requestId, "option" in answer ? answer : { answers: { [answer.question]: answer.text } });
-    given = became === "earlier" ? "already_answered" : became;
-  };
-  // The guard its card in the chat uses, so that card and this row cannot both send.
-  const guarded = "option" in answer ? await respondPermissionOnce(to.session.sessionId, tabId, requestId, send) : (await send(), "sent" as const);
-  return guarded === "sent" ? given : guarded;
+  // Both this row and the remote chat card guard through `giveAnswer` using the host-scoped `session.key`,
+  // avoiding cross-host collisions in the raw `sessionId/tabId` event log.
+  const became = await answerRemote(to.session, tabId, requestId, "option" in answer ? answer : { answers: { [answer.question]: answer.text } });
+  return became === "earlier" ? "already_answered" : became;
 }
 
 /** Sends one answer to one request. Whether it arrived; `useAnswered` says what became of it otherwise. */

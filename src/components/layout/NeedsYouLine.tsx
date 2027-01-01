@@ -3,7 +3,7 @@ import { ChevronRight } from "@/icons";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import type { DeskThing } from "@/lib/desk";
 import { openThing, sessionOf } from "@/lib/deskOpen";
-import { useDesk } from "@/lib/deskState";
+import { useDeskThings } from "@/lib/deskState";
 import { useSessionStore } from "@/lib/sessions";
 
 /**
@@ -36,7 +36,7 @@ function place(things: readonly DeskThing[], selected: string | null, last: Open
 }
 
 function Line({ selected, last, onOpen }: { selected: string | null; last: Opened | null; onOpen: (opened: Opened) => void }) {
-  const { things } = useDesk();
+  const things = useDeskThings();
   if (!things.length) return null;
   const at = place(things, selected, last);
   // The one that is open is already being looked at: with nothing else waiting there is nowhere to go.

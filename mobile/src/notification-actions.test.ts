@@ -136,9 +136,13 @@ describe("a bot's question", () => {
     const data = shown().data as unknown as Record<string, unknown>;
     expect(intentOf("com.apple.UNNotificationDefaultActionIdentifier", data, "Fix now or file it?")).toEqual({ type: "botQuestion", hostId: "mac", botId: "b1", number: 4, sessionId: "home", tabId: "t" });
     expect(intentOf("x", { ...data, sessionId: "" }, null)).toEqual({ type: "botQuestion", hostId: "mac", botId: "b1", number: 4, sessionId: null, tabId: null });
-    expect(intentOf("bot.answer.2", data, null)).toEqual({ type: "botAnswer", hostId: "mac", botId: "b1", number: 4, question: "q1", answer: 2, sessionId: "home", tabId: "t" });
-    expect(intentOf("bot.answer.9", data, null)?.type).toBe("botQuestion");
-    expect(intentOf("bot.answer.0", { ...data, hostId: "" }, null)?.type).toBe("botQuestion");
+    expect(intentOf("bot.answer.2", data, "Fix now or file it?")).toEqual({ type: "botAnswer", hostId: "mac", botId: "b1", number: 4, question: "q1", answer: 2, sessionId: "home", tabId: "t" });
+    expect(intentOf("bot.answer.2", data, null)?.type).toBe("botQuestion");
+    expect(intentOf("bot.answer.2", data, "Fix now\u202E?")?.type).toBe("botQuestion");
+    expect(intentOf("bot.answer.9", data, "Fix now or file it?")?.type).toBe("botQuestion");
+    expect(intentOf("bot.answer.0", { ...data, hostId: "" }, "Fix now or file it?")?.type).toBe("botQuestion");
+    // Question option buttons on stale/truncated/spoofed notifications also fall back to opening the session.
+    expect(intentOf("question.option.0", { hostId: "mac", sessionId: "s", tabId: "t", kind: "question", requestId: "q1", options: [{ label: "Yes\u202E" }] }, "Deploy?")).toEqual({ type: "open", hostId: "mac", sessionId: "s", tabId: "t" });
   });
 
   it("answers through bots.answer on the notification's Mac, and says a refusal", async () => {

@@ -91,13 +91,14 @@ export function useItemAnswer(bot: Bot, item: BotItem) {
       return "sent";
     }).catch(() => null)) === "sent";
   };
-  return { busy: busy !== null || !!reason, error, sendReply };
+  return { busy: busy !== null, blocked: !!reason, error, sendReply };
 }
 
 /** The answer buttons of an item's question, numbered in the bot's order with the recommended one accented, then "or reply…". */
 function Answers({ bot, item, compact }: { bot: Bot; item: BotItem; compact: boolean }) {
   const question = item.question;
-  const { busy, error, sendReply } = useItemAnswer(bot, item);
+  const { busy, blocked, error, sendReply } = useItemAnswer(bot, item);
+  const locked = busy || blocked;
   // A reply typed and not sent is kept across pages; the box is open again when one is kept.
   const [reply, setReply] = useBotItemDraft(replyDraftKey(bot.id, item.number, question));
   const [replying, setReplying] = useState(() => reply !== "");
@@ -126,7 +127,7 @@ function Answers({ bot, item, compact }: { bot: Bot; item: BotItem; compact: boo
               key={index}
               size={compact ? "xs" : "sm"}
               variant={recommended ? "accent" : "outline"}
-              disabled={busy}
+              disabled={locked}
               onClick={() => send({ answer: index })}
               data-testid="needs-you-answer"
               className="h-auto max-w-full py-1 text-left whitespace-normal"
@@ -139,7 +140,7 @@ function Answers({ bot, item, compact }: { bot: Bot; item: BotItem; compact: boo
           );
         })}
         {!compact && !replying && (
-          <button type="button" className="text-body text-faint hover:text-foreground" onClick={() => setReplying(true)} disabled={busy}>
+          <button type="button" className="text-body text-faint hover:text-foreground" onClick={() => setReplying(true)} disabled={locked}>
             or reply…
           </button>
         )}
@@ -157,7 +158,7 @@ function Answers({ bot, item, compact }: { bot: Bot; item: BotItem; compact: boo
             aria-label={`Your answer to ${bot.name}`}
             className="h-7 min-w-0 flex-1 rounded-md border border-border bg-transparent px-2 text-body text-foreground outline-none focus:border-ring"
           />
-          <Button size="sm" variant="outline" type="submit" disabled={busy || !reply.trim()}><Send /> Answer</Button>
+          <Button size="sm" variant="outline" type="submit" disabled={locked || !reply.trim()}><Send /> Answer</Button>
         </form>
       )}
       {error && <p role="alert" className="text-body text-destructive">{error}</p>}
@@ -369,7 +370,7 @@ function ItemRow({ bot, item }: { bot: Bot; item: BotItem }) {
  */
 function RecommendedOnly({ bot, item, questionCut }: { bot: Bot; item: BotItem; questionCut: boolean }) {
   const question = item.question;
-  const { busy, error, sendReply } = useItemAnswer(bot, item);
+  const { busy, blocked, error, sendReply } = useItemAnswer(bot, item);
   const index = question?.recommended;
   const label = index == null ? "" : question?.answers[index] ?? "";
   // Measured on the answer button as laid out, which stays in the row (hidden while it is not offered) so a new label
@@ -393,7 +394,8 @@ function RecommendedOnly({ bot, item, questionCut }: { bot: Bot; item: BotItem; 
         <Button
           size="xs"
           variant="secondary"
-          disabled={busy || !whole}
+          busy={busy}
+          disabled={busy || blocked || !whole}
           onClick={send}
           title={error ?? undefined}
           aria-hidden={!whole}
