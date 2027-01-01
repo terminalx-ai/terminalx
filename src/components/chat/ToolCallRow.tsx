@@ -71,11 +71,11 @@ export function iconFor(toolType: string) {
  * What a step acted on, beside its label: plain muted code, no chip, so the verb leads and the target reads as its
  * object. Shared with a group's file names.
  */
-export const STEP_TARGET = "min-w-0 truncate font-mono text-sm text-muted-foreground";
+export const STEP_TARGET = "min-w-0 truncate font-mono text-code text-muted-foreground";
 /** Calm human-readable step target (plain sans-serif, used for humanized command summaries). */
-const STEP_SUMMARY = "min-w-0 truncate text-sm text-muted-foreground transition-colors group-hover/tool:text-foreground";
+const STEP_SUMMARY = "min-w-0 truncate text-body text-muted-foreground transition-colors group-hover/tool:text-foreground";
 /** The facts after a target ("301 lines", "6 matches in 3 files"): quieter still. */
-const STEP_FACT = "shrink-0 text-sm text-faint";
+const STEP_FACT = "shrink-0 text-body text-faint";
 /** A row's open/closed mark: right after what the row says, never pinned to the column's far edge. */
 function RowChevron({ open }: { open: boolean }) {
   return <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />;
@@ -428,7 +428,7 @@ function ShellLeafCard({
       data-testid="shell-leaf-card"
     >
       <div
-        className="flex min-w-0 items-start gap-2 px-3 py-2 font-mono text-xs leading-relaxed select-text"
+        className="flex min-w-0 items-start gap-2 px-3 py-2 font-mono text-code leading-relaxed select-text"
         data-testid="shell-leaf-command"
       >
         <span className="max-w-[35%] shrink-0 truncate text-faint select-none" title={promptPath}>
@@ -445,7 +445,7 @@ function ShellLeafCard({
           {exit != null && (
             <span
               className={cn(
-                "font-mono text-xs tabular-nums",
+                "font-mono text-code tabular-nums",
                 exit === 0 ? "text-faint" : "text-destructive",
               )}
               data-testid="shell-leaf-exit"
@@ -468,7 +468,7 @@ function ShellLeafCard({
         <div>
           <pre
             className={cn(
-              "max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin bg-well/60 px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+              "max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin bg-well/60 px-3 py-2.5 font-mono text-code leading-relaxed whitespace-pre-wrap select-text",
               failed ? "text-destructive" : "text-muted-foreground",
             )}
             data-testid="shell-leaf-output"
@@ -561,7 +561,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
       <div
         onClick={() => { if (expandable) setOpen((o) => !o); }}
         className={cn(
-          "flex min-w-0 items-center rounded-control -mx-2 px-2 py-1 text-left text-sm transition-colors",
+          "flex min-w-0 items-center rounded-control -mx-2 px-2 py-1 text-left text-body transition-colors",
           isHumanizedShellTarget ? "gap-1" : "gap-1.5",
           expandable && "cursor-pointer hover:bg-surface-hover",
         )}
@@ -633,7 +633,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
           <span className={STEP_FACT}>· {readLines} {readLines === 1 ? "line" : "lines"}</span>
         ) : null}
         {safetyCheck && (
-          <span className="flex min-w-0 max-w-[45%] items-center gap-1 text-xs text-warning" title={safetyCheck} data-testid="tool-safety-check">
+          <span className="flex min-w-0 max-w-[45%] items-center gap-1 text-body text-warning" title={safetyCheck} data-testid="tool-safety-check">
             <SafetyIcon className="size-3 shrink-0" />
             <span className="truncate">{safetyCheck}</span>
           </span>
@@ -641,7 +641,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
         {call.edits?.length ? <EditCounts edits={call.edits} /> : null}
         {/* Non-zero exit failures stay visibly surfaced even while collapsed so errors are never hidden. */}
         {exit != null && exit !== 0 && (
-          <span className="shrink-0 text-xs tabular-nums text-destructive/80" data-testid="tool-exit">
+          <span className="shrink-0 text-support tabular-nums text-destructive/80" data-testid="tool-exit">
             · Exited with code {exit}
           </span>
         )}
@@ -651,7 +651,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
         {/* Quiet exit 0 timing stays hidden at rest to avoid green clutter on collapsed rows, revealing gently on hover. */}
         {exit === 0 && (
           <span
-            className="shrink-0 font-mono text-xs tabular-nums text-faint opacity-0 transition-opacity duration-150 group-hover/tool:opacity-100"
+            className="shrink-0 font-mono text-code tabular-nums text-faint opacity-0 transition-opacity duration-150 group-hover/tool:opacity-100"
             data-testid="tool-exit"
           >
             exit {exit}{ran != null ? ` · ${stepDuration(ran)}` : ""}
@@ -678,11 +678,11 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
           )}
           {rawInputJson && (
             <div className="mt-1 space-y-1">
-              <div className="flex items-center gap-2 text-xs text-faint">
+              <div className="flex items-center gap-2 text-support text-faint">
                 <span className="rounded-control bg-veil-raised px-1.5 py-0.5 font-mono">raw call</span>
                 <span>This tool has no card yet, so its input and output are shown as sent.</span>
               </div>
-              <pre className="tx-quiet max-h-48 overflow-auto scrollbar-thin rounded-control px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
+              <pre className="tx-quiet max-h-48 overflow-auto scrollbar-thin rounded-control px-3 py-2 font-mono text-code leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
                 {rawInputJson}
               </pre>
             </div>
@@ -694,7 +694,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
           {!shell && !prettyOutput && call.result?.text && (!call.edits?.length || failed) && (
             <pre
               className={cn(
-                "mt-1 max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin rounded-xl tx-quiet px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+                "mt-1 max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin rounded-xl tx-quiet px-3 py-2 font-mono text-code leading-relaxed whitespace-pre-wrap select-text",
                 failed && "text-destructive",
               )}
             >
@@ -728,7 +728,7 @@ function InlineEditDiffs({
         onClick={() => setShowDiff((open) => !open)}
         aria-expanded={showDiff}
         data-testid="tool-diff-toggle"
-        className="inline-flex items-center gap-1.5 rounded-control px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        className="inline-flex items-center gap-1.5 rounded-control px-2 py-1 text-body font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", showDiff && "rotate-90")} />
         <span>{showDiff ? "Hide diff" : "Show diff"}</span>
@@ -759,7 +759,7 @@ export function EditCounts({ edits }: { edits: NonNullable<ToolCall["edits"]> })
   }
   if (!add && !del) return null;
   return (
-    <span className="shrink-0 font-mono text-xs tabular-nums" data-testid="edit-counts">
+    <span className="shrink-0 font-mono text-code tabular-nums" data-testid="edit-counts">
       {add > 0 && <span className="text-add">+{add}</span>}
       {add > 0 && del > 0 && " "}
       {del > 0 && <span className="text-destructive">−{del}</span>}
@@ -803,7 +803,7 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext, 
     <div className="group/tool min-w-0">
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-control -mx-2 px-2 py-1 text-left text-xs transition-colors hover:bg-surface-hover"
+        className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-control -mx-2 px-2 py-1 text-left text-body transition-colors hover:bg-surface-hover"
         aria-busy={!done && !paused}
         data-testid="tool-group-row"
       >

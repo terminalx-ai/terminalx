@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { AlertCircle, LoaderCircle, Pause, Play, Square, Volume2 } from "lucide-react-native";
 import type { ReadAloudSnapshot, ReadAloudSource } from "@mobile/voice/read-aloud";
@@ -224,9 +225,9 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 6,
   },
-  title: { fontSize: 13, fontWeight: "600" },
-  timeSummary: { fontSize: 12, fontVariant: ["tabular-nums"] },
-  subtitle: { fontSize: 12, lineHeight: 16 },
+  title: { ...typography.body, fontWeight: "600" },
+  timeSummary: { ...typography.support, fontVariant: ["tabular-nums"] },
+  subtitle: { ...typography.support },
   rateBtn: {
     minHeight: 32,
     paddingHorizontal: 8,
@@ -236,7 +237,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  rateText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  rateText: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   circleBtn: {
     width: 34,
     height: 34,
@@ -249,7 +250,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  scrubberTime: { fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  scrubberTime: { ...typography.support, fontWeight: "500", fontVariant: ["tabular-nums"] },
   track: {
     flex: 1,
     height: 6,

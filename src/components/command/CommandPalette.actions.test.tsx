@@ -107,7 +107,7 @@ describe("the Actions tab (design 07.04)", () => {
     expect(row.className).toContain("h-9");
     const caps = row.querySelectorAll("kbd");
     expect(caps).toHaveLength(1);
-    expect(caps[0].className).toContain("text-xs");
+    expect(caps[0].className).toContain("text-support");
     expect(row.textContent).toBe(`Close window${caps[0].textContent}`);
     // Still found by the group it used to name.
     fireEvent.change(screen.getByLabelText("Command palette search"), { target: { value: "composer shortcut" } });

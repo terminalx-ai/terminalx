@@ -35,7 +35,7 @@ export function CommandApprovalSettings() {
       <RegisteredSetting setting="agents.readOnlyCommands"
         control={<Switch aria-label="Run harmless commands without asking" checked={enabled ?? false} disabled={enabled === null || saving} onCheckedChange={(next) => void change(next)} />}
       />
-      {error && <p role="alert" className="px-4 pb-3 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="px-4 pb-3 text-body text-destructive">{error}</p>}
     </div>
   );
 }

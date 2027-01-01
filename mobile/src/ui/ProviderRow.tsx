@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Box, ChevronRight, Cloud, Container, Server, Ship, type LucideIcon } from "lucide-react-native";
 import { badgeLabel, StateBadge, type BadgeState } from "./StateBadge";
@@ -69,12 +70,12 @@ export function ProviderRow({ name, description, billing, icon, letter, badge, b
 
 const styles = StyleSheet.create({
   mark: { width: 32, height: 32, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
-  letter: { fontSize: 15, fontWeight: "600" },
+  letter: { ...typography.body, fontWeight: "600" },
   row: { minHeight: 56, flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
   level: { alignItems: "center" },
   body: { flex: 1, minWidth: 0 },
   heading: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8, rowGap: 4 },
   name: { flexShrink: 1, fontSize: 16, lineHeight: 21, fontWeight: "600" },
-  detail: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  detail: { ...typography.support, marginTop: 2 },
   trailing: { height: 21, justifyContent: "center" },
 });

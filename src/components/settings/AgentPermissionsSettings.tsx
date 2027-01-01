@@ -47,7 +47,7 @@ function CloudControlRow() {
         }
       />
       {/* Why the switch did not turn on (refused, not answered, or asked again too soon): never a silent no. */}
-      {reason && <p role="status" data-testid="cloud-control-reason" className="px-4 py-2.5 text-xs text-warning">{reason}</p>}
+      {reason && <p role="status" data-testid="cloud-control-reason" className="px-4 py-2.5 text-body text-warning">{reason}</p>}
     </>
   );
 }

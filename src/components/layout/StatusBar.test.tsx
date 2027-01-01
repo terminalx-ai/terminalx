@@ -410,7 +410,7 @@ describe("status bar usage", () => {
       ["seven_day", "5d 6h"],
       ["fable_weekly", "4d 2h"],
     ]);
-    for (const cell of resets) expect(cell.className).toMatch(/text-2xs.*tabular-nums|tabular-nums.*text-2xs/);
+    for (const cell of resets) expect(cell.className).toMatch(/text-support.*tabular-nums|tabular-nums.*text-support/);
     expect(resets[0].className).toContain("text-right");
     expect(resets[0].className).toContain("truncate");
     expect(claudeRow.querySelector(".grid")?.className).toContain("grid-cols-[");
@@ -1246,7 +1246,7 @@ it("uses calm chrome styling, elevated opaque popovers, and a success pill for k
 
   const bar = container.querySelector("[data-status-bar]") as HTMLElement;
   expect(bar.className).toContain("bg-transparent");
-  expect(bar.className).toContain("text-xs");
+  expect(bar.className).toContain("text-support");
 
   const awake = screen.getByTestId("status-keeping-awake");
   // A state is a word with a dot, not a filled badge.

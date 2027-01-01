@@ -469,7 +469,7 @@ export function TerminalView({
     <div ref={frame} className="@container group/terminal relative flex h-full w-full flex-col overflow-hidden bg-chat" data-testid="terminal-drop-target" {...drop.zoneProps}>
       {/* A row of its own above the output, so no control is ever drawn over a line of it. */}
       {header && (
-        <div className="flex h-10 shrink-0 items-center gap-2 pr-2.5 pl-3 text-xs" data-testid="terminal-header">
+        <div className="flex h-10 shrink-0 items-center gap-2 pr-2.5 pl-3 text-dense" data-testid="terminal-header">
           <TerminalTitle id={id} title={title} subtitle={subtitle} />
           <div className="ml-auto flex shrink-0 items-center gap-1" data-testid="terminal-toolbar">
             {actions}
@@ -478,7 +478,7 @@ export function TerminalView({
               <button
                 type="button"
                 aria-label="Redraw terminal"
-                className="tx-control flex h-7 shrink-0 items-center gap-1.5 rounded-[9px] px-2 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 @[420px]:px-2.5"
+                className="tx-control flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-dense font-medium whitespace-nowrap text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 @[420px]:px-2.5"
                 onClick={recover}
                 title="Redraw the terminal without restarting its process"
                 tabIndex={visible ? 0 : -1}
@@ -490,7 +490,7 @@ export function TerminalView({
             )}
             {shell && <button
               type="button"
-              className="tx-control flex h-7 shrink-0 items-center gap-1.5 rounded-[9px] px-2 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 @[420px]:px-2.5"
+              className="tx-control flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-dense font-medium whitespace-nowrap text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 @[420px]:px-2.5"
               onClick={clear}
               aria-keyshortcuts={TERMINAL_KEYS.clear.aria}
               title="Clear the terminal's output and scrollback"
@@ -498,7 +498,7 @@ export function TerminalView({
             >
               <Eraser className="size-3.5" aria-hidden />
               <span className="hidden @[340px]:inline">Clear</span>{" "}
-              <kbd aria-hidden className="hidden rounded-[6px] bg-veil-strong px-1.5 py-px font-sans text-2xs font-medium text-foreground/80 @[440px]:inline">{TERMINAL_KEYS.clear.label}</kbd>
+              <kbd aria-hidden className="hidden rounded-sm bg-veil-strong px-1.5 py-px font-sans text-support font-medium text-foreground/80 @[440px]:inline">{TERMINAL_KEYS.clear.label}</kbd>
             </button>}
           </div>
         </div>
@@ -527,7 +527,7 @@ function TerminalTitle({ id, title, subtitle }: { id: string; title?: string; su
     <div className="flex min-w-0 items-center gap-2 overflow-hidden" data-testid="terminal-title">
       <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <span className="min-w-0 truncate font-medium text-foreground">{label}</span>
-      {sub && <span className="min-w-0 shrink-[4] truncate font-mono text-2xs text-muted-foreground" title={subTitle}>{sub}</span>}
+      {sub && <span className="min-w-0 shrink-[4] truncate font-mono text-support text-muted-foreground" title={subTitle}>{sub}</span>}
     </div>
   );
 }

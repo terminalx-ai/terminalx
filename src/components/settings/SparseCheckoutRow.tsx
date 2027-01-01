@@ -46,19 +46,19 @@ export const SparseCheckoutRow = forwardRef<HTMLDivElement, { project: Project }
 
   const choice = value === undefined || folders === null ? null : describeChoice(folders, value);
   return (
-    <div ref={ref} {...anchor} className={className ?? "min-w-0 px-4 py-3.5 outline-none"}>
+    <div ref={ref} {...anchor} className={className ?? "min-w-0 px-4 py-2 outline-none"}>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <div className="min-w-0 flex-1 basis-56">
-          <h4 className="text-sm font-medium text-foreground">{setting.title}</h4>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{setting.description}</p>
+          <h4 className="text-body font-medium text-foreground">{setting.title}</h4>
+          <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">{setting.description}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <span className="whitespace-nowrap text-xs text-muted-foreground" data-sparse-choice>{choice ?? (error ? "" : "Reading folders…")}</span>
+          <span className="whitespace-nowrap text-support text-muted-foreground" data-sparse-choice>{choice ?? (error ? "" : "Reading folders…")}</span>
           <Button size="sm" variant="outline" disabled={value === undefined || locked} onClick={() => setOpen(true)}><FolderTree aria-hidden />Choose folders…</Button>
         </div>
       </div>
-      {locked && <p className="mt-1.5 text-xs text-muted-foreground">Set by managed configuration.</p>}
-      {error && <p role="status" className="mt-1.5 break-words text-xs text-destructive">Could not read this setting: {error}</p>}
+      {locked && <p className="mt-1.5 text-support text-muted-foreground">Set by managed configuration.</p>}
+      {error && <p role="status" className="mt-1.5 break-words text-body text-destructive">Could not read this setting: {error}</p>}
       {open && value !== undefined && (
         <SparseCheckoutDialog project={project} value={value} onClose={() => setOpen(false)} onSaved={(next) => setValue(next)} />
       )}

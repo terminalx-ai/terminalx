@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, MoreHorizontal, Pencil, Trash2 } from "lucide-react-native";
@@ -203,19 +204,19 @@ const styles = StyleSheet.create({
   more: { width: 36, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   tray: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 10, gap: 8 },
   header: { minHeight: 32, flexDirection: "row", alignItems: "center", gap: 6 },
-  headerTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
-  headerMeta: { fontSize: 13, flex: 1 },
-  readOnlyTag: { fontSize: 12, fontWeight: "600" },
+  headerTitle: { ...typography.heading, fontWeight: "600", flexShrink: 1 },
+  headerMeta: { ...typography.support, flex: 1 },
+  readOnlyTag: { ...typography.support, fontWeight: "600" },
   chevron: { paddingLeft: 4 },
   items: { gap: 7 },
   itemCard: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10, gap: 6 },
   itemTop: { flexDirection: "row", alignItems: "flex-start", gap: 7 },
-  indexNum: { fontSize: 12, fontWeight: "600", minWidth: 14, paddingTop: 1 },
-  itemText: { flex: 1, fontSize: 15, lineHeight: 20 },
+  indexNum: { ...typography.support, fontWeight: "600", minWidth: 14, paddingTop: 1 },
+  itemText: { flex: 1, ...typography.body },
   itemControls: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
   editWrap: { gap: 7 },
-  editingLabel: { fontSize: 12, fontWeight: "600" },
+  editingLabel: { ...typography.support, fontWeight: "600" },
   editInput: { minHeight: 54, maxHeight: 110, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 7, fontSize: 13, textAlignVertical: "top" },
   editActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
-  error: { fontSize: 12, lineHeight: 16 },
+  error: { ...typography.support },
 });

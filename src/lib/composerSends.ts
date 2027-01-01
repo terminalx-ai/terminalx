@@ -138,15 +138,33 @@ export function dismissComposerSendNotice(key: string) {
  * mark ("hello", then "hello, again"). The same words inside another sentence
  * are not that message. Nothing typed is lost.
  */
+function hasReturned(draft: string, text: string): boolean {
+  const needle = text.trim();
+  if (!needle) return false;
+  const trimmed = draft.trim();
+  if (trimmed.length < needle.length) return false;
+  if (trimmed === needle) return true;
+  let from = 0;
+  while (from <= trimmed.length - needle.length) {
+    const idx = trimmed.indexOf(needle, from);
+    if (idx === -1) break;
+    const beforeOk = idx === 0 || (idx >= 2 && trimmed.charCodeAt(idx - 1) === 10 && trimmed.charCodeAt(idx - 2) === 10);
+    const after = idx + needle.length;
+    const afterOk = after === trimmed.length || (after + 1 < trimmed.length && trimmed.charCodeAt(after) === 10 && trimmed.charCodeAt(after + 1) === 10);
+    if (beforeOk && afterOk) return true;
+    from = idx + 1;
+  }
+  return draft.startsWith(text) && /^[^\s\p{L}\p{N}]/u.test(draft.slice(text.length, text.length + 2));
+}
+
 export function withReturned(draft: string, text: string): string {
-  if (!text || `\n\n${draft.trim()}\n\n`.includes(`\n\n${text.trim()}\n\n`)) return draft;
-  if (draft.startsWith(text) && /^[^\s\p{L}\p{N}]/u.test(draft.slice(text.length))) return draft;
+  if (!text || hasReturned(draft, text)) return draft;
   return draft.trim() ? `${text}\n\n${draft}` : text;
 }
 
 /** Whether the draft has this message, back from a send that failed: it is sent from there. */
 export function draftHolds(draft: string, text: string): boolean {
-  return !!text.trim() && withReturned(draft, text) === draft;
+  return !!text.trim() && hasReturned(draft, text);
 }
 
 /**

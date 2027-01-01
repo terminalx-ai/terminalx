@@ -205,7 +205,7 @@ export function McpStatusControl({
               disabled={disabled}
               aria-label={buttonLabel}
               data-testid="mcp-status-button"
-              className="relative h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+              className="relative h-7 shrink-0 gap-1 px-2 text-support text-muted-foreground hover:text-foreground"
             >
               <Plug className="size-3.5 shrink-0" />
               <span className="tabular-nums" data-testid="mcp-server-count">
@@ -229,7 +229,7 @@ export function McpStatusControl({
         <PopoverContent label="MCP servers" align="end" className="w-96 p-0">
           <div className="-mt-3 border-t border-hairline">
             <div className="flex items-center justify-between gap-2 px-3 py-2">
-              <p className="min-w-0 truncate text-xs text-muted-foreground" data-testid="mcp-summary">
+              <p className="min-w-0 truncate text-support text-muted-foreground" data-testid="mcp-summary">
                 {loading && !snapshot ? "Checking MCP servers…" : summary}
               </p>
               <Button
@@ -247,7 +247,7 @@ export function McpStatusControl({
             </div>
 
             {snapshot?.probeError && (
-              <div className="mx-3 mb-2 rounded-md px-2.5 py-2 text-xs text-destructive bg-destructive/8" data-testid="mcp-probe-error">
+              <div className="mx-3 mb-2 rounded-md px-2.5 py-2 text-body text-destructive bg-destructive/8" data-testid="mcp-probe-error">
                 {snapshot.probeError}
               </div>
             )}
@@ -257,7 +257,7 @@ export function McpStatusControl({
                 {servers.map((server) => (
                   <div
                     key={server.name}
-                    className="flex items-center gap-2 px-3 py-2 text-xs hover:bg-veil-raised"
+                    className="flex items-center gap-2 px-3 py-2 text-body hover:bg-veil-raised"
                     data-testid={`mcp-server-row-${server.name}`}
                   >
                     <button
@@ -272,7 +272,7 @@ export function McpStatusControl({
                           <span className="truncate font-medium text-foreground">{server.name}</span>
                           {server.builtIn && (
                             <span
-                              className="shrink-0 rounded bg-accent/15 px-1 py-0.5 text-3xs font-medium text-accent"
+                              className="shrink-0 rounded bg-accent/15 px-1 py-0.5 text-support font-medium text-accent"
                               data-testid={`mcp-builtin-${server.name}`}
                             >
                               built in
@@ -280,18 +280,18 @@ export function McpStatusControl({
                           )}
                         </span>
                         {server.error && (
-                          <span className="block truncate text-2xs text-destructive" title={server.error}>
+                          <span className="block truncate text-support text-destructive" title={server.error}>
                             {server.error}
                           </span>
                         )}
                       </span>
                     </button>
                     {server.toolCount != null && (
-                      <span className="shrink-0 tabular-nums text-2xs text-faint">
+                      <span className="shrink-0 tabular-nums text-support text-faint">
                         {server.toolCount} {server.toolCount === 1 ? "tool" : "tools"}
                       </span>
                     )}
-                    <span className={cn("shrink-0 text-2xs font-medium", stateTone(server.state))}>
+                    <span className={cn("shrink-0 text-support font-medium", stateTone(server.state))}>
                       {stateLabel(server.state)}
                     </span>
                     {server.state === "needs_auth" && onSignIn && (
@@ -309,12 +309,12 @@ export function McpStatusControl({
                 ))}
               </div>
             ) : !loading && !snapshot?.probeError ? (
-              <div className="border-t border-hairline px-3 py-4 text-center text-xs text-muted-foreground">
+              <div className="border-t border-hairline px-3 py-4 text-center text-support text-muted-foreground">
                 No MCP servers configured in this workspace.
               </div>
             ) : null}
 
-            <div className="flex items-center justify-between gap-2 border-t border-hairline bg-veil-card px-3 py-2 text-2xs text-faint">
+            <div className="flex items-center justify-between gap-2 border-t border-hairline bg-veil-card px-3 py-2 text-support text-faint">
               <span className="min-w-0 truncate" data-testid="mcp-checked-at">
                 {checkedClock
                   ? `Checked at ${checkedClock} · the running agent can differ`
@@ -339,10 +339,10 @@ export function McpStatusControl({
         <DialogContent width="max-w-lg" data-testid="mcp-details-dialog">
           <div className="flex items-start justify-between gap-3 pr-6">
             <div>
-              <DialogTitle className="text-base font-medium">
+              <DialogTitle className="text-heading font-medium">
                 {selectedServer ? `MCP server · ${selectedServer}` : "MCP server details"}
               </DialogTitle>
-              <DialogDescription className="mt-0.5 text-xs text-muted-foreground" data-testid="mcp-details-checked">
+              <DialogDescription className="mt-0.5 text-support text-muted-foreground" data-testid="mcp-details-checked">
                 {checkedClock
                   ? `Checked at ${checkedClock} · from ${snapshot?.source ?? `${harness} mcp list`} in this worktree`
                   : `From ${snapshot?.source ?? `${harness} mcp list`} in this worktree`}
@@ -370,7 +370,7 @@ export function McpStatusControl({
 
           <div className="mt-4 max-h-96 space-y-3 overflow-y-auto scrollbar-thin">
             {snapshot?.probeError && (
-              <div className="rounded-lg p-3 text-xs bg-destructive/8">
+              <div className="rounded-lg p-3 text-body bg-destructive/8">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-destructive">Probe failed</span>
                   <Button
@@ -384,47 +384,47 @@ export function McpStatusControl({
                     {copiedKey === "__probe__" ? "Copied" : "Copy error"}
                   </Button>
                 </div>
-                <pre className="mt-1.5 whitespace-pre-wrap break-words font-mono text-2xs text-destructive/90">{snapshot.probeError}</pre>
+                <pre className="mt-1.5 whitespace-pre-wrap break-words font-mono text-support text-destructive/90">{snapshot.probeError}</pre>
               </div>
             )}
 
             {detailServers.length === 0 && !snapshot?.probeError && (
-              <p className="py-4 text-center text-xs text-muted-foreground">No MCP servers configured in this workspace.</p>
+              <p className="py-4 text-center text-support text-muted-foreground">No MCP servers configured in this workspace.</p>
             )}
 
             {detailServers.map((server) => (
-              <div key={server.name} className="border-t border-hairline py-3 text-xs first:border-t-0" data-testid={`mcp-detail-card-${server.name}`}>
+              <div key={server.name} className="border-t border-hairline py-3 text-body first:border-t-0" data-testid={`mcp-detail-card-${server.name}`}>
                 <div className="flex flex-wrap items-center gap-2">
                   <McpServerBadge name={server.name} builtIn={server.builtIn} />
                   <StateIcon state={server.state} />
                   <span className="font-medium text-foreground">{server.name}</span>
                   {server.builtIn && (
-                    <span className="rounded bg-accent/15 px-1.5 py-0.5 text-2xs font-medium text-accent">
+                    <span className="rounded bg-accent/15 px-1.5 py-0.5 text-support font-medium text-accent">
                       built in
                     </span>
                   )}
-                  <span className={cn("rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs font-medium", stateTone(server.state))}>
+                  <span className={cn("rounded-md bg-veil-raised px-1.5 py-0.5 text-support font-medium", stateTone(server.state))}>
                     {stateLabel(server.state)}
                   </span>
                   {server.transport && (
-                    <span className="text-2xs text-faint">{server.transport}</span>
+                    <span className="text-support text-faint">{server.transport}</span>
                   )}
                   {server.toolCount != null && (
-                    <span className="ml-auto tabular-nums text-2xs text-muted-foreground">
+                    <span className="ml-auto tabular-nums text-support text-muted-foreground">
                       {server.toolCount} {server.toolCount === 1 ? "tool" : "tools"}
                     </span>
                   )}
                 </div>
 
                 {server.target && (
-                  <p className="mt-1.5 truncate font-mono text-2xs text-muted-foreground" title={server.target}>
+                  <p className="mt-1.5 truncate font-mono text-support text-muted-foreground" title={server.target}>
                     {server.target}
                   </p>
                 )}
 
                 {server.error && (
                   <div className="mt-2 rounded-md p-2 bg-destructive/8">
-                    <pre className="whitespace-pre-wrap break-words font-mono text-2xs text-destructive" data-testid={`mcp-error-text-${server.name}`}>
+                    <pre className="whitespace-pre-wrap break-words font-mono text-support text-destructive" data-testid={`mcp-error-text-${server.name}`}>
                       {server.error}
                     </pre>
                   </div>

@@ -50,7 +50,7 @@ export function RuntimeStatus({ tier }: { tier: "full" | "compact" | "icon" }) {
           aria-label={`Runtime ${version}, ${waiting}`}
           data-testid="runtime-status"
           className={cn(
-            "flex h-[19px] items-center gap-1 rounded px-1.5 leading-[18px] outline-none hover:bg-veil-raised focus-visible:ring-1 focus-visible:ring-ring/50",
+            "flex h-[19px] items-center gap-1 rounded px-1.5 leading-[1.4] outline-none hover:bg-veil-raised focus-visible:ring-1 focus-visible:ring-ring/50",
             outdated.failed || outdated.problem || wait ? "text-warning" : "text-muted-foreground",
           )}
         >
@@ -114,8 +114,8 @@ export function OutdatedRuntimeDetails({ epoch, outdated }: { epoch: string; out
       : `${verb} keeps its agents and terminals running.`
     : `${verb} stops ${busy ? (work.length === 1 ? "that" : "all of that") : "its agents"}, and its terminals and whatever they run; each agent picks up its conversation again when its tab starts.`;
   return (
-    <div className="text-xs">
-      <div className="text-sm font-medium">Runtime {running ?? "older"} → {app}</div>
+    <div className="text-body">
+      <div className="text-body font-medium">Runtime {running ?? "older"} → {app}</div>
       <p className="mt-1 text-muted-foreground">
         The runtime your agents and terminals run in is {running ? `version ${running}` : "an earlier version"}; this app is {app}. {waiting}
       </p>

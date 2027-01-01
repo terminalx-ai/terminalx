@@ -16,7 +16,7 @@ export const FOUND_PROJECT_LIMIT = 5;
 
 const FOUND_AGENTS: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
 
-const ROW = "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-xs outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-60";
+const ROW = "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-body outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-60";
 
 /**
  * Under the Home composer, quietly: the projects opened or worked in most lately, and, while there are only a few
@@ -51,11 +51,11 @@ export function HomeProjects({ onError }: { onError: (message: string | null) =>
   const known = new Set(store.projects.map((project) => project.path));
   const shownFound = found.filter((project) => !known.has(project.path)).slice(0, FOUND_PROJECT_LIMIT);
   const failedNote = foundError && (
-    <p className="truncate px-2.5 text-2xs text-faint" role="status" title={foundError} data-testid="found-projects-error">
+    <p className="truncate px-2.5 text-support text-faint" role="status" title={foundError} data-testid="found-projects-error">
       Could not look for projects on {thisComputer}: {foundError}
     </p>
   );
-  if (!recent.length && !shownFound.length) return failedNote ? <div className="mt-4 px-1 text-xs" data-testid="home-projects">{failedNote}</div> : null;
+  if (!recent.length && !shownFound.length) return failedNote ? <div className="mt-4 px-1 text-body" data-testid="home-projects">{failedNote}</div> : null;
 
   const open = async (path: string) => {
     onError(null);
@@ -73,7 +73,7 @@ export function HomeProjects({ onError }: { onError: (message: string | null) =>
     : <FolderGit2 aria-hidden className="size-3.5 shrink-0 text-faint" />;
 
   return (
-    <div className="-mx-2.5 mt-4 grid gap-3 text-xs" data-testid="home-projects">
+    <div className="-mx-2.5 mt-4 grid gap-3 text-body" data-testid="home-projects">
       {recent.length > 0 && (
         <section aria-labelledby="home-recent-projects" data-testid="recent-projects">
           <h2 id="home-recent-projects" className="px-2.5 pb-1 font-normal text-faint">Recent projects</h2>

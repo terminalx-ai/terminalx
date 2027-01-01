@@ -134,21 +134,21 @@ function NewCloudWorkspaceDialog({ requestedOrganizationId }: { requestedOrganiz
         data-testid="cloud-new-workspace-dialog"
       >
         <DialogHeader>
-          <DialogTitle className="pr-7 text-base font-semibold tracking-tight text-foreground">
+          <DialogTitle className="pr-7 text-heading text-foreground">
             New cloud VM
           </DialogTitle>
-          <DialogDescription className="text-sm text-muted-foreground">
+          <DialogDescription className="text-body text-muted-foreground">
             A machine in {targetOrgName}. You see its price before it is created.
           </DialogDescription>
         </DialogHeader>
 
         {showOrgPicker && (
-          <div className="mb-4 flex shrink-0 items-center justify-between gap-3 text-sm">
+          <div className="mb-4 flex shrink-0 items-center justify-between gap-3 text-body">
             <span className="font-medium text-foreground">Organization</span>
             <OnyxSelect
               aria-label="Organization"
               data-testid="cloud-new-workspace-org-select"
-              className="h-8 w-56 px-3 text-xs"
+              className="h-8 w-56 px-3 text-body"
               value={targetOrgId}
               disabled={anyActivating}
               onValueChange={(next) => {
@@ -163,7 +163,7 @@ function NewCloudWorkspaceDialog({ requestedOrganizationId }: { requestedOrganiz
 
         {!targetOrgId ? (
           <div
-            className="flex flex-col gap-3 text-sm"
+            className="flex flex-col gap-3 text-body"
             data-testid="cloud-new-workspace-no-org"
           >
             <p className="text-muted-foreground">
@@ -188,7 +188,7 @@ function NewCloudWorkspaceDialog({ requestedOrganizationId }: { requestedOrganiz
           </div>
         ) : needsSelection ? (
           <div
-            className="flex flex-col gap-3 text-sm"
+            className="flex flex-col gap-3 text-body"
             data-testid="cloud-new-workspace-org-activation"
           >
             {showingPending ? (

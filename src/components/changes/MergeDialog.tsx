@@ -196,8 +196,8 @@ export function MergeButton({ number, url, base, headSha, methods, commits, disa
       <Dialog open={open} onOpenChange={(next) => { if (!next) cancel(); }}>
         <DialogContent data-testid="merge-dialog" onCloseAutoFocus={(event) => { if (button.current) { event.preventDefault(); button.current.focus({ preventScroll: true }); } }}>
           <DialogHeader>
-            <DialogTitle className="text-base font-medium">Merge #{asked.number} into {into}?</DialogTitle>
-            <DialogDescription className="text-sm text-muted-foreground">Everyone who works from {into} gets these changes. Only a new change can take them back.</DialogDescription>
+            <DialogTitle className="text-heading font-medium">Merge #{asked.number} into {into}?</DialogTitle>
+            <DialogDescription className="text-body text-muted-foreground">Everyone who works from {into} gets these changes. Only a new change can take them back.</DialogDescription>
           </DialogHeader>
           {(changes.length > 0 || !allowed) && (
             <div data-testid="merge-changed" className="mb-4">
@@ -216,27 +216,27 @@ export function MergeButton({ number, url, base, headSha, methods, commits, disa
                   {candidate === method && <span className="size-2 rounded-full bg-foreground" />}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="flex items-baseline gap-2 text-sm text-foreground">
+                  <span className="flex items-baseline gap-2 text-body text-foreground">
                     {mergeMethodLabel(candidate)}
-                    {repositoryDefault(methods) === candidate && <span className="text-xs text-muted-foreground">Usual here</span>}
-                    {keys && shortcutMethod === candidate && <kbd className="ms-auto font-sans text-xs text-faint">{joinKeycaps(keycaps(keys))}</kbd>}
+                    {repositoryDefault(methods) === candidate && <span className="text-support text-muted-foreground">Usual here</span>}
+                    {keys && shortcutMethod === candidate && <kbd className="ms-auto font-sans text-support text-faint">{joinKeycaps(keycaps(keys))}</kbd>}
                   </span>
-                  <span className="block text-xs text-muted-foreground">{description(candidate, methods, asked.commits, into)}</span>
+                  <span className="block text-support text-muted-foreground">{description(candidate, methods, asked.commits, into)}</span>
                 </span>
               </button>
             ))}
           </div>
-          {refused.length > 0 && <p className="mt-1 text-xs text-muted-foreground">This repository doesn’t allow {refused.map((candidate) => ({ merge: "merge commits", squash: "squashing", rebase: "rebasing" })[candidate]).join(" or ")}.</p>}
+          {refused.length > 0 && <p className="mt-1 text-support text-muted-foreground">This repository doesn’t allow {refused.map((candidate) => ({ merge: "merge commits", squash: "squashing", rebase: "rebasing" })[candidate]).join(" or ")}.</p>}
           {(archive !== null || canDeleteBranch) && (
-            <div className="mt-4 flex flex-col gap-2 border-t border-hairline pt-4 text-sm">
+            <div className="mt-4 flex flex-col gap-2 border-t border-hairline pt-4 text-body">
               {archive !== null && <Checkbox label="Archive this session after merge" checked={archiving} onChange={setArchive}>Archive this session after merge</Checkbox>}
               {canDeleteBranch && <Checkbox label="Delete the branch after merge" checked={deleteBranch} onChange={setDeleteBranch}>Delete the branch after merge</Checkbox>}
-              {stacked && <p className="text-xs text-muted-foreground" data-testid="merge-stack-choices">With the whole stack, this waits until all of it is merged{canDeleteBranch ? `, and only the branch of #${asked.number} is deleted` : ""}.</p>}
+              {stacked && <p className="text-support text-muted-foreground" data-testid="merge-stack-choices">With the whole stack, this waits until all of it is merged{canDeleteBranch ? `, and only the branch of #${asked.number} is deleted` : ""}.</p>}
             </div>
           )}
-          {asked.headSha && <p className="mt-3 text-xs text-muted-foreground" data-testid="merge-head-pin">Merges the branch as of <span className="font-mono">{short(asked.headSha)}</span>. If someone pushes first, nothing is merged.</p>}
+          {asked.headSha && <p className="mt-3 text-support text-muted-foreground" data-testid="merge-head-pin">Merges the branch as of <span className="font-mono">{short(asked.headSha)}</span>. If someone pushes first, nothing is merged.</p>}
           {/* The line is always there, so that a look at GitHub does not move the buttons under the pointer. */}
-          <p role="status" className="mt-1 min-h-4 text-xs text-muted-foreground">{waiting}</p>
+          <p role="status" className="mt-1 min-h-4 text-support text-muted-foreground">{waiting}</p>
           <DialogFooter>
             {stacked && <Button variant="ghost" className={cn("me-auto", heldLook)} data-testid="merge-stack-item" title={`${stacked.entries.map((entry) => `#${entry.number}`).join(", then ")}. Stops at the first failure.`}
               {...held} onClick={() => answer(() => stack?.onMergeStack(method, { archive: archiving, deleteBranch }, stacked))}>Merge all {stacked.entries.length} in the stack</Button>}

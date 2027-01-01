@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useRef, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -119,7 +120,7 @@ function Confirmation({ organization, remove, onDeleted }: Props) {
 const styles = StyleSheet.create({
   card: { padding: 16, gap: 10, borderWidth: StyleSheet.hairlineWidth },
   title: { fontSize: 17, fontWeight: "600" },
-  detail: { fontSize: 15, lineHeight: 21 },
+  detail: { ...typography.support },
   nameRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   name: { flexShrink: 1, fontSize: 16, fontWeight: "600", paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, overflow: "hidden" },
 });

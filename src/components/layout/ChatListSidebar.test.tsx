@@ -21,7 +21,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(), open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: () => null }));
-vi.mock("@/lib/automations", () => ({ getAutomationStore: () => ({ automations: [], runs: {}, loaded: true }), loadAutomationRuns: vi.fn(async () => {}), subscribeAutomationStore: () => () => {}, useAutomationStore: () => ({ automations: [], runs: {} }) }));
+vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [], runs: {} }) }));
 
 const { ProjectRail } = await import("./ProjectRail");
 const store = await import("@/lib/sessions");
@@ -432,7 +432,7 @@ describe("row shapes in the status and list layouts", () => {
     expect(busy.className).toContain("h-11.5");
     const subline = within(busy).getByTestId("row-subline");
     expect(subline.textContent).toBe("web · raccoon/fix-login");
-    expect(subline.className).toContain("text-xs");
+    expect(subline.className).toContain("text-support");
     expect(subline.className).toContain("truncate");
     const quiet = rowOf("quiet");
     expect(quiet.getAttribute("data-row-lines")).toBe("1");

@@ -58,19 +58,19 @@ export function SkillPage({ skill, onBack }: { skill: DiscoveredSkill; onBack: (
           facts={[
             { label: "Read by", value: <span className="flex flex-wrap gap-x-4 gap-y-1">{skill.agents.map((id) => <span key={id} className="inline-flex items-center gap-1.5"><AgentMark id={id} className="size-4" decorative /> {agentName(id)}</span>)}</span> },
             { label: "From", value: skillSourceLabel(skill) ?? "Not known" },
-            { label: "Folder", value: <span className="break-all font-mono text-xs">{skill.dirPath}</span> },
+            { label: "Folder", value: <span className="break-all font-mono text-code">{skill.dirPath}</span> },
           ]}
         />
         <Section title="What it tells the agent">
           {error ? <Notice tone="failed" title="Couldn’t read this skill">{error}</Notice>
-            : !detail ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading SKILL.md…</p>
-              : <div className="text-sm"><Markdown text={detail.markdown} webLinksOnly remoteImages={false} /></div>}
+            : !detail ? <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading SKILL.md…</p>
+              : <div className="text-body"><Markdown text={detail.markdown} webLinksOnly remoteImages={false} /></div>}
         </Section>
         {!!detail?.files.length && (
           <Section fold title="Files" count={detail.files.length}>
             <ul className="flex flex-col">
               {detail.files.map((file) => (
-                <li key={file.path} className="flex h-6 min-w-0 items-center gap-1 text-xs text-muted-foreground" style={{ paddingInlineStart: (file.path.split("/").length - 1) * 12 }} title={file.path}>
+                <li key={file.path} className="flex h-6 min-w-0 items-center gap-1 text-support text-muted-foreground" style={{ paddingInlineStart: (file.path.split("/").length - 1) * 12 }} title={file.path}>
                   {file.isDir ? <ChevronRight aria-hidden className="size-3 shrink-0 rotate-90 text-faint" /> : <span className="w-3 shrink-0" />}
                   <FileTypeIcon name={file.name} isDir={file.isDir} isOpen={file.isDir} size={15} className="shrink-0" />
                   <span className="min-w-0 truncate">{file.name}</span>

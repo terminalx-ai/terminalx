@@ -91,19 +91,19 @@ export function SidekickDelegationStrip({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span
               data-testid="sidekick-delegation-badge"
-              className="inline-flex items-center gap-1 rounded-[6px] border border-thinking/30 bg-thinking/15 px-2 py-0.5 text-xs font-medium text-thinking"
+              className="inline-flex items-center gap-1 rounded-sm border border-thinking/30 bg-thinking/15 px-2 py-0.5 text-body font-medium text-thinking"
             >
               <GitFork aria-hidden className="size-3 shrink-0" />
               <span>{sidekickLabel} helped</span>
             </span>
 
-            <span data-testid="sidekick-delegation-summary" className="text-xs text-secondary-foreground">
+            <span data-testid="sidekick-delegation-summary" className="text-body text-secondary-foreground">
               {summary}
             </span>
 
             <span
               data-testid="sidekick-delegation-savings"
-              className="text-xs font-medium text-success tabular-nums"
+              className="text-body font-medium text-success tabular-nums"
             >
               · {savedLabel}
             </span>
@@ -113,7 +113,7 @@ export function SidekickDelegationStrip({
             {readOnlyEnforced && (
               <span
                 data-testid="sidekick-delegation-readonly"
-                className="inline-flex items-center gap-1 text-xs text-faint"
+                className="inline-flex items-center gap-1 text-support text-faint"
               >
                 <Lock aria-hidden className="size-3 shrink-0" />
                 <span>Only read</span>
@@ -122,7 +122,7 @@ export function SidekickDelegationStrip({
             {durationLabel && (
               <span
                 data-testid="sidekick-delegation-duration"
-                className="font-mono text-xs text-faint tabular-nums"
+                className="font-mono text-code text-faint tabular-nums"
               >
                 {durationLabel}
               </span>
@@ -152,7 +152,7 @@ export function SidekickDelegationStrip({
           data-testid="sidekick-delegation-body"
           className="space-y-2.5 border-t border-hairline bg-shell px-3.5 py-3"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-support text-muted-foreground">
             <span className="font-medium">
               What it handed back
             </span>
@@ -176,14 +176,14 @@ export function SidekickDelegationStrip({
                     <button
                       type="button"
                       onClick={() => onOpenLocation(finding.location)}
-                      className="font-mono text-xs text-info underline-offset-2 hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ring/40 rounded"
+                      className="font-mono text-code text-info underline-offset-2 hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ring/40 rounded"
                     >
                       {finding.location}
                     </button>
                   ) : (
-                    <span className="font-mono text-xs text-info">{finding.location}</span>
+                    <span className="font-mono text-code text-info">{finding.location}</span>
                   )}
-                  <span className="text-xs text-secondary-foreground">{finding.detail}</span>
+                  <span className="text-body text-secondary-foreground">{finding.detail}</span>
                 </div>
               ))}
             </div>
@@ -192,13 +192,13 @@ export function SidekickDelegationStrip({
           {distilledText && (
             <p
               data-testid="sidekick-delegation-text"
-              className="tx-quiet rounded-control px-2.5 py-2 text-xs leading-relaxed text-secondary-foreground whitespace-pre-wrap"
+              className="tx-quiet rounded-control px-2.5 py-2 text-body leading-relaxed text-secondary-foreground whitespace-pre-wrap"
             >
               {distilledText}
             </p>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs text-faint">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-support text-faint">
             <span>It could use: {sandboxToolsNote}</span>
             {readOnlyEnforced && <span className="font-medium text-success">No files changed</span>}
           </div>

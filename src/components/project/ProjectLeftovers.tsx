@@ -53,7 +53,7 @@ export function ProjectLeftovers({ path }: { path: string }) {
 
   if (step === "done") {
     return (
-      <div role="status" className="tx-notice rounded-xl px-4 py-3 text-sm text-muted-foreground" data-testid="project-leftovers">
+      <div role="status" className="tx-notice rounded-xl px-4 py-3 text-body text-muted-foreground" data-testid="project-leftovers">
         Cleaned up {freed ? bytesText(freed) : "the leftovers"}.
       </div>
     );
@@ -78,8 +78,8 @@ export function ProjectLeftovers({ path }: { path: string }) {
     <section aria-label="Leftovers from earlier sessions" className="tx-notice flex flex-col gap-2 rounded-xl px-4 py-3" data-testid="project-leftovers">
       {step === "offer" ? (
         <>
-          <p className="text-sm font-medium text-foreground">{bytes ? `${bytesText(bytes)} left over from earlier sessions` : "Left over from earlier sessions"}</p>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-body font-medium text-foreground">{bytes ? `${bytesText(bytes)} left over from earlier sessions` : "Left over from earlier sessions"}</p>
+          <p className="text-support text-muted-foreground">
             {summary(items)} {items.length === 1 ? "is" : "are"} safe to remove: {SAFE}
             {kept ? ` ${count(kept, "more is", "more are")} kept because ${kept === 1 ? "it has" : "they have"} work that is not merged.` : ""}
           </p>
@@ -90,8 +90,8 @@ export function ProjectLeftovers({ path }: { path: string }) {
         </>
       ) : (
         <>
-          <p className="text-sm font-medium text-foreground">Delete them for good?</p>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-body font-medium text-foreground">Delete them for good?</p>
+          <p className="text-support text-muted-foreground">
             {summary(items)}. They are deleted, not moved to the Trash. Everything is checked again first, and anything used or
             changed since is left alone.
           </p>
@@ -101,7 +101,7 @@ export function ProjectLeftovers({ path }: { path: string }) {
           </div>
         </>
       )}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
     </section>
   );
 }

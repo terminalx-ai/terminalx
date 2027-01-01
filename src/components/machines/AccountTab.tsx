@@ -164,8 +164,8 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
   if (directory?.signedIn === false) {
     body = (
       <div className="flex flex-col items-start gap-2 py-2" data-testid="account-sign-in">
-        <div className="text-sm font-medium">Sign in to see the computers on your account</div>
-        <p className="text-sm text-muted-foreground">They are listed here by name, ready to connect. Without an account, use a code from the other computer.</p>
+        <div className="text-body font-medium">Sign in to see the computers on your account</div>
+        <p className="text-body text-muted-foreground">They are listed here by name, ready to connect. Without an account, use a code from the other computer.</p>
         <div className="mt-2 flex flex-wrap gap-2">
           <Button variant="accent" onClick={() => void signIn().catch(() => undefined)}>Sign in</Button>
           <Button variant="ghost" onClick={onUseCode}>Use a pairing code</Button>
@@ -177,10 +177,10 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
       <Notice tone="failed" title="Could not read your account’s computers" action={<Button size="sm" variant="secondary" onClick={() => void load()}>Try again</Button>}>{error}</Notice>
     );
   } else if (!directory) {
-    body = <div className="flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading your account…</div>;
+    body = <div className="flex items-center gap-2 text-body text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading your account…</div>;
   } else if (directory.installation !== "ready") {
     body = (
-      <p role="status" className="text-sm text-muted-foreground">
+      <p role="status" className="text-body text-muted-foreground">
         {directory.installation === "approvalRequired"
           ? `Your account has not approved ${thisComputer} yet. Approve it from a device that is already signed in, then reopen this tab.`
           : `Your account asks ${thisComputer} to sign in again. Sign out and in under Settings → Account, then reopen this tab.`}
@@ -191,7 +191,7 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
     const firstOnline = others.find((machine) => machine.availability === "online" && !machine.paired)?.hostId;
     body =
       others.length === 0 ? (
-        <p className="text-sm text-muted-foreground" data-testid="account-empty">
+        <p className="text-body text-muted-foreground" data-testid="account-empty">
           No other computer is signed in as {directory.email}. Sign in to TerminalX on it with that address, or pair it with a code.
         </p>
       ) : (
@@ -203,17 +203,17 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
               <li key={machine.hostId} className="flex min-h-12 items-center gap-3 py-1.5" data-testid="account-machine" data-availability={machine.availability}>
                 <PlatformIcon platform={machine.platform} className="size-5 shrink-0 text-muted-foreground" />
                 <div className="min-w-0 flex-1">
-                  <div className={cn("truncate text-sm font-medium", dim && "text-muted-foreground")}>{machine.name}</div>
-                  <div className={cn("text-xs", mine && asking?.error ? "text-destructive" : "text-muted-foreground")}>
+                  <div className={cn("truncate text-body font-medium", dim && "text-muted-foreground")}>{machine.name}</div>
+                  <div className={cn("text-body", mine && asking?.error ? "text-destructive" : "text-muted-foreground")}>
                     {mine && asking?.error ? asking.error : mine ? `Asking ${machine.name} for a one-time grant…` : rowLine(machine)}
                   </div>
                 </div>
                 {machine.paired ? (
-                  <span className="shrink-0 text-xs whitespace-nowrap text-faint">In your machines</span>
+                  <span className="shrink-0 text-support whitespace-nowrap text-faint">In your machines</span>
                 ) : machine.availability === "notAvailable" ? (
-                  <span className="shrink-0 text-xs whitespace-nowrap text-faint">Not available</span>
+                  <span className="shrink-0 text-support whitespace-nowrap text-faint">Not available</span>
                 ) : machine.availability === "offline" ? (
-                  <span className="shrink-0 text-xs whitespace-nowrap text-faint">Offline</span>
+                  <span className="shrink-0 text-support whitespace-nowrap text-faint">Offline</span>
                 ) : mine && !asking?.error ? (
                   <Button size="sm" variant="ghost" onClick={cancelAsking}>
                     <ProcessingMark size="icon" tone="current" decorative /> Cancel
@@ -234,7 +234,7 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
     <div className="px-6 pt-5 pb-6">
       {body}
       {directory?.signedIn !== false && (
-        <p className="mt-4 text-xs text-muted-foreground">
+        <p className="mt-4 text-support text-muted-foreground">
           Connecting asks that computer for a one-time grant, then pairs the two directly. The account lists only each computer’s name and public key. Projects, sessions and terminal output never go through it.
         </p>
       )}
@@ -256,7 +256,7 @@ function AccountPairing({ pairing, name, onBack, onClose, onDone }: { pairing: M
           <PairingCheck pairing={pairing} name={name} answer="choose Allow" pairedNote="It is in Your machines and in the sidebar."
             failureDetail={askAgain ? `Go back and choose Connect to ask ${name} once more.` : undefined} />
         ) : (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading {name}’s answer…</div>
+          <div className="flex items-center gap-2 text-body text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading {name}’s answer…</div>
         )}
       </div>
       <footer className="flex flex-wrap items-center gap-2 px-6 pb-5">

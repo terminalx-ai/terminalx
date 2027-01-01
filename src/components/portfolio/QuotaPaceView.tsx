@@ -124,7 +124,7 @@ export function QuotaPaceView({ range, onRangeChange, snapshot, loading, error, 
         title="What uses them"
         actions={users.length > 1 && <OnyxSelect aria-label="Order" variant="compact" value={sort} onValueChange={(next) => setSort(next as SortKey)} options={SORTS.map(({ value, label }) => ({ value, label }))} />}
       >
-        {users.length === 0 ? <p className="text-sm text-muted-foreground">Nothing used a limit in this time.</p> : (
+        {users.length === 0 ? <p className="text-body text-muted-foreground">Nothing used a limit in this time.</p> : (
           <Rows label="What uses the limits">
             {users.map((row) => (
               <Row

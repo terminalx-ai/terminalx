@@ -37,7 +37,7 @@ fn save(tab_id: &str, text: &str) -> Result<()> {
         return Ok(());
     }
     // Said, not passed over: the window tells the person that this text is not saved.
-    anyhow::ensure!(text.chars().count() <= MAX_DRAFT_CHARS, "This text is too long to be saved");
+    anyhow::ensure!(text.len() <= MAX_DRAFT_CHARS || text.chars().count() <= MAX_DRAFT_CHARS, "This text is too long to be saved");
     crate::store::write_json(&path, &text)
 }
 

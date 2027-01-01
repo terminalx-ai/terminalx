@@ -264,20 +264,20 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
         <Cloud className="size-4 shrink-0" style={{ color: computer ? computerColorCss(computer.computerColor) : undefined }} />
         {computer && (
           <>
-            <span className="max-w-40 shrink-0 truncate font-mono text-xs text-muted-foreground @max-[560px]/cloud-header:hidden" data-testid="cloud-computer-name">{computerNameOf(computer)}</span>
-            <span className="shrink-0 text-xs text-faint @max-[560px]/cloud-header:hidden" aria-hidden>›</span>
+            <span className="max-w-40 shrink-0 truncate font-mono text-code text-muted-foreground @max-[560px]/cloud-header:hidden" data-testid="cloud-computer-name">{computerNameOf(computer)}</span>
+            <span className="shrink-0 text-support text-faint @max-[560px]/cloud-header:hidden" aria-hidden>›</span>
           </>
         )}
-        <span className="min-w-0 truncate text-sm font-medium">{item ? workspaceLabel(item.workspace) : "Cloud VM"}</span>
+        <span className="min-w-0 truncate text-body font-medium">{item ? workspaceLabel(item.workspace) : "Cloud VM"}</span>
         {item && workspaceOwner(item.workspace) && (
-          <span className="truncate text-xs text-faint @max-[620px]/cloud-header:hidden" data-testid="cloud-workspace-owner">
+          <span className="truncate text-support text-faint @max-[620px]/cloud-header:hidden" data-testid="cloud-workspace-owner">
             {workspaceOwner(item.workspace)}
           </span>
         )}
         {item && !locked && <CloudWorkspaceDetails item={item} />}
         {item && !locked && <WorkspaceFollowButton key={`${item.workspace.orgId}:${item.workspace.id}`} item={item} />}
         {item && <ExecutionLocation provider={item.workspace.provider} name={item.workspace.name} className="@max-[680px]/cloud-header:hidden" />}
-        <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground" data-testid="cloud-connection-state" title={statusTooltip}>
+        <span className="ml-auto min-w-0 truncate text-support text-muted-foreground" data-testid="cloud-connection-state" title={statusTooltip}>
           {!restarting && (startFailure?.label ?? (startResuming ? "Waking" : rowState?.label))}
           {!restarting && !startFailure && opened && state.state !== "idle" && state.state !== "suspended" ? ` · ${describe(state)}` : ""}
         </span>
@@ -292,7 +292,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
         canInspect={(row) => openable(row) || inspectable(row)} onInspect={inspect}
         onDiagnostics={startDiagnostics ? () => health("start-diagnostics") : undefined} />}
       {item && legacyAttention && canOpen && !locked && !restarting && <CloudWorkspaceAttention item={item} input={{ agentRan, connection: state.state }} onOpenSession={inspect} />}
-      {unresponsive && <section aria-label="VM health" className="shrink-0 px-4 py-3 text-xs">
+      {unresponsive && <section aria-label="VM health" className="shrink-0 px-4 py-3 text-body">
         <p className="font-medium">Cloud VM unresponsive</p>
         <p className="mt-1 text-muted-foreground">TerminalX is trying to reconnect to the runtime.</p>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -304,13 +304,13 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
       {item && diagnosticsOffered && (activeHealthAction === "diagnostics" || activeHealthAction === "start-diagnostics") &&
         <CloudDiagnosticsDialog request={{ orgId: item.workspace.orgId, workspaceId: item.workspace.id }} onClose={() => setHealthAction(null)} />}
       {stopped && !startResuming && (
-        <div className="shrink-0 px-4 py-1.5 text-xs text-muted-foreground" role="status" data-testid="cloud-stopped-banner">
+        <div className="shrink-0 px-4 py-1.5 text-support text-muted-foreground" role="status" data-testid="cloud-stopped-banner">
           Stopped. Saved agent conversations are shown; nothing runs until you wake it.
           {saved && <span data-testid="cloud-last-saved"> {saved}</span>}
         </div>
       )}
       {member && item && parsed && <CloudResourceNotice workspaceKey={cloudWorkspaceKey(parsed.orgId, parsed.workspaceId)} manage={state.state === "connected" && state.authority === "manage"} />}
-      {error && <p role="alert" className="shrink-0 border-b border-destructive/20 px-4 py-1.5 text-xs text-destructive">Could not open this VM. {error} <Button size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Try again</Button></p>}
+      {error && <p role="alert" className="shrink-0 border-b border-destructive/20 px-4 py-1.5 text-body text-destructive">Could not open this VM. {error} <Button size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Try again</Button></p>}
       {!member ? (
         <Centered>
           <span className="flex flex-col items-center gap-2">
@@ -356,5 +356,5 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
 }
 
 function Centered({ children, late = false }: { children: React.ReactNode; /** A wait: said only once it is long enough to notice. */ late?: boolean }) {
-  return <div className={cn("flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground", late && "tx-late")}>{children}</div>;
+  return <div className={cn("flex min-h-0 flex-1 items-center justify-center px-6 text-center text-support text-muted-foreground", late && "tx-late")}>{children}</div>;
 }

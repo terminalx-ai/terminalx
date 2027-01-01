@@ -26,7 +26,7 @@ function CopyCommandRow({ command, label }: { command: string; label: string }) 
     timer.current = window.setTimeout(() => setCopied(false), 1500);
   };
   return (
-    <div className="flex min-w-0 items-center gap-1.5 rounded-lg bg-(--control) py-1 ps-2.5 pe-1 font-mono text-xs text-foreground">
+    <div className="flex min-w-0 items-center gap-1.5 rounded-lg bg-(--control) py-1 ps-2.5 pe-1 font-mono text-code text-foreground">
       <code className="min-w-0 flex-1 truncate" title={command}>
         {command}
       </code>
@@ -88,7 +88,7 @@ export function RootClaudeNotice({
       data-testid={testId}
       data-tone="attention"
       className={cn(
-        "tx-notice grid gap-2 rounded-xl text-xs text-muted-foreground",
+        "tx-notice grid gap-2 rounded-xl text-support text-muted-foreground",
         compact ? "px-3 py-2.5" : "px-3.5 py-3",
         className,
       )}
@@ -100,7 +100,7 @@ export function RootClaudeNotice({
           aria-expanded={expanded}
           data-testid={`${testId}-toggle`}
           onClick={() => setExpanded((open) => !open)}
-          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45"
+          className="inline-flex items-center gap-1 text-body font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45"
         >
           {expanded ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
           <span>How to use Full access</span>
@@ -111,14 +111,14 @@ export function RootClaudeNotice({
           <div className="grid gap-1">
             <p className="text-foreground">Create a non-root user on the server (recommended):</p>
             <CopyCommandRow command={CREATE_NON_ROOT_USER_COMMAND} label="non-root user command" />
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-support text-muted-foreground">
               Then connect as <code className="font-mono text-foreground">dev@{targetHost}</code>. Add <code className="font-mono text-foreground">usermod -aG sudo dev</code> if agents need sudo.
             </p>
           </div>
           <div className="grid gap-1">
             <p className="text-foreground">Disposable sandbox VM only:</p>
             <CopyCommandRow command={SANDBOX_CLAUDE_SETTINGS_SNIPPET} label="Claude sandbox setting" />
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-support text-muted-foreground">
               Put this in <code className="font-mono text-foreground">~/.claude/settings.json</code> on the server. TerminalX never sets this for you.
             </p>
           </div>

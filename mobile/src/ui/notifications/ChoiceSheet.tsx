@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import type { ReactNode } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -61,7 +62,7 @@ const styles = StyleSheet.create({
   grabber: { alignSelf: "center", width: 38, height: 5, borderRadius: 3, marginBottom: 2 },
   heading: { gap: 2 },
   title: { fontSize: 17, fontWeight: "600" },
-  detail: { fontSize: 13, lineHeight: 18 },
+  detail: { ...typography.support },
   scroll: { flexGrow: 0 },
   card: { flexShrink: 1, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   row: { minHeight: 50, paddingHorizontal: 14, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 12 },

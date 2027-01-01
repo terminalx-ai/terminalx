@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -908,19 +909,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     gap: 8,
   },
-  sectionHeader: { fontSize: 12, fontWeight: "600", marginLeft: 4 },
-  hint: { fontSize: 12 },
+  sectionHeader: { ...typography.support, fontWeight: "600", marginLeft: 4 },
+  hint: { ...typography.support },
   cardPad: { padding: 14, gap: 12 },
   spendGrid: { flexDirection: "row", gap: 10 },
   spendCell: { flex: 1, borderRadius: 12, padding: 12, gap: 4 },
-  spendLabel: { fontSize: 12 },
+  spendLabel: { ...typography.support },
   spendValue: {
     fontSize: 20,
     fontWeight: "600",
     fontFamily: MONO_FONT,
     fontVariant: ["tabular-nums"],
   },
-  spendSub: { fontSize: 12 },
+  spendSub: { ...typography.support },
   rowBetween: {
     flexDirection: "row",
     alignItems: "center",
@@ -929,12 +930,12 @@ const styles = StyleSheet.create({
   },
   iconTitleRow: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10 },
   flex1: { flex: 1 },
-  rowTitle: { fontSize: 15, fontWeight: "600" },
-  rowSub: { fontSize: 12, lineHeight: 17 },
+  rowTitle: { ...typography.body, fontWeight: "600" },
+  rowSub: { ...typography.support },
   qhInputsRow: { flexDirection: "row", gap: 10 },
   qhField: { flex: 1, gap: 4 },
   fieldGroup: { gap: 4 },
-  fieldLabel: { fontSize: 12, fontWeight: "500" },
+  fieldLabel: { ...typography.support, fontWeight: "500" },
   textInput: {
     minHeight: 42,
     borderRadius: 12,
@@ -950,8 +951,8 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontFamily: MONO_FONT,
   },
-  errorText: { fontSize: 13 },
-  savedText: { fontSize: 13, fontWeight: "500" },
+  errorText: { ...typography.body },
+  savedText: { ...typography.body, fontWeight: "500" },
   chatRow: { padding: 14, gap: 10 },
   svcIcon: {
     width: 36,
@@ -962,7 +963,7 @@ const styles = StyleSheet.create({
   },
   badgeRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
   pill: {  },
-  pillText: { fontSize: 12, fontWeight: "600" },
+  pillText: { ...typography.support, fontWeight: "600" },
   codeBox: {
     flexDirection: "row",
     alignItems: "center",
@@ -971,8 +972,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     padding: 10,
   },
-  codeLabel: { fontSize: 12 },
-  codeText: { fontSize: 15, fontWeight: "600", fontFamily: MONO_FONT },
+  codeLabel: { ...typography.code },
+  codeText: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
   chipBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -981,7 +982,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 10,
   },
-  chipBtnText: { fontSize: 12, fontWeight: "600" },
+  chipBtnText: { ...typography.support, fontWeight: "600" },
   linksWrap: { gap: 6 },
   linkRow: {
     flexDirection: "row",
@@ -992,10 +993,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
   },
-  linkName: { fontSize: 13, flex: 1 },
-  unlinkText: { fontSize: 12, fontWeight: "600" },
+  linkName: { ...typography.body, flex: 1 },
+  unlinkText: { ...typography.support, fontWeight: "600" },
   chatActions: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
-  tokenSafeNote: { fontSize: 12, lineHeight: 17 },
+  tokenSafeNote: { ...typography.support },
   accessRow: { flexDirection: "row", gap: 8, flexWrap: "wrap" },
   accessChip: {
     paddingHorizontal: 12,
@@ -1003,8 +1004,8 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  accessChipText: { fontSize: 13, fontWeight: "600" },
-  toggleLabel: { fontSize: 13, fontWeight: "600" },
+  accessChipText: { ...typography.body, fontWeight: "600" },
+  toggleLabel: { ...typography.body, fontWeight: "600" },
   moveWrap: { gap: 8 },
   targetRow: {
     flexDirection: "row",
@@ -1014,8 +1015,8 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  targetLabel: { fontSize: 15, fontWeight: "600" },
-  targetSub: { fontSize: 12 },
+  targetLabel: { ...typography.body, fontWeight: "600" },
+  targetSub: { ...typography.support },
   customMoveRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   confirmRow: { flexDirection: "row", gap: 8 },
 });

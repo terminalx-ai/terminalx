@@ -55,7 +55,7 @@ export function AppearanceCodeMarkdownRows() {
               data-code-preview=""
               data-testid="code-theme-preview"
               data-code-theme-id={prefs.codeTheme}
-              className="tx-quiet overflow-x-auto rounded-lg px-3 py-2.5 text-xs leading-relaxed select-text"
+              className="tx-quiet overflow-x-auto rounded-lg px-3 py-2.5 text-body leading-relaxed select-text"
               style={{
                 backgroundColor: tokens.background,
                 color: tokens.foreground,
@@ -117,8 +117,8 @@ export function AppearanceCodeMarkdownRows() {
                       selected ? "border-ring bg-selected/60 text-foreground" : "border-hairline bg-well/60 text-muted-foreground hover:border-border hover:text-foreground",
                     )}
                   >
-                    <span className="text-xs font-medium text-foreground">{style.label}</span>
-                    <span className="text-xs text-muted-foreground">{style.hint}</span>
+                    <span className="text-body font-medium text-foreground">{style.label}</span>
+                    <span className="text-support text-muted-foreground">{style.hint}</span>
                   </button>
                 );
               })}
@@ -133,12 +133,12 @@ export function AppearanceCodeMarkdownRows() {
               )}
             >
               <div className="prose-chat">
-                <div className={cn("font-medium", prefs.markdownStyle === "tufte" ? "text-lg font-normal" : "text-sm font-semibold")}>
+                <div className={cn("font-medium", prefs.markdownStyle === "tufte" ? "text-lg font-normal" : "text-body font-semibold")}>
                   Architecture notes
                 </div>
-                <p className={cn("mt-1.5", prefs.markdownStyle === "tufte" ? "max-w-[55ch] text-sm leading-relaxed" : "text-xs leading-normal text-muted-foreground")}>
+                <p className={cn("mt-1.5", prefs.markdownStyle === "tufte" ? "max-w-[55ch] text-body leading-relaxed" : "text-support leading-normal text-muted-foreground")}>
                   Long specifications read more calmly with generous rhythm and notes kept beside the text
-                  <sup className="ml-0.5 text-xs text-muted-foreground">1</sup> rather than buried at the bottom.
+                  <sup className="ml-0.5 text-support text-muted-foreground">1</sup> rather than buried at the bottom.
                 </p>
                 {prefs.markdownStyle === "tufte" ? (
                   <aside className="tufte-sidenote mt-2" data-testid="markdown-preview-sidenote">
@@ -146,7 +146,7 @@ export function AppearanceCodeMarkdownRows() {
                     Side notes appear in the margin on wide previews.
                   </aside>
                 ) : (
-                  <div className="mt-2 border-t border-hairline pt-1.5 text-xs text-faint">
+                  <div className="mt-2 border-t border-hairline pt-1.5 text-support text-faint">
                     1. Footnotes sit below the document in the default style.
                   </div>
                 )}

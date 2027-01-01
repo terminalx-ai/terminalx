@@ -1733,17 +1733,45 @@ pub fn open_export_destination(to: &Path) -> Result<std::fs::File> {
     }
 }
 
+fn read_prefix(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    use std::io::Read;
+    let mut read = 0;
+    while read < buf.len() {
+        match file.read(&mut buf[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(read)
+}
+
 fn read_text_from_file(mut file: std::fs::File) -> Result<TextFile> {
     use std::io::Read;
     let meta = file.metadata()?;
     anyhow::ensure!(meta.is_file(), "Not a regular file");
     let size = meta.len();
-    let mut bytes = Vec::with_capacity((size.min(MAX_TEXT)) as usize);
-    file.by_ref().take(MAX_TEXT).read_to_end(&mut bytes)?;
-    let binary = bytes.iter().take(8192).any(|&b| b == 0);
-    let content = if binary { String::new() } else { String::from_utf8_lossy(&bytes).into_owned() };
     let truncated = size > MAX_TEXT;
-    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated, lossy: !binary && is_lossy(&bytes, truncated), encoding: None })
+    let mut head = [0u8; 8192];
+    let head_len = read_prefix(&mut file, &mut head)?;
+    if head[..head_len].contains(&0) {
+        return Ok(TextFile { content: String::new(), mtime_ms: mtime_ms(&meta), size, binary: true, truncated, lossy: false, encoding: None });
+    }
+    let cap = (size.min(MAX_TEXT) as usize).max(head_len);
+    let mut bytes = Vec::with_capacity(cap);
+    bytes.extend_from_slice(&head[..head_len]);
+    if (bytes.len() as u64) < MAX_TEXT {
+        file.by_ref().take(MAX_TEXT - bytes.len() as u64).read_to_end(&mut bytes)?;
+    }
+    let (content, lossy) = match String::from_utf8(bytes) {
+        Ok(text) => (text, false),
+        Err(error) => {
+            let lossy = !(truncated && error.utf8_error().error_len().is_none());
+            (String::from_utf8_lossy(error.as_bytes()).into_owned(), lossy)
+        }
+    };
+    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary: false, truncated, lossy, encoding: None })
 }
 
 /// A file for the editor: whole up to `MAX_EDIT`, and with its own letters when it is not UTF-8. Of a larger one,
@@ -1755,22 +1783,36 @@ fn read_to_edit_from_file(mut file: std::fs::File) -> Result<TextFile> {
     if meta.len() > MAX_EDIT {
         return read_text_from_file(file);
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.by_ref().take(MAX_EDIT + 1).read_to_end(&mut bytes)?;
-    // It grew while it was read. What follows is unknown, so it is not one to write back.
-    let truncated = bytes.len() as u64 > MAX_EDIT;
-    let mut read = TextFile { content: String::new(), mtime_ms: mtime_ms(&meta), size: meta.len(), binary: false, truncated, lossy: false, encoding: None };
-    if bytes.iter().take(8192).any(|&b| b == 0) && !crate::text_encoding::is_utf16(&bytes) {
+    // Check the first 8 KB before allocating up to 50 MB so large binaries return immediately.
+    let mut head = [0u8; 8192];
+    let head_len = read_prefix(&mut file, &mut head)?;
+    let mut read = TextFile { content: String::new(), mtime_ms: mtime_ms(&meta), size: meta.len(), binary: false, truncated: false, lossy: false, encoding: None };
+    if head[..head_len].contains(&0) && !crate::text_encoding::is_utf16(&head[..head_len]) {
         read.binary = true;
         return Ok(read);
     }
+    let cap = (meta.len() as usize).max(head_len);
+    let mut bytes = Vec::with_capacity(cap);
+    bytes.extend_from_slice(&head[..head_len]);
+    let remaining = (MAX_EDIT + 1).saturating_sub(bytes.len() as u64);
+    if remaining > 0 {
+        file.by_ref().take(remaining).read_to_end(&mut bytes)?;
+    }
+    // It grew while it was read. What follows is unknown, so cap to MAX_TEXT like the >MAX_EDIT path.
+    if bytes.len() as u64 > MAX_EDIT {
+        read.truncated = true;
+        bytes.truncate(MAX_TEXT as usize);
+    }
     match String::from_utf8(bytes) {
         Ok(text) => read.content = text,
-        Err(error) => match (!truncated).then(|| crate::text_encoding::decode(error.as_bytes())).flatten() {
+        Err(error) => match (!read.truncated).then(|| crate::text_encoding::decode(error.as_bytes())).flatten() {
             Some(decoded) => (read.content, read.encoding) = (decoded.text, Some(decoded.encoding)),
             // Zeros and a mark, but no whole UTF-16 text.
             None if crate::text_encoding::is_utf16(error.as_bytes()) => read.binary = true,
-            None => (read.content, read.lossy) = (String::from_utf8_lossy(error.as_bytes()).into_owned(), is_lossy(error.as_bytes(), truncated)),
+            None => {
+                let lossy = !(read.truncated && error.utf8_error().error_len().is_none());
+                (read.content, read.lossy) = (String::from_utf8_lossy(error.as_bytes()).into_owned(), lossy);
+            }
         },
     }
     Ok(read)
@@ -1843,35 +1885,106 @@ pub fn read_whole_text_confined(path: &Path, allow_link_grants: bool) -> Result<
 /// `src/lib/workspaceFiles.ts` recognises this text and shows the conflict: change both together.
 const CHANGED_SINCE_READ: &str = "The file changed on disk since it was read, so it was not saved.";
 
-/// One save, or one file of a replacement, at a time in this process: two views of a file, or two windows,
-/// must not both find it unchanged and then write over each other.
-static SAVING: Mutex<()> = Mutex::new(());
+/// One save, or one file of a replacement, at a time per canonical file path in this process:
+/// two views of the same file, or two windows, must not race while unrelated files save in parallel.
+fn save_lock_for(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, std::sync::Weak<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.get(path).and_then(std::sync::Weak::upgrade) {
+        return existing;
+    }
+    if guard.len() >= 64 {
+        guard.retain(|_, weak| weak.strong_count() > 0);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    guard.insert(path.to_path_buf(), Arc::downgrade(&lock));
+    lock
+}
+
+/// Validate that a file stream is valid UTF-8 and no larger than `limit` without allocating a full-file buffer.
+/// Returns `(valid_utf8, exceeded_limit)`.
+fn stream_valid_utf8(file: &mut std::fs::File, limit: u64) -> std::io::Result<(bool, bool)> {
+    use std::io::Read;
+    let mut buf = [0u8; 64 * 1024];
+    let mut carry = 0usize;
+    let mut total = 0u64;
+    loop {
+        let n = match file.read(&mut buf[carry..]) {
+            Ok(0) => return Ok((carry == 0, false)),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        total += n as u64;
+        if total > limit {
+            return Ok((false, true));
+        }
+        let len = carry + n;
+        match std::str::from_utf8(&buf[..len]) {
+            Ok(_) => carry = 0,
+            Err(err) => match err.error_len() {
+                Some(_) => return Ok((false, false)),
+                None => {
+                    let valid_up_to = err.valid_up_to();
+                    carry = len - valid_up_to;
+                    buf.copy_within(valid_up_to..len, 0);
+                }
+            },
+        }
+    }
+}
 
 /// Refuse to replace a file an editor cannot have read whole: one that changed (or went away) since
-/// `base_mtime_ms`, or one that is neither UTF-8 nor in the `encoding` it was read in, whose text in the editor
-/// already lost characters. A person who asks for UTF-8 has chosen to change it.
-fn ensure_replaceable(root: &Path, target: &Path, base_mtime_ms: Option<u64>, encoding: Option<&str>) -> Result<()> {
+/// `base_mtime_ms`, one larger than `MAX_EDIT`, or one that is neither UTF-8 nor in the `encoding`
+/// it was read in, whose text in the editor already lost characters. Returns the observed mtime when
+/// the file existed so the subsequent write can verify nothing replaced it in between.
+fn ensure_replaceable(root: &Path, target: &Path, base_mtime_ms: Option<u64>, encoding: Option<&str>) -> Result<Option<u64>> {
     use std::io::Read;
     let mut file = match crate::workspace_file::open(root, target) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             anyhow::ensure!(base_mtime_ms.is_none(), CHANGED_SINCE_READ);
-            return Ok(());
+            return Ok(None);
         }
         Err(error) => return Err(error.into()),
     };
     let meta = file.metadata()?;
     anyhow::ensure!(meta.is_file(), "Write target is not a regular file");
-    anyhow::ensure!(base_mtime_ms.is_none_or(|base| base == mtime_ms(&meta)), CHANGED_SINCE_READ);
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let observed = mtime_ms(&meta);
+    anyhow::ensure!(base_mtime_ms.is_none_or(|base| base == observed), CHANGED_SINCE_READ);
+    anyhow::ensure!(
+        meta.len() <= MAX_EDIT,
+        "This file is too large to save here (limit is {} MB), so it was not saved.",
+        MAX_EDIT / (1024 * 1024)
+    );
+    if encoding.is_none() {
+        let (valid_utf8, exceeded) = stream_valid_utf8(&mut file, MAX_EDIT)?;
+        anyhow::ensure!(
+            !exceeded,
+            "This file is too large to save here (limit is {} MB), so it was not saved.",
+            MAX_EDIT / (1024 * 1024)
+        );
+        anyhow::ensure!(
+            valid_utf8,
+            "This file is not UTF-8 text. Saving it here would damage its special characters, so it was not saved."
+        );
+        return Ok(Some(observed));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.by_ref().take(MAX_EDIT + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_EDIT,
+        "This file is too large to save here (limit is {} MB), so it was not saved.",
+        MAX_EDIT / (1024 * 1024)
+    );
     // UTF-8 may replace another encoding, but only one that could be read.
     let known = |name: &str| if name == crate::text_encoding::UTF_8 { crate::text_encoding::decode(&bytes).is_some() } else { crate::text_encoding::holds(&bytes, name) };
     anyhow::ensure!(
         !is_lossy(&bytes, false) || encoding.is_some_and(known),
         "This file is not UTF-8 text. Saving it here would damage its special characters, so it was not saved."
     );
-    Ok(())
+    Ok(Some(observed))
 }
 
 /// Save an editor's text. `base_mtime_ms` is the version it was read at; without one, the current version is replaced.
@@ -1880,9 +1993,10 @@ fn save_text_confined_in(path: &Path, content: &str, base_mtime_ms: Option<u64>,
     anyhow::ensure!(crate::media_types::media_type(path).is_none(), "Media files are read-only in the file pane");
     let (root, target) = resolve_write_target_in(path, allowed_roots)?;
     let encoded = encoding.map(|name| crate::text_encoding::encode(content, name)).transpose()?;
-    let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_replaceable(&root, &target, base_mtime_ms, encoding)?;
-    write_version_in_root(&root, &target, encoded.as_deref().unwrap_or(content.as_bytes()), false, base_mtime_ms)
+    let lock = save_lock_for(&target);
+    let _turn = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let observed = ensure_replaceable(&root, &target, base_mtime_ms, encoding)?;
+    write_version_in_root(&root, &target, encoded.as_deref().unwrap_or(content.as_bytes()), false, base_mtime_ms.or(observed))
 }
 
 #[cfg(test)]
@@ -2422,7 +2536,8 @@ pub fn replace_text(
     };
     let mut report = ReplaceReport { files: 0, replacements: 0 };
     for (path, lines) in jobs {
-        let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = save_lock_for(&path);
+        let _turn = lock.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(file) = crate::workspace_file::open(&root, &path) else { continue };
         let Some(bytes) = searchable_bytes_from_file(file) else { continue };
         let Ok(text) = String::from_utf8(bytes) else { continue };
@@ -2926,6 +3041,9 @@ mod tree_tests {
         std::fs::OpenOptions::new().write(true).open(&huge).unwrap().set_len(MAX_EDIT + 1).unwrap();
         let read = to_edit(&huge);
         assert!(read.truncated && read.content.len() as u64 == MAX_TEXT);
+        let err = save_text_confined_in(&huge, "small", None, None, &roots).unwrap_err().to_string();
+        assert!(err.contains("too large"), "{err}");
+        assert_eq!(std::fs::metadata(&huge).unwrap().len(), MAX_EDIT + 1);
     }
 
     #[test]

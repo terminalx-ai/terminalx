@@ -880,7 +880,7 @@ export function IssuesView({
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="-ms-2 min-w-0 shrink px-2 text-sm text-foreground">
+              <Button variant="ghost" className="-ms-2 min-w-0 shrink px-2 text-body text-foreground">
                 {cloud ? <Cloud /> : <FolderGit2 />}
                 <span className="truncate">{project?.name ?? "Choose project"}</span>
                 <ChevronDown className="size-3.5 text-faint" />
@@ -950,16 +950,16 @@ export function IssuesView({
         )}
         </div>
 
-        {workNote && !emptyReason && <div className="px-4 pb-1.5 text-xs text-faint" data-testid="issues-work-note">{workNote}</div>}
+        {workNote && !emptyReason && <div className="px-4 pb-1.5 text-support text-faint" data-testid="issues-work-note">{workNote}</div>}
         <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin">
           {sideError && (
-            <div role="alert" data-tone="failed" className="tx-notice mx-4 mb-2 rounded-xl px-3 py-2 text-xs text-destructive">
+            <div role="alert" data-tone="failed" className="tx-notice mx-4 mb-2 rounded-xl px-3 py-2 text-body text-destructive">
               {sideError}
               <Button size="xs" variant="outline" className="ml-2" onClick={() => { setSideError(null); setTick((n) => n + 1); }}>Retry</Button>
             </div>
           )}
           {error && (
-            <div role="alert" data-tone="failed" className="tx-notice mx-4 mb-2 rounded-xl px-3 py-2 text-xs text-destructive">
+            <div role="alert" data-tone="failed" className="tx-notice mx-4 mb-2 rounded-xl px-3 py-2 text-body text-destructive">
               {error.message}
               {error.organizationId && <AgentLoginsLink message={error.message} organizationId={error.organizationId} className="ml-2" />}
               {error.start
@@ -970,26 +970,26 @@ export function IssuesView({
           {emptyReason && provider === "jira" && jira && !jira.connected ? (
             <div className="flex flex-col items-center px-4 py-10">
               <ConnectJira onConnected={(status) => setJira(status)} />
-              <span className="flex items-center gap-1 text-xs text-faint">
+              <span className="flex items-center gap-1 text-support text-faint">
                 <Settings2 className="size-3" /> Or in Settings → Connections{settingsKeys ? ` (${bindingText(settingsKeys)})` : ""}
               </span>
             </div>
           ) : jiraNeedsProject ? (
             <div className="flex flex-col items-center gap-2 px-6 py-10 text-center" data-testid="jira-needs-project">
               <LogoJira className="size-6 text-faint" aria-hidden />
-              <span className="max-w-[44ch] text-sm text-muted-foreground">Enter the key of the Jira project to list, such as ENG.</span>
+              <span className="max-w-[44ch] text-body text-muted-foreground">Enter the key of the Jira project to list, such as ENG.</span>
             </div>
           ) : emptyReason && provider === "linear" && linear && !linear.connected ? (
             <div className="flex flex-col items-center px-4 py-10">
               <ConnectLinear onConnected={() => setLinear({ connected: true })} />
-              <span className="flex items-center gap-1 text-xs text-faint">
+              <span className="flex items-center gap-1 text-support text-faint">
                 <Settings2 className="size-3" /> Or in Settings → Connections{settingsKeys ? ` (${bindingText(settingsKeys)})` : ""}
               </span>
             </div>
           ) : emptyReason ? (
             <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
               {provider === "github" ? <Github className="size-6 text-faint" aria-hidden /> : provider === "jira" ? <LogoJira className="size-6 text-faint" aria-hidden /> : <LogoLinear className="size-6 text-faint" aria-hidden />}
-              <span className="max-w-[44ch] text-sm text-muted-foreground">{emptyReason}</span>
+              <span className="max-w-[44ch] text-body text-muted-foreground">{emptyReason}</span>
               {provider === "github" && ghOk === false && (
                 <div className="mt-1 flex flex-wrap justify-center gap-2">
                   <Button size="sm" onClick={() => void openExternalWebUrl(GH_INSTALL_URL).catch(() => {})}>
@@ -1002,7 +1002,7 @@ export function IssuesView({
               )}
             </div>
           ) : shownList.length === 0 && !loading && error ? null : shownList.length === 0 && !loading ? (
-            <div className="px-4 py-6 text-sm text-muted-foreground">
+            <div className="px-4 py-6 text-body text-muted-foreground">
               {list.length > 0 && workFilter === "free"
                 ? "Someone is working on every issue listed."
                 : list.length > 0 && workFilter === "mine"
@@ -1012,7 +1012,7 @@ export function IssuesView({
                     : "No issues match."}
             </div>
           ) : shownList.length === 0 ? (
-            <div role="status" className="tx-late flex items-center gap-1.5 px-4 py-6 text-sm text-faint">
+            <div role="status" className="tx-late flex items-center gap-1.5 px-4 py-6 text-body text-faint">
               <ProcessingMark tone="current" decorative className="size-3.5" /> Loading issues…
             </div>
           ) : (
@@ -1056,7 +1056,7 @@ export function IssuesView({
           )}
           {!emptyReason && unlisted.length > 0 && (
             <section aria-label="Autopilot on issues not listed above" data-testid="issues-unlisted">
-              <h3 className="px-4 pb-1 pt-2 text-xs font-medium text-muted-foreground">Autopilot on issues not listed above</h3>
+              <h3 className="px-4 pb-1 pt-2 text-body font-medium text-muted-foreground">Autopilot on issues not listed above</h3>
               <ul className="px-2 pb-4">
                 {unlisted.map(({ issue, pipeline: its }) => (
                   <li key={`${issue.provider}:${issue.id}`}>
@@ -1101,7 +1101,7 @@ export function IssuesView({
                       type="button"
                       aria-label={`Copy ${selected.identifier}`}
                       onClick={copyIdentifier}
-                      className="group -mx-1 flex shrink-0 items-center gap-1 rounded px-1 font-mono text-xs text-faint hover:bg-veil-raised hover:text-foreground"
+                      className="group -mx-1 flex shrink-0 items-center gap-1 rounded px-1 font-mono text-code text-faint hover:bg-veil-raised hover:text-foreground"
                     >
                       {selected.identifier}
                       {copied ? <Check className="size-3" /> : <Copy className="size-3 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />}
@@ -1132,7 +1132,7 @@ export function IssuesView({
                 </div>
                 <IssueTitle key={issueKey} edits={edits} title={current?.title ?? selected.title} />
               </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-support text-muted-foreground">
                 {readOnly && current?.state && <span data-testid="issue-read-only-state">{current.state}</span>}
                 {readOnly && current?.priorityName && <span>{current.priorityName}</span>}
                 {readOnly && current?.assignee && <span>{current.assignee.name}</span>}
@@ -1167,13 +1167,13 @@ export function IssuesView({
                   <IssueLabels key={issueKey} edits={edits} labels={current?.labels ?? []} open={labelsOpen} onOpenChange={setLabelsOpen} />
                 </div>
               )}
-              {edits.error && <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">{edits.error}</div>}
+              {edits.error && <div className="rounded-md bg-destructive/10 px-3 py-2 text-body text-destructive" role="alert">{edits.error}</div>}
               {current && <IssueWorkPanel workers={workOf(current) ?? []} now={work.now} note={workNote} />}
               <div className="tx-notice flex flex-col rounded-xl p-2" data-testid="issue-start-card">
                 {/* Who works on it and what it may do unasked, and the one button. How it is set up is folded, and said in the fold's own name. */}
                 <div className="flex flex-wrap items-center gap-x-1 gap-y-2" data-testid="issue-start-row">
                   <AgentMenu selection={agentSelection} disabled={starting} />
-                  {cloud || !isGit ? <span className="px-2 text-xs text-muted-foreground">{cloud ? "In a cloud VM" : "In the folder, no Git"}</span> : null}
+                  {cloud || !isGit ? <span className="px-2 text-support text-muted-foreground">{cloud ? "In a cloud VM" : "In the folder, no Git"}</span> : null}
                   {hasOptions && (
                     <Button variant="ghost" size="sm" aria-label={`Session options: ${optionsText}`} aria-expanded={optionsOpen} onClick={() => setOptionsOpen((on) => !on)}>
                       {optionsText}<ChevronDown className={cn("size-3.5! transition-transform duration-150", optionsOpen && "rotate-180")} />
@@ -1199,7 +1199,7 @@ export function IssuesView({
                   <FoldBody open={optionsOpen} testId="issue-start-options" className="flex flex-col gap-2 px-2">
                     <div />
                     {!cloud && isGit && (
-                      <label className="flex min-w-0 items-center justify-between gap-4 rounded-lg py-1.5 text-xs" title={useWorktree ? `A new branch from ${status?.defaultBranch ?? "the default branch"}, in its own worktree` : "Works directly on the project's checkout"}>
+                      <label className="flex min-w-0 items-center justify-between gap-4 rounded-lg py-1.5 text-body" title={useWorktree ? `A new branch from ${status?.defaultBranch ?? "the default branch"}, in its own worktree` : "Works directly on the project's checkout"}>
                         <span className="min-w-0">
                           <span className="block text-foreground">Work on a new branch</span>
                           <span className={cn("block truncate", useWorktree ? "text-muted-foreground" : "text-warning")}>
@@ -1211,7 +1211,7 @@ export function IssuesView({
                         <Switch aria-label="Start issue in a new worktree" checked={useWorktree} onCheckedChange={setUseWorktree} />
                       </label>
                     )}
-                    {cloud && <p className="py-1.5 text-xs text-muted-foreground">Works on <span className="font-mono">{issueWorktreeName(selected.identifier, selected.title)}</span>, a new branch in one of the project's cloud VMs.</p>}
+                    {cloud && <p className="py-1.5 text-support text-muted-foreground">Works on <span className="font-mono">{issueWorktreeName(selected.identifier, selected.title)}</span>, a new branch in one of the project's cloud VMs.</p>}
                     {!pipeline && (cloud || pipelineOffered) && <PipelineLaunchControls plain launch={pipelineLaunch} disabled={starting} />}
                     {(orchestrateShown || (!cloud && machines.length > 0)) && (
                       <div className="flex flex-wrap items-center gap-2 py-1.5">
@@ -1225,7 +1225,7 @@ export function IssuesView({
                         )}
                         {/* Or on a paired machine (PRO-348): the new-session form opens there with this issue in it. */}
                         {!cloud && machines.length > 0 && (
-                          <span className="flex items-center gap-1 text-xs text-muted-foreground">Start on another machine
+                          <span className="flex items-center gap-1 text-support text-muted-foreground">Start on another machine
                             <StartOnMachineMenu
                               wantedProject={project?.name ?? null}
                               disabled={starting || detailLoading}
@@ -1257,13 +1257,13 @@ export function IssuesView({
                                 ? "Autopilot does not run on Jira issues."
                                 : null;
                   return line ? (
-                    <p className="px-2 pb-0.5 pt-1.5 text-xs text-muted-foreground" data-testid={cloud && !pipeline && cloud.mayStart !== false && cloud.project.selected ? "issue-cloud-pipeline" : undefined}>
+                    <p className="px-2 pb-0.5 pt-1.5 text-support text-muted-foreground" data-testid={cloud && !pipeline && cloud.mayStart !== false && cloud.project.selected ? "issue-cloud-pipeline" : undefined}>
                       {line}
                     </p>
                   ) : null;
                 })()}
                 {startNote && (
-                  <p role="status" className="flex items-start gap-1.5 px-2 pb-0.5 pt-1.5 text-xs text-muted-foreground" data-testid="issue-start-note">
+                  <p role="status" className="flex items-start gap-1.5 px-2 pb-0.5 pt-1.5 text-support text-muted-foreground" data-testid="issue-start-note">
                     <span>{startNote}</span>
                     {cloud && cloudPlan?.kind === "create" && (
                       <button type="button" className="shrink-0 text-foreground underline-offset-2 hover:underline" onClick={() => startCloudSessionIn(cloud.project.key)}>
@@ -1279,16 +1279,16 @@ export function IssuesView({
             <div className="border-t border-hairline">
               {pipeline && <IssuePipelinePanel key={pipeline.id} pipeline={pipeline} />}
               <div className="mx-auto w-full max-w-3xl px-5 py-4">
-                {detailLoading && <div className="tx-late text-xs text-faint">Loading…</div>}
+                {detailLoading && <div className="tx-late text-support text-faint">Loading…</div>}
                 {detailError && !detailLoading && (
-                  <div role="alert" className="mb-2 text-xs text-destructive">
+                  <div role="alert" className="mb-2 text-body text-destructive">
                     Couldn’t load this issue. {detailError}{" "}
                     <Button size="xs" variant="outline" onClick={() => setDetailRetry((n) => n + 1)}>Retry</Button>
                   </div>
                 )}
                 {detailText != null && (
                   <IssueDescription key={issueKey} edits={edits}>
-                    {detailText.trim() ? <Markdown text={detailText} webLinksOnly remoteImages={false} /> : <div className="text-sm text-faint">No description.</div>}
+                    {detailText.trim() ? <Markdown text={detailText} webLinksOnly remoteImages={false} /> : <div className="text-body text-faint">No description.</div>}
                   </IssueDescription>
                 )}
               </div>

@@ -723,7 +723,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
         ) : (
           <div className="flex flex-col gap-8" data-testid="plugins-in-use">
             {error && <Notice tone="failed" title="Couldn’t read the skill folders" action={<Button variant="secondary" size="sm" onClick={() => setRefresh((value) => value + 1)}>Try again</Button>}>{error}</Notice>}
-            {loading && !rows.length && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading skill folders…</p>}
+            {loading && !rows.length && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading skill folders…</p>}
             {!loading && !error && nothingHere && !searching && !agent && !source && (
               <Blank
                 icon={Puzzle}
@@ -778,7 +778,7 @@ function inWords(counts: [number, string][]): string {
 /** "In use", where its Add button was. The tick draws itself for one that was just added. */
 function InUseWord({ fresh }: { fresh: boolean }) {
   return (
-    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+    <span className="inline-flex items-center gap-1 text-support text-muted-foreground">
       <svg aria-hidden viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className={fresh ? "tx-tick size-3.5 text-success" : "size-3.5"}><path pathLength={1} d="M3.5 8.5l3 3 6-7" /></svg>
       In use
     </span>
@@ -788,7 +788,7 @@ function InUseWord({ fresh }: { fresh: boolean }) {
 function NoMatch({ here, there, label, onThere, onClear }: { here: string; there: number; label: string; onThere: () => void; onClear: () => void }) {
   return (
     <div role="status" data-testid="plugins-no-match" className="flex flex-col items-center gap-3 py-10 text-center">
-      <p className="text-sm text-muted-foreground">{here}</p>
+      <p className="text-body text-muted-foreground">{here}</p>
       <div className="flex flex-wrap justify-center gap-2">
         {there > 0 && <Button variant="secondary" size="sm" onClick={onThere}>{label} ({there})</Button>}
         <Button variant="ghost" size="sm" onClick={onClear}>Clear search and filters</Button>

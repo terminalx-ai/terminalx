@@ -38,9 +38,27 @@ export function holdAttachments(tabId: string, holder: Holder): () => void {
 }
 
 export function moveAttachments(from: string, to: string) {
+  const waiting = carried.get(from);
+  if (waiting) {
+    carried.delete(from);
+    carryAttachments(to, waiting);
+  }
   holders.get(from)?.moveTo(to);
 }
 
 export function takeAttachments(tabId: string): Attachment[] {
-  return holders.get(tabId)?.takeAll() ?? [];
+  const waiting = carried.get(tabId);
+  if (waiting) carried.delete(tabId);
+  const held = holders.get(tabId)?.takeAll() ?? [];
+  return waiting ? [...waiting, ...held] : held;
+}
+
+/** Evict any queued attachments left waiting for a tab that closed before mounting. */
+export function discardAttachments(tabId: string) {
+  const waiting = carried.get(tabId);
+  if (!waiting) return;
+  carried.delete(tabId);
+  for (const item of waiting) {
+    if (item.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(item.previewUrl);
+  }
 }

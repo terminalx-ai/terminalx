@@ -110,7 +110,7 @@ export function WorkspaceFollowButton({ item }: { item: CloudWorkspaceListItem }
     <Button size="sm" variant="ghost" disabled={pending} aria-pressed={follow.following} title={follow.title} onClick={() => {
       if (follow.toggle(setError, () => setPending(false))) { setPending(true); setError(null); }
     }}><Eye />{follow.following ? "Following" : "Follow"}</Button>
-    {error && <span role="alert" className="max-w-64 text-xs text-destructive">{error}</span>}
+    {error && <span role="alert" className="max-w-64 text-body text-destructive">{error}</span>}
   </span>;
 }
 
@@ -192,7 +192,7 @@ export function WorkspaceReassignDialog({ item, onClose }: { item: CloudWorkspac
       {sameScope && !permitted && <p role="status">Current ownership or permission is unavailable. Refresh before continuing.</p>}
       {permitted && blocked && <p role="status">{blocked}</p>}
       {canChoose && <>
-        <label className="text-xs">Find a teammate<input aria-label="Find a teammate" value={query} disabled={pending} onChange={(e) => setQuery(e.target.value)} className="mt-1 w-full rounded bg-well p-2" /></label>
+        <label className="text-body">Find a teammate<input aria-label="Find a teammate" value={query} disabled={pending} onChange={(e) => setQuery(e.target.value)} className="mt-1 w-full rounded bg-well p-2" /></label>
         {roster.error && <p role="status">The member list is unavailable. Reopen to retry.</p>}
         {currentMembers === null && !error && !roster.error && <p role="status">Loading teammates…</p>}
         {currentMembers && !others.length && <p>No other teammates in {orgName}. Invite someone through organization settings first. {(role === "owner" || role === "admin") && <Button variant="ghost" size="sm" onClick={() => { onClose(); openOrganizationSettings(w.orgId); }}>Invite people</Button>}</p>}
@@ -201,11 +201,11 @@ export function WorkspaceReassignDialog({ item, onClose }: { item: CloudWorkspac
           <input type="radio" name="reassign-target" value={person.userId} checked={target === person.userId} disabled={pending || !!attempt} onChange={() => setTarget(person.userId)} />
           <MemberProfile member={person} /><span>{memberName(person)}</span>
         </label>)}</div>
-        <label className="text-xs">Note to the new owner (optional)<textarea aria-label="Note to the new owner" value={note} disabled={pending || !!attempt} maxLength={500} onChange={(e) => setNote(e.target.value)} className="mt-1 w-full rounded bg-well p-2" /></label>
+        <label className="text-body">Note to the new owner (optional)<textarea aria-label="Note to the new owner" value={note} disabled={pending || !!attempt} maxLength={500} onChange={(e) => setNote(e.target.value)} className="mt-1 w-full rounded bg-well p-2" /></label>
         {invalidNote && <p role="status">Use plain text without angle brackets or control characters.</p>}
-        <p className="text-xs text-muted-foreground">Reassignment transfers VM ownership. The previous owner follows the VM, and your personal agent login stays with you.</p>
+        <p className="text-support text-muted-foreground">Reassignment transfers VM ownership. The previous owner follows the VM, and your personal agent login stays with you.</p>
       </>}
-      {visible && error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {visible && error && <p role="alert" className="text-body text-destructive">{error}</p>}
       <DialogFooter><Button variant="outline" disabled={pending && visible} onClick={onClose}>Close</Button>{visible && <Button disabled={!canSubmit} onClick={() => void submit()}><Users />{pending ? "Reassigning…" : attempt ? "Retry same attempt" : "Reassign"}</Button>}</DialogFooter>
     </DialogContent>
   </Dialog>;

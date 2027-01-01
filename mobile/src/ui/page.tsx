@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import type { ReactNode } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Check } from "lucide-react-native";
@@ -110,14 +111,14 @@ const styles = StyleSheet.create({
   sheet: { maxHeight: "82%", borderTopLeftRadius: 18, borderTopRightRadius: 18, borderWidth: StyleSheet.hairlineWidth, borderBottomWidth: 0, paddingTop: 8 },
   grabber: { alignSelf: "center", width: 36, height: 4, borderRadius: 2, opacity: 0.6, marginBottom: 12 },
   title: { flexShrink: 0, fontSize: 17, lineHeight: 22, fontWeight: "600", paddingHorizontal: 20 },
-  note: { fontSize: 13, lineHeight: 18, paddingHorizontal: 20, marginTop: 2 },
+  note: { ...typography.support, paddingHorizontal: 20, marginTop: 2 },
   scroll: { flexGrow: 0, flexShrink: 1, marginTop: 6 },
   groups: { gap: 10, paddingHorizontal: 8, paddingBottom: 8 },
-  groupTitle: { fontSize: 13, lineHeight: 18, paddingHorizontal: 12, paddingTop: 6, paddingBottom: 2 },
+  groupTitle: { ...typography.body, paddingHorizontal: 12, paddingTop: 6, paddingBottom: 2 },
   item: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12 },
   icon: { width: 22, alignItems: "center" },
   body: { flex: 1, minWidth: 0 },
   label: { fontSize: 16, lineHeight: 21 },
-  detail: { fontSize: 13, lineHeight: 18, marginTop: 1 },
-  value: { flexShrink: 1, maxWidth: "45%", fontSize: 15, lineHeight: 20 },
+  detail: { ...typography.support, marginTop: 1 },
+  value: { flexShrink: 1, maxWidth: "45%", ...typography.body },
 });

@@ -1,3 +1,4 @@
+import { AnswerTab, answeredTo, giveAnswer, requestKey } from "@/lib/requestAnswers";
 import { basename } from "@/lib/paths";
 import { tabLinkFor } from "@/lib/tabDeepLink";
 import { localCommands } from "@/lib/localCommands";
@@ -49,6 +50,7 @@ import { FirstMessage } from "@/components/chat/FirstMessage";
 import { hasTextPreview, textSnippet, TEXT_PREVIEW_BYTES } from "@/components/chat/AttachmentPreview";
 import type { EditablePromptFile } from "@/components/chat/MessageActions";
 import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
+import { carryAttachments } from "@/lib/attachmentHandover";
 import { countLines, isPastedTextFileName, longPasteLabel } from "@/lib/smartPaste";
 import { Composer, type Handoff } from "@/components/chat/Composer";
 import type { TurnTrackMode } from "@/components/chat/TurnTrackPill";
@@ -656,9 +658,11 @@ export function TabView({
     }
   }, [live]);
   const projected = view.transcript(live);
-  const transcript = useMemo(() => log.permissionResponses?.size
+  const transcript = useMemo(() => log.permissionResponses?.size && projected.pendingAsks.length
     ? { ...projected, pendingAsks: projected.pendingAsks.filter(ask => log.permissionResponses?.get(ask.requestId) !== "answered") }
     : projected, [projected, log.permissionResponses]);
+  const pendingAsksRef = useRef(transcript.pendingAsks);
+  pendingAsksRef.current = transcript.pendingAsks;
   // The live terminal can need an answer even while the chat's selection is
   // historical. Hidden tabs and history shown in the chat do not hold notices.
   useNoticeDeferral(active && (terminalMode || !readOnly) && (!!recovery || tab.status === "waiting"));
@@ -1803,6 +1807,7 @@ export function TabView({
     enabled: focused && active && !continuationOpen && !(remoteTerminal && terminalMode),
   });
 
+  const answerTab = useMemo(() => ({ prefix: requestKey(backend.key, tab.id, ""), queuedPermissions: local && (tab.harness === "opencode" || tab.transport === "experimentalCodexStdio") }), [backend.key, tab.id, local, tab.harness, tab.transport]);
   const answerPermission = useCallback(
     async (
       requestId: string,
@@ -1812,8 +1817,15 @@ export function TabView({
     ): Promise<PermissionAnswerOutcome | void> => {
       setPermissionNotice(null);
       try {
-        const outcome = await respondPermissionOnce(backend.logSessionId, tab.id, requestId,
-          () => backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId));
+        const option = pendingAsksRef.current.find((ask) => ask.requestId === requestId)?.options?.find((o) => o.id === optionId);
+        const id = option?.kind === "allow_once" ? "allow" : option?.kind === "deny" ? "deny" : optionId;
+        const key = answerTab.prefix + requestId;
+        const outcome = await giveAnswer(key, { id, label: option?.label ?? "Answered" },
+          () => local
+            ? respondPermissionOnce(backend.logSessionId, tab.id, requestId,
+              () => backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId))
+            : backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId).then(() => "sent" as const),
+          answerTab.queuedPermissions && answeredTo(key)?.state === "sent");
         if (outcome === "already_answered") {
           setPermissionNotice("This request was already answered or is no longer open.");
         } else if (secretHandleId && local && outcome !== "sending") {
@@ -1827,14 +1839,20 @@ export function TabView({
         }
       }
     },
-    [backend, local, tab.id],
+    [backend, local, tab.id, answerTab],
   );
 
   const answerQuestions = useCallback(
     async (requestId: string, answers: Record<string, string>) => {
       setAnswering(true);
       try {
-        await backend.answerQuestions(tab.id, requestId, answers);
+        // Never keep typed answers (which can include secrets) in the window's answer history.
+        const question = pendingAsksRef.current.find((ask) => ask.requestId === requestId)?.questions?.[0];
+        const index = question?.options.findIndex((option) => option.label === answers[question.question]) ?? -1;
+        await giveAnswer(requestKey(backend.key, tab.id, requestId), { id: index < 0 ? "reply" : String(index), label: "Answered" }, async () => {
+          await backend.answerQuestions(tab.id, requestId, answers);
+          return "sent";
+        });
       } catch (e) {
         setError(local ? actionFailure(e, "Couldn’t send your answers. Try again.") : commandError(e));
         throw e;
@@ -2411,7 +2429,7 @@ export function TabView({
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
   ) : placement === "composer" && (mayContinueCutOff || restartedTurn) ? (
-    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
+    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 max-[900px]:px-4">
       <CutOffTurnNotice busy={recovering} onContinue={() => void sendContinue()} automatic={restartedTurn ? autoResumeControl : null} />
     </div>
   ) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
@@ -2436,15 +2454,15 @@ export function TabView({
     <>
       {recoveryBanner("composer")}
       {lateQuestion && !terminalPrompt && (
-        <div data-testid="late-question" className="mx-auto max-h-[60vh] min-h-24 w-full max-w-[var(--conversation-max-width,780px)] shrink overflow-y-auto bg-chat px-6 pb-2 @max-[520px]:px-3.5">
-          <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
+        <div data-testid="late-question" className="mx-auto max-h-[60vh] min-h-24 w-full max-w-[var(--conversation-max-width,780px)] shrink overflow-y-auto bg-chat px-6 pb-2 max-[900px]:px-4">
+          <AnswerTab value={null}><QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
             expiredNote="The agent went on without an answer. You can still give one: it is sent as a message."
             onAnswer={async (answers) => {
               if (Object.keys(answers).length) await send(lateAnswer(answers), []);
               const key = lateQuestionKey(tab.id, lateQuestion.requestId);
               putLateQuestionAway(key);
               setPutAway(key);
-            }} />
+            }} /></AnswerTab>
         </div>
       )}
     </>
@@ -2523,7 +2541,7 @@ export function TabView({
       if (sent?.images?.length || sent?.files?.length) throw new Error(RESEND_ATTACHMENTS);
       return { images: [], files: [] };
     }
-    const lost = (name?: string) => new Error(`Couldn’t read ${name ? `“${name}”` : "an attachment"}, so the message was not changed. Attach the file again in the composer and send your text from there.`);
+    const lost = (name?: string) => new Error(`Couldn’t read ${name ? `“${name}”` : "an attachment"}, so the message was not changed. Attach the file again in the message box and send your text from there.`);
     const images: ImageInput[] = [];
     for (const image of request.images ?? []) {
       const read = await filesApi.readImage(image.url).catch(() => null);
@@ -2573,8 +2591,8 @@ export function TabView({
       ...images.map((image) => ({ id: id(), name: image.name ?? "image", image, previewUrl: `data:${image.mediaType};base64,${image.data}` })),
       ...files.map((file) => ({ id: id(), name: file.name, file })),
     ];
-    if (returned.length) setAttachments((list) => [...list, ...returned]);
-  }, [local, tab.id, setError, commandError, setAttachments]);
+    if (returned.length) carryAttachments(tab.id, returned);
+  }, [local, tab.id, setError, commandError]);
   const handleEditMessage = useCallback(async (request: EditMessageRequest): Promise<boolean> => {
     if (!turnActions?.reset) return false;
     // Snapshot the original prompt before resetting rewinds the tab log and clears turnsRef.current.
@@ -3084,7 +3102,7 @@ export function TabView({
         {
         readOnly ? (
           // A conversation that is not running is read, and resumed from here: there is nobody to send to.
-          <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] flex-wrap items-center gap-x-3 gap-y-2 px-6 pb-4 pt-2 text-xs text-muted-foreground @max-[520px]:px-3.5" role="status" data-testid="conversation-read-only">
+          <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] flex-wrap items-center gap-x-3 gap-y-2 px-6 pb-4 pt-2 text-support text-muted-foreground max-[900px]:px-4" role="status" data-testid="conversation-read-only">
             <span className="min-w-0 flex-1">
               {viewing
                 ? `An earlier conversation in this tab, with ${agentName(viewing.harness)}. It is kept as it was.`
@@ -3108,7 +3126,7 @@ export function TabView({
         {recovery !== "signed_out" && <AccountGoneNotice gone={accountSwitch.gone} targets={tab.providerSessionId ? accountSwitch.targets : []} switching={accountSwitch.switching} error={accountSwitch.error} onSwitch={(account) => void accountSwitch.switchTo(account)} />}
         {composerBanners}
         {local && !readOnly && tab.harness === "codex" && (
-          <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 empty:hidden @max-[520px]:px-3.5">
+          <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 empty:hidden max-[900px]:px-4">
             <CodexProjectNotice sessionId={session.id} tabId={tab.id} moved={tab.status} />
           </div>
         )}
@@ -3117,7 +3135,7 @@ export function TabView({
           tabId={tab.id}
           canSteer={canSteer}
           onSteer={steer}
-          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 @max-[520px]:px-3.5"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={working} limitSaid={limitSaid}
+          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 max-[900px]:px-4"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={working} limitSaid={limitSaid}
             onEditingChange={setEditingHeldIndex}
             onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}
@@ -3277,13 +3295,13 @@ export function TabView({
           toolbar, shown on hover; only a problem below, such as an exit or an error, takes a row. */}
       <span className="sr-only" data-testid="terminal-view-title">{terminalTab ? "Terminal" : `Terminal view · ${TAB_STATUS_LABEL[tab.status]}`}</span>
       {terminalMode && notice && (
-        <div role="alert" className="flex shrink-0 items-start gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">
+        <div role="alert" className="flex shrink-0 items-start gap-2 bg-warning/10 px-3 py-1.5 text-body text-foreground">
           <span className="min-w-0 flex-1">{notice}</span>
           {stopFirst && <Button size="xs" variant="outline" className="shrink-0" onClick={() => void askToStop()}>Stop session</Button>}
         </div>
       )}
       {terminalCommand && !terminalTab && !pane?.exited && (
-        <div className="flex shrink-0 items-center gap-2 bg-veil/60 px-3 py-1.5 text-xs text-muted-foreground" data-testid="terminal-command-bar">
+        <div className="flex shrink-0 items-center gap-2 bg-veil/60 px-3 py-1.5 text-support text-muted-foreground" data-testid="terminal-command-bar">
           <span className="min-w-0 truncate">
             Running <span className="font-mono text-foreground">/{terminalCommand}</span> in terminal view
           </span>
@@ -3302,7 +3320,7 @@ export function TabView({
         </div>
       )}
       {pane?.exited && (
-        <div className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">
+        <div className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-body text-foreground">
           {terminalTab ? "The shell exited" : "The agent's terminal exited"}{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
           {terminalTab ? (
             <Button size="xs" variant="outline" className="ml-auto" onClick={() => void startTabAgent(session, tab)}>
@@ -3340,7 +3358,7 @@ export function TabView({
   const cloudTerminal = remoteTerminal && (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-chat">
       {/* Like the local view: a row only when there is something wrong to say. */}
-      <div className={remoteTerminal.client ? "sr-only" : "flex min-h-8 shrink-0 items-center px-3 py-1.5 text-xs text-muted-foreground"}>
+      <div className={remoteTerminal.client ? "sr-only" : "flex min-h-8 shrink-0 items-center px-3 py-1.5 text-support text-muted-foreground"}>
         <span className="shrink-0 text-foreground" data-testid="cloud-terminal-view-title">
           Terminal view · {remoteTerminal.client ? TAB_STATUS_LABEL[tab.status] : remoteTerminal.comingUp ? "Starting" : remoteTerminal.asleep ? "Stopped" : "Not connected"}
         </span>
@@ -3368,7 +3386,7 @@ export function TabView({
       collab.participants.length > 1 ||
       !!lease ||
       (collab.notes[tab.id]?.notes.length ?? 0) > 0);
-  const wrap = (body: React.ReactNode) => <MentionPeopleContext.Provider value={transcriptPeople}><div className="flex h-full min-h-0 flex-col bg-chat">
+  const wrap = (body: React.ReactNode) => <AnswerTab value={answerTab}><MentionPeopleContext.Provider value={transcriptPeople}><div className="flex h-full min-h-0 flex-col bg-chat">
     {showLeaseBar && shared?.client && (
       <LeaseBar
         collabKey={shared.key}
@@ -3384,13 +3402,13 @@ export function TabView({
       />
     )}
     {views.waiting[tab.id] && (
-      <div role="status" className="flex shrink-0 items-center gap-2 px-4 py-1.5 text-xs" data-testid="terminal-view-pending">
+      <div role="status" className="flex shrink-0 items-center gap-2 px-4 py-1.5 text-body" data-testid="terminal-view-pending">
         <span className="min-w-0 flex-1">Terminal view will open when Codex finishes this turn. You can interrupt the turn to open it sooner.</span>
         <Button variant="ghost" size="xs" onClick={() => cancelTerminalView(tab.id)}>Stay in chat</Button>
       </div>
     )}
     {viewRefusal && (
-      <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-pill-waiting-border px-4 py-1.5 text-xs text-foreground" data-testid="terminal-view-refused">
+      <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-pill-waiting-border px-4 py-1.5 text-body text-foreground" data-testid="terminal-view-refused">
         <span className="min-w-0 flex-1">{viewRefusal}</span>
         <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => clearTabViewError(tab.id)}>
           <X />
@@ -3408,7 +3426,7 @@ export function TabView({
     {outbox && <CloudOutbox entries={outbox.entries(tab.id)} nameOf={nameOf} onSendAgain={resendCommand} onDismiss={!readOnly && outbox.dismiss ? dismissCommand : undefined} />}
     {earlier.length > 0 && (
       // The tab held other conversations before this one: another agent was run in its terminal, or the same one on something else.
-      <div className="flex shrink-0 items-center gap-2 px-4 py-1.5 text-xs text-muted-foreground" data-testid="tab-conversations">
+      <div className="flex shrink-0 items-center gap-2 px-4 py-1.5 text-support text-muted-foreground" data-testid="tab-conversations">
         <History className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">
           {viewing ? `Reading an earlier conversation with ${agentName(viewing.harness)}` : `${earlier.length} earlier conversation${earlier.length === 1 ? "" : "s"} in this tab`}
@@ -3422,7 +3440,7 @@ export function TabView({
             <DropdownMenuItem onSelect={() => setViewing(null)} data-testid="conversation-current">
               <AgentMark id={tab.harness} decorative brand />
               <span className="min-w-0 truncate">{tab.title?.trim() || agentLabel}</span>
-              <span className="ml-auto pl-3 text-2xs text-faint">{terminalTab ? "last" : "current"}</span>
+              <span className="ml-auto pl-3 text-support text-faint">{terminalTab ? "last" : "current"}</span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             {earlier.map((past) => (
@@ -3436,26 +3454,26 @@ export function TabView({
               >
                 <AgentMark id={past.harness} decorative brand />
                 <span className="min-w-0 truncate">{past.title?.trim() || agentName(past.harness)}</span>
-                {past.ended ? <span className="ml-auto pl-3 text-2xs text-faint">{endedAt(past.ended)}</span> : null}
+                {past.ended ? <span className="ml-auto pl-3 text-support text-faint">{endedAt(past.ended)}</span> : null}
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
     )}
-    {stopped && !terminalTab && <div role="status" className="flex flex-wrap items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2.5 text-xs">
+    {stopped && !terminalTab && <div role="status" className="flex flex-wrap items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2.5 text-body">
       <span className="min-w-0 flex-1 text-muted-foreground">Session closed. Untracked or remote commands may still be running; verify their outcome before continuing.</span>
       <Button size="sm" disabled={recovering} onClick={(e) => { actions.pressedWith(inputOf(e)); void retry(undefined, "chat"); }}>Resume safely</Button>
       <Button size="sm" variant="outline" disabled={recovering} title={'Send "continue" to the agent in this conversation'} onClick={(e) => { actions.pressedWith(inputOf(e)); void sendContinue("chat"); }}>Continue here</Button>
     </div>}
-    {permissionNotice && <p role="status" className="shrink-0 px-4 py-2 text-xs text-muted-foreground">{permissionNotice}</p>}
+    {permissionNotice && <p role="status" className="shrink-0 px-4 py-2 text-support text-muted-foreground">{permissionNotice}</p>}
     {terminalMode && recoveryBanner("top")}
     {terminalMode && !terminalTab && <UnsavedChatNotice sessionId={backend.logSessionId} tabId={tab.id} />}
-    {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
+    {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-support text-muted-foreground">
       <span>{resetNotice(tab)}</span>
       <Button size="xs" variant="ghost" onClick={() => setResetTarget({ endSeq: null })}>Undo reset</Button>
     </div>}
-    {forkNotice(tab) && <div role="status" data-testid="fork-notice" className="flex items-center justify-center border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
+    {forkNotice(tab) && <div role="status" data-testid="fork-notice" className="flex items-center justify-center border-b border-border-subtle bg-chrome px-4 py-2 text-support text-muted-foreground">
       <ForkedFromLine title={tab.forkedFromTitle!.trim()} detail={typeof tab.forkedFromTurn === "number" ? `· turn ${tab.forkedFromTurn}` : undefined} onOpen={openForkParent} />
     </div>}
     {snippetPrompt !== null && <SaveSnippetDialog prompt={snippetPrompt} onClose={() => setSnippetPrompt(null)} />}
@@ -3609,7 +3627,7 @@ export function TabView({
     ) : (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">{body}</div>
     )}
-  </div></MentionPeopleContext.Provider>;
+  </div></MentionPeopleContext.Provider></AnswerTab>;
 
   // A PTY-first tab keeps its terminal mounted under the chat: the pane holds
   // the live CLI, so unmounting it to show the transcript would throw away the
@@ -3678,7 +3696,7 @@ function TabDraftComposer({ tabId, canSteer, onSteer, heldTray, composerProps }:
   return (
     <>
       {showSteer && draft.trim() && steerable && (
-        <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] items-center gap-2 px-6 text-xs text-muted-foreground">
+        <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] items-center gap-2 px-6 text-support text-muted-foreground">
           <span>Send queues it for when the agent pauses.</span>
           <Button size="xs" variant="outline" onClick={() => void onSteer()}>
             Steer now

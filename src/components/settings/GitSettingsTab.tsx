@@ -17,8 +17,8 @@ import { RegisteredSetting } from "./settingsRegistry";
 import { SettingsCardGroup } from "./SettingsCard";
 import { ValueSource } from "./ValueSource";
 
-const selectClass = "h-8 rounded-md border border-border bg-well px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
-const inputClass = "h-8 w-48 rounded-md border border-border bg-well px-2.5 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const selectClass = "h-8 rounded-md border border-border bg-well px-2.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const inputClass = "h-8 w-48 rounded-md border border-border bg-well px-2.5 font-mono text-code outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
 type PrefixChoice = "default" | "github" | "custom" | "none";
 
 /**
@@ -147,7 +147,7 @@ export function GitSettingsTab() {
             </select>
           }
         />
-        {entry?.locked && <p className="px-4 py-2.5 text-xs text-muted-foreground">Locked by managed configuration.</p>}
+        {entry?.locked && <p className="px-4 py-2.5 text-support text-muted-foreground">Locked by managed configuration.</p>}
       </SettingsCardGroup>
 
       <SettingsCardGroup title="Pull requests and branches">
@@ -235,14 +235,14 @@ export function GitSettingsTab() {
         />
 
         <RegisteredSetting setting="git.branchPrefix">
-          <section className="flex flex-col gap-2 px-4 py-3.5" aria-labelledby={prefixGroupId}>
+          <section className="flex flex-col gap-2 px-4 py-2" aria-labelledby={prefixGroupId}>
             <div className="flex flex-wrap items-center gap-2">
-              <span id={prefixGroupId} className="text-sm font-medium text-foreground">Branch name prefix</span>
+              <span id={prefixGroupId} className="text-body font-medium text-foreground">Branch name prefix</span>
             {prefixEntry && (
               <ValueSource value={prefixEntry} label="Branch name prefix" repository={false} files={files} onReset={(layer) => savePrefix(null, layer)} />
             )}
           </div>
-          <p className="-mt-1 text-xs text-muted-foreground">Default prefix placed in front of new workspace branches unless a repository overrides it.</p>
+          <p className="-mt-1 text-support text-muted-foreground">Default prefix placed in front of new workspace branches unless a repository overrides it.</p>
           <div role="radiogroup" aria-labelledby={prefixGroupId} className="flex flex-col gap-1.5">
             {([
               ["default", "TerminalX default", defaultPrefix],
@@ -251,7 +251,7 @@ export function GitSettingsTab() {
               ["none", "None", null],
             ] as const).map(([option, title, shown]) => (
               <div key={option} className="flex flex-col gap-1.5">
-                <label className={cn("flex w-fit items-center gap-2.5 text-xs", (prefixLocked || (option === "github" && !login)) && "opacity-60")}>
+                <label className={cn("flex w-fit items-center gap-2.5 text-body", (prefixLocked || (option === "github" && !login)) && "opacity-60")}>
                   <input
                     type="radio"
                     name={prefixGroupId}
@@ -262,8 +262,8 @@ export function GitSettingsTab() {
                     onChange={() => choosePrefix(option)}
                   />
                   <span>{title}</span>
-                  {shown && <span className="font-mono text-xs text-faint">{shown}</span>}
-                  {option === "github" && !login && <span className="text-xs text-faint">not signed in</span>}
+                  {shown && <span className="font-mono text-code text-faint">{shown}</span>}
+                  {option === "github" && !login && <span className="text-support text-faint">not signed in</span>}
                 </label>
                 {option === "custom" && prefixChoice === "custom" && (
                   <div className="ml-6">
@@ -295,9 +295,9 @@ export function GitSettingsTab() {
       </RegisteredSetting>
 
         <RegisteredSetting setting="git.createPrInstructions">
-          <section className="flex flex-col gap-2 px-4 py-3.5">
-            <label htmlFor="git-create-pr-instructions" className="text-sm font-medium text-foreground">Create PR instructions</label>
-            <p className="-mt-1 text-xs leading-relaxed text-muted-foreground">Extra instructions appended when the agent writes a pull request title and description.</p>
+          <section className="flex flex-col gap-2 px-4 py-2">
+            <label htmlFor="git-create-pr-instructions" className="text-body font-medium text-foreground">Create PR instructions</label>
+            <p className="-mt-1 text-support leading-relaxed text-muted-foreground">Extra instructions appended when the agent writes a pull request title and description.</p>
             <textarea
               id="git-create-pr-instructions"
               aria-label="Create PR instructions"
@@ -305,12 +305,12 @@ export function GitSettingsTab() {
               value={prefs.createPrInstructions}
               onChange={(event) => setPrefs({ createPrInstructions: event.target.value })}
               placeholder="e.g. Link the Linear issue and list exact test commands run."
-              className="min-h-20 rounded-md border border-border bg-well px-2.5 py-2 text-xs text-foreground outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="min-h-20 rounded-md border border-border bg-well px-2.5 py-2 text-body text-foreground outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
             />
           </section>
         </RegisteredSetting>
       </SettingsCardGroup>
-      {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
     </div>
   );
 }

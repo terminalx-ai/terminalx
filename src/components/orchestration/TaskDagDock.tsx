@@ -126,25 +126,25 @@ export function TaskDagDock({
         className={cn("tx-piece-card flex flex-col gap-1.5 rounded-xl px-3 py-2.5", highlightCriticalOnly && !onCriticalPath && "opacity-40")}
       >
         {onSelectNode
-          ? <button type="button" onClick={() => onSelectNode(node)} className="min-w-0 rounded-sm text-start text-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">{node.title}</button>
-          : <p className="min-w-0 break-words text-sm font-medium text-foreground">{node.title}</p>}
-        {node.description && <p className="line-clamp-2 text-xs text-muted-foreground">{node.description}</p>}
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+          ? <button type="button" onClick={() => onSelectNode(node)} className="min-w-0 rounded-sm text-start text-body font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">{node.title}</button>
+          : <p className="min-w-0 break-words text-body font-medium text-foreground">{node.title}</p>}
+        {node.description && <p className="line-clamp-2 text-support text-muted-foreground">{node.description}</p>}
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-support text-muted-foreground">
           <StateWord tone={later ? "neutral" : state.tone} live={status === "running"}>{later ? "Asks you later" : state.label}</StateWord>
           {node.assignedWorker && <span>@{node.assignedWorker}</span>}
           {/* On this computer is where everything runs unless said. */}
           {node.machineTarget.kind !== "local" && <span data-testid={`dag-node-machine-${node.id}`}>{node.machineTarget.kind === "cloud-vm" ? "Cloud VM" : "Machine"} {node.machineTarget.label ?? node.machineTarget.hostId}</span>}
           {!!node.estimatedDurationMs && <span className="tabular-nums">about {formatDurationMs(node.estimatedDurationMs)}</span>}
         </div>
-        {waitsFor.length > 0 && <p className="text-xs text-muted-foreground" data-testid={`dag-node-after-${node.id}`}>After {waitsFor.map((id) => nodeById.get(id)?.title ?? id).join(", ")}</p>}
+        {waitsFor.length > 0 && <p className="text-support text-muted-foreground" data-testid={`dag-node-after-${node.id}`}>After {waitsFor.map((id) => nodeById.get(id)?.title ?? id).join(", ")}</p>}
         {isGate && node.decisionGate && (
           <div className="mt-1 flex flex-col gap-2">
-            <p data-testid={`dag-gate-icon-${node.id}`} data-gate-icon={icon} className="text-xs text-foreground">{node.decisionGate.prompt}</p>
+            <p data-testid={`dag-gate-icon-${node.id}`} data-gate-icon={icon} className="text-body text-foreground">{node.decisionGate.prompt}</p>
             {isActionableGate && <>
               <input
                 type="text" value={gateReasons[node.id] ?? ""} onChange={(event) => setGateReasons((prev) => ({ ...prev, [node.id]: event.target.value }))}
                 placeholder="Add a note, if you like" aria-label={`Note on ${node.title}`} data-testid={`dag-gate-reason-${node.id}`}
-                className="tx-field h-7 rounded-[9px] bg-transparent px-2.5 text-xs text-foreground outline-none placeholder:text-faint"
+                className="tx-field h-7 rounded-md bg-transparent px-2.5 text-body text-foreground outline-none placeholder:text-faint"
               />
               <div className="flex items-center gap-1.5">
                 <Button size="sm" variant="accent" data-testid={`dag-gate-approve-${node.id}`} onClick={() => submitGateDecision(node.id, "approved")}>Approve</Button>
@@ -152,7 +152,7 @@ export function TaskDagDock({
               </div>
             </>}
             {node.decisionGate.decision !== "pending" && (
-              <p data-testid={`dag-gate-verdict-${node.id}`} className="text-xs text-muted-foreground">
+              <p data-testid={`dag-gate-verdict-${node.id}`} className="text-support text-muted-foreground">
                 {node.decisionGate.decision === "approved" ? "Approved" : "Rejected"}{node.decisionGate.decidedBy ? ` by ${node.decisionGate.decidedBy === "you" ? "you" : `@${node.decisionGate.decidedBy}`}` : ""}{node.decisionGate.reason ? `: ${node.decisionGate.reason}` : ""}
               </p>
             )}
@@ -175,7 +175,7 @@ export function TaskDagDock({
   return (
     <section aria-label="Order of tasks" data-testid="task-dag-dock" className={cn("flex min-w-0 flex-col gap-3 text-foreground", className)}>
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <p className="min-w-0 flex-1 basis-48 text-xs text-muted-foreground tabular-nums" data-testid="dag-progress-text">
+        <p className="min-w-0 flex-1 basis-48 text-support text-muted-foreground tabular-nums" data-testid="dag-progress-text">
           {facts}.{summary.criticalPathDepth > 1 && ` The longest chain is ${summary.criticalPathDepth} steps${summary.criticalPathDurationMs > summary.criticalPathDepth ? `, about ${formatDurationMs(summary.criticalPathDurationMs)}` : ""}.`}
         </p>
         <div className="flex flex-wrap items-center gap-2">
@@ -211,12 +211,12 @@ export function TaskDagDock({
           if (nodes.length === 0) return null;
           return (
             <div key={tierIndex} data-testid={`dag-tier-${tierIndex}`} className="flex w-64 shrink-0 flex-col gap-2">
-              <h3 className="flex h-6 items-center text-xs font-medium text-muted-foreground">Step {tierIndex + 1}</h3>
+              <h3 className="flex h-6 items-center text-body font-medium text-muted-foreground">Step {tierIndex + 1}</h3>
               {nodes.map(taskCard)}
             </div>
           );
         })}
-        {displayTiers.length === 0 && <p className="w-full py-10 text-center text-sm text-muted-foreground">No tasks yet.</p>}
+        {displayTiers.length === 0 && <p className="w-full py-10 text-center text-body text-muted-foreground">No tasks yet.</p>}
       </div>
     </section>
   );

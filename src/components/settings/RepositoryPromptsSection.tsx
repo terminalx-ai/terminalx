@@ -53,8 +53,8 @@ export function RepositoryPromptsSection({ project }: { project: Project }) {
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-3" data-testid="repository-prompts-section">
       <div className="min-w-0">
-        <h4 id={titleId} className="text-sm font-semibold">Action prompts</h4>
-        <p className="mt-1 text-xs text-muted-foreground">
+        <h4 id={titleId} className="text-body font-semibold">Action prompts</h4>
+        <p className="mt-1 text-support text-muted-foreground">
           Instructions for agents in {project.name}. General instructions apply to every new Claude Code and Codex tab; action prompts guide Git actions.
         </p>
       </div>
@@ -75,14 +75,14 @@ export function RepositoryPromptsSection({ project }: { project: Project }) {
               <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-medium">{spec.title}</span>
+                    <span className="text-body font-medium">{spec.title}</span>
                     {edited && (
-                      <span className="inline-flex h-[18px] items-center rounded bg-accent/15 px-1.5 text-xs font-medium text-accent">
+                      <span className="inline-flex h-[18px] items-center rounded bg-accent/15 px-1.5 text-body font-medium text-accent">
                         Edited
                       </span>
                     )}
                   </div>
-                  <p className="mt-0.5 text-xs text-muted-foreground">{spec.description}</p>
+                  <p className="mt-0.5 text-support text-muted-foreground">{spec.description}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Button
@@ -112,16 +112,16 @@ export function RepositoryPromptsSection({ project }: { project: Project }) {
                 </div>
               </div>
               {previewOpen && composed && (
-                <div className="tx-quiet mt-2.5 rounded-md p-3 text-xs" data-testid={`prompt-preview-${spec.key}`}>
+                <div className="tx-quiet mt-2.5 rounded-md p-3 text-body" data-testid={`prompt-preview-${spec.key}`}>
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <span className="font-medium text-foreground">What the agent receives</span>
                     {composed.layers.length > 0 && (
-                      <span className="text-xs text-faint">
+                      <span className="text-support text-faint">
                         {composed.layers.map((layer) => layer.label).join(" → ")}
                       </span>
                     )}
                   </div>
-                  <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-muted-foreground">
+                  <pre className="whitespace-pre-wrap break-words font-mono text-code leading-relaxed text-muted-foreground">
                     {composed.finalText}
                   </pre>
                 </div>
@@ -182,8 +182,8 @@ function PromptEditorDialog({
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent showClose={!busy} className="gap-0 p-0">
         <DialogHeader className="mb-0 px-5 pt-5">
-          <DialogTitle className="text-base font-semibold">{spec.title}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">{spec.description}</DialogDescription>
+          <DialogTitle className="text-heading font-semibold">{spec.title}</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">{spec.description}</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={(event) => {
@@ -193,7 +193,7 @@ function PromptEditorDialog({
         >
           <fieldset disabled={busy} className="min-w-0 space-y-3 px-5 pb-4 pt-4">
             <div>
-              <label htmlFor={`${id}-text`} className="mb-1.5 block text-xs font-medium">
+              <label htmlFor={`${id}-text`} className="mb-1.5 block text-body font-medium">
                 Project instructions
               </label>
               <textarea
@@ -205,7 +205,7 @@ function PromptEditorDialog({
                 placeholder={spec.placeholder}
                 onChange={(event) => setDraft(event.target.value)}
                 className={cn(
-                  "min-h-[120px] w-full rounded-md border border-border bg-well px-3 py-2 text-xs leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  "min-h-[120px] w-full rounded-md border border-border bg-well px-3 py-2 text-body leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                 )}
               />
             </div>
@@ -214,15 +214,15 @@ function PromptEditorDialog({
                 type="button"
                 aria-expanded={showPreview}
                 onClick={() => setShowPreview((open) => !open)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                className="inline-flex items-center gap-1 text-body font-medium text-muted-foreground hover:text-foreground"
               >
                 {showPreview ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
                 Preview final prompt
               </button>
               {showPreview && (
-                <div className="tx-quiet mt-2 rounded-md p-3 text-xs" data-testid="dialog-prompt-preview">
+                <div className="tx-quiet mt-2 rounded-md p-3 text-body" data-testid="dialog-prompt-preview">
                   <div className="mb-1 font-medium text-foreground">What the agent receives</div>
-                  <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-muted-foreground">
+                  <pre className="whitespace-pre-wrap break-words font-mono text-code leading-relaxed text-muted-foreground">
                     {composed.finalText}
                   </pre>
                 </div>

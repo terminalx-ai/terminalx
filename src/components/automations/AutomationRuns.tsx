@@ -97,12 +97,12 @@ export function LastRun({ run, nowMs, onRunAgain, busy = false }: { run: Automat
     <Section title="Last run" data-testid="automation-last-run">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 basis-60">
-          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body text-muted-foreground">
             <RunState run={run} waiting={waiting} />
             {repeated ? <span className="tabular-nums">{repeated}</span> : when && <span className="tabular-nums">{when}</span>}
             {took && <span className="tabular-nums">{isLive(run.status) ? `for ${took}` : `took ${took}`}</span>}
           </p>
-          <p className="mt-1 flex min-w-0 text-xs text-muted-foreground"><RunSubject run={run} /></p>
+          <p className="mt-1 flex min-w-0 text-support text-muted-foreground"><RunSubject run={run} /></p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {run.reported?.prUrl && <Button variant="secondary" size="sm" onClick={() => void openExternalWebUrl(run.reported!.prUrl!)}>Open pull request <ExternalLink aria-hidden /></Button>}
@@ -145,7 +145,7 @@ export function EarlierRuns({ runs, nowMs, expandedRun, onExpandedRunChange, fil
       )}
     >
       {found.length === 0 ? (
-        <div role="status" className="flex flex-wrap items-center gap-2 py-3 text-sm text-muted-foreground">
+        <div role="status" className="flex flex-wrap items-center gap-2 py-3 text-body text-muted-foreground">
           None of the earlier runs is like that. <Button variant="ghost" size="sm" onClick={() => onFilter("all")}>Show all runs</Button>
         </div>
       ) : (
@@ -186,7 +186,7 @@ function EarlierRun({ run, nowMs, open, onToggle, stopping, onStop }: { run: Aut
         <div className="mb-3 flex flex-wrap items-center gap-1.5">
           {run.sessionId && <Button variant="secondary" size="xs" onClick={() => openRunSession(run.sessionId!)}>Open session</Button>}
           {run.reported?.prUrl && <Button variant="secondary" size="xs" onClick={() => void openExternalWebUrl(run.reported!.prUrl!)}>Open pull request <ExternalLink aria-hidden /></Button>}
-          {(run.issue ?? run.pullRequest) && <span className="min-w-0 text-xs"><RunSubject run={run} /></span>}
+          {(run.issue ?? run.pullRequest) && <span className="min-w-0 text-body"><RunSubject run={run} /></span>}
         </div>
         <RunDetails run={run} sessionTitle={title} archived={archived} took={took} />
       </FoldBody>
@@ -218,7 +218,7 @@ function RunDetails({ run, sessionTitle, archived, took, clamp = false }: { run:
     (run.reported?.labels?.length ?? 0) > 0 && `Labels: ${run.reported!.labels!.join(", ")}`,
   ].filter(Boolean).join(" · ");
   return (
-    <div className="flex min-w-0 flex-col gap-3 text-sm">
+    <div className="flex min-w-0 flex-col gap-3 text-body">
       {run.status === "skippedPrecheck" ? (
         <p className="text-muted-foreground">{run.error ?? "Nothing new: the first check printed nothing, so no session started and no model was called."}</p>
       ) : run.error ? (
@@ -229,9 +229,9 @@ function RunDetails({ run, sessionTitle, archived, took, clamp = false }: { run:
       {run.finalMessage
         ? <RunAnswer text={run.finalMessage} clamp={clamp} />
         : !run.error && run.status !== "skippedPrecheck" && <p className="text-muted-foreground">{isLive(run.status) ? (heldByPause(run) ? "Its message waits in the session's queue, which is paused. Resume the queue there and the run goes on." : waitsInQueue(run) ? "Its message waits in the session until the turn there is over." : "The agent is still working.") : "The agent did not leave an answer."}</p>}
-      {run.ticketNote && <p className="text-xs text-muted-foreground">{run.ticketNote}</p>}
+      {run.ticketNote && <p className="text-support text-muted-foreground">{run.ticketNote}</p>}
       {run.tickets && <RunTickets tickets={run.tickets} />}
-      <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-faint">
+      <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-support text-faint">
           <span className="tabular-nums">{facts}</span>
           {run.worktreeName ? <span title={run.worktreeName} className="min-w-0 truncate font-mono">{run.worktreeName}</span> : sessionTitle ? <span className="min-w-0 truncate">{sessionTitle}</span> : null}
           {archived && <span>Archived</span>}
@@ -245,7 +245,7 @@ function RunDetails({ run, sessionTitle, archived, took, clamp = false }: { run:
 /** The tickets a run opened for what it found, and what became of the rest. */
 function RunTickets({ tickets }: { tickets: NonNullable<AutomationRun["tickets"]> }) {
   return (
-    <div data-testid="run-tickets" className="text-sm">
+    <div data-testid="run-tickets" className="text-body">
       <p className="text-muted-foreground">{tickets.note}</p>
       {tickets.opened.length > 0 && (
         <ul className="mt-1.5 flex flex-col gap-1">
@@ -253,7 +253,7 @@ function RunTickets({ tickets }: { tickets: NonNullable<AutomationRun["tickets"]
         </ul>
       )}
       {!!tickets.kept?.length && (
-        <div role="note" className="tx-notice mt-2 rounded-xl px-3.5 py-2.5 text-xs" data-tone="attention">
+        <div role="note" className="tx-notice mt-2 rounded-xl px-3.5 py-2.5 text-body" data-tone="attention">
           <p className="flex items-start gap-1.5 text-foreground">
             <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
             <span className="min-w-0 break-words">Kept from GitHub, because it may be about security and others can read a ticket. The run's reply says more.</span>
@@ -274,13 +274,13 @@ function PrecheckDetails({ run }: { run: AutomationRun }) {
     formatDuration(precheck.durationMs),
     precheck.truncated ? "output cut short" : null,
   ].filter(Boolean).join(" · ");
-  const box = "tx-notice max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg px-3 py-2 font-mono text-xs scrollbar-thin";
+  const box = "tx-notice max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg px-3 py-2 font-mono text-code scrollbar-thin";
   const openByDefault = run.status === "skippedPrecheck" || (endedBadly(run) && !run.sessionId);
   return (
     // Where the check ended the run, its output is the answer; otherwise it is there to be looked up.
     <Fold key={`${run.runId}:${openByDefault}`} label={`First check · ${facts}`} defaultOpen={openByDefault}>
       <div className="flex flex-col gap-2 p-1">
-        {precheck.stdoutTail.trim() ? <pre className={`${box} text-foreground`}>{precheck.stdoutTail}</pre> : <p className="text-xs text-faint">It printed nothing.</p>}
+        {precheck.stdoutTail.trim() ? <pre className={`${box} text-foreground`}>{precheck.stdoutTail}</pre> : <p className="text-support text-faint">It printed nothing.</p>}
         {precheck.stderrTail && <pre className={`${box} text-muted-foreground`}>{precheck.stderrTail}</pre>}
       </div>
     </Fold>
@@ -291,7 +291,7 @@ function PrecheckDetails({ run }: { run: AutomationRun }) {
 export function NoRuns({ loading, children }: { loading: boolean; children: ReactNode }) {
   return (
     <Section title="Last run" data-testid="automation-last-run">
-      <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+      <p role="status" className="flex items-center gap-2 text-body text-muted-foreground">
         {loading ? <><ProcessingMark tone="current" decorative className="size-3.5" /> Reading its runs…</> : children}
       </p>
     </Section>

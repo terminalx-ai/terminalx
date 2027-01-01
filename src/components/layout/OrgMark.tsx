@@ -6,13 +6,13 @@ export function OrgMark({ name, avatarUrl }: { name: string; avatarUrl?: string 
         src={avatarUrl}
         alt=""
         aria-hidden
-        className="size-4 shrink-0 rounded-[5px] object-cover"
+        className="size-4 shrink-0 rounded-sm object-cover"
         data-testid="cloud-org-mark"
       />
     );
   }
   return (
-    <span aria-hidden className="grid size-4 shrink-0 place-items-center rounded-[5px] bg-accent text-2xs font-bold leading-none text-accent-foreground" data-testid="cloud-org-mark">
+    <span aria-hidden className="grid size-4 shrink-0 place-items-center rounded-sm bg-accent text-support font-bold leading-none text-accent-foreground" data-testid="cloud-org-mark">
       {(name.trim()[0] ?? "?").toUpperCase()}
     </span>
   );

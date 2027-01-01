@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
@@ -812,14 +813,14 @@ const styles = StyleSheet.create({
   flex: { flex: 1, minWidth: 0 },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   rowTitle: { fontSize: 16 },
-  rowDetail: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  rowDetail: { ...typography.support, marginTop: 2 },
   under: { marginTop: -8 },
   page: { padding: 16, gap: 14 },
   block: { padding: 16, gap: 4 },
-  label: { fontSize: 13 },
+  label: { ...typography.body },
   name: { fontSize: 17, fontWeight: "600" },
-  detail: { fontSize: 15, lineHeight: 21 },
-  note: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  detail: { ...typography.support },
+  note: { ...typography.support, marginHorizontal: 4 },
   membersSection: { gap: 10 },
   membersHeader: {
     flexDirection: "row",
@@ -846,7 +847,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  roleLabel: { fontSize: 15, fontWeight: "600" },
+  roleLabel: { ...typography.body, fontWeight: "600" },
   memberRowWrap: { paddingHorizontal: 14, paddingVertical: 12, gap: 10 },
   memberRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   avatar: {
@@ -856,7 +857,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  avatarText: { fontSize: 13, fontWeight: "600" },
+  avatarText: { ...typography.body, fontWeight: "600" },
   memberActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   rolePillBtn: {
     minHeight: 32,
@@ -866,7 +867,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   roleBadge: { justifyContent: "center" },
-  rolePillText: { fontSize: 12, fontWeight: "600" },
+  rolePillText: { ...typography.support, fontWeight: "600" },
   removeIconBtn: {
     width: 32,
     height: 32,

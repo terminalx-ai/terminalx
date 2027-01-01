@@ -146,7 +146,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   if (!kind && asks.length) {
     const stop = <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={busy} onClick={pressed(onStop)}>Stop session</Button>;
     return <section aria-label="Session recovery" className={placement === "composer"
-      ? "mx-auto mb-2 flex max-h-[60vh] w-full max-w-[var(--conversation-max-width,780px)] shrink-0 flex-col gap-2.5 overflow-auto px-6 @max-[520px]:px-3.5"
+      ? "mx-auto mb-2 flex max-h-[60vh] w-full max-w-[var(--conversation-max-width,780px)] shrink-0 flex-col gap-2.5 overflow-auto px-6 max-[900px]:px-4"
       : "flex max-h-[50vh] shrink-0 flex-col gap-2.5 overflow-auto p-3.5"}>
       {asks.map((ask, i) => {
         const aside = i === asks.length - 1 ? stop : null;
@@ -167,23 +167,23 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     : offer.message;
   const card = (
     <section aria-label="Session recovery" className={placement === "composer"
-      ? "max-h-[50vh] overflow-auto rounded-panel border border-pill-waiting-border px-4 py-3.5 text-xs shadow-elevated"
-      : "max-h-[50vh] shrink-0 overflow-auto border-b border-pill-waiting-border px-4 py-3 text-xs"}>
-    <p className="text-sm font-medium leading-snug text-foreground">{orgText?.title ?? offer.title}</p>
+      ? "max-h-[50vh] overflow-auto rounded-panel border border-pill-waiting-border px-4 py-3.5 text-body shadow-elevated"
+      : "max-h-[50vh] shrink-0 overflow-auto border-b border-pill-waiting-border px-4 py-3 text-body"}>
+    <p className="text-body font-medium leading-snug text-foreground">{orgText?.title ?? offer.title}</p>
     {(orgText || message !== transcriptFailure) && <p className="mt-1 leading-relaxed text-foreground/90" data-testid={org ? "org-usage-limit" : undefined}>{orgText ? orgText.body : message}</p>}
     {reset && !org && <p className="mt-1.5 text-muted-foreground" data-testid="usage-limit-reset">{reset}</p>}
     {showAutoResumeChip && autoResume && (
       <div
         role="status"
         data-testid="auto-resume-countdown-chip"
-        className="mt-2 flex flex-wrap items-center gap-2 rounded-control border border-border-control bg-popover px-2.5 py-2 text-xs text-foreground"
+        className="mt-2 flex flex-wrap items-center gap-2 rounded-control border border-border-control bg-popover px-2.5 py-2 text-body text-foreground"
       >
         <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
           <Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           {autoResumeText(autoResume, autoResumeNow, reset && !org ? limit?.resetsAt : null)}
         </span>
         {autoResume.entry.capped && isAutoResumePending(autoResume.entry) && (
-          <span className="text-2xs text-muted-foreground">(capped at 24h)</span>
+          <span className="text-support text-muted-foreground">(capped at 24h)</span>
         )}
         {isAutoResumePending(autoResume.entry) && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -281,7 +281,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
             value={selectedModel}
             onValueChange={setSelectedModel}
             options={models.map((model) => ({ value: model.id, label: modelOptionText(model, models) }))}
-            className="h-7 min-w-[11rem] max-w-full border-border-control bg-popover text-xs"
+            className="h-7 min-w-[11rem] max-w-full border-border-control bg-popover text-body"
           />
           {selectedModel && (
             <Button size="sm" variant="outline" disabled={busy} onClick={pressed(() => {
@@ -297,10 +297,10 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
       <Button size="sm" variant="outline" disabled={busy} onClick={pressed(onStop)}>Stop session</Button>
       {kind !== "invalid_request" && offer.continueInNewSession && onContinue && <Button size="sm" variant="ghost" disabled={busy} onClick={pressed(onContinue)}>Continue in new session</Button>}
     </div>
-    {offer.signIn && onSignIn && signInDisabledReason && <p className="mt-1.5 text-xs text-muted-foreground" data-testid="recovery-sign-in-note">{signInDisabledReason}</p>}
+    {offer.signIn && onSignIn && signInDisabledReason && <p className="mt-1.5 text-support text-muted-foreground" data-testid="recovery-sign-in-note">{signInDisabledReason}</p>}
     {orgHint && <p className="mt-1.5 text-muted-foreground">{orgHint}</p>}
   </section>
   );
   // The space under it is the wrapper's, on the chat's colour: a margin there was a gap the transcript showed through.
-  return placement === "composer" ? <div className="@container relative z-10 mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">{card}</div> : card;
+  return placement === "composer" ? <div className="@container relative z-10 mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 max-[900px]:px-4">{card}</div> : card;
 }

@@ -50,17 +50,30 @@ export function ComputerPanel({ active, context }: { active: boolean; context?: 
   const choosing = useExperimentalSettings()?.localVmTasks === true;
   return (
     <div className="flex h-full flex-col" data-testid="panel-computer">
-      <div role="radiogroup" aria-label="Computer" className="flex h-[37px] shrink-0 items-stretch gap-1 px-2 text-xs">
+      <div
+        role="radiogroup"
+        aria-label="Computer"
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          const next: Place = place === "local" ? "cloud" : "local";
+          setPlace(next);
+          event.currentTarget.querySelector<HTMLButtonElement>(`[data-computer-place="${next}"]`)?.focus();
+        }}
+        className="flex h-[37px] shrink-0 items-stretch gap-1 px-2 text-body"
+      >
         {(["local", "cloud"] as const).map((id) => (
           <button
             key={id}
             type="button"
             role="radio"
+            data-computer-place={id}
             aria-checked={place === id}
+            tabIndex={place === id ? 0 : -1}
             onClick={() => setPlace(id)}
             // The same height and underline as the chat's tab row, so the two lines meet.
             className={cn(
-              "relative flex items-center px-2 transition-colors",
+              "relative flex items-center rounded-sm px-2 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
               place === id ? "text-foreground after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-foreground" : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -95,9 +108,9 @@ function Screen({ children, live = false }: { children: ReactNode; live?: boolea
 /** Words on the idle screen, centred, with the action under them. */
 function Message({ title, children, actions }: { title: string; children: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs">
+    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-body">
       <Monitor className="mb-1 size-5 text-faint" aria-hidden />
-      <p className="text-sm font-medium text-foreground">{title}</p>
+      <p className="text-body font-medium text-foreground">{title}</p>
       <div className="max-w-[34ch] leading-relaxed text-muted-foreground">{children}</div>
       {actions && <div className="mt-2 flex flex-wrap justify-center gap-2">{actions}</div>}
     </div>
@@ -229,7 +242,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
   };
   const check = <Button size="sm" variant="ghost" onClick={() => void refresh(true)}>Check again</Button>;
   const failure = error && (
-    <p role="alert" className="px-4 text-center text-xs text-destructive">
+    <p role="alert" className="px-4 text-center text-body text-destructive">
       {error}
     </p>
   );
@@ -244,7 +257,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
 
   if (busy) {
     return idle(
-      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground" role="status">
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-support text-muted-foreground" role="status">
         <ProcessingMark tone="current" decorative className="size-4" />
         <span className="max-w-[34ch] leading-relaxed">{BUSY_TEXT[busy]}</span>
       </div>,
@@ -317,7 +330,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
           />
           {control && <div className="pointer-events-none absolute inset-0 rounded-lg ring-2 ring-inset ring-ring/70" aria-hidden />}
           {view !== "connected" && (
-            <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+            <div role={view === "connecting" ? "status" : undefined} className="absolute inset-0 flex items-center justify-center gap-2 text-support text-muted-foreground">
               {view === "connecting" ? (
                 <>
                   <ProcessingMark tone="current" decorative className="size-3.5" /> Connecting…
@@ -332,7 +345,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
         </Screen>
       </div>
       {failure}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 px-3 py-1.5 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 px-3 py-1.5 text-body">
         <span className="size-1.5 shrink-0 rounded-full bg-add" aria-hidden />
         <span className="min-w-0 flex-1 truncate text-muted-foreground" title="Dev servers on this machine are at host.docker.internal:<port> inside the VM.">
           {control ? "You have control" : "Linux desktop · host.docker.internal"}
@@ -349,7 +362,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
           {quality === "sharp" ? "Sharp" : quality === "low" ? "Low" : "Balanced"}
         </Button>
         {control && (
-          <Button size="xs" variant="ghost" disabled={view !== "connected"} title="Paste clipboard into local VM" onClick={() => void pasteToLocalVm()}>
+          <Button size="xs" variant="ghost" disabled={view !== "connected"} aria-label="Paste clipboard into local VM" title="Paste clipboard into local VM" onClick={() => void pasteToLocalVm()}>
             <Clipboard className="size-3" aria-hidden />
           </Button>
         )}
@@ -555,7 +568,7 @@ function CloudVm({ active }: { active: boolean }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="cloud-vm-panel">
-      <div className="flex shrink-0 items-center gap-2 px-2.5 py-1.5 text-xs">
+      <div className="flex shrink-0 items-center gap-2 px-2.5 py-1.5 text-body">
         {isStarting && !isRunning ? (
           <ProcessingMark state="processing" tone="info" decorative className="size-3" />
         ) : (
@@ -570,7 +583,7 @@ function CloudVm({ active }: { active: boolean }) {
           value={selected ? vmKeyOf(selected) : ""}
           onValueChange={(next) => setPickedId(next)}
           options={options}
-          className="h-6 min-w-0 flex-1 rounded-md px-2 text-xs"
+          className="h-6 min-w-0 flex-1 rounded-md px-2 text-dense"
         />
         <WithTooltip label="Open cloud VMs">
           <Button
@@ -616,9 +629,9 @@ function CloudVm({ active }: { active: boolean }) {
           )
         ) : selected && isDeleting ? (
           <Screen>
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground" role="status">
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-support text-muted-foreground" role="status">
               <ProcessingMark tone="current" decorative className="size-4" />
-              <p className="text-sm font-medium text-foreground">Deleting {selected.workspace.name}…</p>
+              <p className="text-body font-medium text-foreground">Deleting {selected.workspace.name}…</p>
               <span className="max-w-[34ch] leading-relaxed">Removing this cloud VM and releasing its resources.</span>
             </div>
           </Screen>
@@ -649,9 +662,9 @@ function CloudVm({ active }: { active: boolean }) {
           </Screen>
         ) : selected && isStarting ? (
           <Screen>
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground" role="status">
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-support text-muted-foreground" role="status">
               <ProcessingMark tone="current" decorative className="size-4" />
-              <p className="text-sm font-medium text-foreground">Starting {selected.workspace.name}…</p>
+              <p className="text-body font-medium text-foreground">Starting {selected.workspace.name}…</p>
               <span className="max-w-[34ch] leading-relaxed">The live desktop will connect automatically once the VM is ready.</span>
             </div>
           </Screen>

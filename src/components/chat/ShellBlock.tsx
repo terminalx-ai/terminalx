@@ -45,7 +45,7 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
 
   return (
     <div
-      className="group/shell relative my-2.5 overflow-hidden rounded-xl tx-quiet font-mono text-xs leading-relaxed"
+      className="group/shell relative my-2.5 overflow-hidden rounded-xl tx-quiet font-mono text-code leading-relaxed"
       data-testid="shell-block"
     >
       <div className="flex items-start gap-2 px-3 py-2 select-text">
@@ -66,7 +66,7 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
         </div>
         <div className="flex shrink-0 items-center gap-1.5 pl-1">
           {failed && (
-            <span className="font-sans text-xs tabular-nums text-destructive" data-testid="shell-exit">
+            <span className="font-sans text-support tabular-nums text-destructive" data-testid="shell-exit">
               Exited with code {item.exitCode}
             </span>
           )}
@@ -106,7 +106,7 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
-          className="w-full px-3 py-1.5 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+          className="w-full px-3 py-1.5 text-left font-sans text-body text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
           {open ? "Show less" : "Show more"}
         </button>

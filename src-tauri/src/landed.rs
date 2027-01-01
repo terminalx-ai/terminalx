@@ -343,12 +343,18 @@ fn ignored_only_here(project: &Path, path: &Path) -> Option<Vec<String>> {
     if names.is_empty() {
         return Some(Vec::new());
     }
-    let declared = crate::worktree_cleanup::declared_in(project);
+    // Load declared worktree copies lazily so repos with only disposable ignored directories
+    // (`target/`, `node_modules/`, etc.) do not spawn 3-6 extra git processes per worktree.
+    let declared = std::cell::OnceCell::new();
     let mut only_here = Vec::new();
     for (at, name) in names.iter().copied().enumerate() {
         // A folder with nothing but ignored entries is listed beside them.
         let container = name.ends_with('/') && names.get(at + 1).is_some_and(|next| next.starts_with(name));
-        if container || crate::worktree_cleanup::disposable(name) || declared.iter().any(|declared| declared.covers(name)) {
+        if container || crate::worktree_cleanup::disposable(name) {
+            continue;
+        }
+        let declared = declared.get_or_init(|| crate::worktree_cleanup::declared_in(project));
+        if declared.iter().any(|declared| declared.covers(name)) {
             continue;
         }
         let here = path.join(name);

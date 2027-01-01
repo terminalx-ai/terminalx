@@ -44,8 +44,9 @@ fn beside(index: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Keeps `file`, just written as the index, when the copy is due. The caller holds the index's lock.
+/// Reuses `bytes` already serialized for `index.json` to avoid re-serializing and extra pretty-print size.
 /// The index is saved whether or not this works.
-pub(super) fn keep(index: &Path, file: &IndexFile) {
+pub(super) fn keep(index: &Path, file: &IndexFile, bytes: &[u8]) {
     let Some(copy) = beside(index, COPY) else { return };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for session in &file.sessions {
@@ -63,20 +64,23 @@ pub(super) fn keep(index: &Path, file: &IndexFile) {
     if kept.as_ref().is_some_and(|kept| kept.copy == copy && kept.sessions == sessions && kept.at.elapsed() < EVERY) {
         return;
     }
-    match crate::store::write_json(&copy, file) {
+    match crate::store::write_atomic_bytes(&copy, bytes, false) {
         Ok(()) => *kept = Some(Kept { copy, at: Instant::now(), sessions }),
         Err(error) => log::warn!("keep a copy of the session list: {error:#}"),
     }
 }
 
-/// The copy, when it can be read and holds a session. A damaged copy is set aside.
-fn good_copy(index: &Path) -> Option<IndexFile> {
+/// The copy, when it can be read and holds a session. When `can_quarantine` is true (caller holds
+/// the index write lock), a damaged copy is set aside.
+fn good_copy(index: &Path, can_quarantine: bool) -> Option<IndexFile> {
     let copy = beside(index, COPY)?;
     let bytes = std::fs::read(&copy).ok()?;
     match serde_json::from_slice::<IndexFile>(&bytes) {
         Ok(file) => (!file.sessions.is_empty()).then_some(file),
         Err(error) => {
-            crate::store::quarantine_corrupt_file(&copy, &error.to_string());
+            if can_quarantine {
+                crate::store::quarantine_corrupt_file(&copy, &error.to_string());
+            }
             None
         }
     }
@@ -101,15 +105,21 @@ pub(super) fn read(index: &Path) -> Result<(IndexFile, Option<Vec<u8>>)> {
             return Ok((file, Some(bytes)));
         }
     }
-    if let Some(file) = good_copy(index) {
+    let has_lock = lock.is_ok();
+    if let Some(file) = good_copy(index, has_lock) {
         if let Err(error) = lock.and_then(|_lock| put_back(index, &file)) {
             log::warn!("the session list is damaged and shown from its copy: {error:#}");
         }
         // Another process may write as soon as the lock is let go of, so the next read looks what is there.
         return Ok((file, None));
     }
-    if let Some(aside) = crate::store::quarantine_corrupt_file(index, &damage) {
-        note(index, false, &aside);
+    // Only quarantine `index` while holding its write lock so a concurrent writer's fresh index is never moved aside.
+    if let Ok(_lock) = lock {
+        if let Some(aside) = crate::store::quarantine_corrupt_file(index, &damage) {
+            note(index, false, &aside);
+        }
+    } else {
+        log::warn!("the session list is damaged and busy; showing empty list without modifying disk");
     }
     Ok((IndexFile::default(), None))
 }
@@ -121,7 +131,7 @@ pub(super) fn emptied(index: &Path) -> Result<Option<IndexFile>> {
     if !std::fs::metadata(index).is_ok_and(|metadata| metadata.len() == 0) {
         return Ok(None);
     }
-    let Some(file) = good_copy(index) else { return Ok(None) };
+    let Some(file) = good_copy(index, true) else { return Ok(None) };
     put_back(index, &file)?;
     Ok(Some(file))
 }
@@ -129,8 +139,8 @@ pub(super) fn emptied(index: &Path) -> Result<Option<IndexFile>> {
 /// The file to read the list's raw content from: the index, or the copy while a damaged index waits
 /// for whoever holds its lock.
 pub(in crate::store) fn readable_at(index: &Path) -> Result<PathBuf> {
-    read(index)?;
-    if index.exists() && !matches!(crate::store::read_json::<IndexFile>(index), Ok(Some(_))) {
+    let (_, raw) = read(index)?;
+    if raw.is_none() && index.exists() && !matches!(crate::store::read_json::<IndexFile>(index), Ok(Some(_))) {
         if let Some(copy) = beside(index, COPY).filter(|copy| copy.exists()) {
             return Ok(copy);
         }
@@ -300,5 +310,20 @@ mod tests {
         assert!(!notice.restored);
         assert_eq!(std::fs::read(notice.set_aside).unwrap(), b"{corrupt");
         assert!(!copy().exists());
+    }
+
+    #[test]
+    fn a_damaged_list_is_never_quarantined_without_holding_the_write_lock() {
+        let _home = crate::store::temp_home();
+        let index = file_path().unwrap();
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::write(&index, b"{corrupt").unwrap();
+        let _held = transaction::write_lock(&index.with_extension("lock"), Duration::from_secs(1)).unwrap();
+        let (file, raw) = read(&index).unwrap();
+        assert!(file.sessions.is_empty());
+        assert!(raw.is_none());
+        // The file stays untouched on disk while another writer holds the lock.
+        assert_eq!(std::fs::read(&index).unwrap(), b"{corrupt");
+        assert!(take_notice().unwrap().is_none());
     }
 }

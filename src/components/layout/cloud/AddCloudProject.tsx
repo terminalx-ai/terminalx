@@ -94,9 +94,9 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
           <DialogDescription>Repositories {orgName} selected for cloud VMs. Adding one creates nothing until you start a session in it.</DialogDescription>
         </DialogHeader>
         {notConnected ? (
-          <div className="flex flex-col gap-3 text-sm" data-testid="cloud-github-not-connected">
+          <div className="flex flex-col gap-3 text-body" data-testid="cloud-github-not-connected">
             <p>The GitHub App is not connected for {orgName}, so cloud VMs cannot reach any repository yet.</p>
-            <p className="text-xs text-muted-foreground">An owner or admin installs it and chooses repositories on {orgName}'s page in Settings → Organizations, under GitHub, or in the {orgName} console. You can still start a blank project with “New project…”.</p>
+            <p className="text-support text-muted-foreground">An owner or admin installs it and chooses repositories on {orgName}'s page in Settings → Organizations, under GitHub, or in the {orgName} console. You can still start a blank project with “New project…”.</p>
             {openGithubSettings}
           </div>
         ) : error ? (
@@ -105,12 +105,12 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
             <ErrorDetails>{error}</ErrorDetails>
           </Notice>
         ) : !result ? (
-          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <p className="flex items-center gap-2 text-body text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-4" /> Reading repositories…
           </p>
         ) : result.repositories.length === 0 ? (
           <div className="flex flex-col gap-3" data-testid="cloud-no-repositories">
-            <p className="text-sm text-muted-foreground">No repositories are selected for {orgName}. Choose them on {orgName}'s page in Settings → Organizations, under GitHub.</p>
+            <p className="text-body text-muted-foreground">No repositories are selected for {orgName}. Choose them on {orgName}'s page in Settings → Organizations, under GitHub.</p>
             {openGithubSettings}
           </div>
         ) : (
@@ -122,7 +122,7 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
               placeholder="Filter repositories"
               aria-label="Filter repositories"
               {...NO_AUTOCORRECT_INPUT_PROPS}
-              className="h-8 rounded-md bg-well px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
+              className="h-8 rounded-md bg-well px-2 text-body outline-none focus:ring-2 focus:ring-ring/40"
             />
             <ul className="max-h-72 overflow-y-auto scrollbar-thin" role="listbox" aria-label="Repositories">
               {repositories.map((repository) => {
@@ -137,12 +137,12 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
                       aria-selected={false}
                       disabled={!usable || already}
                       onClick={() => identity && add(identity)}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-veil-raised disabled:opacity-50"
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body hover:bg-veil-raised disabled:opacity-50"
                     >
                       <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate">{repository.fullName}</span>
                       {repository.private && <Lock className="size-3 shrink-0 text-faint" aria-label="Private" />}
-                      <span className="shrink-0 text-2xs text-faint">{already ? "Added" : !usable ? (repository.reason ?? repository.state) : ""}</span>
+                      <span className="shrink-0 text-support text-faint">{already ? "Added" : !usable ? (repository.reason ?? repository.state) : ""}</span>
                     </button>
                   </li>
                 );
@@ -203,11 +203,11 @@ export function NewBlankProjectDialog({ orgId, orgName, onClose }: { orgId: stri
             onChange={(event) => setName(event.target.value)}
             placeholder="scratch"
             aria-label="Project name"
-            className="h-8 w-full rounded-md bg-well px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
+            className="h-8 w-full rounded-md bg-well px-2 text-body outline-none focus:ring-2 focus:ring-ring/40"
           />
-          {problem && <p className="mt-1 text-xs text-destructive">{problem}</p>}
+          {problem && <p className="mt-1 text-body text-destructive">{problem}</p>}
           {mayStart === false && (
-            <p className="mt-2 text-xs text-muted-foreground" role="note" data-testid="cloud-start-locked">
+            <p className="mt-2 text-support text-muted-foreground" role="note" data-testid="cloud-start-locked">
               {NEW_SESSION_ADMIN_REASON}. The project is added to your sidebar; an owner or admin starts its first session.
             </p>
           )}

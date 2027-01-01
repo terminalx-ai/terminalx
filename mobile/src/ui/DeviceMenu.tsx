@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState, type ReactNode } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -224,19 +225,19 @@ const styles = StyleSheet.create({
   grab: { width: 38, height: 5, borderRadius: 3 },
   errorText: { marginTop: 8, marginBottom: 4 },
   dialog: { borderRadius: 18, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, padding: 20 },
-  dialogText: { fontSize: 15, lineHeight: 20, marginTop: 8, marginBottom: 16 },
+  dialogText: { ...typography.body, marginTop: 8, marginBottom: 16 },
   title: { fontSize: 17, fontWeight: "600" },
   sheetTitle: { marginBottom: 2 },
   sheetDetail: { marginBottom: 12 },
   renameTitle: { marginBottom: 12 },
   renameNote: { marginTop: 8, marginHorizontal: 2, marginBottom: 14 },
   ownName: { marginBottom: 8 },
-  detail: { fontSize: 13, lineHeight: 18 },
+  detail: { ...typography.support },
   list: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, borderCurve: "continuous", overflow: "hidden" },
   item: { minHeight: 50, paddingHorizontal: 14, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 12 },
   off: { opacity: 0.45 },
   itemLabel: { fontSize: 16 },
-  itemDetail: { fontSize: 13, marginTop: 1 },
+  itemDetail: { ...typography.support, marginTop: 1 },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16 },
   pair: { flexDirection: "row", gap: 8 },
   flex: { flex: 1 },

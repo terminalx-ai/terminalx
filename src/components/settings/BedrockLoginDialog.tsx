@@ -59,7 +59,7 @@ function modelRefused(failure: BedrockTestFailure | null): boolean {
   return !!failure && ["AccessDeniedException", "ResourceNotFoundException"].includes(failure.type) && /model/i.test(failure.message);
 }
 
-const field = "h-8 w-full rounded-md border border-hairline bg-background px-2.5 text-xs disabled:opacity-60";
+const field = "h-8 w-full rounded-md border border-hairline bg-background px-2.5 text-body disabled:opacity-60";
 
 export function BedrockLoginDialog({ organization, stored, busy, failure, error, onBack, onClose, onSave }: {
   organization: string;
@@ -97,14 +97,14 @@ export function BedrockLoginDialog({ organization, stored, busy, failure, error,
               <ArrowLeft />
             </Button>
             <div className="min-w-0">
-              <DialogTitle className="text-base font-semibold">Amazon Bedrock for Claude Code</DialogTitle>
-              <DialogDescription className="text-xs text-muted-foreground">
+              <DialogTitle className="text-heading font-semibold">Amazon Bedrock for Claude Code</DialogTitle>
+              <DialogDescription className="text-support text-muted-foreground">
                 Claude Code on {organization} machines calls Claude through your AWS account.
               </DialogDescription>
             </div>
           </div>
 
-          <div className="space-y-4 px-5 py-4 text-xs">
+          <div className="space-y-4 px-5 py-4 text-body">
             <div className="flex items-center gap-4">
               <span className="text-muted-foreground">Sign in with</span>
               <Segmented aria-label="Sign in with" packed value={auth} disabled={busy} onChange={setAuth}
@@ -180,7 +180,7 @@ export function BedrockLoginDialog({ organization, stored, busy, failure, error,
           </div>
 
           <div className="flex items-center gap-3 border-t border-hairline px-5 py-3">
-            <p className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground">
+            <p className="flex min-w-0 flex-1 items-center gap-2 text-support text-muted-foreground">
               <Building className="size-3.5 shrink-0" />
               <span>For everyone in {organization} · takes precedence over members’ own Claude Code logins</span>
             </p>
@@ -206,8 +206,8 @@ export function DisconnectBedrockDialog({ organization, busy, onClose, onConfirm
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent className="max-w-md" data-testid="bedrock-disconnect">
-        <DialogTitle className="text-base font-semibold">Disconnect Amazon Bedrock?</DialogTitle>
-        <DialogDescription className="text-sm text-muted-foreground">
+        <DialogTitle className="text-heading font-semibold">Disconnect Amazon Bedrock?</DialogTitle>
+        <DialogDescription className="text-body text-muted-foreground">
           Claude Code there goes back to each member’s own login. The AWS key is deleted from {organization}; running
           sessions keep it until they end, so deactivate it in AWS too.
         </DialogDescription>

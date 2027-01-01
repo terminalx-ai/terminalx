@@ -40,7 +40,7 @@ export function CloudDiagnosticsDialog({ request, onClose }: { request: Diagnost
       <DialogContent width="max-w-[44rem]" className="flex max-h-[85vh] flex-col" data-testid="cloud-diagnostics-dialog">
         <DialogHeader className="mb-3 pr-6">
           <DialogTitle className="truncate">Cloud diagnostics{org ? ` · ${org.name}` : ""}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
+          <DialogDescription className="text-support text-muted-foreground">
             For this organization's owners and administrators.{request.workspaceId ? " The VM you opened this from is highlighted." : ""}
           </DialogDescription>
         </DialogHeader>

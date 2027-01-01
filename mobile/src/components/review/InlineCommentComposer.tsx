@@ -3,6 +3,7 @@
  *
  * Opened when a Driver taps a diff line gutter (`(path, line, side)`).
  */
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Plus, X } from "lucide-react-native";
@@ -184,7 +185,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  cancelText: { fontSize: 12, fontWeight: "600" },
+  cancelText: { ...typography.support, fontWeight: "600" },
   submitBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -193,5 +194,5 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 8,
   },
-  submitText: { fontSize: 12, fontWeight: "600" },
+  submitText: { ...typography.support, fontWeight: "600" },
 });

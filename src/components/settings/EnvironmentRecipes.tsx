@@ -24,7 +24,7 @@ import {
 } from "@/lib/organizationEnvironment";
 
 // No height limit: a script someone is about to apply is shown whole, never behind a scroll box.
-const scriptClass = "whitespace-pre-wrap break-words rounded-lg bg-well px-3 py-2 font-mono text-xs";
+const scriptClass = "whitespace-pre-wrap break-words rounded-lg bg-well px-3 py-2 font-mono text-code";
 
 /** A proposed script in full, with its length, and with any character that would not show written out. */
 function Script({ label, script }: { label: string; script: string }) {
@@ -35,7 +35,7 @@ function Script({ label, script }: { label: string; script: string }) {
       <pre className={scriptClass} aria-label={label}>
         {visibleScript(script)}
       </pre>
-      <span className={`text-xs ${hidden ? "text-destructive" : "text-muted-foreground"}`}>
+      <span className={`text-body ${hidden ? "text-destructive" : "text-muted-foreground"}`}>
         {lines} line{lines === 1 ? "" : "s"}, shown in full.
         {hidden ? ` It contains ${hidden} hidden or direction-changing character${hidden === 1 ? "" : "s"}, written out above as \u27e6U+\u2026\u27e7. Check them before applying.` : ""}
       </span>
@@ -59,12 +59,12 @@ function exitNote(check: Pick<RecipeCheck, "exitCode" | "durationMs">): string {
 }
 
 function RepositorySetup({ repository }: { repository: EnvironmentRepository }) {
-  if (!repository.setup.length) return <p className="text-xs text-muted-foreground">No setup steps.</p>;
+  if (!repository.setup.length) return <p className="text-support text-muted-foreground">No setup steps.</p>;
   return (
     <ol className="flex flex-col gap-1">
       {repository.setup.map((step, index) => (
         <li key={index} className="flex flex-col gap-0.5">
-          <span className="text-xs text-muted-foreground">
+          <span className="text-support text-muted-foreground">
             Step {index + 1}, in {step.workingDirectory === "." ? "the repository root" : step.workingDirectory}
           </span>
           <Script label={`Script of step ${index + 1}`} script={step.script} />
@@ -79,18 +79,18 @@ export function RecipeDetails({ definition, observations, current }: { definitio
   const comparison = compareDefinitions(current, definition);
   return (
     <>
-      <p className="text-xs text-muted-foreground" aria-label="Who observed the results">
+      <p className="text-support text-muted-foreground" aria-label="Who observed the results">
         {observedByLabel(observations.observedBy)}
       </p>
 
       <section aria-label="Proposed machine setup" className="flex flex-col gap-1">
-        <div className="flex items-center justify-between gap-2 text-xs font-medium">
+        <div className="flex items-center justify-between gap-2 text-body font-medium">
           <span>Machine install script</span>
-          <span className="text-xs font-normal text-muted-foreground">{comparison.machineChanged ? "Changes the current script" : "Same as the current template"}</span>
+          <span className="text-support font-normal text-muted-foreground">{comparison.machineChanged ? "Changes the current script" : "Same as the current template"}</span>
         </div>
-        {definition.installScript ? <Script label="Proposed machine install script" script={definition.installScript} /> : <p className="text-xs text-muted-foreground">No machine install script.</p>}
+        {definition.installScript ? <Script label="Proposed machine install script" script={definition.installScript} /> : <p className="text-support text-muted-foreground">No machine install script.</p>}
         {observations.machine && (
-          <p className={`text-xs ${checkFailed(observations.machine) ? failedClass : "text-muted-foreground"}`}>
+          <p className={`text-body ${checkFailed(observations.machine) ? failedClass : "text-muted-foreground"}`}>
             Result: {checkStatusLabel({ ...observations.machine, preexisting: false })}
             {exitNote(observations.machine) ? ` (${exitNote(observations.machine)})` : ""}
           </p>
@@ -102,20 +102,20 @@ export function RecipeDetails({ definition, observations, current }: { definitio
         const label = `${repository.owner}/${repository.name}`;
         return (
           <section key={label} aria-label={`Proposed setup for ${label}`} className="flex flex-col gap-1">
-            <div className="flex items-center justify-between gap-2 text-xs font-medium">
+            <div className="flex items-center justify-between gap-2 text-body font-medium">
               <span className="min-w-0 truncate">
                 {label} <span className="font-normal text-muted-foreground">on {repository.defaultBranch}</span>
               </span>
-              <span className="shrink-0 text-xs font-normal text-muted-foreground">{CHANGE_NOTE[change]}</span>
+              <span className="shrink-0 text-support font-normal text-muted-foreground">{CHANGE_NOTE[change]}</span>
             </div>
             <RepositorySetup repository={repository} />
             {results?.commit && (
-              <p className="text-xs text-muted-foreground">
+              <p className="text-support text-muted-foreground">
                 Checked at commit <span className="font-mono">{results.commit.slice(0, 12)}</span>, fetched from GitHub.
               </p>
             )}
             {results ? (
-              <table className="w-full table-fixed text-left text-xs" aria-label={`Results for ${label}`}>
+              <table className="w-full table-fixed text-left text-body" aria-label={`Results for ${label}`}>
                 <thead className="text-muted-foreground">
                   <tr>
                     <th className="w-14 py-0.5 font-normal">Check</th>
@@ -137,14 +137,14 @@ export function RecipeDetails({ definition, observations, current }: { definitio
                 </tbody>
               </table>
             ) : (
-              <p className="text-xs text-muted-foreground">No results were recorded for this repository.</p>
+              <p className="text-support text-muted-foreground">No results were recorded for this repository.</p>
             )}
           </section>
         );
       })}
 
       {comparison.removed.length > 0 && (
-        <p className="text-xs text-warning">
+        <p className="text-body text-warning">
           Applying removes {comparison.removed.map((repository) => `${repository.owner}/${repository.name}`).join(", ")} from the template.
         </p>
       )}
@@ -182,14 +182,14 @@ function RecipeCard({
   return (
     <li className="border-t border-hairline py-3 first:border-t-0" aria-label={name}>
       <div className="flex items-center justify-between gap-2">
-        <button type="button" className="flex min-w-0 items-center gap-1.5 rounded text-left text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button type="button" className="flex min-w-0 items-center gap-1.5 rounded text-left text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45" aria-expanded={open} onClick={() => setOpen(!open)}>
           <ChevronRight aria-hidden className={`size-4 shrink-0 text-faint transition-transform ${open ? "rotate-90" : ""}`} />{name}
         </button>
         <StateWord tone={recipe.state === "applied" ? "done" : recipe.state === "proposed" ? "attention" : "neutral"} className="shrink-0">
           {STATE_LABEL[recipe.state]}{recipe.state === "applied" && recipe.appliedRevision !== null ? ` as revision ${recipe.appliedRevision}` : ""}
         </StateWord>
       </div>
-      <p className={`mt-1 ps-5.5 text-xs ${failures ? failedClass : "text-muted-foreground"}`}>
+      <p className={`mt-1 ps-5.5 text-body ${failures ? failedClass : "text-muted-foreground"}`}>
         {summary}
       </p>
       {open && (
@@ -199,13 +199,13 @@ function RecipeCard({
           {recipe.state === "proposed" && (
             <div className="flex flex-col gap-1.5">
               {stale && (
-                <p className="text-xs text-warning">
+                <p className="text-body text-warning">
                   The template has changed since this was proposed (it was made against revision {recipe.baseRevision}; the template is at {currentRevision}), so it can no longer be applied. Dismiss it and configure again.
                 </p>
               )}
               {confirming ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="min-w-0 flex-1 text-xs">
+                  <p className="min-w-0 flex-1 text-body">
                     Replace the template's machine script and repository setup with this recipe? {summary} Nothing is built until you build a version.
                   </p>
                   <Button size="sm" disabled={Boolean(busy)} onClick={() => onApply(recipe)}>
@@ -223,7 +223,7 @@ function RecipeCard({
                   <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => onDismiss(recipe)}>
                     {busy === `dismiss:${recipe.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : "Dismiss"}
                   </Button>
-                  {unsavedTemplate && !stale && <span className="self-center text-xs text-muted-foreground">Save or discard your template changes first.</span>}
+                  {unsavedTemplate && !stale && <span className="self-center text-support text-muted-foreground">Save or discard your template changes first.</span>}
                 </div>
               )}
             </div>
@@ -256,8 +256,8 @@ export function EnvironmentRecipes({
   return (
     <section className="mt-3 flex flex-col gap-1.5" aria-label="Environment recipes">
       <div>
-        <div className="text-sm font-medium">Recipes</div>
-        <p className="text-xs text-muted-foreground">Proposed machine and repository setups, with how their checks ended. Nothing changes until an admin applies one, and applying builds nothing.</p>
+        <div className="text-body font-medium">Recipes</div>
+        <p className="text-support text-muted-foreground">Proposed machine and repository setups, with how their checks ended. Nothing changes until an admin applies one, and applying builds nothing.</p>
       </div>
       {recipes.length ? (
         <ul className="flex flex-col">
@@ -266,7 +266,7 @@ export function EnvironmentRecipes({
           ))}
         </ul>
       ) : (
-        <p className="text-xs text-muted-foreground">No recipes yet.</p>
+        <p className="text-support text-muted-foreground">No recipes yet.</p>
       )}
     </section>
   );

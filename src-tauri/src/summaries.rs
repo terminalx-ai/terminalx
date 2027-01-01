@@ -786,7 +786,7 @@ pub fn collect_for_sessions(sessions: &[SessionEntry]) -> Result<Vec<SessionSumm
 
 /// Summaries for the given sessions, or for every session when `None`.
 pub fn collect(session_ids: Option<Vec<String>>) -> Result<Vec<SessionSummary>> {
-    let sessions = index::load()?;
+    let sessions = index::stored()?;
     match session_ids {
         None => collect_iter(sessions.iter()),
         Some(ids) => {

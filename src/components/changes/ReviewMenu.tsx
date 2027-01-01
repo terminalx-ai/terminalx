@@ -69,7 +69,7 @@ export function ReviewMenu({
           disabled={!sessionId || disabled}
           aria-label="Review"
           data-testid="changes-review-menu"
-          className="h-7 shrink-0 gap-1 px-2 text-xs"
+          className="h-7 shrink-0 gap-1 px-2 text-dense"
         >
           <Sparkles aria-hidden className="size-3" />
           <span>Review</span>
@@ -88,12 +88,12 @@ export function ReviewMenu({
             <span className="flex items-center justify-between gap-2">
               <span className="font-medium text-foreground">Start review</span>
               {startShortcut && (
-                <span aria-hidden className="shrink-0 font-sans text-xs text-faint">
+                <span aria-hidden className="shrink-0 font-sans text-support text-faint">
                   {startShortcut}
                 </span>
               )}
             </span>
-            <span className="block truncate text-xs text-faint">
+            <span className="block truncate text-support text-faint">
               Opens a reviewer tab over {context.scopeLabel} ({fileCount} {fileCount === 1 ? "file" : "files"})
             </span>
           </span>
@@ -110,7 +110,7 @@ export function ReviewMenu({
         <DropdownMenuSub>
           <DropdownMenuSubTrigger data-testid="review-menu-model">
             <span className="flex-1">Review model</span>
-            <span className="ml-auto max-w-[9rem] truncate pl-3 text-xs text-faint">{modelDisplay}</span>
+            <span className="ml-auto max-w-[9rem] truncate pl-3 text-support text-faint">{modelDisplay}</span>
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className={AGENT_MODEL_MENU_CONTENT_CLASS}>
             <ReviewModelPicker value={reviewModel} />

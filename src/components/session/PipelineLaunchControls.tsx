@@ -23,7 +23,7 @@ export function PipelineLaunchControls({ launch, disabled, plain = false }: { la
   // Switched off as a whole, a switch turned on here is on by itself.
   const change = (patch: Parameters<typeof launch.change>[0]) => launch.change(on ? patch : { autoMerge: false, resolveConflicts: false, ...patch });
   const unavailable = launch.unavailable ?? (!launch.settings.enabled ? "Autopilot is off for this project." : undefined);
-  return <div role="group" aria-label="Session automation" className={plain ? "flex min-w-0 w-full flex-col gap-2.5 text-xs" : "flex min-w-0 w-full flex-col gap-2.5 text-xs"}>
+  return <div role="group" aria-label="Session automation" className={plain ? "flex min-w-0 w-full flex-col gap-2.5 text-body" : "flex min-w-0 w-full flex-col gap-2.5 text-body"}>
     <label className="flex items-center justify-between gap-2"><span>Resolve conflicts automatically</span>
       <Switch aria-label="Resolve conflicts automatically" checked={on && launch.value.resolveConflicts} disabled={disabled || !!unavailable} onCheckedChange={(resolveConflicts) => change({ resolveConflicts })} /></label>
     {launch.trial ? <label className="flex items-center justify-between gap-2"><span>{TRIAL_LABEL[launch.trial]}</span>

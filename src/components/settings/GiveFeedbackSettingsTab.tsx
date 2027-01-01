@@ -195,14 +195,14 @@ export function GiveFeedbackSettingsTab() {
     <div className="flex flex-col gap-6" data-testid="give-feedback-settings-tab">
       {/* Feedback type radio group */}
       <fieldset className="flex flex-col gap-2.5" disabled={busy}>
-        <legend className="mb-2 text-xs font-medium text-foreground">Feedback type</legend>
+        <legend className="mb-2 text-body font-medium text-foreground">Feedback type</legend>
         <div role="radiogroup" aria-label="Feedback type" className="flex flex-wrap gap-x-6 gap-y-2">
           {FEEDBACK_TYPES.map((item) => {
             const checked = feedbackType === item.id;
             return (
               <label
                 key={item.id}
-                className="inline-flex w-fit cursor-pointer items-center gap-2.5 text-xs select-none"
+                className="inline-flex w-fit cursor-pointer items-center gap-2.5 text-body select-none"
               >
                 <input
                   type="radio"
@@ -230,7 +230,7 @@ export function GiveFeedbackSettingsTab() {
             );
           })}
         </div>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-support text-muted-foreground">
           This is public. For your account, signing in or billing,{" "}
           <button
             type="button"
@@ -244,7 +244,7 @@ export function GiveFeedbackSettingsTab() {
 
       {/* Description */}
       <div className="flex flex-col gap-2">
-        <label htmlFor="feedback-description" className="text-xs font-medium text-foreground">
+        <label htmlFor="feedback-description" className="text-body font-medium text-foreground">
           Description
         </label>
         <textarea
@@ -256,14 +256,14 @@ export function GiveFeedbackSettingsTab() {
           maxLength={8000}
           disabled={busy}
           placeholder={selectedSpec.placeholder}
-          className="w-full resize-y tx-field rounded-[10px] bg-transparent px-3 py-2.5 text-xs leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint"
+          className="w-full resize-y tx-field rounded-lg bg-transparent px-3 py-2.5 text-body leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint"
         />
       </div>
 
       {/* Steps to reproduce */}
       {selectedSpec.showSteps && (
         <div className="flex flex-col gap-2">
-          <label htmlFor="feedback-steps" className="text-xs font-medium text-foreground">
+          <label htmlFor="feedback-steps" className="text-body font-medium text-foreground">
             Steps to reproduce
           </label>
           <textarea
@@ -275,7 +275,7 @@ export function GiveFeedbackSettingsTab() {
             maxLength={4000}
             disabled={busy}
             placeholder="Please list the steps to reproduce the issue"
-            className="w-full resize-y tx-field rounded-[10px] bg-transparent px-3 py-2.5 text-xs leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint"
+            className="w-full resize-y tx-field rounded-lg bg-transparent px-3 py-2.5 text-body leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint"
           />
         </div>
       )}
@@ -283,7 +283,7 @@ export function GiveFeedbackSettingsTab() {
       {/* Attachments & logs */}
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-body text-muted-foreground">
             <input
               type="checkbox"
               checked={includeLogs}
@@ -322,7 +322,7 @@ export function GiveFeedbackSettingsTab() {
             {attachments.map((item, index) => (
               <li
                 key={`${item.name}:${index}`}
-                className="tx-quiet inline-flex max-w-full items-center gap-1 rounded-md px-2 py-1 text-xs"
+                className="tx-quiet inline-flex max-w-full items-center gap-1 rounded-md px-2 py-1 text-body"
               >
                 <span className="max-w-44 truncate">{item.name}</span>
                 <button
@@ -341,7 +341,7 @@ export function GiveFeedbackSettingsTab() {
       </div>
 
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-body text-destructive">
           {error}
         </p>
       )}

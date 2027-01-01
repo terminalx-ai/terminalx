@@ -44,7 +44,7 @@ export function MachineKeepUpToDate({ machineId, view }: { machineId: string; vi
   return (
     <section className="grid gap-1" data-testid="machine-keep-up-to-date" aria-label="Updates">
       <h3 className={pageHeading}>Updates</h3>
-      <div className="grid min-w-0 gap-3 py-3 text-xs">
+      <div className="grid min-w-0 gap-3 py-3 text-body">
         <div className="flex flex-wrap items-center gap-3">
           <p role="status" className="min-w-0 flex-1 text-foreground">{keepUpToDateText(name, status)}</p>
           {offersUpdate && <UpdateButton action={action} variant="outline" />}

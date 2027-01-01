@@ -69,8 +69,8 @@ export function MachinePhoneList({ name, connection, readAgain }: { name: string
           {phones.map((phone) => (
             <li key={phone.id} className="flex items-center gap-3 px-3.5 py-2.5" data-testid="machine-phone" data-from={phone.from}>
               <Smartphone className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-              <div className="min-w-0 flex-1 text-xs">
-                <div className="truncate text-sm font-medium text-foreground">{phone.label}</div>
+              <div className="min-w-0 flex-1 text-body">
+                <div className="truncate text-body font-medium text-foreground">{phone.label}</div>
                 <div className="text-muted-foreground">{origin(phone, name)}</div>
               </div>
               {mayRemovePhone(phone) && (
@@ -83,7 +83,7 @@ export function MachinePhoneList({ name, connection, readAgain }: { name: string
         </ul>
       )}
       {error && (
-        <p role="alert" className="px-3.5 py-2.5 text-xs text-destructive">
+        <p role="alert" className="px-3.5 py-2.5 text-body text-destructive">
           {error}
         </p>
       )}

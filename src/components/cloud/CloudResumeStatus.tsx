@@ -38,14 +38,14 @@ export function CloudResumeStatus({ orgId, workspaceId, title, askedAt, onStop, 
   );
   if (stacked) {
     return (
-      <div role="status" className="flex max-w-sm flex-col items-center gap-1 px-6 text-center text-xs text-muted-foreground">
-        <div className="flex max-w-full items-center gap-2 text-sm">{line}</div>
+      <div role="status" className="flex max-w-sm flex-col items-center gap-1 px-6 text-center text-support text-muted-foreground">
+        <div className="flex max-w-full items-center gap-2 text-body">{line}</div>
         {reason}
       </div>
     );
   }
   return (
-    <div role="status" className="min-w-0 space-y-0.5 text-xs text-muted-foreground">
+    <div role="status" className="min-w-0 space-y-0.5 text-support text-muted-foreground">
       <div className="flex min-h-6 min-w-0 items-center gap-2">
         {line}
         {progress?.slow && onStop && <Button size="xs" variant="ghost" className="ml-auto shrink-0" onClick={onStop}>Stop waiting</Button>}

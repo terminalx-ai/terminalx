@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Activity, Check, Layers, Plus } from "lucide-react-native";
@@ -200,20 +201,20 @@ const styles = StyleSheet.create({
   panel: { position: "absolute", left: 12, right: 44, maxWidth: 360, borderRadius: 16, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 12 },
   listScroll: { flexShrink: 1 },
   headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 8 },
-  caption: { fontSize: 12, fontWeight: "600" },
+  caption: { ...typography.support, fontWeight: "600" },
   poolBadge: { flexDirection: "row", alignItems: "center", gap: 5 },
   poolDot: { width: 6, height: 6, borderRadius: 3 },
-  poolBadgeText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  poolBadgeText: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   allIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   telemetry: { paddingHorizontal: 14, paddingVertical: 8, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", gap: 6 },
-  telemetryText: { flex: 1, fontSize: 12, fontWeight: "500" },
+  telemetryText: { flex: 1, ...typography.support, fontWeight: "500" },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 12, borderTopWidth: StyleSheet.hairlineWidth },
   off: { opacity: 0.45 },
   copy: { flex: 1, gap: 1 },
   name: { fontSize: 16, fontWeight: "600" },
-  state: { fontSize: 13 },
+  state: { ...typography.body },
   rolePill: {  },
-  rolePillText: { fontSize: 12, fontWeight: "600" },
+  rolePillText: { ...typography.support, fontWeight: "600" },
   add: { minHeight: 48, gap: 10 },
   addText: { fontSize: 16 },
 });

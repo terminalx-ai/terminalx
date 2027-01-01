@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * PRO-176 codemod: map arbitrary Tailwind `text-[Npx]` utilities in non-test TSX
- * files to the nearest shared type scale token (`text-3xs` .. `text-5xl`).
+ * files to the nearest shared type scale token (`text-2xs` .. `text-5xl`).
  *
  * Usage:
  *   node scripts/codemods/type-scale.mjs [--dry-run] [--report] [paths...]
@@ -11,9 +11,8 @@ import { extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const TYPE_SCALE = [
-  { token: "3xs", px: 9 },
-  { token: "2xs", px: 10.5 },
-  { token: "xs", px: 12 },
+  { token: "2xs", px: 12 },
+  { token: "xs", px: 13 },
   { token: "sm", px: 14 },
   { token: "base", px: 16 },
   { token: "lg", px: 18 },

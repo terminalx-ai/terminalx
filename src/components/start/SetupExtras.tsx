@@ -92,7 +92,7 @@ export function SetupExtras({ agent, onOpenSettings }: { agent: string | null; o
         <Row title="Use a cheaper model for the legwork" note="It searches, reads logs and runs tests; your model does the editing" keepActions actions={
           <Switch aria-label="Use a cheaper model for the legwork" data-testid="setup-sidekick-toggle" checked={helper.enabled} disabled={saving} onCheckedChange={(on) => void toggleHelper(on)} />
         }>
-          {helperError ? <p role="alert" className="text-xs text-destructive">{helperError}</p> : null}
+          {helperError ? <p role="alert" className="text-body text-destructive">{helperError}</p> : null}
         </Row>
         <Row title="Browser logins" note={imported ?? "Copy the sites you are signed in to into the built-in browser"} keepActions actions={
           <Button size="sm" variant="secondary" data-testid="setup-import-browser" onClick={() => setImportOpen(true)}>Import…</Button>
@@ -109,7 +109,7 @@ export function SetupExtras({ agent, onOpenSettings }: { agent: string | null; o
                 </Button>
               )}
             >
-              {state?.phase === "error" ? <p role="alert" className="text-xs text-destructive">{state.message}</p> : null}
+              {state?.phase === "error" ? <p role="alert" className="text-body text-destructive">{state.message}</p> : null}
             </Row>
           );
         })}

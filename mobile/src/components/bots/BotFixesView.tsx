@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Alert, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { Ellipsis, ExternalLink, X } from "lucide-react-native";
@@ -330,8 +331,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  needsYouTitle: { fontSize: 15, lineHeight: 20, fontWeight: "600" },
-  needsYouMeta: { fontSize: 13, lineHeight: 18 },
+  needsYouTitle: { ...typography.body, fontWeight: "600" },
+  needsYouMeta: { ...typography.support },
   needsYouActions: {
     flexDirection: "row",
     alignItems: "center",
@@ -352,8 +353,8 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   rowBody: { gap: 3, minWidth: 0 },
-  rowTitle: { fontSize: 15, lineHeight: 20, fontWeight: "500" },
-  rowNote: { fontSize: 13, lineHeight: 18 },
+  rowTitle: { ...typography.body, fontWeight: "500" },
+  rowNote: { ...typography.support },
   rowStateLine: {
     flexDirection: "row",
     alignItems: "center",
@@ -369,7 +370,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginRight: 6,
   },
-  time: { fontSize: 12, fontVariant: ["tabular-nums"] },
+  time: { ...typography.support, fontVariant: ["tabular-nums"] },
   appliedRow: {
     flexDirection: "row",
     alignItems: "baseline",
@@ -377,7 +378,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     paddingTop: 4,
   },
-  appliedLabel: { fontSize: 14, fontWeight: "500" },
-  appliedCount: { fontSize: 13, fontVariant: ["tabular-nums"] },
-  errorText: { fontSize: 13, lineHeight: 18, paddingHorizontal: 4 },
+  appliedLabel: { ...typography.body, fontWeight: "500" },
+  appliedCount: { ...typography.support, fontVariant: ["tabular-nums"] },
+  errorText: { ...typography.body, paddingHorizontal: 4 },
 });

@@ -329,13 +329,13 @@ export function SecretRequestCard({
       className="animate-fade-in overflow-hidden rounded-panel border border-border-control bg-popover shadow-elevated"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
-        <p className={cn("flex items-center gap-1.5 text-xs font-medium", pillClass)}>
+        <p className={cn("flex items-center gap-1.5 text-body font-medium", pillClass)}>
           <KeyRound className="size-3.5" aria-hidden="true" />
           1Password secret request
         </p>
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {meta && (
-            <span className="min-w-0 truncate text-xs text-faint" title={meta} data-testid="secret-request-meta">
+            <span className="min-w-0 truncate text-support text-faint" title={meta} data-testid="secret-request-meta">
               {meta}
             </span>
           )}
@@ -350,17 +350,17 @@ export function SecretRequestCard({
       </div>
 
       <div className="px-4 py-3.5">
-        <h3 id={`${id}-title`} className="text-sm font-medium leading-snug text-foreground">
+        <h3 id={`${id}-title`} className="text-body font-medium leading-snug text-foreground">
           {state === "pending" ? "Approve this secret request?" : "Secret request"}
         </h3>
-        <p role="status" aria-live="polite" className="mt-1 text-xs text-muted-foreground">
+        <p role="status" aria-live="polite" className="mt-1 text-support text-muted-foreground">
           {statusLabel}
         </p>
 
         {parsedUri && (
           <div
             data-testid="secret-ref-segments"
-            className="mt-3 flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground"
+            className="mt-3 flex flex-wrap items-center gap-1.5 text-support text-muted-foreground"
           >
             <SegmentPill label="Vault" value={parsedUri.vault} />
             <SegmentPill label="Item" value={parsedUri.item} />
@@ -369,7 +369,7 @@ export function SecretRequestCard({
           </div>
         )}
 
-        <dl className="mt-3 space-y-2.5 text-xs">
+        <dl className="mt-3 space-y-2.5 text-body">
           <DetailCode label="1Password reference" value={opUri} />
           <DetailCode label="Target environment variable" value={envVar} />
           <DetailCode label="Requesting command" value={command} />
@@ -394,7 +394,7 @@ export function SecretRequestCard({
                 {scopes.map((scope) => (
                   <span
                     key={scope}
-                    className="tx-quiet rounded-control px-2 py-0.5 font-mono text-2xs text-foreground"
+                    className="tx-quiet rounded-control px-2 py-0.5 font-mono text-support text-foreground"
                   >
                     {escapeUntrusted(scope)}
                   </span>
@@ -408,7 +408,7 @@ export function SecretRequestCard({
         {(state === "pending" || state === "approved") && (
           <p
             id={`${id}-disclosure`}
-            className="tx-quiet mt-3.5 flex items-start gap-2 rounded-control px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+            className="tx-quiet mt-3.5 flex items-start gap-2 rounded-control px-3 py-2 text-support leading-relaxed text-muted-foreground"
           >
             <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span>
@@ -423,7 +423,7 @@ export function SecretRequestCard({
         )}
 
         {state === "pending" && !complete && (
-          <p className="mt-2.5 text-xs text-warning">
+          <p className="mt-2.5 text-body text-warning">
             {!validUri
               ? "Invalid 1Password reference URI. Expected op://<vault>/<item>[/<section>]/<field>."
               : !validEnvVar
@@ -459,7 +459,7 @@ export function SecretRequestCard({
         </div>
       )}
       {blocked && state === "pending" && (
-        <p className="border-t border-border-subtle px-4 py-2 text-xs text-muted-foreground" data-testid="answer-blocked">
+        <p className="border-t border-border-subtle px-4 py-2 text-support text-muted-foreground" data-testid="answer-blocked">
           {blockedReason}
         </p>
       )}
@@ -483,7 +483,7 @@ function DetailCode({ label, value }: { label: string; value: string }) {
       <dd className="mt-0.5">
         <code
           dir="ltr"
-          className="tx-quiet block whitespace-pre-wrap rounded-control px-2.5 py-1.5 font-mono text-xs text-foreground [overflow-wrap:anywhere] [unicode-bidi:isolate]"
+          className="tx-quiet block whitespace-pre-wrap rounded-control px-2.5 py-1.5 font-mono text-code text-foreground [overflow-wrap:anywhere] [unicode-bidi:isolate]"
         >
           {escapeUntrusted(value)}
         </code>

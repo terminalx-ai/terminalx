@@ -80,15 +80,15 @@ function Restore({ sessionId }: { sessionId: string }) {
                   : "TerminalX puts the worktree back at the commit it was archived at."}
             </DialogDescription>
           </DialogHeader>
-          {checking && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Checking the saved workspace…</p>}
+          {checking && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Checking the saved workspace…</p>}
           {preview && (
-            <Facts className="text-xs" facts={[
+            <Facts className="text-body" facts={[
               !preview.needsBranch && !!preview.branch && { label: "Branch", value: <span className="block truncate font-mono">{preview.branch}</span> },
               { label: "Commit", value: <span className="font-mono" title={preview.commit}>{short}</span> },
               { label: "Path", value: <span className="block truncate font-mono" title={preview.path}>{homeShort(preview.path, home)}</span> },
             ]} />
           )}
-          {preview?.legacy && <p className="mt-3 text-xs text-warning">No removal commit was saved by this older version. This restores the branch at its current commit.</p>}
+          {preview?.legacy && <p className="mt-3 text-body text-warning">No removal commit was saved by this older version. This restores the branch at its current commit.</p>}
           {preview?.needsBranch && (
             <div role="radiogroup" aria-label="Restore as" className="mt-4 grid gap-1">
               <Choice selected={mode === "branch"} onSelect={() => setMode("branch")} label="New branch" disabled={busy}>
@@ -106,12 +106,12 @@ function Restore({ sessionId }: { sessionId: string }) {
                 )}
               </Choice>
               <Choice selected={mode === "detached"} onSelect={() => setMode("detached")} label={`Detached at ${short}`} disabled={busy}>
-                <div className="text-xs text-muted-foreground">Read-only. Good for checking something without a branch.</div>
+                <div className="text-support text-muted-foreground">Read-only. Good for checking something without a branch.</div>
               </Choice>
             </div>
           )}
-          {preview && <p className="mt-4 text-xs text-muted-foreground">Tabs and terminals come back as they were. Only committed files do: uncommitted changes and deleted conversations can't be recovered.</p>}
-          {error && <p role="alert" className="mt-3 whitespace-pre-line text-sm text-destructive">{error}</p>}
+          {preview && <p className="mt-4 text-support text-muted-foreground">Tabs and terminals come back as they were. Only committed files do: uncommitted changes and deleted conversations can't be recovered.</p>}
+          {error && <p role="alert" className="mt-3 whitespace-pre-line text-body text-destructive">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="ghost" disabled={busy} onClick={closeWorkspaceRestore}>Cancel</Button>
             {error && !preview && <Button type="button" variant="secondary" disabled={busy || checking} onClick={() => setAttempt((value) => value + 1)}>Check again</Button>}
@@ -141,13 +141,13 @@ function Choice({ selected, onSelect, label, disabled, children }: { selected: b
         onSelect();
       }}
       className={cn(
-        "-mx-2 flex cursor-default items-start gap-2.5 rounded-[10px] px-2 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+        "-mx-2 flex cursor-default items-start gap-2.5 rounded-lg px-2 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
         !selected && !disabled && "hover:bg-(--control)",
       )}
     >
       <span aria-hidden className={cn("mt-0.5 size-4 shrink-0 rounded-full", selected ? "border-[5px] border-accent" : "border border-muted-foreground/60")} />
       <div className="min-w-0 flex-1">
-        <div className={"text-sm font-medium"}>{label}</div>
+        <div className={"text-body font-medium"}>{label}</div>
         {children}
       </div>
     </div>

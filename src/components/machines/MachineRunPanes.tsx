@@ -22,7 +22,7 @@ import { MACHINE_RUNS, startMachineAction, useMachineSessionRuns, type MachineSe
 /** Where a machine project's actions are saved, for the Run tab's empty state. */
 const RUN_ACTIONS_PLACE = "Settings → Projects → Actions";
 
-const Label = ({ children }: { children: string }) => <h3 className="text-xs font-medium text-faint">{children}</h3>;
+const Label = ({ children }: { children: string }) => <h3 className="text-body font-medium text-faint">{children}</h3>;
 
 /**
  * A machine session's Run menu and Open button in its header: the machine
@@ -46,7 +46,7 @@ export function machineRunsUpdate(cloud: CloudSessionModel): string | null {
 }
 
 function Notice({ children, testId }: { children: React.ReactNode; testId: string }) {
-  return <p className="text-xs text-muted-foreground" data-testid={testId}>{children}</p>;
+  return <p className="text-support text-muted-foreground" data-testid={testId}>{children}</p>;
 }
 
 /** The Setup tab: the machine's setup script for this session, its last run there, Stop and Rerun, and that run's terminal. */
@@ -84,19 +84,19 @@ export function MachineSetupPane({ cloud, runs }: { cloud: CloudSessionModel; ru
   else
     body = (
       <>
-        <pre data-testid="setup-script" className="tx-quiet max-h-32 shrink-0 overflow-auto rounded-md px-3 py-2 font-mono text-xs leading-5 whitespace-pre text-foreground">
+        <pre data-testid="setup-script" className="tx-quiet max-h-32 shrink-0 overflow-auto rounded-md px-3 py-2 font-mono text-code leading-5 whitespace-pre text-foreground">
           {text}
         </pre>
         {setup ? (
-          <p role="status" data-testid="setup-outcome" className={cn("shrink-0 text-xs", setup.status === "succeeded" ? "text-add" : setup.status === "failed" ? "text-destructive" : "text-muted-foreground")}>
+          <p role="status" data-testid="setup-outcome" className={cn("shrink-0 text-body", setup.status === "succeeded" ? "text-add" : setup.status === "failed" ? "text-destructive" : "text-muted-foreground")}>
             {setupOutcome(setup, null)}
           </p>
         ) : (
-          <p role="status" data-testid="setup-outcome" className="shrink-0 text-xs text-muted-foreground">
+          <p role="status" data-testid="setup-outcome" className="shrink-0 text-support text-muted-foreground">
             {info.setupApplies ? `Not run in this workspace on ${name} yet.` : `This session works in the project's folder on ${name}; setup runs in a workspace's own checkout.`}
           </p>
         )}
-        {setup?.error && <p role="alert" className="shrink-0 text-xs text-destructive">{setup.error}</p>}
+        {setup?.error && <p role="alert" className="shrink-0 text-body text-destructive">{setup.error}</p>}
         {setup && (
           <>
             <Label>Output</Label>
@@ -113,7 +113,7 @@ export function MachineSetupPane({ cloud, runs }: { cloud: CloudSessionModel; ru
                   base={cloud.terminalBase}
                 />
               ) : (
-                <p className="px-3 py-2 text-xs text-muted-foreground">{going ? `Waiting for its output on ${name}…` : `${name} no longer keeps this run's output.`}</p>
+                <p className="px-3 py-2 text-support text-muted-foreground">{going ? `Waiting for its output on ${name}…` : `${name} no longer keeps this run's output.`}</p>
               )}
             </div>
           </>
@@ -139,7 +139,7 @@ export function MachineSetupPane({ cloud, runs }: { cloud: CloudSessionModel; ru
         )}
       </div>
       {body}
-      {error && <p role="alert" className="shrink-0 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="shrink-0 text-body text-destructive">{error}</p>}
     </div>
   );
 }
@@ -171,12 +171,12 @@ export function MachineRunPane({ cloud, runs, onShow }: { cloud: CloudSessionMod
             <li key={action.id} data-action-id={action.id} className="tx-quiet flex min-w-0 items-center gap-2 rounded-md px-2.5 py-1.5">
               <RepositoryIcon value={action.icon} />
               <div className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-xs text-foreground">{action.name}</span>
-                <code className="truncate font-mono text-xs text-muted-foreground" title={action.command}>
+                <span className="truncate text-body text-foreground">{action.name}</span>
+                <code className="truncate font-mono text-code text-muted-foreground" title={action.command}>
                   {action.command}
                 </code>
               </div>
-              {state && <span className={cn("shrink-0 text-xs", running ? "text-add" : run?.exitCode ? "text-destructive" : "text-faint")}>{state}</span>}
+              {state && <span className={cn("shrink-0 text-body", running ? "text-add" : run?.exitCode ? "text-destructive" : "text-faint")}>{state}</span>}
               {run && (
                 <Button size="xs" variant="ghost" onClick={() => onShow(run.paneId)}>
                   Show

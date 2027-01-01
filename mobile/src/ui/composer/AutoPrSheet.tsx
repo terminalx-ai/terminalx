@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Eye, GitBranch, GitMerge, GitPullRequestCreate, X, type LucideIcon } from "lucide-react-native";
@@ -89,7 +90,7 @@ export function AutoPrSheet({ visible, view, busy = false, error = null, canChan
 const styles = StyleSheet.create({
   dimmed: { opacity: 0.45 },
   chip: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 4 },
-  chipName: { fontSize: 15 },
+  chipName: { ...typography.body },
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.35)" },
   sheet: { maxHeight: "88%", borderTopLeftRadius: 18, borderTopRightRadius: 18, borderWidth: StyleSheet.hairlineWidth, borderBottomWidth: 0, paddingHorizontal: 20, paddingTop: 18, gap: 14 },
   // At the largest text sizes the steps are taller than the screen.
@@ -100,7 +101,7 @@ const styles = StyleSheet.create({
   icon: { alignSelf: "flex-start", marginTop: 1 },
   words: { flex: 1, gap: 2 },
   title: { fontSize: 17, fontWeight: "600" },
-  label: { fontSize: 15 },
-  about: { fontSize: 13, lineHeight: 18 },
+  label: { ...typography.body },
+  about: { ...typography.body },
   line: { height: StyleSheet.hairlineWidth },
 });

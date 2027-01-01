@@ -29,7 +29,7 @@ const DEFAULT_PLATFORMS: readonly GrokBuildPlatformDescriptor[] = [
   { id: "macos", label: "macOS", beta: true, branchSelection: false },
 ];
 
-const FIELD = "tx-field w-full min-w-0 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint";
+const FIELD = "tx-field w-full min-w-0 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint";
 
 function createIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -119,8 +119,12 @@ export function GrokBuildLaunchDialog({
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorUnknown, setErrorUnknown] = useState(false);
   const [unsettled, setUnsettled] = useState<UnsettledStart | null>(null);
   const awaited = useRef<UnsettledStart | null>(null);
+  const submittingRef = useRef(false);
+  const openRef = useRef(open);
+  openRef.current = open;
 
   /** Show what came of `start`, once, whichever dialog sent it. */
   const settle = async (start: UnsettledStart) => {
@@ -128,12 +132,14 @@ export function GrokBuildLaunchDialog({
     awaited.current = start;
     setSubmitting(true);
     setError(null);
+    setErrorUnknown(false);
     const outcome = await start.sending;
     awaited.current = null;
     setSubmitting(false);
     setUnsettled(unsettledStarts.get(place) ?? null);
     if ("error" in outcome) {
       setError(outcome.error);
+      setErrorUnknown(outcome.unknown);
       if (outcome.unknown) onUncertain?.();
       return;
     }
@@ -146,6 +152,7 @@ export function GrokBuildLaunchDialog({
     if (!open) return;
     let live = true;
     setError(null);
+    setErrorUnknown(false);
     const left = unsettledStarts.get(place) ?? null;
     setUnsettled(left);
     if (left) {
@@ -159,6 +166,7 @@ export function GrokBuildLaunchDialog({
       if (left.sending) void settle(left);
       else {
         setError("Look for this task in the list of agents first. Trying again with nothing changed does not start a second one.");
+        setErrorUnknown(true);
         onUncertain?.();
       }
     }
@@ -219,19 +227,30 @@ export function GrokBuildLaunchDialog({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!canSubmit || !payload) return;
-    if (unsettled && unchanged) return settle(send(place, organizationId, unsettled.key, unsettled.request));
-    if (unsettled && !(await confirmInApp({
-      title: "Start another agent?",
-      body: "It is not certain whether the one before started. If it did, both work, and Grok Build bills both. Look for it in the list of agents first.",
-      action: "Start another",
-      cancel: "Not now",
-    }))) return;
-    await settle(send(place, organizationId, createIdempotencyKey(), payload));
+    if (submittingRef.current || !canSubmit || !payload) return;
+    submittingRef.current = true;
+    try {
+      if (unsettled && unchanged) {
+        await settle(send(place, organizationId, unsettled.key, unsettled.request));
+        return;
+      }
+      if (unsettled) {
+        const confirmed = await confirmInApp({
+          title: "Start another agent?",
+          body: "It is not certain whether the one before started. If it did, both work, and Grok Build bills both. Look for it in the list of agents first.",
+          action: "Start another",
+          cancel: "Not now",
+        });
+        if (!confirmed || !openRef.current) return;
+      }
+      await settle(send(place, organizationId, createIdempotencyKey(), payload));
+    } finally {
+      submittingRef.current = false;
+    }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next && submittingRef.current) return; onOpenChange(next); }}>
       <DialogContent data-testid="grok-build-launch-dialog">
         <DialogHeader>
           <DialogTitle>New Grok Build agent</DialogTitle>
@@ -240,7 +259,7 @@ export function GrokBuildLaunchDialog({
 
         <form className="flex flex-col gap-4" onSubmit={(e) => void handleSubmit(e)}>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="grok-build-prompt-input" className="text-xs font-medium text-foreground">Task</label>
+            <label htmlFor="grok-build-prompt-input" className="text-body font-medium text-foreground">Task</label>
             <textarea
               id="grok-build-prompt-input"
               rows={4}
@@ -250,11 +269,11 @@ export function GrokBuildLaunchDialog({
               className={cn(FIELD, "py-2")}
               data-testid="grok-build-prompt-input"
             />
-            {prompt.trim() && validation.prompt && <p className="text-xs text-destructive">{validation.prompt}</p>}
+            {prompt.trim() && validation.prompt && <p className="text-body text-destructive">{validation.prompt}</p>}
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-foreground">Operating system</span>
+            <span className="text-body font-medium text-foreground">Operating system</span>
             <Segmented
               aria-label="Operating system"
               value={platform}
@@ -264,11 +283,11 @@ export function GrokBuildLaunchDialog({
                 label: <span data-testid={`grok-build-os-${id}`}>{effectivePlatforms.find((item) => item.id === id)?.label ?? grokBuildPlatformLabel(id)}</span>,
               }))}
             />
-            {selectedPlatform.beta && <p className="text-xs text-muted-foreground">{selectedPlatform.label} VMs are in beta.</p>}
+            {selectedPlatform.beta && <p className="text-support text-muted-foreground">{selectedPlatform.label} VMs are in beta.</p>}
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="grok-build-repo-input" className="text-xs font-medium text-foreground">GitHub repository</label>
+            <label htmlFor="grok-build-repo-input" className="text-body font-medium text-foreground">GitHub repository</label>
             {repositories.length > 0 && (
               <OnyxSelect
                 aria-label="Choose a repository of the organization"
@@ -294,12 +313,12 @@ export function GrokBuildLaunchDialog({
               className={cn(FIELD, "h-9")}
               data-testid="grok-build-repo-input"
             />
-            {repository.trim() && validation.repository && <p className="text-xs text-destructive">{validation.repository}</p>}
+            {repository.trim() && validation.repository && <p className="text-body text-destructive">{validation.repository}</p>}
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex min-w-0 flex-col gap-1.5">
-              <label htmlFor="grok-build-branch-input" className="text-xs font-medium text-foreground">
+              <label htmlFor="grok-build-branch-input" className="text-body font-medium text-foreground">
                 Starting branch <span className="font-normal text-muted-foreground">(optional)</span>
               </label>
               <input
@@ -314,15 +333,15 @@ export function GrokBuildLaunchDialog({
                 data-testid="grok-build-branch-input"
               />
               {!branchSupported && (
-                <p id="grok-build-branch-note" className="text-xs text-muted-foreground" data-testid="grok-build-branch-note">
+                <p id="grok-build-branch-note" className="text-support text-muted-foreground" data-testid="grok-build-branch-note">
                   {grokBuildPlatformLabel(platform)} VMs always start from the default branch.
                 </p>
               )}
-              {branchSupported && validation.branch && <p className="text-xs text-destructive">{validation.branch}</p>}
+              {branchSupported && validation.branch && <p className="text-body text-destructive">{validation.branch}</p>}
             </div>
 
             <div className="flex min-w-0 flex-col gap-1.5">
-              <span className="text-xs font-medium text-foreground">Model</span>
+              <span className="text-body font-medium text-foreground">Model</span>
               <OnyxSelect
                 aria-label="Model"
                 data-testid="grok-build-model-select"
@@ -342,14 +361,14 @@ export function GrokBuildLaunchDialog({
 
           {error && (
             <div data-testid="grok-build-launch-error">
-              <Notice tone="failed" title={unsettled ? "It is not certain that the agent started" : "The agent did not start"}>{error}</Notice>
+              <Notice tone="failed" title={errorUnknown ? "It is not certain that the agent started" : "The agent did not start"}>{error}</Notice>
             </div>
           )}
 
           <DialogFooter className="mt-1">
             <Button variant="ghost" disabled={submitting} onClick={() => onOpenChange(false)}>Cancel</Button>
             <Button type="submit" variant="accent" busy={submitting} disabled={!canSubmit} data-testid="grok-build-launch-submit">
-              {unchanged && !submitting ? "Try again" : `Start on ${grokBuildPlatformLabel(platform)}`}
+              {unchanged ? "Try again" : `Start on ${grokBuildPlatformLabel(platform)}`}
             </Button>
           </DialogFooter>
         </form>

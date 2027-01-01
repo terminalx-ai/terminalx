@@ -3,6 +3,7 @@
  *
  * Displays `Review comments (N)` + file count + "Send all to agent" CTA.
  */
+import { typography } from "@mobile/ui/typography";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { MessageSquare, Sparkles } from "lucide-react-native";
 import { useTheme } from "../../ui/theme";
@@ -105,8 +106,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   copy: { flex: 1, minWidth: 0 },
-  title: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  subtitle: { fontSize: 12, marginTop: 1 },
+  title: { ...typography.body, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  subtitle: { ...typography.support, marginTop: 1 },
   ctaBtn: {
     minHeight: 40,
     paddingHorizontal: 13,
@@ -116,7 +117,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  ctaText: { fontSize: 13, fontWeight: "600" },
+  ctaText: { ...typography.body, fontWeight: "600" },
   viewerPill: {  },
-  viewerText: { fontSize: 12, fontWeight: "600" },
+  viewerText: { ...typography.support, fontWeight: "600" },
 });

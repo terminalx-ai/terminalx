@@ -107,7 +107,7 @@ export function useMachineDraft(localHarnesses: HarnessInfo[], wantedName: strin
   }, [preset, entry, runtime, localHarnesses, machineId, machine, state, client, wantedName]);
 }
 
-const chip = "flex h-7 min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs transition-colors hover:bg-veil-raised disabled:opacity-60";
+const chip = "flex h-7 min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-body transition-colors hover:bg-veil-raised disabled:opacity-60";
 
 /** A row of the "Where it runs" menu: an icon, the name, and its second line. */
 function WhereItem({ icon, name, detail, chosen, disabled, onSelect, testId }: { icon: ReactNode; name: string; detail: ReactNode; chosen: boolean; disabled?: boolean; onSelect: () => void; testId: string }) {
@@ -118,12 +118,12 @@ function WhereItem({ icon, name, detail, chosen, disabled, onSelect, testId }: {
       data-testid={testId}
       aria-checked={chosen}
       role="menuitemradio"
-      className={cn("items-start gap-2.5 whitespace-normal px-2.5 py-1.5 text-xs data-[disabled]:opacity-100", chosen && "bg-sel", disabled ? "text-faint [&_svg]:text-faint" : "text-foreground")}
+      className={cn("items-start gap-2.5 whitespace-normal px-2.5 py-1.5 text-body data-[disabled]:opacity-100", chosen && "bg-sel", disabled ? "text-faint [&_svg]:text-faint" : "text-foreground")}
     >
       <span className="mt-[3px] shrink-0 [&_svg]:!size-3.5">{icon}</span>
       <span className="min-w-0 flex-1">
         {name}
-        <span className="mt-0.5 block text-xs leading-[17px] text-faint">{detail}</span>
+        <span className="mt-0.5 block text-support leading-[1.4] text-faint">{detail}</span>
       </span>
       {chosen && <Check className="mr-1 mt-[3px] !size-3.5 shrink-0 !text-accent" aria-hidden />}
     </DropdownMenuItem>
@@ -179,7 +179,7 @@ export function StartOnMachineMenu({ wantedProject, disabled, onPick, label = "S
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-96 max-w-[calc(100vw-2rem)] p-1.5">
-        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-2xs font-normal text-faint">Start on</DropdownMenuLabel>
+        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-support font-normal text-faint">Start on</DropdownMenuLabel>
         {machines.map((machine) => (
           <MachineWhereItem key={machine.machineId} machine={machine} chosen={false} wantedProject={wantedProject} onSelect={() => onPick(machine.machineId)} />
         ))}
@@ -264,7 +264,7 @@ export function WhereMenu({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align={lead ? "start" : "end"} className="w-96 max-w-[calc(100vw-2rem)] p-1.5" data-testid="where-menu">
-        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-2xs font-normal text-faint">Where it runs</DropdownMenuLabel>
+        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-support font-normal text-faint">Where it runs</DropdownMenuLabel>
         <WhereItem
           testId="where-this-mac"
           icon={<Laptop />}
@@ -276,7 +276,7 @@ export function WhereMenu({
                 <>
                   {" · "}
                   {localWorktree ? "New worktree in " : "In "}
-                  <span className="font-mono text-xs" title={localProject.path}>{homeLike(localProject.path)}</span>
+                  <span className="font-mono text-code" title={localProject.path}>{homeLike(localProject.path)}</span>
                 </>
               )}
             </>
@@ -316,14 +316,14 @@ export function WhereMenu({
         <DropdownMenuSub>
           <DropdownMenuSubTrigger
             data-testid="where-ssh-host"
-            className={cn("h-8 gap-2.5 px-2.5 text-xs", current.kind === "machine" && "bg-sel")}
+            className={cn("h-8 gap-2.5 px-2.5 text-body", current.kind === "machine" && "bg-sel")}
           >
             <Server className="!size-3.5" />
             <span className="min-w-0 flex-1 truncate">SSH host</span>
             {current.kind === "machine" && <span className="min-w-0 max-w-[10rem] truncate text-faint">{current.name}</span>}
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="w-80 max-w-[calc(100vw-2rem)] p-1.5" data-testid="where-ssh-menu">
-            {machines.length === 0 && <div className="px-2.5 py-1.5 text-xs text-faint">No SSH hosts paired yet.</div>}
+            {machines.length === 0 && <div className="px-2.5 py-1.5 text-support text-faint">No SSH hosts paired yet.</div>}
             {machines.map((machine) => (
               <MachineWhereItem
                 key={machine.machineId}
@@ -334,18 +334,18 @@ export function WhereMenu({
               />
             ))}
             {machines.length > 0 && <DropdownMenuSeparator />}
-            <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-xs" onSelect={onAddMachine} data-testid="where-add-machine">
+            <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-body" onSelect={onAddMachine} data-testid="where-add-machine">
               <Plus className="!size-3.5" />
               Add SSH host…
             </DropdownMenuItem>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
-        {onRecheckCloud && <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-xs" onSelect={onRecheckCloud}>
+        {onRecheckCloud && <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-body" onSelect={onRecheckCloud}>
           <RefreshCw className="!size-3.5" />
           Recheck cloud placement
         </DropdownMenuItem>}
         <DropdownMenuSeparator />
-        <div className="px-2.5 py-1.5 text-xs leading-[17px] text-faint">
+        <div className="px-2.5 py-1.5 text-support leading-[1.4] text-faint">
           {showCloudPlacementNote ? <p>Cloud placement works with GitHub repositories.</p> : <p>A session runs where it is created and uses that machine’s files, agent sign-ins and git.</p>}
         </div>
       </DropdownMenuContent>
@@ -419,9 +419,9 @@ export function MachineProjectMenu({ draft, disabled }: { draft: MachineDraft; d
           }}
         />
         <DropdownMenuLabel>Projects on {draft.name}</DropdownMenuLabel>
-        {draft.projects.length === 0 && <div className="px-2 pb-1.5 text-xs text-faint">{draft.name} has no projects yet. Add one there first.</div>}
+        {draft.projects.length === 0 && <div className="px-2 pb-1.5 text-support text-faint">{draft.name} has no projects yet. Add one there first.</div>}
         {draft.projects.length > 0 && filteredProjects.length === 0 && (
-          <div className="px-2 pb-1.5 text-xs text-muted-foreground">No matching projects.</div>
+          <div className="px-2 pb-1.5 text-support text-muted-foreground">No matching projects.</div>
         )}
         {filteredProjects.map((project) => (
           <DropdownMenuItem key={project.projectId} onPointerLeave={keepProjectFocus} onSelect={() => startMachineSessionIn(draft.machineId, project.projectId)} title={project.path}>
@@ -485,7 +485,7 @@ export function MachineFormLine({ draft, agentId, agentName }: { draft: MachineD
   const signIn = agentSignIn(draft.agents, agentId);
   if (!draft.client) {
     return (
-      <div className="mt-2 px-1 text-xs text-warning" role="status" data-testid="machine-form-line">
+      <div className="mt-2 px-1 text-body text-warning" role="status" data-testid="machine-form-line">
         {machineViewStatus(draft.state, draft.name)}
       </div>
     );
@@ -500,7 +500,7 @@ export function MachineFormLine({ draft, agentId, agentName }: { draft: MachineD
         <div
           role="status"
           data-testid="machine-no-agents"
-          className="flex flex-wrap items-center justify-between gap-2 px-1 py-1 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 px-1 py-1 text-support text-muted-foreground"
         >
           <span className="min-w-0 flex-1">
             No coding agents are installed on <span className="font-medium text-foreground">{draft.name}</span> yet. Install Claude Code, Codex, or Antigravity to start a chat.
@@ -520,7 +520,7 @@ export function MachineFormLine({ draft, agentId, agentName }: { draft: MachineD
         <div
           role="status"
           data-testid="machine-agent-signed-out"
-          className="flex flex-wrap items-center justify-between gap-2 px-1 py-1 text-xs text-warning"
+          className="flex flex-wrap items-center justify-between gap-2 px-1 py-1 text-body text-warning"
         >
           <span className="min-w-0 flex-1">
             {agentName} is not signed in on {draft.name}.

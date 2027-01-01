@@ -141,7 +141,7 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
           if (hasBody) setOpen((o) => !o);
         }}
         className={cn(
-          "flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors",
+          "flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-body transition-colors",
           hasBody && "cursor-pointer hover:bg-surface-hover",
         )}
       >
@@ -168,11 +168,11 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
           </span>
         </button>
         {target && (
-          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+          <span className="min-w-0 truncate font-mono text-code text-muted-foreground">
             {target}
           </span>
         )}
-        {fact && <span className="min-w-0 truncate text-xs text-faint">· {fact}</span>}
+        {fact && <span className="min-w-0 truncate text-support text-faint">· {fact}</span>}
         {hasBody && (
           <ChevronRight
             aria-hidden
@@ -184,14 +184,14 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
       {open && hasBody && (
         <div className="mb-1.5 ml-6 mr-1 space-y-1.5">
           {brief && (
-            <div className="tx-quiet rounded-lg px-3 py-2 text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap break-words select-text">
+            <div className="tx-quiet rounded-lg px-3 py-2 text-body leading-relaxed text-foreground/90 whitespace-pre-wrap break-words select-text">
               <LinkedText text={brief} context={linkContext} />
             </div>
           )}
           {call.result?.text?.trim() && (failed || !brief) && (
             <pre
               className={cn(
-                "tx-quiet max-h-56 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+                "tx-quiet max-h-56 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-code leading-relaxed whitespace-pre-wrap select-text",
                 failed ? "border-pill-error-border text-destructive" : "text-muted-foreground",
               )}
             >
@@ -226,7 +226,7 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
           if (hasBody) setOpen((o) => !o);
         }}
         className={cn(
-          "flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors",
+          "flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-body transition-colors",
           hasBody && "cursor-pointer hover:bg-surface-hover",
         )}
       >
@@ -253,23 +253,23 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
           </span>
         </button>
         {postedSeq != null && (
-          <span className="shrink-0 font-mono text-xs text-faint">#{postedSeq}</span>
+          <span className="shrink-0 font-mono text-code text-faint">#{postedSeq}</span>
         )}
         {mentions.slice(0, 2).map((mention) => (
           <span
             key={mention}
-            className="shrink-0 rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-xs text-foreground/90"
+            className="shrink-0 rounded-sm bg-surface-subtle px-2 py-0.5 font-mono text-code text-foreground/90"
           >
             {mention}
           </span>
         ))}
         {isDonePost && (
-          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] bg-pill-success-bg px-2 py-0.5 text-xs font-medium text-pill-success-fg">
+          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-sm bg-pill-success-bg px-2 py-0.5 text-body font-medium text-pill-success-fg">
             <Check className="size-3 shrink-0" aria-hidden />
             Done
           </span>
         )}
-        {preview && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>}
+        {preview && <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">{preview}</span>}
         {hasBody && (
           <ChevronRight
             aria-hidden
@@ -281,12 +281,12 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
       {open && hasBody && (
         <div className="mb-1.5 ml-6 mr-1 space-y-1.5">
           {text && (
-            <div className="tx-quiet rounded-lg px-3 py-2 text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap break-words select-text">
+            <div className="tx-quiet rounded-lg px-3 py-2 text-body leading-relaxed text-foreground/90 whitespace-pre-wrap break-words select-text">
               <LinkedText text={text} context={linkContext} />
             </div>
           )}
           {failed && call.result?.text && (
-            <pre className="max-h-48 overflow-auto scrollbar-thin rounded-lg border-[0.5px] border-pill-error-border bg-well px-3 py-2 font-mono text-xs text-destructive whitespace-pre-wrap select-text">
+            <pre className="max-h-48 overflow-auto scrollbar-thin rounded-lg border-[0.5px] border-pill-error-border bg-well px-3 py-2 font-mono text-code text-destructive whitespace-pre-wrap select-text">
               {call.result.text}
             </pre>
           )}
@@ -341,7 +341,7 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
           if (hasBody) setOpen((o) => !o);
         }}
         className={cn(
-          "flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors",
+          "flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-body transition-colors",
           hasBody && "cursor-pointer hover:bg-surface-hover",
         )}
       >
@@ -367,7 +367,7 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
             {done ? "Read the team’s messages" : "Reading the team’s messages"}
           </span>
         </button>
-        {fact && <span className="min-w-0 truncate text-xs text-faint">· {fact}</span>}
+        {fact && <span className="min-w-0 truncate text-support text-faint">· {fact}</span>}
         {hasBody && (
           <ChevronRight
             aria-hidden
@@ -379,7 +379,7 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
       {open && hasBody && (
         <div className="mb-1.5 ml-6 mr-1">
           {messages && messages.length > 0 ? (
-            <div className="tx-quiet max-h-60 space-y-1.5 overflow-y-auto scrollbar-thin rounded-lg p-2.5 text-xs">
+            <div className="tx-quiet max-h-60 space-y-1.5 overflow-y-auto scrollbar-thin rounded-lg p-2.5 text-body">
               {messages.map((entry, idx) => {
                 const rec = asRecord(entry);
                 const seq = typeof rec.seq === "number" ? rec.seq : null;
@@ -399,7 +399,7 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
           ) : (
             <pre
               className={cn(
-                "tx-quiet max-h-56 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+                "tx-quiet max-h-56 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-code leading-relaxed whitespace-pre-wrap select-text",
                 failed ? "border-pill-error-border text-destructive" : "text-muted-foreground",
               )}
             >
@@ -429,7 +429,7 @@ export function SwarmWaitCard({ call }: ToolCardProps) {
   ].filter(Boolean).join(" · ");
 
   return (
-    <div className="flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs" data-testid="swarm-wait-tool-card">
+    <div className="flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-body" data-testid="swarm-wait-tool-card">
       {!done ? (
         <StatusPinwheel state="working" decorative />
       ) : failed ? (
@@ -440,7 +440,7 @@ export function SwarmWaitCard({ call }: ToolCardProps) {
       <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-muted-foreground")}>
         {done ? "Waited for the team" : "Waiting for the team"}
       </span>
-      {details && <span className="min-w-0 truncate text-xs text-faint">· {details}</span>}
+      {details && <span className="min-w-0 truncate text-support text-faint">· {details}</span>}
     </div>
   );
 }

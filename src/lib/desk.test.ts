@@ -128,10 +128,11 @@ describe("finished work on the front desk", () => {
     expect(ready.map((entry) => entry.id)).toEqual(["author"]);
   });
 
-  it("judges no finished work where only what waits is shown", () => {
-    const sessions = [chat("asks", "waiting"), chat("unread", "completed", 1)];
-    expect(buildDesk({ ...nothing, sessions })).toMatchObject({ things: [{ id: "asks" }], ready: [{ id: "unread" }] });
-    expect(buildDesk({ ...nothing, sessions }, false)).toMatchObject({ things: [{ id: "asks" }], ready: [] });
+  it("leaves work out that was set aside, and never what waits for an answer or for the merge of a run", () => {
+    const aside = new Set(["later", "asks", "author"]);
+    const { things, ready } = buildDesk({ ...nothing, aside, sessions: [chat("later", "completed", 1), chat("now", "completed", 1), chat("asks", "waiting"), chat("author", "idle", 5, { pipeline: pipe("Ready to merge", "add") })] });
+    expect(ready.map((entry) => entry.id)).toEqual(["author", "now"]);
+    expect(things.map((thing) => thing.id)).toEqual(["asks"]);
   });
 
   it("puts what can be merged before what is only unread, and leaves out what is merged or old", () => {
@@ -143,6 +144,27 @@ describe("finished work on the front desk", () => {
       chat("old", "completed", 60 * 24 * 30),
     ] });
     expect(ready.map((entry) => entry.id)).toEqual(["merge", "unread"]);
+  });
+
+  it("skips finished-work classification when withReady is false", () => {
+    const { things, ready } = buildDesk({ ...nothing, withReady: false, sessions: [chat("asks", "waiting"), chat("done", "completed", 1)] });
+    expect(things.map((thing) => thing.id)).toEqual(["asks"]);
+    expect(ready).toEqual([]);
+  });
+
+  it("notifies desk-things subscribers only when the waiting queue itself changes", async () => {
+    const { getDesk, publishDesk, subscribeDeskThings } = await import("./deskState");
+    const heard = vi.fn();
+    const stop = subscribeDeskThings(heard);
+    const base = getDesk();
+    const ask = { id: "s1", source: "chat", kind: "allow", holds: 1, since: 100, about: ["session:s1"] } as never;
+    publishDesk({ ...base, things: [ask], ready: [], working: 0 });
+    expect(heard).toHaveBeenCalledTimes(1);
+    // Changing `ready` or `working` while `things` stays structurally identical must not wake `things` subscribers.
+    publishDesk({ ...base, things: [{ ...(ask as object) } as never], ready: [{ id: "r1", session: null, view: null, at: 1 }], working: 3 });
+    expect(heard).toHaveBeenCalledTimes(1);
+    publishDesk(null);
+    stop();
   });
 });
 

@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -282,29 +283,29 @@ export function CheckpointActionSheet({
 
 const styles = StyleSheet.create({
   badge: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 9, paddingVertical: 5, marginTop: 6 },
-  badgeTitle: { fontSize: 12, fontWeight: "600" },
-  addStat: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  delStat: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  badgeTitle: { ...typography.support, fontWeight: "600" },
+  addStat: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  delStat: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   statePill: {  },
-  statePillText: { fontSize: 12, fontWeight: "600" },
+  statePillText: { ...typography.support, fontWeight: "600" },
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.48)" },
   sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, paddingHorizontal: 20, paddingTop: 10, gap: 12, maxHeight: "82%" },
   grabber: { alignSelf: "center", width: 36, height: 5, borderRadius: 3 },
   headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   title: { fontSize: 17, fontWeight: "600" },
-  meta: { fontSize: 13 },
+  meta: { ...typography.support },
   fileList: { maxHeight: 210 },
   fileGroup: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   fileRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingHorizontal: 12, paddingVertical: 9 },
-  filePath: { flex: 1, fontSize: 13 },
+  filePath: { flex: 1, ...typography.code },
   fileStats: { flexDirection: "row", alignItems: "center", gap: 6 },
   warnBox: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 11, gap: 6 },
-  warnTitle: { fontSize: 13, fontWeight: "600" },
-  warnText: { fontSize: 12, lineHeight: 17 },
+  warnTitle: { ...typography.body, fontWeight: "600" },
+  warnText: { ...typography.support },
   actionsWrap: { gap: 8 },
   actionRow: { flexDirection: "row", gap: 8 },
   flex: { flex: 1 },
-  readOnlyText: { fontSize: 12, lineHeight: 17 },
-  error: { fontSize: 12, lineHeight: 17 },
+  readOnlyText: { ...typography.support },
+  error: { ...typography.support },
 });

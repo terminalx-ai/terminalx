@@ -84,18 +84,18 @@ export function OrganizationRoutes({ contextRevision, organizationId, organizati
     <section className="space-y-2" data-testid="organization-routes" aria-labelledby="organization-routes-title">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 id="organization-routes-title" className="text-sm font-medium">Organization routes</h3>
-          <p className="break-words text-xs text-muted-foreground">Set by owners and admins for everyone in {organizationName}.</p>
+          <h3 id="organization-routes-title" className="text-body font-medium">Organization routes</h3>
+          <p className="break-words text-support text-muted-foreground">Set by owners and admins for everyone in {organizationName}.</p>
         </div>
         {data?.canManage && renderAdd?.({ routes: data, onAdded: (routes) => { setData(routes); setNotice(null); setError(null); } })}
       </div>
 
       {loading && !data && (
-        <p role="status" className="tx-late flex items-center gap-1.5 text-xs text-muted-foreground">
+        <p role="status" className="tx-late flex items-center gap-1.5 text-support text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Loading routes…
         </p>
       )}
-      {data && data.routes.length === 0 && <p className="text-xs text-muted-foreground" data-testid="organization-routes-empty">No routes.</p>}
+      {data && data.routes.length === 0 && <p className="text-support text-muted-foreground" data-testid="organization-routes-empty">No routes.</p>}
       {data && data.routes.length > 0 && (
         <ul className="flex flex-col gap-2">
           {data.routes.map((route) => (
@@ -103,9 +103,9 @@ export function OrganizationRoutes({ contextRevision, organizationId, organizati
           ))}
         </ul>
       )}
-      {notice && <p role="status" className="text-xs text-muted-foreground" data-testid="organization-routes-notice">{notice}</p>}
+      {notice && <p role="status" className="text-support text-muted-foreground" data-testid="organization-routes-notice">{notice}</p>}
       {error && (
-        <p role="alert" className="flex items-center gap-2 text-xs text-destructive" data-testid="organization-routes-error">
+        <p role="alert" className="flex items-center gap-2 text-body text-destructive" data-testid="organization-routes-error">
           {error}
           <Button size="xs" variant="ghost" disabled={loading || busy} onClick={() => void load()}>Retry</Button>
         </p>
@@ -124,11 +124,11 @@ function RouteRow({ route, organizationName, canManage, busy, onRemove }: {
 }) {
   const agent = AGENT_NAMES[route.provider] ?? route.provider;
   return (
-    <li className="tx-quiet rounded-lg px-3 py-2.5 text-xs" data-testid="organization-route" data-route={route.id}>
+    <li className="tx-quiet rounded-lg px-3 py-2.5 text-body" data-testid="organization-route" data-route={route.id}>
       <div className="flex min-w-0 items-center gap-2">
         <Waypoints className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="shrink-0 font-medium">Custom provider for {agent}</span>
-        <span className="inline-flex min-w-0 items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-xs text-muted-foreground" data-testid="organization-route-badge" title={`Set by ${organizationName}`}>
+        <span className="inline-flex min-w-0 items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-support text-muted-foreground" data-testid="organization-route-badge" title={`Set by ${organizationName}`}>
           <Building className="size-3 shrink-0" aria-hidden /> <span className="truncate">Set by {organizationName}</span>
         </span>
         {canManage && (
@@ -167,7 +167,7 @@ export function RemoveRouteDialog({ route, busy, onClose, onConfirm }: {
           <DialogTitle>Disconnect custom provider?</DialogTitle>
           <DialogDescription>Remove the custom route? {agent} goes back to each member’s own login.</DialogDescription>
         </DialogHeader>
-        <p className="tx-quiet break-words rounded-md px-3 py-2 text-xs">
+        <p className="tx-quiet break-words rounded-md px-3 py-2 text-body">
           Route <code className="font-mono">{route.settings.baseUrl}</code> for VMs on {route.repository}. Members without their own {LOGIN_NAMES[route.provider] ?? agent} login can’t start {agent} there until they connect one. Running VMs keep this route until they restart.
         </p>
         <DialogFooter>

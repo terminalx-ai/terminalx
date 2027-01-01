@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useState, type ReactNode } from "react";
 import { AppState, Platform, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { BellOff, Check, ChevronRight, CircleHelp, CircleX, Gauge, GitMerge, ShieldAlert, TriangleAlert, type LucideIcon } from "lucide-react-native";
@@ -194,9 +195,9 @@ const styles = StyleSheet.create({
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   choiceRow: { minHeight: 48 },
   label: { fontSize: 16 },
-  value: { fontSize: 15, flexShrink: 1 },
-  detail: { fontSize: 13, lineHeight: 18 },
-  note: { fontSize: 12, lineHeight: 17, paddingHorizontal: 4, marginTop: 8 },
+  value: { ...typography.body, flexShrink: 1 },
+  detail: { ...typography.support },
+  note: { ...typography.support, paddingHorizontal: 4, marginTop: 8 },
   notice: { padding: 14, borderRadius: 14, flexDirection: "row", alignItems: "flex-start", gap: 10 },
   noticeTitle: { fontSize: 16, fontWeight: "600" },
   noticeDetail: { marginTop: 2, marginBottom: 10 },

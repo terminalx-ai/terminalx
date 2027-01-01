@@ -77,7 +77,7 @@ export function CloudStartLog({ logs, events, connected }: { logs?: CloudWorkspa
   return (
     <section aria-label="Start log" data-testid="cloud-start-log" className="shrink-0 px-4 py-2">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-medium">Start log</h3>
+        <h3 className="text-body font-medium">Start log</h3>
         {copyText && (
           <Button
             type="button"
@@ -97,7 +97,7 @@ export function CloudStartLog({ logs, events, connected }: { logs?: CloudWorkspa
           ref={listRef}
           onScroll={handleScroll}
           aria-live="polite"
-          className="mt-1 max-h-28 overflow-auto font-mono text-xs text-muted-foreground"
+          className="mt-1 max-h-28 overflow-auto font-mono text-code text-muted-foreground"
         >
           {logs.map(({ occurredAt, content, source }, index) => {
             const ts = formatTimestamp(occurredAt);
@@ -113,7 +113,7 @@ export function CloudStartLog({ logs, events, connected }: { logs?: CloudWorkspa
           ref={listRef}
           onScroll={handleScroll}
           aria-live="polite"
-          className="mt-1 max-h-28 overflow-auto text-xs text-muted-foreground"
+          className="mt-1 max-h-28 overflow-auto text-support text-muted-foreground"
         >
           {history.map(({ id, occurredAt, label }) => {
             const ts = formatTimestamp(occurredAt);
@@ -123,7 +123,7 @@ export function CloudStartLog({ logs, events, connected }: { logs?: CloudWorkspa
           })}
         </ol>
       ) : (
-        <p className="mt-1 text-xs text-muted-foreground">{connected ? "Waiting for start log output…" : "Waiting for the VM runtime…"}</p>
+        <p className="mt-1 text-support text-muted-foreground">{connected ? "Waiting for start log output…" : "Waiting for the VM runtime…"}</p>
       )}
     </section>
   );

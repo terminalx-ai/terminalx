@@ -33,7 +33,7 @@ export function StatsUsageView() {
   return (
     <div className="@container/page flex flex-col gap-8">
       <SettingsHeaderActions>
-        <span role="status" aria-live="polite" className="self-center text-xs text-muted-foreground empty:hidden">
+        <span role="status" aria-live="polite" className="self-center text-support text-muted-foreground empty:hidden">
           {loading ? "Refreshing…" : ""}
         </span>
         <Button variant="secondary" size="sm" aria-label="Refresh local analytics" disabled={loading} onClick={() => void load()}>
@@ -69,7 +69,7 @@ export function StatsUsageView() {
 const Said = ({ children }: { children: ReactNode }) => <strong className="font-semibold text-foreground tabular-nums">{children}</strong>;
 
 function ActivityWords({ activity }: { activity: AppStats }) {
-  if (!activity.agentsSpawned && !activity.prsCreated) return <p className="text-sm text-muted-foreground">Nothing has run here yet. This counts from the first session on.</p>;
+  if (!activity.agentsSpawned && !activity.prsCreated) return <p className="text-body text-muted-foreground">Nothing has run here yet. This counts from the first session on.</p>;
   return (
     <p className="max-w-[60ch] text-base leading-relaxed text-muted-foreground">
       {activity.trackingSince ? `Since ${formatDate(activity.trackingSince)}` : "Up to now"} your agents were set to work <Said>{activity.agentsSpawned.toLocaleString()}</Said> {activity.agentsSpawned === 1 ? "time" : "times"}, worked for <Said>{formatAgentTime(activity.agentTimeMs)}</Said>
@@ -89,7 +89,7 @@ function AccountsUsage() {
       <div className="flex flex-col gap-5">
         {groups.map((group) => (
           <div key={group.agent}>
-            <h3 className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground"><AgentMark id={group.agent} className="size-3.5" decorative /> {agentName(group.agent)}</h3>
+            <h3 className="mb-2 flex items-center gap-2 text-body font-medium text-muted-foreground"><AgentMark id={group.agent} className="size-3.5" decorative /> {agentName(group.agent)}</h3>
             <div className="grid gap-x-8 gap-y-5 @min-[600px]/page:grid-cols-2">
               {group.accounts.map((account) => <AccountLimits key={account.accountId} account={account} now={now} />)}
             </div>
@@ -104,12 +104,12 @@ function AccountLimits({ account, now }: { account: AccountUsage; now: number })
   const notice = accountUsageNotice(account);
   return (
     <article className="min-w-0" aria-label={account.label}>
-      <h4 className="truncate text-sm font-medium" title={account.label}>{account.label}</h4>
-      {notice && <p className="mt-1 text-xs text-muted-foreground">{notice}</p>}
+      <h4 className="truncate text-body font-medium" title={account.label}>{account.label}</h4>
+      {notice && <p className="mt-1 text-support text-muted-foreground">{notice}</p>}
       {account.windows.map((window) => {
         const used = Math.min(100, Math.max(0, window.usedPercent));
         return (
-          <div key={window.key} className="mt-2 text-xs">
+          <div key={window.key} className="mt-2 text-body">
             <div className="flex justify-between gap-3">
               <span className="text-muted-foreground">{window.label}{window.resetsAt != null && <span className="text-faint"> · {window.resetsAt <= now ? "Window expired; awaiting update" : `resets ${formatResetCountdown(window.resetsAt, now, "")}`}</span>}</span>
               <span className="shrink-0 tabular-nums">{Math.round(window.usedPercent)}% used{windowIsStale(window, now) ? ", last known" : ""}</span>
@@ -126,11 +126,11 @@ function AccountLimits({ account, now }: { account: AccountUsage; now: number })
 
 function LoadingState() {
   return (
-    <div className="flex items-start gap-3 py-6 text-sm text-muted-foreground" aria-busy="true">
+    <div className="flex items-start gap-3 py-6 text-body text-muted-foreground" aria-busy="true">
       <ProcessingMark decorative className="mt-0.5 size-4 text-faint" />
       <div>
         <p>Reading local transcripts…</p>
-        <p className="text-xs text-faint">The first time can take a moment. After that you see what was read last while it is read again.</p>
+        <p className="text-support text-faint">The first time can take a moment. After that you see what was read last while it is read again.</p>
       </div>
     </div>
   );
@@ -166,14 +166,14 @@ function LastMonth({ snapshot, saved }: { snapshot: StatsUsageSnapshot; saved: "
       )}
       <Section fold title="How this is counted" className="mt-6">
         <Facts
-          className="text-xs"
+          className="text-body"
           facts={[
             { label: "New input", value: `${formatTokens(snapshot.newInputTokens)} tokens` },
             { label: "Output", value: `${formatTokens(snapshot.outputTokens)} tokens, ${formatTokens(snapshot.reasoningTokens)} of them reasoning` },
             { label: "From cache", value: `${formatTokens(snapshot.cacheTokens)} tokens` },
           ]}
         />
-        <div className="mt-4 flex max-w-[70ch] flex-col gap-2 text-xs text-muted-foreground">
+        <div className="mt-4 flex max-w-[70ch] flex-col gap-2 text-support text-muted-foreground">
           <p>The 30 days are {formatDate(snapshot.rangeStart ?? days[0].day)} to {formatDate(snapshot.rangeEnd ?? days[days.length - 1].day)}, in the projects and worktrees TerminalX knows. Tokens are read from the agents’ own histories on this computer. Deleting a history does not take back what was counted; what was deleted before it was counted is lost.</p>
           <p>Dollars are the standard API prices, not your bill: subscriptions, discounts and taxes are not in them. Older Claude cache writes that do not say how long they last are taken as five minutes.{snapshot.hasPartialCost && " Use of a model whose price is not known is in the tokens and not in the dollars."}</p>
           <p>“Set to work” counts every start of work, also another turn in the same conversation. Working time leaves out waiting. Pull requests are those of branches TerminalX followed, merged and closed ones too.</p>
@@ -190,7 +190,7 @@ function DayBars({ days }: { days: ReturnType<typeof heatmapDays> }) {
   const at = days.indexOf(most);
   return (
     <figure className="mt-5" aria-label={`Tokens a day. The busiest was ${formatDate(most.day)} with ${formatTokens(most.totalTokens)}.`}>
-      <div aria-hidden className="relative h-4 text-xs text-muted-foreground">
+      <div aria-hidden className="relative h-4 text-support text-muted-foreground">
         <span className="absolute whitespace-nowrap" style={at > days.length / 2 ? { right: `${((days.length - 1 - at) / days.length) * 100}%` } : { left: `${(at / days.length) * 100}%` }}>{shortDate(most.day)}, {formatTokens(most.totalTokens)}</span>
       </div>
       <div aria-hidden className="mt-1 flex h-24 items-end gap-0.5 border-b border-hairline-strong">
@@ -200,7 +200,7 @@ function DayBars({ days }: { days: ReturnType<typeof heatmapDays> }) {
           </span>
         ))}
       </div>
-      <figcaption className="mt-1.5 flex justify-between text-xs text-faint"><span>{shortDate(days[0].day)}</span><span>{shortDate(days[days.length - 1].day)}</span></figcaption>
+      <figcaption className="mt-1.5 flex justify-between text-support text-faint"><span>{shortDate(days[0].day)}</span><span>{shortDate(days[days.length - 1].day)}</span></figcaption>
     </figure>
   );
 }
@@ -213,7 +213,7 @@ function ProviderRow({ provider, partial }: { provider: ProviderUsage; partial: 
       note={[`${provider.sessions.toLocaleString()} ${provider.sessions === 1 ? "session" : "sessions"}`, provider.lastModel && `last with ${provider.lastModel}`, provider.lastProject && `in ${provider.lastProject}`].filter(Boolean).join(" ")}
       meta={<span className="text-end text-muted-foreground"><span className="block text-foreground">{formatTokens(provider.totalTokens)} tokens</span>{provider.estimatedCostUsd == null ? "price not known" : `${partial ? "at least" : "about"} ${formatCost(provider.estimatedCostUsd)}`}</span>}
     >
-      {provider.hasPartialCost && !!provider.unpricedModels?.length && <p className="-mt-1.5 ps-7 text-xs text-muted-foreground">Without a known price: {provider.unpricedModels.join(", ")}</p>}
+      {provider.hasPartialCost && !!provider.unpricedModels?.length && <p className="-mt-1.5 ps-7 text-support text-muted-foreground">Without a known price: {provider.unpricedModels.join(", ")}</p>}
     </Row>
   );
 }

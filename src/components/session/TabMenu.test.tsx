@@ -444,7 +444,7 @@ describe("a tab's right-click menu", () => {
     await waitFor(() => expect(getErrorToasts().map(({ action, cause }) => [action, cause])).toContainEqual(["Couldn't copy", "the clipboard is in use"]));
     native.reveal.mockRejectedValueOnce(new Error("no such folder"));
     await choose(`Reveal working directory in ${fileManager}`);
-    await waitFor(() => expect(getErrorToasts().map(({ action, cause }) => [action, cause])).toContainEqual(["Revealing the working directory failed", "no such folder"]));
+    await waitFor(() => expect(getErrorToasts().map(({ action, cause }) => [action, cause])).toContainEqual([`Opening the folder in ${fileManager} failed`, "no such folder"]));
     for (const toast of [...getErrorToasts()]) dismissError(toast.id);
   });
 

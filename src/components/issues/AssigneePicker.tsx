@@ -169,9 +169,9 @@ export function AssigneePicker({
             className="z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),24rem,calc(100dvh-24px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline animate-fade-in"
           >
             {optionsError ? (
-              <div role="alert" className="px-3 py-2 text-xs text-destructive">{optionsError}</div>
+              <div role="alert" className="px-3 py-2 text-body text-destructive">{optionsError}</div>
             ) : !options ? (
-              <div className="tx-late flex items-center gap-1.5 px-3 py-2 text-xs text-faint">
+              <div className="tx-late flex items-center gap-1.5 px-3 py-2 text-support text-faint">
                 <ProcessingMark tone="current" decorative className="size-3.5" /> Loading people…
               </div>
             ) : (
@@ -214,8 +214,8 @@ export function AssigneePicker({
                 }
                 footer={
                   <>
-                    {multiple && assignees.length >= max && <div className="border-t border-hairline px-3 py-1.5 text-2xs text-faint">An issue can have up to {max} assignees.</div>}
-                    {error && <div role="alert" className="border-t border-hairline px-3 py-1.5 text-2xs text-destructive">{error}</div>}
+                    {multiple && assignees.length >= max && <div className="border-t border-hairline px-3 py-1.5 text-support text-faint">An issue can have up to {max} assignees.</div>}
+                    {error && <div role="alert" className="border-t border-hairline px-3 py-1.5 text-support text-destructive">{error}</div>}
                   </>
                 }
               />

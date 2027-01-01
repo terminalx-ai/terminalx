@@ -79,7 +79,7 @@ export function Segmented<T extends string>({
       tabIndex={disabled ? -1 : 0}
       onKeyDown={onKey}
       className={cn(
-        "relative inline-grid min-w-max shrink-0 h-7.5 rounded-[10px] p-0.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+        "relative inline-grid min-w-max shrink-0 h-8 rounded-lg p-0.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         disabled && "opacity-50",
         className,
       )}
@@ -89,7 +89,7 @@ export function Segmented<T extends string>({
     >
       {!packed && <div
         aria-hidden
-        className="absolute top-0.5 bottom-0.5 rounded-[8px] bg-selected transition-transform duration-200 ease-(--ease-out-strong)"
+        className="absolute top-0.5 bottom-0.5 rounded-md bg-selected transition-transform duration-200 ease-(--ease-out-strong)"
         style={{
           width: `calc((100% - 4px) / ${options.length})`,
           left: 2,
@@ -108,7 +108,7 @@ export function Segmented<T extends string>({
           disabled={disabled || o.disabled}
           onClick={() => onChange(o.value)}
           className={cn(
-            "relative z-10 inline-flex items-center justify-center whitespace-nowrap rounded-[8px] px-3 font-medium transition-colors",
+            "relative z-10 inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 font-medium transition-colors",
             o.value === value ? "text-foreground" : "text-muted-foreground hover:text-foreground",
             packed && o.value === value && "bg-selected",
             o.disabled && "cursor-not-allowed opacity-40 hover:text-muted-foreground",
@@ -149,17 +149,17 @@ export function SettingRow({
         <div className="min-w-0">
           {titleAccessory ? (
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <div id={id} className="text-sm font-medium">
+              <div id={id} className="text-body font-medium">
                 {label}
               </div>
               {titleAccessory}
             </div>
           ) : (
-            <div id={id} className="text-sm font-medium">
+            <div id={id} className="text-body font-medium">
               {label}
             </div>
           )}
-          {description && <div className="text-xs leading-relaxed text-muted-foreground">{description}</div>}
+          {description && <div className="text-support leading-relaxed text-muted-foreground">{description}</div>}
         </div>
         <div className={cn(stacked === "narrow" ? "min-w-0 @[480px]:shrink-0" : stacked ? "" : "shrink-0")}>{control}</div>
       </div>
@@ -169,7 +169,7 @@ export function SettingRow({
 
 /** One line to type in: an outline, so it never reads as a button. */
 export const TextField = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(({ className, ...props }, ref) => (
-  <input ref={ref} type="text" className={cn("tx-field h-9 w-full min-w-0 rounded-[11px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint disabled:opacity-60", className)} {...props} />
+  <input ref={ref} type="text" className={cn("tx-field h-8 w-full min-w-0 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint disabled:opacity-60", className)} {...props} />
 ));
 TextField.displayName = "TextField";
 
@@ -184,10 +184,10 @@ export function Checkbox({ checked, disabled, onChange, label, title, tabIndex, 
   className?: string;
   children?: React.ReactNode;
 }) {
-  return <label className={cn("flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground", disabled ? "cursor-not-allowed" : "cursor-pointer", className)} title={title}>
+  return <label className={cn("flex shrink-0 items-center gap-1.5 text-body text-muted-foreground", disabled ? "cursor-not-allowed" : "cursor-pointer", className)} title={title}>
     <span className="relative grid size-3.5 shrink-0 place-items-center">
       <input type="checkbox" aria-label={label} tabIndex={tabIndex} checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)}
-        className="peer size-3.5 appearance-none rounded-[4px] border border-muted-foreground/60 outline-none checked:border-transparent checked:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50" />
+        className="peer size-3.5 appearance-none rounded-xs border border-muted-foreground/60 outline-none checked:border-transparent checked:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50" />
       <Check aria-hidden className="pointer-events-none absolute size-2.5 text-accent-foreground opacity-0 peer-checked:opacity-100" />
     </span>
     {children}

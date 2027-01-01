@@ -195,6 +195,9 @@ fn undelivered_since(log: &Path, after: u64, text: &str) -> Option<u64> {
     let mut tried = Vec::new();
     let mut undelivered = None;
     for line in crate::store::log_lines(log, u64::MAX).ok()? {
+        if !line.contains("\"user_message\"") && !line.contains("\"prompt_withdrawn\"") {
+            continue;
+        }
         let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
         let payload = &event["payload"];
         match (payload["type"].as_str(), event["seq"].as_u64(), payload["promptSeq"].as_u64()) {

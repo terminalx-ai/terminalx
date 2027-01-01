@@ -18,11 +18,8 @@ try {
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings", exact: true });
     await settings.getByRole("button", { name: "Appearance", exact: true }).click();
-    const advanced = settings.getByTestId("appearance-advanced-settings");
-    await advanced.waitFor();
-    if ((await advanced.getAttribute("open")) === null) {
-      await advanced.locator(":scope > summary").click();
-    }
+    await settings.getByRole("button", { name: "Code and terminals", exact: true }).click();
+    await settings.getByTestId("terminal-font-preview").waitFor();
     await settings.getByRole("combobox", { name: "App zoom", exact: true }).waitFor();
 
     const metrics = await page.evaluate(() => {
@@ -53,6 +50,24 @@ try {
       "no browser errors": errors.length === 0,
     };
     failed += report(`PRO-165 ${Math.round(zoom * 100)}%`, checks, { metrics, errors });
+    if (zoom === 2) {
+      await page.keyboard.press("Escape");
+      await settings.waitFor({ state: "hidden" });
+      // Native zoom halves the available CSS pixels in a 760 × 520 window.
+      await page.setViewportSize({ width: 380, height: 260 });
+      const show = page.getByRole("button", { name: "Show sidebar", exact: true });
+      const nav = page.locator('[data-testid="panel-presence"][data-side="left"]');
+      await nav.waitFor({ state: "hidden" });
+      await show.click();
+      await nav.waitFor();
+      await page.getByRole("button", { name: "Hide sidebar", exact: true }).click();
+      await nav.waitFor({ state: "hidden" });
+      await page.setViewportSize({ width: 1200, height: 820 });
+      await nav.waitFor();
+      failed += report("Restore normal navigation after zoom", {
+        "saved sidebar remains open": await nav.isVisible(),
+      }, {});
+    }
     await page.close();
   }
 } finally {

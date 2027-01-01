@@ -53,9 +53,9 @@ export function CloudShareSearch({ orgId, organization, contextRevision, people,
       data-cloud-share-search-open={open && !disabled ? "" : undefined}
       className="flex min-w-0 flex-col gap-1.5"
     >
-      <label className="tx-field flex h-9 min-w-0 items-center gap-2 rounded-[11px] px-3">
+      <label className="tx-field flex h-9 min-w-0 items-center gap-2 rounded-lg px-3">
         <Search className="size-4 shrink-0 text-faint" aria-hidden />
-        <input type="search" className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint" aria-label={label}
+        <input type="search" className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint" aria-label={label}
           placeholder={label} maxLength={120} value={query} disabled={disabled}
           onFocus={() => setOpen(true)} onChange={(event) => { setQuery(event.target.value); setOpen(true); }} />
       </label>
@@ -106,14 +106,14 @@ function SearchResults({ query, orgId, organization, contextRevision, people, sh
   }));
   const matches = [...people, ...groups];
   return (
-    <div className="tx-notice max-h-56 overflow-y-auto rounded-xl p-1 text-xs scrollbar-thin" role="region" aria-label="People and groups matching the search">
+    <div className="tx-notice max-h-56 overflow-y-auto rounded-xl p-1 text-body scrollbar-thin" role="region" aria-label="People and groups matching the search">
       {matches.length > 0 && <ul>
         {matches.map((row) => {
           const added = shared.has(shareRowKey(row));
           return <li key={shareRowKey(row)}>
             <button type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45 disabled:text-muted-foreground disabled:hover:bg-transparent" disabled={added} onClick={() => onSelect(row)}>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm">{row.name}</span>
+                <span className="block truncate text-body">{row.name}</span>
                 {row.detail && <span className="block truncate text-muted-foreground">{row.detail}</span>}
               </span>
               {added && <span className="shrink-0">Already added</span>}

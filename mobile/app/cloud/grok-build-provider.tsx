@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, KeyboardAvoidingView, StyleSheet, Text, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
@@ -276,7 +277,7 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  intro: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
+  intro: { ...typography.body, marginHorizontal: 4 },
   status: { paddingHorizontal: 14, paddingVertical: 12 },
   actions: { gap: 10, marginTop: 4 },
   last: { marginTop: 14 },

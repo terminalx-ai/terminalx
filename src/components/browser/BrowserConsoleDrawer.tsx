@@ -131,8 +131,8 @@ function HeaderEntries({ title, headers }: { title: string; headers?: Record<str
   if (rows.length === 0) return null;
   return (
     <div className="space-y-0.5">
-      <div className="font-sans text-xs font-semibold text-muted-foreground">{title}</div>
-      <div className="tx-quiet grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-2 gap-y-0.5 rounded px-2 py-1 text-xs">
+      <div className="font-sans text-body font-semibold text-muted-foreground">{title}</div>
+      <div className="tx-quiet grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-2 gap-y-0.5 rounded px-2 py-1 text-body">
         {rows.map(([key, value]) => (
           <div key={key} className="contents">
             <span className="font-medium text-muted-foreground">{key}:</span>
@@ -391,7 +391,7 @@ export function BrowserConsoleDrawer({
 
       {/* Drawer header — responsive container query keeps 320px panes free of horizontal overflow */}
       <div className="@container/console-header flex h-8 shrink-0 items-center gap-1 px-2 @[420px]/console-header:gap-1.5 @[420px]/console-header:px-2.5">
-        <div className="hidden items-center gap-1.5 text-xs font-medium text-foreground @[520px]/console-header:flex">
+        <div className="hidden items-center gap-1.5 text-body font-medium text-foreground @[520px]/console-header:flex">
           <Terminal className="size-3.5 text-muted-foreground" aria-hidden />
           <span>Console</span>
         </div>
@@ -410,7 +410,7 @@ export function BrowserConsoleDrawer({
               data-testid={`browser-console-filter-${item.id}`}
               onClick={() => setFilter(item.id)}
               className={cn(
-                "flex h-5 shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @[400px]/console-header:px-2",
+                "flex h-5 shrink-0 items-center gap-1 rounded-sm px-1.5 text-body font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @[400px]/console-header:px-2",
                 filter === item.id
                   ? "bg-selected text-foreground shadow-hairline"
                   : "text-muted-foreground hover:text-foreground",
@@ -418,7 +418,7 @@ export function BrowserConsoleDrawer({
             >
               <span>{item.label}</span>
               {item.count > 0 && (
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">{item.count}</span>
+                <span className="font-mono text-code text-muted-foreground tabular-nums">{item.count}</span>
               )}
             </button>
           ))}
@@ -434,7 +434,7 @@ export function BrowserConsoleDrawer({
               disabled={sendableEntries.length === 0}
               data-testid="browser-console-send-chat"
               onClick={() => onSendToChat(sendableEntries)}
-              className="h-6 gap-1 rounded-[6px] px-1.5 text-xs @[420px]/console-header:px-2"
+              className="h-6 gap-1 rounded-sm px-1.5 text-dense @[420px]/console-header:px-2"
             >
               <Send className="size-3 shrink-0" />
               <span className="hidden @[440px]/console-header:inline">{sendLabel}</span>
@@ -531,7 +531,7 @@ export function BrowserConsoleDrawer({
               data-testid={`browser-network-filter-${pill.id}`}
               onClick={() => setNetworkTypeFilter(pill.id)}
               className={cn(
-                "rounded-[8px] px-2 py-0.5 text-xs font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                "rounded-md px-2 py-0.5 text-body font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                 networkTypeFilter === pill.id
                   ? "bg-selected text-foreground shadow-hairline"
                   : "text-muted-foreground hover:text-foreground",
@@ -548,14 +548,14 @@ export function BrowserConsoleDrawer({
         {filter === "inspector" ? (
           <div
             data-testid="browser-inspector-panel"
-            className="min-h-0 flex-1 overflow-y-auto scrollbar-thin bg-well/40 p-2.5 text-xs"
+            className="min-h-0 flex-1 overflow-y-auto scrollbar-thin bg-well/40 p-2.5 text-body"
           >
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="truncate font-medium text-foreground">
                   {snapshot?.title || "Page inspector"}
                 </div>
-                <div className="truncate font-mono text-xs text-muted-foreground">
+                <div className="truncate font-mono text-code text-muted-foreground">
                   {snapshot?.url || pageUrl || "about:blank"}
                 </div>
               </div>
@@ -566,7 +566,7 @@ export function BrowserConsoleDrawer({
                 data-testid="browser-inspector-refresh"
                 disabled={snapshotLoading}
                 onClick={() => void loadSnapshot()}
-                className="shrink-0 gap-1 rounded-[8px]"
+                className="shrink-0 gap-1 rounded-md"
               >
                 {snapshotLoading ? <ProcessingMark size={12} tone="current" decorative /> : <RefreshCw className="size-3" />}
                 <span>Refresh</span>
@@ -574,28 +574,28 @@ export function BrowserConsoleDrawer({
             </div>
 
             {snapshotError && (
-              <div role="alert" className="mb-2 rounded px-2.5 py-1.5 text-xs text-destructive bg-destructive/8">
+              <div role="alert" className="mb-2 rounded px-2.5 py-1.5 text-body text-destructive bg-destructive/8">
                 {snapshotError}
               </div>
             )}
 
             {snapshotLoading && !snapshot ? (
-              <div className="tx-late py-4 text-center text-xs text-muted-foreground">Loading page snapshot…</div>
+              <div className="tx-late py-4 text-center text-support text-muted-foreground">Loading page snapshot…</div>
             ) : snapshot ? (
               <div className="space-y-3">
                 <div>
-                  <div className="mb-1 flex items-center gap-2 text-xs font-semibold text-muted-foreground">
+                  <div className="mb-1 flex items-center gap-2 text-body font-semibold text-muted-foreground">
                     <span>Storage</span>
                     <span className="font-mono font-normal normal-case tabular-nums">
                       localStorage: {snapshot.localStorageCount} · sessionStorage: {snapshot.sessionStorageCount}
                     </span>
                   </div>
                   {snapshot.storageItems.length === 0 ? (
-                    <div className="tx-quiet rounded px-2 py-1.5 text-xs text-muted-foreground">
+                    <div className="tx-quiet rounded px-2 py-1.5 text-support text-muted-foreground">
                       No storage items recorded.
                     </div>
                   ) : (
-                    <div className="tx-quiet divide-y divide-hairline rounded font-mono text-xs">
+                    <div className="tx-quiet divide-y divide-hairline rounded font-mono text-code">
                       {snapshot.storageItems.map((item, i) => (
                         <div key={`${item.store}-${item.key}-${i}`} className="flex items-start gap-2 px-2 py-1">
                           <span className="shrink-0 rounded bg-well px-1 py-0.5 text-muted-foreground">{item.store}</span>
@@ -608,15 +608,15 @@ export function BrowserConsoleDrawer({
                 </div>
 
                 <div>
-                  <div className="mb-1 text-xs font-semibold text-muted-foreground">
+                  <div className="mb-1 text-body font-semibold text-muted-foreground">
                     Meta tags ({snapshot.metaTags.length})
                   </div>
                   {snapshot.metaTags.length === 0 ? (
-                    <div className="tx-quiet rounded px-2 py-1.5 text-xs text-muted-foreground">
+                    <div className="tx-quiet rounded px-2 py-1.5 text-support text-muted-foreground">
                       No meta tags found.
                     </div>
                   ) : (
-                    <div className="tx-quiet divide-y divide-hairline rounded font-mono text-xs">
+                    <div className="tx-quiet divide-y divide-hairline rounded font-mono text-code">
                       {snapshot.metaTags.map((tag, i) => (
                         <div key={`${tag.name}-${i}`} className="flex items-start gap-2 px-2 py-1">
                           <span className="shrink-0 font-medium text-foreground">{tag.name}</span>
@@ -628,7 +628,7 @@ export function BrowserConsoleDrawer({
                 </div>
               </div>
             ) : (
-              <div className="py-4 text-center text-xs text-muted-foreground">
+              <div className="py-4 text-center text-support text-muted-foreground">
                 Open a live browser page to inspect storage and meta tags.
               </div>
             )}
@@ -638,10 +638,10 @@ export function BrowserConsoleDrawer({
           ref={listRef}
           onScroll={onListScroll}
           data-testid="browser-console-list"
-          className="min-h-0 flex-1 overflow-y-auto scrollbar-thin bg-well/40 font-mono text-xs"
+          className="min-h-0 flex-1 overflow-y-auto scrollbar-thin bg-well/40 font-mono text-code"
         >
           {filtered.length === 0 ? (
-            <div className="flex h-full items-center justify-center px-3 text-xs font-sans text-muted-foreground">
+            <div className="flex h-full items-center justify-center px-3 text-support font-sans text-muted-foreground">
               {entries.length === 0
                 ? "No console or network events recorded yet."
                 : "No entries match the current filter."}
@@ -704,7 +704,7 @@ export function BrowserConsoleDrawer({
                           <span
                             data-testid="browser-console-status-badge"
                             className={cn(
-                              "inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-xs font-semibold tabular-nums",
+                              "inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-body font-semibold tabular-nums",
                               statusBadgeTone(entry.status, isErr),
                             )}
                           >
@@ -713,14 +713,14 @@ export function BrowserConsoleDrawer({
                           </span>
                         )}
                         {isNetwork && entry.resourceType && (
-                          <span className="shrink-0 text-xs text-muted-foreground">
+                          <span className="shrink-0 text-support text-muted-foreground">
                             {entry.resourceType}
                           </span>
                         )}
                         {isNetwork && entry.durationMs != null && Number.isFinite(entry.durationMs) && (
                           <span
                             data-testid="browser-console-duration"
-                            className="shrink-0 text-xs text-muted-foreground tabular-nums"
+                            className="shrink-0 text-support text-muted-foreground tabular-nums"
                           >
                             {Math.round(entry.durationMs)}ms
                           </span>
@@ -735,7 +735,7 @@ export function BrowserConsoleDrawer({
                         </span>
                         {loc && (
                           <span
-                            className="truncate text-xs text-muted-foreground"
+                            className="truncate text-support text-muted-foreground"
                             title={loc}
                           >
                             {loc}
@@ -760,7 +760,7 @@ export function BrowserConsoleDrawer({
                       {isNetwork && expanded && (
                         <div
                           data-testid="browser-network-details"
-                          className="tx-quiet mt-1.5 space-y-1.5 rounded p-2 text-xs"
+                          className="tx-quiet mt-1.5 space-y-1.5 rounded p-2 text-body"
                         >
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             <span>
@@ -799,7 +799,7 @@ export function BrowserConsoleDrawer({
                           type="button"
                           data-testid="browser-console-expand-entry"
                           onClick={() => toggleExpanded(entryKey)}
-                          className="mt-0.5 inline-flex items-center gap-0.5 font-sans text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
+                          className="mt-0.5 inline-flex items-center gap-0.5 font-sans text-body font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
                         >
                           {expanded ? (
                             <>
@@ -830,7 +830,7 @@ export function BrowserConsoleDrawer({
                         {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
                       </button>
                       {entry.timestamp > 0 && (
-                        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                        <span className="shrink-0 text-support text-muted-foreground tabular-nums">
                           {formatTime(entry.timestamp)}
                         </span>
                       )}
@@ -850,7 +850,7 @@ export function BrowserConsoleDrawer({
             size="xs"
             data-testid="browser-console-jump-latest"
             onClick={jumpToLatest}
-            className="absolute right-3 bottom-2 z-10 h-6 gap-1 rounded-[8px] px-2 text-xs shadow-card"
+            className="absolute right-3 bottom-2 z-10 h-6 gap-1 rounded-md px-2 text-dense shadow-card"
           >
             <ArrowDown className="size-3" />
             <span>Jump to latest</span>

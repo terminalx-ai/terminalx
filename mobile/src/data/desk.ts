@@ -18,8 +18,11 @@ import { chatRows, type ChatRow } from "./session-list";
  */
 
 export type ReadState = "asking" | "read" | "failed";
-/** How a place answered. `off`: a computer that said itself that TerminalX quit there, which is no failure. */
-export type PlaceState = ReadState | "off";
+/**
+ * How a place answered. `off`: a computer that said itself that TerminalX quit there, which is no failure.
+ * `unasked`: another computer of this phone, which is not asked while the phone is on one.
+ */
+export type PlaceState = ReadState | "off" | "unasked";
 
 /** What a computer tells beside its sessions: its bots' needs and its runs. Null for a kind it does not have, or did not tell. */
 export interface HostExtras { bots: BotsOverview | null; runs: readonly SanitizedRun[] | null; botsState: ReadState; runsState: ReadState; /** This phone may answer there, and not only look. */ drives: boolean }
@@ -35,7 +38,7 @@ export interface DeskHost {
   extras: HostExtras;
 }
 
-const isAway = ({ state }: DeskHost) => state === "failed" || state === "off";
+const isAway = ({ state }: DeskHost) => state === "failed" || state === "off" || state === "unasked";
 
 /** Whether a computer tells of its sessions now. `listed`: its list was read on this connection. */
 export function hostReadState(stage: ConnectionStage, listed: boolean): ReadState {
@@ -101,6 +104,20 @@ const KIND: Record<string, DeskKind> = { needs_permission: "allow", needs_answer
 function kindOf(session: SessionSummary): DeskKind {
   if (!waits(session)) return session.pipeline?.reason?.kind === "planApproval" ? "plan" : "stopped";
   return KIND[statusOf(session).id] ?? "answer";
+}
+
+/**
+ * What a session wants of this person, or null: the one rule for the desk and for the Live Activity, so that both
+ * count the same. A run that is through and only waits for its merge is finished work, not a question.
+ */
+export function sessionNeed(session: SessionSummary): DeskKind | null {
+  return session.archived || onlyToMerge(session) || sessionColumn(activityOf(session)) !== "needs" ? null : kindOf(session);
+}
+export const sessionWorks = (session: SessionSummary) => !session.archived && !onlyToMerge(session) && sessionColumn(activityOf(session)) === "working";
+/** Why it waits, where that is not a request with words of its own. */
+export function needWords(session: SessionSummary, rowWords: string): string {
+  if (waits(session)) return statusOf(session).id === "setup_failed" ? "The agent could not start" : rowWords;
+  return session.pipeline?.note?.trim() || rowWords;
 }
 
 /**
@@ -240,13 +257,21 @@ function ticketAt({ orgId, automationId, card }: CloudTicket, place: string) {
   return { source: "ticket" as const, orgId, automationId, hostId: null, id: card.id, place, away: false, title };
 }
 
-/** The rows of each list of sessions. The desk is put together again for the time, a bot or a run, and the list is the same then. */
-const rowsByList = new WeakMap<readonly SessionSummary[], ChatRow[]>();
-function rowsOf(sessions: readonly SessionSummary[]): ChatRow[] {
+/**
+ * The rows of each list of sessions. The desk is put together again for the time, a bot or a run, and the list is the
+ * same then. When a session is set aside, the entry remains valid until the soonest `setAside.until` expires.
+ */
+const rowsByList = new WeakMap<readonly SessionSummary[], { rows: ChatRow[]; expiresAt: number }>();
+function rowsOf(sessions: readonly SessionSummary[], now: number): ChatRow[] {
   const known = rowsByList.get(sessions);
-  if (known) return known;
-  const rows = chatRows([...sessions]).filter((row) => !row.archived);
-  rowsByList.set(sessions, rows);
+  if (known && now < known.expiresAt) return known.rows;
+  const rows = chatRows([...sessions], "", now).filter((row) => !row.archived);
+  let expiresAt = Infinity;
+  for (const session of sessions) {
+    const until = session.setAside?.until ? Date.parse(session.setAside.until) : NaN;
+    if (!Number.isNaN(until) && until > now && until < expiresAt) expiresAt = until;
+  }
+  rowsByList.set(sessions, { rows, expiresAt });
   return rows;
 }
 
@@ -260,22 +285,22 @@ export function buildDesk({ hosts, cloud = [], tickets = [], cloudWorking = 0, n
   let working = cloudWorking;
   for (const host of hosts) {
     const away = isAway(host);
-    const rows = rowsOf(host.sessions);
+    const rows = rowsOf(host.sessions, now);
     const live = (host.extras.runs ?? []).filter((run) => !OVER.has(run.state));
     for (const row of rows) {
       const { session } = row;
-      const column = sessionColumn(activityOf(session));
-      if (column === "working") working += 1;
+      if (sessionWorks(session)) working += 1;
+      // Put aside, its finished work is not offered again before its time. One that waits is never aside (`isSetAside`).
+      if (row.aside) continue;
       if (onlyToMerge(session) || readyToReview(session, now)) { ready.push({ id: session.id, source: "chat", hostId: host.id, place: host.name, away, title: row.title, time: row.time, row, facts: readyFacts(session) }); continue; }
-      if (column !== "needs") continue;
+      const kind = sessionNeed(session);
+      if (!kind) continue;
       const at = onWaitingTab(row);
       const tab = session.tabs.find((candidate) => candidate.id === at.tabId);
       const piece = live.flatMap((run) => run.pieces.filter((candidate) => candidate.worker?.sessionId === session.id).map((candidate) => ({ run, candidate })))[0];
-      const kind = kindOf(session);
-      const { status } = row.status;
       (waits(session) ? chats : stopped).push({
         id: session.id, source: "chat", hostId: host.id, place: host.name, away, row: at, title: row.title, kind,
-        words: waits(session) ? (status.id === "setup_failed" ? "The agent could not start" : row.status.words) : session.pipeline?.note?.trim() || row.status.words,
+        words: needWords(session, row.status.words),
         detail: null,
         about: [`session:${session.id}`],
         holds: piece ? 1 + heldBy(piece.run, piece.candidate.id) : 1,

@@ -93,21 +93,21 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
     });
   });
   return <div ref={root} className="flex flex-col gap-2">
-    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    {error && <p role="alert" className="text-body text-destructive">{error}</p>}
     {pipeline ? <IssuePipelinePanel pipeline={pipeline} /> : plain ? <>
       <PipelineLaunchControls launch={launch} disabled={busy} plain />
       {/* Nothing to press until a switch is on; then one small button, and when it starts. */}
       {chosen && tabId && <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-faint">Starts after the current turn</span>
+        <span className="text-support text-faint">Starts after the current turn</span>
         <Button size="xs" disabled={busy} onClick={() => void enable()}>Turn on autopilot</Button>
       </div>}
     </> : <>
       <PipelineLaunchControls launch={launch} disabled={busy} />
-      <p className="text-xs text-faint">It starts after the current turn. A session on the base branch cannot use it.</p>
+      <p className="text-support text-faint">It starts after the current turn. A session on the base branch cannot use it.</p>
       {/* Why the button cannot be pressed, beside it rather than in the faint note above. */}
       <div className="flex items-center gap-2">
         <Button size="sm" disabled={busy || !tabId || !chosen} onClick={() => void enable()}>Turn on autopilot</Button>
-        {!tabId ? <span className="text-xs text-muted-foreground">Open a conversation first.</span> : !chosen ? <span className="text-xs text-muted-foreground">Turn on a switch above first.</span> : null}
+        {!tabId ? <span className="text-support text-muted-foreground">Open a conversation first.</span> : !chosen ? <span className="text-support text-muted-foreground">Turn on a switch above first.</span> : null}
       </div>
     </>}
     {!pipeline && <Button size="xs" variant="ghost" className="self-start" disabled={busy || !tabId || !launch.settings.enabled} onClick={() => void adopt()}>Use an existing pull request</Button>}

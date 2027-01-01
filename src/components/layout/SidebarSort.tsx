@@ -259,7 +259,7 @@ export function SidebarDragScope({ children, main = true, mainTarget = false, mo
       .catch(reportError(`Couldn't move section “${data.name}”`));
   };
   const overlay = moves && active && active.type !== "zone"
-    ? <div className="flex h-[30px] w-[220px] max-w-[80vw] -rotate-2 items-center gap-2 rounded-md border border-info/60 bg-popover px-2.5 text-xs text-foreground shadow-lg"><GripVertical className="size-3 shrink-0 text-faint" /><span className="truncate">{active.name}</span></div>
+    ? <div className="flex h-[30px] w-[220px] max-w-[80vw] -rotate-2 items-center gap-2 rounded-md border border-info/60 bg-popover px-2.5 text-body text-foreground shadow-lg"><GripVertical className="size-3 shrink-0 text-faint" /><span className="truncate">{active.name}</span></div>
     : null;
   return (
     <ScopeContext.Provider value={scope}>
@@ -308,7 +308,7 @@ function MainListZone({ active, children }: { active: DragData | null; children:
   const leaving = active?.type === "row" && active.kind === "sessions" && active.section !== null;
   return <div ref={zone.setNodeRef} data-main-drop-zone="">
     {children}
-    {leaving && <p data-main-drop-target="" className={cn("mx-2 mt-1 grid h-8 place-items-center rounded-md border border-dashed border-border text-xs text-faint", zone.isOver && "border-info/60 bg-info/10 text-foreground")}>Drop here to move to the main list</p>}
+    {leaving && <p data-main-drop-target="" className={cn("mx-2 mt-1 grid h-8 place-items-center rounded-md border border-dashed border-border text-support text-faint", zone.isOver && "border-info/60 bg-info/10 text-foreground")}>Drop here to move to the main list</p>}
   </div>;
 }
 
@@ -316,7 +316,7 @@ function MainListZone({ active, children }: { active: DragData | null; children:
 function MainListTarget({ active }: { active: DragData | null }) {
   const leaving = active?.type === "row" && active.kind === "sessions" && active.section !== null;
   const zone = useDroppable({ id: "zone:main", data: useMemo<ZoneData>(() => ({ type: "zone", section: null, name: MAIN_LIST }), []), disabled: !leaving });
-  return leaving ? <p ref={zone.setNodeRef} data-main-drop-target="" className={cn("mx-2 mb-2 grid h-8 place-items-center rounded-md border border-dashed border-border text-xs text-faint", zone.isOver && "border-info/60 bg-info/10 text-foreground")}>Drop here to move to the main list</p> : null;
+  return leaving ? <p ref={zone.setNodeRef} data-main-drop-target="" className={cn("mx-2 mb-2 grid h-8 place-items-center rounded-md border border-dashed border-border text-support text-faint", zone.isOver && "border-info/60 bg-info/10 text-foreground")}>Drop here to move to the main list</p> : null;
 }
 
 /** A sortable scope never moves a session into another project, branch or status group. */
@@ -464,7 +464,7 @@ export function SidebarSortGroup({ id, children }: { id: string; children: React
 
 export function SidebarOrderError() {
   const { error } = useSidebarOrder();
-  return error ? <div role="alert" className="px-2 py-1 text-xs text-destructive">{error}</div> : null;
+  return error ? <div role="alert" className="px-2 py-1 text-body text-destructive">{error}</div> : null;
 }
 
 /**

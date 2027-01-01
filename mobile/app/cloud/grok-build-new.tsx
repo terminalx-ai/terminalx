@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardAvoidingView, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
@@ -260,11 +261,11 @@ function Choice({ label, selected, onPress, testID }: { label: string; selected:
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   field: { gap: 8 },
-  label: { fontSize: 15, fontWeight: "600", marginLeft: 4 },
+  label: { ...typography.body, fontWeight: "600", marginLeft: 4 },
   choices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   choice: { minHeight: 40, justifyContent: "center", borderRadius: 10, paddingHorizontal: 14, paddingVertical: 8 },
-  choiceText: { fontSize: 15, fontWeight: "500" },
-  hint: { fontSize: 13, lineHeight: 18, marginLeft: 4 },
+  choiceText: { ...typography.body, fontWeight: "500" },
+  hint: { ...typography.support, marginLeft: 4 },
   switchRow: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, marginHorizontal: 4 },
-  switchLabel: { flex: 1, fontSize: 15, lineHeight: 20 },
+  switchLabel: { flex: 1, ...typography.body },
 });

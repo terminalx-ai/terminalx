@@ -208,14 +208,14 @@ export function PlanCard({
         className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2.5" data-testid="ask-header">
-          <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="flex shrink-0 items-center gap-1.5 text-support text-muted-foreground">
             <ListChecks className="size-3.5" />
             Proposed plan
           </span>
-          <span className="text-sm font-medium leading-snug text-foreground">The plan came back empty</span>
-          {meta && <span className="ml-auto min-w-0 shrink truncate pl-2 text-xs text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
+          <span className="text-body font-medium leading-snug text-foreground">The plan came back empty</span>
+          {meta && <span className="ml-auto min-w-0 shrink truncate pl-2 text-support text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
         </div>
-        <div className="border-t border-border-subtle px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+        <div className="border-t border-border-subtle px-4 py-3 text-support leading-relaxed text-muted-foreground">
           The agent tried to exit plan mode without proposing a plan. Ask it to write the plan again, or leave plan mode to continue normally.
         </div>
         <div className="flex flex-wrap items-center gap-1.5 border-t border-border-subtle bg-veil-card px-4 py-2.5">
@@ -230,7 +230,7 @@ export function PlanCard({
             </Button>
           </div>
         </div>
-        {blocked && <p className="border-t border-hairline px-4 py-2 text-xs text-muted-foreground" data-testid="answer-blocked">{blockedReason}</p>}
+        {blocked && <p className="border-t border-hairline px-4 py-2 text-support text-muted-foreground" data-testid="answer-blocked">{blockedReason}</p>}
       </div>
     );
   }
@@ -252,18 +252,18 @@ export function PlanCard({
       className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 bg-veil-card/50 px-4 py-2.5" data-testid="ask-header">
-        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <span className="flex shrink-0 items-center gap-1.5 text-support text-muted-foreground">
           <ListChecks className="size-3.5" />
           Proposed plan
         </span>
         {savedName && (
-          <span className="inline-flex min-w-0 max-w-full items-center gap-1 truncate text-xs text-faint" title={`Saved as ${savedName}`} data-testid="plan-saved-label">
+          <span className="inline-flex min-w-0 max-w-full items-center gap-1 truncate text-support text-faint" title={`Saved as ${savedName}`} data-testid="plan-saved-label">
             <FileText className="size-3 shrink-0" />
             <span className="truncate">Saved as {savedName} · @-mention it later</span>
           </span>
         )}
         <div className="ml-auto flex min-w-0 shrink-0 items-center gap-1.5">
-          {meta && <span className="min-w-0 max-w-44 shrink truncate text-xs text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
+          {meta && <span className="min-w-0 max-w-44 shrink truncate text-support text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
           <Button
             size="xs"
             variant="ghost"
@@ -281,7 +281,7 @@ export function PlanCard({
         role="region"
         aria-label="Proposed plan"
         tabIndex={0}
-        className="max-h-[26rem] overflow-y-auto scrollbar-thin border-t border-border-subtle px-4 py-3.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        className="max-h-[26rem] overflow-y-auto scrollbar-thin border-t border-border-subtle px-4 py-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         data-testid="plan-card-body"
       >
         <Markdown text={plan} linkContext={linkContext} remoteImages={false} />
@@ -289,7 +289,7 @@ export function PlanCard({
 
       <div className="flex flex-wrap items-center gap-1.5 border-t border-border-subtle bg-veil-card px-4 py-2.5">
         <div className="mr-auto flex items-center gap-1.5">
-          {aside ?? <span className="text-xs text-muted-foreground">Send feedback below to request changes.</span>}
+          {aside ?? <span className="text-support text-muted-foreground">Send feedback below to request changes.</span>}
         </div>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5" data-ask-actions>
           {onHandOff && (
@@ -333,12 +333,12 @@ export function PlanCard({
               data-testid="plan-approve"
             >
               Approve
-              {!blocked && <Kbd className="ml-1.5 h-4 min-w-4 bg-black/15 px-1 text-2xs text-current">{approveHint}</Kbd>}
+              {!blocked && <Kbd className="ml-1.5 h-4 min-w-4 bg-black/15 px-1 text-support text-current">{approveHint}</Kbd>}
             </Button>
           )}
         </div>
       </div>
-      {blocked && <p className="border-t border-hairline px-4 py-2 text-xs text-muted-foreground" data-testid="answer-blocked">{blockedReason}</p>}
+      {blocked && <p className="border-t border-hairline px-4 py-2 text-support text-muted-foreground" data-testid="answer-blocked">{blockedReason}</p>}
     </div>
   );
 }
@@ -431,9 +431,9 @@ export function ReadOnlyPlanCard({
         )}
       >
         <ListChecks className="size-3.5 shrink-0 text-info" aria-hidden />
-        <span className="text-xs font-medium text-foreground">{label}</span>
+        <span className="text-body font-medium text-foreground">{label}</span>
         {codexPlan && total > 0 && (
-          <span className="text-xs tabular-nums text-faint" data-testid="readonly-plan-progress">
+          <span className="text-support tabular-nums text-faint" data-testid="readonly-plan-progress">
             {completed} of {total} done
           </span>
         )}
@@ -470,14 +470,14 @@ export function ReadOnlyPlanCard({
       {codexPlan ? (
         <div className="space-y-2.5 px-4 py-3">
           {codexPlan.explanation && (
-            <p className="text-xs leading-relaxed text-muted-foreground">{codexPlan.explanation}</p>
+            <p className="text-support leading-relaxed text-muted-foreground">{codexPlan.explanation}</p>
           )}
           {codexPlan.steps.length > 0 && (
             <ul className="space-y-2">
               {codexPlan.steps.map((item, idx) => (
                 <li
                   key={idx}
-                  className="flex min-w-0 items-start gap-3 text-sm leading-snug"
+                  className="flex min-w-0 items-start gap-3 text-body leading-snug"
                   data-step-status={item.status}
                 >
                   {item.status === "completed" ? (
@@ -507,7 +507,7 @@ export function ReadOnlyPlanCard({
       ) : (
         !collapsed && (
           <div
-            className="max-h-96 overflow-y-auto scrollbar-thin px-4 py-3 text-sm"
+            className="max-h-96 overflow-y-auto scrollbar-thin px-4 py-3 text-body"
             data-testid="readonly-plan-body"
           >
             <Markdown text={markdownPlan} linkContext={linkContext} remoteImages={false} />

@@ -35,10 +35,10 @@ export function MergePath({ sessionId, inChecks = false }: { sessionId?: string;
     <section aria-label="Next step" data-testid="merge-path" data-state={state} className={cn("shrink-0", !inChecks && "border-b border-hairline px-3 pt-3 pb-2.5")}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-44">
-          <StateWord tone={line.tone} live={line.tone === "working"} className="max-w-full text-sm font-medium">
+          <StateWord tone={line.tone} live={line.tone === "working"} className="max-w-full text-body font-medium">
             <span className="text-foreground" data-testid="merge-path-title">{line.title}</span>
           </StateWord>
-          <p className="ps-3 text-xs text-muted-foreground">{line.why}</p>
+          <p className="ps-3 text-support text-muted-foreground">{line.why}</p>
         </div>
         {view.action && (view.enabled || view.busy) && (
           <Button size="sm" className="shrink-0" busy={view.busy} disabled={!view.enabled} onClick={view.run}>{view.label}</Button>
@@ -48,7 +48,7 @@ export function MergePath({ sessionId, inChecks = false }: { sessionId?: string;
         <ul className="mt-1.5 flex flex-col ps-1" aria-label="Failed checks">
           {failing.slice(0, SHOWN_CAUSES).map((check) => (
             <li key={check.name}>
-              <button type="button" onClick={openPr} className="flex w-full min-w-0 items-baseline gap-2 rounded-md px-2 py-1 text-start text-xs outline-none hover:bg-veil focus-visible:ring-2 focus-visible:ring-ring/45">
+              <button type="button" onClick={openPr} className="flex w-full min-w-0 items-baseline gap-2 rounded-md px-2 py-1 text-start text-dense outline-none hover:bg-veil focus-visible:ring-2 focus-visible:ring-ring/45">
                 <span className="max-w-[50%] shrink-0 truncate text-foreground">{check.name}</span>
                 <span className="min-w-0 truncate text-muted-foreground">{check.summary?.trim() || "See the log"}</span>
               </button>
@@ -57,14 +57,14 @@ export function MergePath({ sessionId, inChecks = false }: { sessionId?: string;
         </ul>
       )}
       {snapshot.pr && !inChecks && (
-        <button type="button" onClick={openPr} data-testid="merge-path-pr" className="ms-1 mt-1 flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground outline-none hover:bg-veil hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
+        <button type="button" onClick={openPr} data-testid="merge-path-pr" className="ms-1 mt-1 flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-dense text-muted-foreground outline-none hover:bg-veil hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
           <span className="shrink-0 text-foreground">Pull request #{snapshot.pr.number}</span>
           {counts.total > 0 && <span className="min-w-0 truncate tabular-nums">{failing.length > SHOWN_CAUSES ? `${failing.length - SHOWN_CAUSES} more failed` : `${counts.passed} of ${counts.total} checks passed`}</span>}
           <ChevronRight aria-hidden className="size-3 shrink-0" />
         </button>
       )}
-      {view.error ? <p role="alert" className="mt-1 ps-3 text-xs text-destructive">{view.error}</p>
-        : view.notice && <p role="status" className="mt-1 ps-3 text-xs text-muted-foreground">{view.notice}</p>}
+      {view.error ? <p role="alert" className="mt-1 ps-3 text-dense text-destructive">{view.error}</p>
+        : view.notice && <p role="status" className="mt-1 ps-3 text-support text-muted-foreground">{view.notice}</p>}
     </section>
   );
 }

@@ -1272,7 +1272,7 @@ fn save_file_at(path: &Path, mut file: IndexFile, base: Base, dirty: Dirty) -> R
         None => serde_json::to_vec(&file)?,
     };
     super::write_atomic_bytes(path, &bytes, false)?;
-    backup::keep(path, &file);
+    backup::keep(path, &file, &bytes);
     #[cfg(test)]
     TEST_WRITES.with(|writes| writes.set(writes.get() + 1));
     let post_stamp = super::file_stamp(path).ok().flatten();

@@ -13,7 +13,7 @@ import { getAccount } from "@/lib/account";
 import { botChats } from "@/lib/botChats";
 import { cloudKeyOrgId, mayStartCloudSessions } from "@/lib/multiOrg";
 import { dismissErrorKey, runTerminalOpen, showError } from "@/lib/errorToasts";
-import { moveAttachments, takeAttachments } from "@/lib/attachmentHandover";
+import { discardAttachments, moveAttachments, takeAttachments } from "@/lib/attachmentHandover";
 import { activateLatestTerminal, closeSessionShells, dropSessionTerminals, dropTabTerminals, setArchivedTerminalSessions, setSelectedAgent } from "@/lib/terminal";
 import { buildPaletteIndex, type PaletteIndex } from "@/lib/commandPalette";
 import { bootTabLayouts, getTabState } from "@/lib/tabLayouts";
@@ -814,6 +814,7 @@ function moveOptimisticDrafts(optimistic: SessionEntry | undefined, realSession:
   });
   const ids = new Set(optimistic.tabs.map((tab) => tab.id));
   clearDrafts((tabId) => ids.has(tabId));
+  for (const id of ids) discardAttachments(id);
 }
 
 /** The starting session's composer text, cleared from its tabs. */
@@ -822,6 +823,7 @@ function takeOptimisticDrafts(optimistic: SessionEntry | undefined): string {
   const ids = new Set(optimistic.tabs.map((tab) => tab.id));
   const typed = optimistic.tabs.map((tab) => getDraft(tab.id).trim()).filter(Boolean).join("\n\n");
   clearDrafts((tabId) => ids.has(tabId));
+  for (const id of ids) discardAttachments(id);
   return typed;
 }
 

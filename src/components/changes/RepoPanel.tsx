@@ -184,23 +184,23 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
             { value: "history", label: "History" },
           ]}
         />
-        <div className="ml-auto flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+        <div className="ml-auto flex min-w-0 items-center gap-1 text-support text-muted-foreground">
           {status?.branch && <span className="truncate font-mono" title={status.branch}>{status.branch}</span>}
           {status && status.ahead > 0 && <span className="text-faint">↑{status.ahead}</span>}
           {status && status.behind > 0 && <span className="text-faint">↓{status.behind}</span>}
         </div>
       </div>}
       {needsRemote && source.addRemote && <AddRemote key={source.key} source={source} onDone={() => { setNeedsRemote(false); setError(null); setNotice("Remote added. Push when you’re ready."); refresh(); }} />}
-      {error && (source.cloud ? <div role="alert" className="mx-3 mb-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{error}</div> : <GitError details={error} operation={operation} />)}
+      {error && (source.cloud ? <div role="alert" className="mx-3 mb-2 rounded-md bg-destructive/10 px-2 py-1 text-dense text-destructive">{error}</div> : <GitError details={error} operation={operation} />)}
       {!error && readError != null && (
-        source.cloud ? <div role="alert" className="mx-3 mb-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{source.errorMessage(readError)} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></div> : <GitError details={source.errorMessage(readError)} onRetry={refresh} />
+        source.cloud ? <div role="alert" className="mx-3 mb-2 rounded-md bg-destructive/10 px-2 py-1 text-dense text-destructive">{source.errorMessage(readError)} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></div> : <GitError details={source.errorMessage(readError)} onRetry={refresh} />
       )}
       {!error && readError == null && statusError != null && (
-        <div role="alert" className="mx-3 mb-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">Couldn’t read the branch status. {statusError} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></div>
+        <div role="alert" className="mx-3 mb-2 rounded-md bg-destructive/10 px-2 py-1 text-dense text-destructive">Couldn’t read the branch status. {statusError} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></div>
       )}
-      {notice && <div role="status" className="mx-3 mb-2 rounded-md bg-well px-2 py-1 text-xs text-muted-foreground">{notice}</div>}
+      {notice && <div role="status" className="mx-3 mb-2 rounded-md bg-well px-2 py-1 text-support text-muted-foreground">{notice}</div>}
       {(status?.operation || !!status?.conflicted?.length) && (
-        <div role="alert" className="mx-3 mb-2 flex items-start gap-1.5 rounded-md bg-warning/10 px-2 py-1 text-xs text-foreground">
+        <div role="alert" className="mx-3 mb-2 flex items-start gap-1.5 rounded-md bg-warning/10 px-2 py-1 text-dense text-foreground">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
           <span>
             {status?.operation ? `A ${status.operation} is in progress. ` : ""}
@@ -217,10 +217,10 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
 
       {sub === "uncommitted" && (
         <>
-          {!embedded && <p className="px-3 pb-2 text-xs text-muted-foreground">Commit uncommitted changes here. Changes reviews all workspace work against your target branch.</p>}
+          {!embedded && <p className="px-3 pb-2 text-support text-muted-foreground">Commit uncommitted changes here. Changes reviews all workspace work against your target branch.</p>}
           {writable && <div className={cn("px-3 pb-2", embedded && "pt-2")}>
             {author !== undefined && (
-              <div className="mb-1 truncate px-1 text-xs text-faint" data-testid="commit-author">
+              <div className="mb-1 truncate px-1 text-support text-faint" data-testid="commit-author">
                 {author ? `Committing as ${author}` : "No Git identity on this computer: set user.name and user.email to commit."}
               </div>
             )}
@@ -240,10 +240,10 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
                 }}
                 rows={2}
                 placeholder={`Commit message (${bindingText("mod+enter")} to commit)`}
-                className="w-full resize-none bg-transparent px-1 text-xs outline-none placeholder:text-faint"
+                className="w-full resize-none bg-transparent px-1 text-dense outline-none placeholder:text-faint"
               />
               {previousMessage !== null && (
-                <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground" role="status">
+                <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-support text-muted-foreground" role="status">
                   <span>Replaced your previous commit message.</span>
                   <Button
                     type="button"
@@ -258,8 +258,8 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
                   </Button>
                 </div>
               )}
-              {source.generateCommitMessage && <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs">
-                <Checkbox className="min-w-0 shrink text-xs text-foreground" label="Write commit messages with the agent" checked={prefs.writeCommitMessagesWithAgent} onChange={(on) => setPrefs({ writeCommitMessagesWithAgent: on })}>Write commit messages with the agent</Checkbox>
+              {source.generateCommitMessage && <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-dense">
+                <Checkbox className="min-w-0 shrink text-dense text-foreground" label="Write commit messages with the agent" checked={prefs.writeCommitMessagesWithAgent} onChange={(on) => setPrefs({ writeCommitMessagesWithAgent: on })}>Write commit messages with the agent</Checkbox>
                 <span className="text-faint">Uses your own quota.</span>
                 {prefs.writeCommitMessagesWithAgent && <><select aria-label="Commit message agent" value={commitAgent} onChange={(event) => setCommitAgent(event.target.value as "claude" | "codex")} className="rounded bg-background px-1 py-0.5"><option value="claude">Claude</option><option value="codex">Codex</option></select><Button size="xs" variant="secondary" disabled={!staged.length || !!busy} onClick={generateMessage}>{busy === "generate message" ? <ProcessingMark size="icon" tone="current" decorative /> : null}Generate message</Button></>}
               </div>}
@@ -290,19 +290,19 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
                     </Button>
                   </WithTooltip>
                 )}
-                {loading && <span className="ml-auto text-xs text-faint">…</span>}
+                {loading && <span className="ml-auto text-support text-faint">…</span>}
               </div>
             </div>
           </div>}
           <div className={cn("shrink-0 overflow-y-auto scrollbar-thin", current ? "max-h-[35%] border-b border-hairline" : "flex-1")}>
             {source.stagePaths && source.unstagePaths ? <div className="space-y-2 px-2 pb-2">
               <section aria-label="Staged">
-                <div className="flex items-center justify-between px-2 py-1 text-xs"><h3 className="font-medium">Staged{staged.length > 0 && ` · ${staged.length}`}</h3><Button size="xs" variant="ghost" className={cn(!staged.length && "invisible")} disabled={!staged.length || !!busy} onClick={() => void run("unstage all", async () => { await source.unstageAll?.(); })}>Unstage all</Button></div>
+                <div className="flex items-center justify-between px-2 py-1 text-dense"><h3 className="font-medium">Staged{staged.length > 0 && ` · ${staged.length}`}</h3><Button size="xs" variant="ghost" className={cn(!staged.length && "invisible")} disabled={!staged.length || !!busy} onClick={() => void run("unstage all", async () => { await source.unstageAll?.(); })}>Unstage all</Button></div>
                 <ReviewFileList workspace={source.key} base={head ?? undefined} files={staged} selected={selectedStaged ? selected : null} onSelect={(p) => { setSelectedStaged(true); setSelected(p); }} empty="Nothing staged yet."
                   trailing={(file) => <Button size="xs" variant="ghost" disabled={!!busy} onClick={() => unstageFile(file)}>Unstage</Button>} />
               </section>
               <section aria-label="Unstaged">
-                <div className="flex items-center justify-between px-2 py-1 text-xs"><h3 className="font-medium">Not staged{unstaged.length > 0 && ` · ${unstaged.length}`}</h3><Button size="xs" variant="ghost" className={cn(!unstaged.length && "invisible")} disabled={!unstaged.length || !!busy} onClick={() => void run("stage all", () => source.stagePaths!(unstaged.flatMap(pathArgs)))}>Stage all</Button></div>
+                <div className="flex items-center justify-between px-2 py-1 text-dense"><h3 className="font-medium">Not staged{unstaged.length > 0 && ` · ${unstaged.length}`}</h3><Button size="xs" variant="ghost" className={cn(!unstaged.length && "invisible")} disabled={!unstaged.length || !!busy} onClick={() => void run("stage all", () => source.stagePaths!(unstaged.flatMap(pathArgs)))}>Stage all</Button></div>
                 <ReviewFileList workspace={source.key} base={head ?? undefined} files={unstaged} selected={!selectedStaged ? selected : null} onSelect={(p) => { setSelectedStaged(false); setSelected(p); }} empty="Working tree is clean."
                   trailing={(file) => <Button size="xs" variant="ghost" disabled={!!busy} onClick={() => stageFile(file)}>Stage</Button>} />
               </section>
@@ -336,12 +336,12 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
       {sub === "history" && (
         <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin px-1.5 py-1">
           {historyError && (
-            <div role="alert" className="mx-1.5 my-2 text-xs text-destructive">Couldn’t read the history. {historyError} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></div>
+            <div role="alert" className="mx-1.5 my-2 text-dense text-destructive">Couldn’t read the history. {historyError} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></div>
           )}
           {commits === null ? (
-            <div role="status" className="tx-late flex items-center gap-1.5 px-2 py-4 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading history…</div>
+            <div role="status" className="tx-late flex items-center gap-1.5 px-2 py-4 text-support text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading history…</div>
           ) : commits.length === 0 && !historyError ? (
-            <div className="px-2 py-4 text-xs text-muted-foreground">No commits yet.</div>
+            <div className="px-2 py-4 text-support text-muted-foreground">No commits yet.</div>
           ) : null}
           {(commits ?? []).map((c) => (
             <CommitRow key={c.sha} source={source} commit={c} onReview={onReviewCommit} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} open={openCommit === c.sha} onToggle={() => setOpenCommit((o) => (o === c.sha ? null : c.sha))} />
@@ -388,18 +388,18 @@ function CommitRow({ source, commit, open, onToggle, onReview, reviewTabId, onSe
       >
         <ChevronRight className={cn("mt-0.5 size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xs">{commit.subject}</div>
-          <div className="truncate text-xs text-faint">
+          <div className="truncate text-dense">{commit.subject}</div>
+          <div className="truncate text-support text-faint">
             <span className="font-mono">{commit.shortSha}</span> · {commit.author} · {relativeTime(commit.date)}
           </div>
         </div>
       </button>
       {open && (
         <div className="ml-3 border-l border-hairline">
-          {commit.body && <div className="px-3 py-1 text-xs text-muted-foreground whitespace-pre-wrap select-text">{commit.body}</div>}
+          {commit.body && <div className="px-3 py-1 text-support text-muted-foreground whitespace-pre-wrap select-text">{commit.body}</div>}
           {onReview && <Button size="xs" variant="ghost" onClick={() => onReview(commit.sha)}>Review this commit</Button>}
           <ReviewFileList workspace={source.key} base={base ?? undefined} files={files} selected={selected} onSelect={setSelected} empty="No files." />
-          {error && <p role="alert" className="p-2 text-xs text-destructive">Couldn’t read this commit. {error} <Button size="xs" variant="outline" onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Retry</Button></p>}
+          {error && <p role="alert" className="p-2 text-dense text-destructive">Couldn’t read this commit. {error} <Button size="xs" variant="outline" onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Retry</Button></p>}
           {current && base && <div className="h-96 border-t border-hairline">
             <FileDiff source={source} path={current.path} oldPath={current.oldPath} base={base} head={commit.tree} imageLabel={`${current.path}@${commit.shortSha}`} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} />
           </div>}

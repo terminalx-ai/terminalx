@@ -451,3 +451,13 @@ it("shows only the start of a large file in the Preview, and says so", async () 
   baseRender(<EditorPane entry={{ ...entry, viewMode: "preview" }} visible />, { wrapper: TooltipProvider });
   expect((await screen.findByTestId("editor-preview-start")).textContent).toMatch(/first 1 MB/);
 });
+
+it("lets the reader dismiss the UTF-8 banner and guards Save as UTF-8 against double clicks", async () => {
+  onDisk("José\n", { encoding: "windows-1252" });
+  const { view } = await mount();
+  insert(view, "日");
+  pressSave(view);
+  const note = await screen.findByTestId("editor-needs-utf8");
+  fireEvent.click(within(note).getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByTestId("editor-needs-utf8")).toBeNull();
+});

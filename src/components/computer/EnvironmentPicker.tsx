@@ -78,8 +78,8 @@ export function EnvironmentPicker({ entries, value, onChange, capability, disabl
 }) {
   const key = value ? computerKey(value) : "";
   const missing = !!value && !entries.some((entry) => computerKey(entry.target) === key);
-  return <label className="block space-y-1 text-xs"><span className="text-muted-foreground">Environment</span>
-    <select className="tx-field h-8 w-full rounded-[10px] bg-background px-2.5 text-sm text-foreground outline-none disabled:opacity-60" value={key} disabled={disabled} onChange={(event) => onChange(entries.find((entry) => computerKey(entry.target) === event.target.value)?.target ?? null)}>
+  return <label className="block space-y-1 text-body"><span className="text-muted-foreground">Environment</span>
+    <select className="tx-field h-8 w-full rounded-lg bg-background px-2.5 text-body text-foreground outline-none disabled:opacity-60" value={key} disabled={disabled} onChange={(event) => onChange(entries.find((entry) => computerKey(entry.target) === event.target.value)?.target ?? null)}>
       <option value="">Choose where it runs</option>
       {missing ? <option value={key}>The one you chose is gone. Choose again</option> : null}
       {entries.map((entry) => <option key={computerKey(entry.target)} value={computerKey(entry.target)} disabled={!!capability && !entry.capabilities.includes(capability)}>

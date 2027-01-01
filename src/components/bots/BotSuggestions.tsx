@@ -31,8 +31,8 @@ export function BotHomeAside({ bot }: { bot: Bot }) {
 function Heading({ children, detail }: { children: React.ReactNode; detail?: string }) {
   return (
     <div className="flex h-6 min-w-0 items-baseline justify-between gap-2">
-      <h2 className="shrink-0 ps-2 text-xs font-medium text-muted-foreground">{children}</h2>
-      {detail && <span className="min-w-0 truncate text-xs text-faint" title={detail}>{detail}</span>}
+      <h2 className="shrink-0 ps-2 text-body font-medium text-muted-foreground">{children}</h2>
+      {detail && <span className="min-w-0 truncate text-support text-faint" title={detail}>{detail}</span>}
     </div>
   );
 }
@@ -53,13 +53,13 @@ function UpNext({ bot }: { bot: Bot }) {
     <section aria-label="Up next" className="flex min-w-0 flex-col gap-2" data-testid="bot-up-next">
       <Heading>Up next</Heading>
       {bot.paused ? (
-        <p className="text-xs text-faint">Paused: no duty runs until {bot.name} is resumed.</p>
+        <p className="text-support text-faint">Paused: no duty runs until {bot.name} is resumed.</p>
       ) : next.length === 0 ? (
-        <p className="text-xs text-faint">{automations.loaded ? "No duty is switched on." : "Reading its duties…"}</p>
+        <p className="text-support text-faint">{automations.loaded ? "No duty is switched on." : "Reading its duties…"}</p>
       ) : (
         <ul className="flex flex-col gap-1.5">
           {next.map(({ duty, at }) => (
-            <li key={duty.id} className="flex min-w-0 items-center gap-2 text-xs" data-testid="bot-up-next-row">
+            <li key={duty.id} className="flex min-w-0 items-center gap-2 text-body" data-testid="bot-up-next-row">
               <DutyIcon duty={duty} />
               <span className="min-w-0 flex-1 truncate text-foreground" title={duty.name}>{duty.name}</span>
               <span className="shrink-0 tabular-nums text-faint" title={at ?? undefined}>{at ? nextLabel(at) : "on event"}</span>
@@ -94,14 +94,14 @@ export function Suggestions({ bot, compact = false }: { bot: Bot; compact?: bool
       {error && !view && <MachineHostError error={`Couldn't read ${bot.name}'s suggestions: ${error}`} onRestarted={reload} />}
       {view && <LookStatus bot={bot} look={look} onChanged={reload} />}
       {view && view.unreadable > 0 && (
-        <p className="text-xs text-warning">{view.unreadable === 1 ? "1 suggestion was" : `${view.unreadable} suggestions were`} saved by a newer TerminalX and can't be shown here.</p>
+        <p className="text-body text-warning">{view.unreadable === 1 ? "1 suggestion was" : `${view.unreadable} suggestions were`} saved by a newer TerminalX and can't be shown here.</p>
       )}
       {open.length > 0 && (
         <ul className="flex flex-col" aria-label={`${bot.name}'s suggestions`}>
           {open.map((suggestion) => <SuggestionRow key={suggestion.number} bot={bot} suggestion={suggestion} onChanged={reload} />)}
         </ul>
       )}
-      {view && open.length === 0 && <p className="px-2 text-xs text-faint">None waiting.</p>}
+      {view && open.length === 0 && <p className="px-2 text-support text-faint">None waiting.</p>}
     </section>
   );
 }
@@ -122,7 +122,7 @@ function LookStatus({ bot, look, onChanged }: { bot: Bot; look: BuiltinStatus | 
     dutiesApi.switch(bot.id, look.dutyId, true).then(onChanged, (cause) => setError(errorMessage(cause))).finally(() => setBusy(false));
   };
   return (
-    <div className="flex min-w-0 flex-col gap-1 px-2 text-xs text-muted-foreground" data-testid="bot-look-status">
+    <div className="flex min-w-0 flex-col gap-1 px-2 text-support text-muted-foreground" data-testid="bot-look-status">
       <p className="min-w-0 break-words">
         {look?.running && <WorkingIndicator decorative className="mr-1 inline size-3 align-[-2px] text-info" />}
         {line}
@@ -162,8 +162,8 @@ function SuggestionRow({ bot, suggestion, onChanged }: { bot: Bot; suggestion: B
   };
   return (
     <li className="flex min-w-0 flex-col gap-1.5 px-2 py-2" data-testid="bot-suggestion" data-number={suggestion.number}>
-      <span className="block break-words text-sm text-foreground">{suggestion.title}</span>
-      <span className="block break-words text-xs text-muted-foreground">{suggestion.why}</span>
+      <span className="block break-words text-body text-foreground">{suggestion.title}</span>
+      <span className="block break-words text-support text-muted-foreground">{suggestion.why}</span>
       <div className="flex items-center gap-1">
         <Button size="xs" variant="secondary" disabled={!!busy || !!bot.paused} title={bot.paused ? `${bot.name} is paused` : `Make it an item and tell ${bot.name} to start`} onClick={() => act("start")} data-testid="bot-suggestion-start">
           {busy === "start" ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Start

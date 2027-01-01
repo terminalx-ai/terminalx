@@ -11,7 +11,7 @@ import { useAutomationFence } from "./CloudAutomationScope";
 
 export function WebhookPayloadHint() {
   return (
-    <p className="text-xs text-muted-foreground">
+    <p className="text-support text-muted-foreground">
       Fields in the JSON body are available in the prompt as{" "}
       <code className="tx-quiet rounded px-1 py-0.5 font-mono text-foreground">{"{{payload.*}}"}</code>.
     </p>
@@ -34,16 +34,16 @@ function WebhookCopyButton({ label, value }: { label: string; value: string }) {
         {status === "Copied" ? <Check className="text-add" /> : <Copy />}
         {label}
       </Button>
-      <span role="status" className="text-xs text-muted-foreground">{status}</span>
+      <span role="status" className="text-support text-muted-foreground">{status}</span>
     </div>
   );
 }
 
 function WebhookSecret({ secret }: { secret: string }) {
   return (
-    <div className="flex flex-col gap-2 text-xs">
+    <div className="flex flex-col gap-2 text-body">
       <p className="text-muted-foreground">Copy this secret now. It is only shown here once.</p>
-      <code className="tx-quiet min-w-0 break-all rounded-xl px-3 py-2.5 font-mono text-xs text-foreground select-text">
+      <code className="tx-quiet min-w-0 break-all rounded-xl px-3 py-2.5 font-mono text-code text-foreground select-text">
         {secret}
       </code>
       <WebhookCopyButton label="Copy secret" value={secret} />
@@ -61,8 +61,8 @@ export function WebhookSecretDialog({ secret, onClose }: { secret: string; onClo
         data-testid="webhook-secret"
               >
         <DialogHeader>
-          <DialogTitle className="pe-8 text-base font-semibold">Webhook secret</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">Set TERMINALX_WEBHOOK_SECRET in the tools that call this automation.</DialogDescription>
+          <DialogTitle className="pe-8 text-heading font-semibold">Webhook secret</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">Set TERMINALX_WEBHOOK_SECRET in the tools that call this automation.</DialogDescription>
         </DialogHeader>
         <WebhookSecret secret={secret} />
         <DialogFooter>
@@ -120,7 +120,7 @@ export function WebhookDetails({ trigger, orgId, scheduleId, disabled, onRotated
 
   return (
     <section
-      className="flex min-w-0 flex-col gap-2 text-xs"
+      className="flex min-w-0 flex-col gap-2 text-body"
       aria-label="Webhook details"
       data-testid="webhook-details"
     >
@@ -128,9 +128,9 @@ export function WebhookDetails({ trigger, orgId, scheduleId, disabled, onRotated
         {rotated ? (
           <StateWord tone="done">New secret · just now</StateWord>
         ) : secretUpdatedAt ? (
-          <span className="text-xs text-muted-foreground">Secret updated {whenText(secretUpdatedAt)}</span>
+          <span className="text-support text-muted-foreground">Secret updated {whenText(secretUpdatedAt)}</span>
         ) : (
-          <span className="text-xs font-medium text-muted-foreground">Webhook endpoint</span>
+          <span className="text-body font-medium text-muted-foreground">Webhook endpoint</span>
         )}
         <Button
           type="button"
@@ -143,14 +143,14 @@ export function WebhookDetails({ trigger, orgId, scheduleId, disabled, onRotated
         </Button>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <code className="min-w-0 flex-1 break-all rounded-md bg-(--control) px-2.5 py-1.5 font-mono text-xs text-foreground select-text">
+        <code className="min-w-0 flex-1 break-all rounded-md bg-(--control) px-2.5 py-1.5 font-mono text-code text-foreground select-text">
           {url}
         </code>
         <WebhookCopyButton label="Copy URL" value={url} />
       </div>
-      {rotated && <p className="text-xs text-muted-foreground">The old secret now returns 401.</p>}
+      {rotated && <p className="text-support text-muted-foreground">The old secret now returns 401.</p>}
       {secret && <WebhookSecretDialog secret={secret} onClose={() => setSecret(null)} />}
-      <pre className="min-w-0 break-all whitespace-pre-wrap rounded-md bg-(--control) px-2.5 py-2 font-mono text-xs text-foreground select-text">
+      <pre className="min-w-0 break-all whitespace-pre-wrap rounded-md bg-(--control) px-2.5 py-2 font-mono text-code text-foreground select-text">
         {curl}
       </pre>
       <WebhookPayloadHint />
@@ -160,13 +160,13 @@ export function WebhookDetails({ trigger, orgId, scheduleId, disabled, onRotated
           data-testid="webhook-rotate-confirm"
                   >
           <DialogHeader>
-            <DialogTitle className="pe-8 text-base font-semibold">Rotate the webhook secret?</DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
+            <DialogTitle className="pe-8 text-heading font-semibold">Rotate the webhook secret?</DialogTitle>
+            <DialogDescription className="text-support text-muted-foreground">
               The old secret stops working immediately and requests using it return 401. Update the tools that call this automation with the new secret. The URL stays the same.
             </DialogDescription>
           </DialogHeader>
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-body text-destructive">
               {error}
             </p>
           )}

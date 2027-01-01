@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text } from "react-native";
 import { answerCloudBot, cloudBotQuestions, type BotsClient, type CloudBotQuestion } from "../cloud/bots";
@@ -66,5 +67,5 @@ export function CloudBotQuestions({ client, live }: { client: BotsClient; live: 
 const styles = StyleSheet.create({
   list: { maxHeight: 320, flexGrow: 0 },
   content: { paddingHorizontal: 16, paddingVertical: 8, gap: 10 },
-  note: { fontSize: 13 },
+  note: { ...typography.support },
 });

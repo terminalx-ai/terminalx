@@ -65,7 +65,7 @@ export function reportUrl(failed: LocalRuntimeStartFailed): string {
 function LogFooter({ path }: { path: string }) {
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return (
-    <div className="mt-5 flex min-w-0 items-center gap-x-1.5 whitespace-nowrap border-t border-hairline pt-3 text-xs text-faint">
+    <div className="mt-5 flex min-w-0 items-center gap-x-1.5 whitespace-nowrap border-t border-hairline pt-3 text-support text-faint">
       <ScrollText className="size-3 shrink-0" aria-hidden />
       <span className="flex min-w-0 font-mono select-text" title={path} data-testid="runtime-log-path">
         <span className="min-w-0 truncate">{path.slice(0, Math.max(cut, 0))}</span>
@@ -117,7 +117,7 @@ export function RuntimeStartFailedDialog({ failed }: { failed: LocalRuntimeStart
             The process that runs Claude Code and Codex in their terminals stopped while starting, so no session can run. Your sessions, worktrees and drafts are safe on disk.
           </DialogDescription>
         </DialogHeader>
-        <div aria-label="What failed" role="group" className="space-y-1 rounded-lg bg-well px-3 py-2.5 font-mono text-xs select-text">
+        <div aria-label="What failed" role="group" className="space-y-1 rounded-lg bg-well px-3 py-2.5 font-mono text-code select-text">
           <div className="text-destructive">{endedLine(failed)}</div>
           {failed.error && (
             <div
@@ -129,8 +129,8 @@ export function RuntimeStartFailedDialog({ failed }: { failed: LocalRuntimeStart
           )}
           <div className="text-faint">{contextLine(failed)}</div>
         </div>
-        <p className="mt-3 text-xs text-muted-foreground">Restarting fixes this most of the time. If it comes back, send a report with the logs so we can look.</p>
-        {problem && <p role="alert" className="mt-3 text-xs text-destructive">{problem}</p>}
+        <p className="mt-3 text-support text-muted-foreground">Restarting fixes this most of the time. If it comes back, send a report with the logs so we can look.</p>
+        {problem && <p role="alert" className="mt-3 text-body text-destructive">{problem}</p>}
         <DialogFooter>
           <Button variant="ghost" className="me-auto" disabled={busy !== null} onClick={() => void leave("quit")}>
             {busy === "quit" ? "Quitting…" : "Quit"}

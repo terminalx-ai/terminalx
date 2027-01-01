@@ -375,11 +375,11 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
             key={destination.id}
             variant="ghost"
             className={cn(
-              "w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
+              "w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-body font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
               destination.primary
-                ? cn("h-8 rounded-[9px] border-transparent font-medium text-foreground hover:bg-surface-hover", pressed && "bg-selected")
+                ? cn("h-8 rounded-md border-transparent font-medium text-foreground hover:bg-surface-hover", pressed && "bg-selected")
                 : cn(
-                    "h-8 rounded-[9px] border-transparent",
+                    "h-8 rounded-md border-transparent",
                     pressed
                       ? "bg-selected font-medium text-foreground"
                       : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -405,7 +405,7 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                     aria-hidden
                     data-testid={destination.id === "portfolio" ? "portfolio-nav-pill" : undefined}
                     className={cn(
-                      "min-w-4 px-1 text-end text-xs tabular-nums",
+                      "min-w-4 px-1 text-end text-support tabular-nums",
                       destination.badgeTone === "error"
                         ? "text-destructive"
                         : destination.badgeTone === "warning"
@@ -420,7 +420,7 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                     aria-hidden
                     data-testid={destination.id === "cloud" ? "cloud-vms-running-count" : undefined}
                     className={cn(
-                      "min-w-4 px-1 text-end text-xs tabular-nums",
+                      "min-w-4 px-1 text-end text-support tabular-nums",
                       destination.dot?.tone === "warning" ? "text-warning" : destination.dot?.tone === "add" ? "text-muted-foreground" : "text-info",
                     )}
                   >
@@ -550,7 +550,7 @@ export function ProjectAppearance({ project }: { project: Project }) {
           }
           e.stopPropagation();
         }}
-        className="mb-2.5 h-8 w-full rounded-md bg-well px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
+        className="mb-2.5 h-8 w-full rounded-md bg-well px-2 text-body outline-none focus:ring-2 focus:ring-ring/40"
         aria-label="Project name"
       />
       <ProjectIconPicker project={project} />

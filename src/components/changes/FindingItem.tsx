@@ -59,20 +59,20 @@ export function FindingItem({ finding, idPrefix, sent, sending, onFix, onReset, 
     <article data-testid={`${idPrefix}-finding-${finding.id}`} data-severity={finding.severity} className={cn("min-w-0", className)}>
       <div className="flex min-w-0 items-baseline justify-between gap-3">
         <StateWord tone={severity.tone} className="shrink-0">{severity.label}</StateWord>
-        <span className="flex min-w-0 gap-1.5 text-xs text-faint" title={sure}>
+        <span className="flex min-w-0 gap-1.5 text-support text-faint" title={sure}>
           {idPrefix === "inline" && <><span className="shrink-0 tabular-nums">{formatFindingLineSpan(finding)}</span><span aria-hidden>·</span></>}
           <span className="shrink-0">{CATEGORY_LABEL[finding.category]}</span>
           <span aria-hidden>·</span>
           <span data-testid={`${idPrefix}-harness-${finding.id}`} className="truncate">{formatHarnessLabel(finding)}</span>
         </span>
       </div>
-      <h3 className="mt-1 text-sm font-medium break-words text-foreground">{finding.title}</h3>
+      <h3 className="mt-1 text-body font-medium break-words text-foreground">{finding.title}</h3>
       {onInspect ? (
         <button type="button" data-testid={`${idPrefix}-inspect-${finding.id}`} title={`Show ${place} in the diff`} onClick={onInspect}
-          className="block max-w-full truncate rounded font-mono text-xs text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">{place}</button>
-      ) : idPrefix !== "inline" && <p className="truncate font-mono text-xs text-muted-foreground" title={place}>{place}</p>}
-      <p className="mt-1.5 text-xs leading-relaxed break-words text-secondary-foreground">{finding.explanation}</p>
-      {finding.suggestedFix && <p className="mt-1.5 border-s border-hairline-strong ps-3 text-xs leading-relaxed break-words text-muted-foreground"><span className="sr-only">Suggested fix: </span>{finding.suggestedFix}</p>}
+          className="block max-w-full truncate rounded font-mono text-dense text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">{place}</button>
+      ) : idPrefix !== "inline" && <p className="truncate font-mono text-dense text-muted-foreground" title={place}>{place}</p>}
+      <p className="mt-1.5 text-dense leading-relaxed break-words text-secondary-foreground">{finding.explanation}</p>
+      {finding.suggestedFix && <p className="mt-1.5 border-s border-hairline-strong ps-3 text-support leading-relaxed break-words text-muted-foreground"><span className="sr-only">Suggested fix: </span>{finding.suggestedFix}</p>}
       <div className="mt-2 flex min-h-6.5 flex-wrap items-center gap-1">
         {sent ? (
           <span role="status" data-testid={`${idPrefix}-dispatched-${finding.id}`} className="tx-unfold flex items-center gap-1 pe-1">

@@ -160,7 +160,7 @@ export function RepoSetupView({ path }: { path: string }) {
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                 <StateWord tone={check.tone}>{check.status}</StateWord>
-                {check.note && <span className="text-xs text-muted-foreground">· {check.note}</span>}
+                {check.note && <span className="text-support text-muted-foreground">· {check.note}</span>}
               </div>
               <Button variant="secondary" size="xs" onClick={() => openSecretDialog(check)}>
                 Add secret
@@ -174,7 +174,7 @@ export function RepoSetupView({ path }: { path: string }) {
         label: check.label,
         value: (
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <span className={cn(isCodeCheckDetail(check) ? "font-mono text-xs text-foreground" : "text-sm text-foreground")}>
+            <span className={cn(isCodeCheckDetail(check) ? "font-mono text-code text-foreground" : "text-code text-foreground")}>
               {check.detail}
             </span>
             <StateWord tone={check.tone}>{check.status}</StateWord>
@@ -201,8 +201,8 @@ export function RepoSetupView({ path }: { path: string }) {
                 {
                   label: "Repository",
                   value: report.github.repo
-                    ? <span className="font-mono text-xs text-foreground">{report.github.repo}</span>
-                    : <span className="text-sm text-muted-foreground">No GitHub remote detected</span>,
+                    ? <span className="font-mono text-code text-foreground">{report.github.repo}</span>
+                    : <span className="text-body text-muted-foreground">No GitHub remote detected</span>,
                 },
                 {
                   label: "GitHub CLI",
@@ -239,8 +239,8 @@ export function RepoSetupView({ path }: { path: string }) {
                 {
                   label: "Connected",
                   value: report.workSource.sources.length > 0
-                    ? <span className="text-sm text-foreground">{report.workSource.sources.join(" · ")}</span>
-                    : <span className="text-sm text-muted-foreground">No issue tracker or channel connected yet</span>,
+                    ? <span className="text-body text-foreground">{report.workSource.sources.join(" · ")}</span>
+                    : <span className="text-body text-muted-foreground">No issue tracker or channel connected yet</span>,
                 },
               ]}
             />
@@ -362,8 +362,8 @@ export function RepoSetupView({ path }: { path: string }) {
         <DialogContent width="max-w-md">
           <DialogTitle>Add {secretTarget?.label ?? "secret"}</DialogTitle>
           <DialogDescription>
-            Saved to <span className="font-mono text-xs">.env.local</span> in this repository for{" "}
-            <span className="font-mono text-xs">{secretTarget?.envKey}</span>. TerminalX never prints this value back.
+            Saved to <span className="font-mono text-code">.env.local</span> in this repository for{" "}
+            <span className="font-mono text-code">{secretTarget?.envKey}</span>. TerminalX never prints this value back.
           </DialogDescription>
           <form
             className="mt-4 flex flex-col gap-3"
@@ -373,7 +373,7 @@ export function RepoSetupView({ path }: { path: string }) {
             }}
           >
             <div className="flex flex-col gap-1.5">
-              <label htmlFor={secretInputId} className="text-xs font-medium text-foreground">
+              <label htmlFor={secretInputId} className="text-body font-medium text-foreground">
                 Test key value
               </label>
               <input
@@ -383,10 +383,10 @@ export function RepoSetupView({ path }: { path: string }) {
                 value={secretValue}
                 onChange={(event) => setSecretValue(event.target.value)}
                 placeholder={secretTarget?.envKey ?? "Value"}
-                className="tx-field h-8 w-full rounded-[10px] bg-transparent px-3 font-mono text-xs text-foreground outline-none placeholder:text-faint"
+                className="tx-field h-8 w-full rounded-lg bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint"
               />
             </div>
-            {secretError && <p role="alert" className="text-xs text-destructive">{secretError}</p>}
+            {secretError && <p role="alert" className="text-body text-destructive">{secretError}</p>}
             <div className="flex justify-end gap-2 pt-1">
               <Button variant="ghost" onClick={() => setSecretTarget(null)}>Cancel</Button>
               <Button type="submit" variant="secondary" busy={secretSaving} disabled={secretSaving}>
@@ -403,7 +403,7 @@ export function RepoSetupView({ path }: { path: string }) {
 function DiffPreview({ diff, label }: { diff: string; label: string }) {
   const lines = diff.replace(/\n$/, "").split("\n");
   return (
-    <pre aria-label={label} className="tx-quiet overflow-x-auto rounded-lg p-3 font-mono text-xs leading-5">
+    <pre aria-label={label} className="tx-quiet overflow-x-auto rounded-lg p-3 font-mono text-code leading-5">
       {lines.map((line, index) => (
         <div key={index} className={DIFF_LINE_CLASS[classifyDiffLine(line)]}>
           {line || " "}

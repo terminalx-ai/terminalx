@@ -355,7 +355,7 @@ export function WorkspaceTabStrip({
                       aria-selected={isActive}
                       aria-controls={tabPanelId(tab)}
                       aria-label={label}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md pl-3 pr-1 text-xs outline-none"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md pl-3 pr-1 text-body outline-none"
                     >
                       <TabStatusMark status={status}>
                         <TabIcon tab={tab} />
@@ -389,7 +389,7 @@ export function WorkspaceTabStrip({
                           startRename(tab.key);
                         }}
                         className={cn(
-                          "flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+                          "flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                           tab.pinned ? "justify-center px-0" : "pl-3 pr-2.5",
                         )}
                       >
@@ -486,7 +486,7 @@ function AllTabsMenu({ row, active, describe }: { row: TabRow; active: string | 
               <TabIcon tab={tab} className="mt-0.5 size-4 shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className="block break-words">{label}</span>
-                <span className="block text-2xs text-faint">{state ? `${kind} · ${state}` : kind}</span>
+                <span className="block text-support text-faint">{state ? `${kind} · ${state}` : kind}</span>
               </span>
               {pinwheel && status ? <StatusPinwheel state={pinwheel} label={TAB_STATUS_LABEL[status]} className="mt-0.5" /> : null}
             </DropdownMenuItem>

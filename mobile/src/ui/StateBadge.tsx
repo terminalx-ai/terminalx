@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { StyleSheet, Text, View } from "react-native";
 import type { CloudProvider } from "@mobile/cloud/api";
 import { useTheme } from "./theme";
@@ -71,5 +72,5 @@ const styles = StyleSheet.create({
   // As tall as its words: a fixed 22 cut "Not connected" in half at the accessibility sizes (PRO-563).
   pill: { maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 },
   dot: { width: 6, height: 6, borderRadius: 3 },
-  text: { flexShrink: 1, fontSize: 13, fontWeight: "500" },
+  text: { flexShrink: 1, ...typography.dense, fontWeight: "500" },
 });

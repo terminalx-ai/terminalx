@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -627,7 +628,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   title: { fontSize: 17, fontWeight: "600", letterSpacing: -0.3 },
-  subtitle: { fontSize: 13, marginTop: 2 },
+  subtitle: { ...typography.support, marginTop: 2 },
   iconButton: {
     width: 34,
     height: 34,
@@ -645,8 +646,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 2,
   },
-  sectionTitle: { fontSize: 15, fontWeight: "600" },
-  sectionCount: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  sectionTitle: { ...typography.body, fontWeight: "600" },
+  sectionCount: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   groupCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -667,11 +668,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  actionName: { fontSize: 15, fontWeight: "600" },
+  actionName: { ...typography.body, fontWeight: "600" },
   runningRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 },
   dot: { width: 6, height: 6, borderRadius: 3 },
-  commandPreview: { fontFamily: MONO, fontSize: 12, marginTop: 2 },
-  metaText: { fontSize: 13, lineHeight: 18 },
+  commandPreview: { fontFamily: MONO, ...typography.code, marginTop: 2 },
+  metaText: { ...typography.support },
   actionButton: {
     minHeight: 34,
     paddingHorizontal: 11,
@@ -681,7 +682,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 5,
   },
-  actionButtonText: { fontSize: 13, fontWeight: "600" },
+  actionButtonText: { ...typography.body, fontWeight: "600" },
   setupCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -696,11 +697,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   setupTitleRow: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 },
-  setupScriptName: { fontFamily: MONO, fontSize: 13, fontWeight: "600", flex: 1 },
+  setupScriptName: { fontFamily: MONO, ...typography.code, fontWeight: "600", flex: 1 },
   setupBadge: {  },
-  setupBadgeText: { fontSize: 12, fontWeight: "600", color: "#ffffff", fontVariant: ["tabular-nums"] },
+  setupBadgeText: { ...typography.support, fontWeight: "600", color: "#ffffff", fontVariant: ["tabular-nums"] },
   terminalBox: { padding: 12, gap: 4 },
-  terminalText: { fontFamily: MONO, fontSize: 12, lineHeight: 18, color: "#e6e6eb" },
+  terminalText: { fontFamily: MONO, ...typography.code, color: "#e6e6eb" },
   setupActions: {
     padding: 12,
     flexDirection: "row",
@@ -720,5 +721,5 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   setupPrimaryBtn: { minWidth: 150 },
-  setupBtnText: { fontSize: 15, fontWeight: "600" },
+  setupBtnText: { ...typography.body, fontWeight: "600" },
 });

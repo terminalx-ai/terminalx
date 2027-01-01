@@ -1,5 +1,6 @@
 import { api } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
+import { thisComputer } from "@/lib/platform";
 
 /**
  * Says once what became of a damaged session list: its last good copy was put
@@ -17,7 +18,7 @@ export async function showSessionListNotice(): Promise<void> {
       title: "Your session list was restored", key: "session-list", tone: "warning",
     });
   } else {
-    showError("There was no good copy to put back, so the list starts empty. What was said in your sessions is still on this computer", kept, {
+    showError(`There was no good copy to put back, so the list starts empty. What was said in your sessions is still on ${thisComputer}`, kept, {
       title: "Your session list was damaged", key: "session-list", tone: "warning",
     });
   }

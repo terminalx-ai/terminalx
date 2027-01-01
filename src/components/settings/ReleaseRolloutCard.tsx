@@ -192,7 +192,7 @@ export function ReleaseRolloutCard({
       aria-label="Release rollout and update safety"
       data-testid="release-rollout-card"
       className={cn(
-        "tx-quiet flex flex-col gap-3.5 rounded-xl p-4 text-xs text-foreground",
+        "tx-quiet flex flex-col gap-3.5 rounded-xl p-4 text-body text-foreground",
         className,
       )}
     >
@@ -200,20 +200,20 @@ export function ReleaseRolloutCard({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-medium tracking-[-0.01em] text-foreground">
+            <h3 className="text-body font-medium tracking-[-0.01em] text-foreground">
               Release rollout and safety
             </h3>
             <span
               data-testid="release-current-version"
               className={cn(
-                "tx-status-pill text-xs tabular-nums",
+                "tx-status-pill text-support tabular-nums",
                 currentChannel === "beta" ? "tx-pill-working" : "tx-pill-neutral",
               )}
             >
               v{normalizedCurrent} · {currentChannel === "beta" ? "Beta" : "Stable"}
             </span>
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+          <p className="mt-1 text-support leading-relaxed text-muted-foreground">
             A new version is offered to everyone on your channel at once.
           </p>
         </div>
@@ -245,8 +245,8 @@ export function ReleaseRolloutCard({
                 variant={showChannelSwitch ? "outline" : "ghost"}
                 className={
                   showChannelSwitch
-                    ? "rounded-[9px] border-border-control bg-background/75 hover:bg-surface-hover"
-                    : "h-7 rounded-[9px] px-2.5 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                    ? "rounded-md border-border-control bg-background/75 hover:bg-surface-hover"
+                    : "h-7 rounded-md px-2.5 text-body text-muted-foreground hover:bg-surface-hover hover:text-foreground"
                 }
                 onClick={onCheckRollout}
               >
@@ -263,7 +263,7 @@ export function ReleaseRolloutCard({
         <div
           role="alert"
           data-testid="downgrade-warning-banner"
-          className="flex flex-col gap-2.5 rounded-control bg-pill-error-bg p-3 text-xs"
+          className="flex flex-col gap-2.5 rounded-control bg-pill-error-bg p-3 text-body"
         >
           <div className="flex items-start gap-2.5">
             <TriangleAlert className="mt-0.5 size-4 shrink-0 text-pill-error-fg" />
@@ -285,7 +285,7 @@ export function ReleaseRolloutCard({
             >
               Keep {currentChannel === "beta" ? "Beta" : "Stable"}
             </Button>
-            <Button size="sm" variant="destructive" className="rounded-[9px]" onClick={confirmDowngrade}>
+            <Button size="sm" variant="destructive" className="rounded-md" onClick={confirmDowngrade}>
               Switch anyway
             </Button>
           </div>
@@ -316,7 +316,7 @@ export function ReleaseRolloutCard({
             <div
               role="alert"
               data-testid="org-freeze-notice"
-              className="flex items-start gap-2 text-xs leading-relaxed text-pill-error-fg"
+              className="flex items-start gap-2 text-body leading-relaxed text-pill-error-fg"
             >
               <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
               <span>{activeFreezeBadge.detail}</span>
@@ -354,7 +354,7 @@ export function ReleaseRolloutCard({
                   Place {canary.bucket} of 10,000
                 </Chip>
               </div>
-              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{canary.reason}</p>
+              <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">{canary.reason}</p>
             </div>
           </div>
         </div>
@@ -374,7 +374,7 @@ export function ReleaseRolloutCard({
                 <span>Update asked for by another device</span>
                 <RemotePhaseChip phase={remoteUpdate} />
               </div>
-              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
                 {describeRemoteUpdatePhase(remoteUpdate)}
               </p>
             </div>
@@ -397,7 +397,7 @@ export function ReleaseRolloutCard({
       {watchdog && (
         <div
           data-testid="watchdog-status-row"
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5 text-support text-muted-foreground"
         >
           <div className="flex items-center gap-2">
             <Activity
@@ -430,25 +430,25 @@ function RemotePhaseChip({ phase }: { phase: AskedUpdate }) {
   switch (phase.phase) {
     case "prepared":
       return (
-        <span className="tx-status-pill tx-pill-working text-xs">
+        <span className="tx-status-pill tx-pill-working text-body">
           Downloaded and checked
         </span>
       );
     case "draining":
       return (
-        <span className="tx-status-pill tx-pill-waiting text-xs">
+        <span className="tx-status-pill tx-pill-waiting text-body">
           Waiting for {phase.activeTurns} turn{phase.activeTurns === 1 ? "" : "s"}
         </span>
       );
     case "readyToApply":
       return (
-        <span className="tx-status-pill tx-pill-success text-xs">
+        <span className="tx-status-pill tx-pill-success text-body">
           Ready to install
         </span>
       );
     case "rejected":
       return (
-        <span className="tx-status-pill tx-pill-error text-xs">
+        <span className="tx-status-pill tx-pill-error text-body">
           Rejected
         </span>
       );

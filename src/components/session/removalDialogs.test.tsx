@@ -529,5 +529,7 @@ it("names the unsaved files of the sessions in the workspace before it is remove
   render(<WorkspaceRemoveDialog />);
   openDelete();
   expect(await screen.findByText("notes.md has unsaved changes. They are lost unless you save first.")).toBeTruthy();
+  expect(screen.getByText("Clean and merged, but unsaved changes in open files would be lost.")).toBeTruthy();
+  expect(screen.queryByText("Clean and merged: safe to remove.")).toBeNull();
   act(() => setEditorDirty(file.id, false));
 });

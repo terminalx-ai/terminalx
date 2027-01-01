@@ -410,4 +410,40 @@ describe("Durable mobile pending-sends outbox", () => {
     await savePendingSends(key, stored);
     expect((await loadPendingSends(key))[0]?.problem).toBe("attachments");
   });
+
+  it("matches at most one pending send per user_message event and does not storm RPCs while streaming after a refusal", async () => {
+    const now = Date.now();
+    const img = { mediaType: "image/png", data: "abc", name: "a.png" };
+    const first: PendingQueuedSend = { id: "img-1", text: "", inputs: [img], createdAt: now, afterSeq: 5 };
+    const second: PendingQueuedSend = { id: "img-2", text: "", inputs: [img], createdAt: now, afterSeq: 5 };
+    const arrived = {
+      seq: 6,
+      ts: new Date(now).toISOString(),
+      payload: { type: "user_message", text: "", images: [{ url: "x", name: "a.png" }] },
+    } as unknown as AgentEvent;
+    expect(reconcilePendingSends([first, second], [arrived]).map((item) => item.id)).toEqual(["img-2"]);
+
+    // A refused send must not re-fire delivered/resend on every streaming assistant event.
+    const resend = vi.fn(async () => ({ sent: false as const, message: "Rate limited" }));
+    let api!: ReturnType<typeof usePendingSends>;
+    const key = JSON.stringify(["desk", "s-storm", "t-storm"]);
+    function Harness({ connected, epoch, events }: { connected: boolean; epoch: number; events: AgentEvent[] }) {
+      api = usePendingSends({ stateKey: key, connected, epoch, events, serverQueue: NO_QUEUE, resend });
+      return null;
+    }
+    await act(async () => { root.render(<Harness connected epoch={1} events={[]} />); });
+    await act(async () => { await api.recordQueued({ id: "refused-1", text: "Hello", inputs: [], createdAt: now }); });
+    await act(async () => { root.render(<Harness connected={false} epoch={1} events={[]} />); });
+    await act(async () => { root.render(<Harness connected epoch={2} events={[]} />); });
+    await vi.waitFor(() => expect(resend).toHaveBeenCalledTimes(1));
+    for (let seq = 1; seq <= 5; seq++) {
+      const chunk = { seq, ts: new Date(now).toISOString(), payload: { type: "assistant_text", text: `chunk ${seq}` } } as unknown as AgentEvent;
+      await act(async () => { root.render(<Harness connected epoch={2} events={[chunk]} />); });
+    }
+    expect(resend).toHaveBeenCalledTimes(1);
+
+    // Forgetting pending sends for this host clears mounted hook state immediately.
+    await act(async () => { await forgetPendingSends("desk"); });
+    expect(api.pendingSends).toEqual([]);
+  });
 });

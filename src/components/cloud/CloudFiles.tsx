@@ -91,7 +91,7 @@ export function CloudFilesView({
           <Button size="xs" role="tab" aria-selected={panel === "search"} variant={panel === "search" ? "secondary" : "ghost"} onClick={() => setPanel("search")}>
             <Search className="size-3.5" /> Search
           </Button>
-          {readOnly && connected && <span className="tx-quiet ml-auto rounded-[8px] px-1.5 py-0.5 text-xs text-muted-foreground">read-only</span>}
+          {readOnly && connected && <span className="tx-quiet ml-auto rounded-md px-1.5 py-0.5 text-support text-muted-foreground">read-only</span>}
         </div>
         <div className={cn("min-h-0 flex-1", panel !== "files" && "hidden")}>
           <FileTreeView
@@ -110,7 +110,7 @@ export function CloudFilesView({
       </aside>
       <div className="@container/editor-host relative flex min-h-0 min-w-0 flex-1">
         {!open && (
-          <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center text-support text-muted-foreground">
             {connected ? "Open a file from the tree." : machine ? `Files appear once ${machine.name} is connected.` : "Files appear once the VM is connected."}
           </div>
         )}
@@ -207,7 +207,7 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
       <div className="flex shrink-0 items-center gap-1 px-2 py-1">
         <input
           aria-label={machine ? `Search ${machine.name}` : "Search the VM"}
-          className="min-w-0 flex-1 rounded-md border border-hairline bg-well px-2 py-1 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/20"
+          className="min-w-0 flex-1 rounded-md border border-hairline bg-well px-2 py-1 text-body text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/20"
           placeholder="Search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -222,7 +222,7 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
           <Regex />
         </SearchToggle>
       </div>
-      <div className="flex shrink-0 items-center gap-1 px-2 py-1 text-xs text-faint" role="status">
+      <div className="flex shrink-0 items-center gap-1 px-2 py-1 text-support text-faint" role="status">
         {busy && <ProcessingMark tone="current" decorative className="size-3" />}
         {error ? (
           <span className="text-destructive">{error}</span>
@@ -236,14 +236,14 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
       <div className="min-h-0 flex-1 overflow-auto scrollbar-thin">
         {groups.map(([path, hits]) => (
           <div key={path} className="py-0.5">
-            <div className="truncate px-2 text-xs font-medium text-foreground" title={path}>
+            <div className="truncate px-2 text-body font-medium text-foreground" title={path}>
               {path}
             </div>
             {hits.map((hit) => (
               <button
                 key={`${hit.line}:${hit.col}`}
                 type="button"
-                className="flex w-full min-w-0 gap-2 px-3 py-0.5 text-left text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+                className="flex w-full min-w-0 gap-2 px-3 py-0.5 text-left text-body text-muted-foreground hover:bg-veil-raised hover:text-foreground"
                 onClick={() => openSplitFile(sessionId, root, hit.path, { line: hit.line, col: hit.col }, root, source.key)}
               >
                 <span className="shrink-0 tabular-nums text-faint">{hit.line}</span>

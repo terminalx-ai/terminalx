@@ -7,6 +7,7 @@
  * theme tokens, built-in lightweight syntax tokenization, dual-column line
  * numbers, and expandable context controls.
  */
+import { typography } from "@mobile/ui/typography";
 import { memo, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme } from "react-native";
 import { AlertTriangle, Check, RefreshCw } from "lucide-react-native";
@@ -1001,8 +1002,8 @@ const styles = StyleSheet.create({
   },
   editToolbarMeta: { flexDirection: "row", alignItems: "center", gap: 6 },
   unsavedPill: {  },
-  unsavedPillText: { fontSize: 12, fontWeight: "600" },
-  lineCountText: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  unsavedPillText: { ...typography.support, fontWeight: "600" },
+  lineCountText: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   modeToggle: {
     flexDirection: "row",
     padding: 3,
@@ -1015,7 +1016,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 8,
   },
-  modePillText: { fontSize: 12, fontWeight: "600" },
+  modePillText: { ...typography.support, fontWeight: "600" },
   editorBody: { flex: 1 },
   editorInput: {
     flex: 1,
@@ -1035,8 +1036,8 @@ const styles = StyleSheet.create({
   },
   conflictTop: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
   conflictCopy: { flex: 1, minWidth: 0, gap: 2 },
-  conflictTitle: { fontSize: 13, fontWeight: "600" },
-  conflictMessage: { fontSize: 12, lineHeight: 17 },
+  conflictTitle: { ...typography.dense, fontWeight: "600" },
+  conflictMessage: { ...typography.support },
   conflictActions: { flexDirection: "row", gap: 8 },
   conflictReloadBtn: {
     flex: 1,
@@ -1048,7 +1049,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  conflictBtnText: { fontSize: 13, fontWeight: "600" },
+  conflictBtnText: { ...typography.dense, fontWeight: "600" },
   conflictOverwriteBtn: {
     flex: 1,
     minHeight: 38,
@@ -1056,7 +1057,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  conflictOverwriteText: { color: "#ffffff", fontSize: 13, fontWeight: "600" },
+  conflictOverwriteText: { color: "#ffffff", ...typography.dense, fontWeight: "600" },
   saveBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -1074,10 +1075,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  cancelEditText: { fontSize: 13, fontWeight: "600" },
+  cancelEditText: { ...typography.dense, fontWeight: "600" },
   saveBarMeta: { flex: 1, minWidth: 0, alignItems: "center" },
-  saveBarFile: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
-  saveBarSub: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  saveBarFile: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
+  saveBarSub: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   saveEditBtn: {
     minHeight: 40,
     paddingHorizontal: 16,
@@ -1087,5 +1088,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  saveEditText: { fontSize: 13, fontWeight: "600" },
+  saveEditText: { ...typography.dense, fontWeight: "600" },
 });

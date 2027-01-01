@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { SquareTerminal } from "lucide-react-native";
@@ -70,13 +71,13 @@ function CommandLine({ command }: { command: string }) {
 const styles = StyleSheet.create({
   group: { gap: 8 },
   header: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 28, alignSelf: "flex-start", maxWidth: "100%" },
-  label: { flexShrink: 1, fontSize: 15, lineHeight: 20 },
+  label: { flexShrink: 1, ...typography.body },
   calls: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, borderCurve: "continuous", paddingHorizontal: 14, paddingVertical: 12, gap: 10 },
   call: { gap: 3 },
   callAfter: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10 },
-  description: { fontSize: 15, lineHeight: 20, fontWeight: "600" },
+  description: { ...typography.support, fontWeight: "600" },
   command: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 13, lineHeight: 18 },
   chevronBox: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
   chevron: { width: 7, height: 7, borderRightWidth: 1.75, borderBottomWidth: 1.75, marginTop: -2 },
-  status: { fontSize: 13, lineHeight: 18 },
+  status: { ...typography.body },
 });

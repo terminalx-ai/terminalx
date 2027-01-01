@@ -54,7 +54,7 @@ export function MacosAttachment({ target, context, onChecked }: { context: Compu
       <Button size="sm" variant="secondary" disabled={busy || !confirmed} onClick={() => void run("release")}>Let go of the desktop</Button>
     </div> : null}
     <Fold label="Details">
-      <Facts className="pt-1 text-xs [&_dd]:break-all [&_dd]:font-mono" facts={[
+      <Facts className="pt-1 text-code [&_dd]:break-all [&_dd]:font-mono" facts={[
         { label: "Environment", value: target.environmentId }, { label: "Generation", value: target.generation },
         binding && { label: "Held by session", value: `${binding.sessionId} / ${binding.tabId}` },
         binding && { label: "Conversation", value: binding.conversation ?? "A new one" },

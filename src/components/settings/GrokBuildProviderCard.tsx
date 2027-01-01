@@ -160,10 +160,10 @@ export function GrokBuildProviderCard({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h3 className="text-sm font-medium text-foreground">Grok Build agents</h3>
+            <h3 className="text-body font-medium text-foreground">Grok Build agents</h3>
             <span data-testid="grok-build-provider-status"><StateWord tone={status.tone}>{status.word}</StateWord></span>
           </div>
-          <p className="mt-0.5 max-w-[60ch] text-xs text-muted-foreground">
+          <p className="mt-0.5 max-w-[60ch] text-support text-muted-foreground">
             Agents that work on Grok Build&apos;s own VMs. Members start them from Cloud VMs or the phone.
           </p>
         </div>
@@ -177,14 +177,14 @@ export function GrokBuildProviderCard({
       )}
 
       {provider && provider.platforms.length > 0 && (
-        <p className="text-xs text-muted-foreground" data-testid="grok-build-platforms">
+        <p className="text-support text-muted-foreground" data-testid="grok-build-platforms">
           Runs on {provider.platforms.map((platform) => (platform.beta ? `${platform.label} (beta)` : platform.label)).join(", ")}.
         </p>
       )}
 
       {connection && (
         <div data-testid="grok-build-connection-details">
-          <Facts className="text-xs" facts={[
+          <Facts className="text-body" facts={[
             { label: "Key", value: connection.keyName || "No name" },
             connection.keyOwner && { label: "Belongs to", value: connection.keyOwner === "service-account" ? "A service account" : "One person" },
             { label: "Fingerprint", value: <span className="font-mono [overflow-wrap:anywhere]">{connection.credentialFingerprint}</span> },
@@ -205,7 +205,7 @@ export function GrokBuildProviderCard({
             </div>
           )}
 
-          {!secureDialogReady && <p className="text-xs text-warning">{SECURE_DIALOG_OFF}</p>}
+          {!secureDialogReady && <p className="text-body text-warning">{SECURE_DIALOG_OFF}</p>}
 
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -225,12 +225,12 @@ export function GrokBuildProviderCard({
               </>
             )}
             <Button size="sm" variant="ghost" onClick={() => { if (isSafeHttpsUrl(helpUrl)) void openUrl(helpUrl); }}>Get an API key<ExternalLink /></Button>
-            {!connected && secureDialogReady && !disclosureAccepted && <span className="text-xs text-muted-foreground">Agree to both to connect.</span>}
+            {!connected && secureDialogReady && !disclosureAccepted && <span className="text-support text-muted-foreground">Agree to both to connect.</span>}
           </div>
         </>
       ) : (
         provider && (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-support text-muted-foreground">
             {connected
               ? "Ready to use from Cloud VMs. Only an owner or admin of the organization can change the key."
               : "Ask an owner or admin of the organization to connect a Grok Build key."}
@@ -238,7 +238,7 @@ export function GrokBuildProviderCard({
         )
       )}
 
-      {notice && <p className="text-xs text-muted-foreground" role="status" data-testid="grok-build-provider-notice">{notice}</p>}
+      {notice && <p className="text-support text-muted-foreground" role="status" data-testid="grok-build-provider-notice">{notice}</p>}
     </section>
   );
 }

@@ -55,7 +55,7 @@ function ApprovalNote({ approval }: { approval: SecretApproval }) {
         : "Approved. Start the agent again within 5 minutes to give it the secret. Stop gives the approval up.");
   const failed = error !== null && approval.given !== "now";
   return (
-    <div data-testid="secret-approval-note" className="flex flex-wrap items-center justify-between gap-2 tx-quiet rounded-control px-3 py-2 text-xs">
+    <div data-testid="secret-approval-note" className="flex flex-wrap items-center justify-between gap-2 tx-quiet rounded-control px-3 py-2 text-body">
       <p role={failed ? "alert" : "status"} className={failed ? "min-w-0 flex-1 basis-48 text-destructive" : "min-w-0 flex-1 basis-48 text-muted-foreground"}>{text}</p>
       {!over && !approval.given && (
         <Button type="button" size="sm" variant="outline" className="shrink-0" disabled={starting} title="Stops the agent and starts it again. The conversation goes on." onClick={() => void startAgain()}>

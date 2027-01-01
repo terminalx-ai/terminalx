@@ -476,7 +476,7 @@ export function BotsSettingsTab({
           description={<>Shows bots on this computer, including bots on your servers, and lets this computer&apos;s bots take messages and run automations. Turning this off hides them; their folders, memory and chats stay where they are.</>}
           control={<Switch aria-label="Use bots" checked={botsEnabled} disabled={togglingBots} onCheckedChange={(on) => void handleToggleBots(on)} data-testid="bots-settings-enable-switch" />}
         >
-          {toggleError && <p role="alert" className="text-xs text-destructive">{toggleError}</p>}
+          {toggleError && <p role="alert" className="text-body text-destructive">{toggleError}</p>}
         </SettingsCardRow>
       </SettingsCardGroup>
 
@@ -485,7 +485,7 @@ export function BotsSettingsTab({
         actions={<Button variant="ghost" size="sm" disabled={!botsEnabled} onClick={() => setNewBotOpen(true)} data-testid="bots-settings-new-bot"><Plus /> New bot</Button>}
       >
         {botStore.bots.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{botsEnabled ? "None yet. A bot keeps a role and a memory, and works by itself until it needs you." : "Turn bots on to see and make them."}</p>
+          <p className="text-support text-muted-foreground">{botsEnabled ? "None yet. A bot keeps a role and a memory, and works by itself until it needs you." : "Turn bots on to see and make them."}</p>
         ) : (
           <Rows label="Bots">
             {botStore.bots.map((bot) => (
@@ -544,7 +544,7 @@ export function BotsSettingsTab({
               <Button size="sm" variant="secondary" disabled={linearBusy || !linearKeyInput.trim()} onClick={() => void handleSaveLinearKey()}>Save key</Button>
             </div>
           )}
-          {linearError && <p role="alert" className="text-xs text-destructive">{linearError}</p>}
+          {linearError && <p role="alert" className="text-body text-destructive">{linearError}</p>}
         </SettingsCardRow>
 
         <SettingsCardRow
@@ -585,7 +585,7 @@ export function BotsSettingsTab({
               <Button size="sm" variant="secondary" disabled={githubBusy || !githubPatInput.trim()} onClick={() => void handleSaveGithubPat()}>Save token</Button>
             </div>
           )}
-          {githubError && <p role="alert" className="text-xs text-destructive">{githubError}</p>}
+          {githubError && <p role="alert" className="text-body text-destructive">{githubError}</p>}
         </SettingsCardRow>
 
         <SettingsCardRow
@@ -617,14 +617,14 @@ export function BotsSettingsTab({
           />
           {googleAccounts.map((acct) => (
             <div key={acct.email} className="flex items-center justify-between gap-3" data-testid="bots-settings-google-account">
-              <span className="min-w-0 truncate text-xs"><Connected>{acct.email}</Connected></span>
+              <span className="min-w-0 truncate text-body"><Connected>{acct.email}</Connected></span>
               <Button variant="ghost" size="sm" disabled={googleBusy} onClick={() => void handleDisconnectGoogle(acct.email)}>Disconnect</Button>
             </div>
           ))}
           {googleSetupOpen && (
             <div className="flex flex-col gap-3 border-t border-hairline pt-3" data-testid="bots-settings-google-setup-panel">
               <div className="flex items-start justify-between gap-4">
-                <p className="max-w-[56ch] text-xs leading-relaxed text-muted-foreground">
+                <p className="max-w-[56ch] text-support leading-relaxed text-muted-foreground">
                   Make a Desktop app client in Google Cloud, then import its file or paste its ID. It stays on this computer.
                 </p>
                 <Button variant="ghost" size="sm" className="shrink-0" onClick={() => void openExternalWebUrl(GOOGLE_CONSOLE_CREDENTIALS_URL)}>
@@ -660,8 +660,8 @@ export function BotsSettingsTab({
               </div>
             </div>
           )}
-          {googleError && <p role="alert" className="text-xs text-destructive" data-testid="bots-settings-google-error">{googleError}</p>}
-          {googleNotice && !googleError && <p role="status" className="text-xs text-muted-foreground">{googleNotice}</p>}
+          {googleError && <p role="alert" className="text-body text-destructive" data-testid="bots-settings-google-error">{googleError}</p>}
+          {googleNotice && !googleError && <p role="status" className="text-support text-muted-foreground">{googleNotice}</p>}
         </SettingsCardRow>
 
         <SettingsCardRow
@@ -698,8 +698,8 @@ export function BotsSettingsTab({
       <Section fold title="Cleaning up" data-testid="bots-settings-cleanup">
         <div className="flex items-start justify-between gap-6">
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium text-foreground">Delete finished bot workspaces</p>
-            <p className="mt-1 max-w-[60ch] text-xs text-muted-foreground">
+            <p className="text-body font-medium text-foreground">Delete finished bot workspaces</p>
+            <p className="mt-1 max-w-[60ch] text-support text-muted-foreground">
               Removed once a bot finishes and its work is landed, or after 7 idle days. Uncommitted changes keep the workspace, and unmerged branches are kept.
             </p>
           </div>
@@ -721,7 +721,7 @@ export function BotsSettingsTab({
   );
 }
 
-const FIELD = "tx-field h-8 min-w-56 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint";
+const FIELD = "tx-field h-8 min-w-56 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint";
 
 function Connected({ children }: { children: string }) {
   return <span className="inline-flex max-w-full items-center gap-1.5"><CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-add" /><span className="truncate">{children}</span></span>;

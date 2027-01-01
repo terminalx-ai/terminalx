@@ -268,7 +268,7 @@ it("shows the designed default columns, people and the toolbar", async () => {
   expect(screen.getByRole("heading", { name: "Overview" })).toBeDefined();
   // The sidebar has it, on every page: a second one here would be the same button twice.
   expect(screen.queryByRole("button", { name: /New session/ })).toBeNull();
-  expect(screen.getByRole("searchbox", { name: "Search sessions" }).getAttribute("placeholder")).toBe("Search sessions, branches, PRs");
+  expect(screen.getByRole("searchbox", { name: "Search sessions" }).getAttribute("placeholder")).toBe("Search sessions");
   await showView("Table");
   const headers = within(screen.getByRole("table", { name: "Sessions" })).getAllByRole("columnheader").map((header) => header.textContent);
   // Where joins after Project only once a machine is paired (PRO-346).

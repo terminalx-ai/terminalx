@@ -178,7 +178,7 @@ export function FloatingShell() {
       ) : (
         <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip">
           <header data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 px-2" style={{ paddingLeft: unscaledTitlebarInset(TITLEBAR_INSET) }}>
-            <div className="flex min-w-0 flex-1 items-center gap-1 text-sm">
+            <div className="flex min-w-0 flex-1 items-center gap-1 text-body">
               <QuickChatSwitcher current={null} onNew={newChat} />
             </div>
             <div className="ml-auto flex shrink-0 items-center gap-0.5">
@@ -307,7 +307,7 @@ function QuickChatSwitcher({ current, onNew }: { current: SessionEntry | null; o
               );
             })}
             {chats.length > recent.length && (
-              <div role="note" className="px-2 py-1 text-xs text-muted-foreground">
+              <div role="note" className="px-2 py-1 text-support text-muted-foreground">
                 {chats.length - recent.length} more under Quick chats in the main window
               </div>
             )}

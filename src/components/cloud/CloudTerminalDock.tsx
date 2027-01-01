@@ -131,7 +131,7 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
           aria-label={open ? "Hide terminal" : "Show terminal"}
           aria-expanded={open}
           onClick={toggle}
-          className="shrink-0 rounded-[6px] text-muted-foreground"
+          className="shrink-0 rounded-sm text-muted-foreground"
         >
           {open ? <ChevronDown /> : <ChevronUp />}
         </Button>
@@ -175,12 +175,12 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
       {open && (
         <div className="relative flex min-h-0 flex-1 flex-col">
           {error && (
-            <p role="alert" className="px-3 py-2 text-xs text-destructive">
+            <p role="alert" className="px-3 py-2 text-body text-destructive">
               {error}
             </p>
           )}
           {!cloud.connected && !terminals.length && (
-            <p className="px-3 py-2 text-xs text-muted-foreground">
+            <p className="px-3 py-2 text-support text-muted-foreground">
               {starting
                 ? `Starting ${cloud.workspaceName}…`
                 : cloud.comingUp
@@ -191,7 +191,7 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
             </p>
           )}
           {cloud.connected && !terminals.length && (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-6 text-center text-xs text-muted-foreground" data-testid="cloud-terminal-dock-empty">
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-6 text-center text-support text-muted-foreground" data-testid="cloud-terminal-dock-empty">
               <span role={starting || !listed ? "status" : undefined}>
                 {starting
                   ? "Opening a terminal…"

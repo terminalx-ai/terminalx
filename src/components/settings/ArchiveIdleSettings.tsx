@@ -58,7 +58,7 @@ export function ArchiveIdleSettings() {
           />
         }
       />
-      {error && <p role="alert" className="px-4 pb-3 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="px-4 pb-3 text-body text-destructive">{error}</p>}
     </div>
   );
 }

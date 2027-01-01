@@ -111,20 +111,20 @@ export function HeldList({ entries, bots, held, error }: { entries: readonly Pau
   return (
     <div className="min-w-0" data-testid="bots-held">
       {problems.map((problem) => (
-        <p key={problem} role="alert" className="mb-1.5 rounded-md bg-destructive/10 px-3 py-1.5 text-xs text-destructive">{problem}</p>
+        <p key={problem} role="alert" className="mb-1.5 rounded-md bg-destructive/10 px-3 py-1.5 text-body text-destructive">{problem}</p>
       ))}
       <ul className="min-w-0" aria-label="Held while paused">
-        {!held && !error && <li className="flex h-8 items-center text-xs text-faint">Reading what is held…</li>}
-        {held && entries.length === 0 && <li className="flex h-8 items-center text-xs text-faint" data-testid="bots-held-empty">Nothing has come due or arrived since the pause.</li>}
+        {!held && !error && <li className="flex h-8 items-center text-support text-faint">Reading what is held…</li>}
+        {held && entries.length === 0 && <li className="flex h-8 items-center text-support text-faint" data-testid="bots-held-empty">Nothing has come due or arrived since the pause.</li>}
         {entries.map((entry, index) => {
           const Icon = entryIcon(entry);
           const text = heldEntryText(entry, bots);
           return (
-            <li key={`${entry.source}-${entry.botId}-${entry.at}-${index}`} className="flex h-8 min-w-0 items-center gap-2.5 text-xs" data-testid="bots-held-entry" data-kind={entry.kind}>
+            <li key={`${entry.source}-${entry.botId}-${entry.at}-${index}`} className="flex h-8 min-w-0 items-center gap-2.5 text-body" data-testid="bots-held-entry" data-kind={entry.kind}>
               <span className="w-10 shrink-0 text-faint tabular-nums">{clockTime(entry.at)}</span>
               <Icon className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate text-foreground" title={text}>{text}</span>
-              <span className={cn("shrink-0 whitespace-nowrap pl-3 text-xs", entry.kind === "kept" ? "text-muted-foreground" : "text-faint")}>{heldEntryStatus(entry)}</span>
+              <span className={cn("shrink-0 whitespace-nowrap pl-3 text-body", entry.kind === "kept" ? "text-muted-foreground" : "text-faint")}>{heldEntryStatus(entry)}</span>
             </li>
           );
         })}
@@ -145,7 +145,7 @@ export function WhatPauseDoes() {
   const keys = useKeymap()["app.pauseAllBots"] ?? [];
   return (
     <Section fold title="What pause does" data-testid="bots-pause-does">
-      <dl className="grid max-w-3xl gap-x-8 gap-y-3 text-xs @min-[640px]/page:grid-cols-2">
+      <dl className="grid max-w-3xl gap-x-8 gap-y-3 text-body @min-[640px]/page:grid-cols-2">
         {PAUSE_DOES.map(({ title, text }) => (
           <div key={title}>
             <dt className="font-medium text-foreground">{title}</dt>
@@ -153,7 +153,7 @@ export function WhatPauseDoes() {
           </div>
         ))}
       </dl>
-      <p className="mt-4 max-w-3xl text-xs text-muted-foreground" data-testid="bots-pause-where">
+      <p className="mt-4 max-w-3xl text-support text-muted-foreground" data-testid="bots-pause-where">
         Pause one bot from its menu, here or in the sidebar. Pause all of them here
         {keys.length > 0 ? <>, or with <kbd className="font-sans text-foreground">{bindingText(keys[0])}</kbd> from anywhere in TerminalX</> : null}
         . From a terminal: <code className="font-mono">terminalx bots pause-all</code>.

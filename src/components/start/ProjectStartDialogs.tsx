@@ -88,7 +88,7 @@ function Destination({ label, dir, target, disabled, onChange }: { label: string
   const shown = parent === null ? null : homeShort(parent, home);
   const separator = windows ? "\\" : "/";
   return (
-    <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+    <div className="flex min-w-0 items-center gap-1.5 text-support text-muted-foreground">
       <span className="shrink-0">{label}</span>
       {/* The folder gives way first: the name the project gets stays in view at the end of a long path. */}
       <output aria-label={label} className="flex min-w-0 font-mono text-foreground" title={parent === null ? undefined : target ? `${parent}${separator}${target}` : parent} data-testid="start-destination">
@@ -106,9 +106,9 @@ function FailureNote({ failure }: { failure: StartFailure }) {
   // The first line says what happened; the rest is what Git wrote.
   const [summary, ...detail] = failure.message.split("\n");
   return (
-    <div role="alert" data-tone="failed" className="tx-notice rounded-xl px-3 py-2 text-xs text-destructive" data-failure={failure.code}>
+    <div role="alert" data-tone="failed" className="tx-notice rounded-xl px-3 py-2 text-body text-destructive" data-failure={failure.code}>
       <div>{summary}</div>
-      {detail.length > 0 && <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap font-mono text-xs opacity-80">{detail.join("\n")}</pre>}
+      {detail.length > 0 && <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap font-mono text-code opacity-80">{detail.join("\n")}</pre>}
     </div>
   );
 }
@@ -204,7 +204,7 @@ function CloneForm() {
     <div>
         <div className="flex flex-col gap-3">
           {repositories && repositories.status !== "ready" && (
-            <div role="note" data-tone="attention" className="tx-notice rounded-xl px-3 py-2 text-xs" data-testid="start-gh-unavailable" data-gh={repositories.status}>
+            <div role="note" data-tone="attention" className="tx-notice rounded-xl px-3 py-2 text-body" data-testid="start-gh-unavailable" data-gh={repositories.status}>
               <div className="font-medium text-foreground">
                 {repositories.status === "missing" ? "The GitHub CLI (gh) is not installed" : repositories.status === "signed-out" ? "The GitHub CLI (gh) is not signed in" : "Your repositories could not be listed"}
               </div>
@@ -224,7 +224,7 @@ function CloneForm() {
             </div>
           )}
           <div>
-            <label htmlFor="start-github-url" className="mb-1.5 block text-xs font-medium">Repository</label>
+            <label htmlFor="start-github-url" className="mb-1.5 block text-body font-medium">Repository</label>
             <input
               id="start-github-url"
               autoFocus
@@ -237,7 +237,7 @@ function CloneForm() {
               className={PROJECT_FIELD}
             />
             {repositories === null ? (
-              <div role="status" className="tx-late mt-1.5 flex h-44 items-center justify-center gap-2 text-xs text-muted-foreground">
+              <div role="status" className="tx-late mt-1.5 flex h-44 items-center justify-center gap-2 text-support text-muted-foreground">
                 <ProcessingMark tone="current" decorative className="size-3.5" /> Loading your repositories…
               </div>
             ) : repositories.status === "ready" && (<>
@@ -247,14 +247,14 @@ function CloneForm() {
                   <Choice key={repository.nameWithOwner} selected={source === repository.nameWithOwner} disabled={busy} onPick={() => setPicked(repository.nameWithOwner)} onOpen={() => void clone()}>
                     <span className="min-w-0 flex-1 truncate">{repository.nameWithOwner}</span>
                     {repository.isPrivate && <Lock className="size-3 shrink-0 text-faint" aria-label="Private" />}
-                    {repository.pushedAt && <span className="shrink-0 text-xs text-faint">{relativeTime(repository.pushedAt)}</span>}
+                    {repository.pushedAt && <span className="shrink-0 text-support text-faint tabular-nums">{relativeTime(repository.pushedAt)}</span>}
                   </Choice>
                 ))}
                 {shown.length === 0 && !typed && (
-                  <div className="px-2 py-3 text-xs text-faint">{listed.length ? "No repository matches. An address works too." : "No repositories found for your account."}</div>
+                  <div className="px-2 py-3 text-support text-faint">{listed.length ? "No repository matches. An address works too." : "No repositories found for your account."}</div>
                 )}
               </div>
-              {repositories.truncated && <p className="mt-1 text-xs text-faint">Your {listed.length} most recently pushed. Paste an address for any other.</p>}
+              {repositories.truncated && <p className="mt-1 text-support text-faint">Your {listed.length} most recently pushed. Paste an address for any other.</p>}
             </>)}
           </div>
 
@@ -263,12 +263,12 @@ function CloneForm() {
           {state.phase === "cloning" && <CloneProgressBar progress={state.progress} />}
           {state.phase === "idle" && state.failure && <FailureNote failure={state.failure} />}
           {state.phase === "idle" && state.canceled && (
-            <div role="status" className="text-xs text-muted-foreground">
+            <div role="status" className="text-support text-muted-foreground">
               Clone canceled. Nothing was added.
             </div>
           )}
           {state.phase === "existing" && (
-            <div role="status" className="tx-notice rounded-xl px-3 py-2 text-xs" data-testid="start-already-cloned">
+            <div role="status" className="tx-notice rounded-xl px-3 py-2 text-body" data-testid="start-already-cloned">
               This repository is already cloned at <span className="font-mono">{state.path}</span>. Open it instead?
             </div>
           )}
@@ -306,7 +306,7 @@ function CloneForm() {
 function Choice({ selected, disabled, onPick, onOpen, children }: { selected: boolean; disabled: boolean; onPick: () => void; onOpen: () => void; children: ReactNode }) {
   return (
     <button type="button" role="option" aria-selected={selected} disabled={disabled} onClick={onPick} onDoubleClick={onOpen}
-      className={cn("flex h-8 w-full items-center gap-2 rounded-lg px-2 text-start text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45", selected ? "bg-(--control-hover) text-foreground" : "hover:bg-(--control)")}>
+      className={cn("flex h-8 w-full items-center gap-2 rounded-lg px-2 text-start text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45", selected ? "bg-(--control-hover) text-foreground" : "hover:bg-(--control)")}>
       <FolderGit2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />{children}
     </button>
   );
@@ -317,7 +317,7 @@ function CloneProgressBar({ progress }: { progress: CloneProgress | null }) {
   const label = progress ? progress.stage : "Connecting";
   return (
     <div data-testid="start-clone-progress">
-      <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground" role="status">
+      <div className="mb-1 flex items-center gap-2 text-support text-muted-foreground" role="status">
         <ProcessingMark tone="current" decorative className="size-3.5" />
         <span className="min-w-0 flex-1 truncate">{label}…</span>
         {percent !== null && <span className="tabular-nums">{percent}%</span>}
@@ -357,8 +357,8 @@ function TemplateCard({ template, selected, disabled, home, onSelect }: { templa
     >
       <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-xs font-medium">{template.name}</span>
-        <span id={`start-template-${template.id}-description`} className={cn("block truncate text-xs text-muted-foreground", !template.builtIn && !template.problem && "font-mono")}>
+        <span className="block truncate text-body font-medium">{template.name}</span>
+        <span id={`start-template-${template.id}-description`} className={cn("block truncate text-support text-muted-foreground", !template.builtIn && !template.problem && "font-mono")}>
           {template.problem ?? (template.builtIn ? template.description : homeShort(template.description, home))}
         </span>
       </span>
@@ -436,7 +436,7 @@ function NewProjectForm() {
   return (
     <div className="flex flex-col gap-4">
       <div>
-        <label htmlFor="start-quick-name" className="mb-1.5 block text-xs font-medium">Project name</label>
+        <label htmlFor="start-quick-name" className="mb-1.5 block text-body font-medium">Project name</label>
         <input
           id="start-quick-name"
           autoFocus
@@ -456,7 +456,7 @@ function NewProjectForm() {
 
       <div>
         <div className="mb-1 flex items-center justify-between gap-2">
-          <span id="start-quick-template-label" className="text-xs font-medium">Template</span>
+          <span id="start-quick-template-label" className="text-body font-medium">Template</span>
           <Button size="xs" variant="ghost" aria-label="Add your own templates in Settings" onClick={() => { close(); requestTemplateSettings(); }}>Add your own…</Button>
         </div>
         {templates ? (
@@ -468,23 +468,23 @@ function NewProjectForm() {
         ) : templatesFailure ? (
           <FailureNote failure={templatesFailure} />
         ) : (
-          <div role="status" className="tx-late flex h-24 items-center gap-2 text-xs text-muted-foreground">
+          <div role="status" className="tx-late flex h-24 items-center gap-2 text-support text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading templates…
           </div>
         )}
       </div>
 
-      <Checkbox checked={openSession} disabled={busy} onChange={setOpenSession} label="Open a new session in it when it's ready" className="w-fit text-xs text-foreground">
+      <Checkbox checked={openSession} disabled={busy} onChange={setOpenSession} label="Open a new session in it when it's ready" className="w-fit text-body text-foreground">
         Open a new session in it when it's ready
       </Checkbox>
-      <p role="note" className="text-xs text-muted-foreground">It starts on <span className="font-mono">main</span> with a first commit. The first time you push, TerminalX offers to make a private GitHub repository for it.</p>
+      <p role="note" className="text-support text-muted-foreground">It starts on <span className="font-mono">main</span> with a first commit. The first time you push, TerminalX offers to make a private GitHub repository for it.</p>
       {failure && <FailureNote failure={failure} />}
 
       <DialogFooter>
         <Button variant="ghost" onClick={close}>Cancel</Button>
         <Button data-project-submit="" variant="accent" busy={busy} disabled={!ready} onClick={() => void create()} aria-keyshortcuts="Meta+Enter">
           Create
-          <Kbd className="ms-1 bg-accent-foreground/15 text-xs text-accent-foreground">{bindingText("mod+enter")}</Kbd>
+          <Kbd className="ms-1 bg-accent-foreground/15 text-body text-accent-foreground">{bindingText("mod+enter")}</Kbd>
         </Button>
       </DialogFooter>
     </div>

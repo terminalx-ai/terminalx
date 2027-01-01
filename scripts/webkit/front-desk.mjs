@@ -20,7 +20,7 @@
 //
 // Run: pnpm build && node scripts/webkit/front-desk.mjs    FRONT_DESK_SHOTS=<dir> also saves pictures.
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { launch, open, serve } from "./harness.mjs";
 
@@ -192,6 +192,15 @@ const faults = (page) => page.evaluate(() => {
 });
 const boxTop = (page) => page.locator("[data-composer-box]").evaluate((element) => Math.round(element.getBoundingClientRect().top));
 
+// If a row is folded into the entry bundle its chunk disappears. Guard both
+// that case and an otherwise lazy chunk pulled forward by a preload.
+const entry = await readFile(new URL("../../dist/index.html", import.meta.url), "utf8");
+const assets = await readdir(new URL("../../dist/assets/", import.meta.url));
+for (const row of ["DeskRow", "ReadyRow"]) {
+  assert(assets.some((file) => file.startsWith(`${row}-`) && file.endsWith(".js")), `${row} needs its own chunk`);
+  assert.doesNotMatch(entry, new RegExp(`/assets/${row}-`), `${row} must load after first paint`);
+}
+
 const server = await serve();
 const browser = await launch();
 let at;
@@ -360,7 +369,7 @@ try {
     }
 
     // ---- an answer that failed, one that came too late ----
-    for (const [scene, said] of [["failed", /Not sent: The runtime did not answer in time\. Try again, or open it\./], ["late", /Too late: it was settled elsewhere/]]) {
+    for (const [scene, said] of [["failed", /Not sent: The runtime did not answer in time\. Try again, or open it\./], ["late", /^Already closed\. Your answer came too late/]]) {
       const { page, desk, fits, save } = await visit(scene);
       const row = desk.locator('li[data-desk-row="migrate"]');
       const allow = row.getByRole("button", { name: "Allow", exact: true });
@@ -429,6 +438,26 @@ try {
       assert.equal(await field.inputValue(), "fix the slow search page");
       assert.equal(await boxTop(page), before, "the message box did not move");
       assert.equal(await field.evaluate((element) => element === document.activeElement), true, "and kept the focus");
+      await page.close();
+    }
+
+    // ---- finished work put aside, and the same number in the sidebar once Home is left ----
+    {
+      const { page, desk, save } = await visit("waiting");
+      await page.evaluate(() => { window.__ASIDE__ = []; window.__PW_STUB__.answers.set_session_set_aside = (args) => { window.__ASIDE__.push(args); return null; }; });
+      const row = desk.locator('li[data-ready-row="copy"]');
+      await row.scrollIntoViewIfNeeded();
+      await row.hover();
+      await row.getByRole("button", { name: "Set Shorten the empty states aside until tomorrow" }).waitFor();
+      await save("set-aside");
+      await row.getByRole("button", { name: /aside until tomorrow$/ }).click();
+      await page.getByText("Set aside until tomorrow").first().waitFor();
+      await page.mouse.move(5, 5);
+      await row.waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => window.__ASIDE__.length), 1);
+      await desk.getByRole("heading", { level: 1, name: "Five answers needed from you" }).waitFor();
+      await page.getByRole("button", { name: /^Overview/ }).first().click();
+      assert.match(await page.getByTestId("needs-you-line").textContent(), /^5 things need you/, "the sidebar counts what Home counts");
       await page.close();
     }
 

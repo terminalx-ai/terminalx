@@ -39,7 +39,7 @@ export function MachinePageHosting({ name, sshHost, client, connected, manage }:
     const onChange = manage ? (listen: MachineListen, allowPublic: boolean) => void hosting.setListen(listen, allowPublic) : undefined;
     body = (
       <div className="px-3.5 py-2">
-        <div className="grid gap-2.5 text-xs" data-testid="machine-hosting" data-listen={status.choice}>
+        <div className="grid gap-2.5 text-body" data-testid="machine-hosting" data-listen={status.choice}>
           {status.askPublic && (
             <div role="alert" data-tone="attention" className="tx-notice grid gap-2 rounded-xl px-4 py-3" data-testid="machine-hosting-ask-public">
               <p className="text-foreground">
@@ -79,7 +79,7 @@ export function MachinePageHosting({ name, sshHost, client, connected, manage }:
           </p>
           {status.choice === "all" &&
             (onChange ? (
-              <Checkbox label="Answer callers from public addresses" checked={status.allowPublic} disabled={hosting.busy} onChange={(on) => onChange("all", on)} className="text-xs">
+              <Checkbox label="Answer callers from public addresses" checked={status.allowPublic} disabled={hosting.busy} onChange={(on) => onChange("all", on)} className="text-body">
                 Answer callers from public addresses
               </Checkbox>
             ) : (
@@ -96,7 +96,7 @@ export function MachinePageHosting({ name, sshHost, client, connected, manage }:
           )}
         </div>
         {hosting.error && (
-          <p role="alert" className="mt-2 text-xs text-destructive">
+          <p role="alert" className="mt-2 text-body text-destructive">
             {hosting.error}
           </p>
         )}
@@ -110,7 +110,7 @@ export function MachinePageHosting({ name, sshHost, client, connected, manage }:
         : hosting.error
           ? `Could not read where it listens: ${hosting.error}`
           : `${name} runs a TerminalX that does not say where it listens.`;
-    body = <p className="px-3.5 py-3 text-xs text-muted-foreground">{text}</p>;
+    body = <p className="px-3.5 py-3 text-support text-muted-foreground">{text}</p>;
   }
   return (
     <section className="grid gap-1" data-testid="machine-page-hosting" aria-label="Listening and privileges">

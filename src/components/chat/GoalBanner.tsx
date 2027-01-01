@@ -45,12 +45,12 @@ export function GoalBanner({ goal, onCommand, onEdit }: {
   const toggle = goal.status === "active" ? "pause" : goal.status === "paused" ? "resume" : null;
 
   return (
-    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 px-6 pt-3 pb-1 @max-[520px]:px-3.5">
+    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 px-6 pt-3 pb-1 max-[900px]:px-4">
       <section aria-label="Codex goal" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel bg-pill-working-bg/50 px-4 py-3">
         <Target aria-hidden className="size-[15px] shrink-0 text-info" />
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2 text-xs">
-            <span className="shrink-0 text-2xs font-semibold text-info">
+          <div className="flex min-w-0 items-center gap-2 text-body">
+            <span className="shrink-0 text-support font-semibold text-info">
               Goal · <span className={state.tone}>{state.label}</span>
             </span>
             <span className="min-w-0 truncate text-foreground" title={goal.objective} data-testid="goal-objective">{goal.objective}</span>
@@ -64,21 +64,21 @@ export function GoalBanner({ goal, onCommand, onEdit }: {
                   style={{ width: `${percent}%` }} />
               </div>
             )}
-            <span className="truncate font-mono text-2xs text-muted-foreground" title={exact}>{usage}</span>
+            <span className="truncate font-mono text-support text-muted-foreground" title={exact}>{usage}</span>
           </div>
         </div>
         {(toggle && onCommand) || onEdit ? (
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {toggle && onCommand && (
               <button type="button" onClick={() => onCommand(`/goal ${toggle}`)}
-                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-body text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
                 {toggle === "pause" ? <Pause className="size-[13px]" /> : <Play className="size-[13px]" />}
                 {toggle === "pause" ? "Pause" : "Resume"}
               </button>
             )}
             {onEdit && (
               <button type="button" onClick={() => onEdit(goal.objective)}
-                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-body text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
                 <Pencil className="size-[13px]" />
                 Edit
               </button>
