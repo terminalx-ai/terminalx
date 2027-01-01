@@ -11680,32 +11680,10 @@ pub async fn sessions_handoff_device(
 
         let effective_cwd = active_tab.effective_cwd(&entry.cwd).to_string();
         let tab_cwd_override = (effective_cwd != entry.cwd).then_some(effective_cwd.as_str());
+        let max_items = if mode == crate::fleet::HandoffContextMode::Full { 16 } else { 6 };
         let recent_context = crate::store::log_path(&entry.id, &active_tab.id)
             .ok()
-            .and_then(|path| crate::store::read_lines::<crate::events::AgentEvent>(&path).ok())
-            .map(|events| {
-                let max_items = if mode == crate::fleet::HandoffContextMode::Full { 16 } else { 6 };
-                let mut snippets: Vec<String> = events
-                    .iter()
-                    .filter_map(|ev| match &ev.payload {
-                        crate::events::Payload::UserMessage { text, .. } if !text.trim().is_empty() => {
-                            let (scrubbed, _) =
-                                crate::transfer::session_artifacts::scrub_transcript_secrets(text.trim());
-                            Some(format!("User: {}", scrubbed.chars().take(400).collect::<String>()))
-                        }
-                        crate::events::Payload::AssistantText { text, .. } if !text.trim().is_empty() => {
-                            let (scrubbed, _) =
-                                crate::transfer::session_artifacts::scrub_transcript_secrets(text.trim());
-                            Some(format!("Assistant: {}", scrubbed.chars().take(400).collect::<String>()))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if snippets.len() > max_items {
-                    snippets = snippets.split_off(snippets.len() - max_items);
-                }
-                snippets.join("\n")
-            })
+            .map(|path| recent_handoff_context(&path, max_items))
             .unwrap_or_default();
 
         let continuation_prompt = if recent_context.trim().is_empty() {
@@ -11803,9 +11781,176 @@ pub async fn sessions_handoff_device(
     .map_err(err)?
 }
 
+/// Extract the last `max_items` non-empty user/assistant snippets from a tab
+/// log in chronological order by scanning backwards with `TailLines`, avoiding
+/// a full-file parse on multi-megabyte transcripts.
+fn recent_handoff_context(path: &std::path::Path, max_items: usize) -> String {
+    if max_items == 0 {
+        return String::new();
+    }
+    let Ok(mut tail) = crate::summaries::TailLines::open_unbounded(path) else {
+        return String::new();
+    };
+    let mut snippets: Vec<String> = Vec::with_capacity(max_items);
+    while snippets.len() < max_items {
+        let line = match tail.next_line() {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(_) => return String::new(),
+        };
+        if !line.contains("\"user_message\"") && !line.contains("\"assistant_text\"") {
+            continue;
+        }
+        let Ok(ev) = serde_json::from_str::<crate::events::AgentEvent>(&line) else {
+            continue;
+        };
+        let snippet = match &ev.payload {
+            crate::events::Payload::UserMessage { text, .. } if !text.trim().is_empty() => {
+                let (scrubbed, _) =
+                    crate::transfer::session_artifacts::scrub_transcript_secrets(text.trim());
+                Some(format!("User: {}", scrubbed.chars().take(400).collect::<String>()))
+            }
+            crate::events::Payload::AssistantText { text, .. } if !text.trim().is_empty() => {
+                let (scrubbed, _) =
+                    crate::transfer::session_artifacts::scrub_transcript_secrets(text.trim());
+                Some(format!("Assistant: {}", scrubbed.chars().take(400).collect::<String>()))
+            }
+            _ => None,
+        };
+        if let Some(snippet) = snippet {
+            snippets.push(snippet);
+        }
+    }
+    snippets.reverse();
+    snippets.join("\n")
+}
+
 #[cfg(test)]
 mod working_tree_containment_tests {
-    use super::working_tree_path_contained;
+    use super::{recent_handoff_context, working_tree_path_contained};
+
+    fn reference_recent_handoff_context(path: &std::path::Path, max_items: usize) -> String {
+        crate::store::read_lines::<crate::events::AgentEvent>(path)
+            .ok()
+            .map(|events| {
+                let mut snippets: Vec<String> = events
+                    .iter()
+                    .filter_map(|ev| match &ev.payload {
+                        crate::events::Payload::UserMessage { text, .. } if !text.trim().is_empty() => {
+                            let (scrubbed, _) =
+                                crate::transfer::session_artifacts::scrub_transcript_secrets(text.trim());
+                            Some(format!("User: {}", scrubbed.chars().take(400).collect::<String>()))
+                        }
+                        crate::events::Payload::AssistantText { text, .. } if !text.trim().is_empty() => {
+                            let (scrubbed, _) =
+                                crate::transfer::session_artifacts::scrub_transcript_secrets(text.trim());
+                            Some(format!("Assistant: {}", scrubbed.chars().take(400).collect::<String>()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if snippets.len() > max_items {
+                    snippets = snippets.split_off(snippets.len() - max_items);
+                }
+                snippets.join("\n")
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn recent_handoff_context_tail_matches_forward_scan() {
+        use crate::events::{AgentEvent, Payload, ToolResult};
+        let dir = tempfile::tempdir().unwrap();
+        let make = |seq: u64, payload: Payload| {
+            serde_json::to_string(&AgentEvent {
+                id: format!("ev-{seq}"),
+                session_id: "s1".into(),
+                tab_id: "t1".into(),
+                harness: "claude".into(),
+                seq,
+                ts: "2027-01-01T00:00:00Z".into(),
+                message_ts: None,
+                prompt_request_id: None,
+                subagent: None,
+                payload,
+            })
+            .unwrap()
+        };
+
+        // Missing and empty logs.
+        let missing = dir.path().join("missing.jsonl");
+        assert_eq!(recent_handoff_context(&missing, 6), "");
+        let empty = dir.path().join("empty.jsonl");
+        std::fs::write(&empty, "").unwrap();
+        assert_eq!(recent_handoff_context(&empty, 6), "");
+
+        // Tricky mixed log: bulk tool output (>2 MiB), whitespace-only messages,
+        // CRLF, malformed JSON, >400-char text, and truncated trailing line.
+        let log = dir.path().join("mixed.jsonl");
+        let mut body = String::new();
+        let big_output = "x".repeat(4096);
+        let mut seq = 1u64;
+        for i in 0..24 {
+            body.push_str(&make(
+                seq,
+                Payload::UserMessage {
+                    text: format!("  prompt #{i} {}  ", "a".repeat(if i == 20 { 500 } else { 8 })),
+                    author: None,
+                    bot: None,
+                    images: Vec::new(),
+                    files: Vec::new(),
+                    baseline: None,
+                    queued: false,
+                    cwd: None,
+                },
+            ));
+            body.push_str(if i % 2 == 0 { "\r\n" } else { "\n" });
+            seq += 1;
+            body.push_str(&make(
+                seq,
+                Payload::UserMessage {
+                    text: "   \t  ".into(),
+                    author: None,
+                    bot: None,
+                    images: Vec::new(),
+                    files: Vec::new(),
+                    baseline: None,
+                    queued: false,
+                    cwd: None,
+                },
+            ));
+            body.push('\n');
+            seq += 1;
+            for _ in 0..25 {
+                body.push_str(&make(
+                    seq,
+                    Payload::ToolCallCompleted {
+                        call_id: format!("c-{seq}"),
+                        result: ToolResult { text: big_output.clone(), ..Default::default() },
+                    },
+                ));
+                body.push('\n');
+                seq += 1;
+            }
+            body.push_str("{not-valid-json\n");
+            body.push_str(&make(
+                seq,
+                Payload::AssistantText { block: None, text: format!("reply #{i}") },
+            ));
+            body.push('\n');
+            seq += 1;
+        }
+        body.push_str("{\"id\":\"truncated\",\"payload\":{\"type\":\"user_message\",\"text\":\"cut");
+        std::fs::write(&log, &body).unwrap();
+
+        for limit in [1, 6, 16, 100] {
+            assert_eq!(
+                recent_handoff_context(&log, limit),
+                reference_recent_handoff_context(&log, limit),
+                "parity mismatch for max_items={limit}"
+            );
+        }
+    }
 
     #[test]
     fn rejects_parent_traversal_absolute_and_symlinks_s29() {

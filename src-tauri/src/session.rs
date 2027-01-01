@@ -19665,13 +19665,7 @@ impl SessionManager {
     /// that stands for it ([`held::Item::replaces`]), with its images and
     /// files. `None` for anyone else's (a share author's, a bot's).
     pub(super) fn held_item_of_message(&self, rt: &TabRuntime, seq: u64) -> Option<held::Item> {
-        let events = store::read_lines::<AgentEvent>(&rt.log_path).ok()?;
-        match events.into_iter().find(|event| event.seq == seq)?.payload {
-            Payload::UserMessage { text, images, files, author: None, bot: None, .. } => {
-                Some(held::Item { id: uuid::Uuid::now_v7().to_string(), text, images, files, replaces: Some(seq), by_person: false })
-            }
-            _ => None,
-        }
+        held_item_of_message_in_log(&rt.log_path, seq)
     }
 
     /// Hold the prompt [`Self::refuse_prompt_off_route`] refused: whether it is.
@@ -20846,12 +20840,172 @@ mod account_launch_tests;
 #[cfg(test)]
 static BEFORE_OPENCODE_HTTP: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
 
+/// Scan backwards from EOF for the unique event at `seq` so finding a freshly
+/// sent prompt does not read and parse multi-megabyte tab logs from byte 0.
+fn held_item_of_message_in_log(log_path: &Path, seq: u64) -> Option<held::Item> {
+    let mut tail = crate::summaries::TailLines::open_unbounded(log_path).ok()?;
+    while let Some(line) = tail.next_line().ok()? {
+        let trimmed = line.as_bytes().trim_ascii();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(line_seq) = fast_scan_event_header(trimmed).0 {
+            if line_seq != seq {
+                continue;
+            }
+        }
+        let Ok(event) = serde_json::from_slice::<AgentEvent>(trimmed) else {
+            continue;
+        };
+        if event.seq != seq {
+            continue;
+        }
+        return match event.payload {
+            Payload::UserMessage { text, images, files, author: None, bot: None, .. } => {
+                Some(held::Item { id: uuid::Uuid::now_v7().to_string(), text, images, files, replaces: Some(seq), by_person: false })
+            }
+            _ => None,
+        };
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Barrier;
+
+    #[test]
+    fn held_item_of_message_tail_matches_forward_scan() {
+        use crate::events::{BotMessage, FileRef, ImageRef, ToolResult};
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("tab.jsonl");
+        let make = |seq: u64, payload: Payload| {
+            serde_json::to_string(&AgentEvent {
+                id: format!("ev-{seq}"),
+                session_id: "s1".into(),
+                tab_id: "t1".into(),
+                harness: "claude".into(),
+                seq,
+                ts: "2027-01-01T00:00:00Z".into(),
+                message_ts: None,
+                prompt_request_id: None,
+                subagent: None,
+                payload,
+            })
+            .unwrap()
+        };
+
+        let mut body = String::new();
+        // Host message at BOF with image + file.
+        body.push_str(&make(
+            1,
+            Payload::UserMessage {
+                text: "first prompt".into(),
+                author: None,
+                bot: None,
+                images: vec![ImageRef { url: "img/1.png".into(), media_type: Some("image/png".into()), name: Some("a.png".into()) }],
+                files: vec![FileRef { path: "/tmp/a.txt".into(), name: "a.txt".into(), media_type: None, size: Some(12) }],
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ));
+        body.push_str("\r\n");
+
+        // Multi-MB padding of bulk tool outputs in the middle.
+        let pad = "d".repeat(4096);
+        for seq in 2..=600u64 {
+            body.push_str(&make(
+                seq,
+                Payload::ToolCallCompleted {
+                    call_id: format!("c-{seq}"),
+                    result: ToolResult { text: pad.clone(), ..Default::default() },
+                },
+            ));
+            body.push('\n');
+        }
+        // Malformed line that mentions seq 601 before the real seq 601.
+        body.push_str("{\"seq\":601,\"payload\":{broken\n");
+        // Shared-author user message (must return None).
+        body.push_str(&make(
+            601,
+            Payload::UserMessage {
+                text: "shared prompt".into(),
+                author: Some(crate::local_sharing::Person {
+                    user_id: "u1".into(),
+                    display_name: "Guest".into(),
+                    email: "guest@example.com".into(),
+                    email_verified: false,
+                    organization_ids: Vec::new(),
+                }),
+                bot: None,
+                images: Vec::new(),
+                files: Vec::new(),
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ));
+        body.push('\n');
+        // Bot user message (must return None).
+        body.push_str(&make(
+            602,
+            Payload::UserMessage {
+                text: "bot prompt".into(),
+                author: None,
+                bot: Some(Box::new(BotMessage { kind: "tell".into(), ..Default::default() })),
+                images: Vec::new(),
+                files: Vec::new(),
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ));
+        body.push('\n');
+        // Host message near EOF.
+        body.push_str(&make(
+            603,
+            Payload::UserMessage {
+                text: "latest host prompt".into(),
+                author: None,
+                bot: None,
+                images: Vec::new(),
+                files: Vec::new(),
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ));
+        body.push('\n');
+        body.push_str("{\"seq\":604,\"truncated\":");
+        std::fs::write(&log, &body).unwrap();
+
+        type ProjectedItem = (String, Vec<ImageRef>, Vec<FileRef>, Option<u64>, bool);
+        let reference = |seq: u64| -> Option<ProjectedItem> {
+            let events = store::read_lines::<AgentEvent>(&log).ok()?;
+            match events.into_iter().find(|event| event.seq == seq)?.payload {
+                Payload::UserMessage { text, images, files, author: None, bot: None, .. } => {
+                    Some((text, images, files, Some(seq), false))
+                }
+                _ => None,
+            }
+        };
+        let project = |item: Option<held::Item>| -> Option<ProjectedItem> {
+            item.map(|i| (i.text, i.images, i.files, i.replaces, i.by_person))
+        };
+
+        for seq in [1, 10, 601, 602, 603, 604, 9999] {
+            assert_eq!(
+                project(held_item_of_message_in_log(&log, seq)),
+                reference(seq),
+                "parity mismatch at seq={seq}"
+            );
+        }
+        assert!(held_item_of_message_in_log(&dir.path().join("missing.jsonl"), 1).is_none());
+    }
 
     #[test]
     fn feedback_on_a_plan_reaches_a_structured_agent_with_the_denial() {
