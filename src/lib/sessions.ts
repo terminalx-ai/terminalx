@@ -2,7 +2,7 @@ import { dropEditors, isReviewEditor, pruneReviewTabs } from "@/lib/editors";
 import { forgetClosedTabViews } from "@/lib/tabViews";
 import { isSwarmWorkerTab } from "@/lib/tabFront";
 import { keepMessageTime } from "@/lib/messageActivity";
-import { syncSessionActivity } from "@/lib/idleUpdate";
+import { syncSessionActivity, syncSessionActivityDelta } from "@/lib/idleUpdate";
 import { syncSessionTabStatus } from "@/lib/sessionRowStatus";
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -212,6 +212,27 @@ function findSessionIndex(sessions: readonly SessionEntry[], id: string): number
   return sessions.findIndex((x) => x.id === id);
 }
 
+/** O(1) lookup of a session in the store by id using `sessionIndexById`. */
+export function getSessionById(sessionId: string): SessionEntry | undefined {
+  const cached = sessionIndexById.get(sessionId);
+  if (cached !== undefined) {
+    const entry = state.sessions[cached];
+    if (entry?.id === sessionId) return entry;
+  }
+  return undefined;
+}
+
+/** O(1) check for whether `(sessionId, tabId)` exists in the current session list. */
+export function hasLiveTab(sessionId: string, tabId: string): boolean {
+  const session = getSessionById(sessionId);
+  if (!session) return false;
+  const tabs = session.tabs;
+  for (let i = 0; i < tabs.length; i++) {
+    if (tabs[i].id === tabId) return true;
+  }
+  return false;
+}
+
 function syncWorkspacePathIndex(
   nextWorkspaces: Record<string, Workspace[]>,
   prevWorkspaces: Record<string, Workspace[]>,
@@ -304,7 +325,15 @@ interface SessionSetDelta {
   indexUpdates?: Array<{ id: string; index: number; archived: boolean }>;
 }
 
-function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean; delta?: SessionSetDelta }) {
+interface SessionActivityDelta {
+  prev: SessionEntry | undefined;
+  next: SessionEntry | undefined;
+}
+
+function set(
+  patch: Partial<State>,
+  options?: { membershipUnchanged?: boolean; delta?: SessionSetDelta; activityDelta?: SessionActivityDelta },
+) {
   const membershipUnchanged = options?.membershipUnchanged === true;
   const delta = options?.delta;
   // Preserve pending optimistic sessions across background `listSessions` refreshes.
@@ -390,6 +419,7 @@ function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean; d
     }
   }
   const prevWorkspaces = state.workspaces;
+  const prevSessions = state.sessions;
   const shownChanged = next.selectedSessionId !== state.selectedSessionId;
   state = next;
   if (patch.workspaces) syncWorkspacePathIndex(next.workspaces, prevWorkspaces);
@@ -411,7 +441,11 @@ function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean; d
     if (!membershipUnchanged && (!delta || delta.archivedChanged)) {
       setArchivedTerminalSessions([...archivedSessionIds]);
     }
-    syncSessionActivity(next.sessions);
+    if (options?.activityDelta) {
+      syncSessionActivityDelta(next.sessions, options.activityDelta.prev, options.activityDelta.next, prevSessions);
+    } else {
+      syncSessionActivity(next.sessions);
+    }
   }
   for (const l of listeners) l();
 }
@@ -637,7 +671,7 @@ export function upsertSession(s: SessionEntry) {
     prev.worktreeRemoved === s.worktreeRemoved &&
     tabIdsUnchanged;
   if (membershipUnchanged) {
-    set({ sessions }, { membershipUnchanged: true });
+    set({ sessions }, { membershipUnchanged: true, activityDelta: { prev, next: s } });
   } else {
     const selectedAffected =
       prev != null &&
@@ -657,6 +691,7 @@ export function upsertSession(s: SessionEntry) {
           closedWorkspaceAffected,
           indexUpdates: [{ id: s.id, index: targetIndex, archived: Boolean(s.archived) }],
         },
+        activityDelta: { prev, next: s },
       },
     );
   }
@@ -994,7 +1029,7 @@ export function patchSession(id: string, patch: Partial<SessionEntry>) {
     prev.worktreeRemoved === updated.worktreeRemoved &&
     tabIdsUnchanged;
   if (membershipUnchanged) {
-    set({ sessions: nextSessions }, { membershipUnchanged: true });
+    set({ sessions: nextSessions }, { membershipUnchanged: true, activityDelta: { prev, next: updated } });
     return;
   }
   set(
@@ -1007,6 +1042,7 @@ export function patchSession(id: string, patch: Partial<SessionEntry>) {
         closedWorkspaceAffected: state.closedWorkspaceSessionId === id && (Boolean(updated.archived) || Boolean(updated.worktreeRemoved)),
         indexUpdates: [{ id, index, archived: Boolean(updated.archived) }],
       },
+      activityDelta: { prev, next: updated },
     },
   );
 }
@@ -1020,9 +1056,13 @@ export function patchTab(sessionId: string, tabId: string, patch: Partial<TabEnt
   const nextTabs = session.tabs.slice();
   nextTabs[tabIndex] = { ...session.tabs[tabIndex], ...patch };
   const nextSessions = state.sessions.slice();
-  nextSessions[sessionIndex] = { ...session, tabs: nextTabs };
+  const nextSession = { ...session, tabs: nextTabs };
+  nextSessions[sessionIndex] = nextSession;
   const idChanged = "id" in patch && patch.id !== tabId;
-  set({ sessions: nextSessions }, idChanged ? undefined : { membershipUnchanged: true });
+  set(
+    { sessions: nextSessions },
+    idChanged ? undefined : { membershipUnchanged: true, activityDelta: { prev: session, next: nextSession } },
+  );
 }
 
 function focusProject(path: string | null, patch: Partial<State> = {}) {
