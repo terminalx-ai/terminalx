@@ -8851,8 +8851,7 @@ impl Killed {
 fn a_chat_killed_before_its_first_message_arrived_offers_it_again_and_does_not_go_on() {
     for (harness, transport) in ENGINES {
         let engine = format!("{harness}, {transport}");
-        // Claude Code's conversation has its name before the first message, and Codex's only with it.
-        let mut chat = Killed::new(harness, transport, (harness == "claude").then_some("conv-1"));
+        let mut chat = Killed::new(harness, transport, Some("conv-1"));
         let seq = chat.sent("First task.");
         assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Unsent)), "{engine}");
         assert_eq!(chat.manager.unsent_prompt(SESSION, TAB).unwrap().0, "First task.", "{engine}: what is sent again");
@@ -8860,6 +8859,73 @@ fn a_chat_killed_before_its_first_message_arrived_offers_it_again_and_does_not_g
         let later = Killed::runtime();
         assert_eq!(chat.recovery(&later), Some(RecoveryKind::Unsent), "{engine}, after another start");
         assert_eq!(later.unsent_prompt(SESSION, TAB).unwrap().0, "First task.", "{engine}, after another start");
+    }
+}
+
+/// A conversation that an agent wrote down in the folder of the chat, and that no chat has the name of: `text`, `after`
+/// seconds from now.
+fn writes_unnamed(harness: &str, id: &str, text: &str, after: i64) {
+    let entry = index::get(SESSION).unwrap();
+    let cwd = entry.tab(TAB).unwrap().effective_cwd(&entry.cwd).to_string();
+    let at = chrono::Utc::now() + chrono::Duration::seconds(after);
+    let (stamp, root) = (at.to_rfc3339(), codex::home::managed_root().unwrap());
+    let (file, lines) = if harness == "codex" {
+        (root.join(at.format("sessions/%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S-").to_string() + id + ".jsonl"), [
+            json!({ "timestamp": stamp, "type": "session_meta", "payload": { "id": id, "cwd": cwd } }),
+            json!({ "timestamp": stamp, "type": "event_msg", "payload": { "type": "item_completed", "item": { "type": "UserMessage", "id": "user-1", "content": [{ "type": "text", "text": text, "text_elements": [] }] } } }),
+        ])
+    } else {
+        (claude::transcript::transcript_in(&crate::agent_data::claude_projects_root().unwrap(), &cwd, id), [
+            json!({ "timestamp": stamp, "type": "queue-operation", "operation": "dequeue", "sessionId": id }),
+            json!({ "timestamp": stamp, "parentUuid": null, "isSidechain": false, "type": "user", "uuid": "u-1", "turnOrigin": "sdk", "promptId": "p-1", "sessionId": id, "message": { "role": "user", "content": text } }),
+        ])
+    };
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, lines.map(|line| format!("{line}\n")).concat()).unwrap();
+}
+
+/// A chat learns the name of its conversation only from its agent, which may have had the first message before that.
+/// Without a name there is no file to look in, which must not be taken for a message that never came.
+#[test]
+fn a_chat_killed_before_it_knew_its_conversation_finds_it_and_goes_on_in_it() {
+    for (harness, transport) in [("claude", PIPES), ("codex", PIPES), ("codex", TERMINAL), ("codex", NATIVE)] {
+        let mut chat = Killed::new(harness, transport, None);
+        let seq = chat.sent("First task.");
+        writes_unnamed(harness, "found-1", "First task.", 0);
+        assert_eq!(chat.starts(seq), (true, Some(RecoveryKind::Disconnected)), "{harness}, {transport}");
+        assert_eq!(chat.tab().provider_session_id.as_deref(), Some("found-1"), "{harness}, {transport}: what it goes on in");
+    }
+}
+
+/// Going on in another's conversation would be worse than asking. And that the message never came is not known where no
+/// file could be looked for, also if none is found.
+#[test]
+fn a_conversation_that_may_be_another_s_is_not_taken_for_the_chat_s_own() {
+    for harness in ["claude", "codex"] {
+        let starts = |what: &str, others: &dyn Fn()| {
+            let mut chat = Killed::new(harness, PIPES, None);
+            let seq = chat.sent("First task.");
+            others();
+            assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::DeliveryUnconfirmed)), "{harness}, {what}");
+            assert_eq!(chat.tab().provider_session_id, None, "{harness}, {what}");
+        };
+        // A second chat of the same folder, with the same message.
+        let second = |conversation: Option<&str>| {
+            index::update_session(SESSION, |entry| {
+                let mut tab = entry.tab(TAB).unwrap().clone();
+                (tab.id, tab.provider_session_id) = ("second".into(), conversation.map(String::from));
+                entry.tabs.push(tab);
+                Ok(())
+            }).unwrap();
+            std::fs::copy(store::log_path(SESSION, TAB).unwrap(), store::log_path(SESSION, "second").unwrap()).unwrap();
+        };
+        starts("none", &|| {});
+        starts("other words", &|| writes_unnamed(harness, "other-1", "Do the first task. Then the next.", 0));
+        starts("the same words much later", &|| writes_unnamed(harness, "other-1", "First task.", 600));
+        starts("two with the same words", &|| { writes_unnamed(harness, "one", "First task.", 0); writes_unnamed(harness, "two", "First task.", 0); });
+        starts("two chats and one conversation", &|| { second(None); writes_unnamed(harness, "one", "First task.", 0); });
+        starts("the other chat's", &|| { second(Some("one")); writes_unnamed(harness, "one", "First task.", 0); });
+        starts("one from before", &|| writes_unnamed(harness, "one", "First task.", -600));
     }
 }
 
@@ -9084,6 +9150,7 @@ fn a_chat_killed_before_it_had_its_brief_neither_goes_on_nor_offers_it() {
 #[test]
 fn a_message_that_a_lost_connection_kept_from_its_agent_is_offered_again() {
     let (rig, engine) = Rig::sent_over_pipes();
+    index::update_tab(SESSION, TAB, |tab| { tab.provider_session_id = Some("conv-1".into()); Ok(()) }).unwrap();
     rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &failed("Broken pipe (os error 32)"), &Mutex::new(String::new()));
     let until = Instant::now() + Duration::from_secs(10);
     while rig.recovery() != Some(RecoveryKind::Unsent) { assert!(Instant::now() < until, "{:?}", rig.recovery()); std::thread::sleep(MOMENT); }

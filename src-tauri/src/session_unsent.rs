@@ -240,6 +240,79 @@ fn record_of(tab: &TabEntry, cwd: &str) -> Option<PathBuf> {
     own.or_else(|| codex::home::find_rollout(&codex::home::native_root_if_made()?, tab.provider_session_id.as_deref().filter(|_| tab.harness == "codex")?))
 }
 
+/// Look for the conversation of `tab`, which has no name yet: a chat learns it only with its agent's first sign of life,
+/// and the agent may have had the message before that. It is the one in the folder of the chat that no other chat has and
+/// that begins with a message of this one, word for word and written when it was sent. The chat goes on in what is found
+/// here, so it must not be another's: `None` also where there are two, and where another chat sent the same.
+fn unnamed(session_id: &str, tab: &TabEntry, cwd: &str) -> Option<String> {
+    const ARRIVES_WITHIN: i64 = 60;
+    type Messages = Vec<(String, chrono::DateTime<chrono::FixedOffset>)>;
+    let codex = tab.harness == "codex";
+    let time = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let sent_in = |session: &str, tab: &str| -> Messages {
+        let events: Vec<AgentEvent> = store::log_path(session, tab).and_then(|log| store::read_lines(&log)).unwrap_or_default();
+        events.iter().filter(|event| event.subagent.is_none()).filter_map(|event| match &event.payload {
+            Payload::UserMessage { text, .. } if !crate::session_recovery::cut_off::own_words(text) => Some((words(text), time(&event.ts)?)),
+            _ => None,
+        }).collect()
+    };
+    let sent = sent_in(session_id, &tab.id);
+    let since = sent.first()?.1 - chrono::Duration::seconds(1);
+    let sessions = index::load().ok()?;
+    let others = || sessions.iter().flat_map(|entry| entry.tabs.iter().map(move |tab| (entry, tab)))
+        .filter(move |(entry, other)| (entry.id.as_str(), other.id.as_str()) != (session_id, tab.id.as_str()));
+    let taken: std::collections::HashSet<&str> = others().filter_map(|(_, other)| other.provider_session_id.as_deref()).collect();
+    let twin = || others().any(|(entry, other)| other.provider_session_id.is_none() && other.harness == tab.harness && other.effective_cwd(&entry.cwd) == cwd
+        && sent_in(&entry.id, &other.id).iter().any(|(text, _)| sent.iter().any(|(ours, _)| ours == text)));
+
+    // An agent may name the folder as it is without links.
+    let mut here = vec![cwd.to_string()];
+    here.extend(std::fs::canonicalize(cwd).ok().map(|path| path.to_string_lossy().into_owned()));
+    let folders: Vec<PathBuf> = if codex {
+        // Named for the day where the computer is.
+        let days: Vec<String> = (-1..=1).map(|day| (since + chrono::Duration::days(day)).format("sessions/%Y/%m/%d").to_string()).collect();
+        [crate::agent_data::codex_account_home_of(tab), codex::home::managed_root().ok(), codex::home::native_root_if_made(), codex::home::user_root()]
+            .into_iter().flatten().flat_map(|home| days.iter().map(move |day| home.join(day)).collect::<Vec<_>>()).collect()
+    } else {
+        [crate::agent_data::claude_projects_root_of(tab), crate::agent_data::claude_projects_root()]
+            .into_iter().flatten().flat_map(|root| here.iter().map(|cwd| root.join(claude::transcript::encoded_cwd(cwd))).collect::<Vec<_>>()).collect()
+    };
+    // An account's folder may be a link to the person's own.
+    let files: std::collections::BTreeSet<PathBuf> = folders.iter().filter_map(|folder| std::fs::read_dir(folder).ok()).flatten().flatten().map(|file| file.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "jsonl"))
+        .filter(|path| std::fs::metadata(path).and_then(|file| file.modified()).is_ok_and(|at| chrono::DateTime::<chrono::Utc>::from(at) >= since))
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path)).collect();
+
+    let none = std::collections::HashSet::new();
+    let mut found = std::collections::BTreeSet::new();
+    for path in files {
+        let name = path.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
+        // `rollout-2026-12-31T10-00-00-<id>`
+        let id = if codex { name.get("rollout-0000-00-00T00-00-00-".len()..).unwrap_or_default() } else { name };
+        if id.is_empty() || taken.contains(id) { continue; }
+        // One that is longer than what is read of it did not begin just now.
+        let Some((bytes, 0)) = record_end(&path) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        let lines = || text.lines().filter_map(|line| Some((line, serde_json::from_str::<Value>(line).ok()?)));
+        // Codex keeps the conversations of all folders together.
+        if codex && !lines().any(|(_, value)| value["type"] == "session_meta" && value["payload"]["cwd"].as_str().is_some_and(|cwd| here.iter().any(|here| here == cwd))) { continue; }
+        let first = lines().find_map(|(line, value)| {
+            let mut said = Vec::new();
+            if codex { codex::rollout::decode_line(line, &none, &mut said); } else { claude::transcript::decode_line(line, &none, &mut said); }
+            let text = said.into_iter().find_map(|payload| match payload {
+                Payload::UserMessage { text, .. } | Payload::TurnStarted { initiating_prompt: Some(text), .. } => Some(words(&text)),
+                _ => None,
+            })?;
+            Some((text, value["timestamp"].as_str().and_then(time)?))
+        });
+        let ours = first.is_some_and(|(text, written)| !text.is_empty()
+            && sent.iter().any(|(ours, at)| *ours == text && (-1..=ARRIVES_WITHIN).contains(&(written - *at).num_seconds())));
+        if ours { found.insert(id.to_string()); }
+    }
+    (found.len() == 1 && !twin()).then(|| found.pop_first()).flatten()
+}
+
 /// Whether `record`, the file an agent keeps of its conversation, has the message `text`, sent at `at`. Certain is a no
 /// only where nothing at all was written since: an agent that had a message leaves more than the message, and a form of it
 /// that is not known here must not be taken for a message that never came, which is then sent a second time. `None` where
@@ -449,10 +522,20 @@ impl SessionManager {
     /// completed without its runtime is not gone on with either: its work is done.
     pub(super) fn asks_instead(&self, session_id: &str, tab_id: &str, events: &[AgentEvent], seq: Option<u64>, limited: bool) -> Result<Option<Instead>> {
         let entry = index::get(session_id)?;
-        let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?;
+        let mut tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
+        if tab.provider_session_id.is_none() && matches!(tab.harness.as_str(), "claude" | "codex") {
+            if let Some(id) = unnamed(session_id, &tab, tab.effective_cwd(&entry.cwd)) {
+                // From here on the chat has it, and goes on in it.
+                index::save_conversation(session_id, tab_id, &id, true);
+                tab.provider_session_id = Some(id);
+            }
+        }
+        let tab = &tab;
         let native = codex_stdio::selected(tab);
         let (restarted, cwd, log) = (seq.is_some(), tab.effective_cwd(&entry.cwd), store::log_path(session_id, tab_id)?);
         let (took, seq) = took(tab, cwd, &log, events, seq);
+        // Without a name no file was looked for, which is not the same as that there is none.
+        let took = if took == Took::Never && tab.provider_session_id.is_none() { Took::Unknown } else { took };
         let done = || {
             let sent = message_of(events, seq).map(|message| message.ts.clone())
                 .or_else(|| message_of(&store::read_lines::<AgentEvent>(&log).unwrap_or_default(), seq).map(|message| message.ts.clone()));
