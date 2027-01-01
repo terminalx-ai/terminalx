@@ -266,6 +266,31 @@ fn a_timer_that_ends_without_a_turn_is_told() {
     assert_eq!(sent.timers.lock().unwrap().len(), known);
 }
 
+/// After a try that did not help the next one waits longer, and after three it is a person's. All that was about one
+/// message: with the next one it begins anew.
+#[test]
+fn the_tries_for_one_message_do_not_count_for_the_next() {
+    let (worker, _) = worker(None);
+    let cut = |now: i64| worker.continue_cut_off(request(), cut_off(Cause::Disconnected), 0, worker.tab_revision("s", "t"), now).unwrap().unwrap();
+    worker.note_own_turn("s", "t", 5);
+    let (mut now, mut waits) = (NOW, Vec::new());
+    for _ in 0..4 {
+        let entry = cut(now);
+        waits.push((entry.resume_at_ms - now, entry.status));
+        now = entry.resume_at_ms;
+        worker.process_due(now);
+    }
+    assert_eq!(waits[..3], [(10_000, AutoResumeStatus::Armed), (60_000, AutoResumeStatus::Armed), (300_000, AutoResumeStatus::Armed)]);
+    assert_eq!(waits[3].1, AutoResumeStatus::Exhausted);
+    worker.note_own_turn("s", "t", 50);
+    assert!(worker.get("s", "t").is_none());
+    let entry = cut(now);
+    assert_eq!((entry.resume_at_ms - now, entry.status), (10_000, AutoResumeStatus::Armed));
+    // A timer that runs is nobody's to forget here: writing ends it elsewhere.
+    worker.note_own_turn("s", "t", 51);
+    assert!(worker.goes_on("s", "t"));
+}
+
 #[test]
 fn nothing_goes_on_after_a_person_stopped_all_agents() {
     // Ended by an update or a crash, each turn is taken up once.

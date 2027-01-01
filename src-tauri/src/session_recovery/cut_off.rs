@@ -329,11 +329,20 @@ impl AutoResumeWorker {
         if self.all_stopped.load(Ordering::SeqCst) { return; }
         state.own_turns.remove(&key);
         state.other_turns.remove(&key);
-        if matches!(owner, TurnOwner::Here) { state.own_turns.insert(key, seq); }
-        else if let Some(turn) = OtherTurn::of(seq, owner) { state.other_turns.insert(key, turn); }
+        if matches!(owner, TurnOwner::Here) { state.own_turns.insert(key.clone(), seq); }
+        else if let Some(turn) = OtherTurn::of(seq, owner) { state.other_turns.insert(key.clone(), turn); }
         state.marks_unsaved = true;
+        // Another message than the one it went on with: the tries that did not help were for that one. Not where this
+        // is such a try itself.
+        let over = !state.self_dispatching.contains_key(&key)
+            && state.entries.get(&key).is_some_and(|entry| !entry.status.is_pending() && entry.status != AutoResumeStatus::Dispatching);
+        let forgotten = if over { state.entries.remove(&key) } else { None };
         drop(state);
         self.wake.notify_all();
+        if let Some(mut entry) = forgotten {
+            entry.updated_at_ms = now_epoch_ms();
+            self.emit("cleared", &entry);
+        }
     }
 
     /// The turn is over, or no longer only the owner's. `at_once`: somebody

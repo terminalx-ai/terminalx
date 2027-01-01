@@ -8644,7 +8644,9 @@ fn a_chat_over_pipes_goes_on_once_after_a_lost_connection() {
         assert_eq!(rig.times_it_went_on(), 1, "nothing is sent twice");
         // Still the same person's turn: cut off again, it goes on again.
         lose(&rig);
-        assert!(rig.timer().is_some_and(|again| again.dispatch_id != armed.dispatch_id));
+        let again = rig.timer().expect("it goes on again");
+        assert_ne!(again.dispatch_id, armed.dispatch_id);
+        assert_eq!(again.attempts_used, 1, "its own word to go on is no new message");
         let _ = engine.stop_session(SESSION, TAB);
     }
     {
