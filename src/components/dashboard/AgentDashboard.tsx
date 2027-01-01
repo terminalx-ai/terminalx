@@ -22,11 +22,13 @@ import {
   filterSessions,
   tableColumns,
   nextDashboardSort,
+  sessionColumn,
   sortDashboardRows,
   DONE_PAGE,
   NO_FILTERS,
   toggleFilter,
   type ColumnId,
+  type DashboardSession,
   type DashboardState,
   type DashboardFilters,
   type DashboardSort,
@@ -59,6 +61,7 @@ import { isCloudDashboardSession, openCloudSession, attentionTab, useCloudDashbo
 import { isMachineDashboardSession, machineAttentionTab, openMachineSession, useMachineDashboard } from "@/lib/machineDashboard";
 import { useMachineConnections } from "@/lib/machineConnections";
 import { machineSectionKey } from "@/types/target";
+import type { SessionEntry } from "@/types/session";
 import { isQuickChat, QUICK_CHATS_LABEL, sessionProjectName } from "@/lib/quickChats";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
@@ -108,6 +111,45 @@ function placeOf(session: CardSession): Exclude<Place, "all"> {
  */
 /** The dashboard filter that stands for every quick chat: no project path can be this. */
 const QUICK_CHATS_FILTER = "quick:";
+const ARCHIVED_STATE = DASHBOARD_STATES.filter((state) => state.id === "archived");
+const ALL_BOARD_COLUMNS = [...COLUMNS, ...ARCHIVED_STATE];
+
+/** Whether any active automation is working while hidden by the default automations filter, without bucketing or sorting. */
+export function hasHiddenWorkingAutomation(sessions: readonly DashboardSession[]): boolean {
+  return sessions.some((session) =>
+    !session.archived
+    && session.tabs.length > 0
+    && !!session.automation
+    && !automationStaysInSight(session)
+    && sessionColumn(session) === "working",
+  );
+}
+
+/** Build the people picker entries in a single O(S) pass over legacy sessions. */
+export function computeOverviewPeople(
+  legacySessions: readonly CardSession[],
+  cloudOwners: ReadonlyMap<string, { userId: string }>,
+  owners: ReadonlyMap<string, string>,
+  teamOwners: ReadonlyMap<string, string> | undefined,
+  localOwner: string,
+): OverviewPerson[] {
+  const byOwner = new Map<string, OverviewPerson>();
+  for (const session of legacySessions) {
+    const id = cloudOwners.get(session.id)?.userId ?? session.ownerId;
+    if (!id) continue;
+    let entry = byOwner.get(id);
+    if (!entry) {
+      entry = { id, name: owners.get(id) ?? teamOwners?.get(id) ?? id, you: id === localOwner, activeAt: null, working: false };
+      byOwner.set(id, entry);
+    }
+    if (!session.archived) {
+      const ts = session.lastMessageAt ?? session.modified;
+      if (entry.activeAt === null || ts > entry.activeAt) entry.activeAt = ts;
+      if (!entry.working && session.tabs.some((tab) => tab.status === "in_progress")) entry.working = true;
+    }
+  }
+  return [...byOwner.values()].sort((a, b) => Number(b.you) - Number(a.you) || a.name.localeCompare(b.name));
+}
 
 export function AgentDashboard() {
   const store = useSessionStore();
@@ -167,8 +209,6 @@ export function AgentDashboard() {
   const machineById = useMemo(() => new Map(pairedMachines.map((machine) => [machine.machineId, machine])), [pairedMachines]);
   const localLive = useMemo(() => sessions.filter((s) => !isCloudDashboardSession(s) && !isMachineDashboardSession(s) && !s.archived && s.tabs.length > 0), [sessions]);
   const archivedShown = (filters.archived ?? "hide") !== "hide";
-  const summarySessions = useMemo(() => store.sessions.filter((s) => s.tabs.length && (!s.archived || archivedShown)), [store.sessions, archivedShown]);
-  const summaries = useSessionSummaries(summarySessions, store.loaded && preferences.view !== "table");
   const remoteLive = useMemo(() => sessions.filter((s) => (isCloudDashboardSession(s) || isMachineDashboardSession(s)) && !s.archived && s.tabs.length > 0), [sessions]);
   // Cloud projects to filter by and name: `cloud:<orgId>:<identity>` → "acme/api · Acme".
   const cloudProjects = useMemo(() => {
@@ -243,7 +283,8 @@ export function AgentDashboard() {
     ownerFilter: teamPresenceReady ? "internal" : "external",
     counts: !ticketsOnly,
   });
-  const hiddenWorkingAutomations = (filters.automations ?? "hide") === "hide" && bucketSessions(everywhere).working.some((session) => !!session.automation && !automationStaysInSight(session));
+  const hideAutomations = (filters.automations ?? "hide") === "hide";
+  const hiddenWorkingAutomations = useMemo(() => hideAutomations && hasHiddenWorkingAutomation(everywhere), [hideAutomations, everywhere]);
   // Tickets of every place, each in place of the sessions that work on it.
   const lookedAt = useLastLooked();
   const [earlierDays, setEarlierDays] = useState(false);
@@ -283,9 +324,9 @@ export function AgentDashboard() {
     };
     return { needs: entries("needs"), working: entries("working"), done: entries("done"), "not-started": entries("not-started"), archived: entries("archived") } satisfies Record<DashboardState, BoardEntry[]>;
   }, [filtered, shownTickets]);
-  const archivedState = DASHBOARD_STATES.filter((state) => state.id === "archived");
-  const boardColumns = filters.archived === "only" ? archivedState : filters.archived === "show" ? [...COLUMNS, ...archivedState] : COLUMNS;
+  const boardColumns = filters.archived === "only" ? ARCHIVED_STATE : filters.archived === "show" ? ALL_BOARD_COLUMNS : COLUMNS;
   const shown = useMemo(() => Object.fromEntries(DASHBOARD_STATES.map(({ id }) => [id, id === "done" ? buckets.done.slice(0, limits.done ?? DONE_PAGE) : buckets[id]])) as typeof buckets, [buckets, limits.done]);
+  const boardCards = useMemo(() => boardColumns.flatMap(({ id }) => shown[id]), [boardColumns, shown]);
   // The list splits what is done: something to look at stays in sight, the rest is history.
   const groups = useMemo(() => {
     const at = now.getTime();
@@ -293,16 +334,26 @@ export function AgentDashboard() {
     const kept = new Set(review.map(({ id }) => id));
     return { needs: buckets.needs, working: buckets.working, review, rest: [...buckets.done.filter(({ id }) => !kept.has(id)), ...buckets["not-started"]].sort((a, b) => b.at.localeCompare(a.at)), archived: buckets.archived };
   }, [buckets, now]);
+  // Only local sessions whose rendered row or card displays a summary need disk tail reads.
+  // In list view, Earlier (`rest`) and Archived are rendered quiet without summaries; table view shows none.
+  const summarySessions = useMemo<SessionEntry[]>(() => {
+    if (preferences.view === "table") return [];
+    const visible = preferences.view === "list"
+      ? [...groups.needs, ...groups.working, ...groups.review]
+      : boardCards;
+    const local: SessionEntry[] = [];
+    for (const entry of visible) {
+      const s = entry.session;
+      if (s && !isCloudDashboardSession(s) && !isMachineDashboardSession(s)) local.push(s);
+    }
+    return local;
+  }, [preferences.view, groups, boardCards]);
+  const summaries = useSessionSummaries(summarySessions, store.loaded && summarySessions.length > 0);
   // Everyone with a session here, and how recently they worked: the people picker and Active now.
-  const people = useMemo<OverviewPerson[]>(() => {
-    const ids = new Set(legacySessions.map((session) => cloudOwners.get(session.id)?.userId ?? session.ownerId));
-    return [...ids].flatMap((id) => {
-      if (!id) return [];
-      const theirs = legacySessions.filter((session) => (cloudOwners.get(session.id)?.userId ?? session.ownerId) === id && !session.archived);
-      const activeAt = theirs.map((session) => session.lastMessageAt ?? session.modified).sort().at(-1) ?? null;
-      return [{ id, name: owners.get(id) ?? team.owners?.get(id) ?? id, you: id === localOwner, activeAt, working: theirs.some((session) => session.tabs.some((tab) => tab.status === "in_progress")) }];
-    }).sort((a, b) => Number(b.you) - Number(a.you) || a.name.localeCompare(b.name));
-  }, [owners, team.owners, legacySessions, cloudOwners, localOwner]);
+  const people = useMemo<OverviewPerson[]>(
+    () => computeOverviewPeople(legacySessions, cloudOwners, owners, team.owners, localOwner),
+    [owners, team.owners, legacySessions, cloudOwners, localOwner],
+  );
   const legacyOrgs = JSON.stringify([...new Set(visibleCloud.filter(usesLegacyPeople).map((session) => session.orgId))].sort());
   useEffect(() => {
     for (const orgId of JSON.parse(legacyOrgs) as string[]) void loadRosterIn(orgId).catch(() => undefined);
@@ -455,13 +506,12 @@ export function AgentDashboard() {
   useHotkey("enter", (event) => {
     // Native buttons (sort, view, links) retain Enter even with a row selected.
     if (overlayIsOpen() || focusIsElsewhere() || (event.target instanceof Element && event.target.closest("button, a"))) return false;
-    const candidates: readonly { id: string }[] = preferences.view === "table" ? [...filtered, ...shownTickets] : boardColumns.flatMap(({ id }) => shown[id]);
+    const candidates: readonly { id: string }[] = preferences.view === "table" ? [...filtered, ...shownTickets] : boardCards;
     if (!cursor || !candidates.some((entry) => entry.id === cursor)) return false;
     openRow(cursor);
     return true;
   });
 
-  const boardCards = boardColumns.flatMap(({ id }) => shown[id]);
   const tabbableCardId = boardCards.some((s) => s.id === cursor) ? cursor : (boardCards[0]?.id ?? null);
 
   const total = localLive.length + remoteLive.length + (archivedShown ? sessions.filter((s) => s.archived && s.tabs.length).length : 0);
