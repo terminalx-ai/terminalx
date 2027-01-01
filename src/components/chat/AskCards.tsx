@@ -201,7 +201,7 @@ export function PermissionCard({
   /** The card's view has the keys: Backspace/Escape denies, Cmd+Enter picks the second option, Enter approves when focused. */
   takesKeys?: boolean;
 }) {
-  const shared = useCardAnswer(ask.requestId, true);
+  const shared = useCardAnswer(ask.requestId, true, ask.seq);
   busy ||= shared.busy !== null;
   blockedReason ??= shared.reason;
   // An edit is shown as what it changes; anything else, or an edit that cannot be read exactly, as asked.
@@ -503,7 +503,7 @@ export function QuestionCard({
   /** External send failure message, if tracked by parent. */
   sendError?: string | null;
 }) {
-  const shared = useCardAnswer(ask.requestId);
+  const shared = useCardAnswer(ask.requestId, false, ask.seq);
   busy ||= shared.busy !== null;
   blockedReason ??= shared.reason;
   const blocked = !!blockedReason;

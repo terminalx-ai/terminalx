@@ -293,4 +293,18 @@ describe("an answer that does not arrive", () => {
     await pass(0);
     expect(answers().at(-1)).toMatchObject({ optionId: "no" });
   });
+
+  it("supersedes a prior answer from sendAnswer when a restarted provider reuses the same requestId at a higher seq", async () => {
+    await show(command("make test"));
+    fireEvent.click(button("Allow")!);
+    await pass(0);
+    expect(answers()).toHaveLength(1);
+    act(() => log(command("make test"), decided("r1"), command("make deploy", { requestId: "r1", toolUseId: "u2" })));
+    await pass(ANSWER_AFTER_MS);
+    expect(screen.getByText("make deploy")).toBeTruthy();
+    expect(button("Allow")!.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(button("Allow")!);
+    await pass(0);
+    expect(answers()).toHaveLength(2);
+  });
 });

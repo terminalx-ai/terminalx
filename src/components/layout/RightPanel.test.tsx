@@ -1804,10 +1804,12 @@ it("moves focus into the right panel on zoomed takeover open and returns focus t
   }));
 
   try {
+    const { PanelToggleButton } = await import("@/components/ui/PanelToggleButton");
+    const focusPrevented: boolean[] = [];
     const view = render(
       <div data-workspace-shell="" data-compact-navigation="true">
         <div data-inset-sheet-frame="">
-          <button type="button" aria-label="Show panel">Show panel</button>
+          <PanelToggleButton side="right" open={false} onToggle={() => {}} label="panel" onFocus={(e) => { focusPrevented.push(e.defaultPrevented); }} />
           <RightPanel cwd="/bots/b1" isGit={false} botPage={<p>Its work</p>} sessionId="zoom-takeover" />
         </div>
       </div>,
@@ -1821,14 +1823,17 @@ it("moves focus into the right panel on zoomed takeover open and returns focus t
     view.rerender(
       <div data-workspace-shell="" data-compact-navigation="true">
         <div data-inset-sheet-frame="">
-          <button type="button" aria-label="Show panel">Show panel</button>
+          <PanelToggleButton side="right" open={false} onToggle={() => {}} label="panel" onFocus={(e) => { focusPrevented.push(e.defaultPrevented); }} />
         </div>
       </div>,
     );
     act(() => {
       while (rafQueue.length) rafQueue.shift()!(0);
     });
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Show panel" }));
+    const showPanel = screen.getByRole("button", { name: "Show panel" });
+    expect(document.activeElement).toBe(showPanel);
+    expect(showPanel.dataset.suppressFocusTooltip).toBeUndefined();
+    expect(focusPrevented).toEqual([true]);
   } finally {
     window.matchMedia = originalMatchMedia;
     window.requestAnimationFrame = originalRaf;

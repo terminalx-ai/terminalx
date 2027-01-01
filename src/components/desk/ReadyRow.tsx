@@ -84,7 +84,6 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   const lost = useRef<{ url: string; number: number; choices: MergeChoices; afterSeq: number } | null>(null);
   const onMergingChangeRef = useRef(onMergingChange);
   onMergingChangeRef.current = onMergingChange;
-  useEffect(() => () => onMergingChangeRef.current?.(false), []);
   const status = (session?.rowStatus ?? null) as SessionStatusInput | null;
   const known = session ? openPrOf(session) : null;
   const recovering = Boolean(done && !done.ok && lost.current);
@@ -98,16 +97,20 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   const target = pr ? parseGithubPrTarget(pr.url) : null;
   const workspace = local ? store.workspaces?.[local.projectPath]?.find((candidate) => candidate.path === local.cwd) : undefined;
 
-  /** Record an explicit keep choice before merging so a lost reply or row unmount cannot let cleanup archive it. */
-  const holdIfWanted = async (choices: MergeChoices) => {
-    if (local && archives && afterMerge(true, choices, mergedCleanupOn(getMergedCleanup().settings, local.projectPath)) === "hold") await holdMergedWorkspace(LOCAL_HOST, local.cwd, true).catch(() => {});
-  };
-
-  /** What was ticked is kept to before the sweep looks: it would archive a session that was to stay. */
+  /** Run the post-merge sweep first so the backend records the merged workspace in its ledger before holding it. */
   const sweep = async (choices: MergeChoices) => {
-    await holdIfWanted(choices);
     await requestMergedSweep();
+    if (local && archives && afterMerge(true, choices, mergedCleanupOn(getMergedCleanup().settings, local.projectPath)) === "hold") {
+      await holdMergedWorkspace(LOCAL_HOST, local.cwd, true).catch(() => {});
+    }
   };
+  const sweepRef = useRef(sweep);
+  sweepRef.current = sweep;
+  useEffect(() => () => {
+    onMergingChangeRef.current?.(false);
+    const pending = lost.current;
+    if (pending) void sweepRef.current(pending.choices).catch(() => {});
+  }, []);
 
   const merge = async (method: MergeMethod, choices: MergeChoices, asked: { number: number; headSha: string | undefined }) => {
     if (!local || !row || !pr || busy.current) return;
@@ -121,7 +124,6 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
     let landed = false;
     const source = localGitSource(local.cwd);
     try {
-      await holdIfWanted(choices);
       await mergePullRequest(source, { association: row.association, number: asked.number }, method, asked.headSha);
       noteMerge(pr.url, method);
       let kept = "";

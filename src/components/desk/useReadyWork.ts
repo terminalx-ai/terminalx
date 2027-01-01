@@ -114,7 +114,9 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
       const pr = openPr(rows, branch)?.pr ?? null;
       const before = asked.current;
       const stackOf = pr ? `${pr.url} ${pr.base} ${pr.headSha ?? ""}` : "";
-      const next: Asked = { seq: ++githubSeq.current, at: Date.now(), rows, error: error ?? null, checksRun: !!pr?.checks.some((check) => ["pending", "in_progress", "queued"].includes(check.state)), stackOf, stackAt: Date.now(), stacked: false, stackUnread: false };
+      // Only advance `readSeq` when the branch PR list actually succeeded, so transient outages do not clear lost-merge holds.
+      const seq = error ? githubSeq.current : ++githubSeq.current;
+      const next: Asked = { seq, at: Date.now(), rows, error: error ?? null, checksRun: !!pr?.checks.some((check) => ["pending", "in_progress", "queued"].includes(check.state)), stackOf, stackAt: Date.now(), stacked: false, stackUnread: false };
       if (!pr || !parseGithubPrTarget(pr.url) || !source.prStack) return next;
       if (before && !before.stackUnread && before.stackOf === stackOf && next.at - before.stackAt < (asking ? MERGE_ON_MS : STACK_MS)) return { ...next, stackAt: before.stackAt, stacked: before.stacked };
       try {

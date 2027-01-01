@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ prs: vi.fn(async (): Promise<{ rows: object[]; error: null }> => ({ rows: [], error: null })), stack: vi.fn(async () => null), runs: vi.fn(async (): Promise<object[]> => []) }));
+const mocks = vi.hoisted(() => ({ prs: vi.fn(async (): Promise<{ rows: object[]; error: string | null }> => ({ rows: [], error: null })), stack: vi.fn(async () => null), runs: vi.fn(async (): Promise<object[]> => []) }));
 vi.mock("@/lib/sessionPrs", async (real) => ({ ...(await real<typeof import("@/lib/sessionPrs")>()), sessionPrs: mocks.prs }));
 vi.mock("@/lib/gitSource", () => ({ localGitSource: () => ({ errorMessage: String, prStack: mocks.stack }) }));
 vi.mock("@/lib/verifyPr", async (real) => ({ ...(await real<typeof import("@/lib/verifyPr")>()), verifyPr: { listRuns: mocks.runs, status: vi.fn(async () => null) } }));
@@ -183,4 +183,18 @@ it("canonicalizes merged pull request URLs and advances readSeq even when anothe
   await pass(1);
   expect(result.current.merged).toEqual(["https://github.com/acme/shop/pull/7"]);
   expect(result.current.readSeq).toBeGreaterThan(0);
+});
+
+it("does not advance readSeq when sessionPrs returns a branch-read error", async () => {
+  mocks.prs.mockResolvedValueOnce({ rows: [{ current: true, pr: { number: 7, state: "OPEN", url: "https://github.com/acme/shop/pull/7", base: "main", headSha: "abc", checks: [] } }], error: null });
+  const { result } = renderHook(() => useReadyWork(session));
+  await pass(1);
+  const seqAfterSuccess = result.current.readSeq;
+  expect(seqAfterSuccess).toBeGreaterThan(0);
+
+  mocks.prs.mockResolvedValueOnce({ rows: [], error: "GitHub unreachable" });
+  act(() => { result.current.again(); });
+  await pass(1);
+  expect(result.current.readSeq).toBe(seqAfterSuccess);
+  expect(result.current.fresh).toBe(false);
 });

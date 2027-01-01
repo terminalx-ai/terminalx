@@ -73,11 +73,13 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
   const tab = session?.tabs.find((candidate) => candidate.id === notice.tabId);
   const { ask: open, terminal } = useOpenWait(session && tab ? { id: session.id, cwd: session.cwd, tabs: [tab] } : null);
   const requestId = open?.ask.requestId ?? null;
-  const [sending, setSending] = useState<{ requestId: string; choice: string; sent?: true } | null>(null);
-  const [failed, setFailed] = useState<{ requestId: string; why: string } | null>(null);
+  const openSeq = open?.ask.seq;
+  const requestToken = requestId !== null ? `${requestId}:${openSeq ?? ""}` : null;
+  const [sending, setSending] = useState<{ token: string; choice: string; sent?: true } | null>(null);
+  const [failed, setFailed] = useState<{ token: string; why: string } | null>(null);
   const [lateFor, setLateFor] = useState<string | null>(null);
   const place = useRef<HTMLSpanElement>(null);
-  const { settled, ready } = useStoodStill(place, requestId);
+  const { settled, ready } = useStoodStill(place, requestToken);
   /** Whether the press now under way began while this request could be answered. Null: a press with no beginning, by assistive technology. */
   const began = useRef<boolean | null>(null);
   const mounted = useRef(true);
@@ -89,7 +91,6 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
   if (waiting) shown.current = notice.id;
   // Clear any older answer recorded before a restarted provider reused this request id at a newer seq.
   const openKey = open ? openAskKey(open) : null;
-  const openSeq = open?.ask.seq;
   useEffect(() => {
     if (openKey !== null && openSeq !== undefined) clearSupersededAnswer(openKey, openSeq);
   }, [openKey, openSeq]);
@@ -98,7 +99,7 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
   const busy = sending?.choice ?? busyWith(answered);
   const underWay = busy !== null;
   const late = lateFor !== null;
-  const closed = answered?.state === "unknown" ? UNKNOWN_WORDS : answered?.state === "late" || (lateFor !== null && lateFor === requestId) ? LATE_WORDS : null;
+  const closed = answered?.state === "unknown" ? UNKNOWN_WORDS : answered?.state === "late" || (lateFor !== null && lateFor === requestToken) ? LATE_WORDS : null;
   useEffect(() => {
     // The reader went to the chat by another way: the question is in front of them there.
     if (onScreen) { dismissNotice(notice.id); return; }
@@ -115,8 +116,8 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
     const started = began.current;
     began.current = null;
     if (!open || closed || underWay || started === false || !ready()) return;
-    const id = open.ask.requestId;
-    setSending({ requestId: id, choice: choice.id });
+    const token = `${open.ask.requestId}:${open.ask.seq ?? ""}`;
+    setSending({ token, choice: choice.id });
     setFailed(null);
     setLateFor(null);
     sendAnswer(open, choice).then(
@@ -126,13 +127,13 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
           if (outcome === "already_answered") showError("The request was already closed, so your answer was not used", undefined, { title: LATE, key: `ask-late:${notice.tabId}`, tone: "warning", copy: false });
           return;
         }
-        setLateFor(outcome === "already_answered" ? id : null);
+        setLateFor(outcome === "already_answered" ? token : null);
         // Sent, its buttons stay busy until the log says that the request is closed.
-        setSending(outcome === "sent" ? { requestId: id, choice: choice.id, sent: true } : null);
+        setSending(outcome === "sent" ? { token, choice: choice.id, sent: true } : null);
       },
       (cause: unknown) => {
         if (!mounted.current) { showError(answeredTo(openAskKey(open), open.ask.seq)?.state === "unknown" ? UNKNOWN_WORDS : "Your answer was not sent", cause, { key: `ask-failed:${notice.tabId}` }); return; }
-        setFailed({ requestId: id, why: errorMessage(cause) });
+        setFailed({ token, why: errorMessage(cause) });
         setSending(null);
       },
     );
@@ -140,8 +141,8 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
   useEffect(() => {
     // The request that was answered is gone from the log: the next one, if there is one, starts clean. While the answer
     // is still on its way it may yet come back as too late, so that is waited for.
-    if (sending?.sent && sending.requestId !== requestId) setSending(null);
-  }, [sending, requestId]);
+    if (sending?.sent && sending.token !== requestToken) setSending(null);
+  }, [sending, requestToken]);
 
   const harness = tab?.harness ?? notice.harness;
   const chat = session?.title?.trim();
@@ -165,7 +166,7 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
   const choices = open && !closed ? askChoices(open.ask) : null;
   const subject = open && askSubject(open.ask);
   const clamp = (lines: string) => (open && choices ? askClamp(open.ask, lines) : lines);
-  const error = closed ?? (late ? LATE_WORDS : undefined) ?? (failed && failed.requestId === requestId ? `Not sent. Try again, or open the chat. ${failed.why}` : undefined);
+  const error = closed ?? (late ? LATE_WORDS : undefined) ?? (failed && failed.token === requestToken ? `Not sent. Try again, or open the chat. ${failed.why}` : undefined);
   return (
     <CornerNotice {...card} data-ask-notice={choices ? "answer" : "open"} error={error}
       title={<span className={cn("block [overflow-wrap:anywhere]", clamp("line-clamp-3"))}>{mark}{open ? askTitle(open.ask) : terminal}</span>}
