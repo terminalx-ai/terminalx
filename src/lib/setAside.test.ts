@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionStatusInput } from "@terminalx/portable/sessionStatus";
+import { GOES_ON_GRACE_MS } from "@terminalx/portable/goesOn";
 import { isSetAside, tomorrowMorning, wantsPerson } from "./setAside";
 
 const at = "2026-12-30T10:00:00Z";
@@ -52,6 +53,17 @@ describe("isSetAside", () => {
     expect(isSetAside(chat({ status: "completed", modified: "2026-12-30T11:00:00Z" }), now)).toBe(false);
     // Unread already when it was put aside: that is not news.
     expect(isSetAside(chat({ status: "completed" }), now)).toBe(true);
+  });
+
+  it("leaves a chat out that was cut off and goes on by itself, also with half an answer, until its time has run out", () => {
+    const cutOff = chat({ status: "waiting", goesOnAt: now + 10_000, lastMessageAt: "2026-12-30T11:00:00Z" });
+    expect(isSetAside(cutOff, now)).toBe(true);
+    expect(isSetAside(cutOff, now + 10_000 + GOES_ON_GRACE_MS)).toBe(false);
+  });
+
+  it("brings a chat back whose turn failed, whether its warning keeps it waiting or not", () => {
+    expect(isSetAside(chat({ status: "waiting", turnFailed: true }), now)).toBe(false);
+    expect(isSetAside(chat({ status: "completed", turnFailed: true }), now)).toBe(false);
   });
 
   it("shows a chat rather than lose it when the mark cannot be read", () => {

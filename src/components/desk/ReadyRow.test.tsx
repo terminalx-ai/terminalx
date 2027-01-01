@@ -153,3 +153,11 @@ it("says that it is merged when GitHub merged it though the answer was lost, and
   expect(screen.queryByRole("alert")).toBeNull();
   expect(merges()).toHaveLength(2);
 });
+
+it("says first that the last turn failed, beside what the work holds", async () => {
+  await show(thing({ tabs: [{ ...session.tabs[0], turnFailed: true }], rowStatus: { ...session.rowStatus, tabs: [{ status: "completed", activity: "turn_failed" }] } }));
+  await screen.findByRole("button", { name: "Merge Coupon codes" });
+  const facts = [...screen.getByTestId("desk-facts").children].map((fact) => fact.textContent);
+  expect(facts[0]).toBe("Last turn failed");
+  expect(facts.length).toBeGreaterThan(1);
+});

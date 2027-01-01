@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { deskQueue, deskWords, type DeskEntry, type DeskKind, type DeskWords } from "@terminalx/portable/desk";
+import { tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { asideFamilies, readAside } from "@terminalx/portable/setAside";
 import { sessionStatus, type SessionStatusInput } from "@terminalx/portable/sessionStatus";
 import { overviewTickets, ticketSessions, type TicketView } from "@/components/dashboard/overviewTickets";
@@ -92,7 +93,7 @@ export function openPrOf(session: OverviewSession): number | null {
 
 const KIND: Record<string, DeskKind> = { needs_permission: "allow", needs_answer: "answer", review_plan: "plan", setup_failed: "stopped" };
 
-const waits = (session: OverviewSession) => session.tabs.some((tab) => tab.status === "waiting");
+const waits = (session: OverviewSession) => session.tabs.some((tab) => tabNeedsPerson(tab));
 
 /** Its Autopilot run is through: what is left is the merge, which is a decision on finished work and not a question. */
 const onlyToMerge = (session: OverviewSession) => !waits(session) && session.pipeline?.group === "needs" && session.pipeline.headline.tone === "add";
@@ -105,7 +106,7 @@ function kindOf(session: OverviewSession, stop: IssuePipeline | undefined): Desk
 
 /** When the waiting began, as near as anybody wrote it down. */
 function sinceOf(session: OverviewSession, stop: IssuePipeline | undefined): number | null {
-  const tab = session.tabs.find((candidate) => candidate.status === "waiting") as { modified?: string; lastMessageAt?: string | null } | undefined;
+  const tab = session.tabs.find((candidate) => tabNeedsPerson(candidate)) as { modified?: string; lastMessageAt?: string | null } | undefined;
   if (!tab) return time(stop?.modified) ?? time(session.modified);
   return time(tab.modified) ?? time(tab.lastMessageAt) ?? time(session.modified);
 }
@@ -359,7 +360,7 @@ function useDeskNow(withReady: boolean): FrontDesk {
   ] as OverviewSession[], [activeLocal, facts, summaries, cloud, visibleIds, machineSessions]);
   // Who may answer in a VM is said by the catalog and, while it is connected, by the VM itself. `cloudAccessBlocked`
   // reads both, so that a role that changes moves a chat in or out of the queue.
-  const vms = JSON.stringify([...new Set(cloud.filter((session) => session.tabs.some((tab) => tab.status === "waiting")).map((session) => cloudWorkspaceKey(session.orgId, session.workspaceId)))]);
+  const vms = JSON.stringify([...new Set(cloud.filter((session) => session.tabs.some((tab) => tabNeedsPerson(tab))).map((session) => cloudWorkspaceKey(session.orgId, session.workspaceId)))]);
   const [roles, setRoles] = useState("");
   useEffect(() => {
     const keys = JSON.parse(vms) as string[];

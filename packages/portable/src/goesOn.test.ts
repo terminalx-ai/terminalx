@@ -24,6 +24,12 @@ describe("a chat that goes on by itself", () => {
   });
 });
 
+it("puts a chat that goes on by itself before the stop of its pipeline, as any turn at work", () => {
+  const session = { hasMessages: true, pipeline: { group: "needs" as const }, tabs: [{ harness: "codex", status: "waiting" as const, goesOnAt: Date.now() + 10_000 }] };
+  expect(sessionColumn(session)).toBe("working");
+  expect(sessionColumn({ ...session, tabs: [{ harness: "codex", status: "waiting", turnFailed: true }] })).toBe("needs");
+});
+
 describe("a chat whose turn failed", () => {
   // The warning with Retry keeps the tab waiting: what is said of it is that it failed, not that it asks something.
   it.each([

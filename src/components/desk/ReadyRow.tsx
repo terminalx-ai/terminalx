@@ -29,7 +29,7 @@ import { tomorrowMorning, wantsPerson } from "@/lib/setAside";
 import { setAsideWithUndo } from "@/lib/setAsideActions";
 import { parseGithubPrTarget } from "@/lib/verifyPr";
 import type { SessionEntry } from "@/types/session";
-import type { SessionStatusInput } from "@terminalx/portable/sessionStatus";
+import { sessionStatus, type SessionStatusInput } from "@terminalx/portable/sessionStatus";
 import { Whereabouts, waitText, type DeskContext } from "./DeskRow";
 import { useInSight, useReadyWork } from "./useReadyWork";
 
@@ -149,6 +149,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   const facts = useMemo(() => {
     const state = session ? stateFact(session) : null;
     const list: (Fact | null)[] = [
+      session && sessionStatus((session.rowStatus ?? session) as SessionStatusInput).id === "turn_failed" ? { id: "failed", text: "Last turn failed", tone: "bad" } : null,
       pr ? checksFact(pr, ready?.ok) : statusChecksFact(status),
       // Why it cannot be merged, where the checks do not say it.
       pr && ready && !ready.ok && !/check/i.test(ready.label) ? { id: "blocked", text: ready.label, tone: "warn" } : null,

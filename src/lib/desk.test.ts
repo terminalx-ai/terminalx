@@ -42,6 +42,21 @@ describe("the front desk's queue", () => {
     expect(working).toBe(1);
   });
 
+  it("asks nobody for a chat that goes on by itself, which is at work, nor for one whose turn failed, which is there to look at", () => {
+    const tab = (id: string, more: object) => ({ tabs: [{ id: `${id}-t`, harness: "claude", status: "waiting", modified: at(5), ...more }] });
+    const { things, working, ready } = buildDesk({ ...nothing, sessions: [
+      chat("asks", "waiting"),
+      chat("goes-on", "waiting", 5, tab("goes-on", { goesOnAt: Date.now() + 10_000 })),
+      chat("failed", "waiting", 5, tab("failed", { turnFailed: true })),
+    ] });
+    expect(things.map((thing) => thing.id)).toEqual(["asks"]);
+    expect(working).toBe(1);
+    expect(ready.map((thing) => thing.id)).toEqual(["failed"]);
+    // Nor does its warning hide that its run is through and only waits for the merge.
+    const through = buildDesk({ ...nothing, sessions: [chat("through", "waiting", 5, { ...tab("through", { turnFailed: true }), pipeline: pipe("Ready to merge", "add") })] });
+    expect([through.things, through.ready.map((thing) => thing.id)]).toEqual([[], ["through"]]);
+  });
+
   it("leaves out a cloud chat that this person may not answer: it waits for somebody else", () => {
     access.blocked.add("w");
     const { things } = buildDesk({ ...nothing, sessions: [chat("cloud:o:w:s", "waiting", 6, { kind: "cloud", orgId: "o", workspaceId: "w", sessionId: "s", stopped: false })] });

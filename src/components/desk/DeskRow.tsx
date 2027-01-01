@@ -21,6 +21,7 @@ import { LATE_WORDS, UNKNOWN_WORDS } from "@/lib/requestAnswers";
 import { dismissTicket } from "@/lib/tickets";
 import type { PairedMachine } from "@/types/machines";
 import type { SessionEntry } from "@/types/session";
+import { tabNeedsPerson } from "@terminalx/portable/goesOn";
 import type { TicketPlace } from "@terminalx/portable/tickets";
 
 /** What the rows of the desk have to be told from outside. */
@@ -120,7 +121,7 @@ export function Whereabouts({ session, context }: { session: OverviewSession; co
   const place = placeFact(session, isMachineDashboardSession(session) ? context.machineOf(session.machineId) : null);
   const branch = branchFact(session);
   const tab = waitingTabLabel(session);
-  const autopilot = !session.tabs.some((candidate) => candidate.status === "waiting") && session.pipeline?.group === "needs" ? "Autopilot" : null;
+  const autopilot = !session.tabs.some((candidate) => tabNeedsPerson(candidate)) && session.pipeline?.group === "needs" ? "Autopilot" : null;
   return <Parts parts={[
     context.projectName(session),
     branch && <span className="font-mono">{branch}</span>,
@@ -144,7 +145,7 @@ function Where({ thing, context }: { thing: DeskThing; context: DeskContext }) {
 
 function Lead({ thing }: { thing: DeskThing }) {
   if (thing.source === "bot") return <BotAvatar botId={thing.bot.id} roleTemplateId={thing.bot.roleTemplateId} size="xs" className="[&>*]:size-4!" />;
-  const harness = thing.source === "chat" ? (thing.session.tabs.find((tab) => tab.status === "waiting") ?? thing.session.tabs[0])?.harness
+  const harness = thing.source === "chat" ? (thing.session.tabs.find((tab) => tabNeedsPerson(tab)) ?? thing.session.tabs[0])?.harness
     : thing.source === "run" ? thing.lead.tabs[0]?.harness : thing.view.session?.tabs[0]?.harness;
   return harness ? <AgentMark id={harness} decorative className="size-4" /> : null;
 }

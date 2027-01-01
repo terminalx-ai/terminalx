@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson, tabTurnFailed, type WaitingTab } from "./goesOn";
 import type { PipelineGroup } from "./pipelineSummary";
 import { sessionStatus, type SessionStatusInput } from "./sessionStatus";
 
@@ -14,7 +15,7 @@ export interface SetAsideMark {
   at: string;
 }
 
-interface AsideTab { status: string; modified?: string | null; lastMessageAt?: string | null }
+interface AsideTab extends WaitingTab { modified?: string | null; lastMessageAt?: string | null }
 export interface AsideSession { archived?: boolean; setAside?: SetAsideMark | null; tabs: readonly AsideTab[] }
 type AsidePipeline = { group: PipelineGroup } | null;
 
@@ -24,10 +25,11 @@ const WANTS = new Set(["approval", "attention", "failing"]);
  * Whether a chat wants something from the person: the states a sidebar row has
  * a word for. Its pull request is looked at by itself too, since a row says
  * "Working" for a chat at work whose checks fail or whose branch conflicts.
- * Without `facts` only what its tabs say is known.
+ * Without `facts` only what its tabs say is known. One that goes on by itself
+ * wants nothing; one whose turn failed does.
  */
-export function wantsPerson(session: Pick<AsideSession, "tabs">, facts: SessionStatusInput | null | undefined, pipeline?: AsidePipeline): boolean {
-  return session.tabs.some((tab) => tab.status === "waiting")
+export function wantsPerson(session: Pick<AsideSession, "tabs">, facts: SessionStatusInput | null | undefined, pipeline?: AsidePipeline, now = Date.now()): boolean {
+  return session.tabs.some((tab) => tabNeedsPerson(tab, now) || tabTurnFailed(tab, now))
     || pipeline?.group === "needs"
     || (!!facts && (WANTS.has(sessionStatus(facts).icon) || WANTS.has(sessionStatus({ ...facts, tabs: [] }).icon)));
 }
@@ -47,9 +49,10 @@ export function isSetAside(session: AsideSession, now: number, facts?: SessionSt
     const until = Date.parse(mark.until);
     if (Number.isNaN(until) || until <= now) return false;
   }
-  if (wantsPerson(session, facts, pipeline)) return false;
+  if (wantsPerson(session, facts, pipeline, now)) return false;
   const since = (time: string | null | undefined) => !!time && Date.parse(time) > at;
-  return !session.tabs.some((tab) => (tab.status !== "in_progress" && since(tab.lastMessageAt)) || (tab.status === "completed" && since(tab.modified)));
+  const atWork = (tab: AsideTab) => tab.status === "in_progress" || goesOnByItself(tab, now);
+  return !session.tabs.some((tab) => (!atWork(tab) && since(tab.lastMessageAt)) || (tab.status === "completed" && since(tab.modified)));
 }
 
 /** A chat that carries a mark, with every chat it started, however far down. */
@@ -80,7 +83,7 @@ export function readAside<S extends AsideSession & { id: string }>(families: rea
   const back: string[] = [];
   for (const { lead, started } of families) {
     const stays = isSetAside(lead, now, factsOf(lead), pipelineOf(lead))
-      && !started.some((session) => wantsPerson(session, factsOf(session), pipelineOf(session)));
+      && !started.some((session) => wantsPerson(session, factsOf(session), pipelineOf(session), now));
     if (!stays) back.push(lead.id);
     else for (const session of [lead, ...started]) aside.add(session.id);
   }

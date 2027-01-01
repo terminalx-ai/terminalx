@@ -37,6 +37,25 @@ describe("what waits for the person", () => {
     expect(desk.ready.map((thing) => thing.id)).toEqual(["conflict"]);
   });
 
+  it("asks nobody for a chat that goes on by itself, which is at work, nor for one whose turn failed, which is there to look at", () => {
+    const tab = (id: string, more: object) => ({ tabs: [{ id: `${id}-t`, harness: "claude", status: "waiting" as const, modified: ago(1), ...more }] });
+    const desk = buildDesk({ hosts: [host([
+      session("asks", "waiting", 1, "needs_answer"),
+      session("goesOn", "waiting", 1, undefined, tab("goesOn", { goesOnAt: Date.now() + 10_000 })),
+      session("failed", "waiting", 1, undefined, tab("failed", { turnFailed: true })),
+    ])], now: NOW });
+    expect(desk.things.map((thing) => thing.id)).toEqual(["asks"]);
+    expect(desk.working).toBe(1);
+    expect(desk.ready.map((thing) => [thing.id, thing.facts.map((fact) => fact.text)])).toEqual([["failed", ["Last turn failed"]]]);
+  });
+
+  it("opens the tab that asks, not one beside it that goes on by itself", () => {
+    const tabs = [{ id: "goesOn", harness: "claude", status: "waiting" as const, goesOnAt: Date.now() + 10_000 }, { id: "asks", harness: "claude", status: "waiting" as const }];
+    const two = session("two", "waiting", 1, undefined, { tabs, rowStatus: { tabs: [{ status: "in_progress", activity: "going_on" }, { status: "waiting", activity: "needs_answer" }] } });
+    const [thing] = buildDesk({ hosts: [host([two])], now: NOW }).things;
+    expect(thing?.source === "chat" && thing.row.tabId).toBe("asks");
+  });
+
   it("says why a pipeline stopped in its own words, and has one that only waits for the merge under finished work", () => {
     const desk = buildDesk({ hosts: [host([
       session("stuck", "completed", 5, undefined, { pipeline: { state: "needsYou", reason: { kind: "reviewLimit" }, note: "The review asked for changes three times." } }),

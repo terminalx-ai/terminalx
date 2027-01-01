@@ -49,8 +49,8 @@ const realAdd = window.addEventListener.bind(window);
 const added: [string, EventListenerOrEventListenerObject][] = [];
 let away = true;
 let takes: typeof import("./islandLive").islandTakes;
-const status = (to: TabStatus, second?: TabStatus) => {
-  const tabs = [{ id: "t", harness: "codex", status: to }, ...(second ? [{ id: "u", harness: "codex", status: second }] : [])];
+const status = (to: TabStatus, second?: TabStatus, more: object = {}) => {
+  const tabs = [{ id: "t", harness: "codex", status: to, ...more }, ...(second ? [{ id: "u", harness: "codex", status: second }] : [])];
   f.sessions.sessions = [{ id: "s", title: "Fix cart", projectPath: "/work/storefront", cwd: "/work/storefront", archived: false, activeTab: "t", tabs }];
   for (const tell of f.changed) tell();
 };
@@ -108,6 +108,30 @@ describe("the island in step with the app", () => {
     expect(views().at(-1)?.card?.command).toBe("ls");
     await vi.advanceTimersByTimeAsync(5_000);
     expect(new Set(views().flatMap((view) => view.card?.id ?? [])).size).toBe(1);
+  });
+
+  it("opens no card for a chat that says a moment after it was cut off that it goes on by itself", async () => {
+    status("in_progress");
+    await settle();
+    status("waiting");
+    await vi.advanceTimersByTimeAsync(2_000);
+    status("waiting", undefined, { goesOnAt: Date.now() + 10_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(views().every((view) => !view.card)).toBe(true);
+    expect(views().at(-1)).toMatchObject({ mark: "working" });
+  });
+
+  it("does not say that a turn is done that failed", async () => {
+    status("in_progress");
+    await settle();
+    status("completed", undefined, { turnFailed: true });
+    await settle();
+    expect(views().every((view) => !view.card)).toBe(true);
+    status("in_progress");
+    await settle();
+    status("completed");
+    await settle();
+    expect(views().at(-1)?.card?.word).toBe("Done");
   });
 
   it("answers the request that was shown, once, and stays busy until the session goes on", async () => {
