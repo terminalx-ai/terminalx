@@ -20,6 +20,7 @@ describe("ArtifactPreviewSurface", () => {
     });
     expect(parseArtifactUri("https://example.com")).toBeNull();
     expect(parseArtifactUri("")).toBeNull();
+    expect(parseArtifactUri("artifact://demo-app/\uD800")).toBeNull();
   });
 
   it("builds the frame address from the validated artifact ID and path", () => {
@@ -29,6 +30,8 @@ describe("ArtifactPreviewSurface", () => {
     const url = "artifact://demo-app/a%20b.html?tab=notes#one";
     rerender(<ArtifactPreviewSurface url={url} />);
     expect(frame()).toBe(url);
+    rerender(<ArtifactPreviewSurface url="artifact://demo-app/notes <v2>.html?x=a%26b&y=1#two words" />);
+    expect(frame()).toBe("artifact://demo-app/notes%20%3Cv2%3E.html?x=a%26b&y=1#two%20words");
     rerender(<ArtifactPreviewSurface url="artifact://missing id/index.html" />);
     expect(screen.queryByTestId("artifact-preview-frame")).toBeNull();
   });

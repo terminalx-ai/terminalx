@@ -25,7 +25,8 @@ export interface ParsedArtifactUri {
 /** Parse a valid `artifact://<artifactId>/<path>` URI into display segments. */
 export function parseArtifactUri(url: string): ParsedArtifactUri | null {
   const trimmed = url.trim();
-  if (!isArtifactPreviewUrl(trimmed)) return null;
+  // Unpaired surrogates cannot be encoded in a URI.
+  if (!isArtifactPreviewUrl(trimmed) || /[\uD800-\uDFFF]/u.test(trimmed)) return null;
   const withoutScheme = trimmed.slice("artifact://".length);
   const slashIdx = withoutScheme.indexOf("/");
   if (slashIdx === -1) {
@@ -42,6 +43,13 @@ export function parseArtifactUri(url: string): ParsedArtifactUri | null {
     path: withoutScheme.slice(slashIdx) || "/",
     raw: trimmed,
   };
+}
+
+function frameAddress({ artifactId, path }: ParsedArtifactUri): string {
+  // Encode address-bar text once. Keep existing escapes intact for the
+  // native handler, which validates and decodes each path segment itself.
+  const address = encodeURI(`artifact://${artifactId}${path}`);
+  return address.replaceAll("%25", "%");
 }
 
 export interface ArtifactPreviewSurfaceProps {
@@ -290,7 +298,7 @@ export function ArtifactPreviewSurface({
             <iframe
               ref={iframeRef}
               key={`${parsed!.raw}::${reloadNonce}`}
-              src={`artifact://${parsed!.artifactId}${parsed!.path}`}
+              src={frameAddress(parsed!)}
               title={iframeTitle}
               sandbox={sandbox}
               data-testid="artifact-preview-frame"
