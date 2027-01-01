@@ -3022,10 +3022,8 @@ export const ConversationRow = memo(function ConversationRow({
         title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? calmMark.label : "Working"}
         data-testid="row-status-dot"
         data-status-tone={calmMark.tone}
-        className={cn("inline-flex shrink-0 items-center gap-1.5", yieldsToRowActions)}
+        className={cn("inline-flex shrink-0 items-center", yieldsToRowActions)}
       >
-        {/* A failure is said in a word too: red beside amber is not told apart by everyone. */}
-        {turnFailed && <span className="text-xs text-destructive">{calmMark.label}</span>}
         {pinwheelState === "working"
           ? <WorkingIndicator decorative />
           : <StatusPinwheel state={pinwheelState} decorative />}

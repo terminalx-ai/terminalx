@@ -57,10 +57,10 @@ const cases = [
       prefs.sidebarSections = { "bot:b1": "expanded", "bot:b2": "collapsed" };`,
     ready: (rail) => rail.getByTestId("row-status-dot").first().waitFor(),
     checks: async (rail) => {
-      const words = await rail.getByTestId("row-status-dot").allTextContents();
+      const marks = await rail.getByTestId("row-status-dot").evaluateAll((all) => all.map((mark) => [mark.dataset.statusTone, mark.title, mark.textContent].join("|")));
       return {
-        "the two failed chats that are listed say Failed, in a word": JSON.stringify(words) === JSON.stringify(["Failed", "Failed"]),
-        "a chat that went well has its unread dot and no word": (await rail.getByTestId("row-unread-dot").count()) === 2,
+        "the two failed chats that are listed have the mark of a failure, its word in the tooltip": JSON.stringify(marks) === JSON.stringify(["error|Failed|", "error|Failed|"]),
+        "a chat that went well has its unread dot and no such mark": (await rail.getByTestId("row-unread-dot").count()) === 2,
         "the folded bot says it of its chat": (await rail.locator("[data-bot-group=b2] [data-testid=bot-row-folded-mark][data-state=failed]").getAttribute("title")) === "1 chat failed",
       };
     } },

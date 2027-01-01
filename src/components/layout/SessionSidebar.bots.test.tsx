@@ -155,12 +155,12 @@ describe("a bot's own chats", () => {
 describe("a chat whose turn failed", () => {
   const failed = (id: string, hours: number, more = {}) => { const entry = chat(id, hours, more, "completed"); return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, turnFailed: true })), rowStatus: { tabs: [{ status: "completed", activity: "turn_failed" }] } } as SessionEntry; };
 
-  it("says Failed in a word on its row, in place of the unread dot, for a bot's chat and for any session", async () => {
+  it("has the mark of a failure on its row, in place of the unread dot, and says it in its tooltip and to a screen reader, for a bot's chat and for any session", async () => {
     const own = session("own", 4, { branch: "own" }, "completed");
     await show([home(), failed("broke", 3), { ...own, rowStatus: { tabs: [{ status: "completed", activity: "turn_failed" }] } } as SessionEntry, session("fine", 5, { branch: "fine" }, "completed")]);
     for (const title of ["Title broke", "Title own"]) {
       const mark = within(rowOf(title)).getByTestId("row-status-dot");
-      expect([mark.dataset.statusTone, mark.textContent, mark.title]).toEqual(["error", "Failed", "Failed"]);
+      expect([mark.dataset.statusTone, mark.textContent, mark.title]).toEqual(["error", "", "Failed"]);
       expect(within(rowOf(title)).queryByTestId("row-unread-dot")).toBeNull();
       expect(within(rowOf(title)).getByRole("button", { description: /Unread\.\s*Failed/ })).toBeTruthy();
     }
@@ -372,7 +372,7 @@ describe("a chat whose turn failed and left its warning", () => {
     const entry = chat("broke", 3, {}, "waiting");
     const broke = { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, turnFailed: true })) } as SessionEntry;
     await show([home(), broke]);
-    expect(within(rowOf("Title broke")).getByTestId("row-status-dot").textContent).toBe("Failed");
+    expect(within(rowOf("Title broke")).getByTestId("row-status-dot").title).toBe("Failed");
     fireEvent.click(screen.getByTestId("bot-fold"));
     expect(screen.queryAllByTestId("bot-row-folded-mark").map((mark) => mark.dataset.state)).toEqual(["failed"]);
   });
