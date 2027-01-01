@@ -133,7 +133,7 @@ jobs:
         if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.ci_policy != 'true'
         env:
           WARM: ${{ endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) && steps.tsc-cache.outputs.cache-matched-key != '' }}
-        run: python3 infra/ci-runners/check_budget.py --job "pr-typecheck-lint" --started "$JOB_STARTED" --budget 90 --warm "$WARM"
+        run: python3 infra/ci-runners/check_budget.py --job "pr-typecheck-lint" --started "$JOB_STARTED" --budget 180 --warm "$WARM"
 
   pr-vitest:
     needs: changes

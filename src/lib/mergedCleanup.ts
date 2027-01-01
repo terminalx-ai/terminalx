@@ -65,7 +65,7 @@ interface State {
   notices: MergedNotice[];
 }
 
-const OFF: MergedCleanupSettings = { enabled: false, projects: {}, deleteConversations: false, graceMinutes: 10 };
+const OFF: MergedCleanupSettings = { enabled: false, projects: {}, deleteConversations: false, graceMinutes: 10, cleanStaleNoPr: true, staleGraceHours: 24 };
 
 let state: State = { settings: OFF, ready: false, statuses: {}, unreadable: {}, notices: [] };
 const listeners = new Set<() => void>();
@@ -102,6 +102,11 @@ export function useMergedStatus(hostId: string, path: string | null | undefined)
   return path ? statuses[statusKey(hostId, path)] : undefined;
 }
 
+/** Whether a status or removal record is for a clean no-PR zero-diff workspace rather than a merged pull request. */
+export function isStaleNoPr(item: { kind?: MergedStatus["kind"]; pr: { number: number } }): boolean {
+  return item.kind === "staleNoPr" || item.pr.number === 0;
+}
+
 /** What a workspace's row says: why it stays, or when it goes. */
 export function mergedNote(status: MergedStatus, now = Date.now()): string {
   switch (status.phase) {
@@ -112,7 +117,7 @@ export function mergedNote(status: MergedStatus, now = Date.now()): string {
     case "removed":
       return "removed";
     case "scheduled":
-      return `merged: deleting ${mergedDue(status, now)}`;
+      return isStaleNoPr(status) ? `idle: deleting ${mergedDue(status, now)}` : `merged: deleting ${mergedDue(status, now)}`;
   }
 }
 
@@ -193,7 +198,14 @@ function cloudHost(key: string, client: WorkspaceRpcClient, on = true): MergedHo
   return {
     id: key,
     off: !on,
-    sweep: () => client.sweepMergedWorkspaces({ ...(on ? {} : { enabled: false }), deleteSessions: state.settings.deleteConversations, graceSeconds: state.settings.graceMinutes * 60 }),
+    sweep: () =>
+      client.sweepMergedWorkspaces({
+        ...(on ? {} : { enabled: false }),
+        deleteSessions: state.settings.deleteConversations,
+        graceSeconds: state.settings.graceMinutes * 60,
+        ...(state.settings.cleanStaleNoPr !== undefined ? { cleanStaleNoPr: state.settings.cleanStaleNoPr } : {}),
+        ...(state.settings.staleGraceHours !== undefined ? { staleGraceSeconds: state.settings.staleGraceHours * 3600 } : {}),
+      }),
     hold: (path, held) => client.holdMergedWorkspace(path, held),
     records: () => client.removedWorkspaceRecords(),
     restore: (id) => client.restoreRemovedWorkspace(id),

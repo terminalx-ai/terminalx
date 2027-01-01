@@ -135,6 +135,12 @@ pub struct Candidate {
     pub ignored_data: Vec<String>,
     /// Stands for everything this verdict rests on.
     pub token: String,
+    /// When this worktree belongs to an agent team (swarm), its swarm id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_id: Option<String>,
+    /// Human-readable title of the agent team (swarm) that owns this worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -649,6 +655,12 @@ const SKIP_NESTED_DESCENT: &[&str] = &[
     "coverage", ".nyc_output", ".pnpm", ".bin",
 ];
 
+/// Whether `dir`, or a folder up to `NESTED_CHECKOUT_DEPTH` levels below it,
+/// contains a nested `.git` checkout.
+pub(crate) fn holds_git_dir_pub(dir: &Path) -> bool {
+    holds_git_dir(dir, NESTED_CHECKOUT_DEPTH)
+}
+
 /// Whether `dir`, or a folder up to `depth` levels below it, is a Git
 /// checkout (has a `.git`). Links are not followed. Known disposable build
 /// directories are not walked deeply.
@@ -731,12 +743,35 @@ fn last_activity(path: &Path, sessions: &[SessionEntry]) -> Option<String> {
     Some(newest.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
+fn swarm_worktree_map() -> std::collections::HashMap<PathBuf, crate::swarm_board::SwarmWorktreeEntry> {
+    let Ok(root) = crate::store::root() else { return Default::default() };
+    crate::swarm_board::list_swarm_worktrees(&root.join("swarms"))
+        .into_iter()
+        .map(|entry| (canonical(&entry.path), entry))
+        .collect()
+}
+
 /// Read one listed worktree and decide what it is. `activity` says how much
 /// of what is alive counts as the worktree being in use.
 pub(crate) fn inspect(host: &Host<'_>, roots: &Roots, repository: &Repository<'_>, entry: &Listed, all_sessions: &[SessionEntry], live: &Live, activity: Activity) -> Candidate {
+    inspect_with_swarms(host, roots, repository, entry, all_sessions, live, activity, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inspect_with_swarms(
+    host: &Host<'_>,
+    roots: &Roots,
+    repository: &Repository<'_>,
+    entry: &Listed,
+    all_sessions: &[SessionEntry],
+    live: &Live,
+    activity: Activity,
+    swarms: Option<&std::collections::HashMap<PathBuf, crate::swarm_board::SwarmWorktreeEntry>>,
+) -> Candidate {
     let path = canonical(Path::new(&entry.path));
     let sessions = session_ops::sessions_within(all_sessions.to_vec(), &path);
     let managed_root = canonical(&git::worktree_root(&repository.root));
+    let swarm_entry = swarms.and_then(|map| map.get(&path));
     let mut candidate = Candidate {
         project_path: repository.project.path.clone(),
         path: path.to_string_lossy().into_owned(),
@@ -752,6 +787,8 @@ pub(crate) fn inspect(host: &Host<'_>, roots: &Roots, repository: &Repository<'_
         disposable: Vec::new(),
         ignored_data: Vec::new(),
         token: String::new(),
+        swarm_id: swarm_entry.map(|s| s.swarm_id.clone()),
+        swarm_title: swarm_entry.map(|s| s.swarm_title.clone()),
     };
     let mut listing = String::new();
     let (verdict, reason) = (|| -> (Verdict, Option<String>) {
@@ -794,6 +831,30 @@ pub(crate) fn inspect(host: &Host<'_>, roots: &Roots, repository: &Repository<'_
             let doing = session.live.as_deref().unwrap_or_default();
             candidate.brief = Some(format!("{doing} in \"{}\"", session.title));
             return (Verdict::Active, Some(format!("The session \"{}\" is live: {doing}. Nothing is stopped to clean up.", session.title)));
+        }
+        if let Some(swarm) = swarm_entry.filter(|s| s.member_working) {
+            candidate.brief = Some(format!("agent team member @{} is working", swarm.worker_name));
+            return (Verdict::Active, Some(format!("Agent team member @{} is currently working in it. Nothing is stopped to clean up.", swarm.worker_name)));
+        }
+        // Local swarm worker tabs live inside the coordinator session and store
+        // their worktree path in `tab.cwd_override()`.
+        for session in all_sessions {
+            for tab in &session.tabs {
+                let Some(override_cwd) = tab.cwd_override() else { continue };
+                if !canonical(Path::new(override_cwd)).starts_with(&path) {
+                    continue;
+                }
+                let key = (session.id.clone(), tab.id.clone());
+                let idle_counts = activity == Activity::Anything;
+                let active = matches!(tab.status, TabStatus::InProgress | TabStatus::Waiting)
+                    || live.turns.contains(&key)
+                    || (idle_counts && live.tabs.contains(&key))
+                    || live.panes.iter().any(|(pane, _)| *pane == tab.pane_id());
+                if active {
+                    candidate.brief = Some(format!("an agent tab is active in \"{}\"", session.title));
+                    return (Verdict::Active, Some(format!("A tab of session \"{}\" is active in this worktree. Nothing is stopped to clean up.", session.title)));
+                }
+            }
         }
         // An agent's own terminal (`tab:<id>`) is its CLI, and its processes
         // run in the worktree: both are covered by the session check above
@@ -963,6 +1024,7 @@ pub fn scan(host: &Host<'_>, scope: Option<&[String]>) -> anyhow::Result<Vec<Pro
     // A worktree is listed once, under the project that is its repository's
     // main directory when that one is open too.
     opened.sort_by_key(|(_, repository)| !repository.as_ref().is_ok_and(|repository| repository.root == repository.primary));
+    let swarms = swarm_worktree_map();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut out = Vec::new();
     for (project, repository) in &opened {
@@ -975,7 +1037,7 @@ pub fn scan(host: &Host<'_>, scope: Option<&[String]>) -> anyhow::Result<Vec<Pro
                     if std::fs::symlink_metadata(&path).is_err() || !seen.insert(path) {
                         continue;
                     }
-                    found.candidates.push(inspect(host, &roots, repository, entry, &sessions, &live, Activity::Anything));
+                    found.candidates.push(inspect_with_swarms(host, &roots, repository, entry, &sessions, &live, Activity::Anything, Some(&swarms)));
                 }
                 if found.candidates.is_empty() {
                     found.note = Some("Its worktrees are listed under the project that holds its repository.".into());
@@ -986,6 +1048,43 @@ pub fn scan(host: &Host<'_>, scope: Option<&[String]>) -> anyhow::Result<Vec<Pro
     }
     // In the order the projects are open in, not the order they were read in.
     out.sort_by_key(|found| host.projects.iter().position(|project| project.path == found.path));
+    // Surface agent team (swarm) worktrees under `$TERMINALX_HOME/swarms/*/worktrees/`
+    // whose repository is not currently open as a project, so they are still visible
+    // and reclaimable in bulk cleanup.
+    if scope.is_none() && host.confine.is_none() && !swarms.is_empty() {
+        let mut by_repo: std::collections::BTreeMap<PathBuf, Vec<&crate::swarm_board::SwarmWorktreeEntry>> = std::collections::BTreeMap::new();
+        for (path, swarm_entry) in &swarms {
+            if seen.contains(path) || std::fs::symlink_metadata(path).is_err() {
+                continue;
+            }
+            let repo_root = canonical(Path::new(&swarm_entry.root_dir));
+            if repo_root.is_dir() && git::is_repo(&repo_root) {
+                by_repo.entry(repo_root).or_default().push(swarm_entry);
+            }
+        }
+        for (repo_root, entries) in by_repo {
+            let repo_str = repo_root.to_string_lossy().into_owned();
+            let repo_name = crate::store::projects::project_name(&repo_str);
+            let synthetic: Project = match serde_json::from_value(serde_json::json!({ "path": repo_str, "name": repo_name })) {
+                Ok(project) => project,
+                Err(_) => continue,
+            };
+            let Ok(repository) = Repository::open(&synthetic, host.fetch) else { continue };
+            let mut candidates = Vec::new();
+            for swarm_entry in entries {
+                let target = canonical(&swarm_entry.path);
+                if !seen.insert(target.clone()) {
+                    continue;
+                }
+                if let Some(listed) = repository.listed.iter().find(|listed| !listed.prunable && same_dir(&canonical(Path::new(&listed.path)), &target)) {
+                    candidates.push(inspect_with_swarms(host, &roots, &repository, listed, &sessions, &live, Activity::Anything, Some(&swarms)));
+                }
+            }
+            if !candidates.is_empty() {
+                out.push(ProjectScan { path: synthetic.path, name: synthetic.name, note: None, candidates });
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -1064,12 +1163,44 @@ fn reconcile(host: &Host<'_>, sink: &dyn EventSink, repository: &Repository<'_>,
     }
 }
 
-fn remove_one(host: &Host<'_>, sink: &dyn EventSink, repositories: &[Repository<'_>], item: &RemoveItem, step: &dyn Fn(Step)) -> ItemResult {
-    // The project is one that is open here, by where it really is.
+fn remove_one(
+    host: &Host<'_>,
+    sink: &dyn EventSink,
+    repositories: &[Repository<'_>],
+    swarms: &std::collections::HashMap<PathBuf, crate::swarm_board::SwarmWorktreeEntry>,
+    item: &RemoveItem,
+    step: &dyn Fn(Step),
+) -> ItemResult {
+    // The project is one that is open here, by where it really is — or the
+    // owning repository of a swarm worktree under `$TERMINALX_HOME/swarms/`.
     let asked = canonical(Path::new(&item.project_path));
-    let Some(repository) = repositories.iter().find(|repository| same_dir(&repository.root, &asked)) else {
-        return result(item, Outcome::Skipped, "That project is not open on this host.".to_string());
-    };
+    if let Some(repository) = repositories.iter().find(|repository| same_dir(&repository.root, &asked)) {
+        return remove_one_in_repo(host, sink, repository, swarms, item, step);
+    }
+    if host.confine.is_none()
+        && swarms
+            .get(&canonical(Path::new(&item.path)))
+            .is_some_and(|s| same_dir(&canonical(Path::new(&s.root_dir)), &asked))
+    {
+        let repo_str = asked.to_string_lossy().into_owned();
+        let repo_name = crate::store::projects::project_name(&repo_str);
+        if let Ok(proj) = serde_json::from_value::<Project>(serde_json::json!({ "path": repo_str, "name": repo_name })) {
+            if let Ok(repo) = Repository::open(&proj, host.fetch) {
+                return remove_one_in_repo(host, sink, &repo, swarms, item, step);
+            }
+        }
+    }
+    result(item, Outcome::Skipped, "That project is not open on this host.".to_string())
+}
+
+fn remove_one_in_repo(
+    host: &Host<'_>,
+    sink: &dyn EventSink,
+    repository: &Repository<'_>,
+    swarms: &std::collections::HashMap<PathBuf, crate::swarm_board::SwarmWorktreeEntry>,
+    item: &RemoveItem,
+    step: &dyn Fn(Step),
+) -> ItemResult {
     let target = Path::new(&item.path);
     let _lease = match crate::archive_script::RemovalLease::acquire(target) {
         Ok(lease) => lease,
@@ -1108,7 +1239,7 @@ fn remove_one(host: &Host<'_>, sink: &dyn EventSink, repositories: &[Repository<
     };
     let roots = Roots::of(host, &sessions);
     let live = (host.live)(&sessions);
-    let now = inspect(host, &roots, repository, entry, &sessions, &live, Activity::Anything);
+    let now = inspect_with_swarms(host, &roots, repository, entry, &sessions, &live, Activity::Anything, Some(swarms));
     let allowed = match now.verdict {
         Verdict::Eligible => true,
         Verdict::IgnoredData => item.accept_ignored,
@@ -1155,7 +1286,7 @@ fn remove_one(host: &Host<'_>, sink: &dyn EventSink, repositories: &[Repository<
         let Some(entry) = refreshed.listed.iter().find(|entry| !entry.prunable && same_dir(&canonical(Path::new(&entry.path)), &target)) else {
             return result(item, Outcome::Skipped, "The worktree listing changed during its archive script.".to_string());
         };
-        let after = inspect(host, &roots, &refreshed, entry, &sessions, &live, Activity::Anything);
+        let after = inspect_with_swarms(host, &roots, &refreshed, entry, &sessions, &live, Activity::Anything, Some(swarms));
         // Removing ignored data that was already reviewed is the point of many
         // cleanup scripts. New ignored data still needs a separate review.
         let allowed = matches!(after.verdict, Verdict::Eligible | Verdict::IgnoredData)
@@ -1167,17 +1298,29 @@ fn remove_one(host: &Host<'_>, sink: &dyn EventSink, repositories: &[Repository<
             return result(item, Outcome::Skipped, "It changed during its archive script. Review it again before removing it.".to_string());
         }
     }
+    let swarm_entry = swarms.get(&target);
+    let delete_swarm_branch = swarm_entry
+        .zip(now.branch.as_deref())
+        .is_some_and(|(swarm, branch)| branch == crate::swarm_board::swarm_branch_name(&swarm.swarm_id, &swarm.worker_name));
     let removed_workspace = crate::workspace_restore::removal_record(&repository.root, &target);
     step(Step::Removing);
     // Never forced, never deleted directly: git removes it or says why not.
-    let options = crate::workspaces::DeleteOptions { delete_branch: false, direct: git::DirectDelete::Never, verified_head: Some(head) };
+    let options = crate::workspaces::DeleteOptions { delete_branch: delete_swarm_branch, direct: git::DirectDelete::Never, verified_head: Some(head) };
     if let Err(error) = crate::workspaces::delete(&repository.root, &target, options) {
         return result(item, Outcome::Failed, format!("{error:#}"));
+    }
+    if let Some(swarm) = swarm_entry {
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::remove_dir(parent);
+            if let Some(swarm_dir) = parent.parent() {
+                crate::swarm_board::clear_removed_swarm_worktree(None, swarm_dir, &swarm.swarm_id, &swarm.worker_name, &target);
+            }
+        }
     }
     let mut done = result(item, Outcome::Removed, None);
     done.freed_bytes = freed;
     done.freed_estimated = item.estimated_bytes.is_some();
-    done.kept_branch = now.branch.clone();
+    done.kept_branch = if delete_swarm_branch { None } else { now.branch.clone() };
     step(Step::Sessions);
     if item.delete_sessions {
         if let Err(error) = session_ops::remove_session_entries(&affected) {
@@ -1209,6 +1352,7 @@ fn remove_one(host: &Host<'_>, sink: &dyn EventSink, repositories: &[Repository<
 pub fn remove(host: &Host<'_>, sink: &dyn EventSink, items: &[RemoveItem], watch: Watch<'_>) -> Vec<ItemResult> {
     let _github_request = crate::github_process::scope();
     let repositories: Vec<Repository<'_>> = host.projects.iter().filter_map(|project| Repository::open(project, host.fetch).ok()).collect();
+    let swarms = swarm_worktree_map();
     let mut seen = HashSet::new();
     let items: Vec<&RemoveItem> = items.iter().filter(|item| seen.insert(item.path.clone())).collect();
     let total = items.len();
@@ -1219,7 +1363,7 @@ pub fn remove(host: &Host<'_>, sink: &dyn EventSink, items: &[RemoveItem], watch
             result(item, Outcome::Skipped, STOPPED.to_string())
         } else {
             watch.tell(Progress::Started { index, total, project_path: item.project_path.clone(), path: item.path.clone() });
-            remove_one(host, sink, &repositories, item, &|step| watch.tell(Progress::Step { index, total, path: item.path.clone(), step }))
+            remove_one(host, sink, &repositories, &swarms, item, &|step| watch.tell(Progress::Step { index, total, path: item.path.clone(), step }))
         };
         watch.tell(Progress::Finished { index, total, result: done.clone() });
         results.push(done);
@@ -1299,12 +1443,23 @@ fn walk_size(path: &Path, stop: &AtomicBool) -> Option<u64> {
 }
 
 /// What removing the worktree at `path` would free, or `None` when the
-/// estimate was stopped. Only a worktree of an open project is measured.
+/// estimate was stopped. Only a worktree of an open project (or a swarm
+/// worktree under `$TERMINALX_HOME/swarms/`) is measured.
 pub fn estimate_size(host: &Host<'_>, jobs: &Jobs, job: &str, project_path: &str, path: &str) -> anyhow::Result<Option<u64>> {
     let asked = canonical(Path::new(project_path));
-    let project = host.projects.iter().find(|project| same_dir(&canonical(Path::new(&project.path)), &asked)).ok_or_else(|| anyhow::anyhow!("that project is not open on this host"))?;
     let target = crate::paths::canonicalize(path)?;
-    let known = list_worktrees(Path::new(&project.path))?.iter().any(|entry| same_dir(&canonical(Path::new(&entry.path)), &target));
+    let repo_path = if let Some(project) = host.projects.iter().find(|project| same_dir(&canonical(Path::new(&project.path)), &asked)) {
+        PathBuf::from(&project.path)
+    } else if host.confine.is_none()
+        && swarm_worktree_map()
+            .get(&target)
+            .is_some_and(|s| same_dir(&canonical(Path::new(&s.root_dir)), &asked))
+    {
+        asked
+    } else {
+        anyhow::bail!("that project is not open on this host");
+    };
+    let known = list_worktrees(&repo_path)?.iter().any(|entry| same_dir(&canonical(Path::new(&entry.path)), &target));
     anyhow::ensure!(known, "{path} is not a worktree of this project");
     let stop = jobs.start(job);
     let size = walk_size(&target, &stop);

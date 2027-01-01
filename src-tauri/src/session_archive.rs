@@ -479,7 +479,7 @@ pub fn sweep_owned(manager: &crate::session::SessionManager, sink: &dyn EventSin
         asked.borrow_mut().insert(key, open);
         open
     };
-    sweep(
+    let archived = sweep(
         sink,
         &Sweep {
             limit,
@@ -491,7 +491,12 @@ pub fn sweep_owned(manager: &crate::session::SessionManager, sink: &dyn EventSin
             local_work: &local_work,
             logs_written: &|session| logs_written(&session.id),
         },
-    )
+    )?;
+    if !archived.is_empty() {
+        let ids: Vec<String> = archived.iter().map(|session| session.id.clone()).collect();
+        crate::local_runtime::workspaces::reclaim_archived_swarms_async(manager, ids);
+    }
+    Ok(archived)
 }
 
 #[cfg(test)]

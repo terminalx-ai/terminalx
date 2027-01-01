@@ -5,7 +5,7 @@ import { api, errorMessage } from "@/lib/api";
 import { bytesText } from "@/lib/cloudResources";
 import { cn } from "@/lib/cn";
 import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
-import { holdMergedWorkspace, LOCAL_HOST, mergedDue, useMergedStatus } from "@/lib/mergedCleanup";
+import { holdMergedWorkspace, isStaleNoPr, LOCAL_HOST, mergedDue, useMergedStatus } from "@/lib/mergedCleanup";
 
 /**
  * The branch's last step, once its pull request has merged: archiving the session (design 05.12). Archiving runs the
@@ -88,7 +88,9 @@ export function MergedWorkspaceStep({ cwd, embedded = false, onArchive }: { cwd:
       {!embedded && (
         <div className="flex min-w-0 items-center gap-2">
           <GitMerge aria-hidden className="size-4 shrink-0 text-merged" />
-          <span className="min-w-0 truncate text-dense font-medium text-foreground">Pull request #{status.pr.number} merged</span>
+          <span className="min-w-0 truncate text-dense font-medium text-foreground">
+            {isStaleNoPr(status) ? "Idle workspace with no local commits" : `Pull request #${status.pr.number} merged`}
+          </span>
         </div>
       )}
       <div className="flex min-w-0 items-start gap-2.5">

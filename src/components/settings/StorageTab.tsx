@@ -118,7 +118,7 @@ export function StorageTab() {
           <div className="min-w-0 flex-1">
             <div className="text-body font-medium text-foreground">Go through your workspaces</div>
             <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
-              See which ones are safe to remove, in every open project, here and in the cloud.
+              See reclaimable disk space across open projects, agent team worktrees, and connected cloud VMs.
             </p>
           </div>
           <Button variant="outline" size="sm" className="shrink-0" onClick={() => openWorktreeCleanup()}>

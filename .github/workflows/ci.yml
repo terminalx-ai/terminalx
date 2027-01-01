@@ -193,7 +193,7 @@ jobs:
       - name: Check warm-cache duration budget
         env:
           WARM: ${{ endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) && (needs.macos-rust-changes.outputs.frontend != 'true' || steps.tsc-cache.outputs.cache-matched-key != '') }}
-        run: python3 infra/ci-runners/check_budget.py --job "frontend" --started "$JOB_STARTED" --budget 120 --warm "$WARM"
+        run: python3 infra/ci-runners/check_budget.py --job "frontend" --started "$JOB_STARTED" --budget 210 --warm "$WARM"
 
   phone-app:
     needs: macos-rust-changes

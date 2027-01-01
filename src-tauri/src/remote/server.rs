@@ -7008,6 +7008,10 @@ impl WorkspaceRpc {
             #[serde(default)]
             delete_sessions: bool,
             grace_seconds: u64,
+            #[serde(default)]
+            clean_stale_no_pr: bool,
+            #[serde(default = "crate::merged_cleanup::default_stale_grace_seconds")]
+            stale_grace_seconds: u64,
         }
         let p: Params = parse(params)?;
         let before = index::load().map_err(RpcError::internal)?;
@@ -7017,6 +7021,8 @@ impl WorkspaceRpc {
                     projects: host.projects.iter().filter(|_| p.enabled != Some(false)).map(|project| project.path.clone()).collect(),
                     delete_sessions: p.delete_sessions,
                     grace_seconds: p.grace_seconds,
+                    clean_stale_no_pr: p.clean_stale_no_pr,
+                    stale_grace_seconds: p.stale_grace_seconds,
                 };
                 let stop = |doomed: &SessionEntry| self.stop_before_removal(doomed);
                 let pull_requests = |cwd: &Path, branches: &[String]| crate::github::branch_prs(cwd, branches);
