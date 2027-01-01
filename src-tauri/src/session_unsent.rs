@@ -169,12 +169,15 @@ fn message_of(events: &[AgentEvent], seq: Option<u64>) -> Option<&AgentEvent> {
 /// Whether anything in `events` can only come from an agent that had the message `seq`. A queued one is told by its
 /// number alone: what else the agent says may be about the turn before. A turn that starts without a number is no sign:
 /// a chat over pipes says that when its agent is up, before it has read a word. Nor is what a subagent says or a call
-/// that ends: both may have been left running by the turn before.
+/// that ends: both may have been left running by the turn before. One that was
+/// received inside the prompt of an earlier message arrived. One that a later message stands for, because it was sent
+/// again, arrived with that one or not at all.
 fn shows_it_had(events: &[AgentEvent], seq: u64) -> bool {
     let queued = events.iter().any(|event| event.seq == seq && matches!(event.payload, Payload::UserMessage { queued: true, .. }));
     events.iter().filter(|event| event.seq > seq && event.subagent.is_none()).any(|event| match &event.payload {
         Payload::PromptAbsorbed { prompt_seq } | Payload::PromptReplaced { prompt_seq } | Payload::PromptChanged { prompt_seq, .. }
-        | Payload::PromptJoined { prompt_seq, .. } | Payload::TurnStarted { prompt_seq: Some(prompt_seq), .. } => *prompt_seq == seq,
+        | Payload::TurnStarted { prompt_seq: Some(prompt_seq), .. } => *prompt_seq == seq,
+        Payload::PromptJoined { prompt_seq, into_seq } => *prompt_seq == seq && (*into_seq < seq || shows_it_had(events, *into_seq)),
         Payload::AssistantText { .. } | Payload::Reasoning { .. } | Payload::ToolCallStarted { .. } | Payload::SubagentStarted { .. }
         | Payload::PermissionRequested { .. } | Payload::QuestionsAsked { .. } => !queued,
         _ => false,
@@ -671,6 +674,20 @@ mod tests {
         assert_eq!(undelivered_since(&path, 2, "A"), None, "a try that is not marked as failed may have arrived");
         store::append_line(&path, line(6, serde_json::json!({ "type": "prompt_withdrawn", "promptSeq": 5 })).trim()).unwrap();
         assert_eq!(undelivered_since(&path, 2, "A"), Some(5));
+    }
+
+    #[test]
+    fn a_message_sent_again_as_another_arrived_only_if_that_one_did() {
+        let joined = line(3, serde_json::json!({ "type": "prompt_joined", "promptSeq": 1, "intoSeq": 2 }));
+        let queued = |seq: u64| line(seq, serde_json::json!({ "type": "user_message", "text": "A", "queued": true }));
+        let (_dir, path) = log(&[queued(1), queued(2), joined]);
+        let shows = |seq| shows_it_had(&store::read_lines::<AgentEvent>(&path).unwrap(), seq);
+        assert!(!shows(1) && !shows(2));
+        store::append_line(&path, line(4, serde_json::json!({ "type": "prompt_absorbed", "promptSeq": 2 })).trim()).unwrap();
+        assert!(shows(1) && shows(2));
+        // Typed at an agent at work, and received in one prompt with the message before it.
+        let (_dir, path) = log(&[queued(1), queued(2), line(3, serde_json::json!({ "type": "prompt_joined", "promptSeq": 2, "intoSeq": 1 }))]);
+        assert!(shows_it_had(&store::read_lines::<AgentEvent>(&path).unwrap(), 2));
     }
 
     #[test]

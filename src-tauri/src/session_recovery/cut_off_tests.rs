@@ -274,10 +274,11 @@ fn nothing_goes_on_after_a_person_stopped_all_agents() {
     before.note_own_turn("s", "t", 5);
     before.runtime_ends();
     let (after, _) = worker(Some(path.clone()));
-    assert_eq!(after.take_cut_off_turns(|_, _| false), [("s".to_string(), "t".to_string(), 5)]);
+    assert_eq!(after.take_cut_off_turns(|_, _| false).into_iter().map(|(session, tab, seq, _)| (session, tab, seq)).collect::<Vec<_>>(), [("s".to_string(), "t".to_string(), 5)]);
 
     // Stopped by a person: one at work, one that waited to go on, and one that begins while all are being stopped.
     after.note_own_turn("s", "t", 6);
+    after.note_turn("s", "member", 8, &TurnOwner::Member { user: "member".into() });
     after.continue_cut_off(ArmAutoResumeRequest { tab_id: "waits".into(), ..request() }, cut_off(Cause::Disconnected), 0, after.tab_revision("s", "waits"), NOW).unwrap().unwrap();
     assert_eq!(after.all_stopped_by_a_person().into_iter().collect::<Vec<_>>(), ["s"]);
     after.note_own_turn("s", "late", 7);
@@ -288,7 +289,7 @@ fn nothing_goes_on_after_a_person_stopped_all_agents() {
     assert!(next.take_cut_off_turns(|_, _| false).is_empty());
     assert_eq!(next.process_due(NOW + MAX_WAIT_MS), 0);
     assert!(sent.sent.lock().unwrap().is_empty());
-    for tab in ["t", "waits"] {
+    for tab in ["t", "waits", "member"] {
         let entry = next.get("s", tab).unwrap();
         assert_eq!((entry.status, entry.cancel_reason.as_deref()), (AutoResumeStatus::Cancelled, Some(ALL_STOPPED)), "{tab}");
         assert!(entry.cut_off.is_some() && !next.goes_on("s", tab), "{tab}");
