@@ -583,9 +583,16 @@ fn line_clears_timeout_recovery(line: &[u8]) -> bool {
 /// lines (`tool_call_completed`, `assistant_text`, `reasoning`, etc.).
 fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
     use std::io::BufRead;
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, Vec::new())),
+    let (opened, unsaved) = store::unsaved::with(path, || {
+        let file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok::<_, std::io::Error>((file, len))
+    });
+    let mut unsaved = unsaved.into_iter();
+    let file: Box<dyn std::io::Read> = match opened {
+        // Kept entries that are written meanwhile are not read twice.
+        Ok((file, len)) => Box::new(std::io::Read::take(file, if unsaved.len() == 0 { u64::MAX } else { len })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Box::new(std::io::empty()),
         Err(error) => return Err(error.into()),
     };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
@@ -598,7 +605,8 @@ fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
         buf.clear();
         let n = reader.read_until(b'\n', &mut buf)?;
         if n == 0 {
-            break;
+            let Some(line) = unsaved.next() else { break };
+            buf.extend_from_slice(line.as_bytes());
         }
         let line = buf.trim_ascii();
         if line.is_empty() {
@@ -720,6 +728,10 @@ fn read_line_seq_at(file: &mut std::fs::File, start: u64, len: u64) -> std::io::
 /// shortly after the first line with `seq >= before`, so `TailLines::open_at_offset`
 /// starts right next to the requested page instead of scanning from EOF.
 pub(crate) fn find_before_offset(path: &Path, before: u64) -> std::io::Result<Option<u64>> {
+    // What waits to be saved may be written behind this place before the page is read, which would leave it out.
+    if store::unsaved::waiting(path).is_some() {
+        return Ok(None);
+    }
     const MIN_BINARY_SEARCH_BYTES: u64 = 128 * 1024;
     const WINDOW_BYTES: u64 = 64 * 1024;
     let mut file = std::fs::File::open(path)?;
@@ -854,31 +866,38 @@ fn read_forward_page_from_disk(
 ) -> Result<EventsForwardPage> {
     use std::io::{BufRead, Seek, SeekFrom};
     let start_offset = match since {
-        Some(cursor) => match find_after_offset(path, cursor) {
-            Ok(offset) => offset.unwrap_or(0),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
-            }
-            Err(_) => 0,
-        },
+        // Also where there is no file: all there is may wait to be saved.
+        Some(cursor) => find_after_offset(path, cursor).ok().flatten().unwrap_or(0),
         None => 0,
     };
-    let mut file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
-        }
+    let (opened, unsaved) = store::unsaved::with(path, || {
+        let file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok::<_, std::io::Error>((file, len))
+    });
+    let (file, len) = match opened {
+        Ok((file, len)) => (Some(file), len),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, 0),
         Err(error) => return Err(error.into()),
     };
-    let len = file.metadata()?.len();
-    if start_offset >= len {
+    // What waits to be saved comes behind the end of the file.
+    let mut unsaved = unsaved.into_iter();
+    if start_offset >= len && unsaved.len() == 0 {
         return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
     }
-    if start_offset > 0 {
-        file.seek(SeekFrom::Start(start_offset))?;
-    }
+    let file: Box<dyn std::io::Read> = match file {
+        Some(mut file) => {
+            if start_offset > 0 {
+                file.seek(SeekFrom::Start(start_offset))?;
+            }
+            Box::new(file)
+        }
+        None => Box::new(std::io::empty()),
+    };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
-    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+    // Kept entries that are written meanwhile are not read twice.
+    let limit = if unsaved.len() == 0 { u64::MAX } else { len.saturating_sub(start_offset) };
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, std::io::Read::take(file, limit));
     let mut buf = Vec::with_capacity(4096);
     let mut events = Vec::new();
     let mut has_more = false;
@@ -888,7 +907,8 @@ fn read_forward_page_from_disk(
         buf.clear();
         let n = reader.read_until(b'\n', &mut buf)?;
         if n == 0 {
-            break;
+            let Some(line) = unsaved.next() else { break };
+            buf.extend_from_slice(line.as_bytes());
         }
         let trimmed = buf.trim_ascii();
         if trimmed.is_empty() {
@@ -1357,6 +1377,40 @@ mod events_tail_tests {
         assert_eq!(collected, expected_seqs);
     }
 
+    /// Entries that wait to be saved are part of the chat for everybody who reads it, in pages too.
+    #[test]
+    fn pages_and_the_count_go_on_behind_the_disk_with_what_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        // One that is read from its start, and one long enough to be searched.
+        for turns in [2u64, 100] {
+            let path = dir.path().join(format!("kept-{turns}.jsonl"));
+            let pad = "b".repeat(2048);
+            let line = |seq: u64| serde_json::to_string(&if seq % 2 == 1 { user_event(seq, "turn") } else { text_event(seq, &pad) }).unwrap();
+            let last = turns * 2;
+            for seq in 1..=last {
+                store::append_line(&path, &line(seq)).unwrap();
+            }
+            for seq in last + 1..=last + 4 {
+                store::unsaved::keep(&path, &line(seq), true);
+            }
+            let seqs = |events: Vec<AgentEvent>| events.iter().map(|event| event.seq).collect::<Vec<_>>();
+            let after = |since: u64| seqs(read_forward_page_from_disk(&path, Some(since), None, 512 * 1024).unwrap().events);
+            assert_eq!(after(last - 1), (last..=last + 4).collect::<Vec<_>>());
+            assert_eq!(after(last), (last + 1..=last + 4).collect::<Vec<_>>());
+            assert_eq!(after(last + 3), [last + 4]);
+            assert!(after(last + 4).is_empty());
+            let before = |cursor: Option<u64>| {
+                let page = read_tail_page_from_disk(&path, cursor, 2, 1024 * 1024, None, false, false).unwrap();
+                assert!(page.has_more_older || turns == 2);
+                seqs(page.events)
+            };
+            assert_eq!(before(None), [last + 1, last + 2, last + 3, last + 4]);
+            assert_eq!(before(Some(last + 3)), [last - 1, last, last + 1, last + 2]);
+            assert_eq!(before(Some(last + 1)), [last - 3, last - 2, last - 1, last]);
+            assert_eq!(scan_reconciliation_events(&path).unwrap().0, last + 4);
+        }
+    }
+
     #[test]
     fn find_after_offset_and_read_forward_page_paginate_large_log_without_gaps_or_duplicates() {
         let dir = tempfile::tempdir().unwrap();
@@ -1407,6 +1461,76 @@ mod events_tail_tests {
         }
         assert!(pages >= 4, "expected multiple forward pages across the large log, got {pages}");
         assert_eq!(collected, expected_seqs);
+    }
+
+    #[test]
+    fn what_a_chat_gets_while_its_log_cannot_be_written_is_there_after_a_restart() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("unsaved-checkout");
+        std::fs::create_dir(&cwd).unwrap();
+        let session: index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "s-unsaved", "projectPath": cwd, "cwd": cwd, "title": "Unsaved", "created": "now", "modified": "now",
+            "tabs": [{ "id": "t", "harness": "antigravity", "model": "", "created": "now" }]
+        }))
+        .unwrap();
+        index::save(std::slice::from_ref(&session)).unwrap();
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sink = Arc::new(crate::sink::BroadcastSink::new(64));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = told.clone();
+        sink.listen("agent_event", Box::new(move |raw| {
+            let event: Value = serde_json::from_str(raw).unwrap();
+            if event["payload"]["delta"] == "unsaved" {
+                heard.lock().unwrap().push(event["payload"]["waiting"] == true);
+            }
+        }));
+        let until = |what: &str, done: &dyn Fn(&[bool]) -> bool| {
+            let began = Instant::now();
+            while !done(&told.lock().unwrap()) {
+                assert!(began.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let start = || SessionManager::new(
+            sink.clone(),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(pty::Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let manager = start();
+        let say = |manager: &SessionManager, text: &str| manager.publish_external("s-unsaved", "t", Payload::Status { text: text.into(), handoff: None }).unwrap().seq;
+        let said = |manager: &SessionManager| {
+            let texts = |events: Vec<AgentEvent>| events.into_iter().filter_map(|event| match event.payload { Payload::Status { text, .. } => Some((event.seq, text)), _ => None }).collect::<Vec<_>>();
+            let all = texts(manager.load_events("s-unsaved", "t").unwrap());
+            assert_eq!(texts(manager.load_events_tail("s-unsaved", "t", None, Some(5), true).unwrap().events), all);
+            all
+        };
+        let first = say(&manager, "one");
+        let log = store::log_path("s-unsaved", "t").unwrap();
+        let aside = log.with_extension("aside");
+        std::fs::rename(&log, &aside).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        let second = say(&manager, "two");
+        let third = say(&manager, "three");
+        until("the windows are told, and again for one that comes later", &|told| told.len() > 2 && told.iter().all(|waits| *waits));
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&aside, &log).unwrap();
+        assert!(first < second && second < third);
+        let all = vec![(first, "one".to_string()), (second, "two".into()), (third, "three".into())];
+        assert_eq!(said(&manager), all, "shown before it is saved");
+        // An orderly end saves it.
+        manager.kill_all();
+        let on_disk = std::fs::read_to_string(&log).unwrap();
+        assert!(on_disk.contains("two") && on_disk.contains("three"), "{on_disk}");
+        until("and once when all is saved", &|told| told.last() == Some(&false));
+        assert_eq!(told.lock().unwrap().iter().filter(|waits| !**waits).count(), 1);
+        drop(manager);
+        let again = start();
+        assert_eq!(said(&again), all);
+        assert_eq!(say(&again, "four"), third + 1);
     }
 
     #[test]
@@ -2289,6 +2413,8 @@ fn same_words(a: &str, b: &str) -> bool {
 /// How long a composer prompt waits for its echo once no turn is running.
 /// Longer than the ready wait, so a slow start is not mistaken for a miss.
 const COMPOSER_ECHO_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+/// How often a chat that waits to be saved is said to be so again.
+const UNSAVED_AGAIN: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 60 } else { 10_000 });
 /// How long a queued prompt waits once the turn it was queued behind is
 /// over. A CLI that held it that long takes it at once, so this is short: a
 /// queue the CLI discarded must not go on swallowing the same words typed
@@ -3290,6 +3416,8 @@ pub struct TabRuntime {
     /// could not append it to disk, so multi-page forward replays still deliver
     /// it on the final page until a subsequent `save_held` persists cleanly.
     pub(crate) unsaved_held_event: Option<AgentEvent>,
+    /// Somebody tells the windows for as long as entries of this chat wait to be saved ([`SessionManager::tell_unsaved`]).
+    pub(crate) unsaved_told: bool,
     pub log_path: std::path::PathBuf,
     /// Back-reference so work finished off-thread (an HTTP reply) can re-enter.
     pub me: std::sync::Weak<Mutex<TabRuntime>>,
@@ -4949,12 +5077,11 @@ impl SessionManager {
             inherited.sort();
             inherited.dedup();
         }
-        let _ = index::update_tab(session_id, tab_id, |t| {
+        index::keep_tab_change(session_id, tab_id, "fork", move |t| {
             t.fork_from = None;
             if !inherited.is_empty() {
                 t.unknown.insert("forkInheritedUuids".into(), serde_json::json!(inherited));
             }
-            Ok(())
         });
     }
 
@@ -5298,10 +5425,7 @@ impl SessionManager {
                     None,
                 );
             }
-            let _ = index::update_tab(&session_id, &tab_id, |t| {
-                t.fork_from = None;
-                Ok(())
-            });
+            index::keep_tab_change(&session_id, &tab_id, "fork lost", |t| t.fork_from = None);
         }
 
         // Propagate explicit env removals into `StructuredSessionConfig::env` via
@@ -5534,10 +5658,7 @@ impl SessionManager {
                     .as_deref()
                     != Some(psid.as_str());
                 if needs_index_update {
-                    let _ = index::update_tab(session_id, tab_id, |t| {
-                        t.provider_session_id = Some(psid.clone());
-                        Ok(())
-                    });
+                    index::save_conversation(session_id, tab_id, psid, false);
                 }
                 Self::clear_fork_from_if_materialized(session_id, tab_id);
             }
@@ -6136,12 +6257,7 @@ impl SessionManager {
                 {
                     Ok(Some(info)) => {
                         if let Some(minted) = minted_provider_session_id.as_ref() {
-                            let _ = index::update_tab(&entry.id, &tab.id, |t| {
-                                if t.provider_session_id.is_none() {
-                                    t.provider_session_id = Some(minted.clone());
-                                }
-                                Ok(())
-                            });
+                            index::save_conversation(&entry.id, &tab.id, minted, true);
                         }
                         let mut latest_provider_session_id = None;
                         if let Ok(latest_session) = index::get(&entry.id) {
@@ -6301,12 +6417,7 @@ impl SessionManager {
             {
                 Ok(info) => {
                     if let Some(minted) = minted_provider_session_id.as_ref() {
-                        let _ = index::update_tab(&session_id, &tab_id, |t| {
-                            if t.provider_session_id.is_none() {
-                                t.provider_session_id = Some(minted.clone());
-                            }
-                            Ok(())
-                        });
+                        index::save_conversation(&session_id, &tab_id, minted, true);
                     }
                     info
                 }
@@ -6702,10 +6813,7 @@ impl SessionManager {
                 || crate::structured_chat::vendor_cloud::is_vendor_cloud_harness(&tab.harness))
         {
             tab.transport = index::AgentTransport::StructuredStdio;
-            let _ = index::update_tab(session_id, tab_id, |t| {
-                t.transport = index::AgentTransport::StructuredStdio;
-                Ok(())
-            });
+            index::keep_tab_change(session_id, tab_id, "transport", |t| t.transport = index::AgentTransport::StructuredStdio);
         }
     }
 
@@ -6725,6 +6833,8 @@ impl SessionManager {
         let structured_chat = Arc::new(
             crate::structured_chat::StructuredChatEngine::with_secret_handles(Arc::clone(&secret_handles)),
         );
+        let windows = Arc::clone(&sink);
+        index::on_trouble(move |problem| windows.emit("sessions_unsaved", &serde_json::json!({ "problem": problem })));
         let manager = Self {
             row_prs: Arc::default(),
             mobile: Arc::new(crate::local_runtime::mobile::Registry::default()),
@@ -6901,7 +7011,7 @@ impl SessionManager {
                                                     },
                                                 };
                                                 if let Ok(line) = serde_json::to_string(&ev) {
-                                                    let _ = store::append_line(&rt.log_path, &line);
+                                                    store::append_or_keep(&rt.log_path, &line);
                                                 }
                                                 emitted.push(ev);
                                             }
@@ -6935,7 +7045,7 @@ impl SessionManager {
                                                 },
                                             };
                                             if let Ok(line) = serde_json::to_string(&ev) {
-                                                let _ = store::append_line(&rt.log_path, &line);
+                                                store::append_or_keep(&rt.log_path, &line);
                                             }
                                             emitted.push(ev);
                                         }
@@ -6971,7 +7081,7 @@ impl SessionManager {
                                                 },
                                             };
                                             if let Ok(line) = serde_json::to_string(&ev) {
-                                                let _ = store::append_line(&rt.log_path, &line);
+                                                store::append_or_keep(&rt.log_path, &line);
                                             }
                                             emitted.push(ev);
                                         }
@@ -8136,6 +8246,7 @@ impl SessionManager {
             asker: Asker::default(),
             history_reconciled: false,
             unsaved_held_event: None,
+            unsaved_told: false,
             log_path,
             me: std::sync::Weak::new(),
         }));
@@ -8204,9 +8315,7 @@ impl SessionManager {
                         },
                     };
                     if let Ok(line) = serde_json::to_string(&ev) {
-                        if let Err(e) = store::append_line(&rt.log_path, &line) {
-                            log::error!("append {}: {e:#}", rt.log_path.display());
-                        }
+                        store::append_or_keep(&rt.log_path, &line);
                     }
                     ev
                 };
@@ -8247,6 +8356,57 @@ impl SessionManager {
         let rt = rt_arc.lock().unwrap();
         let (mut rt, observed) = self.observe_checkpoint_with_guard(rt_arc, rt, &mut payload, subagent.as_ref());
         self.publish_event_with_checkpoint(&mut rt, payload, subagent, prompt_request_id, observed)
+    }
+
+    /// Have the windows told when entries of this chat wait to be saved.
+    fn watch_unsaved(&self, rt: &mut TabRuntime) {
+        if rt.unsaved_told || store::unsaved::waiting(&rt.log_path).is_none() {
+            return;
+        }
+        let (manager, key) = (self.clone(), key_of(&rt.session_id, &rt.tab_id));
+        rt.unsaved_told = std::thread::Builder::new().name("unsaved-notice".into()).spawn(move || manager.tell_unsaved(&key)).is_ok();
+    }
+
+    /// Say whether entries of a chat wait to be saved: when it changes, and again in between for a window that opened
+    /// the chat since. Ends once all is saved.
+    fn tell_unsaved(&self, key: &str) {
+        let mut said: Option<(store::unsaved::Waiting, Instant)> = None;
+        loop {
+            let Some(rt_arc) = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned() else { return };
+            {
+                let mut rt = rt_arc.lock().unwrap_or_else(|e| e.into_inner());
+                let now = store::unsaved::waiting(&rt.log_path);
+                let news = match (&said, now) {
+                    (None, None) => false,
+                    (Some((before, at)), Some(now)) => *before != now || at.elapsed() >= UNSAVED_AGAIN,
+                    _ => true,
+                };
+                if news {
+                    said = now.map(|now| (now, Instant::now()));
+                    let store::unsaved::Waiting { full, cut } = now.unwrap_or_default();
+                    rt.seq += 1;
+                    let event = AgentEvent {
+                        id: uuid::Uuid::now_v7().to_string(),
+                        session_id: rt.session_id.clone(),
+                        tab_id: rt.tab_id.clone(),
+                        harness: rt.harness.clone(),
+                        seq: rt.seq,
+                        ts: index::now(),
+                        message_ts: None,
+                        prompt_request_id: None,
+                        subagent: None,
+                        payload: Payload::Delta(Delta::Unsaved { waiting: now.is_some(), full, cut }),
+                    };
+                    self.sink.emit("agent_event", &event);
+                }
+                if now.is_none() {
+                    rt.unsaved_told = false;
+                    return;
+                }
+            }
+            drop(rt_arc);
+            std::thread::sleep(Duration::from_millis(if cfg!(test) { 20 } else { 1000 }));
+        }
     }
 
     fn publish_event(&self, rt: &mut TabRuntime, payload: Payload, subagent: Option<SubagentRef>, prompt_request_id: Option<uuid::Uuid>) -> AgentEvent {
@@ -8349,9 +8509,8 @@ impl SessionManager {
         }
         if ev.payload.is_persisted() {
             if let Ok(line) = serde_json::to_string(&ev) {
-                if let Err(e) = store::append_line(&rt.log_path, &line) {
-                    log::error!("append {}: {e:#}", rt.log_path.display());
-                }
+                store::append_or_keep(&rt.log_path, &line);
+                self.watch_unsaved(rt);
             }
         }
         if ev.subagent.is_none() && matches!(&ev.payload, Payload::UserMessage { .. }) {
@@ -8710,19 +8869,14 @@ impl SessionManager {
         let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
         // Serialize status writes under the runtime lock so an old running
         // write cannot overwrite a newer waiting/idle state.
-        let _ = index::update_tab(&sid, &tid, |t| {
-            t.status = status;
-            Ok(())
-        });
+        index::keep_tab_change(&sid, &tid, "status", move |t| t.status = status);
         if status == TabStatus::Waiting { self.bring_back(&sid); }
     }
 
     /// A session that wants the person is no longer set aside. Done here and
     /// not in a window: a question can come and go with none open.
     pub(crate) fn bring_back(&self, session_id: &str) {
-        // Most sessions are not: nothing is written for them.
-        if !index::load().is_ok_and(|mut sessions| !index::bring_back(&mut sessions, session_id).is_empty()) { return; }
-        match index::update(|sessions| Ok(index::bring_back(sessions, session_id))) {
+        match index::bring_back_now(session_id) {
             Ok(back) => for id in back {
                 if let Ok(session) = index::get(&id) { self.sink.emit("session_updated", &session); }
             },
@@ -9534,7 +9688,7 @@ impl SessionManager {
                         payload: Payload::Status { text, handoff: None },
                     };
                     if let Ok(line) = serde_json::to_string(&ev) {
-                        let _ = store::append_line(&rt.log_path, &line);
+                        store::append_or_keep(&rt.log_path, &line);
                     }
                     ev
                 };
@@ -9556,7 +9710,7 @@ impl SessionManager {
                     payload: Payload::Status { text, handoff: None },
                 };
                 if let Ok(line) = serde_json::to_string(&event) {
-                    let _ = store::append_line(&log, &line);
+                    store::append_or_keep(&log, &line);
                 }
                 sink.emit("agent_event", &event);
             }
@@ -12630,12 +12784,7 @@ impl SessionManager {
                     {
                         Ok(Some(info)) => {
                             if let Some(minted) = minted_provider_session_id.as_ref() {
-                                let _ = index::update_tab(session_id, tab_id, |t| {
-                                    if t.provider_session_id.is_none() {
-                                        t.provider_session_id = Some(minted.clone());
-                                    }
-                                    Ok(())
-                                });
+                                index::save_conversation(session_id, tab_id, minted, true);
                             }
                             let mut rt = rt_arc.lock().unwrap();
                             let superseded = rt.stopping
@@ -15608,6 +15757,9 @@ impl SessionManager {
 
     pub fn kill_all(&self) {
         self.closing();
+        if let Err(error) = store::save_unsaved() {
+            log::error!("what waited to be saved is lost: {error:#}");
+        }
         if let Err(error) = store::activity::shutdown() {
             log::error!("flush activity on shutdown: {error:#}");
         }
@@ -19687,12 +19839,7 @@ impl SessionManager {
         // only edits the index value and never reacquires runtime.
         let rt = rt_arc.lock().unwrap();
         if !Self::has_tail(&rt, tail) { return; }
-        let _ = index::update_tab(&rt.session_id, &rt.tab_id, |t| {
-            if t.provider_session_id.as_deref() != Some(&id) {
-                t.provider_session_id = Some(id);
-            }
-            Ok(())
-        });
+        index::save_conversation(&rt.session_id, &rt.tab_id, &id, false);
     }
 
     /// Turn a permission hook into the chat's own card and wait for it to be
@@ -20309,12 +20456,7 @@ impl SessionManager {
             Payload::TurnStarted { provider_session_id: Some(pid), .. } => {
                 let (s, t, pid) = (rt.session_id.clone(), rt.tab_id.clone(), pid.clone());
                 std::thread::spawn(move || {
-                    let _ = index::update_tab(&s, &t, |tab| {
-                        if tab.provider_session_id.as_deref() != Some(&pid) {
-                            tab.provider_session_id = Some(pid);
-                        }
-                        Ok(())
-                    });
+                    index::save_conversation(&s, &t, &pid, false);
                 });
             }
             Payload::PermissionRequested { request_id, tool_use_id, tool_name, input, .. } => {
@@ -20350,25 +20492,13 @@ impl SessionManager {
                 // Occupancy as the turn left it, and the tab's token and cost
                 // totals read again from its agent's transcript (PRO-273),
                 // both off this thread: a long transcript takes a moment.
-                if let Some(u) = &usage {
-                    let (s, t) = (rt.session_id.clone(), rt.tab_id.clone());
-                    let (cu, cm) = (u.context_used, u.context_max);
-                    std::thread::spawn(move || {
-                        let _ = index::update_tab(&s, &t, |tab| {
-                            if cu.is_some() {
-                                tab.context_used = cu;
-                            }
-                            if cm.is_some() {
-                                tab.context_max = cm;
-                            }
-                            Ok(())
-                        });
-                    });
-                }
+                let context = usage.as_ref().map(|u| crate::session_usage::Context { used: u.context_used, max: u.context_max }).unwrap_or_default();
                 if subagent.is_none() {
                     Self::clear_fork_from_if_materialized(&rt.session_id, &rt.tab_id);
+                }
+                if subagent.is_none() || context != Default::default() {
                     let sink = self.sink.clone();
-                    crate::session_usage::schedule(&rt.session_id, &rt.tab_id, move |entry| sink.emit("session_updated", &entry));
+                    crate::session_usage::schedule(&rt.session_id, &rt.tab_id, context, move |entry| sink.emit("session_updated", &entry));
                 }
                 let duration_ms = duration_ms.or_else(|| rt.turn_started_at.map(|t| t.elapsed().as_millis() as u64));
                 let auth_failed = auth_failed || (subagent.is_none() && std::mem::take(&mut rt.signed_out_in_turn));

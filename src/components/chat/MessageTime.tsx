@@ -1,4 +1,5 @@
 import { messageTime } from "@terminalx/portable/transcript";
+import { useToday } from "@/lib/statusTime";
 import { cn } from "@/lib/cn";
 import { dividerLabel } from "@/lib/turnDivider";
 
@@ -15,6 +16,7 @@ export function shownTime(time: { iso: string; short: string }): string {
  * `inline` sits in a row (a turn's footer) rather than on a line of its own.
  */
 export function MessageTime({ ts, inline }: { ts?: string; inline?: boolean }) {
+  useToday();
   const time = messageTime(ts);
   if (!time) return null;
   return (
@@ -33,6 +35,7 @@ export function MessageTime({ ts, inline }: { ts?: string; inline?: boolean }) {
  * `relative` and carries `group/msg`.
  */
 export function HoverTime({ ts }: { ts?: string }) {
+  useToday();
   const time = messageTime(ts);
   if (!time) return null;
   return (

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { FolderGit2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { useMinute } from "@/lib/statusTime";
 import { errorMessage } from "@/lib/api";
 import { homeShort, useHome } from "@/lib/homePath";
 import { thisComputer } from "@/lib/platform";
@@ -23,6 +24,7 @@ const ROW = "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text
  * opens on its new-session view with one click (a found one is added first). With neither, nothing is shown.
  */
 export function HomeProjects({ onError }: { onError: (message: string | null) => void }) {
+  useMinute();
   const store = useSessionStore();
   const home = useHome();
   const [found, setFound] = useState<FoundProject[]>([]);
@@ -71,7 +73,7 @@ export function HomeProjects({ onError }: { onError: (message: string | null) =>
     : <FolderGit2 aria-hidden className="size-3.5 shrink-0 text-faint" />;
 
   return (
-    <div className="mt-4 grid gap-3 px-1 text-xs" data-testid="home-projects">
+    <div className="-mx-2.5 mt-4 grid gap-3 text-xs" data-testid="home-projects">
       {recent.length > 0 && (
         <section aria-labelledby="home-recent-projects" data-testid="recent-projects">
           <h2 id="home-recent-projects" className="px-2.5 pb-1 font-normal text-faint">Recent projects</h2>

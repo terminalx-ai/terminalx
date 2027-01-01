@@ -533,7 +533,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     hosts, accountHosts: ACCOUNT, availableHosts: ACCOUNT.filter((host) => !hosts.some((stored) => stored.publicKeyB64 === host.hostPublicKeyB64)), accountMachinePrefs: prefs,
     installationState: "ready", activeHost: hosts.find((host) => host.id === studio.id) ?? null,
     connectionStage: STAGE[scenario], connectionAttempt: trying ? 1 : 0, connectionEpoch: 1, connectionSince: since, connectionWaiting,
-    online: scenario !== "offline", loadingSessions: false, retryConnection: () => undefined,
+    online: scenario !== "offline", loadingSessions: false, sessionsRead: true, retryConnection: () => undefined,
     sessions: SESSIONS, loadingMachines: false, error: null, logs: [], pairingProgress: null,
     connection, api,
     signIn, signingIn, accessCode, redeemAccessCode: redeem,

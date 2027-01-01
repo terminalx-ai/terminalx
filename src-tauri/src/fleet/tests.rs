@@ -560,6 +560,25 @@ fn heterogeneous_multi_agent_cross_device_swarm_end_to_end() {
             false,
         )
         .expect("mark astra idle");
+
+    // One that could not do it is held up as well, and its message says so.
+    let failed_relay = bed
+        .relay
+        .relay_turn_completion(
+            &swarm_mgr,
+            &swarm_id,
+            "astra-cloud",
+            "[failed] @coordinator The library has no such call.",
+            SwarmTurnOutcome::Completed,
+        )
+        .expect("relay failed completion");
+    assert!(!failed_relay.detected_done && !failed_relay.detected_blocked);
+    assert!(failed_relay.mentioned_coordinator);
+    assert_eq!(failed_relay.member.state, SwarmMemberState::Blocked);
+    let failed_msg = failed_relay.posted_message.expect("failed message posted");
+    assert!(!failed_msg.is_done);
+    assert!(failed_msg.tags.contains(&"failed".to_string()));
+
     let blocked_relay = bed
         .relay
         .relay_turn_completion(

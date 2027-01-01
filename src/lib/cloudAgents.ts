@@ -1961,6 +1961,8 @@ export async function decideCloudAgent(
   tabId: string,
   decision: { requestId: string; optionId: string; message?: string } | { requestId: string; answers: Record<string, string> },
   client: WorkspaceRpcClient | null,
+  /** `wake: false`: a workspace that is not running refuses it (`WORKSPACE_STOPPED`) and nothing is kept. */
+  options: { wake?: boolean } = {},
 ): Promise<OutboxEntry | null> {
   if (isDevScope(scope)) return decideLive(scope, tabId, decision, client);
   const s = store(scope);
@@ -1970,7 +1972,7 @@ export async function decideCloudAgent(
   s.deciding.add(decision.requestId);
   publish(s);
   try {
-    return await enqueue(scope, tabId, "permission-decision", decision, client);
+    return await enqueue(scope, tabId, "permission-decision", decision, client, options);
   } finally {
     s.deciding.delete(decision.requestId);
     publish(s);

@@ -324,6 +324,9 @@ export function LiveSwarmBoard({
     killWorker,
     markRead,
     refresh,
+    loadEarlier,
+    loadingEarlier,
+    earlierError,
   } = useLiveSwarmBoard(activeViewSwarmId, currentHandle, remoteOptions);
 
   const hasSnapshot = Boolean(snapshot);
@@ -501,6 +504,9 @@ export function LiveSwarmBoard({
       onSelectRun={handleSelectRun}
       onSendMessage={isInspectingSuperseded ? undefined : handleSendMessage}
       onMarkRead={isInspectingSuperseded ? undefined : markRead}
+      onLoadEarlier={loadEarlier}
+      loadingEarlier={loadingEarlier}
+      earlierError={earlierError}
       onSelectWorker={onSelectWorker}
       onOpenWorkerTab={onOpenWorkerTab}
       onAddWorker={isInspectingSuperseded ? undefined : handleAddWorker}

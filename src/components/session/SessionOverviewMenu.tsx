@@ -915,11 +915,11 @@ export function SessionOverviewMenu({
             if (!cancelled) setSwarmSnapshot(null);
             return;
           }
-          const remoteSnap = await cloudClient.getSwarmSnapshot(matched.swarmId);
+          const remoteSnap = await cloudClient.getSwarmSnapshot(matched.swarmId, { withMessages: false });
           if (!cancelled) setSwarmSnapshot(remoteSnap as unknown as SwarmSnapshot);
           return;
         }
-        const snap = await getSwarmSnapshot(resolvedSessionSwarmId!);
+        const snap = await getSwarmSnapshot(resolvedSessionSwarmId!, undefined, { withMessages: false });
         if (!cancelled) setSwarmSnapshot(snap);
       } catch {
         if (!cancelled) setSwarmSnapshot(null);

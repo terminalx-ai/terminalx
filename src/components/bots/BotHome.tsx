@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Circle, CircleAlert, Clock, ListChecks, Plus
 import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
+import { useMinute } from "@/lib/statusTime";
 import { itemRunChip } from "@/lib/botRuns";
 import { errorMessage } from "@/lib/api";
 import { giveBotWork, needsYouOf, sameDay, snoozed, useBotItems, useNeedsYou } from "@/lib/botItems";
@@ -147,6 +148,7 @@ function subline(item: BotItem): string {
 }
 
 function ItemRows({ items, onOpen }: { items: BotItem[]; onOpen: (number: number) => void }) {
+  useMinute();
   return (
     <ul className="tx-quiet divide-y divide-hairline overflow-hidden rounded-lg" aria-label="Items">
       {items.map((item) => {

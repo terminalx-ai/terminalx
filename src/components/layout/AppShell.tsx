@@ -49,6 +49,7 @@ import { toggleMode } from "@/lib/theme";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { AgentUpdateDialogHost, AgentUpdatesCard } from "./AgentUpdates";
 import { startAgentUpdateChecks } from "@/lib/agentUpdates";
+import { UnsavedSessionsNotice } from "./UnsavedSessionsNotice";
 import { UpdateNotice } from "./UpdateNotice";
 import { checkForUpdate, startUpdateChecks } from "@/lib/updates";
 import { getSessionStore, bootSessions, closeNewSession, openNewSession, openHome, openAgents, openPortfolio, openAutomations, openIssues, openSkills, startIdleArchive, useSessionStore } from "@/lib/sessions";
@@ -597,6 +598,7 @@ export function AppShell() {
           clean-up indicator is last, so the toasts stack with it. */}
       <NoticeColumn>
         <UpdateNotice />
+        <UnsavedSessionsNotice />
         <AgentUpdatesCard />
         <MergedCleanupNotices />
         <CloseUndoNotices />
@@ -1054,6 +1056,7 @@ function UnselectedWorkspace({
  */
 function AppShellDialogHosts() {
   const dialogs = useDialogs();
+  const { dialog: sectionDialog } = useLocalSections();
   const linkRequest = useLinkSessionRequest();
   const imageViewer = useImageViewer();
   const projectStart = useProjectStartDialog();
@@ -1064,10 +1067,12 @@ function AppShellDialogHosts() {
   const newCloudWorkspace = useNewCloudWorkspaceDialog();
   const signInLinkOpen = !!account.pasteLink && account.status.state === "signing-in";
 
-  const { dialog: sectionDialog } = useLocalSections();
-  // Every request `SessionDialogs` answers, the tabs' and the sidebar sections' among them.
-  const sessionDialogsOpen = !!(dialogs.renameSession || dialogs.moveToProject || dialogs.linkIssue || dialogs.linkPr
-    || dialogs.renameTab || dialogs.closeTabs || dialogs.agentHandoff || sectionDialog);
+  // `SessionDialogs` holds the dialogs about tabs and about sections too: one that is not named here never opens.
+  const sessionDialogsOpen = !!(
+    dialogs.renameSession || dialogs.moveToProject || dialogs.linkIssue || dialogs.linkPr ||
+    dialogs.renameTab || dialogs.closeTabs || dialogs.agentHandoff ||
+    sectionDialog
+  );
 
   return (
     <>

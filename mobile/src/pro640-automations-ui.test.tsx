@@ -1400,4 +1400,81 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     await act(async () => { byId("edit-save-button")!.click(); });
     expect(cloudApi.updateOrgSchedule).toHaveBeenCalledWith("org-1", "org-pr", expect.objectContaining({ name: "Review requests", githubTrigger: pullRequests.githubTrigger }));
   });
+
+  it("shows repeat counts on folded local runs and polls while a local run is active", async () => {
+    vi.useFakeTimers();
+    try {
+      const pendingRun = {
+        runId: "run-62",
+        runNumber: 62,
+        automationId: "loc-linear",
+        trigger: "manual" as const,
+        startedAt: "2026-12-31T22:22:55Z",
+        status: "pending" as const,
+        repeatCount: 1,
+      };
+      const foldedRun = {
+        runId: "run-61",
+        runNumber: 61,
+        automationId: "loc-linear",
+        trigger: "scheduled" as const,
+        startedAt: "2026-12-31T22:21:14Z",
+        endedAt: "2026-12-31T22:21:21Z",
+        status: "failed" as const,
+        error: "The first check exited with status 1.",
+        repeatCount: 3,
+        lastRepeatAt: "2026-12-31T22:22:59Z",
+      };
+      const finishedRun = {
+        ...pendingRun,
+        endedAt: "2026-12-31T22:23:00Z",
+        status: "failed" as const,
+        error: "The first check exited with status 1.",
+      };
+      let calls = 0;
+      let resolveSlowPoll: (() => void) | null = null;
+      const api = makeHostApiMocks({ automations: [sampleLocal()], runs: [pendingRun, foldedRun] });
+      api.automationsRuns = vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) return { automationId: "loc-linear", runs: [pendingRun, foldedRun] };
+        if (calls === 2) {
+          await new Promise<void>((resolve) => { resolveSlowPoll = resolve; });
+          return { automationId: "loc-linear", runs: [pendingRun, foldedRun] };
+        }
+        return { automationId: "loc-linear", runs: [finishedRun, foldedRun] };
+      });
+      mocks.app.api = api;
+      mocks.params = { automationId: "loc-linear", source: "local" };
+
+      await render(<AutomationDetailScreen />);
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+      expect(byId("run-row-run-61")?.textContent).toContain("3×");
+      expect(byId("run-row-run-62")?.textContent).toContain("Queued");
+      const listCallsBeforePoll = api.automationsList.mock.calls.length;
+
+      // First 3s tick starts poll #2 (in-flight); a second 3s tick must not overlap or call state.refresh().
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_500);
+      });
+      expect(calls).toBe(2);
+      expect(api.automationsList.mock.calls.length).toBe(listCallsBeforePoll);
+
+      // Finish poll #2 (still pending), then let poll #3 complete the run and trigger one summary refresh.
+      await act(async () => {
+        resolveSlowPoll?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_500);
+      });
+
+      expect(calls).toBe(3);
+      expect(byId("run-row-run-62")?.textContent).toContain("Failed");
+      expect(api.automationsList.mock.calls.length).toBe(listCallsBeforePoll + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

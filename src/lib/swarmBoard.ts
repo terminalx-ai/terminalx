@@ -105,6 +105,8 @@ export interface SwarmWorker {
   lastActiveAt?: string;
   activeThreadId?: string;
   heldWake?: SwarmHeldWake | null;
+  /** Its last word was that it could not finish (see `withLastReports`). */
+  couldNotFinish?: boolean;
   /** Its plan's limit ended its turn, and it goes on by itself then (epoch milliseconds). */
   limitUntil?: number | null;
 }
@@ -139,6 +141,8 @@ export interface SwarmBoardState {
   workers: SwarmWorker[];
   threads: SwarmGoalThread[];
   messages: SwarmMessage[];
+  /** How many messages there are before those in `messages`: a long board is read in pieces, newest first. */
+  earlierMessages?: number;
   /** Highest board sequence number already seen by the current viewer. */
   lastReadSeq: number;
   /** Structured coordinator-published overview, when present. */
@@ -193,10 +197,16 @@ const TOKEN_RE =
   /(^|[\s(\[{:,;"'`])(@#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|#[1-9][0-9]*\b)/g;
 /** Code says nothing about the work itself: a marker in it is only quoted. */
 const CODE_RE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
-/** At the start of a line, after the names it is for. */
-const DONE_FIRST_RE = /^[ \t]*(?:@#?[\w-]+[,:]?[ \t]+)*(?:\*\*)?\[done\]/im;
-/** The last thing said, before the names it is for. */
-const DONE_LAST_RE = /(?:^|\s)(?:\*\*)?\[done\](?:\*\*)?[.!]?(?:\s+@#?[\w-]+[.,]?)*\s*$/i;
+const marker = (word: string) => {
+  /** At the start of a line, after the names it is for. */
+  const start = `[ \\t]*(?:@#?[\\w-]+[,:]?[ \\t]+)*(?:\\*\\*)?\\[${word}\\]`;
+  /** The last thing said, before the names it is for. */
+  const last = new RegExp(`(?:^|\\s)(?:\\*\\*)?\\[${word}\\](?:\\*\\*)?[.!]?(?:\\s+@#?[\\w-]+[.,]?)*\\s*$`, "i");
+  // Test runners and boot logs begin lines with `[FAILED]`, and such a log in a message fails nobody's task: past the
+  // first line it only counts in the small letters that agents are told to write.
+  return word === "failed" ? [new RegExp(`^\\s*${start}`, "i"), new RegExp(`^${start}`, "m"), last] : [new RegExp(`^${start}`, "im"), last];
+};
+const MARKERS = { done: marker("done"), blocked: marker("blocked"), failed: marker("failed") };
 
 /**
  * Why an agent stands still: no place was free, every try to wake it failed, or it was cut off when TerminalX closed,
@@ -222,6 +232,14 @@ export function workerStateWord(state: SwarmWorkerState): string {
       return "Ready for more";
   }
 }
+
+/** {@link workerStateWord} of an agent, and whether it gave up. */
+export function workerWord(worker: Pick<SwarmWorker, "state" | "couldNotFinish">): string {
+  return worker.couldNotFinish && worker.state === "blocked" ? "Could not finish" : workerStateWord(worker.state);
+}
+
+/** What the person's "Try again" says to an agent that could not finish. */
+export const TRY_AGAIN = "Try again. Read your last report first, and start from what stands now. If you need something for it, say what.";
 
 /** What a task's state is called on screen. */
 export function taskStateWord(state: SwarmOverviewTaskState | undefined, questionPending = false): string {
@@ -371,13 +389,44 @@ export function getMessageMentions(message: Pick<SwarmMessage, "text" | "mention
 }
 
 /**
- * Whether a message reports its sender's work as finished: `[done]` at the start of a line or as the last thing said.
- * Inside a sentence, in quotation marks or in code the word is only talked about. The board's own rule is
- * `parse_done_marker` in swarm_board.rs.
+ * What a message reports of its sender's work: finished (`[done]`), stuck (`[blocked]`) or given up (`[failed]`), at the
+ * start of a line or as the last thing said. Inside a sentence, in quotation marks or in code the word is only talked
+ * about. The board's own rule is `parse_done_marker` in swarm_board.rs, and like there the first of them counts.
  */
-export function parseDoneMarker(text: string): boolean {
+export function reportIn(text: string): keyof typeof MARKERS | null {
   const said = text.replace(CODE_RE, "x");
-  return DONE_FIRST_RE.test(said) || DONE_LAST_RE.test(said);
+  const reported = (Object.keys(MARKERS) as (keyof typeof MARKERS)[]).find((word) => MARKERS[word].some((form) => form.test(said)));
+  return reported ?? null;
+}
+
+/** Whether a message reports its sender's work as finished. */
+export function parseDoneMarker(text: string): boolean {
+  return reportIn(text) === "done";
+}
+
+/**
+ * The team with each agent as its last word leaves it: one that is stuck or gave up is held up and not ready for more,
+ * wherever it works. The runtime says so itself only of agents on another device.
+ */
+export function withLastReports<T extends SwarmBoardState>(state: T): T {
+  const open = new Set(
+    state.workers.filter((w) => w.state === "waiting" || w.state === "done" || w.state === "blocked").map((w) => normalizeHandle(w.name)),
+  );
+  // It reports to nobody.
+  open.delete("coordinator");
+  const said = new Map<string, ReturnType<typeof reportIn>>();
+  for (let i = state.messages.length - 1; i >= 0 && said.size < open.size; i -= 1) {
+    const sender = normalizeHandle(state.messages[i].sender);
+    if (open.has(sender) && !said.has(sender)) said.set(sender, reportIn(state.messages[i].text));
+  }
+  let changed = false;
+  const workers = state.workers.map((w) => {
+    const report = said.get(normalizeHandle(w.name));
+    if (report !== "blocked" && report !== "failed") return w;
+    changed = true;
+    return { ...w, state: "blocked" as const, ...(report === "failed" ? { couldNotFinish: true } : {}) };
+  });
+  return changed ? { ...state, workers } : state;
 }
 
 /** Extract unique normalized `@#channel` mentions from a board message. */

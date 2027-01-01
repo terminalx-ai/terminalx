@@ -25,9 +25,9 @@
 //!   (tests use `scripts/remote-runtime/fake-gh`).
 
 use crate::paths::Canonical;
-use std::io::Read;
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -340,58 +340,31 @@ pub(super) fn run_bounded(command: Command, timeout: Duration) -> std::io::Resul
     run_bounded_with_stdout(command, timeout, |bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn run_bounded_with_stdout<T: Default>(mut command: Command, timeout: Duration, decode: impl FnOnce(Vec<u8>) -> T) -> std::io::Result<Ran<T>> {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // Its own group, so a timeout also ends `git-remote-https` and `ssh`.
-        command.process_group(0);
-    }
-    let mut child = command.spawn()?;
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut buffer);
-            }
-            let _ = sender.send(buffer);
-        });
-        receiver
-    };
-    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
-    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
-    let deadline = Instant::now() + timeout;
-    // A grandchild (an SSH master, a helper's daemon) can keep the pipes open
-    // after the child exits: its output is waited for only until the deadline.
-    let collect = |receiver: std::sync::mpsc::Receiver<Vec<u8>>| {
-        receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(50))).unwrap_or_default()
-    };
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
-        }
-        if Instant::now() >= deadline {
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    match status {
-        Some(status) => Ok(Ran {
-            ok: status.success(),
-            stdout: decode(collect(stdout)),
-            stderr: String::from_utf8_lossy(&collect(stderr)).into_owned(),
+#[cfg(test)]
+std::thread_local! {
+    static RUN_BOUNDED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn run_bounded_with_stdout<T: Default>(command: Command, timeout: Duration, decode: impl FnOnce(Vec<u8>) -> T) -> std::io::Result<Ran<T>> {
+    #[cfg(test)]
+    RUN_BOUNDED_CALLS.with(|count| count.set(count.get() + 1));
+    // Delegate to `crate::git::capture_within`, which drains both pipes
+    // event-driven (`poll` on Unix with zero helper threads, `Condvar` +
+    // `WaitForSingleObject` on Windows) and kills the process group on timeout.
+    match crate::git::capture_within(command, timeout) {
+        Ok(output) => Ok(Ran {
+            ok: output.status.success(),
+            stdout: decode(output.stdout),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             timed_out: false,
         }),
-        // A grandchild may still hold the pipes; the readers finish on their own.
-        None => Ok(Ran { ok: false, stdout: T::default(), stderr: String::new(), timed_out: true }),
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Ok(Ran {
+            ok: false,
+            stdout: T::default(),
+            stderr: String::new(),
+            timed_out: true,
+        }),
+        Err(error) => Err(error),
     }
 }
 
@@ -965,10 +938,12 @@ impl WorkspaceGit {
     /// outside its folder are also the only absolute paths `fs/1` takes for it.
     fn project_repositories(&self) -> Vec<String> {
         let worktrees = super::machine::worktrees(&self.root);
+        let has_worktrees = !worktrees.is_empty();
         let mut found = vec![".".to_string()];
         found.extend(worktrees.iter().map(|worktree| self.files.relative(&worktree.path)));
         self.files.set_worktrees(worktrees);
-        if !self.project_has_git() {
+        // `machine::worktrees` only returns entries when `owns_git_checkout` succeeded.
+        if !has_worktrees && !self.project_has_git() {
             return Vec::new();
         }
         found
@@ -1067,43 +1042,287 @@ impl WorkspaceGit {
         self.git(repo, &["rev-parse", "HEAD"]).ok().map(|s| s.trim().to_string())
     }
 
+    fn worktree_porcelain(repo: &Repo) -> Option<HashMap<PathBuf, PorcelainWorktree>> {
+        let mut command = Self::repo_command(repo, true);
+        command.args(["worktree", "list", "--porcelain"]);
+        let ran = run_bounded(command, LOCAL_TIMEOUT).ok().filter(|ran| ran.ok)?;
+        Some(parse_worktree_porcelain(&ran.stdout))
+    }
+
+    fn probe_worktree_config(&self, repo: &Repo) -> ConfigProbe {
+        let mut probe = ConfigProbe::default();
+        if std::env::var_os("GIT_DIR").is_some()
+            || std::env::var_os("GIT_WORK_TREE").is_some()
+            || std::env::var_os("GIT_COMMON_DIR").is_some()
+        {
+            probe.requires_per_worktree_verify = true;
+            return probe;
+        }
+        #[cfg(test)]
+        if self.barrier.is_some() {
+            probe.requires_per_worktree_verify = true;
+            return probe;
+        }
+        let mut command = Self::repo_command(repo, true);
+        command.args([
+            "config",
+            "--includes",
+            "--null",
+            "--get-regexp",
+            "^(core\\.worktree|includeif\\.|extensions\\.worktreeconfig$)",
+        ]);
+        match run_bounded(command, LOCAL_TIMEOUT) {
+            Ok(ran) if ran.ok => {
+                for entry in ran.stdout.split('\0').filter(|entry| !entry.is_empty()) {
+                    let mut parts = entry.splitn(2, '\n');
+                    let key = parts.next().unwrap_or_default().to_ascii_lowercase();
+                    let value = parts.next().unwrap_or_default().trim();
+                    if key == "extensions.worktreeconfig" {
+                        if value.eq_ignore_ascii_case("true") || value == "1" {
+                            probe.worktree_config = true;
+                        }
+                    } else {
+                        // `core.worktree` or `includeIf.*` can redirect any worktree.
+                        probe.requires_per_worktree_verify = true;
+                    }
+                }
+            }
+            // Exit 1 with empty stderr means no matching keys exist.
+            Ok(ran) if !ran.timed_out && ran.stderr.trim().is_empty() => {}
+            _ => {
+                probe.requires_per_worktree_verify = true;
+            }
+        }
+        probe
+    }
+
+    /// Repository-wide default branch (`origin/HEAD`, else `main`, else `master`),
+    /// shared across all worktrees of the same Git repository. Callers fall back
+    /// to each worktree's own `current_branch` when this returns `None`, matching
+    /// [`crate::git::default_branch`].
+    fn shared_default_branch(repo: &Repo) -> Option<String> {
+        let mut sym = Self::repo_command(repo, true);
+        sym.args(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]);
+        if let Ok(ran) = run_bounded(sym, LOCAL_TIMEOUT) {
+            if ran.ok {
+                let value = ran.stdout.trim();
+                return Some(value.strip_prefix("origin/").unwrap_or(value).to_string());
+            }
+        }
+        for candidate in ["main", "master"] {
+            let mut check = Self::repo_command(repo, true);
+            check.args(["show-ref", "--verify", "--quiet", &format!("refs/heads/{candidate}")]);
+            if run_bounded(check, LOCAL_TIMEOUT).is_ok_and(|ran| ran.ok) {
+                return Some(candidate.to_string());
+            }
+        }
+        None
+    }
+
     fn listed_project_repositories(&self, preferred: Option<&str>) -> (Vec<String>, bool) {
-        let (mut names, truncated) = Self::limit_project_repositories(self.project_repositories(), preferred);
-        // Git configuration can redirect a registered worktree's working
-        // directory: only a checkout that verifies as its own top level is listed.
-        names.retain(|name| self.machine_repo(name).is_some());
-        (names, truncated)
+        let (candidates, truncated) = Self::limit_project_repositories(self.project_repositories(), preferred);
+        if candidates.is_empty() {
+            return (candidates, truncated);
+        }
+        let Some(root_repo) = self.machine_repo(".") else {
+            let verified = candidates.into_iter().filter(|name| name != "." && self.machine_repo(name).is_some()).collect();
+            return (verified, truncated);
+        };
+        if candidates.len() == 1 && candidates[0] == "." {
+            return (candidates, truncated);
+        }
+        let porcelain = Self::worktree_porcelain(&root_repo);
+        let config = self.probe_worktree_config(&root_repo);
+        let mut verified = Vec::with_capacity(candidates.len());
+        for name in candidates {
+            if name == "." {
+                verified.push(name);
+                continue;
+            }
+            let dir = self.dir(&name);
+            let canon = dir.canonical().ok();
+            let listed = canon.as_ref().and_then(|c| porcelain.as_ref()?.get(c)).is_some_and(|wt| !wt.bare && !wt.prunable);
+            let has_local_cfg = config.worktree_config && canon.as_deref().is_none_or(worktree_has_local_config);
+            if (!config.requires_per_worktree_verify && !has_local_cfg && listed) || self.machine_repo(&name).is_some() {
+                verified.push(name);
+            }
+        }
+        (verified, truncated)
     }
 
     fn list(&self, params: &Value) -> Value {
-        let (names, truncated) = if self.project {
-            self.listed_project_repositories(params["preferredRepo"].as_str())
-        } else {
-            let (mut names, truncated) = self.repositories();
-            // A session's own worktree, for a client that asks for it.
-            if let Some(preferred) = params["preferredRepo"].as_str().filter(|name| !names.iter().any(|known| known == name)) {
-                if self.is_workspace_worktree(preferred) {
-                    names.push(preferred.to_string());
+        if self.project {
+            return self.list_project_repositories(params["preferredRepo"].as_str());
+        }
+        let (mut names, truncated) = self.repositories();
+        // A session's own worktree, for a client that asks for it.
+        if let Some(preferred) = params["preferredRepo"].as_str().filter(|name| !names.iter().any(|known| known == name)) {
+            if self.is_workspace_worktree(preferred) {
+                names.push(preferred.to_string());
+            }
+        }
+        let mut cached_worktrees: HashMap<PathBuf, CachedWorkspaceWorktree> = HashMap::new();
+        let mut repositories = Vec::with_capacity(names.len());
+        for name in &names {
+            let dir = self.dir(name);
+            let canon = crate::paths::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+            if let Some(cached) = cached_worktrees.get(&canon) {
+                let is_linked_file = std::fs::symlink_metadata(dir.join(".git")).is_ok_and(|meta| meta.file_type().is_file());
+                let has_local_cfg = cached.worktree_config && worktree_has_local_config(&canon);
+                if is_linked_file && !has_local_cfg {
+                    let branch = cached.branch.clone();
+                    let default_branch = cached.default_branch.clone().or_else(|| branch.clone());
+                    repositories.push(json!({
+                        "repo": name,
+                        "branch": branch,
+                        "head": cached.head,
+                        "remote": cached.remote,
+                        "defaultBranch": default_branch,
+                    }));
+                    continue;
                 }
             }
-            (names, truncated)
-        };
-        let repositories: Vec<Value> = names
-            .iter()
-            .filter_map(|name| {
-                // Bound while its facts are read (see BoundCheckout).
-                let repo = self.machine_repo(name)?;
-                let dir = &repo.dir;
-                Some(json!({
-                    "repo": name,
-                    "branch": crate::git::current_branch(dir),
-                    "head": crate::git::head_commit(dir),
-                    "remote": crate::git::remote_url(dir).map(|url| display_remote(&url)),
-                    "defaultBranch": crate::git::default_branch(dir),
-                }))
-            })
-            .collect();
+            let repo = Repo { name: name.clone(), dir: dir.clone(), bound: None };
+            let porcelain = Self::worktree_porcelain(&repo);
+            let entry = porcelain.as_ref().and_then(|map| map.get(&canon)).filter(|wt| !wt.bare && !wt.prunable);
+            let (branch, head) = match entry {
+                Some(wt) => (wt.branch.clone(), wt.head.clone()),
+                None => (crate::git::current_branch(&dir), crate::git::head_commit(&dir)),
+            };
+            let remote = crate::git::remote_url(&dir).map(|url| display_remote(&url));
+            let shared_default = Self::shared_default_branch(&repo);
+            let default_branch = shared_default.clone().or_else(|| branch.clone());
+            if names.len() > 1 {
+                if let Some(map) = porcelain.filter(|map| map.len() > 1) {
+                    let config = self.probe_worktree_config(&repo);
+                    let root_has_cfg = config.worktree_config && worktree_has_local_config(&canon);
+                    if !config.requires_per_worktree_verify && !root_has_cfg {
+                        for (wt_path, wt) in map {
+                            if wt_path != canon && !wt.bare && !wt.prunable {
+                                cached_worktrees.insert(
+                                    wt_path,
+                                    CachedWorkspaceWorktree {
+                                        branch: wt.branch,
+                                        head: wt.head,
+                                        remote: remote.clone(),
+                                        default_branch: shared_default.clone(),
+                                        worktree_config: config.worktree_config,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            repositories.push(json!({
+                "repo": name,
+                "branch": branch,
+                "head": head,
+                "remote": remote,
+                "defaultBranch": default_branch,
+            }));
+        }
         json!({ "repositories": repositories, "truncated": truncated })
+    }
+
+    fn list_project_repositories(&self, preferred: Option<&str>) -> Value {
+        let (candidates, truncated) = Self::limit_project_repositories(self.project_repositories(), preferred);
+        if candidates.is_empty() {
+            return json!({ "repositories": [], "truncated": truncated });
+        }
+        let Some(root_repo) = self.machine_repo(".") else {
+            let repositories: Vec<Value> = candidates
+                .iter()
+                .filter(|name| name.as_str() != ".")
+                .filter_map(|name| {
+                    let repo = self.machine_repo(name)?;
+                    Some(Self::repository_info_fallback(name, &repo.dir))
+                })
+                .collect();
+            return json!({ "repositories": repositories, "truncated": truncated });
+        };
+
+        let root_canon = root_repo.dir.canonical().ok();
+        let porcelain = Self::worktree_porcelain(&root_repo);
+        let shared_remote = crate::git::remote_url(&root_repo.dir).map(|url| display_remote(&url));
+        let shared_default = Self::shared_default_branch(&root_repo);
+
+        if candidates.len() == 1 && candidates[0] == "." {
+            let entry = root_canon.as_ref().and_then(|c| porcelain.as_ref()?.get(c)).filter(|wt| !wt.bare && !wt.prunable);
+            let (branch, head) = match entry {
+                Some(wt) => (wt.branch.clone(), wt.head.clone()),
+                None => (crate::git::current_branch(&root_repo.dir), crate::git::head_commit(&root_repo.dir)),
+            };
+            let default_branch = shared_default.or_else(|| branch.clone());
+            return json!({
+                "repositories": [json!({
+                    "repo": ".",
+                    "branch": branch,
+                    "head": head,
+                    "remote": shared_remote,
+                    "defaultBranch": default_branch,
+                })],
+                "truncated": truncated,
+            });
+        }
+
+        let config = self.probe_worktree_config(&root_repo);
+        let root_has_wt_cfg = config.worktree_config && root_canon.as_deref().is_none_or(worktree_has_local_config);
+        let mut repositories = Vec::with_capacity(candidates.len());
+        for name in &candidates {
+            if name == "." {
+                let entry = root_canon.as_ref().and_then(|c| porcelain.as_ref()?.get(c)).filter(|wt| !wt.bare && !wt.prunable);
+                let (branch, head) = match entry {
+                    Some(wt) => (wt.branch.clone(), wt.head.clone()),
+                    None => (crate::git::current_branch(&root_repo.dir), crate::git::head_commit(&root_repo.dir)),
+                };
+                let default_branch = shared_default.clone().or_else(|| branch.clone());
+                repositories.push(json!({
+                    "repo": name,
+                    "branch": branch,
+                    "head": head,
+                    "remote": shared_remote,
+                    "defaultBranch": default_branch,
+                }));
+                continue;
+            }
+            let dir = self.dir(name);
+            let canon = dir.canonical().ok();
+            let entry = canon.as_ref().and_then(|c| porcelain.as_ref()?.get(c)).filter(|wt| !wt.bare && !wt.prunable);
+            let wt_has_local_cfg = config.worktree_config && canon.as_deref().is_none_or(worktree_has_local_config);
+            if !config.requires_per_worktree_verify && !wt_has_local_cfg {
+                if let Some(wt) = entry {
+                    let branch = wt.branch.clone();
+                    let remote = if root_has_wt_cfg {
+                        crate::git::remote_url(&dir).map(|url| display_remote(&url))
+                    } else {
+                        shared_remote.clone()
+                    };
+                    let default_branch = shared_default.clone().or_else(|| branch.clone());
+                    repositories.push(json!({
+                        "repo": name,
+                        "branch": branch,
+                        "head": wt.head,
+                        "remote": remote,
+                        "defaultBranch": default_branch,
+                    }));
+                    continue;
+                }
+            }
+            let Some(repo) = self.machine_repo(name) else { continue };
+            repositories.push(Self::repository_info_fallback(name, &repo.dir));
+        }
+        json!({ "repositories": repositories, "truncated": truncated })
+    }
+
+    fn repository_info_fallback(name: &str, dir: &Path) -> Value {
+        json!({
+            "repo": name,
+            "branch": crate::git::current_branch(dir),
+            "head": crate::git::head_commit(dir),
+            "remote": crate::git::remote_url(dir).map(|url| display_remote(&url)),
+            "defaultBranch": crate::git::default_branch(dir),
+        })
     }
 
     fn dir(&self, name: &str) -> PathBuf {
@@ -2961,6 +3180,110 @@ fn own_prs(prs: &[Value]) -> impl Iterator<Item = &Value> {
     prs.iter().filter(|pr| pr["isCrossRepository"].as_bool() != Some(true))
 }
 
+/// One entry parsed from `git worktree list --porcelain`.
+#[derive(Debug, Clone)]
+struct PorcelainWorktree {
+    path: PathBuf,
+    head: Option<String>,
+    branch: Option<String>,
+    bare: bool,
+    prunable: bool,
+}
+
+#[derive(Default)]
+struct ConfigProbe {
+    /// Any `core.worktree` or `includeIf.*` found in config (or env/test barrier).
+    requires_per_worktree_verify: bool,
+    /// `extensions.worktreeConfig` is enabled for the repository.
+    worktree_config: bool,
+}
+
+struct CachedWorkspaceWorktree {
+    branch: Option<String>,
+    head: Option<String>,
+    remote: Option<String>,
+    default_branch: Option<String>,
+    worktree_config: bool,
+}
+
+/// Parse `git worktree list --porcelain` without trimming trailing spaces on
+/// `worktree <path>` lines (a checkout directory name may end in a space).
+fn parse_worktree_porcelain(output: &str) -> HashMap<PathBuf, PorcelainWorktree> {
+    let mut map = HashMap::new();
+    let mut current: Option<PorcelainWorktree> = None;
+
+    let finish = |entry: Option<PorcelainWorktree>, map: &mut HashMap<PathBuf, PorcelainWorktree>| {
+        if let Some(mut wt) = entry {
+            wt.path = crate::paths::canonicalize(&wt.path).unwrap_or(wt.path);
+            map.insert(wt.path.clone(), wt);
+        }
+    };
+
+    for line in output.lines() {
+        if line.is_empty() {
+            finish(current.take(), &mut map);
+            continue;
+        }
+        if let Some(path) = line.strip_prefix("worktree ") {
+            finish(current.take(), &mut map);
+            current = Some(PorcelainWorktree {
+                path: PathBuf::from(path),
+                head: None,
+                branch: None,
+                bare: false,
+                prunable: false,
+            });
+        } else if let Some(wt) = current.as_mut() {
+            if let Some(sha) = line.strip_prefix("HEAD ") {
+                let sha = sha.trim();
+                // An unborn branch prints an all-zero OID; `head_commit` returns `None`.
+                if !sha.is_empty() && !sha.bytes().all(|b| b == b'0') {
+                    wt.head = Some(sha.to_string());
+                }
+            } else if let Some(reference) = line.strip_prefix("branch ") {
+                let short = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+                if !short.is_empty() {
+                    wt.branch = Some(short.to_string());
+                }
+            } else if line == "bare" {
+                wt.bare = true;
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                wt.prunable = true;
+            }
+        }
+    }
+    finish(current, &mut map);
+    map
+}
+
+/// Whether `dir` has a per-worktree `config.worktree` file (or an unexpected
+/// `.git` layout that warrants falling back to per-worktree verification).
+fn worktree_has_local_config(dir: &Path) -> bool {
+    let dot_git = dir.join(".git");
+    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+        return true;
+    };
+    let git_dir = if meta.is_dir() {
+        dot_git
+    } else if meta.is_file() {
+        let Ok(text) = std::fs::read_to_string(&dot_git) else {
+            return true;
+        };
+        let Some(target) = text.trim_end_matches(['\r', '\n']).strip_prefix("gitdir: ") else {
+            return true;
+        };
+        let target = Path::new(target);
+        if target.is_absolute() {
+            target.to_path_buf()
+        } else {
+            dir.join(target)
+        }
+    } else {
+        return true;
+    };
+    std::fs::symlink_metadata(git_dir.join("config.worktree")).is_ok()
+}
+
 fn git_error(error: anyhow::Error) -> RpcError {
     let text = format!("{error:#}");
     failure_error("git", &text, classify(&text, false))
@@ -2969,3 +3292,226 @@ fn git_error(error: anyhow::Error) -> RpcError {
 #[cfg(test)]
 #[path = "git_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod fast_list_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn run_git_ok(cwd: &Path, args: &[&str]) {
+        let out = git_command(cwd).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn setup_worktree_repo(linked_count: usize) -> (tempfile::TempDir, PathBuf, WorkspaceGit) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::paths::canonicalize(dir.path()).unwrap();
+        let remote = base.join("origin.git");
+        std::fs::create_dir(&remote).unwrap();
+        run_git_ok(&remote, &["init", "--bare", "-q", "-b", "main"]);
+
+        let root = base.join("repo");
+        run_git_ok(&base, &["clone", "-q", remote.to_str().unwrap(), root.to_str().unwrap()]);
+        run_git_ok(&root, &["config", "user.name", "Bench"]);
+        run_git_ok(&root, &["config", "user.email", "bench@example.com"]);
+        std::fs::write(root.join("README.md"), "hello\n").unwrap();
+        run_git_ok(&root, &["add", "README.md"]);
+        run_git_ok(&root, &["commit", "-qm", "init"]);
+        run_git_ok(&root, &["push", "-q", "-u", "origin", "main"]);
+
+        let wt_parent = base.join("wts");
+        std::fs::create_dir(&wt_parent).unwrap();
+        for i in 0..linked_count {
+            let wt = wt_parent.join(format!("wt-{i:03}"));
+            if i % 5 == 4 {
+                run_git_ok(&root, &["worktree", "add", "-q", "--detach", "--no-checkout", wt.to_str().unwrap()]);
+            } else {
+                let branch = format!("feat/{i:03}");
+                run_git_ok(&root, &["worktree", "add", "-q", "-b", &branch, "--no-checkout", wt.to_str().unwrap()]);
+            }
+        }
+
+        let files = Arc::new(WorkspaceFiles::for_machine_project(root.clone()));
+        let git = WorkspaceGit::for_project(root.clone(), files);
+        (dir, base, git)
+    }
+
+    #[test]
+    fn workspace_git_list_matches_exact_facts_with_o1_spawns_across_worktrees_and_edge_cases() {
+        let _home = crate::store::temp_home();
+        let (_dir, base, git) = setup_worktree_repo(12);
+
+        // Add a locked worktree and a worktree whose name ends in a space (has one, where no name can end so).
+        let locked = base.join("wts/locked");
+        run_git_ok(&git.root, &["worktree", "add", "-q", "-b", "locked-branch", "--no-checkout", locked.to_str().unwrap()]);
+        run_git_ok(&git.root, &["worktree", "lock", locked.to_str().unwrap()]);
+        let trailing_space = base.join(if cfg!(windows) { "wts/topic space" } else { "wts/topic " });
+        // As paths: Windows takes both slashes for the same.
+        let names = |repo: &Value, path: &Path| repo["repo"].as_str().is_some_and(|name| Path::new(name) == path);
+        run_git_ok(&git.root, &["worktree", "add", "-q", "-b", "topic-space", "--no-checkout", trailing_space.to_str().unwrap()]);
+
+        RUN_BOUNDED_CALLS.with(|c| c.set(0));
+        let listed = git.list(&json!({}));
+        let spawns = RUN_BOUNDED_CALLS.with(|c| c.get());
+        // O(1) bounded commands regardless of the 15 repositories (root verify,
+        // worktree list --porcelain, config probe, shared default branch).
+        assert!(spawns <= 6, "expected O(1) run_bounded calls for 15 repos, got {spawns}");
+
+        let repos = listed["repositories"].as_array().unwrap();
+        assert_eq!(repos.len(), 15);
+        assert_eq!(listed["truncated"], false);
+        for entry in repos {
+            let name = entry["repo"].as_str().unwrap();
+            let dir = git.dir(name);
+            let expected = WorkspaceGit::repository_info_fallback(name, &dir);
+            assert_eq!(entry, &expected, "mismatch for repo {name}");
+        }
+        assert!(repos.iter().any(|r| r["branch"].is_null() && r["head"].is_string()), "detached worktree represented");
+        assert!(repos.iter().any(|r| names(r, &trailing_space)), "trailing-space worktree listed");
+        assert!(repos.iter().any(|r| names(r, &locked) && r["branch"] == "locked-branch"), "locked worktree listed");
+
+        // Redirected worktree via `extensions.worktreeConfig` + `core.worktree` is excluded.
+        let other = base.join("other-dir");
+        std::fs::create_dir(&other).unwrap();
+        run_git_ok(&git.root, &["config", "extensions.worktreeConfig", "true"]);
+        run_git_ok(&locked, &["config", "--worktree", "core.worktree", other.to_str().unwrap()]);
+        let after_redirect = git.list(&json!({}));
+        let after_repos = after_redirect["repositories"].as_array().unwrap();
+        assert_eq!(after_repos.len(), 14);
+        assert!(after_repos.iter().all(|r| !names(r, &locked)), "redirected worktree must be excluded");
+        let (listed_names, _) = git.listed_project_repositories(None);
+        assert!(listed_names.iter().all(|n| Path::new(n) != locked));
+    }
+
+    #[test]
+    fn workspace_git_list_handles_unborn_branch_custom_default_and_nested_workspace_repos() {
+        let _home = crate::store::temp_home();
+
+        // 1. Unborn branch (fresh repo with 0 commits).
+        let unborn_dir = tempfile::tempdir().unwrap();
+        let unborn_root = crate::paths::canonicalize(unborn_dir.path()).unwrap();
+        run_git_ok(&unborn_root, &["init", "-q", "-b", "main"]);
+        let files = Arc::new(WorkspaceFiles::for_machine_project(unborn_root.clone()));
+        let git = WorkspaceGit::for_project(unborn_root.clone(), files);
+        let listed = git.list(&json!({}));
+        let repos = listed["repositories"].as_array().unwrap();
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0]["branch"], "main");
+        assert_eq!(repos[0]["head"], Value::Null);
+        assert_eq!(repos[0]["defaultBranch"], "main");
+        assert_eq!(repos[0], WorkspaceGit::repository_info_fallback(".", &unborn_root));
+
+        // 2. Repo with no origin/HEAD, no main, no master: defaultBranch falls back per worktree.
+        let custom_dir = tempfile::tempdir().unwrap();
+        let custom_base = crate::paths::canonicalize(custom_dir.path()).unwrap();
+        let custom_root = custom_base.join("custom");
+        std::fs::create_dir(&custom_root).unwrap();
+        run_git_ok(&custom_root, &["init", "-q", "-b", "develop"]);
+        run_git_ok(&custom_root, &["config", "user.name", "Test"]);
+        run_git_ok(&custom_root, &["config", "user.email", "test@example.com"]);
+        std::fs::write(custom_root.join("f.txt"), "x\n").unwrap();
+        run_git_ok(&custom_root, &["add", "f.txt"]);
+        run_git_ok(&custom_root, &["commit", "-qm", "init"]);
+        let wt_feat = custom_base.join("wt-feat");
+        let wt_detach = custom_base.join("wt-detach");
+        run_git_ok(&custom_root, &["worktree", "add", "-q", "-b", "feature/a", wt_feat.to_str().unwrap()]);
+        run_git_ok(&custom_root, &["worktree", "add", "-q", "--detach", wt_detach.to_str().unwrap()]);
+        let files = Arc::new(WorkspaceFiles::for_machine_project(custom_root.clone()));
+        let git = WorkspaceGit::for_project(custom_root.clone(), files);
+        let listed = git.list(&json!({}));
+        for entry in listed["repositories"].as_array().unwrap() {
+            let name = entry["repo"].as_str().unwrap();
+            assert_eq!(entry, &WorkspaceGit::repository_info_fallback(name, &git.dir(name)), "custom default mismatch for {name}");
+        }
+
+        // 3. Cloud workspace (`project: false`) with nested independent repo + linked worktree.
+        let ws_dir = tempfile::tempdir().unwrap();
+        let ws_root = crate::paths::canonicalize(ws_dir.path()).unwrap();
+        run_git_ok(&ws_root, &["init", "-q", "-b", "main"]);
+        run_git_ok(&ws_root, &["config", "user.name", "Test"]);
+        run_git_ok(&ws_root, &["config", "user.email", "test@example.com"]);
+        std::fs::write(ws_root.join("root.txt"), "root\n").unwrap();
+        run_git_ok(&ws_root, &["add", "root.txt"]);
+        run_git_ok(&ws_root, &["commit", "-qm", "root init"]);
+        run_git_ok(&ws_root, &["remote", "add", "origin", "https://example.com/org/root.git"]);
+        let nested = ws_root.join("nested-service");
+        std::fs::create_dir(&nested).unwrap();
+        run_git_ok(&nested, &["init", "-q", "-b", "trunk"]);
+        run_git_ok(&nested, &["config", "user.name", "Test"]);
+        run_git_ok(&nested, &["config", "user.email", "test@example.com"]);
+        std::fs::write(nested.join("svc.txt"), "svc\n").unwrap();
+        run_git_ok(&nested, &["add", "svc.txt"]);
+        run_git_ok(&nested, &["commit", "-qm", "svc init"]);
+        run_git_ok(&nested, &["remote", "add", "origin", "https://example.com/org/service.git"]);
+        let own_wt = ".raccoon/worktrees/feat-1";
+        run_git_ok(&ws_root, &["worktree", "add", "-q", "-b", "feat-1", own_wt]);
+
+        let files = Arc::new(WorkspaceFiles::new(ws_root.clone()));
+        let git = WorkspaceGit::new(ws_root.clone(), files);
+        let listed = git.list(&json!({ "preferredRepo": own_wt }));
+        let repos = listed["repositories"].as_array().unwrap();
+        assert_eq!(repos.len(), 3);
+        for entry in repos {
+            let name = entry["repo"].as_str().unwrap();
+            assert_eq!(entry, &WorkspaceGit::repository_info_fallback(name, &git.dir(name)), "workspace repo mismatch for {name}");
+        }
+    }
+
+    #[test]
+    fn run_bounded_with_stdout_has_no_sleep_floor_and_enforces_timeouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonicalize(dir.path()).unwrap();
+        run_git_ok(&root, &["init", "-q"]);
+
+        // Warmup + measure median across 10 fast commands: must be well under the old 10 ms sleep floor.
+        let mut times = Vec::with_capacity(10);
+        // Windows takes longer than that to start any program: there it is measured against the same command run plainly.
+        let mut plain = Vec::with_capacity(10);
+        for _ in 0..10 {
+            if cfg!(windows) {
+                let t0 = Instant::now();
+                assert!(git_command(&root).args(["rev-parse", "--is-inside-work-tree"]).output().unwrap().status.success());
+                plain.push(t0.elapsed());
+            }
+            let mut cmd = git_command(&root);
+            cmd.args(["rev-parse", "--is-inside-work-tree"]);
+            let t0 = Instant::now();
+            let ran = run_bounded(cmd, LOCAL_TIMEOUT).unwrap();
+            times.push(t0.elapsed());
+            assert!(ran.ok && !ran.timed_out);
+            assert_eq!(ran.stdout.trim(), "true");
+        }
+        times.sort();
+        plain.sort();
+        let limit = plain.get(plain.len() / 2).copied().unwrap_or_default() + Duration::from_millis(8);
+        assert!(
+            times[times.len() / 2] < limit,
+            "median fast git command took {:?}, expected < {limit:?} without 10 ms sleep floor",
+            times[times.len() / 2]
+        );
+
+        // Non-zero exit captures stderr and sets ok=false, timed_out=false.
+        let mut bad = git_command(&root);
+        bad.args(["rev-parse", "--verify", "refs/heads/does-not-exist"]);
+        let ran = run_bounded(bad, LOCAL_TIMEOUT).unwrap();
+        assert!(!ran.ok && !ran.timed_out);
+        assert!(!ran.stderr.is_empty());
+
+        // Hung command is killed cleanly at timeout instead of running to completion.
+        #[cfg(unix)]
+        {
+            let mut slow = Command::new("sh");
+            slow.args(["-c", "sleep 5"]);
+            let t0 = Instant::now();
+            let ran = run_bounded(slow, Duration::from_millis(60)).unwrap();
+            let elapsed = t0.elapsed();
+            assert!(!ran.ok && ran.timed_out);
+            assert!(elapsed < Duration::from_secs(2), "timeout kill took too long: {elapsed:?}");
+        }
+    }
+}

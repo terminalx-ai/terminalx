@@ -51,8 +51,6 @@ vi.mock("@/lib/clipboard", () => ({ copyText: app.copy }));
 
 const { DESKTOP_LINK_REQUESTED, asDesktopLink, asDesktopLinks, bootDesktopLinks, followDesktopLink, isLoopbackOrPrivateBrowserUrl } = await import("./desktopLinks");
 const { getErrorToasts, dismissError, runErrorAction } = await import("@/lib/errorToasts");
-// Followed links load the list of settings when they need it; loaded here, no test waits for the disk.
-await import("@/components/settings/settingsRegistry");
 
 const ping = () => { for (const handler of native.listeners.get(DESKTOP_LINK_REQUESTED) ?? []) handler(); };
 const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
@@ -78,11 +76,12 @@ describe("the link router (PRO-130)", () => {
     ];
     const open = routes();
     const stop = bootDesktopLinks(open);
-    await settle();
-    expect(native.order).toEqual([`listen:${DESKTOP_LINK_REQUESTED}`, "take"]);
-    expect(open.openSettingsAt).toHaveBeenCalledExactlyOnceWith("general.sounds");
-    expect(app.select).toHaveBeenCalledWith("s1");
-    expect(app.activate).toHaveBeenCalledWith("s1", { kind: "agent", id: "t1" });
+    await vi.waitFor(() => {
+      expect(native.order).toEqual([`listen:${DESKTOP_LINK_REQUESTED}`, "take"]);
+      expect(open.openSettingsAt).toHaveBeenCalledExactlyOnceWith("general.sounds");
+      expect(app.select).toHaveBeenCalledWith("s1");
+      expect(app.activate).toHaveBeenCalledWith("s1", { kind: "agent", id: "t1" });
+    }, { timeout: 5000 });
     stop();
   });
 
@@ -94,8 +93,9 @@ describe("the link router (PRO-130)", () => {
 
     native.pending = [{ kind: "settings", id: "general.promptMap", enable: false }];
     ping();
-    await settle();
-    expect(open.openSettingsAt).toHaveBeenLastCalledWith("general.promptMap");
+    await vi.waitFor(() => {
+      expect(open.openSettingsAt).toHaveBeenLastCalledWith("general.promptMap");
+    }, { timeout: 5000 });
 
     ping();
     await settle();

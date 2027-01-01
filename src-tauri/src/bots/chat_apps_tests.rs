@@ -643,3 +643,25 @@ fn slack_options_default_safely_persist_and_clear_on_forget_bot() {
     forget_bot(&bot.id).unwrap();
     assert!(read().unwrap().slack_options.is_empty());
 }
+
+#[test]
+fn a_chat_is_read_again_for_a_lost_reply_only_when_it_has_grown() {
+    let mut looked = BTreeMap::new();
+    let reads = std::cell::Cell::new(0);
+    let mut look = |log: Option<u64>, found: Option<Option<&str>>| {
+        look_once(&mut looked, "m1", log, || {
+            reads.set(reads.get() + 1);
+            found.map(|text| text.map(|text| Reply::Text(text.into())))
+        })
+        .is_some()
+    };
+    assert!(!look(Some(10), None), "it could not be read");
+    assert!(!look(Some(10), Some(None)));
+    assert_eq!(reads.get(), 2);
+    assert!(!look(Some(10), Some(Some("there"))));
+    assert_eq!(reads.get(), 2, "nothing was added");
+    // One that is found and cannot be kept is found again.
+    assert!(look(Some(20), Some(Some("there"))) && look(Some(20), Some(Some("there"))));
+    assert!(look(None, Some(Some("there"))), "a log whose length is not known is read");
+    assert_eq!(reads.get(), 5);
+}

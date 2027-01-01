@@ -175,6 +175,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "notifications.mobilePush.prMerged",
   "general.mentionNotifications",
   "notifications.readyToMerge",
+  "notifications.island",
   "general.sounds",
   "general.hideSycophanticOpener",
   "general.longPasteAsAttachment",

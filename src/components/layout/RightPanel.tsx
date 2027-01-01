@@ -1393,7 +1393,7 @@ export const RightPanel = memo(function RightPanel({
     setSwarmWorkers([]);
     if (activeAuxTab !== "hub" || !effectiveSwarmId) return;
     let cancelled = false;
-    void getSwarmSnapshot(effectiveSwarmId, swarmTarget)
+    void getSwarmSnapshot(effectiveSwarmId, swarmTarget, { withMessages: false })
       .then((snapshot) => {
         if (!cancelled) setSwarmWorkers(snapshot.workers ?? []);
       })

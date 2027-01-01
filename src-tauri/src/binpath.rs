@@ -243,6 +243,12 @@ pub fn warm_async() {
         .spawn(warm_sync);
 }
 
+/// Whether a program was chosen for `bin` in Settings. It is used as it is: no other install is looked for, or run to
+/// hear its version.
+fn is_chosen(bin: &str) -> bool {
+    crate::harness::executables::chosen_for_binary(bin).is_some()
+}
+
 #[cfg(unix)]
 fn warm_sync() {
     let login = current_login_path();
@@ -261,7 +267,7 @@ fn warm_sync() {
         .collect();
     let now = Instant::now();
     std::thread::scope(|scope| {
-        for &bin in OFTEN_INSTALLED_TWICE {
+        for &bin in OFTEN_INSTALLED_TWICE.iter().filter(|bin| !is_chosen(bin)) {
             let existing_dirs = &existing_dirs;
             let extra_dirs = &extra_dirs;
             scope.spawn(move || {
@@ -270,7 +276,7 @@ fn warm_sync() {
                 });
             });
         }
-        for &bin in WARM_SINGLE_BINARIES {
+        for &bin in WARM_SINGLE_BINARIES.iter().filter(|bin| !is_chosen(bin)) {
             let _ = resolve_at_with(bin, now, || {
                 resolve_uncached_in(bin, &existing_dirs, &extra_dirs)
             });
@@ -283,7 +289,7 @@ fn warm_sync() {
     let path = login_path();
     let search = std::ffi::OsStr::new(&path);
     let now = Instant::now();
-    for &bin in ["claude", "codex", "agy"].iter().chain(WARM_SINGLE_BINARIES.iter()) {
+    for &bin in ["claude", "codex", "agy"].iter().chain(WARM_SINGLE_BINARIES.iter()).filter(|bin| !is_chosen(bin)) {
         let _ = resolve_at_with(bin, now, || resolve_in(bin, search));
     }
 }
@@ -294,11 +300,11 @@ fn warm_sync() {
 #[cfg(unix)]
 pub(crate) fn warm_duplicate_candidates() {
     let now = Instant::now();
+    let wanted: Vec<&'static str> = OFTEN_INSTALLED_TWICE.iter().copied().filter(|bin| !is_chosen(bin)).collect();
     let pending: Vec<&'static str> = {
         let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-        OFTEN_INSTALLED_TWICE
-            .iter()
-            .copied()
+        wanted
+            .into_iter()
             .filter(|&bin| {
                 let warm = match guard.get(bin) {
                     Some(Lookup::Found(_)) => true,
@@ -1530,6 +1536,42 @@ mod tests {
         assert_eq!(resolve_system(cli_name), None);
         recheck_missing();
         assert_eq!(resolve_system(cli_name), Some(cli_path));
+    }
+
+    /// A program chosen in Settings is used as it is, so the other installs of that agent are not run for their version.
+    #[cfg(unix)]
+    #[test]
+    fn warming_up_runs_no_other_install_of_an_agent_whose_program_was_chosen() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::store::temp_home();
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RealLoginShell;
+        let dir = tempfile::tempdir().unwrap();
+        let script = |path: PathBuf, text: String| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let (d1, d2, ran) = (dir.path().join("d1"), dir.path().join("d2"), dir.path().join("ran"));
+        for bin in OFTEN_INSTALLED_TWICE {
+            for folder in [&d1, &d2] { script(folder.join(bin), format!("echo {bin} >> '{}'\necho 1.0.0", ran.display())); }
+        }
+        let shell = script(dir.path().join("shell"), format!("printf '%s:%s' '{}' '{}'", d1.display(), d2.display()));
+        let chosen = script(dir.path().join("own/claude"), "echo 1.0.0".into());
+        let mut settings = crate::store::settings::load();
+        settings.agents.executables.insert("claude".into(), chosen.to_string_lossy().into_owned());
+        crate::store::settings::save(&settings).unwrap();
+        *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(shell);
+        for warm in [warm_sync, warm_duplicate_candidates] {
+            *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = None;
+            invalidate();
+            let _ = std::fs::remove_file(&ran);
+            warm();
+            let ran = std::fs::read_to_string(&ran).unwrap_or_default();
+            assert!(ran.contains("codex") && !ran.contains("claude"), "{ran}");
+        }
+        assert_eq!(resolve("claude"), Some(chosen));
     }
 
     /// Every built-in harness binary in the catalog is covered by [`warm_sync`]

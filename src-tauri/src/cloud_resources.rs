@@ -303,9 +303,13 @@ mod tests {
         let first = observe(dir.path());
         let (total, available) = (first["memory"]["totalBytes"].as_u64().unwrap(), first["memory"]["availableBytes"].as_u64().unwrap());
         assert!(available > 0 && available <= total, "{first}");
-        // The load is a share of the time since the reading before, and the counters move about 60 times a second.
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let usage = observe(dir.path())["cpu"]["usage"].as_f64().unwrap();
+        // The load is a share of the time since the reading before. A Mac's counters can stand still for longer than one
+        // pause, and then there is no figure yet.
+        let usage = (0..25).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            observe(dir.path())["cpu"]["usage"].as_f64()
+        });
+        let usage = usage.expect("a figure within 5 seconds");
         assert!((0.0..=1.0).contains(&usage), "{usage}");
     }
 

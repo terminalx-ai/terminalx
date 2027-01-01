@@ -79,7 +79,9 @@ import {
   normalizeHandle,
   parseDoneMarker,
   tokenizeMessageContent,
-  workerStateWord,
+  TRY_AGAIN,
+  withLastReports,
+  workerWord,
   type MessageSegment,
   type PublishedSwarmOverview,
   type SwarmBoardState,
@@ -165,6 +167,10 @@ export interface SwarmBoardViewProps {
   /** Called when the user submits a message from the on-demand reply / post composer. */
   /** Rejects when the message could not be sent: the board then says why and keeps the text. */
   onSendMessage?: (draft: SwarmMessageDraft) => unknown;
+  /** Read the messages before those in `state`, when it says that there are some. */
+  onLoadEarlier?: () => void;
+  loadingEarlier?: boolean;
+  earlierError?: string | null;
   /** Called when the user marks the board read up to the latest message seq. */
   onMarkRead?: (upToSeq: number) => void;
   /** Called when a user clicks an agent on the map or beside a task. Its row and its tile show it on the board itself. */
@@ -834,6 +840,11 @@ interface SwarmMessageFeedProps {
   hasActiveFilters: boolean;
   filterKey: string;
   scrollToEndNonce: number;
+  /** How many older messages are not here yet, and how to get them. */
+  earlierCount: number;
+  onLoadEarlier?: () => void;
+  loadingEarlier: boolean;
+  earlierError: string | null;
   onClearFilters: () => void;
   onToggleFrom: (senderHandle: string) => void;
   onToggleMention: (handle: string) => void;
@@ -857,6 +868,10 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
   hasActiveFilters,
   filterKey,
   scrollToEndNonce,
+  earlierCount,
+  onLoadEarlier,
+  loadingEarlier,
+  earlierError,
   onClearFilters,
   onToggleFrom,
   onToggleMention,
@@ -909,6 +924,22 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     return computeMessageTops(messages, heightsRef.current);
   }, [swarmId, messages, viewportWidth]);
   topsRef.current = messageTops;
+
+  // Older messages came in above: what is being read stays where it is.
+  const firstSeqRef = useRef(messages[0]?.seq);
+  const firstSeqSwarmRef = useRef(swarmId);
+  useLayoutEffect(() => {
+    const was = firstSeqSwarmRef.current === swarmId ? firstSeqRef.current : undefined;
+    firstSeqRef.current = messages[0]?.seq;
+    firstSeqSwarmRef.current = swarmId;
+    const added = was === undefined ? 0 : seqIndexRef.current.get(was) ?? 0;
+    const el = feedScrollRef.current;
+    if (added === 0 || !el || pinnedToTailRef.current) return;
+    el.scrollTop += topsRef.current[added] ?? 0;
+    setBand((band) => (band.end > band.start ? { start: band.start + added, end: band.end + added } : band));
+  }, [messages, swarmId]);
+
+  const canLoadEarlier = earlierCount > 0 && !!onLoadEarlier;
 
   // Someone who scrolled up is reading: new messages wait below until they come back to the end.
   const goToFeedEnd = useCallback(() => {
@@ -1057,6 +1088,8 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     setAwayFromFeedEnd(!atEnd);
     rememberReadingPlace(swarmId, atEnd ? null : el.scrollTop);
     if (height <= 0) return;
+    // Near the oldest one here, the next piece is read. After a failure only the button asks again.
+    if (canLoadEarlier && !loadingEarlier && !earlierError && el.scrollTop < height) onLoadEarlier?.();
     if (height !== viewportHeight) {
       setViewportHeight(height);
     }
@@ -1073,7 +1106,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
       fallbackCount,
     );
     setBand((was) => (was.start === next.start && was.end === next.end ? was : next));
-  }, [autoFollow, viewportHeight, fallbackCount, swarmId]);
+  }, [autoFollow, viewportHeight, fallbackCount, swarmId, canLoadEarlier, loadingEarlier, earlierError, onLoadEarlier]);
 
   const effectivePinnedToTail = autoFollow && pinnedToTail;
   const knownBand = band.end > band.start && band.end <= messages.length;
@@ -1149,6 +1182,21 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     : 0;
   const windowedMessages =
     start === 0 && end === messages.length ? messages : messages.slice(start, end);
+  // The first of those that are here, or none of them fits the search: older ones may.
+  const earlier = canLoadEarlier && start === 0 && (
+    <div className="flex flex-col items-center gap-1 py-2">
+      <button
+        type="button"
+        data-testid="swarm-feed-load-earlier"
+        disabled={loadingEarlier}
+        onClick={onLoadEarlier}
+        className="rounded-md bg-well px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-well/80 hover:text-foreground disabled:opacity-60"
+      >
+        {loadingEarlier ? "Reading…" : `Show earlier messages (${earlierCount} more)`}
+      </button>
+      {earlierError && <p role="alert" className="text-xs text-destructive">{earlierError}</p>}
+    </div>
+  );
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1181,9 +1229,11 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
                 Clear filters
               </button>
             )}
+            {earlier}
           </div>
         ) : (
           <>
+            {earlier}
             {topSpacerHeight > 0 && (
               <div
                 aria-hidden
@@ -1568,7 +1618,7 @@ function ProgressDonut({ done, total }: { done: number; total: number }) {
 }
 
 export function SwarmBoardView({
-  state,
+  state: given,
   overview,
   hostStats,
   initialTab,
@@ -1599,6 +1649,9 @@ export function SwarmBoardView({
   defaultWorkerModel = null,
   defaultWorkerEffort = null,
   ledElsewhere = null,
+  onLoadEarlier,
+  loadingEarlier = false,
+  earlierError = null,
   defaultMachineTarget = null,
   runHistory,
   selectedRunId,
@@ -1606,6 +1659,7 @@ export function SwarmBoardView({
   readOnly = false,
   className,
 }: SwarmBoardViewProps) {
+  const state = useMemo(() => withLastReports(given), [given]);
   // Re-read the clock each minute so "updated N min ago" stays true while the board sits open.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -1698,6 +1752,7 @@ export function SwarmBoardView({
   });
   const [switchBusy, setSwitchBusy] = useState(false);
   const [killingWorker, setKillingWorker] = useState<string | null>(null);
+  const [tryingAgain, setTryingAgain] = useState<string | null>(null);
   /** Why the last try to add, switch or stop an agent failed, and where that is said: the form, or the agent's row. */
   const [actionFailed, setActionFailed] = useTeamState<{ at: string; why: string } | null>(state.swarmId, "actionFailed", null);
   const failedAt = (at: string) => (e: unknown) => setActionFailed({ at, why: errorMessage(e).replace(/^internal: /, "") });
@@ -2114,9 +2169,13 @@ export function SwarmBoardView({
     [nonCoordinatorMembers, needsYouMembers],
   );
   const workingMembers = useMemo(() => otherMembers.filter((w) => w.state === "working"), [otherMembers]);
-  const blockedMembers = useMemo(() => otherMembers.filter((w) => w.state === "blocked"), [otherMembers]);
+  // Stuck, or free but not to be reached by what waits for it: neither is ready for more.
+  const heldUpMembers = useMemo(
+    () => otherMembers.filter((w) => w.state === "blocked" || ((w.state === "waiting" || w.state === "done") && !!w.heldWake)),
+    [otherMembers],
+  );
   const standingByMembers = useMemo(
-    () => otherMembers.filter((w) => w.state === "waiting" || w.state === "done"),
+    () => otherMembers.filter((w) => (w.state === "waiting" || w.state === "done") && !w.heldWake),
     [otherMembers],
   );
   const retiredMembers = useMemo(
@@ -2468,6 +2527,19 @@ export function SwarmBoardView({
       : effectiveHostStats.errors
     : 0;
 
+  const handleTryAgain = async (worker: SwarmWorker) => {
+    const handle = normalizeHandle(worker.name);
+    setActionFailed(null);
+    setTryingAgain(handle);
+    try {
+      await effectiveSendMessage?.({ text: `@${handle} ${TRY_AGAIN}`, mentions: [handle] });
+    } catch (e) {
+      failedAt(handle)(e);
+    } finally {
+      setTryingAgain(null);
+    }
+  };
+
   const renderMemberRow = (worker: SwarmWorker, isCoord = false) => {
     const handle = normalizeHandle(worker.name);
     const effectiveModel = getWorkerEffectiveModel(worker);
@@ -2562,7 +2634,7 @@ export function SwarmBoardView({
             {worker.state === "blocked" && (
               <span
                 aria-hidden
-                className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-muted-foreground ring-2 ring-background"
+                className={cn("absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background", worker.couldNotFinish ? "bg-destructive" : "bg-muted-foreground")}
               />
             )}
           </div>
@@ -2597,6 +2669,9 @@ export function SwarmBoardView({
               {/* This computer is where agents run unless said: only another place is named here. */}
               {place && <span data-testid={`swarm-worker-target-${handle}`}>{place}</span>}
               {waitingHandles?.has(handle) && <StateWord tone="attention">Needs you</StateWord>}
+              {worker.couldNotFinish && !isCoord && (
+                <span data-testid={`swarm-worker-gave-up-${handle}`}><StateWord tone="failed">{workerWord(worker)}</StateWord></span>
+              )}
               {worker.limitUntil != null && worker.state !== "killed" && (
                 <span data-testid={`swarm-worker-limit-${handle}`}>
                   <StateWord tone="attention">{`Waits for its limit, goes on at ${limitTime(worker.limitUntil)}`}</StateWord>
@@ -2631,6 +2706,16 @@ export function SwarmBoardView({
             )}
           </div>
         </div>
+
+        {/* In sight without unfolding: it is what the row asks for. */}
+        {worker.couldNotFinish && !isCoord && effectiveSendMessage && (
+          <div className="mt-2 ml-14 flex flex-wrap items-center gap-2">
+            <Button size="xs" variant="secondary" data-testid={`swarm-try-again-${handle}`} disabled={tryingAgain === handle} onClick={() => void handleTryAgain(worker)}>
+              Try again
+            </Button>
+            {actionFailed?.at === handle && !isExpandedRow && <p role="alert" className="text-xs text-destructive">{actionFailed.why}</p>}
+          </div>
+        )}
 
         {/* Subtle on-click action row (Switch model / Filter posts / Kill) */}
         {isExpandedRow && (
@@ -3306,7 +3391,7 @@ export function SwarmBoardView({
                         key={worker.id}
                         type="button"
                         data-testid={`swarm-worker-card-${handle}`}
-                        aria-label={`@${handle}, ${needsPerson(worker) ? "Needs you" : workerStateWord(worker.state)}`}
+                        aria-label={`@${handle}, ${needsPerson(worker) ? "Needs you" : workerWord(worker)}`}
                         aria-pressed={selected}
                         title={`@${handle}`}
                         onClick={() => setSelectedTeamHandle((prev) => (prev === handle ? null : handle))}
@@ -3685,6 +3770,10 @@ export function SwarmBoardView({
             hasActiveFilters={hasActiveBoardFilters || Boolean(query.trim())}
             filterKey={boardFilterKey}
             scrollToEndNonce={scrollToEndNonce}
+            earlierCount={state.earlierMessages ?? 0}
+            onLoadEarlier={onLoadEarlier}
+            loadingEarlier={loadingEarlier}
+            earlierError={earlierError}
             onClearFilters={clearBoardFilters}
             onToggleFrom={handleToggleFromFilter}
             onToggleMention={handleToggleMentionFilter}
@@ -3944,17 +4033,17 @@ export function SwarmBoardView({
               </section>
             )}
 
-            {/* NEEDS ATTENTION N (Blocked) */}
-            {blockedMembers.length > 0 && (
+            {/* HELD UP N */}
+            {heldUpMembers.length > 0 && (
               <section className="mb-3.5">
                 <h3 className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                   <span>Held up</span>
                   <span className="font-normal tabular-nums text-faint">
-                    {blockedMembers.length}
+                    {heldUpMembers.length}
                   </span>
                 </h3>
                 <div className="flex flex-col">
-                  {blockedMembers.map((w) => renderMemberRow(w, false))}
+                  {heldUpMembers.map((w) => renderMemberRow(w, false))}
                 </div>
               </section>
             )}
@@ -4355,7 +4444,7 @@ export function SwarmBoardView({
                     </p>
                     <p className="truncate font-mono text-xs text-muted-foreground">
                       {getWorkerEffectiveModel(inspectedWorker) || "default model"} ·{" "}
-                      {needsPerson(inspectedWorker) ? "Needs you" : workerStateWord(inspectedWorker.state)} · {inspectedWorkerMessages.length}{" "}
+                      {needsPerson(inspectedWorker) ? "Needs you" : workerWord(inspectedWorker)} · {inspectedWorkerMessages.length}{" "}
                       {inspectedWorkerMessages.length === 1 ? "message" : "messages"}
                     </p>
                   </div>

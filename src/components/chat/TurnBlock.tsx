@@ -1,3 +1,4 @@
+import { useToday } from "@/lib/statusTime";
 import { errorMessage, fs, type ResetBoundary } from "@/lib/api";
 import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
@@ -1114,6 +1115,7 @@ function FailureCard({
   backToOriginalAgent?: { label: string; onBack: () => void };
   remote?: boolean;
 }) {
+  useToday();
   const section = useSearchSection("failure");
   const reporter = useRecoveryReporter();
   const ref = useRef<HTMLDivElement>(null);
@@ -1645,6 +1647,7 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId,
   /** Why each action this session cannot take is off, shown as a disabled item with that reason (#1289). */
   unavailable?: { fork?: string; reset?: string; secondOpinion?: string };
 }) {
+  useToday();
   const answer = turn.work.flatMap((w) => (w.kind === "text" && w.text.trim() ? [w] : []));
   const ts = answer.at(-1)?.messageTs;
   const text = answer.map((w) => w.text).join("\n\n");
@@ -2689,6 +2692,7 @@ function repliesWithTime(turn: Turn, shown: (item: Extract<WorkItem, { kind: "te
 
 /** A message's time, always there: under the reader's words at the right, under the agent's at the left. The time today, with the day before that. */
 function BubbleTime({ ts, inline = false, side = "end" }: { ts?: string; inline?: boolean; side?: "start" | "end" }) {
+  useToday();
   const time = messageTime(ts);
   if (!time) return null;
   const el = (

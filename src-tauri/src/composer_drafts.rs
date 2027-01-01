@@ -19,7 +19,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn local_tabs() -> Result<HashSet<String>> {
-    Ok(crate::store::index::load()?.into_iter().flat_map(|session| session.tabs.into_iter().map(|tab| tab.id)).collect())
+    Ok(crate::store::index::stored()?.iter().flat_map(|session| &session.tabs).map(|tab| tab.id.clone()).collect())
 }
 
 fn save(tab_id: &str, text: &str) -> Result<()> {

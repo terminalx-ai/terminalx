@@ -73,14 +73,13 @@ fn the_apps_own(payload: &Value) -> bool {
 /// Only a launch that finds no file reads this, so the cost of reading a
 /// long log is paid only when something has already gone wrong.
 pub(super) fn said_in(log: &Path, conversation: Option<&str>) -> Said {
-    use std::io::BufRead;
     let mut said = Said::default();
     let mut messages: HashMap<u64, Sent> = HashMap::new();
     let mut pending = std::collections::HashSet::new();
     let mut withdrawn = std::collections::HashSet::new();
-    let Ok(file) = std::fs::File::open(log) else { return said };
+    let Ok(lines) = crate::store::log_lines(log, u64::MAX) else { return said };
     let mut under: Option<String> = None;
-    for line in std::io::BufReader::new(file).lines().map_while(std::result::Result::ok) {
+    for line in lines {
         let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
         let payload = &event["payload"];
         if payload["type"] == "conversation" {
@@ -149,9 +148,7 @@ pub(super) fn said_in(log: &Path, conversation: Option<&str>) -> Said {
 /// The message the tab published under `seq`, as its log has it: the
 /// reader's own, not a subagent's.
 pub(super) fn sent_at(log: &Path, seq: u64) -> Option<Sent> {
-    use std::io::BufRead;
-    let file = std::fs::File::open(log).ok()?;
-    std::io::BufReader::new(file).lines().map_while(std::result::Result::ok).find_map(|line| {
+    crate::store::log_lines(log, u64::MAX).ok()?.find_map(|line| {
         let event = serde_json::from_str::<Value>(&line).ok()?;
         let payload = &event["payload"];
         (event["seq"].as_u64() == Some(seq) && payload["type"] == "user_message" && event["subagent"].is_null()).then(|| Sent {

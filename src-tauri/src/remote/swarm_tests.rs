@@ -301,6 +301,22 @@ async fn swarm_1_gates_handshake_capability_and_fail_closed_roles() {
         .unwrap()["snapshot"]["swarmId"],
         swarm_id
     );
+    // A board that is longer than a frame comes in pieces, newest first.
+    for n in 0..12 {
+        call(&f.rpc, &manager, "swarm.postMessage", json!({
+            "swarmId": swarm_id, "text": format!("{n} {}", "a".repeat(60_000)), "clientRequestId": format!("swarm-long-{n:04}")
+        })).await.unwrap();
+    }
+    let (mut before, mut seen) = (Value::Null, Vec::new());
+    loop {
+        let page = call(&f.rpc, &participant, "swarm.getSnapshot", json!({ "swarmId": swarm_id, "before": before })).await.unwrap();
+        assert!(page.to_string().len() < 640 * 1024, "{} bytes", page.to_string().len());
+        let seqs: Vec<u64> = page["snapshot"]["messages"].as_array().unwrap().iter().map(|m| m["seq"].as_u64().unwrap()).collect();
+        before = json!(seqs[0]);
+        seen.splice(0..0, seqs);
+        if page["snapshot"]["earlierMessages"].as_u64().unwrap_or(0) == 0 { break; }
+    }
+    assert!(seen.len() >= 12 && seen.windows(2).all(|pair| pair[1] == pair[0] + 1), "each of them once: {seen:?}");
     assert!(call(
         &f.rpc,
         &participant,

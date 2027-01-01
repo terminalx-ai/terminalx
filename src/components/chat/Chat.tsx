@@ -391,7 +391,7 @@ export const Chat = memo(function Chat({
   const [seeking, setSeeking] = useState<{ id: string; turnKey?: string } | null>(null);
   const footerRef = useRef<HTMLDivElement>(null);
   const [footerHeight, setFooterHeight] = useState(0);
-  const find = useChatFind({ root, scroller, transcript, footerHeight, hasMoreOlder, onEnsureAllLoaded });
+  const find = useChatFind({ root, scroller, transcript, footerHeight, hasMoreOlder, olderLoadError, onEnsureAllLoaded });
   const olderState = useRef({ active, loading, loadError, hasMoreOlder, loadingOlder, olderLoadError, onLoadOlder });
   olderState.current = { active, loading, loadError, hasMoreOlder, loadingOlder, olderLoadError, onLoadOlder };
   /**

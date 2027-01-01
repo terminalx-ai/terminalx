@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Fast local pre-push hook: incremental tsc + diff-reachable vitest + CI policy tests.
+set -euo pipefail
+
+base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1 2>/dev/null || true)
+if [ -z "$base" ]; then
+  exit 0
+fi
+
+changed=$(git diff --name-only "$base"...HEAD)
+if [ -z "$changed" ]; then
+  exit 0
+fi
+
+git_dir=$(git rev-parse --git-dir)
+if printf '%s\n' "$changed" | grep -qE '^(src/|packages/|tsconfig|vite\.config\.ts|package\.json|pnpm-lock\.yaml)'; then
+  pnpm exec tsc --noEmit --incremental --tsBuildInfoFile "$git_dir/tsconfig.tsbuildinfo"
+  pnpm vitest run --changed="$base" --passWithNoTests
+fi
+
+if printf '%s\n' "$changed" | grep -qE '^(\.github/workflows/|infra/ci-runners/)'; then
+  python3 -m unittest discover -s infra/ci-runners -p 'test_*.py'
+fi

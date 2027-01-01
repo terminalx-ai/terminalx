@@ -740,3 +740,15 @@ function buildMachineSections(items: readonly UnifiedDashboardItem[]): UnifiedDa
     data: [...group.data].sort(compareUnifiedItems),
   }));
 }
+
+/**
+ * The dashboard's lanes under the front desk, which has listed the items in `listed` already. What is left of "Needs
+ * you" there, a conflict or a merge nobody has asked for, is no question to anybody: it is with what is in review. An
+ * agent that could not start stays: there is nothing to review of it.
+ */
+export function dashboardUnderDesk(model: UnifiedDashboardModel, listed: ReadonlySet<string>): UnifiedDashboardModel {
+  const items = model.items.filter((item) => !listed.has(item.key))
+    .map((item): UnifiedDashboardItem => (item.lane === "needs_you" && item.hostRow?.status.status.id !== "setup_failed" ? { ...item, lane: "in_review" } : item))
+    .sort(compareUnifiedItems);
+  return { ...model, items, sections: buildStatusSections(items, false) };
+}

@@ -25,11 +25,20 @@ public final class TxLiveActivitiesModule: Module {
     let redacted = payload["redacted"] as? Bool ?? (privacyMode != "everything")
     let shortChip = payload["shortChip"] as? String ?? (privacyMode == "nothing" ? (visualState == .done ? "Done" : "Active") : visualState.defaultShortChip)
     let allowInlineActions = payload["allowInlineActions"] as? Bool ?? false
-    let accentColorHex = payload["accentColorHex"] as? String ?? "#5b8def"
+    let accentColorHex = payload["accentColorHex"] as? String ?? "#7db0ff"
     let rawHostName = payload["hostName"] as? String ?? fallbackHostName
     let safeHostName = privacyMode == "everything" ? rawHostName : "TerminalX"
     let progress = payload["progress"] as? Double
     let updatedAtMs = payload["updatedAtMs"] as? Double ?? (Date().timeIntervalSince1970 * 1000.0)
+
+    let rows = (payload["rows"] as? [[String: Any]])?.compactMap { row -> TxAgentActivityAttributes.Row? in
+      guard let sessionId = row["sessionId"] as? String,
+            let title = row["title"] as? String,
+            let status = row["status"] as? String,
+            let sinceMs = row["sinceMs"] as? Double
+      else { return nil }
+      return TxAgentActivityAttributes.Row(sessionId: sessionId, title: title, status: status, sinceMs: sinceMs)
+    }
 
     let state = TxAgentActivityAttributes.ContentState(
       status: status,
@@ -42,9 +51,22 @@ public final class TxLiveActivitiesModule: Module {
       allowInlineActions: privacyMode == "everything" && allowInlineActions,
       accentColorHex: accentColorHex,
       progress: progress,
-      updatedAtMs: updatedAtMs
+      updatedAtMs: updatedAtMs,
+      sessionId: payload["sessionId"] as? String,
+      name: privacyMode == "nothing" ? nil : payload["sessionTitle"] as? String,
+      project: privacyMode == "everything" ? payload["projectName"] as? String : nil,
+      waiting: payload["waiting"] as? Int,
+      working: payload["working"] as? Int,
+      sinceMs: payload["sinceMs"] as? Double,
+      // Names are what this level leaves out, whatever was sent.
+      rows: privacyMode == "nothing" ? nil : rows
     )
     return (state, safeHostName)
+  }
+
+  /// From then on the system itself marks the activity as out of date, with the app closed and no network.
+  private func staleDate(_ payload: [String: Any]) -> Date? {
+    (payload["staleAtMs"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000.0) }
   }
   #endif
 
@@ -58,6 +80,10 @@ public final class TxLiveActivitiesModule: Module {
       }
       #endif
       return false
+    }
+
+    Function("showsAllSessions") { () -> Bool in
+      true
     }
 
     Function("setActiveSessionOnScreen") { (sessionId: String?) in
@@ -75,7 +101,7 @@ public final class TxLiveActivitiesModule: Module {
 
         let attributes = TxAgentActivityAttributes(sessionId: sessionId, hostName: built.safeHostName)
         if #available(iOS 16.2, *) {
-          let content = ActivityContent(state: built.state, staleDate: nil)
+          let content = ActivityContent(state: built.state, staleDate: self.staleDate(payload))
           do {
             let activity = try Activity<TxAgentActivityAttributes>.request(
               attributes: attributes,
@@ -122,7 +148,7 @@ public final class TxLiveActivitiesModule: Module {
         else { return false }
 
         if #available(iOS 16.2, *) {
-          let content = ActivityContent(state: built.state, staleDate: nil)
+          let content = ActivityContent(state: built.state, staleDate: self.staleDate(payload))
           await activity.update(content)
         } else {
           await activity.update(using: built.state)

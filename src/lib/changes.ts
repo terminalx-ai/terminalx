@@ -14,24 +14,56 @@ export interface ChangeRange {
   head: string | null;
 }
 
-export function changeRange(events: AgentEvent[], fallbackBase?: string | null): ChangeRange | null {
+export function changeRange(events: readonly AgentEvent[], fallbackBase?: string | null): ChangeRange | null {
   let base: string | null = null;
   let head: string | null = null;
   let baseSeq = -1;
-  for (const ev of events) {
+  let baseIndex = -1;
+  let lastHead: string | null = null;
+  let lastHeadSeq = -1;
+  let lastHeadIndex = -1;
+
+  // Scan backwards from the tail: the latest `turn_checkpoint` or baselined
+  // non-queued `user_message` sets the base and supersedes all earlier events.
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i];
     const p = ev.payload;
     if (p.type === "turn_checkpoint") {
       base = p.base;
       head = p.head;
       baseSeq = ev.seq;
-    } else if (p.type === "user_message" && !p.queued && p.baseline) {
+      baseIndex = i;
+      break;
+    }
+    if (p.type === "user_message" && !p.queued && p.baseline) {
       base = p.baseline;
       baseSeq = ev.seq;
       head = null;
-    } else if (p.type === "turn_completed" && p.head && ev.seq > baseSeq) {
-      head = p.head;
+      baseIndex = i;
+      break;
+    }
+    if (p.type === "turn_completed" && p.head && lastHead === null) {
+      lastHead = p.head;
+      lastHeadSeq = ev.seq;
+      lastHeadIndex = i;
     }
   }
+
+  if (lastHead !== null) {
+    if (lastHeadSeq > baseSeq) {
+      head = lastHead;
+    } else {
+      // Handle non-monotonic `seq` values by checking earlier completions after `baseIndex`.
+      for (let i = lastHeadIndex - 1; i > baseIndex; i--) {
+        const ev = events[i];
+        if (ev.payload.type === "turn_completed" && ev.payload.head && ev.seq > baseSeq) {
+          head = ev.payload.head;
+          break;
+        }
+      }
+    }
+  }
+
   if (!base) base = fallbackBase ?? null;
   if (!base) return null;
   return { base, head };

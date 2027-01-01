@@ -351,6 +351,7 @@ describe("buildUnifiedDashboard grouping, filtering, and banners", () => {
           sessions: hostSources[0].sessions,
           features: null,
           lastUpdatedAt: 1000,
+          listed: true,
           error: null,
           lightweight: false,
         },

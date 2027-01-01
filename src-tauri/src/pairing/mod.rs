@@ -3137,6 +3137,7 @@ mod tests {
         let _home = crate::store::temp_home();
         let root = crate::store::root().unwrap();
         let manager = PairingManager::with_secrets_for_test("com.terminalx.fixture", Arc::new(MemorySecrets::default()));
+        manager.account.use_store_root_for_test(root.clone());
         manager.account.set_context_for_test(Some(AccountContext {
             access_token: "fixture-token".into(), user_id: "u1".into(), email: "u1@example.invalid".into(),
             display_name: "U1".into(), profile_id: "profile".into(), organization_id: "org".into(),

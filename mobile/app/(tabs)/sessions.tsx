@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, AppState, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
-import { ArrowRightLeft, CalendarClock, ChevronDown, ChevronRight, CircleDot, Layers, ListChecks, MoreHorizontal, Pin, Plus, Search, X } from "lucide-react-native";
+import { ArrowRightLeft, CalendarClock, ChevronDown, ChevronRight, CircleDot, Layers, ListChecks, MoreHorizontal, Pin, Plus, RotateCw, Search, X } from "lucide-react-native";
 import type { SessionDeletePreflight, SessionSummary } from "@mobile/data/host-api";
 import {
   chatRows,
@@ -28,6 +28,7 @@ import { pinnedCloudRows } from "@mobile/cloud/pins";
 import { useApp, type DashboardMode } from "@mobile/state/AppProvider";
 import {
   buildUnifiedDashboard,
+  dashboardUnderDesk,
   hostInputsFromPool,
   isCloudWorkspaceStopped,
   readCloudCatalogSnapshotSafely,
@@ -36,6 +37,10 @@ import {
   type UnifiedGroupBy,
 } from "@mobile/state/unified-dashboard";
 import type { HostPoolSnapshot } from "@mobile/transport/host-pool";
+import type { DeskThing, ReadyThing } from "@mobile/data/desk";
+import { usePhoneDesk, type DeskForeground } from "@mobile/state/desk";
+import { SETTLED_FOR_MS } from "@mobile/components/desk/desk-rows";
+import { FrontDesk, READY_SHOWN, upTo } from "@mobile/components/desk/FrontDesk";
 import { TransferWorkspaceSheet } from "@mobile/components/fleet/TransferWorkspaceSheet";
 import { UnifiedDashboardView } from "@mobile/components/fleet/UnifiedDashboardView";
 import { useHostWords } from "@mobile/state/host-words";
@@ -58,6 +63,7 @@ import { MenuSheet, type MenuGroup, type MenuItem } from "@mobile/ui/page";
 import { WaitingRow } from "@mobile/ui/WaitingRow";
 import { SessionBulkActions } from "@mobile/ui/SessionBulkActions";
 import { CloudWorkspaceRow } from "@mobile/ui/CloudWorkspaceRow";
+import { useHeldPlace } from "@mobile/ui/held-place";
 import { EdgeFade } from "@mobile/ui/EdgeFade";
 import { GuardedDeleteModal } from "@mobile/ui/lifecycle/GuardedDeleteModal";
 import { liveStatusColor, LiveStatusGroupIcon } from "@mobile/ui/RowStatusMark";
@@ -352,7 +358,6 @@ function SessionsScreen() {
   // Words typed in the search: results stay by project, pinned ones among them with their pin.
   const querying = query.trim().length > 0;
   const rows = useMemo(() => chatRows(allSessions, query), [allSessions, query]);
-  const asks = useWaitingAsks({ api: app.api, hostId: activeHostId, connected: connected && !isUnified, rows, onAnswered: () => { void app.refreshSessions?.()?.catch?.(() => undefined); } });
   const cloudRows = useMemo(() => pinnedCloudRows(snapshot, pins.cloud), [pins.cloud, snapshot]);
   const counts = useMemo(() => sessionFilterCounts(rows), [rows]);
   const liveCounts = useMemo(
@@ -388,6 +393,45 @@ function SessionsScreen() {
     viewKey: JSON.stringify([dashboardMode, activeFilter, activeLiveStatus, groupBy, query]),
     enabled: bulkEnabled, rows: selectableRows, lifecycle, refresh: refreshAll,
   });
+
+  // The front desk is the top of the whole list. A search, a filter or another grouping asks for something narrower.
+  const deskOn = !selection.selecting && !querying && (isUnified ? unifiedGroupBy === "status" : !!app.activeHost && activeFilter === "all" && activeLiveStatus === "all" && groupBy === "project");
+  const askingRows = useMemo(() => (deskOn || isUnified ? [] : rows), [deskOn, isUnified, rows]);
+  const asks = useWaitingAsks({ api: app.api, hostId: activeHostId, connected, rows: askingRows, onAnswered: () => { void app.refreshSessions?.()?.catch?.(() => undefined); } });
+  const pairedKey = JSON.stringify(menu.machines.paired.map(({ id, name, tone }) => ({ id, name, offline: tone === "offline" })));
+  const paired = useMemo(() => JSON.parse(pairedKey) as { id: string; name: string; offline: boolean }[], [pairedKey]);
+  const foregroundName = app.activeHost ? menu.nameOf(app.activeHost) : "";
+  // An older provider does not say whether the list was read on this connection: then a list that is not loading was.
+  const listed = app.sessionsRead ?? !app.loadingSessions;
+  const foreground = useMemo<DeskForeground | null>(() => (activeHostId ? { id: activeHostId, name: foregroundName, api: app.api, state, epoch: app.connectionEpoch, listed, sessions: app.sessions } : null), [activeHostId, app.api, app.connectionEpoch, app.sessions, foregroundName, listed, state]);
+  const apiOf = useCallback((id: string) => app.hostPool?.getApi?.(id) ?? null, [app.hostPool]);
+  const [inSight, setInSight] = useState(true);
+  useFocusEffect(useCallback(() => { setInSight(true); return () => setInSight(false); }, []));
+  const desk = usePhoneDesk({ on: deskOn, inSight, unified: isUnified, foreground, pool: poolSnapshot, apiOf, paired, cloud: !app.session ? null : catalog ? snapshot : "asking", cloudApi: catalog?.api ?? null });
+  const [readyShown, setReadyShown] = useState(READY_SHOWN);
+  // A button over the list would cover part of a command, or the answer to it, on a row where somebody decides.
+  const decides = deskOn ? desk.things.length > 0 : !isUnified && rows.some((row) => row.needsYou && !row.archived);
+  const { placed: newInHeader, touches } = useHeldPlace(decides, SETTLED_FOR_MS + 100);
+  // What the desk lists is not listed a second time under it.
+  const onDesk = useMemo(() => new Set([
+    ...desk.things.flatMap((thing) => (thing.source === "chat" ? [`host:${thing.hostId}:${thing.row.session.id}`] : thing.source === "cloud" ? [`cloud:${thing.orgId}:${thing.workspaceId}`] : [])),
+    ...upTo(desk.ready, readyShown).flatMap((thing) => (thing.source === "chat" ? [`host:${thing.hostId}:${thing.row.session.id}`] : [])),
+  ]), [desk.ready, desk.things, readyShown]);
+  const shownSections = useMemo(() => {
+    if (!deskOn || isUnified) return visibleSections;
+    // Finished work the desk has no room for yet is an ordinary row of its project.
+    const rest = rows.filter((row) => !onDesk.has(`host:${activeHostId}:${row.session.id}`)).map((row) => (row.needsYou ? { ...row, needsYou: false } : row));
+    return withPinnedCloud(listSections(rest, "all"), cloudRows, "all").map((section) => {
+      const collapsed = Boolean(section.title) && collapsedSections.has(section.key);
+      return { ...section, totalCount: section.data.length, collapsed, data: collapsed ? [] : section.data };
+    });
+  }, [activeHostId, cloudRows, collapsedSections, deskOn, isUnified, onDesk, rows, visibleSections]);
+  // The list of VMs is followed while the desk speaks of them. Reading it wakes none.
+  useFocusEffect(useCallback(() => {
+    if (!deskOn || !catalog) return;
+    void catalog.refresh?.();
+    return catalog.watch?.();
+  }, [catalog, deskOn]));
 
   // Re-open banner if a fresh set of merged candidates appears after host switch.
   useEffect(() => {
@@ -464,7 +508,7 @@ function SessionsScreen() {
     return [...byId.values()];
   }, [app.activeHost, app.connectionStage, app.sessions, menu.machines.paired, menu.nameOf, poolSnapshot]);
 
-  const unifiedModel = useMemo(
+  const fullModel = useMemo(
     () =>
       isUnified
         ? buildUnifiedDashboard(unifiedHostSources, snapshot, {
@@ -474,6 +518,7 @@ function SessionsScreen() {
         : null,
     [isUnified, query, snapshot, unifiedGroupBy, unifiedHostSources],
   );
+  const unifiedModel = useMemo(() => (fullModel && deskOn ? dashboardUnderDesk(fullModel, onDesk) : fullModel), [deskOn, fullModel, onDesk]);
 
   const poolSummary = useMemo<MachineSwitcherPoolSummary>(() => {
     const onlineCount = unifiedHostSources.filter((src) => src.stage === "connected").length;
@@ -543,13 +588,16 @@ function SessionsScreen() {
   // In split mode (tablets, iPad, foldables / iPhone Duo), auto-select the first visible
   // session when none is selected or when the selected session disappears after host switch.
   const firstVisibleRow = useMemo<ChatRow | null>(() => {
-    for (const section of visibleSections) {
+    const waiting = desk.things.find((thing) => thing.source === "chat" && thing.hostId === activeHostId);
+    if (waiting?.source === "chat") return waiting.row;
+    for (const section of shownSections) {
       for (const entry of section.data) {
         if (!isCloudRow(entry)) return entry;
       }
     }
-    return null;
-  }, [visibleSections]);
+    const finished = desk.ready.find((thing) => thing.source === "chat" && thing.hostId === activeHostId);
+    return finished?.source === "chat" ? finished.row : null;
+  }, [activeHostId, desk.ready, desk.things, shownSections]);
 
   useEffect(() => {
     if (!layout.isSplit || isUnified || !app.activeHost) return;
@@ -891,6 +939,9 @@ function SessionsScreen() {
     (b) => b.stage !== "connecting" && b.stage !== "reconnecting",
   ).length ?? 0;
 
+  const reconnect = () => app.connection.restart("reconnect was chosen", true);
+  const newButton = <GlassIconButton testID="new-session" label="New session" size={40} prominent icon={<Plus size={19} color={palette.accentInk} strokeWidth={2.1} />} onPress={() => router.push("/session/new")} />;
+
   // The Mac (or All machines & Cloud), search and the filters stay at the top as the list scrolls under them, fading away there.
   const header = (
     <View onLayout={({ nativeEvent }) => setHeaderHeight(nativeEvent.layout.height)} style={[styles.sticky, { paddingTop: insets.top }]}>
@@ -909,9 +960,9 @@ function SessionsScreen() {
               onPress={() => setSwitching(true)}
               style={styles.hostName}
             >
-              <View style={[styles.unifiedIconBox, { backgroundColor: paletteTint(palette.accent, "24") ?? palette.raised }]}>
+              {newInHeader ? null : <View style={[styles.unifiedIconBox, { backgroundColor: paletteTint(palette.accent, "24") ?? palette.raised }]}>
                 <Layers size={18} color={palette.accent} strokeWidth={1.9} />
-              </View>
+              </View>}
               <View style={styles.hostTitles}>
                 <View style={styles.nameLine}>
                   <Text numberOfLines={1} style={[styles.hostText, { color: palette.ink }]}>All machines and cloud</Text>
@@ -945,7 +996,8 @@ function SessionsScreen() {
               onLongPress={() => { if (host) menu.open(host); }}
               style={styles.hostName}
             >
-              <MachineGlyph icon={current?.icon ?? "laptop"} color={palette.ink} size={21} />
+              {/* The name matters more than the drawing of it, where four buttons leave little room. */}
+              {newInHeader && (state === "waiting" || state === "held") ? null : <MachineGlyph icon={current?.icon ?? "laptop"} color={palette.ink} size={21} />}
               <View style={styles.hostTitles}>
                 <View style={styles.nameLine}>
                   <Text numberOfLines={1} style={[styles.hostText, { color: palette.ink }]}>{hostName}</Text>
@@ -956,12 +1008,19 @@ function SessionsScreen() {
             </Pressable>
           )}
           <View style={styles.flex} />
-          {/* Only once the phone has really failed to reach the Mac: it keeps trying by itself meanwhile. */}
-          {!isUnified && state === "waiting" ? <Button label="Try again" kind="secondary" size="small" onPress={app.retryConnection} /> : null}
-          {!isUnified && state === "held" ? <Button label="Reconnect" kind="secondary" size="small" onPress={() => app.connection.restart("reconnect was chosen", true)} /> : null}
+          {/* Only once the phone has really failed to reach the Mac: it keeps trying by itself meanwhile. With New session
+              beside it there is no room for its words on a narrow phone: it is then a mark, and still said. */}
+          {!isUnified && state === "waiting" ? newInHeader
+            ? <GlassIconButton label="Try again" size={40} icon={<RotateCw size={18} color={palette.ink} strokeWidth={1.9} />} onPress={app.retryConnection} />
+            : <Button label="Try again" kind="secondary" size="small" onPress={app.retryConnection} /> : null}
+          {!isUnified && state === "held" ? newInHeader
+            ? <GlassIconButton label="Reconnect" size={40} icon={<RotateCw size={18} color={palette.ink} strokeWidth={1.9} />} onPress={reconnect} />
+            : <Button label="Reconnect" kind="secondary" size="small" onPress={reconnect} /> : null}
+          {/* Before search, so that search and the menu stay where they are when it comes and goes. */}
+          {newInHeader && !layout.isSplit && !selection.selecting && !offersNew ? newButton : null}
           <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={40} icon={searching ? <X size={19} color={palette.ink} strokeWidth={1.8} /> : <Search size={19} color={palette.ink} strokeWidth={1.8} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
           {hasMenu ? <GlassIconButton testID="sessions-menu" label="View and more" size={40} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => setMenuOpen(true)} /> : null}
-          {layout.isSplit ? <GlassIconButton testID="new-session" label="New session" size={40} prominent icon={<Plus size={19} color={palette.accentInk} strokeWidth={2.1} />} onPress={() => router.push("/session/new")} /> : null}
+          {layout.isSplit ? newButton : null}
         </View>
         {bulkEnabled ? <SessionBulkActions selection={selection} count={selectableRows.length} hostName={hostName} /> : null}
         {searching ? (
@@ -1013,17 +1072,73 @@ function SessionsScreen() {
     />
   ) : null;
 
-  const listHeader = showMergedBanner && !selection.selecting ? (
+  // Opening goes to the computer it is on first: a page talks to the one in use.
+  const reach = async (hostId: string | null): Promise<boolean> => {
+    if (!hostId || hostId === app.activeHost?.id) return true;
+    const target = app.hosts.find((candidate) => candidate.id === hostId);
+    return !!target && app.connectHost(target);
+  };
+  const openChat = async (hostId: string, sessionId: string, tabId: string, title: string) => {
+    if (!(await reach(hostId))) return;
+    if (layout.isSplit) setSelectedSession({ sessionId, tabId, hostId, title });
+    else router.push({ pathname: "/session/[sessionId]", params: { sessionId, tabId, hostId, title } });
+  };
+  const openTicket = ({ automationId, orgId }: { automationId: string; orgId: string }) => router.push({ pathname: "/automations/[automationId]", params: { automationId, orgId, source: "organization" } });
+  const openThing = async (thing: DeskThing) => {
+    if (thing.source === "chat") return openChat(thing.hostId, thing.row.session.id, thing.row.tabId, thing.title);
+    if (thing.source === "cloud") return router.push({ pathname: "/cloud/[workspaceId]", params: { workspaceId: thing.workspaceId, orgId: thing.orgId, title: thing.title } });
+    if (thing.source === "ticket") return openTicket(thing);
+    if (thing.source === "bot" && thing.entry.kind !== "item") return openChat(thing.hostId, thing.entry.sessionId, thing.entry.tabId, thing.title);
+    if (!(await reach(thing.hostId))) return;
+    if (thing.source === "run") router.push({ pathname: "/run/[runId]", params: { runId: thing.run.id, sessionId: thing.run.lead.sessionId, hostId: thing.hostId } });
+    else if (thing.entry.kind === "item") router.push({ pathname: "/bot/[botId]", params: { botId: thing.bot.id, item: String(thing.entry.item.number) } });
+  };
+  const readAgain = (hostId: string) => {
+    if (hostId === activeHostId) void app.refreshSessions?.()?.catch?.(() => undefined);
+    else void app.hostPool?.refreshAllSecondaries?.()?.catch?.(() => undefined);
+    desk.again();
+  };
+  const lookAgain = () => {
+    if (state !== "connected" && state !== "held") app.retryConnection();
+    void (isUnified ? refreshUnified() : refreshAll()).catch(() => undefined);
+    if (!isUnified) void catalog?.refresh?.();
+    desk.again();
+  };
+  const deskRowOf = (thing: DeskThing | ReadyThing): ChatRow | null => (thing.hostId === activeHostId && "row" in thing ? thing.row : null);
+  // With nothing on this computer yet the page is about the first session, and says nothing else.
+  const deskShown = deskOn && (isUnified || app.sessions.length > 0 || desk.things.length > 0);
+  const frontDesk = deskShown ? (
+    <FrontDesk
+      // Another computer's queue is another queue: its rows do not say that they are no longer waiting.
+      key={isUnified ? "all" : activeHostId}
+      desk={desk}
+      hereId={isUnified ? null : activeHostId}
+      activeSessionId={layout.isSplit ? selectedSession?.sessionId : null}
+      readyShown={readyShown}
+      onReadyShown={setReadyShown}
+      actionsFor={(thing) => { const row = deskRowOf(thing); return row ? rowActionsFor(row) : []; }}
+      onLongPress={(row, hostId) => (hostId === activeHostId && lifecycle.canMutate ? () => setSheetRow(row) : undefined)}
+      onOpen={(thing) => { void openThing(thing); }}
+      onOpenReady={(thing: ReadyThing) => { if (thing.source === "ticket") openTicket(thing); else void openChat(thing.hostId, thing.row.session.id, thing.row.tabId, thing.row.title); }}
+      onWorking={isUnified ? undefined : () => setLiveStatusFilter("running")}
+      onLookAgain={lookAgain}
+      onLookAtAll={isUnified ? undefined : chooseAll}
+      onAnswered={readAgain}
+    />
+  ) : null;
+
+  const mergedBanner = showMergedBanner && !selection.selecting ? (
     <MergedCleanupBanner
       count={mergedCandidates.length}
       busy={archivingMerged}
       onArchiveAll={() => { void handleArchiveAllMerged(); }}
       onDismiss={() => setBannerDismissed(true)}
     />
-  ) : undefined;
+  ) : null;
+  const listHeader = frontDesk || mergedBanner ? <>{frontDesk}{mergedBanner}</> : undefined;
 
   const masterPane = (
-    <View style={[styles.screen, { backgroundColor: palette.page }]}>
+    <View {...touches} style={[styles.screen, { backgroundColor: palette.page }]}>
       {header}
       {isUnified && unifiedModel ? (
         <UnifiedDashboardView
@@ -1041,6 +1156,7 @@ function SessionsScreen() {
           }
           canTransfer={canTransfer}
           query={query}
+          intro={frontDesk}
           contentPaddingTop={headerHeight + 4}
           contentPaddingBottom={bar + 84}
           scrollIndicatorTop={headerHeight}
@@ -1056,7 +1172,7 @@ function SessionsScreen() {
         />
       ) : (
         <SectionList
-          sections={visibleSections}
+          sections={shownSections}
           keyExtractor={(item) => item.key}
           contentInsetAdjustmentBehavior="never"
           keyboardShouldPersistTaps="handled"
@@ -1186,11 +1302,11 @@ function SessionsScreen() {
                 />
               )
           }
-          ListEmptyComponent={empty}
+          ListEmptyComponent={frontDesk ? undefined : empty}
         />
       )}
 
-      {!layout.isSplit && !selection.selecting && !offersNew ? (
+      {!newInHeader && !layout.isSplit && !selection.selecting && !offersNew ? (
         <View pointerEvents="box-none" style={[styles.newWrap, { bottom: bar + (undoToast ? 76 : 14) }]}>
           <GlassIconButton testID="new-session" label="New session" size={56} prominent icon={<Plus size={26} color={palette.accentInk} strokeWidth={2} />} onPress={() => router.push("/session/new")} />
         </View>

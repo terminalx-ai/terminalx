@@ -9,7 +9,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: () => null }));
-vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: mocks.automations, runs: mocks.runs }), loadAutomationRuns: mocks.loadRuns }));
+vi.mock("@/lib/automations", () => ({ getAutomationStore: () => ({ automations: [], runs: {}, loaded: true }), subscribeAutomationStore: () => () => {}, useAutomationStore: () => ({ automations: mocks.automations, runs: mocks.runs }), loadAutomationRuns: mocks.loadRuns }));
 
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 const { ProjectRail } = await import("./ProjectRail");

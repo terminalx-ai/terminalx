@@ -16,6 +16,7 @@ import {
   groupMessagesByThread,
   markSwarmBoardRead,
   parseDoneMarker,
+  reportIn,
   tokenizeMessageContent,
   type SwarmBoardState,
 } from "./swarmBoard";
@@ -153,6 +154,20 @@ describe("swarmBoard (PRO-616)", () => {
     ["```\n[done] example\n```", false],
   ])("takes %j as a report of finished work: %s", (text, report) => {
     expect(parseDoneMarker(text)).toBe(report);
+    // The two others are read by the same rule.
+    for (const word of ["done", "blocked", "failed"]) {
+      expect(reportIn(text.replaceAll("[done]", `[${word}]`)), word).toBe(report ? word : null);
+    }
+  });
+
+  // The texts are those of `a_log_with_failed_tests_in_it_is_not_a_worker_that_gave_up` in swarm_board.rs.
+  it.each([
+    ["@coordinator The run as it stands:\n[FAILED] checkout.spec.ts\n[PASSED] cart.spec.ts\nLooking into it.", null],
+    ["[FAILED] The library has no such call.", "failed"],
+    ["What I tried.\n[failed] @coordinator It has no such call.", "failed"],
+    ["It has no such call. [FAILED]", "failed"],
+  ])("tells a log with failed tests in it from a worker that gave up: %j", (text, report) => {
+    expect(reportIn(text)).toBe(report);
   });
 
   it("computes live status counts and unread counts (overall and per-worker)", () => {

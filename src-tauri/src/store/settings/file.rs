@@ -504,12 +504,21 @@ fn status_at(path: &Path, state: &FileState) -> Status {
     }
 }
 
+fn load_arc_at(path: &Path) -> Arc<Settings> {
+    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let state = files.entry(path.to_path_buf()).or_default();
+    refresh_if_changed(path, state);
+    Arc::clone(&state.good)
+}
+
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub(crate) fn load_arc_in(root: &Path) -> Arc<Settings> {
+    load_arc_at(&root.join("settings.json"))
+}
+
 pub(crate) fn load_arc() -> Arc<Settings> {
     let Ok(path) = super::file_path() else { return Arc::new(Settings::default()) };
-    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
-    let state = files.entry(path.clone()).or_default();
-    refresh_if_changed(&path, state);
-    Arc::clone(&state.good)
+    load_arc_at(&path)
 }
 
 pub(super) fn load() -> Settings {
@@ -1515,6 +1524,7 @@ mod tests {
 
     #[test]
     fn reset_removes_one_key_so_it_inherits_its_default_and_keeps_everything_else() {
+        let _home = crate::store::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         assert!(!reset(&path, "agents.idleStopMinutes").unwrap().exists, "nothing to reset is no file");
@@ -1547,6 +1557,7 @@ mod tests {
 
     #[test]
     fn reset_and_every_save_refuse_while_the_file_has_an_error() {
+        let _home = crate::store::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let invalid = "{\n  \"agents\": {\n    \"idleStopMinutes\": 1\n  }\n}";
@@ -1601,6 +1612,7 @@ mod tests {
 
     #[test]
     fn onboarding_status_preference_persists_validates_and_resets() {
+        let _home = crate::store::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
 

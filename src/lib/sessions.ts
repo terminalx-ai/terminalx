@@ -14,7 +14,6 @@ import { botChats } from "@/lib/botChats";
 import { cloudKeyOrgId, mayStartCloudSessions } from "@/lib/multiOrg";
 import { dismissErrorKey, runTerminalOpen, showError } from "@/lib/errorToasts";
 import { moveAttachments, takeAttachments } from "@/lib/attachmentHandover";
-import { clearSessionDraftSnapshot, clearSessionStashes } from "@/lib/composerDrafts";
 import { activateLatestTerminal, closeSessionShells, dropSessionTerminals, dropTabTerminals, setArchivedTerminalSessions, setSelectedAgent } from "@/lib/terminal";
 import { buildPaletteIndex, type PaletteIndex } from "@/lib/commandPalette";
 import { bootTabLayouts, getTabState } from "@/lib/tabLayouts";
@@ -22,6 +21,7 @@ import { isCompactWindow } from "@/lib/appWindow";
 import { listenForChatWindowDrafts } from "@/lib/chatWindowHandoff";
 import { scheduleIdle } from "@/lib/idle";
 import { clearDrafts, getDraft, setDraft } from "@/lib/drafts";
+import { forgetComposerDrafts } from "@/lib/composerDrafts";
 import {
   isOptimisticSessionId,
   registerOptimisticSessionHost,
@@ -188,12 +188,130 @@ interface OptimisticOrigin {
   newSessionSectionId: string | null;
 }
 const optimisticOrigins = new Map<string, OptimisticOrigin>();
-function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean }) {
+const EMPTY_STRINGS: string[] = [];
+/** Cached index of `state.sessions` by session id so single-session upserts/patches are O(1). */
+let sessionIndexById = new Map<string, number>();
+/** Cached archived session ids so structural updates that do not toggle `archived` skip rescanning all sessions. */
+const archivedSessionIds = new Set<string>();
+/** Cached workspace paths per project so `upsertSession` checks workspace staleness in O(1). */
+const workspacePathsByProject = new Map<string, Set<string>>();
+
+function rebuildSessionIndexes(sessions: readonly SessionEntry[]) {
+  sessionIndexById = new Map();
+  archivedSessionIds.clear();
+  for (let i = 0; i < sessions.length; i++) {
+    const session = sessions[i];
+    sessionIndexById.set(session.id, i);
+    if (session.archived) archivedSessionIds.add(session.id);
+  }
+}
+
+function findSessionIndex(sessions: readonly SessionEntry[], id: string): number {
+  const cached = sessionIndexById.get(id);
+  if (cached !== undefined && sessions[cached]?.id === id) return cached;
+  return sessions.findIndex((x) => x.id === id);
+}
+
+function syncWorkspacePathIndex(
+  nextWorkspaces: Record<string, Workspace[]>,
+  prevWorkspaces: Record<string, Workspace[]>,
+) {
+  for (const key of workspacePathsByProject.keys()) {
+    if (!(key in nextWorkspaces)) workspacePathsByProject.delete(key);
+  }
+  for (const key of Object.keys(nextWorkspaces)) {
+    const list = nextWorkspaces[key];
+    if (list !== prevWorkspaces[key] || !workspacePathsByProject.has(key)) {
+      const set = new Set<string>();
+      for (let i = 0; i < list.length; i++) set.add(list[i].path);
+      workspacePathsByProject.set(key, set);
+    }
+  }
+}
+
+function isKnownWorkspacePath(projectPath: string, cwd: string): boolean {
+  const cached = workspacePathsByProject.get(projectPath);
+  if (cached) return cached.has(cwd);
+  const known = state.workspaces[projectPath];
+  if (!known?.length) return false;
+  for (let i = 0; i < known.length; i++) {
+    if (known[i].path === cwd) return true;
+  }
+  return false;
+}
+
+function diffSessionTabs(
+  prevTabs: readonly TabEntry[],
+  nextTabs: readonly TabEntry[],
+): { closed: string[]; tabIdsUnchanged: boolean; tabStatusChanged: boolean } {
+  const prevLen = prevTabs.length;
+  const nextLen = nextTabs.length;
+  let sameOrderIds = prevLen === nextLen;
+  let tabStatusChanged = prevLen !== nextLen;
+  if (sameOrderIds) {
+    for (let i = 0; i < prevLen; i++) {
+      if (prevTabs[i].id !== nextTabs[i].id) {
+        sameOrderIds = false;
+        break;
+      }
+      if (prevTabs[i].status !== nextTabs[i].status) tabStatusChanged = true;
+    }
+    if (sameOrderIds) {
+      return { closed: EMPTY_STRINGS, tabIdsUnchanged: true, tabStatusChanged };
+    }
+  }
+  if (!tabStatusChanged) {
+    for (let i = 0; i < prevLen; i++) {
+      if (nextTabs[i]?.status !== prevTabs[i].status) {
+        tabStatusChanged = true;
+        break;
+      }
+    }
+  }
+  const closed: string[] = [];
+  if (prevLen > 0) {
+    if (nextLen === 0) {
+      for (let i = 0; i < prevLen; i++) closed.push(prevTabs[i].id);
+    } else if (nextLen <= 6) {
+      for (let i = 0; i < prevLen; i++) {
+        const id = prevTabs[i].id;
+        let kept = false;
+        for (let j = 0; j < nextLen; j++) {
+          if (nextTabs[j].id === id) {
+            kept = true;
+            break;
+          }
+        }
+        if (!kept) closed.push(id);
+      }
+    } else {
+      const nextIds = new Set<string>();
+      for (let j = 0; j < nextLen; j++) nextIds.add(nextTabs[j].id);
+      for (let i = 0; i < prevLen; i++) {
+        if (!nextIds.has(prevTabs[i].id)) closed.push(prevTabs[i].id);
+      }
+    }
+  }
+  return { closed, tabIdsUnchanged: false, tabStatusChanged };
+}
+
+interface SessionSetDelta {
+  removedTabs: string[];
+  archivedChanged: boolean;
+  selectedAffected: boolean;
+  closedWorkspaceAffected: boolean;
+  /** Present when indices of untouched sessions did not shift (single/batch upsert or patch). */
+  indexUpdates?: Array<{ id: string; index: number; archived: boolean }>;
+}
+
+function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean; delta?: SessionSetDelta }) {
   const membershipUnchanged = options?.membershipUnchanged === true;
+  const delta = options?.delta;
   // Preserve pending optimistic sessions across background `listSessions` refreshes.
   let sessionsPatch = patch.sessions;
-  if (sessionsPatch && !membershipUnchanged && optimisticOrigins.size > 0) {
-    const incomingIds = new Set(sessionsPatch.map((session) => session.id));
+  if (sessionsPatch && !membershipUnchanged && !delta && optimisticOrigins.size > 0) {
+    const incomingIds = new Set<string>();
+    for (let i = 0; i < sessionsPatch.length; i++) incomingIds.add(sessionsPatch[i].id);
     const missingOptimistic = state.sessions.filter(
       (session) => optimisticOrigins.has(session.id) && !incomingIds.has(session.id),
     );
@@ -204,17 +322,31 @@ function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean })
   const next = { ...state, ...patch, ...(sessionsPatch ? { sessions: sessionsPatch } : {}) };
   // Background deletion/archival must not replace another destination or an explicit draft.
   if (sessionsPatch && !membershipUnchanged && !("selectedSessionId" in patch)) {
-    const previous = state.sessions.find((session) => session.id === state.selectedSessionId);
-    if (previous) {
-      const selected = sessionsPatch.find((session) => session.id === previous.id);
-      if (!selected || (!previous.archived && selected.archived)) {
+    if (delta) {
+      if (delta.selectedAffected) {
         next.selectedSessionId = null;
         next.view = "welcome";
+      }
+    } else if (state.selectedSessionId) {
+      const prevIdx = findSessionIndex(state.sessions, state.selectedSessionId);
+      const previous = prevIdx >= 0 ? state.sessions[prevIdx] : undefined;
+      if (previous) {
+        const selected = sessionsPatch.find((session) => session.id === previous.id);
+        if (!selected || (!previous.archived && selected.archived)) {
+          next.selectedSessionId = null;
+          next.view = "welcome";
+        }
       }
     }
   }
   if ((patch.view && patch.view !== "welcome") || patch.selectedSessionId || patch.selectedCloudWorkspace) next.closedWorkspaceSessionId = null;
-  if (sessionsPatch && !membershipUnchanged && next.closedWorkspaceSessionId && !sessionsPatch.some((session) => session.id === next.closedWorkspaceSessionId && !session.archived && !session.worktreeRemoved)) next.closedWorkspaceSessionId = null;
+  if (sessionsPatch && !membershipUnchanged && next.closedWorkspaceSessionId) {
+    if (delta) {
+      if (delta.closedWorkspaceAffected) next.closedWorkspaceSessionId = null;
+    } else if (!sessionsPatch.some((session) => session.id === next.closedWorkspaceSessionId && !session.archived && !session.worktreeRemoved)) {
+      next.closedWorkspaceSessionId = null;
+    }
+  }
   // Clear the draft destination when navigating away, not in React cleanup
   // (Strict Mode also runs cleanup when a workspace first mounts).
   if ((patch.view && patch.view !== "new") || patch.selectedSessionId) next.newSessionPreset = null;
@@ -236,19 +368,48 @@ function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean })
   if ("selectedProject" in patch && !("selectedCloudProject" in patch)) next.selectedCloudProject = null;
   // Selecting a session or another view leaves the cloud workspace.
   if (!("selectedCloudWorkspace" in patch) && ("selectedSessionId" in patch || "view" in patch)) next.selectedCloudWorkspace = null;
-  const activeTabs = patch.sessions && !membershipUnchanged
-    ? new Set(next.sessions.flatMap((session) => session.tabs.map((tab) => tab.id)))
-    : null;
-  const removedTabs = activeTabs ? state.sessions.flatMap((session) =>
-    session.tabs.filter((tab) => !activeTabs.has(tab.id)).map((tab) => tab.id),
-  ) : [];
+  let removedTabs: string[] = EMPTY_STRINGS;
+  if (patch.sessions && !membershipUnchanged) {
+    if (delta) {
+      removedTabs = delta.removedTabs;
+    } else {
+      const activeTabs = new Set<string>();
+      for (let i = 0; i < next.sessions.length; i++) {
+        const tabs = next.sessions[i].tabs;
+        for (let j = 0; j < tabs.length; j++) activeTabs.add(tabs[j].id);
+      }
+      const removed: string[] = [];
+      for (let i = 0; i < state.sessions.length; i++) {
+        const tabs = state.sessions[i].tabs;
+        for (let j = 0; j < tabs.length; j++) {
+          const tabId = tabs[j].id;
+          if (!activeTabs.has(tabId)) removed.push(tabId);
+        }
+      }
+      removedTabs = removed;
+    }
+  }
+  const prevWorkspaces = state.workspaces;
   const shownChanged = next.selectedSessionId !== state.selectedSessionId;
   state = next;
+  if (patch.workspaces) syncWorkspacePathIndex(next.workspaces, prevWorkspaces);
+  if (patch.sessions && !membershipUnchanged) {
+    if (delta?.indexUpdates) {
+      for (let i = 0; i < delta.indexUpdates.length; i++) {
+        const u = delta.indexUpdates[i];
+        sessionIndexById.set(u.id, u.index);
+        if (u.archived) archivedSessionIds.add(u.id);
+        else archivedSessionIds.delete(u.id);
+      }
+    } else {
+      rebuildSessionIndexes(next.sessions);
+    }
+  }
   if (shownChanged) reportShownSession(next.selectedSessionId);
   if (removedTabs.length) forgetClosedTabViews(removedTabs);
   if (patch.sessions) {
-    if (!membershipUnchanged) {
-      setArchivedTerminalSessions(patch.sessions.filter((session) => session.archived).map((session) => session.id));
+    if (!membershipUnchanged && (!delta || delta.archivedChanged)) {
+      setArchivedTerminalSessions([...archivedSessionIds]);
     }
     syncSessionActivity(next.sessions);
   }
@@ -456,26 +617,49 @@ function keepActiveOffSwarmWorkers(next: SessionEntry, prev: SessionEntry | unde
 
 export function upsertSession(s: SessionEntry) {
   if (s.worktreeRemoved) dropEditors((e) => e.sessionId === s.id && isReviewEditor(e));
-  const i = state.sessions.findIndex((x) => x.id === s.id);
+  const i = findSessionIndex(state.sessions, s.id);
   const prev = i >= 0 ? state.sessions[i] : undefined;
   s = keepMessageTime(s, prev);
   s = keepActiveOffSwarmWorkers(s, prev);
   // Its checkout was just removed: a shell left running there has no directory.
-  if (s.worktreeRemoved && i >= 0 && !state.sessions[i].worktreeRemoved) void closeSessionShells(s.id);
-  const sessions = i >= 0 ? state.sessions.map((x) => (x.id === s.id ? s : x)) : [...state.sessions, s];
-  const closed = i >= 0 ? state.sessions[i].tabs.filter((tab) => !s.tabs.some((kept) => kept.id === tab.id)).map((tab) => tab.id) : [];
-  const tabStatusChanged =
-    prev != null &&
-    (prev.tabs.length !== s.tabs.length ||
-      prev.tabs.some((tab, idx) => s.tabs[idx]?.status !== tab.status));
+  if (s.worktreeRemoved && prev && !prev.worktreeRemoved) void closeSessionShells(s.id);
+  const sessions = state.sessions.slice();
+  const targetIndex = i >= 0 ? i : sessions.length;
+  sessions[targetIndex] = s;
+  const { closed, tabIdsUnchanged, tabStatusChanged } = prev
+    ? diffSessionTabs(prev.tabs, s.tabs)
+    : { closed: EMPTY_STRINGS, tabIdsUnchanged: false, tabStatusChanged: false };
+  const archivedChanged = prev ? Boolean(prev.archived) !== Boolean(s.archived) : Boolean(s.archived);
   const membershipUnchanged =
     prev != null &&
     closed.length === 0 &&
-    prev.archived === s.archived &&
+    !archivedChanged &&
     prev.worktreeRemoved === s.worktreeRemoved &&
-    prev.tabs.length === s.tabs.length &&
-    prev.tabs.every((tab, idx) => s.tabs[idx]?.id === tab.id);
-  set({ sessions }, membershipUnchanged ? { membershipUnchanged: true } : undefined);
+    tabIdsUnchanged;
+  if (membershipUnchanged) {
+    set({ sessions }, { membershipUnchanged: true });
+  } else {
+    const selectedAffected =
+      prev != null &&
+      state.selectedSessionId === s.id &&
+      !prev.archived &&
+      Boolean(s.archived);
+    const closedWorkspaceAffected =
+      state.closedWorkspaceSessionId === s.id &&
+      (Boolean(s.archived) || Boolean(s.worktreeRemoved));
+    set(
+      { sessions },
+      {
+        delta: {
+          removedTabs: closed,
+          archivedChanged,
+          selectedAffected,
+          closedWorkspaceAffected,
+          indexUpdates: [{ id: s.id, index: targetIndex, archived: Boolean(s.archived) }],
+        },
+      },
+    );
+  }
   if (tabStatusChanged) syncSessionTabStatus(s.id, s.tabs);
   // After the list changed, so no view of a closed tab is left to ask for its terminal again.
   if (closed.length) queueMicrotask(() => dropTabTerminals(closed));
@@ -484,8 +668,7 @@ export function upsertSession(s: SessionEntry) {
   // A session that just cut its own worktree is ahead of the cached workspace
   // list, and the sidebar files an unknown cwd under "missing". Every creation
   // path lands here, so the catch-up belongs here rather than in each caller.
-  const known = state.workspaces[s.projectPath] ?? [];
-  const stale = !s.worktreeRemoved && !known.some((w) => w.path === s.cwd);
+  const stale = !s.worktreeRemoved && !isKnownWorkspacePath(s.projectPath, s.cwd);
   if (stale && !state.workspacesLoading[s.projectPath]) void refreshWorkspaces(s.projectPath);
   // A chat that followed its agent into a repo the app had not seen: the
   // backend registered it as a project, so the list catches up.
@@ -493,6 +676,123 @@ export function upsertSession(s: SessionEntry) {
   if (linked && !state.projects.some((project) => project.path === linked)) {
     void api.listProjects().then((projects) => set({ projects: projects.projects })).catch(() => {});
     if (!state.workspacesLoading[linked]) void refreshWorkspaces(linked);
+  }
+}
+
+/**
+ * Apply a batch of session updates in a single store commit so bulk operations
+ * (archive, workspace rename/remove/restore, branch rename) notify listeners
+ * and synchronize downstream indices once instead of once per session.
+ */
+export function upsertSessions(incoming: readonly SessionEntry[]) {
+  if (incoming.length === 0) return;
+  if (incoming.length === 1) {
+    upsertSession(incoming[0]);
+    return;
+  }
+  const sessions = state.sessions.slice();
+  const batchIndices = new Map<string, number>();
+  const indexUpdates = new Map<string, { id: string; index: number; archived: boolean }>();
+  const closedTabs: string[] = [];
+  const tabStatusChangedSessions = new Map<string, SessionEntry>();
+  const worktreeRemovedEditorIds = new Set<string>();
+  const newlyRemovedWorktreeIds: string[] = [];
+  const staleProjects = new Set<string>();
+  const linkedProjects = new Set<string>();
+  let archivedChanged = false;
+  let allMembershipUnchanged = true;
+  let selectedAffected = false;
+  let closedWorkspaceAffected = false;
+
+  for (let k = 0; k < incoming.length; k++) {
+    let s = incoming[k];
+    if (s.worktreeRemoved) worktreeRemovedEditorIds.add(s.id);
+    const prevIdx = batchIndices.get(s.id) ?? findSessionIndex(sessions, s.id);
+    const prev = prevIdx >= 0 ? sessions[prevIdx] : undefined;
+    s = keepMessageTime(s, prev);
+    s = keepActiveOffSwarmWorkers(s, prev);
+    if (s.worktreeRemoved && prev && !prev.worktreeRemoved) newlyRemovedWorktreeIds.push(s.id);
+    const targetIndex = prevIdx >= 0 ? prevIdx : sessions.length;
+    sessions[targetIndex] = s;
+    batchIndices.set(s.id, targetIndex);
+
+    const { closed, tabIdsUnchanged, tabStatusChanged } = prev
+      ? diffSessionTabs(prev.tabs, s.tabs)
+      : { closed: EMPTY_STRINGS, tabIdsUnchanged: false, tabStatusChanged: false };
+    for (let c = 0; c < closed.length; c++) closedTabs.push(closed[c]);
+    if (tabStatusChanged) tabStatusChangedSessions.set(s.id, s);
+
+    const itemArchivedChanged = prev ? Boolean(prev.archived) !== Boolean(s.archived) : Boolean(s.archived);
+    if (itemArchivedChanged) archivedChanged = true;
+    const itemUnchanged =
+      prev != null &&
+      closed.length === 0 &&
+      !itemArchivedChanged &&
+      prev.worktreeRemoved === s.worktreeRemoved &&
+      tabIdsUnchanged;
+    if (!itemUnchanged) {
+      allMembershipUnchanged = false;
+      indexUpdates.set(s.id, { id: s.id, index: targetIndex, archived: Boolean(s.archived) });
+    }
+    if (state.selectedSessionId === s.id && prev != null && !prev.archived && Boolean(s.archived)) {
+      selectedAffected = true;
+    }
+    if (state.closedWorkspaceSessionId === s.id) {
+      closedWorkspaceAffected = Boolean(s.archived) || Boolean(s.worktreeRemoved);
+    }
+
+    if (s.kind !== "quick") {
+      if (!s.worktreeRemoved && !isKnownWorkspacePath(s.projectPath, s.cwd)) {
+        staleProjects.add(s.projectPath);
+      }
+      const linked = s.link?.path;
+      if (linked) linkedProjects.add(linked);
+    }
+  }
+
+  if (worktreeRemovedEditorIds.size > 0) {
+    dropEditors((e) => worktreeRemovedEditorIds.has(e.sessionId) && isReviewEditor(e));
+  }
+  for (let i = 0; i < newlyRemovedWorktreeIds.length; i++) {
+    void closeSessionShells(newlyRemovedWorktreeIds[i]);
+  }
+
+  if (allMembershipUnchanged) {
+    set({ sessions }, { membershipUnchanged: true });
+  } else {
+    set(
+      { sessions },
+      {
+        delta: {
+          removedTabs: closedTabs,
+          archivedChanged,
+          selectedAffected,
+          closedWorkspaceAffected,
+          indexUpdates: [...indexUpdates.values()],
+        },
+      },
+    );
+  }
+
+  for (const session of tabStatusChangedSessions.values()) {
+    syncSessionTabStatus(session.id, session.tabs);
+  }
+  if (closedTabs.length) queueMicrotask(() => dropTabTerminals(closedTabs));
+
+  for (const projectPath of staleProjects) {
+    if (!state.workspacesLoading[projectPath]) void refreshWorkspaces(projectPath);
+  }
+  if (linkedProjects.size > 0) {
+    let refreshProjectsList = false;
+    for (const linked of linkedProjects) {
+      if (!state.projects.some((project) => project.path === linked)) {
+        refreshProjectsList = true;
+        if (!state.workspacesLoading[linked]) void refreshWorkspaces(linked);
+      }
+    }
+    if (refreshProjectsList) {
+      void api.listProjects().then((projects) => set({ projects: projects.projects })).catch(() => {});
+    }
   }
 }
 
@@ -627,40 +927,90 @@ registerOptimisticSessionHost({
 /** Forget sessions the backend has deleted, dropping the selection if it was one of them. */
 export function removeSessions(ids: string[]) {
   for (const id of ids) optimisticOrigins.delete(id);
-  dropEditors((e) => ids.includes(e.sessionId));
-  dropSessionTerminals(ids);
   const gone = new Set(ids);
   // Its tabs do not come back, the closed ones neither: what was set aside in them has nowhere to be restored to.
   const tabs = [
     ...state.sessions.filter((s) => gone.has(s.id)).flatMap((s) => s.tabs.map((tab) => tab.id)),
     ...getTabState().closed.filter((closed) => gone.has(closed.sessionId)).map((closed) => closed.tab.id),
   ];
-  for (const id of tabs) {
-    clearSessionStashes(id);
-    clearSessionDraftSnapshot(id);
-  }
+  dropEditors((e) => gone.has(e.sessionId));
+  dropSessionTerminals(ids);
+  forgetComposerDrafts(tabs);
   const selectedGone = !!state.selectedSessionId && gone.has(state.selectedSessionId);
-  if (!selectedGone && !state.sessions.some((s) => gone.has(s.id))) return;
-  set({
-    sessions: state.sessions.filter((s) => !gone.has(s.id)),
-    ...(selectedGone ? { selectedSessionId: null, view: "welcome" as const } : {}),
-  });
+  const remaining: SessionEntry[] = [];
+  const removedTabs: string[] = [];
+  let removedAny = false;
+  let archivedChanged = false;
+  let closedWorkspaceAffected = false;
+  for (let i = 0; i < state.sessions.length; i++) {
+    const session = state.sessions[i];
+    if (gone.has(session.id)) {
+      removedAny = true;
+      if (session.archived) archivedChanged = true;
+      if (state.closedWorkspaceSessionId === session.id) closedWorkspaceAffected = true;
+      for (let j = 0; j < session.tabs.length; j++) removedTabs.push(session.tabs[j].id);
+    } else {
+      remaining.push(session);
+    }
+  }
+  if (!selectedGone && !removedAny) return;
+  set(
+    {
+      sessions: remaining,
+      ...(selectedGone ? { selectedSessionId: null, view: "welcome" as const } : {}),
+    },
+    {
+      delta: {
+        removedTabs,
+        archivedChanged,
+        selectedAffected: selectedGone,
+        closedWorkspaceAffected,
+      },
+    },
+  );
 }
 
 export function patchSession(id: string, patch: Partial<SessionEntry>) {
+  const index = findSessionIndex(state.sessions, id);
+  if (index < 0) return;
+  const prev = state.sessions[index];
+  const updated = { ...prev, ...patch };
+  const nextSessions = state.sessions.slice();
+  nextSessions[index] = updated;
+  const idChanged = "id" in patch && updated.id !== prev.id;
+  if (idChanged) {
+    set({ sessions: nextSessions });
+    return;
+  }
+  const { closed, tabIdsUnchanged } = "tabs" in patch
+    ? diffSessionTabs(prev.tabs, updated.tabs)
+    : { closed: EMPTY_STRINGS, tabIdsUnchanged: true };
+  const archivedChanged = "archived" in patch && Boolean(prev.archived) !== Boolean(updated.archived);
   const membershipUnchanged =
-    !("id" in patch) &&
-    !("tabs" in patch) &&
-    !("archived" in patch) &&
-    !("worktreeRemoved" in patch);
+    closed.length === 0 &&
+    !archivedChanged &&
+    prev.worktreeRemoved === updated.worktreeRemoved &&
+    tabIdsUnchanged;
+  if (membershipUnchanged) {
+    set({ sessions: nextSessions }, { membershipUnchanged: true });
+    return;
+  }
   set(
-    { sessions: state.sessions.map((s) => (s.id === id ? { ...s, ...patch } : s)) },
-    membershipUnchanged ? { membershipUnchanged: true } : undefined,
+    { sessions: nextSessions },
+    {
+      delta: {
+        removedTabs: closed,
+        archivedChanged,
+        selectedAffected: state.selectedSessionId === id && !prev.archived && Boolean(updated.archived),
+        closedWorkspaceAffected: state.closedWorkspaceSessionId === id && (Boolean(updated.archived) || Boolean(updated.worktreeRemoved)),
+        indexUpdates: [{ id, index, archived: Boolean(updated.archived) }],
+      },
+    },
   );
 }
 
 export function patchTab(sessionId: string, tabId: string, patch: Partial<TabEntry>) {
-  const sessionIndex = state.sessions.findIndex((s) => s.id === sessionId);
+  const sessionIndex = findSessionIndex(state.sessions, sessionId);
   if (sessionIndex < 0) return;
   const session = state.sessions[sessionIndex];
   const tabIndex = session.tabs.findIndex((t) => t.id === tabId);
@@ -1075,7 +1425,7 @@ export async function renameWorkspace(projectPath: string, path: string, name: s
   if (state.newSessionPreset?.projectPath === projectPath && state.newSessionPreset.cwd === path) {
     set({ newSessionPreset: { projectPath, cwd: renamed.path } });
   }
-  for (const session of renamed.sessions) upsertSession(session);
+  upsertSessions(renamed.sessions);
   await readWorkspacesNow(projectPath);
   return renamed;
 }
@@ -1126,7 +1476,7 @@ export async function removeWorkspace(projectPath: string, path: string, options
     patch.workspaces = { ...state.workspaces, [projectPath]: current.filter((w) => w.path !== path) };
   }
   if (Object.keys(patch).length > 0) set(patch);
-  if (options.keepSessions) for (const session of report.sessions) upsertSession(session);
+  if (options.keepSessions) upsertSessions(report.sessions);
   else removeSessions(report.sessions.map((s) => s.id));
   // Reconcile the full workspace list without blocking the caller or UI.
   void readWorkspacesNow(projectPath);
@@ -1137,7 +1487,7 @@ export async function removeWorkspace(projectPath: string, path: string, options
 /** Restore a removed workspace: on its branch, a new branch (`newBranch`), or detached at its recorded commit. */
 export async function restoreWorkspace(sessionId: string, expected: WorkspaceRestorePreview, newBranch: string | null, detached = false) {
   const restored = await api.restoreWorkspace(sessionId, expected, newBranch, detached);
-  for (const session of restored) upsertSession(session);
+  upsertSessions(restored);
   await readWorkspacesNow(expected.projectPath);
   selectSession(sessionId);
 }
@@ -1215,7 +1565,7 @@ export async function archiveSession(id: string, archived: boolean) {
  */
 export async function archiveSessions(ids: string[], archived: boolean) {
   if (!ids.length) return;
-  for (const session of await api.setSessionsArchived(ids, archived)) upsertSession(session);
+  upsertSessions(await api.setSessionsArchived(ids, archived));
 }
 
 /** The local session this window last said it shows. */
@@ -1302,10 +1652,36 @@ export async function setSessionUnread(ids: string[], unread: boolean) {
   if (!changed.size) return;
   // Update once even without a live subscription, preserving newer message times
   // and the reader's active tab just as a normal refresh would.
-  set({ sessions: state.sessions.map((old) => {
-    const next = changed.get(old.id);
-    return next ? keepActiveOffSwarmWorkers(keepMessageTime(next, old), old) : old;
-  }) });
+  const nextSessions = state.sessions.slice();
+  const closedTabs: string[] = [];
+  const indexUpdates: Array<{ id: string; index: number; archived: boolean }> = [];
+  let archivedChanged = false;
+  let allMembershipUnchanged = true;
+  let selectedAffected = false;
+  let closedWorkspaceAffected = false;
+  for (let i = 0; i < nextSessions.length; i++) {
+    const old = nextSessions[i];
+    const incoming = changed.get(old.id);
+    if (!incoming) continue;
+    const next = keepActiveOffSwarmWorkers(keepMessageTime(incoming, old), old);
+    nextSessions[i] = next;
+    const { closed, tabIdsUnchanged } = diffSessionTabs(old.tabs, next.tabs);
+    for (let c = 0; c < closed.length; c++) closedTabs.push(closed[c]);
+    const itemArchivedChanged = Boolean(old.archived) !== Boolean(next.archived);
+    if (itemArchivedChanged) archivedChanged = true;
+    if (closed.length > 0 || itemArchivedChanged || old.worktreeRemoved !== next.worktreeRemoved || !tabIdsUnchanged) {
+      allMembershipUnchanged = false;
+      indexUpdates.push({ id: next.id, index: i, archived: Boolean(next.archived) });
+    }
+    if (state.selectedSessionId === next.id && !old.archived && Boolean(next.archived)) selectedAffected = true;
+    if (state.closedWorkspaceSessionId === next.id && (Boolean(next.archived) || Boolean(next.worktreeRemoved))) closedWorkspaceAffected = true;
+  }
+  set(
+    { sessions: nextSessions },
+    allMembershipUnchanged
+      ? { membershipUnchanged: true }
+      : { delta: { removedTabs: closedTabs, archivedChanged, selectedAffected, closedWorkspaceAffected, indexUpdates } },
+  );
 }
 
 /**
@@ -1333,7 +1709,7 @@ export async function renameConversation(session: SessionEntry, title: string) {
 /** Rename a branch in git where it is checked out; its sessions and its label go with it. */
 export async function renameBranch(projectPath: string, from: string, to: string) {
   const renamed = await api.renameBranch(projectPath, from, to);
-  for (const session of renamed.sessions) upsertSession(session);
+  upsertSessions(renamed.sessions);
   set({ projects: state.projects.map((x) => (x.path === projectPath ? renamed.project : x)) });
   await readWorkspacesNow(projectPath);
   return renamed.branch;

@@ -20,6 +20,7 @@ import { onPrLinksChanged, unlinkPr } from "@/lib/prLinks";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { mergePullRequest, mergeReadiness } from "@/lib/prMerge";
 import { getMergedCleanup, holdMergedWorkspace, LOCAL_HOST, mergedCleanupOn, requestMergedSweep, useMergedCleanup } from "@/lib/mergedCleanup";
 import { noteMerge } from "@/lib/mergeMethods";
 import { useSessionStore } from "@/lib/sessions";
@@ -28,14 +29,14 @@ import { openWorkspaceDelete } from "@/lib/dialogs";
 import { canDeleteMergedWorkspace, offersWorkspaceDelete, type RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { Landed, WorkspaceDisposition, WorkStatus } from "@/types/session";
 import { isRemotePath, parseCloudWorkspaceKey } from "@/types/target";
-import { VERIFY_PR_CAPABILITY } from "@/lib/verifyPr";
+import { VERIFY_PR_CAPABILITY, parseGithubPrTarget } from "@/lib/verifyPr";
 import { hasUnifiedCapability } from "@/lib/unifiedWorkspace";
 import { Deployments, PrChecks, webUrl } from "./PrChecks";
-import { actionsRuns, checkCounts, isFailingCheck, runSignature, withPendingChecks, type PendingCheckRun } from "@/lib/checks";
+import { actionsRuns, isFailingCheck, runSignature, withPendingChecks, type PendingCheckRun } from "@/lib/checks";
 import type { PrCheck } from "@/lib/api";
 import { NextLine } from "./NextStep";
 import { PrConversation, useDocumentVisible } from "./PrConversation";
-import { MergeButton, type MergeChoices, type MergeStackOffer } from "./MergeDialog";
+import { afterMerge, MergeButton, type MergeChoices, type MergeStackOffer } from "./MergeDialog";
 import { MergedWorkspaceStep } from "./MergedWorkspaceStep";
 import { ReviewThreads } from "./ReviewThreads";
 import { noteSessionPrs } from "@/lib/reviewThreads";
@@ -49,64 +50,13 @@ import { showPanelTab } from "@/lib/panelTab";
 import { buildSyncStackPrompt, requestStackChangesScope } from "@/lib/stackScope";
 import { withActionPrompt } from "@/lib/sharedSetups";
 import { PrStackCard } from "./PrStackCard";
-import { VerifyPrCard, parseGithubPrTarget } from "./VerifyPrCard";
+import { VerifyPrCard } from "./VerifyPrCard";
 import { useAgentTab } from "./useAgentTab";
 
 type WorkspaceCleanup = {
   projectPath: string;
   onDelete: () => void;
 };
-
-/**
- * What "Archive this session after merge" asks of this session's workspace once the merge is through: where clean-up
- * archives merged sessions, unticking it keeps this one; where it does not, ticking it opens the archive dialog. Only
- * the session's own pull request offers the choice: merging a linked one says nothing about this workspace.
- */
-export function afterMerge(current: boolean, choices: MergeChoices | undefined, cleanupOn: boolean): "hold" | "archive" | null {
-  if (!current || !choices) return null;
-  if (!choices.archive && cleanupOn) return "hold";
-  if (choices.archive && !cleanupOn) return "archive";
-  return null;
-}
-
-/** GitHub's lifecycle and queue take precedence over head-branch checks. */
-export function mergeReadiness(
-  pr: PullRequest,
-  options?: { treatOptionalChecksAsBlocking?: boolean },
-): { ok: boolean; label: string; waiting?: number } {
-  const blocked = (label: string) => ({ ok: false, label });
-  if (pr.state === "MERGED") return blocked("Merged");
-  if (pr.state === "CLOSED") return blocked("Closed");
-  if (pr.isDraft) return blocked("Draft");
-  if (pr.detailsError) return blocked("Merge details unavailable");
-  if (pr.mergeQueueEntry) {
-    switch (pr.mergeQueueEntry.state) {
-      case "AWAITING_CHECKS": return blocked("Checks running in queue");
-      case "UNMERGEABLE": return blocked("Blocked in queue");
-      case "LOCKED": return blocked("Locked");
-      default: return blocked(`Queued (position ${pr.mergeQueueEntry.position})`);
-    }
-  }
-  if (pr.mergeable === "CONFLICTING" || pr.mergeState === "DIRTY") return blocked("Has conflicts");
-  if (pr.mergeQueueEnabled && pr.autoMergeEnabled) return blocked("Waiting to enter merge queue");
-  const treatOptional = options?.treatOptionalChecksAsBlocking === true;
-  const counts = checkCounts(
-    treatOptional ? pr.checks : pr.checks.filter((check) => pr.requiredChecks == null || pr.requiredChecks.includes(check.name)),
-  );
-  if (counts.failed) return blocked("Checks failing");
-  // Checks still running are the wait only when nothing else holds the PR: review and a stale base
-  // are said first. GitHub reports BLOCKED while required checks run, so that alone is still a wait.
-  if (pr.mergeState === "BEHIND") return blocked("Behind base");
-  if (pr.reviewDecision === "CHANGES_REQUESTED" || pr.reviewDecision === "REVIEW_REQUIRED") return blocked("Blocked");
-  if (counts.running) return { ok: false, label: `Waiting for ${counts.running} ${counts.running === 1 ? "check" : "checks"}`, waiting: counts.running };
-  if (pr.mergeState === "BLOCKED") return blocked(pr.mergeBlockedBy ? `Blocked: ${pr.mergeBlockedBy}` : "Blocked");
-  if (pr.mergeState === "UNSTABLE" && !counts.unknown && pr.mergeable === "MERGEABLE") {
-    if (treatOptional) return blocked("Checks failing");
-    return { ok: true, label: "Unstable: optional checks failing" };
-  }
-  if (counts.unknown || pr.mergeable === "UNKNOWN" || pr.mergeState === "UNKNOWN") return blocked("Checking mergeability");
-  return { ok: true, label: "Ready to merge" };
-}
 
 function canQueue(pr: PullRequest): boolean {
   return pr.state === "OPEN" && pr.mergeQueueEnabled === true && !pr.mergeQueueEntry && !pr.autoMergeEnabled
@@ -591,7 +541,7 @@ export function PrPanel({
   const merge = (row: SessionPr, method: "merge" | "squash" | "rebase" | "queue", choices?: MergeChoices, asked?: { number: number; headSha: string | undefined }) =>
     void act("merge", async () => {
       const head = method === "queue" ? undefined : asked?.headSha;
-      await (row.association && source.prAccess ? source.prAccess(row.association).merge(method, head) : source.mergePr(asked?.number ?? row.pr!.number, method, head));
+      await mergePullRequest(source, { association: row.association, number: asked?.number ?? row.pr!.number }, method, head);
       if (method === "queue") return;
       noteMerge(row.pr!.url, method);
       const kept = await deleteBranchOf(row, choices);

@@ -69,6 +69,17 @@ const NO_WAIT: OpenWait = { ask: null, terminal: null };
 
 type AskingSession = Pick<SessionEntry, "id" | "tabs"> & { cwd?: string };
 
+/** Every open request in a tab's log, the oldest first, each with the folder it runs in when that is not `cwd`, the session's own. */
+export function openWaits(events: Parameters<typeof buildTranscript>[0], sessionId: string, tabId: string, cwd: string | undefined): OpenWait[] {
+  if (!events.length) return [];
+  const { pendingAsks, terminalPrompt } = buildTranscript(events, true);
+  if (pendingAsks.length) return pendingAsks.map((ask) => {
+    const folder = ask.kind === "permission" ? otherFolder(ask.cwd, cwd) : undefined;
+    return { ask: { sessionId, tabId, ask: folder ? { ...ask, folder } : ask }, terminal: null };
+  });
+  return terminalPrompt ? [{ ask: null, terminal: terminalPrompt.title?.trim() || "Asks something in its terminal" }] : [];
+}
+
 /** What a session waits for by its log: nothing while that is read, or when the log does not say. */
 export function useOpenWait(session: AskingSession | null): OpenWait {
   const sessionId = session?.id ?? "";
@@ -79,15 +90,7 @@ export function useOpenWait(session: AskingSession | null): OpenWait {
     // A log that cannot be read leaves the row with its summary and the way into the session.
     if (tabId) void loadTab(sessionId, tabId).catch(() => {});
   }, [sessionId, tabId]);
-  return useMemo(() => {
-    if (!tabId || !events.length) return NO_WAIT;
-    const { pendingAsks: [ask], terminalPrompt } = buildTranscript(events, true);
-    if (ask) {
-      const folder = ask.kind === "permission" ? otherFolder(ask.cwd, cwd) : undefined;
-      return { ask: { sessionId, tabId, ask: folder ? { ...ask, folder } : ask }, terminal: null };
-    }
-    return terminalPrompt ? { ask: null, terminal: terminalPrompt.title?.trim() || "Asks something in its terminal" } : NO_WAIT;
-  }, [events, sessionId, tabId, cwd]);
+  return useMemo(() => (tabId && openWaits(events, sessionId, tabId, cwd)[0]) || NO_WAIT, [events, sessionId, tabId, cwd]);
 }
 
 /** The oldest open request of a session that waits, or null when it has none to answer on a row. */

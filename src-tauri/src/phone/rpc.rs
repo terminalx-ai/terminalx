@@ -2447,7 +2447,11 @@ fn summaries_with_row_statuses(row_statuses: Value) -> Result<Value> {
 }
 
 fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: bool) -> Result<Value> {
-    let snippets: HashMap<_, _> = summaries::collect(None)?
+    let live: Vec<_> = store::conversation_titles::backfill()?
+        .into_iter()
+        .filter(|session| include_archived || !session.archived)
+        .collect();
+    let snippets: HashMap<_, _> = summaries::collect_for_sessions(&live)?
         .into_iter()
         .map(|summary| (summary.session_id.clone(), summary))
         .collect();
@@ -2465,10 +2469,6 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
             }));
         }
     }
-    let live: Vec<_> = store::conversation_titles::backfill()?
-        .into_iter()
-        .filter(|session| include_archived || !session.archived)
-        .collect();
     let ranks = pinned_ranks(&live, &index::sidebar_order()?);
     // Where each session's own pipeline stands; older phones ignore it.
     let mut pipelines = super::phase2_issues_pipeline::pipelines_by_author();
@@ -2490,6 +2490,7 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         // A quick chat has no project: its path is a scratch directory named
         // for the session, which would give the phone one group per chat.
         let quick = session.is_quick();
+        let automation = session.automation.as_ref().map(|automation| automation.id.clone());
         let project = if quick { QUICK_CHATS_PROJECT.to_string() } else { file_name(&session.project_path) };
         let worktree = session_worktree_label(&session);
         let branch = if quick { None } else { row_branch(&session, labels.get(&session.project_path)) };
@@ -2548,6 +2549,8 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         });
         // Left out, not null, for a session with none: as an older host answers.
         if let Some(pipeline) = pipeline { row["pipeline"] = pipeline; }
+        // The phone's front desk leaves an automation's finished runs out, as the desktop's does.
+        if let Some(id) = automation { row["automation"] = json!({ "id": id }); }
         if let Some(checkin) = checkins_by_session.remove(&session.id) { row["checkIn"] = checkin; }
         sessions.push(row);
     }
@@ -2633,7 +2636,7 @@ fn conditional(mut value: Value, previous: Option<String>) -> Result<Value> {
 fn session_sync(connection: &MobileConnection, request_id: &str, params: SessionSyncParams) -> Result<Value> {
     // Read errors are not deletions. Only an authoritative index absence clears
     // the phone's copy.
-    let present = index::load()?.iter().any(|session|
+    let present = index::stored()?.iter().any(|session|
         session.id == params.session_id && session.tab(&params.tab_id).is_some());
     if !present {
         return Ok(json!({ "deleted": true }));
@@ -2907,7 +2910,7 @@ fn prefetch(connection: &Arc<MobileConnection>, params: PrefetchParams) -> Resul
 /// is sent from where its copy ends, not as a newest part it would drop. The
 /// list is at most `PREFETCH_SESSIONS` × `PREFETCH_TABS_PER_SESSION` long.
 fn prefetch_targets_reply() -> Result<Value> {
-    let targets = prefetch_targets(index::load()?);
+    let targets = prefetch_targets(&index::stored()?);
     Ok(json!({ "targets": targets.into_iter().map(|(session, tab)| json!({ "sessionId": session, "tabId": tab })).collect::<Vec<_>>() }))
 }
 
@@ -2926,8 +2929,8 @@ struct PrefetchJob {
 fn run_prefetch(job: PrefetchJob, wanted: &dyn Fn() -> bool) {
     use std::sync::atomic::Ordering;
     let current = |connection: &MobileConnection| !connection.closed.load(Ordering::SeqCst) && wanted();
-    let targets = match index::load() {
-        Ok(sessions) => prefetch_targets(sessions),
+    let targets = match index::stored() {
+        Ok(sessions) => prefetch_targets(&sessions),
         Err(error) => { log::warn!("prefetch skipped: the session index did not load: {error:#}"); return; }
     };
     let mut sent = 0;
@@ -2969,15 +2972,15 @@ fn reading_for_itself(cache: &ConnectionSyncCache, open: Option<&HashSet<(String
 
 /// The conversations a prefetch sends, most recently active first: the
 /// newest tabs of the newest sessions that are not archived.
-fn prefetch_targets(sessions: Vec<SessionEntry>) -> Vec<(String, String)> {
-    let latest = |session: &SessionEntry| session.tabs.iter().map(|tab| tab.modified.as_str())
+fn prefetch_targets(sessions: &[SessionEntry]) -> Vec<(String, String)> {
+    let latest = |session: &&SessionEntry| session.tabs.iter().map(|tab| tab.modified.as_str())
         .chain([session.modified.as_str()]).max().unwrap_or_default().to_string();
-    let mut sessions: Vec<_> = sessions.into_iter().filter(|session| !session.archived).collect();
+    let mut sessions: Vec<_> = sessions.iter().filter(|session| !session.archived).collect();
     sessions.sort_by_cached_key(|session| std::cmp::Reverse(latest(session)));
     sessions.into_iter().take(PREFETCH_SESSIONS).flat_map(|session| {
-        let mut tabs = session.tabs;
+        let mut tabs: Vec<_> = session.tabs.iter().collect();
         tabs.sort_by(|left, right| right.modified.cmp(&left.modified));
-        tabs.into_iter().take(PREFETCH_TABS_PER_SESSION).map(move |tab| (session.id.clone(), tab.id))
+        tabs.into_iter().take(PREFETCH_TABS_PER_SESSION).map(move |tab| (session.id.clone(), tab.id.clone()))
     }).collect()
 }
 
@@ -3041,7 +3044,8 @@ fn sync_raw_count(sizes: impl Iterator<Item = usize>, budget: usize) -> usize {
     count
 }
 
-/// The note that ends a string cut short to fit.
+/// The note that ends a string cut short to fit. The phone knows a cut request by how it starts and then offers no
+/// Allow (`wasCut` in `mobile/src/ui/ask-reading.ts`): both are checked against `phoneCutNoteCases.json`.
 fn cut_note(omitted: usize) -> String {
     crate::platform_profile::localize(&format!("\n\n[Too large to show on mobile: {} not shown. Open this conversation on your Mac to see all of it.]", megabytes(omitted)))
 }
@@ -4832,7 +4836,7 @@ pub(super) fn validate_session_tab(session_id: &str, tab_id: &str) -> Result<(Se
 }
 
 fn find_tab(tab_id: &str) -> Result<(SessionEntry, TabEntry)> {
-    let mut found = index::load()?
+    let mut found = index::matching(|session| session.tab(tab_id).is_some())?
         .into_iter()
         .filter_map(|session| session.tab(tab_id).cloned().map(|tab| (session, tab)));
     let result = found.next().ok_or_else(|| anyhow!("tab not found"))?;
@@ -7177,6 +7181,13 @@ mod tests {
         assert_eq!(invalidations.take(), [json!({"method":"sessions.changed"})]);
         let after = summaries_with_row_statuses(Value::Null).unwrap();
         assert_eq!(after["sessions"][0]["manualStatus"], "in_review");
+        // Only a session that an automation started says so: the phone's front desk leaves its finished work out.
+        assert!(after["sessions"][0].get("automation").is_none());
+        index::update_session("manual", |session| {
+            session.automation = Some(serde_json::from_value(json!({ "id": "nightly", "name": "Nightly", "runId": "r", "runNumber": 1 }))?);
+            Ok(())
+        }).unwrap();
+        assert_eq!(summaries_with_row_statuses(Value::Null).unwrap()["sessions"][0]["automation"], json!({ "id": "nightly" }));
         // Conditional summary reads must also see the metadata change.
         assert_ne!(conditional(before, None).unwrap()["version"], conditional(after, None).unwrap()["version"]);
     }
@@ -7688,7 +7699,7 @@ mod tests {
             session("recent", "2026-11-10", &[("r-1", "2026-11-10")], false),
         ];
         sessions.extend((0..10).map(|n| session(&format!("filler-{n}"), "2026-10-01", &[("f", "2026-10-01")], false)));
-        let targets = prefetch_targets(sessions);
+        let targets = prefetch_targets(&sessions);
         let ids: Vec<_> = targets.iter().map(|(session, tab)| format!("{session}/{tab}")).collect();
         assert_eq!(&ids[..5], ["busy/b-2", "busy/b-3", "busy/b-4", "recent/r-1", "old/old-1"]);
         assert!(!ids.iter().any(|id| id.starts_with("archived/")));
@@ -7716,7 +7727,7 @@ mod tests {
             { "sessionId": "newer", "tabId": "n-1" },
             { "sessionId": "older", "tabId": "o-1" },
         ] }));
-        let sent: Vec<_> = prefetch_targets(index::load().unwrap()).into_iter()
+        let sent: Vec<_> = prefetch_targets(&index::stored().unwrap()).into_iter()
             .map(|(session, tab)| json!({ "sessionId": session, "tabId": tab })).collect();
         assert_eq!(reply["targets"], json!(sent));
     }
@@ -9117,6 +9128,16 @@ mod tests {
     }
 
     #[test]
+    fn the_note_on_a_cut_string_is_the_one_the_phone_looks_for() {
+        let cases: Value = serde_json::from_str(include_str!("../../../packages/portable/src/phoneCutNoteCases.json")).unwrap();
+        for case in cases["notes"].as_array().unwrap() {
+            let note = cut_note(case["omitted"].as_u64().unwrap() as usize);
+            assert_eq!(note, crate::platform_profile::localize(case["note"].as_str().unwrap()));
+            assert!(note.contains(cases["starts"].as_str().unwrap()), "{note}");
+        }
+    }
+
+    #[test]
     fn phone_rpc_batch_3() {
         fit_event_falls_back_to_a_status_line_when_no_string_is_large();
         conditional_lists_return_only_versions_when_unchanged();
@@ -9524,6 +9545,7 @@ mod tests {
     fn phase1_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         // Current runtime advertises all four Phase 1 capabilities.
         let caps = capabilities(&current_runtime());
         for flag in ["sessionLifecycle", "composerExtras", "transcriptTools", "shellTerminals"] {
@@ -10112,6 +10134,7 @@ mod tests {
     fn phase2_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         // Current runtime advertises all five Phase 2 capabilities.
         let caps = capabilities(&current_runtime());
         for flag in [
@@ -10777,6 +10800,7 @@ mod tests {
     fn phase3_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         // Current runtime advertises swarmOrchestration and automations unconditionally,
         // and botsManage ONLY when Bots is switched on.
         let caps_off = capabilities_for(&current_runtime(), false);
@@ -11150,6 +11174,7 @@ mod tests {
     fn phase4_capabilities_and_viewer_vs_driver_scope_enforcement() {
         use super::super::allowed_method;
 
+        let _home = crate::store::temp_home();
         let caps = capabilities_for(&current_runtime(), false);
         for flag in [
             "artifacts",

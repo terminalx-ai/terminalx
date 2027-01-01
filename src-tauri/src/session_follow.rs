@@ -246,10 +246,9 @@ pub(super) fn decoders(kind: CliKind) -> (tui::Decoder, tui::Marker) {
 /// the tab's log. `conversation` is the marker its events come under, absent
 /// for the conversation the tab began with.
 pub(crate) fn conversation_is_blank(log: &Path, conversation: Option<&str>) -> bool {
-    use std::io::BufRead;
-    let Ok(file) = std::fs::File::open(log) else { return true };
+    let Ok(lines) = crate::store::log_lines(log, u64::MAX) else { return true };
     let mut under: Option<String> = None;
-    for line in std::io::BufReader::new(file).lines().map_while(std::result::Result::ok) {
+    for line in lines {
         // Most of a log is neither: only these two kinds are parsed.
         let marker = line.contains(r#""type":"conversation""#);
         if !marker && !line.contains(r#""type":"user_message""#) {
@@ -324,10 +323,11 @@ impl SessionManager {
 
     /// The tab that lives in `pane`, with its session.
     pub(crate) fn tab_of_pane(&self, pane: &str) -> Option<(index::SessionEntry, TabEntry)> {
-        index::load().ok()?.into_iter().find_map(|session| {
-            let tab = session.tabs.iter().find(|tab| tab.pane_id() == pane)?.clone();
-            Some((session, tab))
-        })
+        let sessions = index::stored().ok()?;
+        let (session, at) = sessions.iter().find_map(|session| Some((session, session.tabs.iter().position(|tab| tab.pane_id() == pane)?)))?;
+        let session = sessions.whole(session).ok()?;
+        let tab = session.tabs[at].clone();
+        Some((session, tab))
     }
 
     fn agent_came(&self, pane: &str, agent: Agent) -> Result<()> {

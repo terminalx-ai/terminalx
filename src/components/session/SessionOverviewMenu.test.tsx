@@ -947,7 +947,7 @@ describe("SessionOverviewMenu data extractors", () => {
     fireEvent.click(screen.getByTestId("session-overview-menu-button"));
     await waitFor(() => {
       expect(listSwarmsMock).toHaveBeenCalledWith({ sessionId: "s-cloud-1" });
-      expect(getSwarmSnapshotMock).toHaveBeenCalledWith("swarm-cloud-1");
+      expect(getSwarmSnapshotMock).toHaveBeenCalledWith("swarm-cloud-1", { withMessages: false });
     });
     const menu = await screen.findByTestId("session-overview-menu");
     expect(await within(menu).findByText("Team agent (worker-alpha)")).toBeTruthy();

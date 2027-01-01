@@ -1,0 +1,127 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import type { SessionEntry } from "@/types/session";
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
+const WAITING_SHOWN = 8;
+
+const NOW = Date.now();
+const at = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
+const chat = (id: string, status: string, minutes: number): SessionEntry => ({
+  id, title: `Chat ${id}`, projectPath: "/shop", cwd: "/shop", worktreeRemoved: false, created: at(minutes), modified: at(minutes), lastMessageAt: at(minutes), hasMessages: true, archived: false, pinned: false,
+  tabs: [{ id: `${id}-t`, harness: "claude", status, created: at(minutes), modified: at(minutes), model: "", permissionMode: "default" }],
+}) as unknown as SessionEntry;
+let listed: SessionEntry[] = [];
+const calls = (name: string) => mocks.invoke.mock.calls.filter(([command]) => command === name).map(([, args]) => args);
+/** Each time as after a launch: the stores are read once in a window's life. */
+const show = async (box?: import("./FrontDesk").DeskBox) => {
+  vi.resetModules();
+  const { bootSessions } = await import("@/lib/sessions");
+  const { bootIssuePipelines } = await import("@/lib/issuePipeline");
+  const { FrontDesk } = await import("./FrontDesk");
+  await act(async () => { await bootSessions(); await bootIssuePipelines(); });
+  const began = performance.now();
+  await act(async () => { render(<TooltipProvider><FrontDesk box={box} greeting={<h1>What should we build today?</h1>}><p>Projects</p></FrontDesk></TooltipProvider>); });
+  return performance.now() - began;
+};
+
+beforeEach(() => {
+  listed = [];
+  mocks.invoke.mockReset().mockImplementation(async (name: string) => {
+    switch (name) {
+      case "list_projects": return { projects: [{ path: "/shop", name: "shop", kind: "git" }], lastSelected: "/shop" };
+      case "list_sessions": return listed;
+      case "session_row_statuses": return {};
+      case "issue_pipelines_list": case "session_summaries": case "load_tab_events": case "machines_list": case "machines_connections": case "list_harnesses": return [];
+      default: return name.includes("list") ? [] : null;
+    }
+  });
+});
+afterEach(cleanup);
+
+it("greets with one line and nothing else while nothing waits", async () => {
+  listed = [chat("a", "in_progress", 1), chat("b", "in_progress", 2)];
+  await show();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("What should we build today?");
+  expect(screen.getByRole("button", { name: /2 working/ })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+});
+
+it("reads only the chats that wait and are on the page, out of six hundred", async () => {
+  listed = [
+    ...Array.from({ length: 560 }, (_, index) => chat(`done${index}`, "completed", 60 * 24 * 30 + index)),
+    ...Array.from({ length: 40 }, (_, index) => chat(`asks${index}`, "waiting", 100 - index)),
+  ];
+  // Generous, for a busy machine: a page that draws or reads every chat takes far longer.
+  expect(await show()).toBeLessThan(2_000);
+  const needs = within(screen.getByRole("region", { name: "Needs you" }));
+  expect(needs.getAllByRole("listitem")).toHaveLength(WAITING_SHOWN);
+  const read = new Set(calls("load_tab_events").map((args) => args.sessionId as string));
+  expect(read.size).toBeLessThanOrEqual(WAITING_SHOWN);
+  expect([...read].every((id) => id.startsWith("asks"))).toBe(true);
+  for (const { sessionIds } of calls("session_summaries")) expect(sessionIds.length).toBeLessThanOrEqual(WAITING_SHOWN + 5);
+  // The first are whole, the next a line each: no answer is offered beside words that are cut.
+  expect(needs.getAllByRole("listitem").map((row) => row.hasAttribute("data-folded"))).toEqual([false, false, false, true, true, true, true, true]);
+  await act(async () => { fireEvent.click(needs.getByRole("button", { name: "Show 10 more" })); });
+  expect(needs.getAllByRole("listitem")).toHaveLength(WAITING_SHOWN + 10);
+  // The keyboard is on the first that came, and the button it was on may be gone.
+  expect(document.activeElement?.closest("li")).toBe(needs.getAllByRole("listitem")[WAITING_SHOWN]);
+});
+
+it("keeps a row that is on the page while somebody is in the list, though others come", async () => {
+  listed = Array.from({ length: 9 }, (_, index) => chat(`a${index}`, "waiting", 50 - index));
+  await show();
+  const last = screen.getByRole("button", { name: /^Chat a8:/ });
+  fireEvent.pointerEnter(last.closest("ul")!);
+  listed = [...listed, chat("new", "waiting", 1)];
+  const { refreshSessions } = await import("@/lib/sessions");
+  await act(async () => { await refreshSessions(); });
+  expect(last.isConnected).toBe(true);
+  expect(screen.getByRole("button", { name: /^Show 1 more/ })).toBeTruthy();
+});
+
+it("goes from one thing to the next with the arrow keys", async () => {
+  listed = [chat("a", "waiting", 9), chat("b", "waiting", 5)];
+  await show();
+  const [first, second] = [screen.getByRole("button", { name: /^Chat a:/ }), screen.getByRole("button", { name: /^Chat b:/ })];
+  first.focus();
+  fireEvent.keyDown(first, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(second);
+  fireEvent.keyDown(second, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(second);
+  fireEvent.keyDown(second, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(first);
+});
+
+it("unfolds a line into a whole row, with the keyboard on it", async () => {
+  listed = Array.from({ length: 5 }, (_, index) => chat(`a${index}`, "waiting", 50 - index));
+  await show();
+  const line = screen.getByRole("button", { name: /^Chat a4:/ });
+  expect(line.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => { fireEvent.click(line); });
+  const row = document.querySelector('[data-desk-row="a4"]')!;
+  expect(row.hasAttribute("data-folded")).toBe(false);
+  expect(row.contains(document.activeElement)).toBe(true);
+});
+
+it("goes to the message box it was given, and says whether there is anything above it", async () => {
+  const field = document.body.appendChild(document.createElement("textarea"));
+  const onBusy = vi.fn();
+  await show({ field: { current: field }, onBusy });
+  expect(onBusy.mock.calls).toEqual([[false]]);
+  cleanup();
+  onBusy.mockClear();
+  listed = [chat("a", "waiting", 9)];
+  await show({ field: { current: field }, onBusy });
+  // From the first drawing on: the box is never seen at another height before.
+  expect(onBusy.mock.calls).toEqual([[true]]);
+  const row = screen.getByRole("button", { name: /^Chat a:/ });
+  row.focus();
+  fireEvent.keyDown(row, { key: "Escape" });
+  expect(document.activeElement).toBe(field);
+  field.remove();
+});

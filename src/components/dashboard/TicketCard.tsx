@@ -2,6 +2,7 @@ import { Cloud, FolderGit2, GitMerge, GitPullRequest, GitPullRequestClosed, Lapt
 import { MachineIcon } from "@/components/machines/connectionStatus";
 import type { PairedMachine } from "@/types/machines";
 import { Button } from "@/components/ui/button";
+import { useMinute } from "@/lib/statusTime";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { relativeTime } from "@/lib/time";
 import type { TicketPlace } from "@terminalx/portable/tickets";
@@ -37,6 +38,7 @@ export function TicketCard({ view, placeName, machine, now, otherPlaces, focused
   /** Offered for one that failed: nobody else says that it has been dealt with. */
   onDismiss: () => void;
 }) {
+  useMinute();
   const { card, title } = useCardFocus(focused, focusSignal);
   const { ticket, headline } = view;
   const over = ticketOver(ticket);

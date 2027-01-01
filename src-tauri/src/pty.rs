@@ -5108,11 +5108,12 @@ time.sleep(60)
             assert!(Instant::now() < deadline, "the second view was detached by the first one's detach");
             std::thread::sleep(Duration::from_millis(20));
         }
-        // Its own detach does.
+        // Its own detach does. A piece that was on its way by then still arrives; with room for more, no other follows.
         terminals.detach("pane", "second");
-        let stopped = got();
+        let stopped = until_held(&got);
+        terminals.ack("pane", "second", stopped);
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(got(), stopped);
+        assert_eq!(got(), stopped, "a detached view is still sent to");
         terminals.kill_all();
     }
 

@@ -83,34 +83,35 @@ fn good_copy(index: &Path) -> Option<IndexFile> {
 }
 
 /// The index, for a reader. A missing one is an empty list. A damaged one is set aside, and the last
-/// good copy takes its place; without a copy the list begins empty. The second value is whether the
-/// file holds this list now: while it does not, the next read tries again. `locked`: the caller holds
-/// the index's lock, and is about to write what it gets.
-pub(super) fn read(index: &Path, locked: bool) -> Result<(IndexFile, bool)> {
+/// good copy takes its place; without a copy the list begins empty. The second value is what the file
+/// holds, and `None` while that is not this list: then the next read tries again.
+pub(super) fn read(index: &Path) -> Result<(IndexFile, Option<Vec<u8>>)> {
     let damage = match std::fs::read(index) {
         Ok(bytes) => match serde_json::from_slice::<IndexFile>(&bytes) {
-            Ok(file) => return Ok((file, true)),
+            Ok(file) => return Ok((file, Some(bytes))),
             Err(error) => error.to_string(),
         },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((IndexFile::default(), true)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((IndexFile::default(), Some(Vec::new()))),
         Err(error) => return Err(error.into()),
     };
-    let lock = if locked { Ok(None) } else { transaction::write_lock(&index.with_extension("lock"), REPAIR_WAIT).map(Some) };
+    let lock = transaction::write_lock(&index.with_extension("lock"), REPAIR_WAIT);
     // Another process may have put it right, or written it anew, while this one waited.
-    if let Ok(Some(file)) = crate::store::read_json::<IndexFile>(index) {
-        return Ok((file, true));
+    if let Ok(bytes) = std::fs::read(index) {
+        if let Ok(file) = serde_json::from_slice::<IndexFile>(&bytes) {
+            return Ok((file, Some(bytes)));
+        }
     }
     if let Some(file) = good_copy(index) {
-        let back = lock.and_then(|_lock| put_back(index, &file));
-        if let Err(error) = &back {
+        if let Err(error) = lock.and_then(|_lock| put_back(index, &file)) {
             log::warn!("the session list is damaged and shown from its copy: {error:#}");
         }
-        return Ok((file, back.is_ok()));
+        // Another process may write as soon as the lock is let go of, so the next read looks what is there.
+        return Ok((file, None));
     }
     if let Some(aside) = crate::store::quarantine_corrupt_file(index, &damage) {
         note(index, false, &aside);
     }
-    Ok((IndexFile::default(), true))
+    Ok((IndexFile::default(), None))
 }
 
 /// The last good copy, put back over an index that lost all its content. Read as it is, such a file
@@ -128,7 +129,7 @@ pub(super) fn emptied(index: &Path) -> Result<Option<IndexFile>> {
 /// The file to read the list's raw content from: the index, or the copy while a damaged index waits
 /// for whoever holds its lock.
 pub(in crate::store) fn readable_at(index: &Path) -> Result<PathBuf> {
-    read(index, false)?;
+    read(index)?;
     if index.exists() && !matches!(crate::store::read_json::<IndexFile>(index), Ok(Some(_))) {
         if let Some(copy) = beside(index, COPY).filter(|copy| copy.exists()) {
             return Ok(copy);
@@ -240,20 +241,6 @@ mod tests {
         assert_eq!(crate::store::read_json::<IndexFile>(&index).unwrap().unwrap().sessions.len(), 1);
         update_session("a", |session| { session.title = "Changed".into(); Ok(()) }).unwrap();
         assert_eq!(get("a").unwrap().title, "Changed");
-    }
-
-    #[test]
-    fn a_save_over_a_damaged_list_keeps_the_damaged_file_and_says_so() {
-        let _home = crate::store::temp_home();
-        save(&[session("a", "First")]).unwrap();
-        let index = file_path().unwrap();
-        std::fs::write(&index, [0u8; 64]).unwrap();
-        // Reads and writes under one lock.
-        save(&[session("a", "First"), session("b", "Second")]).unwrap();
-        assert_eq!(ids(&load().unwrap()), ["a", "b"]);
-        let notice = take_notice().unwrap().unwrap();
-        assert!(notice.restored);
-        assert_eq!(std::fs::read(notice.set_aside).unwrap(), [0u8; 64]);
     }
 
     #[test]

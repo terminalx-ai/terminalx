@@ -72,6 +72,8 @@ import { switchColors } from "@mobile/ui/switch-colors";
 
 /** How often tickets on screen are read again while one is at work, may come, or a VM is still on. */
 const TICKETS_REFRESH_MS = 30_000;
+/** How often a local automation's runs are read again while one is pending or running. */
+const LOCAL_ACTIVE_REFRESH_MS = 3_000;
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
@@ -244,17 +246,57 @@ export function AutomationDetailView({
 
   // Phases change, and a VM is switched off, without anybody here doing anything.
   // Also before the first ticket has come, while the automation is active.
-  const watching = (automation?.organization ? ticketsMayChange(automation.organization) : false) || runs.some((run) => { const ticket = run.organization ? ticketRun(run.organization) : null; return ticket !== null && ticketActive(ticket); });
+  const ticketWatching =
+    (automation?.organization ? ticketsMayChange(automation.organization) : false) ||
+    runs.some((run) => {
+      const ticket = run.organization ? ticketRun(run.organization) : null;
+      return ticket !== null && ticketActive(ticket);
+    });
   useFocusEffect(
     useCallback(() => {
-      if (!watching || !automation) return undefined;
+      if (!ticketWatching || !automation) return undefined;
       const timer = setInterval(() => {
         void state.refresh();
         void loadRuns(automation, true);
       }, TICKETS_REFRESH_MS);
       return () => clearInterval(timer);
-    }, [watching, automation?.key, state.refresh, loadRuns]),
+    }, [ticketWatching, automation?.key, state.refresh, loadRuns]),
   );
+
+  // While a local run is pending or running, poll only its run history (never overlapping
+  // requests, and without triggering full host + cloud list refreshes every tick), then
+  // refresh the automation summary once active local runs settle.
+  const localActive = runs.some((run) => run.source === "local" && (run.status === "pending" || run.status === "running"));
+  const automationRef = useRef(automation);
+  automationRef.current = automation;
+  const localPollInFlight = useRef(false);
+  const lastLocalActiveKey = useRef<string | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      if (!localActive || !automation) return undefined;
+      const timer = setInterval(() => {
+        if (localPollInFlight.current) return;
+        const current = automationRef.current;
+        if (!current) return;
+        localPollInFlight.current = true;
+        void loadRuns(current, true).finally(() => {
+          localPollInFlight.current = false;
+        });
+      }, LOCAL_ACTIVE_REFRESH_MS);
+      return () => clearInterval(timer);
+    }, [localActive, automation?.key, loadRuns]),
+  );
+  useEffect(() => {
+    const key = automation?.key ?? null;
+    if (localActive) {
+      lastLocalActiveKey.current = key;
+    } else if (lastLocalActiveKey.current && lastLocalActiveKey.current === key) {
+      lastLocalActiveKey.current = null;
+      void state.refresh();
+    } else {
+      lastLocalActiveKey.current = null;
+    }
+  }, [localActive, automation?.key, state.refresh]);
 
   const canManageOrg = activeOrg ? orgRoleCanManage(activeOrg.role) : state.orgSupported;
   const canMutate = automation
@@ -822,7 +864,7 @@ export function AutomationDetailView({
                     const status = runStatusMeta(run.status);
                     const sColors = toneColors(palette, status.tone);
                     const when =
-                      formatRelativeTime(run.endedAt ?? run.startedAt ?? run.scheduledFor) ?? "Recent";
+                      formatRelativeTime(run.local?.lastRepeatAt ?? run.endedAt ?? run.startedAt ?? run.scheduledFor) ?? "Recent";
                     const duration = formatDuration(run.startedAt, run.endedAt);
                     const canOpen = Boolean(run.sessionId);
                     const title = formatRunTitle(run);
@@ -833,6 +875,7 @@ export function AutomationDetailView({
                         : run.local?.status === "skippedPrecheck" && run.local.precheck
                           ? `Precheck exit ${run.local.precheck.exitCode ?? 0} (${(run.local.precheck.durationMs / 1000).toFixed(1)}s)`
                           : formatTriggerName(run.trigger),
+                      run.local && run.local.repeatCount > 1 ? `${run.local.repeatCount}×` : null,
                       run.local?.changedFiles
                         ? `${run.local.changedFiles} ${run.local.changedFiles === 1 ? "file" : "files"}`
                         : null,

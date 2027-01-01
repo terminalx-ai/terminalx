@@ -22,11 +22,11 @@ export const LinkedText = memo(function LinkedText({ text, context, citations, m
     const links = (part: string, key: string): ReactNode[] =>
       textLinks(part).map((link, index) => link.href ? <ChatLink key={`${key}.${index}`} href={link.href} context={context}>{link.text}</ChatLink> : link.text);
     const linked = (part: string, key: string): ReactNode[] => !people.length ? links(part, key)
-      : mentionSegments(part, people).flatMap((segment, index) => typeof segment === "string"
+      : mentionSegments(part, people).flatMap((segment, index): ReactNode[] => typeof segment === "string"
         ? links(segment, `${key}.${index}`)
         : [<MentionChip key={`${key}.${index}`} person={segment.person} />]);
     if (!citations) return linked(text, "t");
-    return codexFileCitationParts(text).flatMap((part, index) => part.citation
+    return codexFileCitationParts(text).flatMap((part, index): ReactNode[] => part.citation
       ? [<ChatLink key={index} href={part.citation.path} title={part.citation.path} file={isCodexFileOutput(part.citation)} context={context}>{codexFileCitationLabel(part.citation)}</ChatLink>]
       : linked(part.text, String(index)));
   }, [text, context, citations, people]);

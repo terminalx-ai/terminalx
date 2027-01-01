@@ -1422,6 +1422,34 @@ describe("full-screen Home / New Session layout", () => {
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("/ @");
   });
 
+  it("draws the page above the composer once, with the greeting, and not again for each letter typed", () => {
+    const desk = vi.fn((greeting: React.ReactNode) => <div data-testid="desk">{greeting}</div>);
+    render(<NewSessionView desk={desk} />);
+    expect(screen.getByTestId("desk").contains(screen.getByTestId("new-session-heading"))).toBe(true);
+    const drawn = desk.mock.calls.length;
+    const field = screen.getByRole("textbox");
+    for (const text of ["f", "fi", "fix"]) fireEvent.change(field, { target: { value: text } });
+    expect((field as HTMLTextAreaElement).value).toBe("fix");
+    expect(desk).toHaveBeenCalledTimes(drawn);
+  });
+
+  it("is one line in a low window only while the desk has something to show, and nobody writes", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-height: 640px)", media: query, addEventListener() {}, removeEventListener() {} }));
+    let box: import("@/components/desk/FrontDesk").DeskBox | undefined;
+    const { container } = render(<NewSessionView desk={(_, given) => { box = given; return null; }} />);
+    const oneLine = () => container.querySelector("[data-composer-box]")!.hasAttribute("data-one-line");
+    expect(box!.field.current).toBe(screen.getByRole("textbox"));
+    expect(oneLine()).toBe(false);
+    act(() => box!.onBusy(true));
+    expect(oneLine()).toBe(true);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "fix" } });
+    expect(oneLine()).toBe(false);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
+    act(() => box!.onBusy(false));
+    expect(oneLine()).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
   it("omits the full-screen radial glow and heading when rendered inside the opt-in modal dialog", () => {
     render(<NewSessionView modal onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
     expect(screen.queryByTestId("home-radial-glow")).toBeNull();

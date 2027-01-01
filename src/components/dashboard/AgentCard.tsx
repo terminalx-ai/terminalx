@@ -4,6 +4,7 @@ import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { StateWord } from "@/components/ui/page";
+import { useMinute } from "@/lib/statusTime";
 import { agent, errorMessage, type SessionSummary } from "@/lib/api";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import type { CloudDashboardSession } from "@/lib/cloudDashboard";
@@ -99,6 +100,7 @@ function SessionCard({ session, column, project, line, agentName, ask = null, ma
   menu?: ReactNode;
   onOpen: () => void;
 }) {
+  useMinute();
   const { card, title } = useCardFocus(focused, focusSignal);
   const harnesses = [...new Set(session.tabs.map((tab) => tab.harness))];
   const { pipeline } = session;

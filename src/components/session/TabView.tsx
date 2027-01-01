@@ -92,7 +92,7 @@ import { addTab, removeTab, useSessionSelector } from "@/lib/sessions";
 import { withAutoPr } from "@/lib/autoPr";
 import { SessionAutoPrMenu } from "@/components/chat/AutoPrMenu";
 import { SessionPipelineAttentionBanner } from "@/components/chat/PipelineAttentionBanner";
-import { checkoutRefusalNotice, classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidRequestError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
+import { checkoutRefusalNotice, classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidRequestError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
@@ -100,6 +100,7 @@ import { otherCodeNotice } from "@/lib/recovery";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
 import { noteSecretApproved } from "@/lib/secretApprovals";
 import { CodexProjectNotice } from "./CodexProjectNotice";
+import { UnsavedChatNotice } from "./UnsavedChatNotice";
 import { DEFAULT_AUTO_RESUME_SNOOZE_MS, isAutoResumePending, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { getAccount, useAccount } from "@/lib/account";
@@ -423,7 +424,7 @@ export function TabView({
   // worked out again for it, and a new event costs as much in a long
   // conversation as in a short one.
   const view = useConversationView(log, conversation);
-  const events = view.events();
+  const eventVersion = view.eventVersion();
   const talked = view.conversationsWithMessages();
   // The ones before the current that have anything in them, newest first.
   // While older tail pages remain unloaded, keep recorded past conversations
@@ -432,7 +433,7 @@ export function TabView({
     () => (tab.history ?? []).filter((past) => log.hasMoreOlder || talked.has(past.id ?? null)).reverse(),
     [tab.history, talked, log.hasMoreOlder],
   );
-  const eventRecovery = useMemo(() => (readOnly ? null : recoveryFromEvents(events)), [events, readOnly]);
+  const eventRecovery = readOnly ? null : view.recovery();
   // PRO-30: on a shared cloud workspace, who may send, stop and answer here.
   const shared = backend.collab ?? null;
   const collab = useCollab(shared?.key ?? `local:${session.id}`);
@@ -491,12 +492,7 @@ export function TabView({
   const recovery = readOnly ? null
     : backend.caps.recovery ? eventRecovery ?? (tab.status !== "in_progress" ? currentLocalError?.recovery ?? null : null)
     : orgUsageLimit ? "usage_limit" : null;
-  const loginTurn = useMemo(() => {
-    for (let i = events.length - 1; i >= 0; i--) {
-      const ev = events[i];
-      if (!ev.subagent && ev.payload.type === "user_message" && !ev.payload.queued && ev.payload.text !== RECOVERY_PROMPT) return ev.seq;
-    }
-  }, [events]);
+  const loginTurn = view.lastUserTurnSeq();
 
   // One headless OAuth sign-in and one automatic authenticated retry belong to this turn.
   // Replacing or unmounting its view revokes even work already awaiting Stop.
@@ -668,7 +664,8 @@ export function TabView({
   useNoticeDeferral(active && (terminalMode || !readOnly) && (!!recovery || tab.status === "waiting"));
   // Whether the session's checkout differs from where the conversation
   // started, by tree diff, so a shell heredoc counts as much as an edit tool.
-  const range = useMemo(() => changeRange(events, session.baseRef), [events, session.baseRef]);
+  const changeEvents = view.changeRangeEvents();
+  const range = useMemo(() => changeRange(changeEvents, session.baseRef), [changeEvents, session.baseRef]);
   const changes = useChanges(local ? (session.cwd ? localGitSource(session.cwd) : undefined) : gitSource, range, isGit && active && !live && !optimistic);
 
   // What of this tab's warnings is on screen, and what is pressed about them (#815). A local tab's only: a
@@ -751,9 +748,13 @@ export function TabView({
   const remoteFollowUpsPaused = backend.outbox?.followUpsPaused?.(tab.id) ?? false;
   /** While the chat waits for its limit, only "Send now" in the queue goes past the wait, not a new message. */
   const waitsForLimit = useRef(false);
+  const localHeldQueue = view.heldQueue();
+  // What waited at the last history read, when it held something: that may not be among the events that are loaded.
+  const waited = log.held?.held.items.length ? log.held : null;
+  const waitedVersion = waited && view.eventVersion();
   const heldQueue = useMemo(
-    () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused) : heldQueueFrom(events, log.held)),
-    [backend.outbox, remoteFollowUps, remoteFollowUpsPaused, events, log.held],
+    () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused) : waited ? heldQueueFrom(view.events(), waited) : localHeldQueue),
+    [backend.outbox, remoteFollowUps, remoteFollowUpsPaused, view, waited, waitedVersion, localHeldQueue],
   );
   useEffect(() => {
     noteTabHeldCount(tab.id, heldQueue.items.length);
@@ -1126,7 +1127,10 @@ export function TabView({
   // The message being sent, until its own event is in the conversation: the
   // runtime's broadcast of it can come before its answer to the send.
   const pendingMessage = sendState.pending?.message ?? null;
-  const sending = useMemo(() => (pendingMessage && !readOnly && !hasArrived(events, pendingMessage) ? pendingMessage : null), [pendingMessage, events, readOnly]);
+  const sending = useMemo(
+    () => (pendingMessage && !readOnly && !hasArrived(view.events(), pendingMessage) ? pendingMessage : null),
+    [pendingMessage, view, eventVersion, readOnly],
+  );
   // "Copy link to turn" (G29): app link for local tabs; workspace web link with session/tab/turn for cloud tabs.
   const turnLinkFor = useMemo(() => {
     if (local) return (turnKey: string) => tabLinkFor(session.id, tab.id, turnKey);
@@ -2023,7 +2027,8 @@ export function TabView({
     [transcript, outbox, outboxEntries, outboxFollowUps],
   );
   // #1291: a cloud tab's messages on their way, drawn at the transcript's end as Queued cards until the conversation has them.
-  const pendingMessages = usePendingCloudMessages(`${backend.key}:${tab.id}`, outboxEntries, outboxFollowUps, events, tab.historyRead !== false);
+  const cloudPendingEvents = outboxEntries.length > 0 || outboxFollowUps.length > 0 ? view.events() : view.tailEvents();
+  const pendingMessages = usePendingCloudMessages(`${backend.key}:${tab.id}`, outboxEntries, outboxFollowUps, cloudPendingEvents, tab.historyRead !== false);
   const chatPending = useMemo(() => (heldInTray ? pendingMessages.filter((message) => message.phase !== "held") : pendingMessages), [heldInTray, pendingMessages]);
   const resendCommand = useCallback((entry: OutboxEntry) => {
     if (!outbox) return;
@@ -3107,6 +3112,7 @@ export function TabView({
             <CodexProjectNotice sessionId={session.id} tabId={tab.id} moved={tab.status} />
           </div>
         )}
+        <UnsavedChatNotice sessionId={backend.logSessionId} tabId={tab.id} />
         <TabDraftComposer
           tabId={tab.id}
           canSteer={canSteer}
@@ -3444,6 +3450,7 @@ export function TabView({
     </div>}
     {permissionNotice && <p role="status" className="shrink-0 px-4 py-2 text-xs text-muted-foreground">{permissionNotice}</p>}
     {terminalMode && recoveryBanner("top")}
+    {terminalMode && !terminalTab && <UnsavedChatNotice sessionId={backend.logSessionId} tabId={tab.id} />}
     {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
       <span>{resetNotice(tab)}</span>
       <Button size="xs" variant="ghost" onClick={() => setResetTarget({ endSeq: null })}>Undo reset</Button>

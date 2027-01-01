@@ -481,6 +481,7 @@ impl Rig {
             asker: Default::default(),
             history_reconciled: false,
             unsaved_held_event: None,
+            unsaved_told: false,
             log_path: dir.path().join("tab.jsonl"),
             me: std::sync::Weak::new(),
         }));
@@ -3419,7 +3420,7 @@ fn compaction_admission_fences_replacement_and_reconciles_lost_owner() {
     let generation = rig.rt.lock().unwrap().seq;
     let start = || CompactionObservation::ItemStarted { generation, turn_id: "turn".into(), item_id: "item".into() };
     assert!(rig.manager.publish_compaction(&token, start(), false).is_err());
-    assert!(matches!(rig.manager.publish_compaction(&token, start(), true).unwrap(), compaction::Publication::Committed(_)));
+    assert!(rig.manager.publish_compaction(&token, start(), true).unwrap().payload.is_persisted());
     let _replacement = rig.manager.bind_compaction(scope, rig.tail.clone(), 0).unwrap();
     assert!(rig.manager.publish_compaction(&token, start(), true).is_err());
     let mut rt = rig.rt.lock().unwrap();
@@ -3434,30 +3435,36 @@ fn compaction_admission_fences_replacement_and_reconciles_lost_owner() {
     assert_eq!(rt.seq, seq, "replay must not append duplicate loss");
 }
 
-fn compaction_append_failure_emits_uncertainty_and_latches_admission() {
+/// A log that is cut short, or cannot be written for a while, costs no entry about the agent's turns and condensing,
+/// and stops nothing: an agent is not to be ended for it, nor refused when it is started again.
+fn compaction_goes_on_over_a_log_that_is_cut_short_or_cannot_be_written() {
     let rig = Rig::new();
     let scope = compaction_rig_scope(&rig);
-    let token = rig.manager.bind_compaction(scope, rig.tail.clone(), 0).unwrap();
-    let rt = rig.rt.lock().unwrap();
-    let generation = rt.seq;
-    // An incomplete prior record is a deterministic append failure, not a
-    // platform-dependent permission failure or a provider request.
+    let token = rig.manager.bind_compaction(scope.clone(), rig.tail.clone(), 0).unwrap();
+    let (log, generation) = { let rt = rig.rt.lock().unwrap(); (rt.log_path.clone(), rt.seq) };
+    let completion = |item: &str| CompactionObservation::ItemCompleted { generation, turn_id: "turn".into(), item_id: item.into() };
+    let completed = |log: &std::path::Path| store::read_lines::<AgentEvent>(log).unwrap().into_iter().filter_map(|event| match event.payload {
+        Payload::ContextCompactionLifecycle { evidence: CompactionEvidence { observation: CompactionObservation::ItemCompleted { item_id, .. }, .. }, .. } => Some(item_id),
+        _ => None,
+    }).collect::<Vec<_>>();
+
+    // The power went in the middle of a character.
     use std::io::Write;
-    std::fs::OpenOptions::new().append(true).open(&rt.log_path).unwrap().write_all(b"{").unwrap();
-    let before = std::fs::read(&rt.log_path).unwrap();
-    drop(rt);
-    let completion = || CompactionObservation::ItemCompleted { generation, turn_id: "turn".into(), item_id: "item".into() };
-    match rig.manager.publish_compaction(&token, completion(), false).unwrap() {
-        compaction::Publication::Uncertain(event) => {
-            assert!(!event.payload.is_persisted());
-            assert!(matches!(event.payload, Payload::ContextCompactionLifecycle {
-                evidence: CompactionEvidence { observation: CompactionObservation::ContinuityLost { .. }, .. }, persisted: false, ..
-            }));
-        }
-        _ => panic!("append failure must not advertise completion"),
-    }
-    assert!(rig.manager.publish_compaction(&token, completion(), false).is_err());
-    assert_eq!(std::fs::read(&rig.rt.lock().unwrap().log_path).unwrap(), before);
+    std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(b"{\"text\":\"\xc3").unwrap();
+    rig.manager.publish_compaction(&token, completion("after a cut"), false).unwrap();
+    assert_eq!(completed(&log), ["after a cut"]);
+
+    let aside = log.with_extension("aside");
+    std::fs::rename(&log, &aside).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    rig.manager.publish_compaction(&token, completion("on a full disk"), false).unwrap();
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&aside, &log).unwrap();
+    assert_eq!(completed(&log), ["after a cut", "on a full disk"]);
+    // An agent that starts again meanwhile reads it all, and is not refused.
+    rig.manager.bind_compaction(scope, rig.tail.clone(), 0).unwrap();
+    store::unsaved::save_log(&log).unwrap();
+    assert_eq!(completed(&log), ["after a cut", "on a full disk"], "once each");
 }
 
 fn compaction_reconciliation_preserves_old_provider_after_conversation_switch() {
@@ -3470,7 +3477,7 @@ fn compaction_reconciliation_preserves_old_provider_after_conversation_switch() 
     let start = || CompactionObservation::ItemStarted {
         generation: token.generation(), turn_id: "turn".into(), item_id: "item".into(),
     };
-    assert!(matches!(rig.manager.publish_compaction(&token, start(), true).unwrap(), compaction::Publication::Committed(_)));
+    assert!(rig.manager.publish_compaction(&token, start(), true).unwrap().payload.is_persisted());
     index::update_tab(SESSION, TAB, |tab| {
         tab.harness = "codex".into();
         tab.provider_session_id = Some("thread-B".into());
@@ -5132,7 +5139,7 @@ fn session_watch_batch_10() {
     message_timestamps_preserve_source_and_first_stream_chunk_on_disk();
     transcript_message_timestamps_survive_tailing();
     compaction_admission_fences_replacement_and_reconciles_lost_owner();
-    compaction_append_failure_emits_uncertainty_and_latches_admission();
+    compaction_goes_on_over_a_log_that_is_cut_short_or_cannot_be_written();
     compaction_reconciliation_preserves_old_provider_after_conversation_switch();
     wait_tells_a_permission_ask_from_an_agent_that_stopped_on_an_error();
     the_observer_hears_the_readers_prompts_and_answers_and_not_the_clis_own_turns();
@@ -7814,6 +7821,36 @@ fn send_structured_stdio_mid_turn_steering_stays_in_turn_with_prompt_absorbed() 
     );
 
     engine.shutdown_all();
+}
+
+#[test]
+fn the_row_of_one_session_is_told_by_those_on_its_branch_and_copies_no_others() {
+    let rig = Rig::of(CliKind::Claude, "");
+    let cwd = rig._dir.path().to_string_lossy().into_owned();
+    let on = |id: &str, branch: &str, created: &str, archived: bool| -> index::SessionEntry { serde_json::from_value(json!({
+        "id": id, "projectPath": cwd, "cwd": cwd, "title": id, "branch": branch, "archived": archived, "created": created, "modified": created, "tabs": [],
+    })).unwrap() };
+    let mut sessions = vec![
+        on("older", "topic", "2026-01-01T00:00:00Z", false),
+        on("newer", "topic", "2026-02-01T00:00:00Z", false),
+        on("archived", "topic", "2026-03-01T00:00:00Z", true),
+    ];
+    sessions.extend((0..20).map(|n| on(&format!("other-{n}"), &format!("other-{n}"), "2026-01-01T00:00:00Z", false)));
+    index::save(&sessions).unwrap();
+    for id in ["older", "newer", "archived"] {
+        let asked: Vec<_> = sessions.iter().filter(|session| session.id == id).cloned().collect();
+        let among_all = rig.manager.row_statuses_among(&asked, &sessions);
+        index::TEST_COPIES.with(|copies| copies.set(0));
+        assert_eq!(rig.manager.row_statuses_of(&[id.to_string()]).unwrap(), among_all, "{id}");
+        assert!(index::TEST_COPIES.with(std::cell::Cell::get) <= 3, "{id}");
+        assert_eq!(among_all[id]["sharedBranch"], id != "newer", "{id}");
+    }
+    // Every session at once, as a phone and a paired device list them.
+    let mut listed = sessions.clone();
+    rig.manager.annotate_all_row_statuses(&mut listed);
+    let mut among = sessions.clone();
+    rig.manager.annotate_row_statuses_among(&mut among, &sessions);
+    assert_eq!(listed, among);
 }
 
 #[test]

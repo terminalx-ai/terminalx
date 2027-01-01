@@ -102,6 +102,8 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement.closest("[data-row]")?.dataset.row), "migrate");
 
     await needs.getByRole("button", { name: "Allow", exact: true }).click();
+    // The answered row goes and the list moves up. A press that is under way then ends beside its button and answers nothing.
+    await page.getByText("2 need you, 3 working, 3 ready to review", { exact: true }).waitFor();
     await needs.getByRole("button", { name: "Server errors and timeouts", exact: true }).click();
     await page.getByText("1 needs you, 4 working, 3 ready to review", { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.__ANSWERS__), [

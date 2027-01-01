@@ -8,7 +8,7 @@ import type { Turn } from "@/lib/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
 import { ArchiveRestore, ArrowUp, Bookmark, ChevronDown, ChevronUp, CircleAlert, Eye, FileText, FolderOpen, GitFork, Lock, Maximize2, Square, X } from "@/icons";
-import { dismissErrorKey, showError } from "@/lib/errorToasts";
+import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
   buildSwarmCoordinatorPrompt,
@@ -112,11 +112,11 @@ import {
 } from "@/lib/composerChips";
 import {
   loadSessionDraftSnapshot,
-  MAX_STASHES_PER_SESSION,
-  MAX_TOTAL_STASHES,
   popSessionStash,
   saveSessionDraftSnapshot,
+  stashRefusal,
   stashSessionDraft,
+  useComposerDraftsUnwritten,
   useSessionStashes,
 } from "@/lib/composerDrafts";
 import {
@@ -1245,6 +1245,11 @@ export function Composer({
     setPasteChips(loadSessionDraftSnapshot(tab.id)?.pasteChips ?? []);
   }, [tab.id]);
 
+  const pastesUnwritten = useComposerDraftsUnwritten() && pasteChips.length > 0;
+  /** Why the draft in the field could not be stashed; it goes with the next change to it. */
+  const [stashRefused, setStashRefused] = useState<string | null>(null);
+  useEffect(() => setStashRefused(null), [tab.id, draft, pasteChips]);
+
   // Keep paste-as-chip snippets persisted across session switches & reloads.
   const hadPersistedPasteChips = useRef(false);
   useEffect(() => {
@@ -1279,16 +1284,7 @@ export function Composer({
   const stashCurrentDraft = useCallback(() => {
     if (disabled) return;
     const result = stashSessionDraft(tab.id, draft, pasteChips);
-    if (!result.ok) {
-      const full = result.reason === "full";
-      showError(full
-        ? `TerminalX keeps up to ${MAX_STASHES_PER_SESSION} stashed drafts in a tab and ${MAX_TOTAL_STASHES} in all. Restore one first. Your text is still here`
-        : "There is no room left to save it. Your text is still here", undefined, {
-        title: "Couldn't stash this draft", key: `stash:${tab.id}`, tone: "warning", copy: false,
-      });
-      return;
-    }
-    dismissErrorKey(`stash:${tab.id}`);
+    if (!result.ok) return setStashRefused(stashRefusal(tab.id, result.reason));
     onDraftChange("");
     setPasteChips([]);
     setExpandedPasteId(null);
@@ -2318,6 +2314,11 @@ export function Composer({
         {attach.notice && (
           <div className="mb-1 px-1.5 text-xs text-warning" role="status" data-testid="attach-notice">
             {attach.notice}
+          </div>
+        )}
+        {(stashRefused || pastesUnwritten) && (
+          <div className="mb-1 px-1.5 text-xs text-warning" role="status" data-testid="composer-draft-unkept">
+            {stashRefused ?? "The pasted text can't be kept after TerminalX closes: its storage is full."}
           </div>
         )}
         {oversizedText !== null && (

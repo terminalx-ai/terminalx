@@ -341,7 +341,7 @@ fn shrink_payload_for_wire(payload: &mut crate::events::Payload, max: usize) {
             Delta::InputDelta { partial_json, .. } => {
                 *partial_json = bounded_text(std::mem::take(partial_json), max).0;
             }
-            Delta::BlockStart { .. } | Delta::BlockStop { .. } => {}
+            Delta::BlockStart { .. } | Delta::BlockStop { .. } | Delta::Unsaved { .. } => {}
         },
         _ => {}
     }
@@ -1509,7 +1509,7 @@ impl WorkspaceRpc {
             let ptys = self.ptys.lock().unwrap();
             match ptys.get(pty_id) {
                 Some(pty) if pty.agent.is_none() => return self.same_project(given, pty.project_id.as_deref()),
-                _ => pty_id.strip_prefix(AGENT_PTY_PREFIX).and_then(|tab| index::load().ok()?.into_iter().find(|session| session.tabs.iter().any(|entry| entry.id == tab))).map(|session| session.project_path),
+                _ => pty_id.strip_prefix(AGENT_PTY_PREFIX).and_then(|tab| index::stored().ok()?.iter().find(|session| session.tabs.iter().any(|entry| entry.id == tab)).map(|session| session.project_path.clone())),
             }
         } else if let Some(subscription) = params.get("subscriptionId").and_then(Value::as_str) {
             if let Some(Subscription::Fs { project, .. }) = self.subscriptions.lock().unwrap().get(subscription) {
@@ -1826,10 +1826,10 @@ impl WorkspaceRpc {
         let Ok(host) = self.swarm_host() else {
             return;
         };
-        let Ok(snap) = host.manager().get_swarm_snapshot(swarm_id) else {
+        let Ok((root_dir, member_sessions)) = host.manager().swarm_ownership_info(swarm_id) else {
             return;
         };
-        if !self.owns_swarm(&snap, None) {
+        if !self.owns_swarm_info(&root_dir, &member_sessions, None) {
             return;
         }
         let seq = self.swarm_event_seq.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1841,12 +1841,13 @@ impl WorkspaceRpc {
         if targets.is_empty() {
             return;
         }
+        let cut = crate::swarm_board::event_cut_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES);
         let frame = SerializedFrame::from_event(
             protocol::SWARM_EVENT,
             json!({
                 "swarmId": swarm_id,
                 "seq": seq,
-                "event": event,
+                "event": cut.as_ref().unwrap_or(event),
             }),
         );
         for peer in targets {
@@ -3313,10 +3314,8 @@ impl WorkspaceRpc {
         let tab_id = required_str(params, "tabId")?;
         self.agents()?
             .ops
-            .tabs()
-            .into_iter()
-            .find(|tab| tab.tab_id == tab_id)
-            .map(|tab| (tab.session_id, tab.tab_id))
+            .tab_session_id(tab_id)
+            .map(|session_id| (session_id, tab_id.to_string()))
             .ok_or_else(|| RpcError::not_found("no such tab"))
     }
 
@@ -3325,7 +3324,7 @@ impl WorkspaceRpc {
         // One read of the tabs for every lease; a running turn keeps its
         // lease past the idle expiry.
         let sessions: HashMap<String, String> =
-            self.agents.get().map(|agents| agents.ops.tabs().into_iter().map(|tab| (tab.tab_id, tab.session_id)).collect()).unwrap_or_default();
+            self.agents.get().map(|agents| agents.ops.tab_sessions()).unwrap_or_default();
         let leases = self.collab.leases(now, &|tab_id| sessions.get(tab_id).is_some_and(|session| agents_busy(&self.agents, session, tab_id)));
         Ok(json!({ "you": self.you(peer), "participants": self.participants(), "leases": leases }))
     }
@@ -3493,9 +3492,7 @@ impl WorkspaceRpc {
                 let tab = self
                     .agents()?
                     .ops
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| tab.tab_id == tab_id)
+                    .tab(tab_id)
                     .ok_or_else(|| RpcError::not_found("no such terminal"))?;
                 if crate::session::pty_first(&tab.harness).is_none() {
                     return Err(RpcError::new("unavailable", "this agent does not run in a terminal"));
@@ -4655,9 +4652,9 @@ impl WorkspaceRpc {
     fn workspace_sessions(&self) -> Result<Vec<SessionEntry>, RpcError> {
         crate::store::message_activity::backfill(self.sink.clone());
         let ids = self.project_ids();
-        let mut sessions: Vec<_> = index::load().map_err(RpcError::internal)?.into_iter().filter(|session| self.owns(&session.project_path, ids.as_ref())).collect();
+        let mut sessions = index::matching(|session| self.owns(&session.project_path, ids.as_ref())).map_err(RpcError::internal)?;
         // Sessions on one branch are in one project, so this workspace's sessions are every peer that matters.
-        if let Ok(manager) = self.manager() { let stored = sessions.clone(); manager.annotate_row_statuses_among(&mut sessions, &stored); }
+        if let Ok(manager) = self.manager() { manager.annotate_all_row_statuses(&mut sessions); }
         Ok(sessions)
     }
 
@@ -5196,7 +5193,12 @@ impl WorkspaceRpc {
             || super::session_target::owns_project(project_root, candidate)
     }
 
-    fn owns_swarm(&self, snap: &crate::swarm_board::SwarmSnapshot, ids: Option<&HashMap<String, String>>) -> bool {
+    fn owns_swarm_parts<'a>(
+        &self,
+        root_dir: &str,
+        member_sessions: impl IntoIterator<Item = &'a str>,
+        ids: Option<&HashMap<String, String>>,
+    ) -> bool {
         let owned_ids = if self.is_machine() && ids.is_none() {
             self.project_ids()
         } else {
@@ -5204,13 +5206,13 @@ impl WorkspaceRpc {
         };
         let ids = ids.or(owned_ids.as_ref());
 
-        let member_sessions: Vec<&str> = snap
-            .workers
-            .iter()
-            .filter_map(|w| w.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        let member_sessions: Vec<&str> = member_sessions
+            .into_iter()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .collect();
         if !member_sessions.is_empty() {
-            if let Ok(sessions) = index::load() {
+            if let Ok(sessions) = index::stored() {
                 for sid in member_sessions {
                     if let Some(session) = sessions.iter().find(|s| s.id == sid) {
                         return self.owns(&session.project_path, ids);
@@ -5219,7 +5221,7 @@ impl WorkspaceRpc {
             }
         }
 
-        let root = snap.root_dir.trim();
+        let root = root_dir.trim();
         if root.is_empty() {
             return false;
         }
@@ -5235,19 +5237,27 @@ impl WorkspaceRpc {
         }
     }
 
-    fn own_swarm(&self, peer: &Peer, params: &Value, swarm_id: &str) -> Result<(Arc<crate::swarm_host::SwarmHost>, crate::swarm_board::SwarmSnapshot), RpcError> {
-        let host = self.swarm_host()?;
-        let snap = host
-            .manager()
-            .get_swarm_snapshot(swarm_id)
-            .map_err(|_| RpcError::not_found(format!("swarm '{swarm_id}' not found")))?;
-        if !self.owns_swarm(&snap, None) {
-            return Err(RpcError::not_found(format!("swarm '{swarm_id}' not found")));
-        }
+    fn owns_swarm_info(
+        &self,
+        root_dir: &str,
+        member_sessions: &[String],
+        ids: Option<&HashMap<String, String>>,
+    ) -> bool {
+        self.owns_swarm_parts(root_dir, member_sessions.iter().map(String::as_str), ids)
+    }
+
+    fn check_swarm_project_param<'a>(
+        &self,
+        peer: &Peer,
+        params: &Value,
+        swarm_id: &str,
+        root_dir: &str,
+        member_sessions: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), RpcError> {
         if self.is_machine() && params.get("projectId").is_some_and(|v| !v.is_null()) {
             let project = self.project(peer, params)?;
-            let matches_project = Self::path_owned_by_project(&project.root, snap.root_dir.trim())
-                || snap.workers.iter().filter_map(|w| w.session_id.as_deref()).any(|sid| {
+            let matches_project = Self::path_owned_by_project(&project.root, root_dir.trim())
+                || member_sessions.into_iter().any(|sid| {
                     index::get(sid)
                         .ok()
                         .is_some_and(|s| Self::path_owned_by_project(&project.root, &s.project_path))
@@ -5258,7 +5268,35 @@ impl WorkspaceRpc {
                 )));
             }
         }
-        Ok((host, snap))
+        Ok(())
+    }
+
+    fn own_swarm_meta(
+        &self,
+        peer: &Peer,
+        params: &Value,
+        swarm_id: &str,
+    ) -> Result<(Arc<crate::swarm_host::SwarmHost>, crate::swarm_board::SwarmMeta), RpcError> {
+        let host = self.swarm_host()?;
+        let meta = host
+            .manager()
+            .get_swarm_meta(swarm_id)
+            .map_err(|_| RpcError::not_found(format!("swarm '{swarm_id}' not found")))?;
+        if !self.owns_swarm_parts(
+            &meta.root_dir,
+            meta.workers.iter().filter_map(|w| w.session_id.as_deref()),
+            None,
+        ) {
+            return Err(RpcError::not_found(format!("swarm '{swarm_id}' not found")));
+        }
+        self.check_swarm_project_param(
+            peer,
+            params,
+            swarm_id,
+            &meta.root_dir,
+            meta.workers.iter().filter_map(|w| w.session_id.as_deref()),
+        )?;
+        Ok((host, meta))
     }
 
     fn resolve_owned_swarm_dir(
@@ -5417,20 +5455,20 @@ impl WorkspaceRpc {
             .list_swarms()
             .into_iter()
             .filter(|summary| {
-                let Ok(snap) = mgr.get_swarm_snapshot(&summary.swarm_id) else {
+                let Ok((root_dir, member_sessions)) = mgr.swarm_ownership_info(&summary.swarm_id) else {
                     return false;
                 };
-                if !self.owns_swarm(&snap, ids.as_ref()) {
+                if !self.owns_swarm_info(&root_dir, &member_sessions, ids.as_ref()) {
                     return false;
                 }
                 if let Some(sid) = session_filter {
-                    if !snap.workers.iter().any(|w| w.session_id.as_deref() == Some(sid)) {
+                    if !member_sessions.iter().any(|s| s == sid) {
                         return false;
                     }
                 }
                 if let Some(ref proj) = project_filter {
-                    let in_proj = Self::path_owned_by_project(&proj.root, snap.root_dir.trim())
-                        || snap.workers.iter().filter_map(|w| w.session_id.as_deref()).any(|sid| {
+                    let in_proj = Self::path_owned_by_project(&proj.root, root_dir.trim())
+                        || member_sessions.iter().any(|sid| {
                             index::get(sid)
                                 .ok()
                                 .is_some_and(|s| Self::path_owned_by_project(&proj.root, &s.project_path))
@@ -5450,7 +5488,13 @@ impl WorkspaceRpc {
             return Err(RpcError::forbidden("swarm.getSnapshot needs view access"));
         }
         let swarm_id = required_str(&params, "swarmId")?;
-        let (_, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, _) = self.own_swarm_meta(peer, &params, swarm_id)?;
+        if params["withMessages"].as_bool() == Some(false) {
+            let team = host.manager().get_swarm_team(swarm_id).map_err(Self::swarm_error)?;
+            return Ok(json!({ "snapshot": team }));
+        }
+        // The newest that fit in one frame, whatever this device asks for: a longer answer ends the connection.
+        let snap = host.manager().get_swarm_page(swarm_id, params["before"].as_u64(), MAX_SESSION_REPLAY_PAGE_BYTES).map_err(Self::swarm_error)?;
         Ok(json!({ "snapshot": snap }))
     }
 
@@ -5548,6 +5592,9 @@ impl WorkspaceRpc {
                 .get_swarm_snapshot(&snap.swarm_id)
                 .map_err(Self::swarm_error)?;
         }
+        // The team this tab already leads may have a long board: whole, it would not fit in one frame, and the team
+        // would seem not to be there.
+        let snap = host.manager().get_swarm_page(&snap.swarm_id, None, MAX_SESSION_REPLAY_PAGE_BYTES).map_err(Self::swarm_error)?;
         Ok(json!({ "snapshot": snap }))
     }
 
@@ -5559,7 +5606,7 @@ impl WorkspaceRpc {
             return Err(everyone_configuration_refusal());
         }
         let swarm_id = required_str(&params, "swarmId")?;
-        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, _) = self.own_swarm_meta(peer, &params, swarm_id)?;
 
         let author = match params.get("author") {
             None | Some(Value::Null) => "coordinator",
@@ -5654,7 +5701,7 @@ impl WorkspaceRpc {
 
     fn swarm_add_worker(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let swarm_id = required_str(&params, "swarmId")?;
-        let (host, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, snap) = self.own_swarm_meta(peer, &params, swarm_id)?;
 
         let name = required_str(&params, "name")?.to_string();
         let brief = required_str(&params, "brief")?.to_string();
@@ -5812,7 +5859,7 @@ impl WorkspaceRpc {
     fn swarm_switch_model(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let swarm_id = required_str(&params, "swarmId")?;
         let name = required_str(&params, "name")?;
-        let (host, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, snap) = self.own_swarm_meta(peer, &params, swarm_id)?;
         let handle = crate::swarm_board::normalize_handle(name);
         if let Some(member) = snap.workers.iter().find(|m| m.name == handle) {
             if let (Some(sid), Some(tid)) = (member.session_id.as_deref(), member.tab_id.as_deref()) {
@@ -5855,7 +5902,7 @@ impl WorkspaceRpc {
     fn swarm_kill_worker(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let swarm_id = required_str(&params, "swarmId")?;
         let name = required_str(&params, "name")?;
-        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, _) = self.own_swarm_meta(peer, &params, swarm_id)?;
         let killed = host
             .kill_worker_reported(swarm_id, name)
             .map_err(Self::swarm_error)?;
