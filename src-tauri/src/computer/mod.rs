@@ -26,6 +26,7 @@ pub mod macos_native;
 pub mod password_guard;
 pub mod permissions;
 pub mod screenshot;
+pub mod skycua;
 pub mod validation;
 pub mod window_lease;
 
@@ -339,6 +340,20 @@ pub trait ComputerProvider: Send {
     /// Optional in-process indicator rim dismissal matching [`Self::try_show_indicator`].
     fn try_hide_indicator(&mut self, _window_key: &str) -> Result<bool, ComputerError> {
         Ok(false)
+    }
+    /// Optional visual-only fast-path frame capture (`captureFrame` RPC) with
+    /// zero AX tree crawl. Returns `Ok(None)` when the provider does not
+    /// implement `captureFrame`, letting [`ComputerService`] fall back cleanly
+    /// to `snapshot`.
+    fn try_capture_frame(&mut self, _params: Value) -> Result<Option<Value>, ComputerError> {
+        Ok(None)
+    }
+    /// Optional single-IPC multi-action batch execution (`executeBatch` RPC)
+    /// with zero AX tree crawl. Returns `Ok(None)` when the provider does not
+    /// implement `executeBatch`, letting [`ComputerService`] fall back cleanly
+    /// to sequential single-action RPCs.
+    fn try_execute_batch(&mut self, _params: Value) -> Result<Option<Value>, ComputerError> {
+        Ok(None)
     }
     fn shutdown(&mut self);
 }
@@ -689,6 +704,375 @@ impl ComputerService {
         permissions::status_cached(self.helper()?.as_ref())
     }
 
+    /// Capture one visual-only frame (`captureFrame` RPC, zero AX crawl) with
+    /// clean fallback to `snapshot` when a provider does not implement
+    /// `captureFrame`.
+    pub fn capture_frame(&self, params: Value, _request_id: &str) -> Result<Value, ComputerError> {
+        if targets_own_app_with_setting(
+            &params,
+            std::process::id(),
+            self.app_identifier().as_deref(),
+            own_windows_allowed_for_tests(),
+            own_app_setting_allowed(),
+        ) {
+            return Err(own_app_protected());
+        }
+        validate_capture_frame_params(&params)?;
+        password_guard::check_pre_read_params(&params)?;
+
+        if let Some(frame) = self.with_provider(|provider| provider.try_capture_frame(params.clone()))? {
+            return Ok(frame);
+        }
+
+        // Clean fallback for legacy helpers and non-macOS providers: use `snapshot`
+        // and project into the exact flat `captureFrame` response schema.
+        let started = Instant::now();
+        let mut snap_params = json!({
+            "app": params["app"],
+        });
+        if let Some(wid) = params.get("windowId").filter(|v| !v.is_null()) {
+            snap_params["windowId"] = wid.clone();
+        }
+        if let Some(widx) = params.get("windowIndex").filter(|v| !v.is_null()) {
+            snap_params["windowIndex"] = widx.clone();
+        }
+        if params.get("restoreWindow").and_then(Value::as_bool) == Some(true) {
+            snap_params["restoreWindow"] = json!(true);
+        }
+
+        let mut snap = self.with_provider(|provider| provider.snapshot(snap_params))?;
+        password_guard::sanitize_snapshot(&mut snap);
+        let capture_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+
+        let shot = snap.get("screenshot").filter(|v| v.is_object()).ok_or_else(|| {
+            let msg = snap
+                .get("screenshotStatus")
+                .and_then(|s| s.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("screenshot fallback captured no image");
+            ComputerError::new("screenshot_failed", msg)
+        })?;
+
+        let data_b64 = shot
+            .get("data")
+            .and_then(Value::as_str)
+            .filter(|d| !d.is_empty())
+            .ok_or_else(|| {
+                ComputerError::new("screenshot_failed", "snapshot fallback returned empty screenshot data")
+            })?;
+        let raw_bytes = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            data_b64.as_bytes(),
+        )
+        .map_err(|e| ComputerError::new("screenshot_failed", format!("invalid fallback base64: {e}")))?;
+
+        let frame_hash = skycua::fnv1a_64_hex(&raw_bytes);
+        let format = shot
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("png");
+        let width = shot.get("width").and_then(Value::as_u64).unwrap_or(0);
+        let height = shot.get("height").and_then(Value::as_u64).unwrap_or(0);
+        let scale = shot.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
+        let window = snap
+            .get("snapshot")
+            .and_then(|s| s.get("window"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let app = snap
+            .get("snapshot")
+            .and_then(|s| s.get("app"))
+            .cloned()
+            .unwrap_or(Value::Null);
+
+        let unchanged = params
+            .get("ifNoneMatch")
+            .and_then(Value::as_str)
+            .is_some_and(|etag| etag == frame_hash);
+        let inline = params.get("inline").and_then(Value::as_bool).unwrap_or(true);
+
+        Ok(json!({
+            "unchanged": unchanged,
+            "frameHash": frame_hash,
+            "format": format,
+            "data": if unchanged || !inline { Value::Null } else { Value::String(data_b64.to_string()) },
+            "width": width,
+            "height": height,
+            "scale": scale,
+            "bytes": if unchanged || !inline { 0 } else { raw_bytes.len() },
+            "captureMs": capture_ms,
+            "encodeMs": 0.0,
+            "engine": "snapshotFallback",
+            "window": window,
+            "app": app,
+        }))
+    }
+
+    /// Execute a validated sequence of actions in ONE IPC round-trip
+    /// (`executeBatch` RPC, zero AX crawl) while enforcing `WindowLease`,
+    /// `HidTypingGate`, `OwnAppProtection`, and confirmation-gate safety.
+    /// Falls back cleanly to sequential single-action RPCs when a provider
+    /// does not support `executeBatch`.
+    pub fn execute_batch(&self, params: Value, request_id: &str) -> Result<Value, ComputerError> {
+        check_confirmation_gate()?;
+        if targets_own_app_with_setting(
+            &params,
+            std::process::id(),
+            self.app_identifier().as_deref(),
+            own_windows_allowed_for_tests(),
+            own_app_setting_allowed(),
+        ) {
+            return Err(own_app_protected());
+        }
+        let has_hid_action = validate_execute_batch_params(&params)?;
+        password_guard::check_pre_read_params(&params)?;
+
+        let mut batch_params = params;
+        let mut pre_action_windows: Option<Value> = None;
+        let (window_key, resolved_window_id) =
+            if window_lease::has_explicit_window_id(&batch_params) {
+                self.ensure_provider_ready()?;
+                window_lease::resolve_window_target(&batch_params, |_| None)
+            } else {
+                let mut provider_err: Option<ComputerError> = None;
+                let resolved = window_lease::resolve_window_target(&batch_params, |app_name| {
+                    match self.with_provider(|provider| {
+                        provider.list_windows(json!({ "app": app_name }))
+                    }) {
+                        Ok(windows) => {
+                            pre_action_windows = Some(windows.clone());
+                            Some(windows)
+                        }
+                        Err(err) => {
+                            if err.code == "unsupported_capability" {
+                                provider_err = Some(err);
+                            }
+                            None
+                        }
+                    }
+                });
+                if let Some(err) = provider_err {
+                    return Err(err);
+                }
+                if pre_action_windows.is_none() {
+                    self.ensure_provider_ready()?;
+                }
+                resolved
+            };
+
+        if let Some(wid) = resolved_window_id {
+            if !window_lease::has_explicit_window_id(&batch_params) {
+                if let Some(obj) = batch_params.as_object_mut() {
+                    obj.insert("windowId".to_string(), json!(wid));
+                    obj.remove("windowIndex");
+                }
+            }
+        }
+
+        let _lease =
+            window_lease::WindowLease::acquire_with_config(&window_key, &self.lease_config)?;
+        let lease_waited = _lease.waited();
+        let hid_waited = if has_hid_action {
+            self.hid_gate.wait_until_quiet()?.waited_ms > 0
+        } else {
+            false
+        };
+        let waited_for_gate = lease_waited || hid_waited;
+        check_confirmation_gate()?;
+
+        let indicator_bounds = if self.indicator.is_enabled() {
+            let reused_bounds = if !waited_for_gate {
+                bounds_from_windows_response(pre_action_windows.as_ref(), resolved_window_id)
+            } else {
+                None
+            };
+            reused_bounds.or_else(|| indicator::WindowBounds::from_params(&batch_params))
+        } else {
+            None
+        };
+
+        let provider_for_show = Arc::clone(&self.provider);
+        let provider_for_hide = Arc::clone(&self.provider);
+        let _indicator_guard = self.indicator.activate_with_in_process(
+            window_key,
+            indicator_bounds,
+            move |rpc_params| {
+                let mut guard = provider_for_show
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                guard
+                    .as_deref_mut()
+                    .and_then(|p| p.try_show_indicator(rpc_params).ok())
+                    .unwrap_or(false)
+            },
+            move |key| {
+                Box::new(move || {
+                    let mut guard = provider_for_hide
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if let Some(provider) = guard.as_deref_mut() {
+                        let _ = provider.try_hide_indicator(&key);
+                    }
+                })
+            },
+        );
+
+        let native_attempt = self.with_provider(|provider| {
+            provider.try_execute_batch(batch_params.clone())
+        })?;
+
+        if let Some(result) = native_attempt {
+            drop(_lease);
+            drop(_indicator_guard);
+            return Ok(result);
+        }
+
+        // Sequential fallback when helper/provider does not support `executeBatch`.
+        let fallback_result =
+            self.execute_batch_fallback(&batch_params, resolved_window_id, request_id);
+        drop(_lease);
+        drop(_indicator_guard);
+        fallback_result
+    }
+
+    fn execute_batch_fallback(
+        &self,
+        batch_params: &Value,
+        resolved_window_id: Option<u64>,
+        request_id: &str,
+    ) -> Result<Value, ComputerError> {
+        let started = Instant::now();
+        let app = batch_params["app"].as_str().unwrap_or_default();
+        let actions = batch_params["actions"]
+            .as_array()
+            .ok_or_else(|| ComputerError::invalid("executeBatch requires an actions array"))?;
+        let fast_path = batch_params
+            .get("fastPath")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let capture_after = batch_params
+            .get("captureFrameAfter")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let mut results = Vec::with_capacity(actions.len());
+        let mut completed_count: usize = 0;
+
+        for (index, item) in actions.iter().enumerate() {
+            let item_t0 = Instant::now();
+            let raw_type = item
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let normalized = raw_type.trim().to_ascii_lowercase();
+
+            if normalized == "wait" {
+                let ms = item
+                    .get("ms")
+                    .or_else(|| item.get("durationMs"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(skycua::MAX_WAIT_ACTION_MS);
+                if ms > 0 {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
+                completed_count += 1;
+                results.push(json!({
+                    "index": index,
+                    "type": "wait",
+                    "ok": true,
+                    "path": "wait",
+                    "durationMs": (item_t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
+                }));
+                continue;
+            }
+
+            if matches!(normalized.as_str(), "move" | "hover") {
+                completed_count += 1;
+                results.push(json!({
+                    "index": index,
+                    "type": "move",
+                    "ok": true,
+                    "path": "fallback_noop",
+                    "durationMs": (item_t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
+                }));
+                continue;
+            }
+
+            let (method, mut single_params, repeat) =
+                batch_item_to_single_action(app, batch_params, item)?;
+            if let Some(wid) = resolved_window_id {
+                single_params["windowId"] = json!(wid);
+            }
+            single_params["skipSnapshot"] = json!(true);
+            single_params["noScreenshot"] = json!(true);
+            if fast_path && method == ActionMethod::Click {
+                single_params["fastPath"] = json!(true);
+            }
+
+            for _ in 0..repeat {
+                check_confirmation_gate()?;
+                self.with_provider(|provider| provider.action(method, single_params.clone()))?;
+            }
+
+            completed_count += 1;
+            results.push(json!({
+                "index": index,
+                "type": raw_type,
+                "ok": true,
+                "path": "fallback",
+                "durationMs": (item_t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
+            }));
+        }
+
+        let frame = if capture_after {
+            let mut cap_params = json!({
+                "app": app,
+                "format": batch_params.get("frameFormat").and_then(Value::as_str).unwrap_or("jpeg"),
+                "quality": batch_params.get("frameQuality").and_then(Value::as_f64).unwrap_or(0.80),
+                "maxEdge": batch_params.get("frameMaxEdge").and_then(Value::as_u64).unwrap_or(1280),
+                "inline": true,
+            });
+            if let Some(wid) = resolved_window_id.or_else(|| batch_params.get("windowId").and_then(Value::as_u64)) {
+                cap_params["windowId"] = json!(wid);
+            }
+            Some(self.capture_frame(cap_params, &format!("{request_id}-after"))?)
+        } else {
+            None
+        };
+
+        let total_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+        Ok(json!({
+            "ok": true,
+            "completedCount": completed_count,
+            "totalCount": actions.len(),
+            "fastPath": fast_path,
+            "fallback": true,
+            "totalMs": total_ms,
+            "targetWindowId": resolved_window_id,
+            "results": results,
+            "frame": frame,
+        }))
+    }
+
+    /// Run a real-time dual-path SkyCUA episode against `params` using
+    /// `captureFrame` + `executeBatch` while enforcing all TerminalX safety gates.
+    pub fn run_skycua(&self, params: Value, request_id: &str) -> Result<Value, ComputerError> {
+        check_confirmation_gate()?;
+        if targets_own_app_with_setting(
+            &params,
+            std::process::id(),
+            self.app_identifier().as_deref(),
+            own_windows_allowed_for_tests(),
+            own_app_setting_allowed(),
+        ) {
+            return Err(own_app_protected());
+        }
+        let config = skycua::SkyCuaConfig::from_params(&params)?;
+        let report = skycua::run_skycua_loop(self, config, request_id)?;
+        serde_json::to_value(report).map_err(|e| ComputerError::accessibility(e.to_string()))
+    }
+
     /// Dispatch one control command (`computer.<method>`), validating action
     /// parameters before they reach a provider and normalising the result so
     /// every action carries verification metadata.
@@ -697,14 +1081,20 @@ impl ComputerService {
         // click, key or text goes anywhere until they have answered it: a key
         // sent "to another app" lands on whatever is in front, and that may
         // be the question. Looking (lists, app state) is not an action.
-        if ActionMethod::from_wire(method).is_some() {
+        if ActionMethod::from_wire(method).is_some()
+            || matches!(method, "executeBatch" | "runSkycua")
+        {
             check_confirmation_gate()?;
         }
         // TerminalX's own windows are the person's to operate, always, not
         // only while a question is open (PRO-90). Reject actions as well as
-        // observation/listing (`getAppState`, `listWindows`) targeting this
-        // process or TerminalX/Raccoon before any provider is invoked.
-        if (ActionMethod::from_wire(method).is_some() || matches!(method, "getAppState" | "listWindows"))
+        // observation/listing (`getAppState`, `listWindows`, `captureFrame`)
+        // targeting this process or TerminalX/Raccoon before any provider is invoked.
+        if (ActionMethod::from_wire(method).is_some()
+            || matches!(
+                method,
+                "getAppState" | "listWindows" | "captureFrame" | "executeBatch" | "runSkycua"
+            ))
             && targets_own_app_with_setting(
                 &params,
                 std::process::id(),
@@ -790,6 +1180,9 @@ impl ComputerService {
                 screenshot::export_to_file(&mut result, request_id);
                 return Ok(result);
             }
+            "captureFrame" => return self.capture_frame(params, request_id),
+            "executeBatch" => return self.execute_batch(params, request_id),
+            "runSkycua" => return self.run_skycua(params, request_id),
             _ => {}
         }
 
@@ -1044,6 +1437,258 @@ pub async fn computer_reset_permissions(
         computer.shutdown();
         Ok(result)
     }).await
+}
+
+/// Maximum actions permitted in one `executeBatch` RPC (matches Swift helper).
+const MAX_BATCH_ACTIONS: usize = 64;
+
+fn validate_capture_frame_params(params: &Value) -> Result<(), ComputerError> {
+    let app = params
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if app.is_empty() {
+        return Err(ComputerError::invalid("Missing app"));
+    }
+    validation::validate_window_target(params)?;
+    if let Some(fmt) = params.get("format").filter(|v| !v.is_null()) {
+        let fmt = fmt
+            .as_str()
+            .ok_or_else(|| ComputerError::invalid("format must be \"jpeg\" or \"png\""))?;
+        if !matches!(fmt.to_ascii_lowercase().as_str(), "jpeg" | "png") {
+            return Err(ComputerError::invalid("format must be \"jpeg\" or \"png\""));
+        }
+    }
+    if let Some(q) = params.get("quality").filter(|v| !v.is_null()) {
+        let q = q
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
+            .ok_or_else(|| ComputerError::invalid("quality must be a number in (0.0, 1.0]"))?;
+        let _ = q;
+    }
+    if let Some(edge) = params.get("maxEdge").filter(|v| !v.is_null()) {
+        let edge = edge
+            .as_u64()
+            .filter(|v| (64..=4096).contains(v))
+            .ok_or_else(|| ComputerError::invalid("maxEdge must be an integer in [64, 4096]"))?;
+        let _ = edge;
+    }
+    Ok(())
+}
+
+/// Validate `executeBatch` parameters and return `true` when at least one action
+/// injects synthetic HID keyboard/pointer events.
+fn validate_execute_batch_params(params: &Value) -> Result<bool, ComputerError> {
+    let app = params
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if app.is_empty() {
+        return Err(ComputerError::invalid("Missing app"));
+    }
+    validation::validate_window_target(params)?;
+    let actions = params
+        .get("actions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ComputerError::invalid("executeBatch requires a non-empty actions array"))?;
+    if actions.is_empty() {
+        return Err(ComputerError::invalid("executeBatch requires at least one action"));
+    }
+    if actions.len() > MAX_BATCH_ACTIONS {
+        return Err(ComputerError::invalid(format!(
+            "executeBatch supports at most {MAX_BATCH_ACTIONS} actions per call"
+        )));
+    }
+    let mut has_hid = false;
+    for (i, item) in actions.iter().enumerate() {
+        let raw_type = item
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ComputerError::invalid(format!("Batch action #{i} is missing type")))?;
+        let kind = raw_type.to_ascii_lowercase();
+        match kind.as_str() {
+            "wait" => {
+                let ms = item
+                    .get("ms")
+                    .or_else(|| item.get("durationMs"))
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| {
+                        ComputerError::invalid(format!("Batch action #{i} (wait) requires non-negative integer ms"))
+                    })?;
+                if ms > skycua::MAX_WAIT_ACTION_MS {
+                    return Err(ComputerError::invalid(format!(
+                        "Batch action #{i} (wait) exceeds maximum {} ms",
+                        skycua::MAX_WAIT_ACTION_MS
+                    )));
+                }
+            }
+            "move" | "hover" => {
+                has_hid = true;
+                for coord in ["x", "y"] {
+                    let v = item
+                        .get(coord)
+                        .and_then(Value::as_f64)
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                        .ok_or_else(|| {
+                            ComputerError::invalid(format!(
+                                "Batch action #{i} ({raw_type}) requires non-negative finite {coord}"
+                            ))
+                        })?;
+                    let _ = v;
+                }
+            }
+            _ => {
+                has_hid = true;
+                let (method, single, _) = batch_item_to_single_action(app, params, item)?;
+                validation::validate_action_params(method, &single)?;
+            }
+        }
+    }
+    Ok(has_hid)
+}
+
+fn batch_item_to_single_action(
+    app: &str,
+    batch_params: &Value,
+    item: &Value,
+) -> Result<(ActionMethod, Value, u32), ComputerError> {
+    let raw_type = item
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let mut single = serde_json::Map::new();
+    single.insert("app".into(), json!(app));
+    if let Some(wid) = batch_params.get("windowId").filter(|v| !v.is_null()) {
+        single.insert("windowId".into(), wid.clone());
+    } else if let Some(widx) = batch_params.get("windowIndex").filter(|v| !v.is_null()) {
+        single.insert("windowIndex".into(), widx.clone());
+    }
+    let mut repeat = 1u32;
+    let method = match raw_type.as_str() {
+        "click" => {
+            for k in ["x", "y", "elementIndex", "mouseButton", "clickCount", "modifiers"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            ActionMethod::Click
+        }
+        "doubleclick" | "double_click" => {
+            for k in ["x", "y", "elementIndex", "modifiers"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            single.insert("mouseButton".into(), json!("left"));
+            single.insert("clickCount".into(), json!(2));
+            ActionMethod::Click
+        }
+        "tripleclick" | "triple_click" => {
+            for k in ["x", "y", "elementIndex", "modifiers"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            single.insert("mouseButton".into(), json!("left"));
+            single.insert("clickCount".into(), json!(3));
+            ActionMethod::Click
+        }
+        "rightclick" | "right_click" => {
+            for k in ["x", "y", "elementIndex", "modifiers"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            single.insert("mouseButton".into(), json!("right"));
+            single.insert("clickCount".into(), json!(1));
+            ActionMethod::Click
+        }
+        "middleclick" | "middle_click" => {
+            for k in ["x", "y", "elementIndex", "modifiers"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            single.insert("mouseButton".into(), json!("middle"));
+            single.insert("clickCount".into(), json!(1));
+            ActionMethod::Click
+        }
+        "drag" => {
+            for k in ["fromX", "fromY", "toX", "toY", "fromElementIndex", "toElementIndex"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            ActionMethod::Drag
+        }
+        "typetext" | "type_text" | "type" => {
+            if let Some(v) = item.get("text").filter(|v| !v.is_null()) {
+                single.insert("text".into(), v.clone());
+            }
+            ActionMethod::TypeText
+        }
+        "pastetext" | "paste_text" | "paste" => {
+            if let Some(v) = item.get("text").filter(|v| !v.is_null()) {
+                single.insert("text".into(), v.clone());
+            }
+            ActionMethod::PasteText
+        }
+        "presskey" | "press_key" | "key" => {
+            if let Some(v) = item.get("key").filter(|v| !v.is_null()) {
+                single.insert("key".into(), v.clone());
+            }
+            repeat = item
+                .get("repeat")
+                .and_then(Value::as_u64)
+                .map(|r| r.clamp(1, 20) as u32)
+                .unwrap_or(1);
+            ActionMethod::PressKey
+        }
+        "hotkey" => {
+            if let Some(v) = item.get("key").and_then(Value::as_str) {
+                single.insert("key".into(), json!(v));
+            } else if let Some(arr) = item.get("keys").and_then(Value::as_array) {
+                let parts: Vec<String> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(skycua::normalize_key_name)
+                    .collect();
+                single.insert("key".into(), json!(parts.join("+")));
+            }
+            ActionMethod::Hotkey
+        }
+        "scroll" => {
+            let x = item.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let y = item.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            if let Some(el) = item.get("elementIndex").filter(|v| !v.is_null()) {
+                single.insert("elementIndex".into(), el.clone());
+            } else {
+                single.insert("x".into(), json!(x));
+                single.insert("y".into(), json!(y));
+            }
+            if let Some(dir) = item.get("direction").filter(|v| !v.is_null()) {
+                single.insert("direction".into(), dir.clone());
+            }
+            if let Some(pages) = item.get("pages").filter(|v| !v.is_null()) {
+                single.insert("pages".into(), pages.clone());
+            } else if let Some(amount) = item.get("amount").and_then(Value::as_f64).filter(|a| *a > 0.0) {
+                single.insert("pages".into(), json!((amount / 3.0).max(0.25)));
+            }
+            ActionMethod::Scroll
+        }
+        other => {
+            return Err(ComputerError::invalid(format!(
+                "Unsupported executeBatch action type '{other}'"
+            )));
+        }
+    };
+    Ok((method, Value::Object(single), repeat))
 }
 
 /// Extract screen bounds for `resolved_window_id` from a `listWindows` payload.
@@ -2315,5 +2960,202 @@ mod tests {
         println!(
             "BENCH concurrency: listApps_during_1500ms_hid_gate={list_apps_during_hid_ms:.2}ms, capabilities_during_1200ms_getAppState={caps_during_snap_ms:.2}ms"
         );
+    }
+
+    #[test]
+    fn capture_frame_and_execute_batch_fall_back_cleanly_and_enforce_safety() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FallbackOnlyProvider {
+            action_calls: Arc<Mutex<Vec<(ActionMethod, Value)>>>,
+            snapshot_calls: Arc<AtomicUsize>,
+        }
+        impl ComputerProvider for FallbackOnlyProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({
+                    "windows": [{ "index": 0, "id": 512, "title": "Tab", "x": 0, "y": 0, "width": 1200, "height": 800 }]
+                }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                self.snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                let png = base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    b"\x89PNG\r\n\x1a\nfallback-frame",
+                );
+                Ok(json!({
+                    "snapshot": {
+                        "app": { "name": "Safari", "bundleId": "com.apple.Safari", "pid": 44 },
+                        "window": { "id": 512, "index": 0, "title": "Tab", "x": 0, "y": 0, "width": 1200, "height": 800 }
+                    },
+                    "screenshot": { "format": "png", "data": png, "width": 1200, "height": 800, "scale": 1.0 },
+                    "screenshotStatus": { "state": "captured" }
+                }))
+            }
+            fn action(&mut self, method: ActionMethod, params: Value) -> Result<Value, ComputerError> {
+                self.action_calls.lock().unwrap().push((method, params));
+                Ok(json!({ "action": { "path": "synthetic" } }))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let action_calls = Arc::new(Mutex::new(Vec::new()));
+        let snapshot_calls = Arc::new(AtomicUsize::new(0));
+        let service = ComputerService::with_test_harness(
+            Box::new(FallbackOnlyProvider {
+                action_calls: action_calls.clone(),
+                snapshot_calls: snapshot_calls.clone(),
+            }),
+            window_lease::LeaseConfig {
+                lock_dir: dir.path().join("locks"),
+                ..Default::default()
+            },
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(Some(Duration::from_millis(2000)))),
+                hid_gate::HidGateConfig::default(),
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                false,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        );
+
+        // 1. captureFrame falls back cleanly to snapshot, computes frameHash, and honors ifNoneMatch.
+        let frame = service
+            .call("captureFrame", json!({ "app": "Safari", "format": "jpeg" }), "cf-1")
+            .unwrap();
+        assert_eq!(frame["unchanged"], false);
+        assert_eq!(frame["engine"], "snapshotFallback");
+        assert!(frame["data"].as_str().is_some_and(|s| !s.is_empty()));
+        let hash = frame["frameHash"].as_str().unwrap().to_string();
+
+        let unchanged = service
+            .call(
+                "captureFrame",
+                json!({ "app": "Safari", "ifNoneMatch": hash }),
+                "cf-2",
+            )
+            .unwrap();
+        assert_eq!(unchanged["unchanged"], true);
+        assert!(unchanged["data"].is_null());
+        assert_eq!(unchanged["bytes"], 0);
+
+        // 2. executeBatch falls back cleanly to sequential single actions with skipSnapshot=true.
+        let batch = service
+            .call(
+                "executeBatch",
+                json!({
+                    "app": "Safari",
+                    "fastPath": true,
+                    "captureFrameAfter": true,
+                    "actions": [
+                        { "type": "doubleClick", "x": 100, "y": 200 },
+                        { "type": "typeText", "text": "hello" },
+                        { "type": "wait", "ms": 1 },
+                        { "type": "pressKey", "key": "Return" }
+                    ]
+                }),
+                "eb-1",
+            )
+            .unwrap();
+        assert_eq!(batch["ok"], true);
+        assert_eq!(batch["fallback"], true);
+        assert_eq!(batch["completedCount"], 4);
+        assert_eq!(batch["totalCount"], 4);
+        assert_eq!(batch["targetWindowId"], 512);
+        assert!(batch["frame"].is_object());
+
+        let recorded = action_calls.lock().unwrap();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].0, ActionMethod::Click);
+        assert_eq!(recorded[0].1["clickCount"], 2);
+        assert_eq!(recorded[0].1["skipSnapshot"], true);
+        assert_eq!(recorded[0].1["fastPath"], true);
+        assert_eq!(recorded[1].0, ActionMethod::TypeText);
+        assert_eq!(recorded[2].0, ActionMethod::PressKey);
+
+        // 3. Own-app protection blocks captureFrame, executeBatch, and runSkycua.
+        let _home = crate::store::temp_home();
+        let mut settings = crate::store::settings::Settings::default();
+        settings.experimental.computer_use_own_app = false;
+        crate::store::settings::save(&settings).unwrap();
+        for (method, payload) in [
+            ("captureFrame", json!({ "app": RELEASE_APP_BUNDLE_ID })),
+            (
+                "executeBatch",
+                json!({ "app": RELEASE_APP_BUNDLE_ID, "actions": [{ "type": "wait", "ms": 1 }] }),
+            ),
+            (
+                "runSkycua",
+                json!({ "app": RELEASE_APP_BUNDLE_ID, "task": "click something" }),
+            ),
+        ] {
+            let err = service.call(method, payload, "own-check").unwrap_err();
+            assert_eq!(err.code, OWN_APP_PROTECTED, "method {method} must reject own app");
+        }
+    }
+
+    #[test]
+    fn execute_batch_enforces_hid_typing_gate_when_user_is_actively_typing() {
+        struct NoopProvider;
+        impl ComputerProvider for NoopProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": {} }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "windows": [{ "index": 0, "id": 77 }] }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({}))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({}))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let service = ComputerService::with_test_harness(
+            Box::new(NoopProvider),
+            window_lease::LeaseConfig {
+                lock_dir: dir.path().join("locks"),
+                ..Default::default()
+            },
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(Some(Duration::from_millis(20)))),
+                hid_gate::HidGateConfig {
+                    quiet_threshold: Duration::from_millis(750),
+                    grace_window: Duration::from_millis(40),
+                    poll_interval: Duration::from_millis(10),
+                    enabled: true,
+                },
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                false,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        );
+
+        let err = service
+            .call(
+                "executeBatch",
+                json!({
+                    "app": "Safari",
+                    "windowId": 77,
+                    "actions": [{ "type": "click", "x": 10, "y": 20 }]
+                }),
+                "hid-batch",
+            )
+            .unwrap_err();
+        assert_eq!(err.code, hid_gate::USER_ACTIVELY_TYPING_CODE);
     }
 }

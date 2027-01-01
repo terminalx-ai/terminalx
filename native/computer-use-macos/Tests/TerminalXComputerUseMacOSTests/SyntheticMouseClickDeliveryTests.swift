@@ -348,4 +348,72 @@ final class SyntheticMouseClickDeliveryTests: XCTestCase {
         // After move, down1, up1 (inter-press), down2; no trailing pause after final up2.
         XCTAssertEqual(doubleClickPauses, 4)
     }
+
+    func testFastPathInterEventPauseIsTenMillisecondsWhileDefaultStaysFiftyMilliseconds() {
+        XCTAssertEqual(SyntheticMouseClickDelivery.interEventPauseMicroseconds, 50_000)
+        XCTAssertEqual(SyntheticMouseClickDelivery.fastInterEventPauseMicroseconds, 10_000)
+        XCTAssertEqual(SyntheticMouseClickDelivery.effectiveInterEventPauseMicroseconds(fastPath: false), 50_000)
+        XCTAssertEqual(SyntheticMouseClickDelivery.effectiveInterEventPauseMicroseconds(fastPath: true), 10_000)
+    }
+
+    func testFastPathDeliveryUsesTenMillisecondPausesAndPreservesRecipientFencing() throws {
+        let target = SyntheticMouseClickDelivery.Recipient(ownerPID: 41, windowID: 101)
+        let intruder = SyntheticMouseClickDelivery.Recipient(ownerPID: 52, windowID: 202)
+
+        var standardPauses: [UInt32] = []
+        try SyntheticMouseClickDelivery.deliver(
+            clickCount: 1,
+            target: target,
+            fastPath: false,
+            currentObservation: { .focused(target) },
+            makeEvent: { $0 },
+            post: { _ in },
+            pause: { standardPauses.append($0) }
+        )
+        XCTAssertEqual(standardPauses, [50_000, 50_000])
+
+        var fastSinglePauses: [UInt32] = []
+        try SyntheticMouseClickDelivery.deliver(
+            clickCount: 1,
+            target: target,
+            fastPath: true,
+            currentObservation: { .focused(target) },
+            makeEvent: { $0 },
+            post: { _ in },
+            pause: { fastSinglePauses.append($0) }
+        )
+        XCTAssertEqual(fastSinglePauses, [10_000, 10_000])
+
+        var fastDoublePauses: [UInt32] = []
+        try SyntheticMouseClickDelivery.deliver(
+            clickCount: 2,
+            target: target,
+            fastPath: true,
+            currentObservation: { .focused(target) },
+            makeEvent: { $0 },
+            post: { _ in },
+            pause: { fastDoublePauses.append($0) }
+        )
+        XCTAssertEqual(fastDoublePauses, [10_000, 10_000, 10_000, 10_000])
+
+        // Recipient fencing remains strictly enforced in fastPath mode.
+        var posted: [SyntheticMouseClickDelivery.Step] = []
+        XCTAssertThrowsError(
+            try SyntheticMouseClickDelivery.deliver(
+                clickCount: 1,
+                target: target,
+                fastPath: true,
+                currentObservation: { .focused(intruder) },
+                makeEvent: { $0 },
+                post: { posted.append($0) },
+                pause: { _ in }
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? SyntheticMouseClickDelivery.FenceFailure,
+                .recipientChanged(expected: target, actual: intruder, deliveredPresses: 0)
+            )
+        }
+        XCTAssertEqual(posted, [.move])
+    }
 }

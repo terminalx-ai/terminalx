@@ -578,6 +578,14 @@ pub struct MacosNativeProvider {
     /// if unsupported).
     #[cfg(unix)]
     in_band_indicator_supported: bool,
+    /// Tracks whether the active helper session supports the visual-only
+    /// `captureFrame` RPC (falls back to `getAppState` snapshot if unsupported).
+    #[cfg(unix)]
+    in_band_capture_frame_supported: bool,
+    /// Tracks whether the active helper session supports single-IPC
+    /// `executeBatch` RPCs (falls back to sequential single actions if unsupported).
+    #[cfg(unix)]
+    in_band_execute_batch_supported: bool,
 }
 
 impl MacosNativeProvider {
@@ -591,6 +599,10 @@ impl MacosNativeProvider {
             in_band_permission_status_supported: true,
             #[cfg(unix)]
             in_band_indicator_supported: true,
+            #[cfg(unix)]
+            in_band_capture_frame_supported: true,
+            #[cfg(unix)]
+            in_band_execute_batch_supported: true,
         }
     }
 
@@ -612,6 +624,8 @@ impl MacosNativeProvider {
         if self.session.is_none() {
             self.in_band_permission_status_supported = true;
             self.in_band_indicator_supported = true;
+            self.in_band_capture_frame_supported = true;
+            self.in_band_execute_batch_supported = true;
             self.session = Some(self.start(desired_allow_own_app)?);
         }
         Ok(self.session.as_mut().expect("session was just started"))
@@ -701,6 +715,60 @@ impl ComputerProvider for MacosNativeProvider {
         self.call(method.wire(), params)
     }
 
+    fn try_capture_frame(&mut self, params: Value) -> Result<Option<Value>, ComputerError> {
+        if !self.in_band_capture_frame_supported {
+            return Ok(None);
+        }
+        let session = self.session()?;
+        if explicitly_unsupported(&session.capabilities, "observation", "captureFrame") {
+            self.in_band_capture_frame_supported = false;
+            return Ok(None);
+        }
+        match session.transport.request("captureFrame", params) {
+            Ok(result) => Ok(Some(result)),
+            Err(failure) => {
+                if failure.transport_failure {
+                    if let Some(session) = self.session.take() {
+                        session.close();
+                    }
+                    return Err(failure.error);
+                }
+                if is_unsupported_rpc_method(&failure.error) {
+                    self.in_band_capture_frame_supported = false;
+                    return Ok(None);
+                }
+                Err(failure.error)
+            }
+        }
+    }
+
+    fn try_execute_batch(&mut self, params: Value) -> Result<Option<Value>, ComputerError> {
+        if !self.in_band_execute_batch_supported {
+            return Ok(None);
+        }
+        let session = self.session()?;
+        if explicitly_unsupported(&session.capabilities, "actions", "executeBatch") {
+            self.in_band_execute_batch_supported = false;
+            return Ok(None);
+        }
+        match session.transport.request("executeBatch", params) {
+            Ok(result) => Ok(Some(result)),
+            Err(failure) => {
+                if failure.transport_failure {
+                    if let Some(session) = self.session.take() {
+                        session.close();
+                    }
+                    return Err(failure.error);
+                }
+                if is_unsupported_rpc_method(&failure.error) {
+                    self.in_band_execute_batch_supported = false;
+                    return Ok(None);
+                }
+                Err(failure.error)
+            }
+        }
+    }
+
     fn try_permission_status_in_band(&mut self) -> Option<std::collections::HashMap<String, String>> {
         if !self.in_band_permission_status_supported {
             return None;
@@ -781,6 +849,28 @@ fn is_unknown_method_error(error: &ComputerError) -> bool {
         error.code.as_str(),
         "invalid_argument" | "unsupported_capability" | "method_not_found"
     )
+}
+
+#[cfg(unix)]
+fn is_unsupported_rpc_method(error: &ComputerError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "unsupported_capability" | "method_not_found"
+    ) || (error.code == "invalid_argument"
+        && error
+            .message
+            .to_ascii_lowercase()
+            .contains("unknown method"))
+}
+
+#[cfg(unix)]
+fn explicitly_unsupported(capabilities: &Value, group: &str, key: &str) -> bool {
+    capabilities
+        .get("supports")
+        .and_then(|s| s.get(group))
+        .and_then(|g| g.get(key))
+        .and_then(Value::as_bool)
+        == Some(false)
 }
 
 #[cfg(unix)]
@@ -1755,6 +1845,180 @@ PY
         assert!(!legacy_provider.try_show_indicator(json!({"windowKey": "1"})).unwrap());
         assert!(!legacy_provider.in_band_indicator_supported);
         // Session stays alive and healthy after unknown-method fallbacks.
+        assert_eq!(legacy_provider.list_apps().unwrap(), json!({"apps": []}));
+        legacy_provider.shutdown();
+    }
+
+    #[test]
+    fn capture_frame_and_execute_batch_forward_over_socket_and_fallback_cleanly_on_legacy_helper() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = socket_fixture_dir();
+        let script = dir.path().join("fastpath-helper.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+exec /usr/bin/python3 - "$2" "$4" <<'PY'
+import json, os, socket, sys
+sock_path, token_fd = sys.argv[1], int(sys.argv[2])
+token = b""
+while True:
+    chunk = os.read(token_fd, 4096)
+    if not chunk:
+        break
+    token += chunk
+os.close(token_fd)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sock_path)
+server.listen(1)
+conn, _ = server.accept()
+buf = b""
+while True:
+    chunk = conn.recv(65536)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        req = json.loads(line)
+        m = req["method"]
+        p = req.get("params", {})
+        if m == "handshake":
+            reply = {"id": req["id"], "ok": True, "result": {
+                "protocolVersion": 1,
+                "provider": "fastpath-fake",
+                "supports": {
+                    "observation": {"screenshot": True, "captureFrame": True},
+                    "actions": {"click": True, "executeBatch": True, "fastPath": True},
+                },
+            }}
+        elif m == "captureFrame":
+            if p.get("maxEdge") == 1:
+                reply = {"id": req["id"], "ok": False, "error": {"code": "invalid_argument", "message": "maxEdge out of range"}}
+            elif p.get("ifNoneMatch") == "deadbeef00000001":
+                reply = {"id": req["id"], "ok": True, "result": {
+                    "unchanged": True, "frameHash": "deadbeef00000001", "format": "jpeg",
+                    "data": None, "width": 1280, "height": 800, "scale": 1.0, "bytes": 0,
+                    "captureMs": 4.2, "encodeMs": 0.0, "engine": "screenCaptureKit"
+                }}
+            else:
+                reply = {"id": req["id"], "ok": True, "result": {
+                    "unchanged": False, "frameHash": "deadbeef00000001", "format": p.get("format", "jpeg"),
+                    "data": "/9j/4AAQ", "width": 1280, "height": 800, "scale": 1.0, "bytes": 6,
+                    "captureMs": 14.5, "encodeMs": 1.8, "engine": "screenCaptureKit"
+                }}
+        elif m == "executeBatch":
+            actions = p.get("actions", [])
+            reply = {"id": req["id"], "ok": True, "result": {
+                "ok": True,
+                "completedCount": len(actions),
+                "totalCount": len(actions),
+                "fastPath": bool(p.get("fastPath", False)),
+                "totalMs": 22.4,
+                "targetWindowId": p.get("windowId", 77),
+                "results": [{"index": i, "type": a.get("type", ""), "ok": True, "path": "synthetic", "durationMs": 10.0} for i, a in enumerate(actions)],
+                "frame": None,
+            }}
+        elif m == "terminate":
+            conn.sendall((json.dumps({"id": req["id"], "ok": True, "result": {"ok": True}}) + "\n").encode())
+            sys.exit(0)
+        else:
+            reply = {"id": req["id"], "ok": False, "error": {"code": "invalid_argument", "message": f"unknown method '{m}'"}}
+        conn.sendall((json.dumps(reply) + "\n").encode())
+PY
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut provider = unchecked(script);
+        let frame = provider
+            .try_capture_frame(json!({"app": "Chrome", "format": "jpeg"}))
+            .unwrap()
+            .expect("fastpath helper supports captureFrame");
+        assert_eq!(frame["unchanged"], false);
+        assert_eq!(frame["frameHash"], "deadbeef00000001");
+
+        let unchanged = provider
+            .try_capture_frame(json!({"app": "Chrome", "ifNoneMatch": "deadbeef00000001"}))
+            .unwrap()
+            .expect("unchanged fast-path returned");
+        assert_eq!(unchanged["unchanged"], true);
+        assert_eq!(unchanged["bytes"], 0);
+
+        // Real validation errors propagate instead of triggering fallback.
+        let bad = provider
+            .try_capture_frame(json!({"app": "Chrome", "maxEdge": 1}))
+            .unwrap_err();
+        assert_eq!(bad.code, "invalid_argument");
+        assert!(provider.in_band_capture_frame_supported);
+
+        let batch = provider
+            .try_execute_batch(json!({
+                "app": "Chrome",
+                "windowId": 77,
+                "fastPath": true,
+                "actions": [
+                    {"type": "click", "x": 100, "y": 200},
+                    {"type": "typeText", "text": "skycua"}
+                ]
+            }))
+            .unwrap()
+            .expect("fastpath helper supports executeBatch");
+        assert_eq!(batch["completedCount"], 2);
+        assert_eq!(batch["fastPath"], true);
+        provider.shutdown();
+
+        // Legacy helper returning "unknown method" degrades cleanly to Ok(None) while staying healthy.
+        let legacy = dir.path().join("legacy-batch-helper.sh");
+        std::fs::write(
+            &legacy,
+            r#"#!/bin/sh
+exec /usr/bin/python3 - "$2" "$4" <<'PY'
+import json, os, socket, sys
+sock_path, token_fd = sys.argv[1], int(sys.argv[2])
+token = b""
+while True:
+    chunk = os.read(token_fd, 4096)
+    if not chunk:
+        break
+    token += chunk
+os.close(token_fd)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sock_path)
+server.listen(1)
+conn, _ = server.accept()
+buf = b""
+while True:
+    chunk = conn.recv(65536)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        req = json.loads(line)
+        m = req["method"]
+        if m == "handshake":
+            reply = {"id": req["id"], "ok": True, "result": {"protocolVersion": 1, "provider": "legacy", "supports": {"actions": {"click": True}}}}
+        elif m == "listApps":
+            reply = {"id": req["id"], "ok": True, "result": {"apps": []}}
+        elif m == "terminate":
+            conn.sendall((json.dumps({"id": req["id"], "ok": True, "result": {"ok": True}}) + "\n").encode())
+            sys.exit(0)
+        else:
+            reply = {"id": req["id"], "ok": False, "error": {"code": "invalid_argument", "message": f"unknown method '{m}'"}}
+        conn.sendall((json.dumps(reply) + "\n").encode())
+PY
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut legacy_provider = unchecked(legacy);
+        assert!(legacy_provider.try_capture_frame(json!({"app": "Chrome"})).unwrap().is_none());
+        assert!(!legacy_provider.in_band_capture_frame_supported);
+        assert!(legacy_provider.try_execute_batch(json!({"app": "Chrome", "actions": []})).unwrap().is_none());
+        assert!(!legacy_provider.in_band_execute_batch_supported);
         assert_eq!(legacy_provider.list_apps().unwrap(), json!({"apps": []}));
         legacy_provider.shutdown();
     }

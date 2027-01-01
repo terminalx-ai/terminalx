@@ -17,6 +17,8 @@ use crate::control::ControlError;
 /// Computer commands wait longer than other control calls: the helper may
 /// spend up to 60 s on one request and 10 s more starting up.
 pub const CLI_TIMEOUT: Duration = Duration::from_secs(90);
+/// Multi-step SkyCUA episodes can span dozens of fast/slow turns.
+pub const SKYCUA_CLI_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub const HELP: &str = r#"  terminalx computer self-ui authorize --session ID --tab ID --window main --actions ACTIONS [--seconds 300] [--json]
   terminalx computer self-ui snapshot GRANT --window main [--json]
@@ -28,6 +30,13 @@ pub const HELP: &str = r#"  terminalx computer self-ui authorize --session ID --
   terminalx computer list-windows --app <name|bundle|pid:N> [--json]
   terminalx computer get-app-state --app <app> [--window-id <id> | --window-index <n>]
       [--restore-window] [--no-screenshot] [--json]
+  terminalx computer capture-frame --app <app> [--window-id <id> | --window-index <n>]
+      [--format jpeg|png] [--quality <0..1>] [--max-edge <px>] [--if-none-match <hash>] [--no-inline] [--json]
+  terminalx computer batch --app <app> (--actions <json> | --actions-stdin)
+      [--fast-path] [--capture-frame-after] [--frame-format jpeg|png] [--window-id <id> | --window-index <n>] [--json]
+  terminalx computer skycua --app <app> --task <instruction> [--endpoint <url>]
+      [--domain desktop|browser|mobile|grounding] [--mode skycua_dual|skycua_fast|native_think|native_no_think]
+      [--max-steps <n>] [--stall-threshold <n>] [--timeout-ms <n>] [--no-fast-path] [--skip-readyz] [--json]
   terminalx computer click --app <app> (--element-index <n> | --x <x> --y <y>)
       [--click-count <n>] [--mouse-button left|right|middle] [--modifiers <chord>] [--json]
   terminalx computer perform-secondary-action --app <app> --element-index <n> --action <name> [--json]
@@ -137,6 +146,119 @@ fn parse_command(
             params.insert("app".into(), Value::String(required_app(tokens)?));
             ("getAppState", params)
         }
+        "capture-frame" => {
+            let mut params = window_target_flags(tokens)?;
+            params.insert("app".into(), Value::String(required_app(tokens)?));
+            if let Some(format) = tokens.option("--format")? {
+                if !matches!(format.to_ascii_lowercase().as_str(), "jpeg" | "png") {
+                    return Err(invalid("--format must be \"jpeg\" or \"png\""));
+                }
+                params.insert("format".into(), Value::String(format.to_ascii_lowercase()));
+            }
+            if let Some(quality) = option_positive_number(tokens, "--quality")? {
+                if quality.as_f64().is_some_and(|q| q > 1.0) {
+                    return Err(invalid("--quality must be in (0.0, 1.0]"));
+                }
+                params.insert("quality".into(), quality);
+            }
+            if let Some(edge) = option_positive_integer(tokens, "--max-edge")? {
+                if edge.as_u64().is_some_and(|e| !(64..=4096).contains(&e)) {
+                    return Err(invalid("--max-edge must be between 64 and 4096"));
+                }
+                params.insert("maxEdge".into(), edge);
+            }
+            if let Some(etag) = tokens.option("--if-none-match")? {
+                if !etag.trim().is_empty() {
+                    params.insert("ifNoneMatch".into(), Value::String(etag));
+                }
+            }
+            if tokens.flag("--no-inline")? {
+                params.insert("inline".into(), Value::Bool(false));
+            }
+            ("captureFrame", params)
+        }
+        "batch" => {
+            let mut params = window_target_flags(tokens)?;
+            params.insert("app".into(), Value::String(required_app(tokens)?));
+            let raw_actions = text_payload(tokens, "actions", stdin)?;
+            let parsed_actions: Value = serde_json::from_str(&raw_actions)
+                .map_err(|e| invalid(format!("Invalid JSON for --actions: {e}")))?;
+            if !parsed_actions.is_array() || parsed_actions.as_array().is_some_and(Vec::is_empty) {
+                return Err(invalid("--actions must be a non-empty JSON array of action objects"));
+            }
+            params.insert("actions".into(), parsed_actions);
+            params.insert("skipSnapshot".into(), Value::Bool(true));
+            if tokens.flag("--fast-path")? {
+                params.insert("fastPath".into(), Value::Bool(true));
+            }
+            if tokens.flag("--capture-frame-after")? {
+                params.insert("captureFrameAfter".into(), Value::Bool(true));
+            }
+            if let Some(format) = tokens.option("--frame-format")? {
+                if !matches!(format.to_ascii_lowercase().as_str(), "jpeg" | "png") {
+                    return Err(invalid("--frame-format must be \"jpeg\" or \"png\""));
+                }
+                params.insert("frameFormat".into(), Value::String(format.to_ascii_lowercase()));
+            }
+            if let Some(quality) = option_positive_number(tokens, "--frame-quality")? {
+                if quality.as_f64().is_some_and(|q| q > 1.0) {
+                    return Err(invalid("--frame-quality must be in (0.0, 1.0]"));
+                }
+                params.insert("frameQuality".into(), quality);
+            }
+            if let Some(edge) = option_positive_integer(tokens, "--frame-max-edge")? {
+                if edge.as_u64().is_some_and(|e| !(64..=4096).contains(&e)) {
+                    return Err(invalid("--frame-max-edge must be between 64 and 4096"));
+                }
+                params.insert("frameMaxEdge".into(), edge);
+            }
+            ("executeBatch", params)
+        }
+        "skycua" => {
+            let mut params = window_target_flags(tokens)?;
+            params.insert("app".into(), Value::String(required_app(tokens)?));
+            params.insert("task".into(), Value::String(required_string(tokens, "--task")?));
+            if let Some(endpoint) = tokens.option("--endpoint")? {
+                params.insert("endpoint".into(), Value::String(endpoint));
+            }
+            if let Some(domain) = tokens.option("--domain")? {
+                super::skycua::SkyCuaDomain::parse(&domain).map_err(|e| invalid(e.message))?;
+                params.insert("domain".into(), Value::String(domain));
+            }
+            if let Some(mode) = tokens.option("--mode")? {
+                super::skycua::InferenceMode::parse(&mode).map_err(|e| invalid(e.message))?;
+                params.insert("mode".into(), Value::String(mode));
+            }
+            insert_opt(&mut params, "maxSteps", option_positive_integer(tokens, "--max-steps")?);
+            insert_opt(&mut params, "stallThreshold", option_positive_integer(tokens, "--stall-threshold")?);
+            insert_opt(&mut params, "timeoutMs", option_positive_integer(tokens, "--timeout-ms")?);
+            insert_opt(&mut params, "maxRetries", option_non_negative_integer(tokens, "--max-retries")?);
+            if let Some(format) = tokens.option("--format")? {
+                if !matches!(format.to_ascii_lowercase().as_str(), "jpeg" | "png") {
+                    return Err(invalid("--format must be \"jpeg\" or \"png\""));
+                }
+                params.insert("frameFormat".into(), Value::String(format.to_ascii_lowercase()));
+            }
+            if let Some(quality) = option_positive_number(tokens, "--quality")? {
+                if quality.as_f64().is_some_and(|q| q > 1.0) {
+                    return Err(invalid("--quality must be in (0.0, 1.0]"));
+                }
+                params.insert("frameQuality".into(), quality);
+            }
+            if let Some(edge) = option_positive_integer(tokens, "--max-edge")? {
+                if edge.as_u64().is_some_and(|e| !(64..=4096).contains(&e)) {
+                    return Err(invalid("--max-edge must be between 64 and 4096"));
+                }
+                params.insert("frameMaxEdge".into(), edge);
+            }
+            if tokens.flag("--no-fast-path")? {
+                params.insert("fastPath".into(), Value::Bool(false));
+            }
+            if tokens.flag("--skip-readyz")? {
+                params.insert("skipReadyz".into(), Value::Bool(true));
+            }
+            ("runSkycua", params)
+        }
         "click" => {
             let mut params = action_observe_flags(tokens)?;
             params.insert("app".into(), Value::String(required_app(tokens)?));
@@ -230,14 +352,19 @@ fn parse_command(
         other => return Err(invalid(format!("Unknown computer command {other}."))),
     };
     tokens.finish()?;
+    let timeout = if method == "runSkycua" {
+        SKYCUA_CLI_TIMEOUT
+    } else {
+        CLI_TIMEOUT
+    };
     Ok(Action::Rpc {
         command: format!("computer.{method}"),
         params: Value::Object(params),
-        timeout: CLI_TIMEOUT,
+        timeout,
     })
 }
 
-fn observe_flags(tokens: &mut Tokens) -> Result<Map<String, Value>, ControlError> {
+fn window_target_flags(tokens: &mut Tokens) -> Result<Map<String, Value>, ControlError> {
     let mut params = Map::new();
     let window_id = option_non_negative_integer(tokens, "--window-id")?;
     let window_index = option_non_negative_integer(tokens, "--window-index")?;
@@ -251,6 +378,11 @@ fn observe_flags(tokens: &mut Tokens) -> Result<Map<String, Value>, ControlError
     if tokens.flag("--restore-window")? {
         params.insert("restoreWindow".into(), Value::Bool(true));
     }
+    Ok(params)
+}
+
+fn observe_flags(tokens: &mut Tokens) -> Result<Map<String, Value>, ControlError> {
+    let mut params = window_target_flags(tokens)?;
     if tokens.flag("--no-screenshot")? {
         params.insert("noScreenshot".into(), Value::Bool(true));
     }
@@ -388,6 +520,9 @@ pub fn format_result(command: &str, params: &Value, result: &Value) -> Option<St
         "listApps" => format_list_apps(result),
         "listWindows" => format_list_windows(result),
         "getAppState" => format_get_app_state(result),
+        "captureFrame" => format_capture_frame(result),
+        "executeBatch" => format_execute_batch(result),
+        "runSkycua" => format_skycua_run(result),
         other => {
             let verb = ActionMethod::from_wire(other)?;
             format_action(verb, result, params)
@@ -853,6 +988,66 @@ fn follow_up_command(result: &Value, params: &Value) -> String {
     args.join(" ")
 }
 
+pub fn format_capture_frame(result: &Value) -> String {
+    let hash = s(result, "frameHash").unwrap_or("none");
+    let capture_ms = n(result, "captureMs").unwrap_or(0.0);
+    if b(result, "unchanged") {
+        return format!("Frame unchanged (hash {hash}, {:.1} ms)", capture_ms);
+    }
+    let format = s(result, "format").unwrap_or("jpeg");
+    let width = result.get("width").and_then(Value::as_u64).unwrap_or(0);
+    let height = result.get("height").and_then(Value::as_u64).unwrap_or(0);
+    let bytes = result.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+    let encode_ms = n(result, "encodeMs").unwrap_or(0.0);
+    let engine = s(result, "engine").unwrap_or("unknown");
+    format!(
+        "Frame captured ({format}, {width}x{height}, {bytes} bytes, hash {hash}, capture {:.1} ms, encode {:.1} ms, {engine})",
+        capture_ms, encode_ms
+    )
+}
+
+pub fn format_execute_batch(result: &Value) -> String {
+    let completed = result
+        .get("completedCount")
+        .or_else(|| result.get("executedCount"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total = result.get("totalCount").and_then(Value::as_u64).unwrap_or(completed);
+    let fast_path = b(result, "fastPath");
+    let total_ms = n(result, "totalMs")
+        .or_else(|| n(result, "elapsedMs"))
+        .unwrap_or(0.0);
+    let window = result
+        .get("targetWindowId")
+        .and_then(Value::as_u64)
+        .map(|id| format!(", window id:{id}"))
+        .unwrap_or_default();
+    let mode = if b(result, "fallback") { "fallback" } else { "batch" };
+    format!(
+        "Batch completed ({completed}/{total} actions, {mode}, fastPath={fast_path}, {:.1} ms{window})",
+        total_ms
+    )
+}
+
+pub fn format_skycua_run(result: &Value) -> String {
+    let stop = s(result, "stopReason").unwrap_or("unknown");
+    let episode = s(result, "episodeId").unwrap_or("?");
+    let steps = result.get("steps").and_then(Value::as_u64).unwrap_or(0);
+    let actions = result.get("totalActions").and_then(Value::as_u64).unwrap_or(0);
+    let fast = result.get("fastTurns").and_then(Value::as_u64).unwrap_or(0);
+    let native = result.get("nativeTurns").and_then(Value::as_u64).unwrap_or(0);
+    let stalls = result.get("stallEscalations").and_then(Value::as_u64).unwrap_or(0);
+    let elapsed_ms = n(result, "elapsedMs").unwrap_or(0.0);
+    let cpm = n(result, "overallCpm").unwrap_or(0.0);
+    let cap_ms = n(result, "avgCaptureMs").unwrap_or(0.0);
+    let pol_ms = n(result, "avgPolicyMs").unwrap_or(0.0);
+    let exec_ms = n(result, "avgExecMs").unwrap_or(0.0);
+    format!(
+        "SkyCUA episode {episode} {stop}: {steps} steps, {actions} actions (fast={fast}, native={native}, stalls={stalls}), {:.1} ms total ({:.1} CPM; avg capture {:.1} ms, policy {:.1} ms, exec {:.1} ms)",
+        elapsed_ms, cpm, cap_ms, pol_ms, exec_ms
+    )
+}
+
 pub fn format_action(method: ActionMethod, result: &Value, params: &Value) -> String {
     let action = result.get("action").filter(|a| !a.is_null());
     let path = action
@@ -1187,5 +1382,131 @@ mod tests {
             formatted.contains("Use `terminalx computer get-app-state --app Finder --window-id 77` to inspect."),
             "{formatted}"
         );
+    }
+
+    #[test]
+    fn capture_frame_batch_and_skycua_cli_commands_parse_and_format() {
+        let (cmd, params) = rpc(parse_args(&[
+            "capture-frame",
+            "--app",
+            "Google Chrome",
+            "--window-id",
+            "42",
+            "--format",
+            "jpeg",
+            "--quality",
+            "0.75",
+            "--max-edge",
+            "1280",
+            "--if-none-match",
+            "abcdef0123456789",
+            "--no-inline",
+        ])
+        .unwrap());
+        assert_eq!(cmd, "computer.captureFrame");
+        assert_eq!(params["app"], "Google Chrome");
+        assert_eq!(params["windowId"], 42);
+        assert_eq!(params["format"], "jpeg");
+        assert_eq!(params["quality"], 0.75);
+        assert_eq!(params["maxEdge"], 1280);
+        assert_eq!(params["ifNoneMatch"], "abcdef0123456789");
+        assert_eq!(params["inline"], false);
+        assert!(parse_args(&["capture-frame", "--app", "Chrome", "--format", "webp"]).is_err());
+
+        let (cmd, params) = rpc(parse_args(&[
+            "batch",
+            "--app",
+            "Chrome",
+            "--actions",
+            r#"[{"type":"click","x":10,"y":20},{"type":"typeText","text":"hi"}]"#,
+            "--fast-path",
+            "--capture-frame-after",
+        ])
+        .unwrap());
+        assert_eq!(cmd, "computer.executeBatch");
+        assert_eq!(params["fastPath"], true);
+        assert_eq!(params["skipSnapshot"], true);
+        assert_eq!(params["captureFrameAfter"], true);
+        assert_eq!(params["actions"].as_array().unwrap().len(), 2);
+        assert!(parse_args(&["batch", "--app", "Chrome", "--actions", "[]"]).is_err());
+        assert!(parse_args(&["batch", "--app", "Chrome", "--actions", "{bad"]).is_err());
+
+        let action = parse_args(&[
+            "skycua",
+            "--app",
+            "Chrome",
+            "--task",
+            "Open settings",
+            "--endpoint",
+            "http://127.0.0.1:9000",
+            "--domain",
+            "browser",
+            "--mode",
+            "skycua_dual",
+            "--max-steps",
+            "15",
+            "--stall-threshold",
+            "3",
+            "--timeout-ms",
+            "15000",
+            "--no-fast-path",
+            "--skip-readyz",
+        ])
+        .unwrap();
+        match action {
+            Action::Rpc { command, params, timeout } => {
+                assert_eq!(command, "computer.runSkycua");
+                assert_eq!(timeout, SKYCUA_CLI_TIMEOUT);
+                assert_eq!(params["task"], "Open settings");
+                assert_eq!(params["endpoint"], "http://127.0.0.1:9000");
+                assert_eq!(params["domain"], "browser");
+                assert_eq!(params["mode"], "skycua_dual");
+                assert_eq!(params["maxSteps"], 15);
+                assert_eq!(params["stallThreshold"], 3);
+                assert_eq!(params["timeoutMs"], 15000);
+                assert_eq!(params["fastPath"], false);
+                assert_eq!(params["skipReadyz"], true);
+            }
+            other => panic!("expected rpc, got {other:?}"),
+        }
+        assert!(parse_args(&["skycua", "--app", "Chrome"]).is_err(), "--task is required");
+        assert!(parse_args(&["skycua", "--app", "Chrome", "--task", "x", "--domain", "tv"]).is_err());
+
+        assert!(format_result(
+            "computer.captureFrame",
+            &json!({}),
+            &json!({"unchanged": true, "frameHash": "abc", "captureMs": 4.2})
+        )
+        .unwrap()
+        .contains("Frame unchanged (hash abc, 4.2 ms)"));
+
+        assert!(format_result(
+            "computer.executeBatch",
+            &json!({}),
+            &json!({"completedCount": 3, "totalCount": 3, "fastPath": true, "totalMs": 28.5, "targetWindowId": 99})
+        )
+        .unwrap()
+        .contains("Batch completed (3/3 actions, batch, fastPath=true, 28.5 ms, window id:99)"));
+
+        assert!(format_result(
+            "computer.runSkycua",
+            &json!({}),
+            &json!({
+                "episodeId": "ep1",
+                "stopReason": "finished",
+                "steps": 4,
+                "totalActions": 6,
+                "fastTurns": 3,
+                "nativeTurns": 1,
+                "stallEscalations": 1,
+                "elapsedMs": 420.0,
+                "overallCpm": 857.1,
+                "avgCaptureMs": 15.0,
+                "avgPolicyMs": 60.0,
+                "avgExecMs": 22.0
+            })
+        )
+        .unwrap()
+        .contains("SkyCUA episode ep1 finished: 4 steps, 6 actions"));
     }
 }

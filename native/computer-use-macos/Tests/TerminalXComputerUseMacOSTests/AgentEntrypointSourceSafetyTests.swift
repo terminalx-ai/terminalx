@@ -129,6 +129,22 @@ final class AgentEntrypointSourceSafetyTests: XCTestCase {
         XCTAssertTrue(source.contains("params[\"skipSnapshot\"]?.bool == true"))
     }
 
+    func testSkyCuaFastPathRpcEntrypointsAreWired() throws {
+        let source = try agentEntrypointSource()
+        XCTAssertTrue(source.contains("case \"captureFrame\":"))
+        XCTAssertTrue(source.contains("case \"executeBatch\":"))
+        XCTAssertTrue(source.contains("\"captureFrame\": true"))
+        XCTAssertTrue(source.contains("\"executeBatch\": true"))
+        XCTAssertTrue(source.contains("\"fastPath\": true"))
+        XCTAssertTrue(source.contains("FrameCaptureCodec.frameHash("))
+        XCTAssertTrue(source.contains("FrameCaptureCodec.matchesIfNoneMatch("))
+        XCTAssertTrue(source.contains("FrameCaptureCodec.encode("))
+        XCTAssertTrue(source.contains("BatchActionPlan.validateActionCount("))
+        XCTAssertTrue(source.contains("fastPath: fastPath"))
+        XCTAssertTrue(source.contains("ScreenCaptureStreamPool.shared.captureFrame("))
+        XCTAssertTrue(source.contains("ScreenCaptureStreamPool.shared.stopAll()"))
+    }
+
     private func agentEntrypointSource() throws -> String {
         let testFile = URL(fileURLWithPath: #filePath)
         let packageRoot = testFile
