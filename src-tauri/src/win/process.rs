@@ -4,9 +4,9 @@ use crate::paths::Canonical;
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
@@ -101,6 +101,67 @@ impl Process {
         }
         Ok(())
     }
+
+    /// As [`started`], of the process this is a handle to.
+    fn started(&self) -> io::Result<u64> {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetProcessTimes;
+        let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        // SAFETY: four out-structs for a live handle with query access.
+        if unsafe { GetProcessTimes(self.raw(), &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+}
+
+/// A process that is held. Windows gives a pid to another process soon after
+/// its own has ended, but not while anybody has a handle to it: until this is
+/// dropped, what is asked or done by the pid is about this process.
+pub(crate) struct Held {
+    process: Process,
+    pid: u32,
+    started: u64,
+}
+
+impl Held {
+    /// Hold a process this one has started.
+    pub(crate) fn child(child: &std::process::Child) -> io::Result<Self> {
+        Self::new(Process(child.as_handle().try_clone_to_owned()?), child.id())
+    }
+
+    /// Hold whichever process has the pid now. One of more rights than this
+    /// one's can be held, but not ended.
+    pub(crate) fn open(pid: u32) -> io::Result<Self> {
+        const LOOK: u32 = PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE;
+        Self::new(Process::open(pid, LOOK | PROCESS_TERMINATE).or_else(|_| Process::open(pid, LOOK))?, pid)
+    }
+
+    fn new(process: Process, pid: u32) -> io::Result<Self> {
+        let started = process.started()?;
+        Ok(Self { process, pid, started })
+    }
+
+    pub(crate) fn running(&self) -> io::Result<bool> {
+        self.process.running()
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    fn id(&self) -> (u32, u64) {
+        (self.pid, self.started)
+    }
+
+    /// One that has ended by itself meanwhile counts as ended: Windows says
+    /// "access denied" of it.
+    fn end(&self) -> io::Result<()> {
+        match self.process.terminate(1) {
+            Err(error) if self.running().unwrap_or(true) => Err(error),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// The full path of the executable process `pid` runs.
@@ -149,15 +210,7 @@ pub(crate) fn terminate_verified(pid: u32, expected: &Path, wait: Duration) -> i
 /// When process `pid` started, in 100 ns units since 1601: with the pid, what
 /// tells a process from a later one that was given the same pid.
 pub(crate) fn started(pid: u32) -> Option<u64> {
-    use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::Threading::GetProcessTimes;
-    let process = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
-    let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-    // SAFETY: four out-structs for a live handle with query access.
-    if unsafe { GetProcessTimes(process.raw(), &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
-        return None;
-    }
-    Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?.started().ok()
 }
 
 /// What process `pid` uses now: its start time (as [`started`]), the
@@ -544,25 +597,100 @@ pub(crate) fn processes() -> io::Result<Vec<Entry>> {
 }
 
 /// Every descendant of `pid` (not `pid` itself), parents before children,
-/// each with when it started. Windows records a parent by pid only and
-/// reuses pids, so a process whose recorded parent started after it has
-/// another parent's pid, and is not counted (nor what it started).
+/// each with when it started.
 pub(crate) fn descendants(pid: u32) -> io::Result<Vec<(Entry, u64)>> {
-    let table = processes()?;
-    let mut found: Vec<(Entry, u64)> = Vec::new();
-    let Some(root_started) = started(pid) else { return Ok(found) };
-    let mut frontier = vec![(pid, root_started)];
-    while let Some((parent, parent_started)) = frontier.pop() {
-        for entry in table.iter().filter(|entry| entry.parent == parent && entry.pid != parent && entry.pid != pid) {
-            let Some(child_started) = started(entry.pid) else { continue };
-            if child_started < parent_started || found.iter().any(|(seen, _)| seen.pid == entry.pid) {
-                continue;
+    let Ok(root) = Held::open(pid) else { return Ok(Vec::new()) };
+    Ok(started_by(&[root.id()], processes)?.into_iter().map(|(held, entry)| (entry, held.started)).collect())
+}
+
+/// What the `known` processes (each a pid that is held, and when it started)
+/// have started, and what those have, parents before children, each held.
+///
+/// Windows records a parent by its pid only, also of one that is long gone. So
+/// a process that is older than its recorded parent has another parent, and is
+/// not counted. And a row of `table` is about a process that may have ended
+/// since, with its pid given to another: each is held first, and counts only
+/// when the table, read once more, still names the same parent for it.
+///
+/// The times are the computer's clock's. Were it set back in between, an older
+/// process could pass for a younger one, if its parent's pid is now ours too.
+fn started_by(known: &[(u32, u64)], mut table: impl FnMut() -> io::Result<Vec<Entry>>) -> io::Result<Vec<(Held, Entry)>> {
+    let mut found: Vec<(Held, Entry)> = Vec::new();
+    let mut rows = table()?;
+    let mut parents = known.to_vec();
+    while !parents.is_empty() {
+        let mut next: Vec<(Held, Entry)> = Vec::new();
+        for &(parent, since) in &parents {
+            for row in rows.iter().filter(|row| row.parent == parent && row.pid != parent) {
+                if known.iter().any(|(pid, _)| *pid == row.pid) || found.iter().chain(&next).any(|(held, _)| held.pid == row.pid) {
+                    continue;
+                }
+                let Ok(child) = Held::open(row.pid) else { continue };
+                if child.started >= since {
+                    next.push((child, row.clone()));
+                }
             }
-            frontier.push((entry.pid, child_started));
-            found.push((entry.clone(), child_started));
         }
+        if next.is_empty() {
+            break;
+        }
+        rows = table()?;
+        next.retain(|(child, row)| rows.iter().any(|now| now.pid == child.pid && now.parent == row.parent));
+        parents = next.iter().map(|(child, _)| child.id()).collect();
+        found.append(&mut next);
     }
     Ok(found)
+}
+
+/// End `root` and everything it has started, each through its own handle, so
+/// that no other program can be met. `taskkill /T /F` does the same by pid
+/// alone, and a pid may be another program's by then.
+///
+/// `close_input` is called once what it started is known: with its input
+/// closed an agent may end by itself, and then nothing leads to what its
+/// helpers started any more. `false` when it had ended before this was called:
+/// what it left running was left on purpose, and stays.
+pub(crate) fn end_tree(root: &Held, close_input: impl FnOnce()) -> io::Result<bool> {
+    end_tree_by(root, close_input, processes)
+}
+
+fn end_tree_by(root: &Held, close_input: impl FnOnce(), mut table: impl FnMut() -> io::Result<Vec<Entry>>) -> io::Result<bool> {
+    const LOOKS: usize = 8;
+    const ENDS_WITHIN: Duration = Duration::from_millis(500);
+    if !root.running()? {
+        close_input();
+        return Ok(false);
+    }
+    let mut tree = started_by(&[root.id()], &mut table).unwrap_or_else(|error| {
+        log::warn!("list what process {} started: {error}", root.pid);
+        Vec::new()
+    });
+    close_input();
+    let ended = root.end();
+    end_each(&tree);
+    let deadline = Instant::now() + ENDS_WITHIN;
+    // What was started while the list was made, or by one that was just being ended.
+    for _ in 0..LOOKS {
+        for process in std::iter::once(root).chain(tree.iter().map(|(held, _)| held)) {
+            let _ = process.process.wait(deadline.saturating_duration_since(Instant::now()));
+        }
+        let known: Vec<(u32, u64)> = std::iter::once(root.id()).chain(tree.iter().map(|(held, _)| held.id())).collect();
+        let more = started_by(&known, &mut table).unwrap_or_default();
+        if more.is_empty() {
+            break;
+        }
+        end_each(&more);
+        tree.extend(more);
+    }
+    ended.map(|()| true)
+}
+
+fn end_each(tree: &[(Held, Entry)]) {
+    for (held, entry) in tree.iter().filter(|(held, _)| held.pid != std::process::id()) {
+        if let Err(error) = held.end() {
+            log::warn!("end {} ({}): {error}", entry.name, held.pid);
+        }
+    }
 }
 
 /// Terminate process `pid` only while it is still the process that was
@@ -954,5 +1082,143 @@ mod tests {
         }
         assert!(!is_running(pid));
         child.wait().unwrap();
+    }
+
+    /// Something that waits for a minute: a helper an agent has started.
+    const WAITS: &str = "ping -n 60 127.0.0.1";
+
+    fn shell(command: &str) -> std::process::Child {
+        Command::new("cmd").args(["/d", "/c", command]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    /// The ping below `root`, held, once it runs.
+    fn helper(root: u32) -> Held {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let found = descendants(root).unwrap().into_iter().find(|(entry, _)| entry.name.eq_ignore_ascii_case("ping.exe"));
+            if let Some(held) = found.and_then(|(entry, _)| Held::open(entry.pid).ok()) {
+                return held;
+            }
+            assert!(Instant::now() < deadline, "the helper never ran");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn ends(held: &Held) -> bool {
+        held.process.wait(Duration::from_secs(10)).unwrap();
+        !held.running().unwrap()
+    }
+
+    fn row(pid: u32, parent: u32) -> Entry {
+        Entry { pid, parent, name: "ping.exe".into() }
+    }
+
+    #[test]
+    fn a_pid_that_passed_to_another_program_is_not_counted_and_not_ended() {
+        let (mut root, mut other) = (ping(), ping());
+        let (held, stranger) = (Held::child(&root).unwrap(), Held::child(&other).unwrap());
+        // The first table still has a helper by that pid; the next one has the program that was given it.
+        let mut looks = 0;
+        let mut table = || {
+            looks += 1;
+            Ok(vec![row(other.id(), if looks == 1 { root.id() } else { std::process::id() })])
+        };
+        assert!(started_by(&[held.id()], &mut table).unwrap().is_empty());
+        looks = 0;
+        let mut table = || {
+            looks += 1;
+            Ok(vec![row(other.id(), if looks == 1 { root.id() } else { std::process::id() })])
+        };
+        assert!(end_tree_by(&held, || {}, &mut table).unwrap());
+        assert!(ends(&held));
+        assert!(stranger.running().unwrap(), "another program was ended");
+        // Named twice by the same parent it is one of the tree.
+        let found = started_by(&[held.id()], || Ok(vec![row(other.id(), root.id())])).unwrap();
+        assert_eq!(found.iter().map(|(held, _)| held.pid).collect::<Vec<_>>(), [other.id()]);
+        other.kill().unwrap();
+        other.wait().unwrap();
+        root.wait().unwrap();
+    }
+
+    #[test]
+    fn a_process_older_than_its_recorded_parent_is_not_counted() {
+        let mut older = ping();
+        let first = Held::child(&older).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let mut root = ping();
+        let held = Held::child(&root).unwrap();
+        assert!(first.started < held.started);
+        // Its parent has gone, and `root` was given the parent's pid.
+        assert!(started_by(&[held.id()], || Ok(vec![row(older.id(), root.id())])).unwrap().is_empty());
+        for child in [&mut older, &mut root] {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_process_is_ended_with_what_it_started_and_what_that_started() {
+        let mut root = shell(&format!("cmd /d /c {WAITS}"));
+        let held = Held::child(&root).unwrap();
+        let last = helper(root.id());
+        assert_eq!(descendants(root.id()).unwrap().iter().filter(|(entry, _)| !entry.name.eq_ignore_ascii_case("conhost.exe")).count(), 2);
+        assert!(end_tree(&held, || {}).unwrap());
+        assert!(ends(&held) && ends(&last));
+        root.wait().unwrap();
+    }
+
+    #[test]
+    fn a_helper_goes_with_an_agent_that_ends_by_itself_once_its_input_is_closed() {
+        let mut root = shell(&format!("start /b {WAITS} & set /p line="));
+        let held = Held::child(&root).unwrap();
+        let left = helper(root.id());
+        let input = root.stdin.take();
+        assert!(end_tree(&held, || {
+            drop(input);
+            assert!(ends(&held), "it reads to the end of its input and ends");
+        }).unwrap());
+        assert!(ends(&left), "its helper was left running");
+        root.wait().unwrap();
+    }
+
+    #[test]
+    fn what_an_ended_agent_left_running_stays() {
+        let mut root = shell(&format!("start /b {WAITS}"));
+        let held = Held::child(&root).unwrap();
+        let left = helper(root.id());
+        root.wait().unwrap();
+        let mut closed = false;
+        assert!(!end_tree(&held, || closed = true).unwrap());
+        assert!(closed);
+        assert!(left.running().unwrap());
+        left.end().unwrap();
+        assert!(ends(&left));
+    }
+
+    #[test]
+    fn a_helper_started_while_the_first_list_was_made_is_ended_too() {
+        let mut root = shell(WAITS);
+        let held = Held::child(&root).unwrap();
+        let late = helper(root.id());
+        let mut looks = 0;
+        assert!(end_tree_by(&held, || {}, || {
+            looks += 1;
+            if looks == 1 { Ok(Vec::new()) } else { processes() }
+        }).unwrap());
+        assert!(ends(&late));
+        root.wait().unwrap();
+    }
+
+    #[test]
+    fn a_held_pid_stays_with_its_process_after_the_end() {
+        let mut child = ping();
+        let (pid, held) = (child.id(), Held::child(&child).unwrap());
+        held.end().unwrap();
+        child.wait().unwrap();
+        drop(child);
+        assert!(!held.running().unwrap());
+        assert_eq!(started(pid), Some(held.started), "the pid is another process's, or nobody's");
+        // Ending it once more is no error.
+        held.end().unwrap();
     }
 }

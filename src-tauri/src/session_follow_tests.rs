@@ -1042,6 +1042,56 @@ fn stop_ends_a_hand_started_cli_and_leaves_the_shell_it_was_started_from() {
     assert!(rig.manager.pane_agents().is_empty());
 }
 
+/// The CLI has ended since it was last seen, and Windows has given its number
+/// to another program: that one is not ended, and Stop does not wait for it.
+#[cfg(windows)]
+#[test]
+fn stop_leaves_a_program_alone_that_was_given_a_hand_started_clis_number() {
+    for of_the_session in [false, true] {
+        let rig = Rig::new(json!([]));
+        let pane = rig.shell(1);
+        let mut other = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = other.id();
+        rig.told.set(pid, Some(located(CLAUDE_ID, &rig.dir.path().join("claude.jsonl"))), Some(Activity::Busy));
+        rig.manager.pane_foreground(&pane, Some(agent("claude", pid)));
+        let tab = rig.tab();
+        if of_the_session {
+            rig.manager.stop_agents_confirmed(&index::get(SESSION).unwrap()).unwrap();
+        } else {
+            rig.manager.stop(SESSION, &tab.id).unwrap();
+        }
+        assert!(other.try_wait().unwrap().is_none(), "another program was ended");
+        assert_eq!(rig.tab().follow.front, Front::Terminal);
+        assert!(rig.manager.terminals.is_running(&pane));
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+}
+
+/// The outer process of a CLI has ended and the inner one lives on, with no
+/// parent that leads to it from the shell: Stop does not say it has stopped.
+#[cfg(windows)]
+#[test]
+fn stop_is_not_sure_while_a_hand_started_clis_inner_process_lives_on() {
+    let rig = Rig::new(json!([]));
+    let pane = rig.shell(1);
+    let mut outer = std::process::Command::new("cmd").args(["/d", "/c", "exit"]).spawn().unwrap();
+    outer.wait().unwrap();
+    let mut inner = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    crate::pty::pane_jobs::join(rig.manager.terminals.pid(&pane).unwrap(), inner.id());
+    rig.told.set(outer.id(), Some(located(CLAUDE_ID, &rig.dir.path().join("claude.jsonl"))), Some(Activity::Busy));
+    rig.manager.pane_foreground(&pane, Some(Agent { pids: vec![outer.id(), inner.id()], ..agent("claude", outer.id()) }));
+    let tab = rig.tab();
+
+    let stopped = rig.manager.stop(SESSION, &tab.id);
+    assert!(stopped.as_ref().is_err_and(|error| error.to_string().contains("could not be confirmed")), "{stopped:?}");
+    assert_ne!(rig.tab().follow.front, Front::Terminal, "the agent was given up while it runs");
+    inner.kill().unwrap();
+    inner.wait().unwrap();
+    rig.manager.stop(SESSION, &tab.id).unwrap();
+    assert_eq!(rig.tab().follow.front, Front::Terminal);
+}
+
 #[test]
 fn a_suspended_agent_gives_the_tab_back_and_takes_it_again() {
     let rig = Rig::new(json!([]));
