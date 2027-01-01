@@ -587,15 +587,9 @@ impl SetAside {
     }
 }
 
-/// Take the set-aside mark off a session that wants the person, and off those
-/// it was started from: the list leaves a session out together with what it
-/// started, so the mark that hides it can sit on any of them. Returns the ids
-/// that had one.
-pub fn bring_back(sessions: &mut [SessionEntry], id: &str) -> Vec<String> {
-    set_aside_line(sessions, id).into_iter().map(|at| { sessions[at].set_aside = None; sessions[at].id.clone() }).collect()
-}
-
-/// The places of the sessions [`bring_back`] would take the mark off.
+/// The places of the sessions whose set-aside mark comes off when `id` wants
+/// the person: the list leaves a session out together with what it started, so
+/// the mark that hides it can sit on any of them.
 fn set_aside_line(sessions: &[SessionEntry], id: &str) -> Vec<usize> {
     let (mut marked, mut seen) = (Vec::new(), std::collections::HashSet::new());
     let mut next = Some(id);
@@ -607,8 +601,8 @@ fn set_aside_line(sessions: &[SessionEntry], id: &str) -> Vec<usize> {
     marked
 }
 
-/// [`bring_back`], saved. Most sessions are not set aside: for those the index
-/// is only looked at.
+/// Take the set-aside mark off `id` and any ancestors it was started from, and
+/// save. Most sessions are not set aside: for those the index is only looked at.
 pub fn bring_back_now(id: &str) -> Result<Vec<String>> {
     if set_aside_line(&stored()?, id).is_empty() { return Ok(Vec::new()); }
     edit_file(|edit| Ok(set_aside_line(edit.sessions(), id).into_iter().map(|at| {
@@ -1367,16 +1361,26 @@ pub fn load() -> Result<Vec<SessionEntry>> {
 /// What [`super::message_activity`] knows (`lastMessageAt`, `hasMessages`) is
 /// not on them, or is out of date: whoever needs it, or hands a session on,
 /// takes it from [`matching`], [`find`], [`get`] or [`load`].
-pub struct Stored(std::sync::Arc<IndexFile>);
+#[derive(Clone)]
+pub struct Stored {
+    file: std::sync::Arc<IndexFile>,
+    by_id: std::sync::Arc<std::collections::HashMap<String, usize>>,
+}
 
 impl std::ops::Deref for Stored {
     type Target = [SessionEntry];
     fn deref(&self) -> &[SessionEntry] {
-        &self.0.sessions
+        &self.file.sessions
     }
 }
 
 impl Stored {
+    /// Look up one stored session by id in O(1), without cloning or reading
+    /// message-activity sidecars.
+    pub fn by_id(&self, session_id: &str) -> Option<&SessionEntry> {
+        self.by_id.get(session_id).and_then(|&at| self.file.sessions.get(at))
+    }
+
     /// Copies of the sessions `wanted` picks, in their order, each complete.
     pub fn pick(&self, mut wanted: impl FnMut(&SessionEntry) -> bool) -> Result<Vec<SessionEntry>> {
         self.complete(self.iter().filter(|session| wanted(session)).cloned().collect())
@@ -1396,7 +1400,95 @@ impl Stored {
 }
 
 pub fn stored() -> Result<Stored> {
-    Ok(Stored(load_cached()?.0))
+    let (file, by_id) = load_cached()?;
+    Ok(Stored { file, by_id })
+}
+
+/// One stored session by its id, without reading message-activity sidecars.
+/// Use [`find`] or [`get`] when the caller reads `lastMessageAt`/`hasMessages`
+/// or hands the session on to a client.
+pub fn find_stored(session_id: &str) -> Result<Option<SessionEntry>> {
+    let found = stored()?.by_id(session_id).cloned();
+    #[cfg(test)]
+    if found.is_some() {
+        count_copies(1);
+    }
+    Ok(found)
+}
+
+fn tab_needs_idle_on_boot(
+    session_id: &str,
+    tab: &TabEntry,
+    tabs: &std::collections::HashSet<(String, String)>,
+    panes: &std::collections::HashSet<String>,
+) -> (bool, bool) {
+    let needs_status_idle = matches!(tab.status, TabStatus::InProgress | TabStatus::Waiting)
+        && !tabs.contains(&(session_id.to_owned(), tab.id.clone()));
+    let needs_lose_pane = (tab.follow.pane.is_some() || tab.follow.front == Front::ByHand)
+        && !panes.contains(&tab.pane_id());
+    (needs_status_idle, needs_lose_pane)
+}
+
+/// Reset tabs that were mid-turn or held a terminal pane before a restart,
+/// except those handed over in `tabs` / `panes`. Returns whether any session
+/// changed. When no tab needs resetting, returns immediately from [`stored`]
+/// without taking the write lock or rewriting `index.json`.
+pub(crate) fn idle_orphaned_tabs_except(
+    tabs: &std::collections::HashSet<(String, String)>,
+    panes: &std::collections::HashSet<String>,
+) -> Result<bool> {
+    let any_dirty = stored()?.iter().any(|s| {
+        s.tabs.iter().any(|t| {
+            let (idle, lose) = tab_needs_idle_on_boot(&s.id, t, tabs, panes);
+            idle || lose
+        })
+    });
+    if !any_dirty {
+        return Ok(false);
+    }
+    edit_file(|edit| {
+        let mut dirty_indices = Vec::new();
+        let mut cut_off = Vec::new();
+        for (at, s) in edit.sessions().iter().enumerate() {
+            let mut session_dirty = false;
+            for t in &s.tabs {
+                let (idle, lose) = tab_needs_idle_on_boot(&s.id, t, tabs, panes);
+                if idle {
+                    session_dirty = true;
+                    cut_off.push(s.id.clone());
+                } else if lose {
+                    session_dirty = true;
+                }
+            }
+            if session_dirty {
+                dirty_indices.push(at);
+            }
+        }
+        if dirty_indices.is_empty() {
+            return Ok(false);
+        }
+        for at in dirty_indices {
+            let s = edit.session(at);
+            let sid = s.id.clone();
+            for t in s.tabs.iter_mut() {
+                let (idle, lose) = tab_needs_idle_on_boot(&sid, t, tabs, panes);
+                if idle {
+                    t.status = TabStatus::Idle;
+                }
+                if lose {
+                    t.lose_pane();
+                }
+            }
+        }
+        let mut bring_back_indices = std::collections::BTreeSet::new();
+        for id in cut_off {
+            bring_back_indices.extend(set_aside_line(edit.sessions(), &id));
+        }
+        for at in bring_back_indices {
+            edit.session(at).set_aside = None;
+        }
+        Ok(true)
+    })
 }
 
 /// The sessions `wanted` picks, in their order and complete. `wanted` sees them
@@ -1731,9 +1823,8 @@ pub fn get(session_id: &str) -> Result<SessionEntry> {
 /// One session by its id, or `None` when the index was read and has no such
 /// session: for whoever must tell that from an index that cannot be read.
 pub fn find(session_id: &str) -> Result<Option<SessionEntry>> {
-    let (file, by_id) = load_cached()?;
-    let sessions = Stored(file);
-    by_id.get(session_id).and_then(|&at| sessions.get(at)).map(|session| sessions.whole(session)).transpose()
+    let sessions = stored()?;
+    sessions.by_id(session_id).map(|session| sessions.whole(session)).transpose()
 }
 
 /// The logs a session's tabs were reset to, by tab.

@@ -1601,7 +1601,7 @@ fn idle(cwd: &str, allow_waiting: bool) -> Result<()> {
 
 fn idle_except(cwd: &str, allow_waiting: bool, ignore: Option<(&str, &str)>) -> Result<()> {
     let mut inside = workspace_folders(cwd);
-    for session in index::load()? {
+    for session in index::stored()?.iter() {
         if session
             .tabs
             .iter()
@@ -1747,7 +1747,7 @@ pub fn discard(cwd: &str, path: &str, base: Option<&str>, old_path: Option<&str>
         let mut affected = Vec::new();
         let mut backup_owner = None;
         let mut inside = workspace_folders(&cwd);
-        for session in index::load()? {
+        for session in index::stored()?.iter() {
             if !inside(&session.cwd) {
                 continue;
             }
@@ -2565,7 +2565,7 @@ fn open_since_before(state: &State, started: i64) -> bool {
 pub(crate) fn close_orphans(started: i64, kept: impl Fn(&str, &str) -> bool, goes_on: impl Fn(&str, &str) -> bool) -> Result<Closed> {
     let mut left = BTreeSet::new();
     let directory = store::root()?.join("sessions");
-    for session in index::load()? {
+    for session in index::stored()?.iter() {
         let entries = match std::fs::read_dir(directory.join(&session.id)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,

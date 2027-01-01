@@ -512,10 +512,10 @@ fn tidy(app: &impl AutomationHost, automation_id: &str) {
     if older.is_empty() {
         return;
     }
-    let Ok(entries) = index::load() else { return };
+    let Ok(entries) = index::stored() else { return };
     // A pinned chat, and one with a turn in progress or waiting on a person, stay.
     let busy = |entry: &index::SessionEntry| entry.tabs.iter().any(|tab| matches!(tab.status, index::TabStatus::InProgress | index::TabStatus::Waiting));
-    let live: Vec<String> = older.into_iter().filter(|id| entries.iter().any(|entry| &entry.id == id && !entry.archived && !entry.pinned && !busy(entry))).collect();
+    let live: Vec<String> = older.into_iter().filter(|id| entries.by_id(id).is_some_and(|entry| !entry.archived && !entry.pinned && !busy(entry))).collect();
     if live.is_empty() {
         return;
     }
@@ -738,13 +738,13 @@ pub(crate) fn access_words(access: &BotAccess) -> &'static str {
 
 /// The newest home chat of bot `bot_id` that is not archived, and its first agent tab.
 fn home_chat_tab(bot_id: &str) -> Option<(String, String)> {
-    let entry = index::load()
-        .ok()?
-        .into_iter()
+    let sessions = index::stored().ok()?;
+    let entry = sessions
+        .iter()
         .filter(|entry| !entry.archived && chat::session_bot(entry).is_some_and(|reference| reference.id == bot_id && reference.home))
         .max_by(|a, b| a.created.cmp(&b.created))?;
     let tab = entry.tabs.iter().find(|tab| !tab.is_terminal())?.id.clone();
-    Some((entry.id, tab))
+    Some((entry.id.clone(), tab))
 }
 
 /// Put `text` in bot `bot_id`'s home chat as the app's own line: shown in the

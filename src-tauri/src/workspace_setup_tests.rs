@@ -453,3 +453,48 @@ fn a_setup_asked_for_as_the_app_went_waits_again() {
     assert_eq!((again.status, again.waits.is_some()), (Status::Stopped, true));
     assert!(!Path::new(&entry.cwd).join("setup-done").exists() && crate::git::setup_waits(Path::new(&entry.cwd)));
 }
+
+#[test]
+fn recover_uses_stored_index_and_tracks_active_setups_across_boots() {
+    let mut rig = Rig::new();
+    let done = rig.entry("done-session");
+    let mut succeeded = attempt(&done, "echo ok".into());
+    succeeded.status = Status::Succeeded;
+    save(&succeeded).unwrap();
+
+    let stuck = rig.entry("stuck-session");
+    let mut running = attempt(&stuck, "sleep 60".into());
+    running.status = Status::Running;
+    save(&running).unwrap();
+
+    // First boot has no active-setups index yet: performs full stored() scan,
+    // fails the interrupted setup, and seeds run/active-workspace-setups.json.
+    store::index::TEST_COPIES.with(|copies| copies.set(0));
+    recover(&rig.manager);
+    assert_eq!(store::index::TEST_COPIES.with(std::cell::Cell::get), 0);
+    assert_eq!(read(&stuck.id).unwrap().unwrap().status, Status::Failed);
+    assert_eq!(read(&done.id).unwrap().unwrap().status, Status::Succeeded);
+    let active_index = active_index_path().unwrap();
+    assert!(active_index.exists());
+    let tracked: std::collections::BTreeSet<String> = store::read_json(&active_index).unwrap().unwrap();
+    assert!(tracked.is_empty());
+
+    // Subsequent clean boot reads the empty active index without rewriting it or copying sessions.
+    let mtime = std::fs::metadata(&active_index).unwrap().modified().unwrap();
+    store::index::TEST_COPIES.with(|copies| copies.set(0));
+    recover(&rig.manager);
+    assert_eq!(store::index::TEST_COPIES.with(std::cell::Cell::get), 0);
+    assert_eq!(std::fs::metadata(&active_index).unwrap().modified().unwrap(), mtime);
+
+    // Saving a new interrupted setup updates the tracked active index and recovers on next boot.
+    let next = rig.entry("next-stuck");
+    let mut next_running = attempt(&next, "sleep 60".into());
+    next_running.status = Status::Running;
+    save(&next_running).unwrap();
+    let tracked: std::collections::BTreeSet<String> = store::read_json(&active_index).unwrap().unwrap();
+    assert!(tracked.contains(&next.id));
+    recover(&rig.manager);
+    assert_eq!(read(&next.id).unwrap().unwrap().status, Status::Failed);
+    let tracked: std::collections::BTreeSet<String> = store::read_json(&active_index).unwrap().unwrap();
+    assert!(tracked.is_empty());
+}

@@ -457,9 +457,9 @@ fn resolve_default_github_project_path() -> Option<PathBuf> {
             return Some(PathBuf::from(&first.path));
         }
     }
-    if let Ok(sessions) = index::load() {
-        if let Some(session) = sessions.into_iter().find(|s| !s.archived && !s.project_path.is_empty()) {
-            return Some(PathBuf::from(session.project_path));
+    if let Ok(sessions) = index::stored() {
+        if let Some(session) = sessions.iter().find(|s| !s.archived && !s.project_path.is_empty()) {
+            return Some(PathBuf::from(&session.project_path));
         }
     }
     None
@@ -554,9 +554,9 @@ pub(super) fn issues_claims(connection: &MobileConnection, params: Value) -> Res
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
 
-    let sessions = index::load().map_err(|e| rpc_err(RpcError::internal(e)))?;
+    let sessions = index::stored().map_err(|e| rpc_err(RpcError::internal(e)))?;
     let mut claims = Vec::new();
-    for session in sessions.into_iter().filter(|s| !s.archived) {
+    for session in sessions.iter().filter(|s| !s.archived) {
         let Some(ref issue) = session.issue else { continue };
         if !issue.provider.eq_ignore_ascii_case(provider_str) {
             continue;

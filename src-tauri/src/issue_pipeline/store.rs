@@ -267,7 +267,7 @@ fn trim_standby(pipelines: &mut Vec<Pipeline>, there: Option<&HashSet<String>>) 
 }
 
 pub fn insert(pipeline: &Pipeline) -> Result<()> {
-    let there: Option<HashSet<String>> = crate::store::index::load().ok().map(|sessions| sessions.into_iter().map(|session| session.id).collect());
+    let there: Option<HashSet<String>> = crate::store::index::stored().ok().map(|sessions| sessions.iter().map(|session| session.id.clone()).collect());
     update(|pipelines| {
         pipelines.push(pipeline.clone());
         trim_standby(pipelines, there.as_ref());

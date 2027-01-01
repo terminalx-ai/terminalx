@@ -1890,9 +1890,9 @@ fn usage_scope() -> Result<UsageScope> {
     );
     let mut paths = Vec::new();
     paths.extend(
-        crate::store::index::load()?
-            .into_iter()
-            .map(|session| PathBuf::from(session.cwd)),
+        crate::store::index::stored()?
+            .iter()
+            .map(|session| PathBuf::from(&session.cwd)),
     );
     if let Some(root) = predecessor_data_root() {
         for name in ["terminalx-claude-usage.json", "terminalx-codex-usage.json"] {

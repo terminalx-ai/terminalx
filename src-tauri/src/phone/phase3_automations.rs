@@ -152,17 +152,20 @@ fn resident_view(entry: &StoredResident) -> Value {
             })
         })
         .collect();
-    let active_sessions = index::load()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|s| {
-            !s.archived
-                && s.unknown
-                    .get("residentPersonaId")
-                    .and_then(Value::as_str)
-                    == Some(entry.persona.id.as_str())
+    let active_sessions = index::stored()
+        .map(|sessions| {
+            sessions
+                .iter()
+                .filter(|s| {
+                    !s.archived
+                        && s.unknown
+                            .get("residentPersonaId")
+                            .and_then(Value::as_str)
+                            == Some(entry.persona.id.as_str())
+                })
+                .count()
         })
-        .count();
+        .unwrap_or(0);
 
     json!({
         "id": entry.persona.id,

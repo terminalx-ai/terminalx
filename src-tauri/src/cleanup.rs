@@ -625,7 +625,7 @@ fn remove_one(leftover: &Leftover, sources: &Sources<'_>, runner: Option<crate::
             let _lease = crate::archive_script::RemovalLease::acquire(&path).map_err(|e| e.to_string())?;
             let _fence = crate::issue_pipeline::admission::fence(crate::issue_pipeline::admission::Kind::Refuse(crate::issue_pipeline::admission::WORKSPACE_REMOVED), [crate::issue_pipeline::admission::Scope::checkout(&path)]);
             let unused = || -> Result<(), String> {
-                let current = crate::store::index::load().map_err(|e| e.to_string())?;
+                let current = crate::store::index::stored().map_err(|e| e.to_string())?;
                 if used_by_a_session(sources.sessions, &path) || used_by_a_session(&current, &path) {
                     return Err("A session now uses this workspace; it was not deleted.".into());
                 }
@@ -735,7 +735,7 @@ fn remove_from_sources_with_runner(sources: &Sources<'_>, ids: &[String], report
 fn with_sources<R>(f: impl FnOnce(&Sources<'_>) -> R) -> anyhow::Result<R> {
     let _github_request = crate::github_process::scope();
     let (projects, _) = crate::store::projects::list()?;
-    let sessions = crate::store::index::load()?;
+    let sessions = crate::store::index::stored()?;
     let claude_root = agent_data::claude_projects_root();
     let codex_home = agent_data::codex_managed_root();
     Ok(f(&Sources { projects: &projects, sessions: &sessions, claude_root: claude_root.as_deref(), codex_home: codex_home.as_deref(), fetch: Fetch::Fresh }))

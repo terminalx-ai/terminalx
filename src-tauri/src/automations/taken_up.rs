@@ -49,7 +49,11 @@ pub(crate) struct TakenUp {
 /// What goes on by itself. Read before the tabs of the runtime that is gone
 /// are set to idle, since only they say what was cut off.
 pub(crate) fn after_restart() -> Vec<TakenUp> {
-    let (Ok(pipelines), Ok(sessions)) = (pipelines::list(), index::load()) else { return Vec::new() };
+    let Ok(pipelines) = pipelines::list() else { return Vec::new() };
+    if pipelines.is_empty() {
+        return Vec::new();
+    }
+    let Ok(sessions) = index::stored() else { return Vec::new() };
     let work: Vec<_> = pipelines.iter().filter_map(|pipeline| cut_off(pipeline, &sessions)).collect();
     for work in &work { work.note(Some(work.how.clone())); }
     work
@@ -60,8 +64,12 @@ pub(crate) fn after_restart() -> Vec<TakenUp> {
 /// leaves it to them, and without that nobody would.
 pub(crate) fn after_handover() -> Vec<TakenUp> {
     let Ok(pipelines) = pipelines::list() else { return Vec::new() };
+    if pipelines.is_empty() {
+        return Vec::new();
+    }
+    let Ok(sessions) = index::stored() else { return Vec::new() };
     pipelines.iter().filter_map(|pipeline| {
-        let entry = index::get(&pipeline.author.session_id).ok()?;
+        let entry = sessions.by_id(&pipeline.author.session_id)?;
         let stamp = entry.automation.as_ref()?;
         let run = automation_store::list_runs(&stamp.id).ok()?.into_iter().find(|run| run.run_id == stamp.run_id)?;
         let how = run.asked_about.clone()?;
@@ -84,7 +92,7 @@ fn unattended(pipeline: &Pipeline, entry: &index::SessionEntry) -> Option<Automa
 
 /// [`unattended`], for a pipeline whose sessions are not at hand.
 pub(crate) fn is_unattended(pipeline: &Pipeline) -> bool {
-    index::get(&pipeline.author.session_id).is_ok_and(|entry| unattended(pipeline, &entry).is_some())
+    index::stored().ok().is_some_and(|sessions| sessions.by_id(&pipeline.author.session_id).is_some_and(|entry| unattended(pipeline, entry).is_some()))
 }
 
 /// A turn of a pipeline's tab ended on an error, and `step` is what the
@@ -107,7 +115,8 @@ pub(crate) fn ask_about(work: TakenUp) -> bool {
 
 fn broke_asleep(session_id: &str, tab_id: &str) -> Option<TakenUp> {
     let pipeline = pipelines::for_session(session_id).ok().flatten()?;
-    let entry = index::get(&pipeline.author.session_id).ok()?;
+    let sessions = index::stored().ok()?;
+    let entry = sessions.by_id(&pipeline.author.session_id)?;
     // Named by the engine as nobody's but its automation's. Where that changed
     // since, `go_on_with` leaves it to the person.
     let stamp = entry.automation.as_ref()?;
@@ -120,7 +129,7 @@ fn broke_asleep(session_id: &str, tab_id: &str) -> Option<TakenUp> {
 pub(crate) fn person_wrote(session_id: &str, tab_id: &str) {
     let Ok(Some(pipeline)) = pipelines::for_session(session_id) else { return };
     if pipeline.role_of(session_id, tab_id).is_none() { return; }
-    let Some(stamp) = index::get(&pipeline.author.session_id).ok().and_then(|entry| entry.automation) else { return };
+    let Some(stamp) = index::stored().ok().and_then(|sessions| sessions.by_id(&pipeline.author.session_id).and_then(|entry| entry.automation.clone())) else { return };
     let known = automation_store::list_runs(&stamp.id).is_ok_and(|runs| runs.iter().any(|run| run.run_id == stamp.run_id && !run.person_wrote));
     if !known { return; }
     let noted = automation_store::replace_run(&stamp.id, &stamp.run_id, |run| {
@@ -130,11 +139,11 @@ pub(crate) fn person_wrote(session_id: &str, tab_id: &str) {
     if let Err(error) = noted { log::warn!("note that a person wrote in ticket run {}: {error:#}", stamp.run_id); }
 }
 
-fn cut_off(pipeline: &Pipeline, sessions: &[index::SessionEntry]) -> Option<TakenUp> {
+fn cut_off(pipeline: &Pipeline, sessions: &index::Stored) -> Option<TakenUp> {
     let at_work = pipeline.state == State::Working || (pipeline.state == State::Waiting && pipeline.checking_locally);
     if !at_work { return None; }
     let find = |who: &SessionRef| {
-        let entry = sessions.iter().find(|entry| entry.id == who.session_id)?;
+        let entry = sessions.by_id(&who.session_id)?;
         Some((entry, entry.tab(&who.tab_id)?))
     };
     let (entry, _) = find(&pipeline.author)?;
@@ -225,7 +234,9 @@ impl TakenUp {
     /// Nothing is sent. A turn that is running by now is that person's, and the
     /// pipeline hears of its end as of any other's. With none, it waits for them.
     fn leave_to_a_person(&self, app: &impl AutomationHost, host: &dyn engine::Host, pipeline: &Pipeline) {
-        let running = pipeline.at_work().and_then(|who| index::get(&who.session_id).ok()?.tab(&who.tab_id).map(|tab| tab.status));
+        let running = pipeline.at_work().and_then(|who| {
+            index::stored().ok()?.by_id(&who.session_id)?.tab(&who.tab_id).map(|tab| tab.status)
+        });
         if matches!(running, Some(index::TabStatus::InProgress | index::TabStatus::Waiting)) { return; }
         engine::leave_to_a_person(host, pipeline, if self.how.asleep { "The computer slept before it finished." } else { "TerminalX was closed before it finished." });
         self.end_if_at_rest(app, pipelines::get(&self.pipeline_id));
@@ -283,5 +294,28 @@ impl TakenUp {
             Err(error) => log::warn!("end ticket run {}: {error:#}", self.run_id),
         }
         forget_carried(&self.automation_id, &self.run_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn after_restart_skips_index_reads_when_no_pipelines_exist() {
+        let _home = crate::store::temp_home();
+        let session: index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "s1", "projectPath": "/repo", "cwd": "/repo", "title": "Chat",
+            "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+            "tabs": [{ "id": "t1", "harness": "claude", "created": "2026-01-01T00:00:00Z" }]
+        })).unwrap();
+        index::save(&[session]).unwrap();
+
+        index::TEST_READS.with(|reads| reads.set(0));
+        index::TEST_COPIES.with(|copies| copies.set(0));
+        assert!(after_restart().is_empty());
+        assert!(after_handover().is_empty());
+        assert_eq!(index::TEST_READS.with(std::cell::Cell::get), 0);
+        assert_eq!(index::TEST_COPIES.with(std::cell::Cell::get), 0);
     }
 }

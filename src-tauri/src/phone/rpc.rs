@@ -2479,10 +2479,7 @@ fn summaries_with_row_statuses(row_statuses: Value) -> Result<Value> {
 }
 
 fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: bool) -> Result<Value> {
-    let live: Vec<_> = store::conversation_titles::backfill()?
-        .into_iter()
-        .filter(|session| include_archived || !session.archived)
-        .collect();
+    let live = store::conversation_titles::backfill_matching(|session| include_archived || !session.archived)?;
     let snippets: HashMap<_, _> = summaries::collect_for_sessions(&live)?
         .into_iter()
         .map(|summary| (summary.session_id.clone(), summary))
@@ -4923,9 +4920,9 @@ fn session_matches_worktree_label(session: &SessionEntry, label: &str) -> bool {
 
 fn unique_session_by_worktree_label(label: &str) -> Result<Option<(SessionEntry, std::path::PathBuf)>> {
     use crate::remote::protocol::RpcError;
-    let sessions = index::load().map_err(|error| anyhow::Error::new(PhoneRpcError(RpcError::internal(error))))?;
+    let sessions = index::stored().map_err(|error| anyhow::Error::new(PhoneRpcError(RpcError::internal(error))))?;
     let mut matches = sessions
-        .into_iter()
+        .iter()
         .filter(|session| !session.archived && !session.worktree_removed && session_matches_worktree_label(session, label));
     let Some(first) = matches.next() else {
         return Ok(None);
@@ -4933,7 +4930,11 @@ fn unique_session_by_worktree_label(label: &str) -> Result<Option<(SessionEntry,
     if matches.next().is_some() {
         return Ok(None);
     }
-    Ok(canonical_session_root(&first).ok().map(|root| (first, root)))
+    let Ok(root) = canonical_session_root(first) else {
+        return Ok(None);
+    };
+    let hydrated = sessions.whole(first).map_err(|error| anyhow::Error::new(PhoneRpcError(RpcError::internal(error))))?;
+    Ok(Some((hydrated, root)))
 }
 
 fn extract_session_and_clean_params(params: Value) -> Result<(Option<String>, Value)> {

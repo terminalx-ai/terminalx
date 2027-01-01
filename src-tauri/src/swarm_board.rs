@@ -7212,10 +7212,10 @@ fn reclaim_swarm_dir(
         }
         // Re-check that an archived coordinator session was not unarchived in the meantime.
         if let Some(sid) = require_archived_session {
-            let still_archived = crate::store::index::load()
+            let still_archived = crate::store::index::stored()
                 .ok()
-                .and_then(|fresh| fresh.into_iter().find(|s| s.id == sid))
-                .is_some_and(|s| s.archived);
+                .and_then(|fresh| fresh.by_id(sid).map(|s| s.archived))
+                .unwrap_or(false);
             if !still_archived {
                 return;
             }

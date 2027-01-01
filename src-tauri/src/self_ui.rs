@@ -80,14 +80,15 @@ pub fn call(sink: &dyn EventSink, ask: Option<&Ask>, method: &str, params: Value
         let tab_id = field(&params, "tab")?;
         let window = field(&params, "window")?;
         if window != "main" { return Err(denied("Self-UI is supported only in the main window.")); }
-        let session = crate::store::index::load().map_err(ControlError::internal)?.into_iter().find(|session| session.id == session_id && session.tab(tab_id).is_some()).ok_or_else(|| denied("Name the exact existing session and author tab ids."))?;
+        let sessions = crate::store::index::stored().map_err(ControlError::internal)?;
+        let session = sessions.by_id(session_id).filter(|session| session.tab(tab_id).is_some()).ok_or_else(|| denied("Name the exact existing session and author tab ids."))?;
         let actions: BTreeSet<String> = field(&params, "actions")?.split(',').map(str::to_string).collect();
         if actions.iter().any(|action| !ACTIONS.contains(&action.as_str())) { return Err(ControlError::invalid("Unsupported self-UI action. Only open-autopilot, toggle-merge, toggle-conflicts, start-autopilot and adopt-pr are available.")); }
         let seconds = params["seconds"].as_u64().unwrap_or(300);
         if !(1..=900).contains(&seconds) { return Err(ControlError::invalid("Self-UI authorization lasts 1 to 900 seconds.")); }
         let ask = ask.ok_or_else(|| denied("Authorization needs the desktop confirmation UI."))?;
         let answer = ask(Question {
-            session_id: Some(session_id.into()), session_title: Some(session.title), project: session.project_path,
+            session_id: Some(session_id.into()), session_title: Some(session.title.clone()), project: session.project_path.clone(),
             target: format!("main window / session {session_id} / tab {tab_id}"), summary: "Allow scoped agent UI access".into(), description: None,
             title: "Allow agent access to session controls?".into(),
             message: format!("For {seconds} seconds, allow inspection and these controls only: {}. Actions are attributed to an agent. No screenshots, other sessions, credentials, settings, confirmations, review extensions or security overrides are exposed. Revoke with terminalx computer self-ui revoke GRANT or the access banner.", actions.iter().cloned().collect::<Vec<_>>().join(", ")),
