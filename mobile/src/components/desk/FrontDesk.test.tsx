@@ -182,6 +182,20 @@ it("shows a bot's question, and offers no answer to it, on a phone that may only
   expect(page.byId("open-bot:ada#1:q")).not.toBeNull();
 });
 
+it("says whose chat it is, where bots have chats of the same name", async () => {
+  const chat = (name: string, session: SessionSummary): SessionSummary => ({ ...session, title: "Home chat", project: "Quick chats", kind: "quick", bot: { id: name, name, roleTemplateId: "cto", chat: true } });
+  const done = (id: string): SessionSummary => ({ ...asking(id, 1_000), tabs: [{ id: `${id}-t`, harness: "claude", status: "completed" }], rowStatus: { tabs: [{ status: "completed" }] } });
+  await page.show(<Desk api={host()} sessions={[chat("Kestrel", asking("a", clock)), chat("Heron", { ...done("b"), modified: new Date(clock).toISOString() }), { ...done("c"), modified: new Date(clock).toISOString() }]} />);
+  await pass(STILL_FOR_MS);
+  const row = (id: string) => page.byId(`session-row-${id}`)!;
+  // In front of the title, which is cut at the end of its line.
+  expect(row("a").textContent).toContain("Kestrel · Home chat");
+  expect(row("a").getAttribute("aria-label")).toMatch(/^Kestrel · Home chat, /);
+  expect(row("b").textContent).toContain("Heron · Quick chats");
+  expect(row("b").getAttribute("aria-label")).toMatch(/^Home chat, Heron · Quick chats, /);
+  expect(row("c").getAttribute("aria-label")).toMatch(/^Session c, storefront · c, /);
+});
+
 it("reads only the chats on the page, and the rest when they are shown", async () => {
   const api = host();
   await page.show(<Desk api={api} sessions={Array.from({ length: 20 }, (_, index) => asking(`s${index}`, index * 1_000))} />);

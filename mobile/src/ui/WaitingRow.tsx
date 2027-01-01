@@ -36,6 +36,8 @@ const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 export interface WaitingSubject {
   id: string;
   title: string;
+  /** The bot whose chat it is. Said before the title, which is cut at the end of its line. */
+  bot?: string;
   /** Where it is, when that is not said by the list it is in. */
   place?: string;
   /** What it waits for in general words, said until its request has been read. */
@@ -54,7 +56,7 @@ export interface WaitingSubject {
  * Until its question has been read, or where this phone may not answer, it says what it waits for and opens.
  */
 export function WaitingRow({ row, ...props }: { row: ChatRow } & Omit<WaitingCardProps, "subject">) {
-  return <WaitingCard subject={{ id: row.session.id, title: row.title, words: row.status.words, tabs: row.tabs.length, time: row.time }} {...props} />;
+  return <WaitingCard subject={{ id: row.session.id, title: row.title, bot: row.bot?.name, words: row.status.words, tabs: row.tabs.length, time: row.time }} {...props} />;
 }
 
 export interface WaitingCardProps {
@@ -104,7 +106,7 @@ export function WaitingCard({ subject, waiting, busy, disabled, error, first, la
   const tabs = (subject.tabs ?? 0) > 1 ? `${subject.tabs} tabs` : "";
   const takes = !settled && !!waiting?.answerable;
   const choosing = takes && (answers.length > 0 || !!allow || !!deny);
-  const from = subject.place ? `${title} · ${subject.place}` : title;
+  const from = [subject.bot, title, subject.place].filter(Boolean).join(" · ");
   // Keyed by the request: the button of the next request is a new one, which a press on this one never reaches.
   const key = ask?.requestId ?? "";
   return <View testID={`waiting-row-${id}`} onLayout={onLayout} style={[styles.card, { borderColor: `${palette.warning}66` }, first && styles.top, last && styles.bottom, active && { backgroundColor: palette.selected }, settled && keepHeight ? { minHeight: keepHeight } : null]}>
