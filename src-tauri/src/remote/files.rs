@@ -109,6 +109,10 @@ impl WorkspaceFiles {
         *self.worktrees.write().unwrap() = worktrees;
     }
 
+    pub(super) fn worktrees_snapshot(&self) -> Vec<WorktreeRegistration> {
+        self.worktrees.read().unwrap().clone()
+    }
+
     pub fn containing_worktree(&self, path: &Path) -> Option<PathBuf> {
         self.worktrees.read().unwrap().iter()
             .filter(|worktree| path.starts_with(&worktree.path) && worktree.is_current())
