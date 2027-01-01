@@ -778,6 +778,9 @@ pub struct SwarmHost {
     told_signed_out: Mutex<HashSet<(String, String)>>,
     /// By sign-in, when the one that was last tried had been written.
     tried_sign_ins: Mutex<HashMap<String, std::time::SystemTime>>,
+    /// Sign-ins that work, as a turn that ended well has shown: who was signed out with one and found no place goes on
+    /// once there is one.
+    working_sign_ins: Mutex<HashSet<String>>,
     /// Somebody looks for new sign-ins ([`Self::watch_sign_ins`]).
     watching_sign_ins: std::sync::atomic::AtomicBool,
     /// Itself, for what it does later by itself. Unset, nothing happens later.
@@ -807,6 +810,7 @@ impl SwarmHost {
             settling: std::sync::atomic::AtomicBool::new(false),
             told_signed_out: Mutex::new(HashSet::new()),
             tried_sign_ins: Mutex::new(HashMap::new()),
+            working_sign_ins: Mutex::new(HashSet::new()),
             watching_sign_ins: std::sync::atomic::AtomicBool::new(false),
             me: OnceLock::new(),
         }
@@ -2078,6 +2082,9 @@ impl SwarmHost {
             return Ok(None);
         };
         if matches!(outcome, SwarmTurnOutcome::SignedOut(_)) {
+            if let Some(sign_in) = self.driver.sign_in_of(session_id, tab_id) {
+                self.working_sign_ins.lock().unwrap_or_else(|e| e.into_inner()).remove(&sign_in);
+            }
             self.manager.hold_signed_out(&swarm_id, &member_name)?;
             let told = self.told_signed_out.lock().unwrap_or_else(|e| e.into_inner()).insert((swarm_id.clone(), member_name.clone()));
             if told && member_name != "coordinator" {
@@ -2200,21 +2207,22 @@ impl SwarmHost {
     /// A turn of this chat ended well, so its sign-in works: whoever was signed out with the same one goes on.
     pub fn sign_in_works(&self, session_id: &str, tab_id: &str) {
         if let Some(sign_in) = self.driver.sign_in_of(session_id, tab_id) {
+            self.working_sign_ins.lock().unwrap_or_else(|e| e.into_inner()).insert(sign_in.clone());
             // The chat's own turn is over; what it says of itself is told by the end of that turn.
             self.go_on_signed_in(&sign_in, usize::MAX, Some(tab_id));
         }
     }
 
-    /// Send at most `at_most` members that were signed out with `sign_in` back to work.
-    fn go_on_signed_in(&self, sign_in: &str, at_most: usize, but: Option<&str>) {
-        let mut left = at_most;
+    /// Send at most `at_most` members that were signed out with `sign_in` back to work. Returns whether any was
+    /// tried: with no place free none is, and [`Self::look_for_sign_ins`] comes back to it.
+    fn go_on_signed_in(&self, sign_in: &str, at_most: usize, but: Option<&str>) -> bool {
+        let (mut left, mut tried) = (at_most, false);
         for (swarm_id, member) in self.manager.signed_out_members() {
             let Some((sid, tid)) = member.session_id.as_deref().zip(member.tab_id.as_deref()) else { continue };
             if left == 0 || but == Some(tid) || self.driver.sign_in_of(sid, tid).as_deref() != Some(sign_in) || self.driver.is_tab_busy(sid, tid) {
                 continue;
             }
             let root = self.manager.swarm_root_dir(&swarm_id).ok().filter(|root| !root.trim().is_empty());
-            // With no place free it goes on after the next turn that ends well.
             let through = match self.manager.back_to_work(&swarm_id, &member.name, configured_max_members(root.as_deref(), None) as usize) {
                 Ok(Some(through)) => through,
                 Ok(None) => continue,
@@ -2223,15 +2231,20 @@ impl SwarmHost {
                     continue;
                 }
             };
-            left -= 1;
+            tried = true;
             let prompt = if through == 0 { SIGNED_IN_AGAIN.to_string() } else { format!("{SIGNED_IN_AGAIN} {}", local_wake_prompt(&member.name, through)) };
             if let Err(err) = self.driver.send_after_sign_in(sid, tid, prompt) {
                 log::warn!("let '@{}' go on after a sign-in: {err:#}", member.name);
                 if let Err(err) = self.manager.hold_signed_out(&swarm_id, &member.name) {
                     log::warn!("hold '@{}' again: {err:#}", member.name);
                 }
+                // It is not started every minute in vain. The next one may do better.
+                self.working_sign_ins.lock().unwrap_or_else(|e| e.into_inner()).remove(sign_in);
+                continue;
             }
+            left -= 1;
         }
+        tried
     }
 
     /// Look for new sign-ins for as long as somebody waits for one.
@@ -2251,7 +2264,7 @@ impl SwarmHost {
     }
 
     /// Whether a sign-in was written since it was refused: then one agent tries it, and the others follow
-    /// once its turn ends well. Returns whether somebody waits.
+    /// once its turn ends well, or later, as places get free. Returns whether somebody waits.
     fn look_for_sign_ins(&self) -> bool {
         let mut waiting: HashMap<String, (chrono::DateTime<chrono::Utc>, String, String)> = HashMap::new();
         for (_, member) in self.manager.signed_out_members() {
@@ -2261,10 +2274,20 @@ impl SwarmHost {
             let last = waiting.entry(sign_in).or_insert((since, sid, tid));
             last.0 = last.0.max(since);
         }
+        let working = {
+            let mut working = self.working_sign_ins.lock().unwrap_or_else(|e| e.into_inner());
+            working.retain(|sign_in| waiting.contains_key(sign_in));
+            working.clone()
+        };
         for (sign_in, (since, sid, tid)) in &waiting {
+            if working.contains(sign_in) {
+                self.go_on_signed_in(sign_in, usize::MAX, None);
+                continue;
+            }
             let Some(written) = self.driver.signed_in_at(sid, tid).filter(|at| chrono::DateTime::<chrono::Utc>::from(*at) > *since) else { continue };
-            if self.tried_sign_ins.lock().unwrap_or_else(|e| e.into_inner()).insert(sign_in.clone(), written) != Some(written) {
-                self.go_on_signed_in(sign_in, 1, None);
+            let tried = self.tried_sign_ins.lock().unwrap_or_else(|e| e.into_inner()).get(sign_in) == Some(&written);
+            if !tried && self.go_on_signed_in(sign_in, 1, None) {
+                self.tried_sign_ins.lock().unwrap_or_else(|e| e.into_inner()).insert(sign_in.clone(), written);
             }
         }
         !waiting.is_empty()
@@ -6264,7 +6287,7 @@ mod tests {
     }
 
     /// Three workers and their coordinator, all idle: `backend` and `docs` on one account, `other` on another.
-    fn a_team_on_two_accounts(tmp: &tempfile::TempDir) -> (SwarmHost, Arc<SwarmManager>, Arc<MockSessionDriver>, String, HashMap<&'static str, String>) {
+    fn a_team_with_two_sign_ins(tmp: &tempfile::TempDir) -> (SwarmHost, Arc<SwarmManager>, Arc<MockSessionDriver>, String, HashMap<&'static str, String>) {
         let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(tmp);
         for name in ["docs", "other"] {
             let input = SpawnWorkerInput { name: name.into(), brief: "A slice".into(), workspace_mode: Some(SwarmWorkspaceMode::Inherit), max_members: Some(4), ..Default::default() };
@@ -6287,7 +6310,7 @@ mod tests {
     #[test]
     fn an_agent_that_is_signed_out_stays_in_the_team_and_is_not_woken() {
         let tmp = tempfile::tempdir().unwrap();
-        let (host, mgr, driver, swarm_id, tabs) = a_team_on_two_accounts(&tmp);
+        let (host, mgr, driver, swarm_id, tabs) = a_team_with_two_sign_ins(&tmp);
         let before = said_by_workers(&mgr, &swarm_id).len();
         // The same end can be told twice.
         for _ in 0..2 { signed_out(&host, &tabs["backend"]); }
@@ -6309,7 +6332,7 @@ mod tests {
     #[test]
     fn a_turn_that_ends_well_brings_back_everybody_on_that_account_and_nobody_else() {
         let tmp = tempfile::tempdir().unwrap();
-        let (host, mgr, driver, swarm_id, tabs) = a_team_on_two_accounts(&tmp);
+        let (host, mgr, driver, swarm_id, tabs) = a_team_with_two_sign_ins(&tmp);
         for tab in tabs.values() { signed_out(&host, tab); }
         host.post_message_and_pump(&swarm_id, "coordinator", "@backend and this".into(), PostMessageOptions::default()).unwrap();
         let sent: HashMap<_, _> = tabs.iter().map(|(name, tab)| (*name, prompts_to(&driver, tab).len())).collect();
@@ -6336,7 +6359,7 @@ mod tests {
     #[test]
     fn a_new_sign_in_is_tried_by_one_agent_first() {
         let tmp = tempfile::tempdir().unwrap();
-        let (host, mgr, driver, swarm_id, tabs) = a_team_on_two_accounts(&tmp);
+        let (host, mgr, driver, swarm_id, tabs) = a_team_with_two_sign_ins(&tmp);
         let past = std::time::SystemTime::now() - Duration::from_secs(3600);
         *driver.signed_in_at.lock().unwrap() = Some(past);
         for name in ["backend", "docs"] { signed_out(&host, &tabs[name]); }
@@ -6365,10 +6388,75 @@ mod tests {
         assert!(!host.look_for_sign_ins(), "nobody waits any more");
     }
 
+    fn most_at_work(members: u32) {
+        let mut settings = crate::store::settings::load();
+        settings.orchestrator.swarm_max_members = members;
+        crate::store::settings::save(&settings).unwrap();
+    }
+
+    #[test]
+    fn a_new_sign_in_is_tried_once_a_full_team_has_a_place() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id, tabs) = a_team_with_two_sign_ins(&tmp);
+        most_at_work(2);
+        // `docs` and `other` are at work, which is as many as may be.
+        signed_out(&host, &tabs["backend"]);
+        let sent = || prompts_to(&driver, &tabs["backend"]).len();
+        let before = sent();
+        *driver.signed_in_at.lock().unwrap() = Some(std::time::SystemTime::now() + Duration::from_secs(1));
+        for _ in 0..2 { assert!(host.look_for_sign_ins()); }
+        assert_eq!(sent(), before, "no place is free");
+
+        most_at_work(6);
+        for _ in 0..2 { host.look_for_sign_ins(); }
+        assert_eq!(sent(), before + 1, "it was not taken for tried");
+        assert_eq!(member(&mgr, &swarm_id, "backend").held_wake, None);
+    }
+
+    #[test]
+    fn who_had_no_place_when_the_sign_in_worked_goes_on_once_there_is_one() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, _mgr, driver, _swarm_id, tabs) = a_team_with_two_sign_ins(&tmp);
+        most_at_work(2);
+        signed_out(&host, &tabs["backend"]);
+        let sent = || prompts_to(&driver, &tabs["backend"]).len();
+        let before = sent();
+        // No file tells of this sign-in, as for Claude Code on a Mac.
+        host.sign_in_works("sess-9", "tab-elsewhere");
+        host.look_for_sign_ins();
+        assert_eq!(sent(), before, "no place is free");
+
+        most_at_work(6);
+        host.look_for_sign_ins();
+        assert_eq!(sent(), before + 1);
+        // Refused once more, that sign-in does not work any longer.
+        driver.set_busy("sess-1", &tabs["backend"], false);
+        signed_out(&host, &tabs["backend"]);
+        host.look_for_sign_ins();
+        assert_eq!(sent(), before + 1);
+    }
+
+    #[test]
+    fn an_agent_that_cannot_be_started_leaves_the_new_sign_in_to_the_next() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id, tabs) = a_team_with_two_sign_ins(&tmp);
+        for name in ["backend", "docs"] { signed_out(&host, &tabs[name]); }
+        let sent = || prompts_to(&driver, &tabs["backend"]).len() + prompts_to(&driver, &tabs["docs"]).len();
+        let before = sent();
+        *driver.signed_in_at.lock().unwrap() = Some(std::time::SystemTime::now() + Duration::from_secs(1));
+        driver.fail_next_send.store(true, Ordering::SeqCst);
+        host.look_for_sign_ins();
+        assert_eq!(sent(), before + 1);
+        let held = ["backend", "docs"].into_iter().filter(|name| member(&mgr, &swarm_id, name).is_signed_out()).count();
+        assert_eq!(held, 1, "the one that could not be started still waits");
+    }
+
     #[test]
     fn a_coordinator_that_is_signed_out_is_not_given_up_and_reads_what_came_meanwhile() {
         let tmp = tempfile::tempdir().unwrap();
-        let (host, mgr, driver, swarm_id, _) = a_team_on_two_accounts(&tmp);
+        let (host, mgr, driver, swarm_id, _) = a_team_with_two_sign_ins(&tmp);
         for _ in 0..crate::swarm_board::COORDINATOR_MAX_FAILED_TURNS + 1 { signed_out(&host, "tab-coord"); }
         let lead = member(&mgr, &swarm_id, "coordinator");
         assert!(lead.is_live());
