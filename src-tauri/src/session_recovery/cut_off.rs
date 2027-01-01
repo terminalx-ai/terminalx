@@ -226,7 +226,8 @@ fn what_happened(cause: Cause) -> &'static str {
 /// worker of its own.
 pub fn marked() -> HashSet<(String, String)> {
     let Some(state) = crate::store::root().ok().and_then(|root| super::load_persisted(&root.join(super::STORE_FILE))) else { return HashSet::new() };
-    state.left_over.iter().filter_map(|key| key.split_once('\0').map(|(session, tab)| (session.to_string(), tab.to_string()))).collect()
+    // One marked as two people's is nobody's to go on with ([`AutoResumeWorker::take_cut_off_turns`]).
+    state.left_over.iter().filter(|key| !(state.own_turns.contains_key(*key) && state.other_turns.contains_key(*key))).filter_map(|key| key.split_once('\0').map(|(session, tab)| (session.to_string(), tab.to_string()))).collect()
 }
 
 /// Whether a turn that was cut off goes on is being looked at, until this is dropped.
@@ -283,6 +284,14 @@ impl AutoResumeWorker {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.deciding.contains_key(&key)
             || state.entries.get(&key).is_some_and(|entry| entry.cut_off.is_some() && (entry.status.is_pending() || entry.status == AutoResumeStatus::Dispatching))
+    }
+
+    /// [`Self::cut_off_goes_on`], or it is still open since the start whether it does: reading the log of such a chat
+    /// says already that it waits, before its timer is set. Until then it wants nobody.
+    pub fn may_yet_go_on(&self, session_id: &str, tab_id: &str) -> bool {
+        // Let go of before the other question, which takes the same lock.
+        let open = self.state.lock().unwrap_or_else(|e| e.into_inner()).left_over.contains(&entry_key(session_id, tab_id));
+        open || self.cut_off_goes_on(session_id, tab_id)
     }
 
     /// Have a session go on with a turn that was cut off, after a pause that

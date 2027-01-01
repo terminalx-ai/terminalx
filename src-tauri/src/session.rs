@@ -9132,12 +9132,12 @@ impl SessionManager {
         });
         self.tell_display_status(rt, changed);
         // A turn that failed is over. One that may go on by itself wants nobody yet.
-        if failed || status == TabStatus::Waiting && !self.auto_resume.cut_off_goes_on(&sid, &tid) { self.bring_back(&sid); }
+        if failed || status == TabStatus::Waiting && !self.auto_resume.may_yet_go_on(&sid, &tid) { self.bring_back(&sid); }
     }
 
     /// It is known now that a tab does not go on by itself: if it waits, it is for the person.
     fn bring_back_if_it_waits(&self, session_id: &str, tab_id: &str) {
-        if self.auto_resume.cut_off_goes_on(session_id, tab_id) { return; }
+        if self.auto_resume.may_yet_go_on(session_id, tab_id) { return; }
         let waits = index::get(session_id).is_ok_and(|entry| entry.tab(tab_id).is_some_and(|tab| tab.status == TabStatus::Waiting));
         if waits { self.bring_back(session_id); }
     }
@@ -13860,6 +13860,8 @@ impl SessionManager {
             }
             // Its timer is set by now, or it gets none.
             self.auto_resume.settled(&session_id, &tab_id);
+            // Also where its automation takes it up: somebody may have opened the chat before, and it waited.
+            self.bring_back_if_it_waits(&session_id, &tab_id);
         }
     }
 

@@ -8887,6 +8887,35 @@ fn a_chat_killed_after_its_message_arrived_goes_on_by_itself() {
     assert_eq!(chat.starts(seq), goes_on);
 }
 
+/// Set aside, a chat that a restart cut off stays so while it goes on by itself, also in the moment in which its log
+/// already says that it waits and its timer is not set yet. It comes back where nobody goes on with it here.
+#[test]
+fn a_chat_set_aside_comes_back_after_a_restart_only_if_it_does_not_go_on() {
+    let set_aside = || index::get(SESSION).unwrap().set_aside.is_some();
+    let killed = |harness: &str, transport: &str| {
+        let chat = Killed::new(harness, transport, Some("conv-1"));
+        index::update(|sessions| { sessions[0].set_aside = Some(index::SetAside { until: None, at: index::now() }); Ok(()) }).unwrap();
+        chat
+    };
+    for (harness, transport) in ENGINES {
+        for arrived in [true, false] {
+            let mut chat = killed(harness, transport);
+            let seq = chat.sent("First task.");
+            if arrived { writes_down("First task.", &index::now()); }
+            assert_eq!(chat.starts(seq).0, arrived, "{harness}, {transport}");
+            assert_eq!(set_aside(), arrived, "{harness}, {transport}: it goes on: {arrived}");
+        }
+    }
+    // Its automation takes it up. Somebody opened it before that was settled, and it waits.
+    let mut chat = killed("claude", TERMINAL);
+    let seq = chat.sent("First task.");
+    chat.manager.auto_resume().leave_cut_off_for_tests(SESSION, TAB, seq);
+    chat.manager.load_events_tail(SESSION, TAB, None, None, true).unwrap();
+    assert!(set_aside() && chat.tab().status == TabStatus::Waiting, "not settled yet");
+    chat.manager.continue_cut_off_turns(&HashSet::new(), &HashSet::from([SESSION.to_string()]));
+    assert!(!set_aside());
+}
+
 /// An agent that keeps no file this app reads: what it said is the proof, and without it the person is asked.
 #[test]
 fn a_chat_of_an_agent_without_a_file_goes_on_once_it_has_said_something() {
