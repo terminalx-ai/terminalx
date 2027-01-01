@@ -461,6 +461,7 @@ function setupApp(options: {
           features: null,
           lastUpdatedAt: Date.now(),
           listed: true,
+          epoch: 1,
           error: null,
           lightweight: false,
         },
@@ -487,6 +488,7 @@ function setupApp(options: {
           features: null,
           lastUpdatedAt: Date.now(),
           listed: true,
+          epoch: 1,
           error: null,
           lightweight: true,
         },
@@ -507,6 +509,7 @@ function setupApp(options: {
           features: null,
           lastUpdatedAt: Date.now() - 600_000,
           listed: false,
+          epoch: 0,
           error: null,
           lightweight: true,
         },
@@ -786,7 +789,7 @@ describe("PRO-637 Unified All Machines & Cloud Dashboard + MachineSwitcher (37.0
     mocks.app.sessions = [makeSession("s-quiet", { title: "Quiet", tabs: [{ id: "t", harness: "claude", status: "idle" }] })];
     mocks.cloudSnapshot = { ...mocks.cloudSnapshot, organizations: [] };
     await render(<SessionsScreen />);
-    expect(byTestId("desk-title")?.textContent).toBe("Nothing needs you, as far as can be seen");
+    expect(byTestId("desk-title")?.textContent).toBe("Nothing needs you so far");
     expect(byTestId("desk-note")?.textContent).toContain("prod-runner-01");
     await clickTestId("desk-look-at-all");
     expect(mocks.app.setDashboardMode).toHaveBeenCalledWith("all");

@@ -161,7 +161,7 @@ export function SetupGuide({ onOpenSettings, onDone }: { onOpenSettings?: OpenSe
           <Button variant="ghost" disabled={!!adding} onClick={() => openProjectStart("quick")}>Start an empty one…</Button>
           {done.project && <Button variant="ghost" onClick={() => next()}>Keep {project!.name}</Button>}
         </div>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-body text-destructive">{error}</p>}
       </div>,
     },
     access: {
@@ -224,8 +224,8 @@ function AccessChoice({ mode, onChoose }: { mode: string; onChoose: (id: string)
               {on && <span className="size-2 rounded-full bg-foreground" />}
             </span>
             <span className="min-w-0">
-              <span className="block text-sm font-medium text-foreground">{entry.label}{entry.id === FIRST_RUN_PERMISSION_MODE && <span className="ms-2 text-xs font-normal text-muted-foreground">Good to start with</span>}</span>
-              <span className="block text-xs text-muted-foreground">{entry.hint}</span>
+              <span className="block text-body font-medium text-foreground">{entry.label}{entry.id === FIRST_RUN_PERMISSION_MODE && <span className="ms-2 text-support font-normal text-muted-foreground">Good to start with</span>}</span>
+              <span className="block text-support text-muted-foreground">{entry.hint}</span>
             </span>
           </button>
         );
@@ -254,8 +254,8 @@ export function SetupGuideDialog({ open, onOpenChange, onOpenSettings }: { open:
     <Dialog open={open} onOpenChange={(next) => { if (next) onOpenChange(true); else close(); }}>
       <DialogContent width="max-w-[40rem]" data-testid="setup-guide-dialog">
         <DialogHeader className="pe-8">
-          <DialogTitle className="text-base font-semibold">Set up TerminalX</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">{LEAD}</DialogDescription>
+          <DialogTitle className="text-heading font-semibold">Set up TerminalX</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">{LEAD}</DialogDescription>
         </DialogHeader>
         <SetupGuide onOpenSettings={onOpenSettings ? (tab) => { close(); onOpenSettings(tab); } : undefined} onDone={() => onOpenChange(false)} />
       </DialogContent>

@@ -14,7 +14,7 @@ const toggle = () => page.container.querySelector("[role='switch']") as HTMLInpu
 
 it("draws the sentence beside a switch that is off, in a card", async () => {
   await page.show(<ConsentRow testID="consent" text={SENTENCE} value={false} onValueChange={() => undefined} />);
-  expect(page.styleOf(page.byText(SENTENCE))).toMatchObject({ fontSize: 15, lineHeight: 21, color: "#ffffff" });
+  expect(page.styleOf(page.byText(SENTENCE))).toMatchObject({ fontSize: 14, lineHeight: 20, color: "#ffffff" });
   expect(toggle().checked).toBe(false);
   expect(page.styleOf(page.byId("consent"))).toMatchObject({ borderRadius: 14, backgroundColor: "#000000", borderColor: "#ffffff26" });
 });

@@ -215,7 +215,7 @@ export function BranchGitButton({ session, tabId, keysOnly: noPill = false, next
           <DropdownMenuContent align="end">
             {(Object.entries(BRANCH_ACTIONS) as [BranchAction, typeof BRANCH_ACTIONS[BranchAction]][]).map(([action, definition]) => (
               <DropdownMenuItem key={action} disabled={!enabled(action) || !!pending} onSelect={() => void prepare(action)}>
-                {action === "resolveConflicts" && snapshot?.state === "diverged" ? BRANCH_STATES.diverged.label : definition.label}{definition.shortcut && <span className="ml-auto pl-4 text-xs text-muted-foreground">{joinKeycaps(keycaps(definition.shortcut))}</span>}
+                {action === "resolveConflicts" && snapshot?.state === "diverged" ? BRANCH_STATES.diverged.label : definition.label}{definition.shortcut && <span className="ml-auto pl-4 text-support text-muted-foreground">{joinKeycaps(keycaps(definition.shortcut))}</span>}
               </DropdownMenuItem>
             ))}
             {enabled("createPr") && tabId && (
@@ -239,8 +239,8 @@ export function BranchGitButton({ session, tabId, keysOnly: noPill = false, next
           </DropdownMenuContent>
         </DropdownMenu>
       </div>}
-      {failure ? <span role="alert" className="max-w-48 truncate text-xs text-destructive" title={failure}>{failure}</span>
-        : progress && <span role="status" className="max-w-48 truncate text-xs text-muted-foreground" title={progress}>{progress}</span>}
+      {failure ? <span role="alert" className="max-w-48 truncate text-body text-destructive" title={failure}>{failure}</span>
+        : progress && <span role="status" className="max-w-48 truncate text-support text-muted-foreground" title={progress}>{progress}</span>}
       <Dialog open={!!pending} onOpenChange={(open) => { if (!open) setPending(null); }}>
         <DialogContent>
           <DialogHeader>
@@ -253,11 +253,11 @@ export function BranchGitButton({ session, tabId, keysOnly: noPill = false, next
               {pending?.confirmedAccount && <>{pending.action === "merge" ? "GitHub account" : "Push as"}: <strong>{pending.confirmedAccount.login}</strong>. {pending.confirmedAccount.approved ? "Publishing is approved for this session." : "Allow publishing from this session with this account?"}</>}
             </DialogDescription>
           </DialogHeader>
-          {pending?.confirmedAccount && <p className="mb-3 break-all text-xs text-muted-foreground">{pending.confirmedAccount.destination}</p>}
-          {needsMessage && <label className="block text-sm">{pending?.action === "createPr" ? "PR title" : "Commit message"}<input autoFocus className="mt-1 w-full rounded-md border border-hairline bg-transparent px-3 py-2" value={message} onChange={(event) => setMessage(event.target.value)} /></label>}
-          {needsMessage && pending?.action === "createPr" && <label className="mt-3 block text-sm">Description<textarea className="mt-1 min-h-24 w-full rounded-md border border-hairline bg-transparent px-3 py-2" value={body} onChange={(event) => setBody(event.target.value)} /></label>}
+          {pending?.confirmedAccount && <p className="mb-3 break-all text-support text-muted-foreground">{pending.confirmedAccount.destination}</p>}
+          {needsMessage && <label className="block text-body">{pending?.action === "createPr" ? "PR title" : "Commit message"}<input autoFocus className="mt-1 w-full rounded-md border border-hairline bg-transparent px-3 py-2" value={message} onChange={(event) => setMessage(event.target.value)} /></label>}
+          {needsMessage && pending?.action === "createPr" && <label className="mt-3 block text-body">Description<textarea className="mt-1 min-h-24 w-full rounded-md border border-hairline bg-transparent px-3 py-2" value={body} onChange={(event) => setBody(event.target.value)} /></label>}
           {needsMessage && pending?.action === "createPr" && (
-            <label className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+            <label className="mt-2 flex items-center gap-2 text-body text-muted-foreground">
               <input type="checkbox" checked={draftPr} onChange={(event) => setDraftPr(event.target.checked)} />
               Draft pull request
             </label>

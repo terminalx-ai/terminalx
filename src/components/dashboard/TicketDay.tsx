@@ -32,7 +32,7 @@ export function TicketDay({ views, unread, hidden, placeName, now, children }: {
   // A day without tickets is nothing to say.
   if (!views.length && !hidden.length && !missing.length && !children) return null;
   return (
-    <div role="group" aria-label="Tickets today" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+    <div role="group" aria-label="Tickets today" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-support text-muted-foreground">
       {(views.length > 0 || hidden.length > 0 || !!children) && <span className="font-medium text-foreground">{views.length ? `${views.length} ${views.length === 1 ? "ticket" : "tickets"} today` : "No tickets today"}</span>}
       {parts.length > 0 && <span className="tabular-nums">{parts.map(([n, words]) => `${n} ${words}`).join(" · ")}</span>}
       {hidden.length > 0 && <span className="text-faint">With {hidden.join(", ")}, hidden in the sidebar</span>}

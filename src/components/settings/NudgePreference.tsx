@@ -50,17 +50,17 @@ function NudgePreferenceSwitch({ org, revision }: { org: string; revision: strin
   };
 
   return (
-    <div className="px-4 py-3.5">
+    <div className="px-4 py-2">
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
-          <div className="text-sm font-medium text-foreground">Nudges</div>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Receive nudges from teammates in this organization.</p>
+          <div className="text-body font-medium text-foreground">Nudges</div>
+          <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">Receive nudges from teammates in this organization.</p>
         </div>
         <div className="shrink-0">
           <Switch aria-label="Nudges" checked={enabled ?? false} disabled={enabled === null || saving} onCheckedChange={(on) => void change(on)} />
         </div>
       </div>
-      {error && <p role="alert" className="mt-1.5 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="mt-1.5 text-body text-destructive">{error}</p>}
     </div>
   );
 }

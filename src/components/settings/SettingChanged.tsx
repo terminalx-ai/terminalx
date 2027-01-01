@@ -50,11 +50,11 @@ export function SettingChanged({ keys, title }: { keys: readonly string[]; title
       {changed.length > 0 && <>
         <span role="img" aria-label="Changed from the default" title="Changed from the default" data-setting-changed="" className="size-1.5 rounded-full bg-muted-foreground" />
         <button type="button" aria-label={`Reset ${title}`} onClick={() => void resetSettingRow(changed, title)}
-          className="rounded text-xs font-normal text-muted-foreground underline-offset-2 opacity-0 outline-none transition-opacity hover:text-foreground hover:underline focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/45 group-focus-within/setting:opacity-100 group-hover/setting:opacity-100">
+          className="rounded text-support font-normal text-muted-foreground underline-offset-2 opacity-0 outline-none transition-opacity hover:text-foreground hover:underline focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/45 group-focus-within/setting:opacity-100 group-hover/setting:opacity-100">
           Reset
         </button>
       </>}
-      {saved && <span aria-live="polite" data-setting-saved="" className="tx-unfold inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Check aria-hidden className="size-3" />Saved</span>}
+      {saved && <span aria-live="polite" data-setting-saved="" className="tx-unfold inline-flex items-center gap-1 text-support font-normal text-muted-foreground"><Check aria-hidden className="size-3" />Saved</span>}
     </span>
   );
 }

@@ -239,7 +239,7 @@ function RenameSessionDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent width="max-w-[26rem]" onEscapeKeyDown={(e) => e.stopPropagation()}>
         <DialogHeader>
-          <DialogTitle className="text-base font-semibold">Rename session</DialogTitle>
+          <DialogTitle className="text-heading font-semibold">Rename session</DialogTitle>
           <DialogDescription className="sr-only">Give the session another title.</DialogDescription>
         </DialogHeader>
         <form
@@ -254,9 +254,9 @@ function RenameSessionDialog({
             value={title}
             maxLength={200}
             onChange={(e) => setTitle(e.target.value)}
-            className="w-full rounded-md border border-border bg-well px-2.5 py-1.5 text-sm outline-none focus:border-ring"
+            className="w-full rounded-md border border-border bg-well px-2.5 py-1.5 text-body outline-none focus:border-ring"
           />
-          {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={!wanted || saving}>Rename</Button>
@@ -316,13 +316,13 @@ function MoveToProjectDialog({ session, onClose }: { session: SessionEntry; onCl
     }
   };
 
-  const choice = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40";
+  const choice = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40";
   return (
     <Dialog open onOpenChange={(open) => !open && !moving && onClose()}>
       <DialogContent width="max-w-[30rem]" className="max-h-[calc(100vh-2rem)] overflow-y-auto" onEscapeKeyDown={(e) => e.stopPropagation()}>
         <DialogHeader>
-          <DialogTitle className="text-base font-semibold">Move to project</DialogTitle>
-          <DialogDescription className="text-sm text-muted-foreground">
+          <DialogTitle className="text-heading font-semibold">Move to project</DialogTitle>
+          <DialogDescription className="text-body text-muted-foreground">
             “{session.title}” becomes a session of the project, with its tabs and its history. It runs in the project’s folder from then on.
           </DialogDescription>
         </DialogHeader>
@@ -338,33 +338,33 @@ function MoveToProjectDialog({ session, onClose }: { session: SessionEntry; onCl
             >
               {project.kind === "folder" ? <FolderOpen className="size-4 shrink-0" /> : <FolderGit2 className="size-4 shrink-0" />}
               <span className="min-w-0 flex-1 truncate">{project.name}</span>
-              <span className="min-w-0 max-w-[55%] truncate font-mono text-2xs text-faint" title={project.path}>{homeShort(project.path, home)}</span>
+              <span className="min-w-0 max-w-[55%] truncate font-mono text-support text-faint" title={project.path}>{homeShort(project.path, home)}</span>
             </button>
           ))}
           {picked && !projects.some((project) => project.path === picked) && (
             <button type="button" role="radio" aria-checked={target === picked} onClick={() => setTarget(picked)} className={cn(choice, target === picked && "bg-veil-strong text-foreground")}>
               <FolderOpen className="size-4 shrink-0" />
-              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={picked}>{homeShort(picked, home)}</span>
-              <span className="shrink-0 text-2xs text-faint">added as a project</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-code" title={picked}>{homeShort(picked, home)}</span>
+              <span className="shrink-0 text-support text-faint">added as a project</span>
             </button>
           )}
-          {projects.length === 0 && !picked && <p className="px-2 py-1.5 text-xs text-muted-foreground">No projects yet. Add one to move this chat into it.</p>}
+          {projects.length === 0 && !picked && <p className="px-2 py-1.5 text-support text-muted-foreground">No projects yet. Add one to move this chat into it.</p>}
         </div>
         <Button variant="ghost" size="sm" className="mt-2" onClick={() => void pick()} disabled={moving}>
           <FolderOpen /> Add a project…
         </Button>
-        {running && <p role="status" className="mt-3 text-xs text-warning">An agent is working in this chat. Moving stops it; it resumes the same conversation in the project when you open the tab.</p>}
+        {running && <p role="status" className="mt-3 text-body text-warning">An agent is working in this chat. Moving stops it; it resumes the same conversation in the project when you open the tab.</p>}
         {!running && session.tabs.length > 0 && (
-          <p className="mt-3 text-xs text-muted-foreground">
+          <p className="mt-3 text-support text-muted-foreground">
             Its agents restart in the project and resume the same conversation. If an agent cannot resume there, the history stays in the tab and “Continue in a new session…” carries it on.
           </p>
         )}
         {scratch && scratch.files > 0 && (
-          <p className="mt-2 text-xs text-muted-foreground" data-testid="move-scratch-note">
+          <p className="mt-2 text-support text-muted-foreground" data-testid="move-scratch-note">
             Its scratch folder holds {scratch.files}{scratch.more ? " or more" : ""} file{scratch.files === 1 && !scratch.more ? "" : "s"}. {scratch.files === 1 && !scratch.more ? "It stays" : "They stay"} in <span className="break-all font-mono">{scratch.path}</span> until the session is deleted; they are not copied into the project.
           </p>
         )}
-        {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+        {error && <p role="alert" className="mt-3 text-body text-destructive">{error}</p>}
         <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={moving}>Cancel</Button>
           <Button onClick={() => void move()} disabled={!target || moving}>

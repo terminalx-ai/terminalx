@@ -143,18 +143,18 @@ export function MachineFolderBrowser({
   let body;
   if (error) {
     body = (
-      <p role="alert" className="px-2 py-3 text-xs text-destructive">
+      <p role="alert" className="px-2 py-3 text-body text-destructive">
         Could not list this folder: {error}
       </p>
     );
   } else if (!listing) {
     body = (
-      <p className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground">
+      <p className="flex items-center gap-2 px-2 py-3 text-support text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the folders on {machineName}…
       </p>
     );
   } else if (!listing.entries.length) {
-    body = <p className="px-2 py-3 text-xs text-muted-foreground">No folders here.</p>;
+    body = <p className="px-2 py-3 text-support text-muted-foreground">No folders here.</p>;
   } else {
     body = (
       <div ref={list} role="listbox" aria-label={`Folders in ${listing.path}`} className={cn("py-1", loading && "opacity-60")}>
@@ -189,8 +189,8 @@ export function MachineFolderBrowser({
                 )}
               >
                 <Glyph className={cn("size-4 shrink-0", can ? "text-muted-foreground" : "text-faint")} aria-hidden />
-                <span className="min-w-0 flex-1 truncate font-mono text-xs">{folder.name}</span>
-                <span className={cn("shrink-0 text-xs", can ? "text-faint" : "text-faint/80")} data-testid="machine-folder-label">
+                <span className="min-w-0 flex-1 truncate font-mono text-code">{folder.name}</span>
+                <span className={cn("shrink-0 text-body", can ? "text-faint" : "text-faint/80")} data-testid="machine-folder-label">
                   {folderLabel(folder)}
                 </span>
               </button>
@@ -217,7 +217,7 @@ export function MachineFolderBrowser({
   return (
     <div className="grid gap-1.5">
       <div className="flex h-7 min-w-0 items-center gap-1" data-testid="machine-folder-path">
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={listing?.path}>
+        <span className="min-w-0 flex-1 truncate font-mono text-code text-muted-foreground" title={listing?.path}>
           {listing?.path ?? " "}
         </span>
         <Button variant="ghost" size="icon-xs" className="text-faint" aria-label="Up to the folder above" disabled={disabled || !listing?.parent} onClick={() => listing?.parent && open(listing.parent)}>
@@ -230,7 +230,7 @@ export function MachineFolderBrowser({
       <div className="max-h-[216px] min-h-9 overflow-y-auto border-y border-hairline scrollbar-thin" data-testid="machine-folders">
         {body}
       </div>
-      {listing?.truncated && <p className="text-xs text-faint">Only the first 500 folders are listed.</p>}
+      {listing?.truncated && <p className="text-support text-faint">Only the first 500 folders are listed.</p>}
     </div>
   );
 }

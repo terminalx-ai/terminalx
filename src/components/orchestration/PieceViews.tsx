@@ -56,7 +56,7 @@ function movePiece(event: KeyboardEvent<HTMLElement>, selected: string | null, o
   if (selected && id) onSelect(id);
 }
 
-const Num = ({ children }: { children: ReactNode }) => <span className="w-4 text-end text-xs text-faint tabular-nums">{children}</span>;
+const Num = ({ children }: { children: ReactNode }) => <span className="w-4 text-end text-support text-faint tabular-nums">{children}</span>;
 /** A title may take two lines; it is never cut, since it is how a piece is known everywhere. */
 const Title = ({ children }: { children: ReactNode }) => <span data-testid="piece-title" className="block whitespace-normal break-words">{children}</span>;
 
@@ -126,7 +126,7 @@ function checkWord(run: Run, row: MergeRow): string {
 /** The merge, a row a piece, in the order they are merged: what is in, what stopped, what waits. */
 export function MergeList({ run, selected, onSelect, renderSlot }: PieceViewProps & { renderSlot: (id: string) => ReactNode }) {
   const rows = mergeRows(run);
-  if (!rows.length) return <p className="py-3 text-sm text-muted-foreground">No piece changed a file, so there is nothing to merge.</p>;
+  if (!rows.length) return <p className="py-3 text-body text-muted-foreground">No piece changed a file, so there is nothing to merge.</p>;
   return (
     <div onKeyDown={(event) => movePiece(event, selected, onSelect)}>
       <Rows label="Merge">
@@ -167,7 +167,7 @@ export function PieceBoard({ run, selected, onSelect }: PieceViewProps) {
     <div data-testid="piece-board" className="grid min-w-0 grid-cols-2 gap-x-2 gap-y-6 @min-[640px]/page:auto-cols-fr @min-[640px]/page:grid-flow-col @min-[640px]/page:grid-cols-none">
       {columns.map(({ group, title }) => (
         <section key={group} aria-label={title} data-group={group} className="flex min-w-0 flex-col gap-2">
-          <h3 className={cn("flex h-7 items-center gap-2 text-xs font-medium", group === "needsYou" ? "text-warning" : "text-muted-foreground")}>
+          <h3 className={cn("flex h-7 items-center gap-2 text-body font-medium", group === "needsYou" ? "text-warning" : "text-muted-foreground")}>
             {title}{groups[group].length > 0 && <span className="font-normal text-faint tabular-nums">{groups[group].length}</span>}
           </h3>
           <ul className="flex flex-col gap-2">
@@ -192,11 +192,11 @@ function PieceCard({ run, piece, number, selected, dimmed = false, note = false,
       type="button" {...props} aria-pressed={selected} onClick={() => onSelect(piece.id)}
       className={cn("tx-piece-card flex w-full flex-col gap-1.5 rounded-xl bg-background px-3 py-2.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring/45", dimmed && "opacity-40", className)}
     >
-      <span className="flex min-w-0 gap-2 text-sm">
-        <span className="shrink-0 text-xs leading-5 text-faint tabular-nums">{number}</span>
+      <span className="flex min-w-0 gap-2 text-body">
+        <span className="shrink-0 text-support leading-5 text-faint tabular-nums">{number}</span>
         <span className="line-clamp-2 min-w-0 break-words font-medium text-foreground">{piece.title}</span>
       </span>
-      {line && <span className="line-clamp-2 text-xs text-muted-foreground"><Prose text={line} /></span>}
+      {line && <span className="line-clamp-2 text-support text-muted-foreground"><Prose text={line} /></span>}
       <span className="mt-auto">{merge ? <MergeStateWord state={merge.state} /> : <PieceStateWord state={shownPieceState(run, piece)} toLead={!!piece.toLead} />}</span>
     </button>
   );

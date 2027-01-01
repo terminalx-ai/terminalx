@@ -51,7 +51,7 @@ export function TreeNode({ label, expanded, children }: { label: string; expande
 
 const TREE_ROW = {
   group: {
-    base: "relative flex min-h-8 items-center gap-1.5 rounded-lg pr-1 text-sm text-muted-foreground",
+    base: "relative flex min-h-8 items-center gap-1.5 rounded-lg pr-1 text-body text-muted-foreground",
     selected: "bg-selected/60",
     idle: "hover:bg-surface-hover",
   },
@@ -179,7 +179,7 @@ export function StatusStripe({ status }: { status: TabStatus }) {
 /** Small tag after a row's label, such as a workspace kind; `mono` draws a truncated branch name. */
 export function RowChip({ mono, title, children }: { mono?: boolean; title?: string; children: ReactNode }) {
   return (
-    <span title={title} className={mono ? "max-w-20 shrink-0 truncate font-mono text-xs text-faint" : "shrink-0 text-xs text-faint"}>
+    <span title={title} className={mono ? "max-w-20 shrink-0 truncate font-mono text-code text-faint" : "shrink-0 text-code text-faint"}>
       {children}
     </span>
   );
@@ -205,7 +205,7 @@ const STATE_MEANING: Record<WorkspaceState, string> = {
 export function WorkspaceFacts({ state, bytes }: { state?: WorkspaceState; bytes?: number }) {
   if (!state && typeof bytes !== "number") return null;
   return (
-    <span className={cn("flex shrink-0 items-center gap-1 text-xs", yieldsToRowActions)}>
+    <span className={cn("flex shrink-0 items-center gap-1 text-body", yieldsToRowActions)}>
       {state ? (
         <span className={STATE_TONE[state]} title={STATE_MEANING[state]}>
           {state}
@@ -238,7 +238,7 @@ export function DiffStats({ additions, deletions, unpushed, coloured = true, yie
 }
 
 /** Relative age of a row's last activity, up to six days, which gives way to the row's toolbar. Older rows show none. */
-export function RowTime({ at, className = "text-xs", yields = true }: { at: string; className?: string; yields?: boolean }) {
+export function RowTime({ at, className = "text-body", yields = true }: { at: string; className?: string; yields?: boolean }) {
   const age = useRecentTime(at);
   if (!age) return null;
   return (
@@ -315,7 +315,7 @@ export function ItemTitle({ title, pinned, archived, badge, minChars, onActivate
     >
       {pinned ? <Pin className="size-3 shrink-0 text-faint" /> : null}
       {archived ? <Archive className="size-3 shrink-0 text-faint" aria-label="Archived session" /> : null}
-      <span ref={floor.label} className="min-w-0 flex-1 truncate text-sm">{title}</span>
+      <span ref={floor.label} className="min-w-0 flex-1 truncate text-body">{title}</span>
       {badge ? <RowChip mono>{badge}</RowChip> : null}
     </button>
   );
@@ -328,7 +328,7 @@ const TAB_ROW = {
     close: "pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-faint opacity-0 transition-opacity hover:bg-veil-strong hover:text-foreground group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
   },
   peer: {
-    row: "group/tab relative flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+    row: "group/tab relative flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-body outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
     idle: "text-muted-foreground hover:bg-surface-hover",
     close: "pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-faint opacity-0 transition-opacity hover:bg-veil-strong hover:text-foreground group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
   },
@@ -430,7 +430,7 @@ export function AgentTabRow({ harness, label, status, mobileDriven, terminalView
       <TabStatusMark status={status}>
         <AgentMark id={harness} className="size-3.5 shrink-0" decorative brand />
       </TabStatusMark>
-      <span className="min-w-0 flex-1 truncate text-sm">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-body">{label}</span>
       {mobileDriven ? <Lock className="size-3 shrink-0 text-warning" aria-label="Mobile is driving this terminal" /> : null}
       {terminalView ? <Terminal className="size-3 shrink-0 text-faint" aria-label="In terminal view" /> : null}
     </TabRow>

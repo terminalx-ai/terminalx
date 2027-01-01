@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { AlertTriangle, Code, History, List } from "lucide-react-native";
@@ -401,8 +402,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     gap: 8,
   },
-  sectionTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
-  meta: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  sectionTitle: { ...typography.prose, fontWeight: "600", flexShrink: 1 },
+  meta: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   conflictBox: {
     borderRadius: 14,
     borderWidth: 1,
@@ -411,8 +412,8 @@ const styles = StyleSheet.create({
   },
   conflictRow: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   conflictCopy: { flex: 1, gap: 4 },
-  conflictTitle: { fontSize: 15, fontWeight: "600" },
-  conflictDetail: { fontSize: 13, lineHeight: 18 },
+  conflictTitle: { ...typography.prose, fontWeight: "600" },
+  conflictDetail: { ...typography.support },
   conflictActions: { flexDirection: "row", gap: 8 },
   grow: { flex: 1 },
   toolbar: {
@@ -434,18 +435,18 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  fmtGlyph: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
-  fmtGlyphBold: { fontSize: 13, fontWeight: "600" },
+  fmtGlyph: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
+  fmtGlyphBold: { ...typography.body, fontWeight: "600" },
   historyBox: {
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 6,
   },
-  historyTitle: { fontSize: 12, fontWeight: "600" },
+  historyTitle: { ...typography.support, fontWeight: "600" },
   historyRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  historyLine: { flex: 1, fontSize: 13 },
-  historyAt: { fontSize: 12, fontFamily: MONO_FONT },
+  historyLine: { flex: 1, ...typography.body },
+  historyAt: { ...typography.code, fontFamily: MONO_FONT },
   canvas: { paddingHorizontal: 14, paddingVertical: 12 },
   input: {
     fontFamily: MONO_FONT,
@@ -454,8 +455,8 @@ const styles = StyleSheet.create({
     minHeight: 160,
   },
   previewWrap: { padding: 14 },
-  emptyPreview: { fontSize: 15, fontStyle: "italic" },
-  errorText: { fontSize: 13, paddingHorizontal: 14, paddingBottom: 10 },
+  emptyPreview: { ...typography.prose, fontStyle: "italic" },
+  errorText: { ...typography.body, paddingHorizontal: 14, paddingBottom: 10 },
   footerBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -467,6 +468,6 @@ const styles = StyleSheet.create({
   },
   statusWrap: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6 },
   unsavedDot: { width: 8, height: 8, borderRadius: 4 },
-  footerNote: { fontSize: 12 },
+  footerNote: { ...typography.support },
   actionRow: { flexDirection: "row", alignItems: "center", gap: 8 },
 });

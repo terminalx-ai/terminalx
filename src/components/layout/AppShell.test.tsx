@@ -210,6 +210,8 @@ vi.mock("@/lib/models", async (importOriginal) => ({
     return () => agentSettingsRequests.delete(listener);
   },
 }));
+// It reads every store there is, and says nothing on this page by itself.
+vi.mock("@/lib/desk", () => ({ DeskKeeper: () => null }));
 vi.mock("@/lib/automations", () => ({ bootAutomations: vi.fn() }));
 vi.mock("@/lib/account", () => {
   const account = { status: { state: "signed-out" }, ready: true, busy: false };

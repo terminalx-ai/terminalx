@@ -39,11 +39,11 @@ export function ComputerSelection({ context, active, children }: {
     finally { setBusy(false); }
   }
   if (unreadable) return <div className="flex h-full flex-col">
-    <p role="status" className="border-b border-hairline p-3 text-xs text-muted-foreground">This tab's computer choice could not be read ({unreadable}), so its agent gets the local VM, as before computers could be chosen.</p>
+    <p role="status" className="border-b border-hairline p-3 text-support text-muted-foreground">This tab's computer choice could not be read ({unreadable}), so its agent gets the local VM, as before computers could be chosen.</p>
     <div className="min-h-0 flex-1">{children(null)}</div>
   </div>;
   return <div className="flex h-full flex-col">
-    <div className="space-y-2 border-b border-hairline p-3 text-xs">
+    <div className="space-y-2 border-b border-hairline p-3 text-body">
       <EnvironmentPicker entries={inventory?.entries ?? []} value={target} disabled={busy} onChange={(target) => { setTarget(target); setCheckedMac(null); }} />
       <p>Choose Linux or macOS desktop tools, or use Run task in VM for guest execution. Attaching a desktop leaves the agent's shell and project files where they are.</p>
       <p>{!loaded ? "Desktop attachment has not been read." : selection?.target ? `This tab's desktop attachment: ${selection.target.kind === "linuxContainer" ? `${selection.target.runtime} · ${selection.target.id.slice(0, 12)}` : selection.target.kind === "macosGuest" ? `macOS · ${selection.target.environmentId} / ${selection.target.generation}` : "unsupported target"}.` : "No desktop attachment is selected for this tab."} Changes require this tab's agent to be stopped.</p>
@@ -58,6 +58,6 @@ export function ComputerSelection({ context, active, children }: {
       {error || inventoryError ? <p role="alert" className="text-destructive">{error || inventoryError}</p> : null}
       {inventory?.notices.map((notice) => <p key={notice} className="text-muted-foreground">{notice}</p>)}
     </div>
-    <div className="min-h-0 flex-1">{!loaded || (target && target.kind !== "linuxContainer") ? null : target && !entry ? <p className="p-3 text-xs">Selected environment unavailable. Refresh and select again; no other desktop is shown.</p> : children(target)}</div>
+    <div className="min-h-0 flex-1">{!loaded || (target && target.kind !== "linuxContainer") ? null : target && !entry ? <p className="p-3 text-body">Selected environment unavailable. Refresh and select again; no other desktop is shown.</p> : children(target)}</div>
   </div>;
 }

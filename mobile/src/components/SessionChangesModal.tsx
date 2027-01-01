@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Modal, Pressable, ScrollView, Share, StyleSheet, Text, View, useColorScheme } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -1948,8 +1949,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "transparent",
   },
-  tabText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  headPillText: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "500" },
+  tabText: { ...typography.dense, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  headPillText: { ...typography.code, fontFamily: MONO_FONT, fontWeight: "500" },
   body: { flex: 1 },
   scopeHeader: {
     paddingHorizontal: 16,
@@ -1969,10 +1970,10 @@ const styles = StyleSheet.create({
   },
   repoPillText: { flex: 1, minWidth: 0 },
   repoPillTop: { flexDirection: "row", alignItems: "center", gap: 6 },
-  repoName: { fontSize: 13, fontWeight: "600", fontFamily: MONO_FONT, flexShrink: 1 },
+  repoName: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT, flexShrink: 1 },
   repoCountBadge: {  },
-  repoCountText: { fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"] },
-  repoBranchSub: { fontSize: 12, marginTop: 1 },
+  repoCountText: { ...typography.support, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  repoBranchSub: { ...typography.code, marginTop: 1 },
   dropdownCard: {
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1987,8 +1988,8 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   dropdownMeta: { flex: 1, minWidth: 0 },
-  dropdownTitle: { fontSize: 13, fontWeight: "600", fontFamily: MONO_FONT },
-  dropdownSub: { fontSize: 12, marginTop: 1 },
+  dropdownTitle: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
+  dropdownSub: { ...typography.support, marginTop: 1 },
   scopeBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -2006,7 +2007,7 @@ const styles = StyleSheet.create({
     borderColor: "transparent",
     alignItems: "center",
   },
-  scopeText: { fontSize: 12, fontWeight: "600" },
+  scopeText: { ...typography.support, fontWeight: "600" },
   listContent: { padding: 16, gap: 16, paddingBottom: 28 },
   listContentWithCommitBar: { paddingBottom: 100 },
   branchControlsRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
@@ -2019,7 +2020,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  filterPillText: { fontSize: 12, fontWeight: "600" },
+  filterPillText: { ...typography.support, fontWeight: "600" },
   sectionBlock: { gap: 8 },
   sectionHeader: {
     flexDirection: "row",
@@ -2028,10 +2029,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   sectionTitleGroup: { flexDirection: "row", alignItems: "center", gap: 7 },
-  sectionEyebrow: { fontSize: 15, fontWeight: "600" },
+  sectionEyebrow: { ...typography.body, fontWeight: "600" },
   countPill: {  },
-  countPillText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  sectionAction: { fontSize: 12, fontWeight: "600" },
+  countPillText: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  sectionAction: { ...typography.support, fontWeight: "600" },
   sectionCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -2048,15 +2049,15 @@ const styles = StyleSheet.create({
   statusBadge: { width: 22,
     alignItems: "center",
     justifyContent: "center" },
-  statusBadgeText: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
+  statusBadgeText: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
   fileRowMeta: { flex: 1, minWidth: 0 },
   fileNameLine: { flexDirection: "row", alignItems: "center", gap: 5 },
-  fileRowName: { fontSize: 15, fontWeight: "500", fontFamily: MONO_FONT, flexShrink: 1 },
-  fileRowDir: { fontSize: 12, fontFamily: MONO_FONT, marginTop: 1 },
+  fileRowName: { ...typography.code, fontWeight: "500", fontFamily: MONO_FONT, flexShrink: 1 },
+  fileRowDir: { ...typography.code, fontFamily: MONO_FONT, marginTop: 1 },
   fileRowStats: { flexDirection: "row", alignItems: "center", gap: 4 },
-  statPill: { fontSize: 13, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  statPill: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   imgChip: {  },
-  imgChipText: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "600" },
+  imgChipText: { ...typography.code, fontFamily: MONO_FONT, fontWeight: "600" },
   stageButton: {
     width: 30,
     height: 30,
@@ -2075,8 +2076,8 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   commitBarMeta: { flex: 1, minWidth: 0 },
-  commitBarCount: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  commitBarSub: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"], marginTop: 1 },
+  commitBarCount: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  commitBarSub: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"], marginTop: 1 },
   commitBarButton: {
     minHeight: 44,
     paddingHorizontal: 18,
@@ -2086,7 +2087,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 7,
   },
-  commitBarButtonText: { fontSize: 15, fontWeight: "600" },
+  commitBarButtonText: { ...typography.body, fontWeight: "600" },
   subBar: {
     paddingHorizontal: 12,
     paddingVertical: 8,
@@ -2102,7 +2103,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   backRow: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 },
-  pathLabel: { flex: 1, fontSize: 13, fontWeight: "600", fontFamily: MONO_FONT },
+  pathLabel: { flex: 1, ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
   inlineActionBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -2112,7 +2113,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  inlineActionText: { fontSize: 12, fontWeight: "600" },
+  inlineActionText: { ...typography.support, fontWeight: "600" },
   entryRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -2121,7 +2122,7 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  entryName: { flex: 1, fontSize: 15, fontFamily: MONO_FONT },
+  entryName: { flex: 1, ...typography.code, fontFamily: MONO_FONT },
   entryMainPressable: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 },
   rowActionBtn: {
     width: 30,
@@ -2149,8 +2150,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
-  unsavedGuardText: { fontSize: 13, fontWeight: "500" },
+  unsavedGuardText: { ...typography.dense, fontWeight: "500" },
   unsavedGuardActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
   stateBox: { padding: 24, alignItems: "center" },
-  stateText: { fontSize: 15, textAlign: "center" },
+  stateText: { ...typography.body, textAlign: "center" },
 });

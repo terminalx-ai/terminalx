@@ -215,7 +215,7 @@ export function RunningStepsBox({
     >
       {summary && (
         <div
-          className="mb-2 flex items-baseline justify-between gap-2 text-xs"
+          className="mb-2 flex items-baseline justify-between gap-2 text-body"
           data-testid="running-steps-header"
         >
           <span className="font-medium text-foreground">{heading}</span>
@@ -228,7 +228,7 @@ export function RunningStepsBox({
         {steps.map((step, idx) => (
           <li
             key={`${idx}:${step.title}`}
-            className="flex min-w-0 items-start gap-3 text-sm leading-snug"
+            className="flex min-w-0 items-start gap-3 text-body leading-snug"
             data-step-status={step.status}
           >
             {step.status === "done" ? (

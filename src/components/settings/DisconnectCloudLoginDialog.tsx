@@ -39,7 +39,7 @@ export function DisconnectCloudLoginDialog({ login, agent, organization, organiz
           <DialogTitle>Disconnect API key?</DialogTitle>
           <DialogDescription>Remove the {agent} key from cloud logins for {organization}.</DialogDescription>
         </DialogHeader>
-        <div className="space-y-3 text-sm">
+        <div className="space-y-3 text-body">
           {shortFingerprint && <p className="text-muted-foreground">Key fingerprint <code>{shortFingerprint}…</code></p>}
           {loading && <p role="status">Checking which running VMs use this key…</p>}
           {preview.kind === "unavailable" && <p role="alert">Couldn’t check which running VMs use this key. You can still disconnect it.</p>}

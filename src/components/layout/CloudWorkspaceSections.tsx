@@ -125,14 +125,14 @@ export function CloudWorkspaceSections({ orgId, projects, sections, filtered, on
         </WorkspaceEntry>)}
       </SortableContext>
       {!visible.length && (builtIn ? (
-        <p data-testid="cloud-section-empty" className="py-1 pl-6 pr-2 text-xs text-faint">{section.id === SHARED_WORKSPACES ? "No shared VMs" : "No VMs yet"}</p>
+        <p data-testid="cloud-section-empty" className="py-1 pl-6 pr-2 text-support text-faint">{section.id === SHARED_WORKSPACES ? "No shared VMs" : "No VMs yet"}</p>
       ) : (
-        <p data-testid="cloud-section-empty" className="mx-2 my-1 rounded-md border border-dashed border-border/70 px-2.5 py-1.5 text-xs text-faint">Drag a VM here</p>
+        <p data-testid="cloud-section-empty" className="mx-2 my-1 rounded-md border border-dashed border-border/70 px-2.5 py-1.5 text-support text-faint">Drag a VM here</p>
       ))}
     </WorkspaceSection>;
   };
   const dragOverlay = draggingName ? (
-    <div className="pointer-events-none flex h-[30px] w-[220px] max-w-[80vw] -rotate-2 items-center gap-2 rounded-md border border-info/60 bg-popover px-2.5 text-xs text-foreground shadow-lg">
+    <div className="pointer-events-none flex h-[30px] w-[220px] max-w-[80vw] -rotate-2 items-center gap-2 rounded-md border border-info/60 bg-popover px-2.5 text-body text-foreground shadow-lg">
       <GripVertical className="size-3 shrink-0 text-faint" />
       <span className="truncate">{draggingName}</span>
     </div>
@@ -169,9 +169,9 @@ function WorkspaceSection({ orgId, section, count, filtered, children }: { orgId
     <div className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-1 rounded-lg pl-2.5 pr-1 transition-colors duration-150 hover:bg-surface-hover")} data-testid="cloud-section-row" {...menu.surface} onKeyDown={(event) => { menu.surface.onKeyDown?.(event); if (!builtIn && !renaming && event.key === "F2") { event.preventDefault(); setRenaming(true); } }}>
       {renaming ? <SectionNameInput creating={creating} name={creating ? "" : section.name} onDone={(name) => { if (creating && (name === null || !name.trim())) deleteCloudSection(orgId, section.id); else if (name !== null) renameCloudSection(orgId, section.id, name); setCreating(false); setRenaming(false); }} /> : <button type="button" data-row-trigger aria-expanded={open} aria-label={`${section.name} section`} onClick={(event) => { if (event.detail > 0) event.currentTarget.blur(); toggle(); }} onDoubleClick={() => { if (!builtIn) setRenaming(true); }} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left outline-none">
         <ChevronDown aria-hidden className={cn("size-3 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
-        {section.icon ? <span aria-hidden className="shrink-0 text-xs">{section.icon}</span> : !builtIn && <Folder aria-hidden className="size-3 shrink-0 text-faint" />}
-        <span data-testid="cloud-section-name" className="min-w-0 flex-1 truncate text-xs font-medium text-faint transition-colors group-hover/row:text-muted-foreground">{section.name}</span>
-        {count !== null && <span data-row-meta className={cn("inline-flex w-6 shrink-0 items-center justify-center text-xs tabular-nums text-faint", yieldsToRowActions)} aria-label={`${count} VMs`}>{count}</span>}
+        {section.icon ? <span aria-hidden className="shrink-0 text-body">{section.icon}</span> : !builtIn && <Folder aria-hidden className="size-3 shrink-0 text-faint" />}
+        <span data-testid="cloud-section-name" className="min-w-0 flex-1 truncate text-body font-medium text-faint transition-colors group-hover/row:text-muted-foreground">{section.name}</span>
+        {count !== null && <span data-row-meta className={cn("inline-flex w-6 shrink-0 items-center justify-center text-support tabular-nums text-faint", yieldsToRowActions)} aria-label={`${count} VMs`}>{count}</span>}
       </button>}
       {!renaming && <RowActions persistent open={menu.open}><DropdownMenu {...menu.root}>
         <DropdownMenuTrigger asChild {...menu.trigger}><Button variant="ghost" size="icon-xs" aria-label={`Menu for section ${section.name}`}><EllipsisVertical /></Button></DropdownMenuTrigger>

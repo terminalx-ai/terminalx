@@ -286,12 +286,12 @@ export function BotPicturePopover({
                     size="2xl"
                   />
                   {dropping ? (
-                    <span className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/55 text-xs font-medium text-white">
+                    <span className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/55 text-body font-medium text-white">
                       Drop picture
                     </span>
                   ) : (
                     <span className="pointer-events-none absolute inset-0 hidden items-center justify-center rounded-xl bg-black/10 group-hover/face:flex">
-                      <span className="inline-flex items-center gap-1 rounded-[6px] bg-black/60 px-2.5 py-0.5 text-xs font-medium text-white">
+                      <span className="inline-flex items-center gap-1 rounded-sm bg-black/60 px-2.5 py-0.5 text-body font-medium text-white">
                         <Check className="size-3.5" />
                         Use
                       </span>
@@ -322,7 +322,7 @@ export function BotPicturePopover({
               </button>
             </div>
 
-            <p className="mt-0.5 text-center text-xs text-faint">
+            <p className="mt-0.5 text-center text-support text-faint">
               {customImage
                 ? "Custom photo"
                 : `${currentSpec.label} · ${currentIndex + 1} of ${BOT_AVATARS.length}`}
@@ -417,7 +417,7 @@ export function BotPicturePopover({
                 onClick={() => fileInputRef.current?.click()}
                 title={`Paste an image with ${isMac ? "⌘V" : "Ctrl+V"} or drop here`}
                 data-testid="new-bot-avatar-upload"
-                className="tx-control inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-foreground transition-colors"
+                className="tx-control inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-body font-medium text-foreground transition-colors"
               >
                 <ImageUp className="size-3.5 text-muted-foreground" />
                 <span>Upload</span>
@@ -430,7 +430,7 @@ export function BotPicturePopover({
                     onCustomImageChange(null);
                   }}
                   data-testid="new-bot-avatar-remove-photo"
-                  className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+                  className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-body text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
                 >
                   <Trash2 className="size-3.5" />
                   <span>Use mascot</span>
@@ -454,7 +454,7 @@ export function BotPicturePopover({
               <p
                 role="alert"
                 data-testid="new-bot-avatar-error"
-                className="mt-2 flex items-center gap-1.5 rounded-lg bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+                className="mt-2 flex items-center gap-1.5 rounded-lg bg-destructive/10 px-2.5 py-1.5 text-body text-destructive"
               >
                 <CircleAlert className="size-3.5 shrink-0" />
                 <span>{uploadError}</span>
@@ -492,11 +492,11 @@ export function BotPicturePopover({
           className="transition-[filter] group-hover:brightness-95"
         />
         {dropping && (
-          <span className="absolute inset-0 flex items-center justify-center rounded-2xl bg-black/55 text-xs font-medium text-white">
+          <span className="absolute inset-0 flex items-center justify-center rounded-2xl bg-black/55 text-body font-medium text-white">
             Drop
           </span>
         )}
-        <span className="absolute -bottom-1.5 -right-1.5 grid size-7 place-items-center rounded-[9px] border border-hairline-strong bg-background text-muted-foreground shadow-sm transition-colors group-hover:bg-card group-hover:text-foreground">
+        <span className="absolute -bottom-1.5 -right-1.5 grid size-7 place-items-center rounded-md border border-hairline-strong bg-background text-muted-foreground shadow-sm transition-colors group-hover:bg-card group-hover:text-foreground">
           <Pencil className="size-3.5" />
         </span>
       </button>

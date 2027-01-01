@@ -49,6 +49,11 @@
     { "facts": { "needs": [], "ready": 0, "loading": false, "unread": ["Acme"], "off": ["build-01"] }, "title": "Nothing needs you, as far as can be seen", "note": "Could not look at Acme. build-01 is not connected. What waits there is not known.", "ready": null },
     { "facts": { "needs": ["answer"], "ready": 0, "loading": false, "unread": ["Acme"], "off": ["build-01"] }, "title": "One answer needed from you", "note": "Could not look at Acme. build-01 is not connected. More may wait there.", "ready": null },
     { "facts": { "needs": [], "ready": 0, "loading": true, "unread": [], "off": ["build-01"] }, "title": null, "note": null, "ready": null },
-    { "facts": { "needs": ["answer"], "ready": 0, "loading": true, "unread": [], "off": ["build-01"] }, "title": "One answer needed from you", "note": "Still looking for more.", "ready": null }
+    { "facts": { "needs": ["answer"], "ready": 0, "loading": true, "unread": [], "off": ["build-01"] }, "title": "One answer needed from you", "note": "Still looking for more.", "ready": null },
+    { "facts": { "needs": [], "ready": 0, "loading": false, "unread": [], "unasked": ["build-01"] }, "title": "Nothing needs you so far", "note": "build-01 was not looked at, so what waits there is not known.", "ready": null },
+    { "facts": { "needs": ["answer"], "ready": 0, "loading": false, "unread": [], "unasked": ["build-01", "attic"] }, "title": "One answer needed from you", "note": "build-01 and attic were not looked at, so more may wait there.", "ready": null },
+    { "facts": { "needs": [], "ready": 0, "loading": false, "unread": [], "off": ["attic"], "unasked": ["build-01"] }, "title": "Nothing needs you so far", "note": "attic is not connected. build-01 was not looked at. What waits there is not known.", "ready": null },
+    { "facts": { "needs": [], "ready": 0, "loading": false, "unread": ["Acme"], "unasked": ["build-01"] }, "title": "Nothing needs you, as far as can be seen", "note": "Could not look at Acme. build-01 was not looked at. What waits there is not known.", "ready": null },
+    { "facts": { "needs": [], "ready": 0, "loading": true, "unread": [], "unasked": ["build-01"] }, "title": null, "note": null, "ready": null }
   ]
 }

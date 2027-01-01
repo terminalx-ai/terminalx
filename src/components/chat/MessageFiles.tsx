@@ -153,7 +153,7 @@ function PastedMessageBlock({ file, readable }: { file: SentFile; readable: bool
   if (failed || content === null) {
     const fallbackLabel = sizeLabel ? `${pastedTextTitle(file.name)} · ${sizeLabel}` : pastedTextTitle(file.name);
     return (
-      <div className="min-w-0 text-xs text-muted-foreground" data-testid="pasted-text-fallback">
+      <div className="min-w-0 text-support text-muted-foreground" data-testid="pasted-text-fallback">
         {fallbackLabel}
       </div>
     );
@@ -170,7 +170,7 @@ function PastedMessageBlock({ file, readable }: { file: SentFile; readable: bool
       <div // Faded with a mask, so it goes into whatever colour the message has.
         className={cn("relative min-w-0 w-full", clamped && "max-h-[150px] overflow-hidden [mask-image:linear-gradient(to_top,transparent,black_2.5rem)]")}
       >
-        <div className="min-w-0 w-full whitespace-pre-wrap wrap-anywhere select-text text-sm leading-relaxed text-foreground">
+        <div className="min-w-0 w-full whitespace-pre-wrap wrap-anywhere select-text text-body leading-relaxed text-foreground">
           {content}
         </div>
       </div>
@@ -180,7 +180,7 @@ function PastedMessageBlock({ file, readable }: { file: SentFile; readable: bool
           data-testid="pasted-text-toggle"
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
-          className="mt-1.5 inline-flex items-center text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 rounded-sm"
+          className="mt-1.5 inline-flex items-center text-body font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 rounded-sm"
         >
           {expanded ? "Show less" : moreLabel}
         </button>

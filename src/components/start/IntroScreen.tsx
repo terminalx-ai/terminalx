@@ -91,17 +91,17 @@ export function IntroScreen() {
 
   const slide = SLIDES[Math.min(step, SLIDES.length - 1)];
   return (
-    <div data-testid="intro-screen" data-step={step} className="relative flex h-full min-h-0 w-full flex-col overflow-y-auto scrollbar-thin text-xs leading-5 md:flex-row md:overflow-hidden">
+    <div data-testid="intro-screen" data-step={step} className="relative flex h-full min-h-0 w-full flex-col overflow-y-auto scrollbar-thin text-body leading-5 md:flex-row md:overflow-hidden">
       <div data-tauri-drag-region="deep" className="absolute inset-x-0 top-0 h-(--titlebar-h)" />
       <section aria-label="Intro" className="flex min-w-0 flex-1 flex-col px-6 pb-10 pt-16 md:overflow-y-scroll md:scrollbar-gutter-stable scrollbar-thin md:px-10 md:pt-[88px] lg:px-[72px]">
         <div className="w-full max-w-[600px]">
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="flex items-center gap-2 text-support text-muted-foreground">
             <PrivacyImage src={appMark} alt="" className="size-6 rounded-md" />
             <span className="text-foreground/80">TerminalX</span>
             <span aria-live="polite">· {ready ? "ready" : `${step + 1} of ${SLIDES.length}`}</span>
           </p>
           <h1 className="mt-5 text-3xl font-semibold leading-9 tracking-tight">{ready ? "Ready when you are" : slide.title}</h1>
-          <p className="mt-2 max-w-[500px] text-sm leading-[22px] text-muted-foreground">
+          <p className="mt-2 max-w-[500px] text-body leading-[1.4] text-muted-foreground">
             {ready ? "That's the tour. An account is optional: local projects and agents work without one." : slide.body}
           </p>
           <div className="mt-8 max-w-[560px]">
@@ -121,7 +121,7 @@ function Stepper({ step, onGo }: { step: number; onGo: (step: number) => void })
     <div className="mt-10 flex max-w-[600px] flex-wrap items-center gap-4 sm:gap-6">
       <div aria-hidden className="flex w-12 shrink-0 items-center gap-1">
         {SLIDES.map((_, index) => (
-          <span key={index} className={cn("h-1 rounded-[6px] transition-all", index === step ? "w-6 bg-accent" : "w-1 bg-muted-foreground/60")} />
+          <span key={index} className={cn("h-1 rounded-sm transition-all", index === step ? "w-6 bg-accent" : "w-1 bg-muted-foreground/60")} />
         ))}
       </div>
       <ol aria-label="Slides" className="grid min-w-0 flex-1 gap-1.5">
@@ -134,7 +134,7 @@ function Stepper({ step, onGo }: { step: number; onGo: (step: number) => void })
                 onClick={() => onGo(index)}
                 className="-mx-1.5 flex items-center gap-4 rounded-md px-1.5 py-0.5 text-left outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
-                <span className="flex w-3 justify-center text-xs text-muted-foreground">
+                <span className="flex w-3 justify-center text-support text-muted-foreground">
                   {done ? <Check aria-label="Done" className="size-3.5 text-add" /> : index + 1}
                 </span>
                 <span className={index === step ? "text-foreground" : "text-muted-foreground"}>{item.title}</span>
@@ -182,11 +182,11 @@ function SignInPanel({ ready }: { ready: boolean }) {
               <Button size="lg" className="mt-6 w-full" disabled={waiting} onClick={() => void signIn()}>
                 {waiting ? <><ProcessingMark size="icon" tone="current" decorative /> Waiting for your browser…</> : "Sign in"}
               </Button>
-              {account.status.lastError && <p role="alert" className="mt-2 text-xs text-destructive">{account.status.lastError}</p>}
+              {account.status.lastError && <p role="alert" className="mt-2 text-body text-destructive">{account.status.lastError}</p>}
               <Button variant="outline" size="lg" className="mt-6 w-full border-dashed font-normal text-muted-foreground" onClick={finishIntro}>
                 Continue without an account <ArrowRight />
               </Button>
-              <p className="mt-6 text-xs text-muted-foreground">
+              <p className="mt-6 text-support text-muted-foreground">
                 Sign-in finishes in your browser. By continuing you agree to the TerminalX{" "}
                 <button type="button" className="rounded-sm underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openUrl(`${SITE}/terms`)}>terms</button> and{" "}
                 <button type="button" className="rounded-sm underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openUrl(`${SITE}/privacy`)}>privacy policy</button>.
@@ -195,7 +195,7 @@ function SignInPanel({ ready }: { ready: boolean }) {
           )}
         </div>
       </div>
-      <footer className="flex shrink-0 items-center justify-center gap-5 pb-5 text-xs text-muted-foreground">
+      <footer className="flex shrink-0 items-center justify-center gap-5 pb-5 text-support text-muted-foreground">
         <span className="flex items-center gap-1.5">
           <Keycap>{ready ? <ArrowUp /> : <ArrowDown />}</Keycap> {ready ? "previous slide" : "next slide"}
         </span>
@@ -213,19 +213,19 @@ function Keycap({ children }: { children: ReactNode }) {
 function ReadyStep() {
   return (
     <div className="space-y-4">
-      <p className="text-sm text-foreground">Next comes a short setup: an agent, a project, and how much the agent may do without asking. It takes about a minute.</p>
+      <p className="text-body text-foreground">Next comes a short setup: an agent, a project, and how much the agent may do without asking. It takes about a minute.</p>
       <ul className="grid gap-2 sm:grid-cols-2">
         {READY_ACCOUNT.map(({ icon: Icon, title, detail }) => (
           <li key={title} className="tx-quiet flex gap-3 rounded-xl px-3.5 py-2.5">
             <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <span className="min-w-0">
               <span className="block font-medium">{title}</span>
-              <span className="block text-xs leading-5 text-muted-foreground">{detail}</span>
+              <span className="block text-support leading-5 text-muted-foreground">{detail}</span>
             </span>
           </li>
         ))}
       </ul>
-      <p className="flex gap-3 text-xs text-muted-foreground">
+      <p className="flex gap-3 text-support text-muted-foreground">
         <ArrowRight aria-hidden className="mt-0.5 size-3.5 shrink-0 text-accent" />
         Sign in on the right, or continue without an account. You can see this intro again from Help › Show intro.
       </p>
@@ -235,12 +235,12 @@ function ReadyStep() {
 
 /** The slides' pictures: drawn the way the app draws these things, with made-up projects in them. */
 function Window({ children }: { children: ReactNode }) {
-  return <div aria-hidden className="overflow-hidden rounded-xl border border-border bg-background text-xs shadow-lg">{children}</div>;
+  return <div aria-hidden className="overflow-hidden rounded-xl border border-border bg-background text-body shadow-lg">{children}</div>;
 }
 
 function WindowBar({ children }: { children: ReactNode }) {
   return (
-    <div className="flex items-center gap-3 border-b border-hairline px-3 py-2 text-xs text-muted-foreground">
+    <div className="flex items-center gap-3 border-b border-hairline px-3 py-2 text-support text-muted-foreground">
       <span className="flex gap-1">{[0, 1, 2].map((dot) => <span key={dot} className="size-2 rounded-full bg-muted-foreground/40" />)}</span>
       {children}
     </div>
@@ -260,16 +260,16 @@ function SessionsPicture() {
         <div key={row.title} className="flex items-center gap-3 border-b border-hairline px-3.5 py-2.5">
           {row.icon}
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-xs text-foreground">{row.title}</span>
-            <span className="flex items-center gap-1 font-mono text-2xs text-muted-foreground"><GitBranch className="size-3" />{row.branch}</span>
+            <span className="block truncate text-body text-foreground">{row.title}</span>
+            <span className="flex items-center gap-1 font-mono text-support text-muted-foreground"><GitBranch className="size-3" />{row.branch}</span>
           </span>
-          <span className="text-right text-2xs text-muted-foreground">
+          <span className="text-right text-support text-muted-foreground">
             <span className="flex items-center justify-end gap-1 text-foreground/80"><Sparkles className="size-3" />{row.agent}</span>
             {row.state}
           </span>
         </div>
       ))}
-      <pre className="bg-terminal px-3.5 py-3 font-mono text-2xs leading-[17px] text-muted-foreground">
+      <pre className="bg-terminal px-3.5 py-3 font-mono text-support leading-[1.4] text-muted-foreground">
         <span className="text-add">you@mac</span> acme % git worktree list{"\n"}
         ~/src/acme            a7d93c2 [main]{"\n"}
         …/worktrees/dedupe-permission-cards 9c1e2aa [dedupe-permission-cards]{"\n"}
@@ -287,26 +287,26 @@ function NeedsYouPicture() {
       <div className="flex items-center gap-3 border-b border-hairline bg-veil-raised px-3.5 py-2.5">
         <ShieldAlert className="size-4 text-destructive" />
         <span className="flex-1">
-          <span className="block text-xs text-foreground">Show the diff inside edit approvals</span>
-          <span className="text-2xs text-muted-foreground">Codex wants to edit AskCards.tsx</span>
+          <span className="block text-body text-foreground">Show the diff inside edit approvals</span>
+          <span className="text-support text-muted-foreground">Codex wants to edit AskCards.tsx</span>
         </span>
-        <span className="flex items-center gap-1 text-2xs text-muted-foreground"><Keycap><CornerDownLeft /></Keycap> allow</span>
+        <span className="flex items-center gap-1 text-support text-muted-foreground"><Keycap><CornerDownLeft /></Keycap> allow</span>
       </div>
       <div className="flex items-center gap-3 border-b border-hairline px-3.5 py-2.5">
         <CircleHelp className="size-4 text-warning" />
         <span className="flex-1">
-          <span className="block text-xs text-foreground">Notarize release builds</span>
-          <span className="text-2xs text-muted-foreground">Claude Code asks: keep the old signing identity?</span>
+          <span className="block text-body text-foreground">Notarize release builds</span>
+          <span className="text-support text-muted-foreground">Claude Code asks: keep the old signing identity?</span>
         </span>
-        <span className="text-2xs text-muted-foreground">answer</span>
+        <span className="text-support text-muted-foreground">answer</span>
       </div>
       <div className="m-3.5 rounded-lg bg-destructive/8">
         <div className="flex items-center gap-2 border-b border-hairline px-3 py-2">
           <ShieldAlert className="size-3.5 text-destructive" />
-          <span className="text-2xs font-semibold tracking-wide text-destructive">Approval</span>
+          <span className="text-support font-semibold tracking-wide text-destructive">Approval</span>
           <span className="text-foreground">Edit AskCards.tsx?</span>
         </div>
-        <pre className="px-3 py-2 font-mono text-2xs leading-[17px]">
+        <pre className="px-3 py-2 font-mono text-support leading-[1.4]">
           <span className="text-destructive">- return events.map(toCard);</span>{"\n"}
           <span className="text-add">+ return dedupeByToolUse(events).map(toCard);</span>
         </pre>
@@ -315,7 +315,7 @@ function NeedsYouPicture() {
           <span className="flex items-center gap-1.5 rounded-md bg-accent px-2 py-0.5 font-medium text-accent-foreground">Allow <CornerDownLeft className="size-3" /></span>
         </div>
       </div>
-      <p className="flex items-center gap-2 px-3.5 pb-3 text-2xs text-muted-foreground">
+      <p className="flex items-center gap-2 px-3.5 pb-3 text-support text-muted-foreground">
         <Bell className="size-3" /> A sound and a notification when an agent waits, and the same card on your phone.
       </p>
     </>
@@ -335,7 +335,7 @@ function ReviewPicture() {
       <div className="grid grid-cols-2">
         <ul className="border-r border-hairline py-1">
           {files.map((file, index) => (
-            <li key={file.name} className={cn("flex items-center gap-3 px-3.5 py-2 font-mono text-xs", index === 0 && "bg-veil-raised")}>
+            <li key={file.name} className={cn("flex items-center gap-3 px-3.5 py-2 font-mono text-code", index === 0 && "bg-veil-raised")}>
               <span className="text-warning">{file.mark}</span>
               <span className="flex-1 text-foreground">{file.name}</span>
               <span className="text-add">{file.lines}</span>
@@ -351,7 +351,7 @@ function ReviewPicture() {
           <span className="mt-1 flex w-fit items-center gap-1.5 rounded-md bg-merge px-2.5 py-1 font-medium text-merge-foreground"><GitMerge className="size-3.5" /> Merge</span>
         </div>
       </div>
-      <p className="flex items-center gap-2 border-t border-hairline px-3.5 py-2.5 text-2xs text-muted-foreground">
+      <p className="flex items-center gap-2 border-t border-hairline px-3.5 py-2.5 text-support text-muted-foreground">
         <MessageSquare className="size-3" /> Comment on a line and the agent fixes it in the same branch.
       </p>
     </>

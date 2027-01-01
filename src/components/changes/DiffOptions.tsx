@@ -5,7 +5,7 @@ import { setFileWrap, useDiffOptions, type DiffMode } from "@/lib/diffOptions";
 import { setPrefs } from "@/lib/prefs";
 import { WithTooltip } from "@/components/ui/tooltip";
 
-const item = "h-8 gap-2.5 px-2.5 text-xs [&_svg]:size-3.5";
+const item = "h-8 gap-2.5 px-2.5 text-dense [&_svg]:size-3.5";
 
 /**
  * The diff's ⋮ View options (design 05.05): unified or side by side, hide whitespace changes and wrap
@@ -51,7 +51,7 @@ export function DiffViewOptionsMenu({ fileKey, onCopy, onDiscard, discardLabel, 
         <DropdownMenuItem className={item} onSelect={openExternal.onSelect} data-testid="diff-view-option-open-external">
           <ExternalLink />
           <span className="min-w-0 flex-1 truncate">{openExternal.label}</span>
-          {openExternal.shortcut && <span aria-hidden className="shrink-0 font-sans text-xs text-faint">{openExternal.shortcut}</span>}
+          {openExternal.shortcut && <span aria-hidden className="shrink-0 font-sans text-support text-faint">{openExternal.shortcut}</span>}
         </DropdownMenuItem>
       )}
       {onRefresh && <DropdownMenuItem className={item} onSelect={onRefresh}><RefreshCw /> Read again</DropdownMenuItem>}

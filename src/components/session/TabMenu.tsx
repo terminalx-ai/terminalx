@@ -642,7 +642,7 @@ export function TabMenuItems({
                 >
                   <AgentMark id={harness.id} decorative brand />
                   <span>{harness.name}</span>
-                  {!harness.available ? <span className="ml-auto pl-3 text-xs text-faint">not installed</span> : null}
+                  {!harness.available ? <span className="ml-auto pl-3 text-support text-faint">not installed</span> : null}
                 </ContextMenuItem>
               ))}
             </ContextMenuSubContent>

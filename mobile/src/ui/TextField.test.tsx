@@ -112,7 +112,7 @@ it("pastes the clipboard into an empty field without its stray spaces, and offer
   const change = vi.fn();
   mocks.paste.mockResolvedValue("  https://github.com/acme/app\n");
   await page.show(<TextField label="GitHub repository URL" paste value="" onChangeText={change} />);
-  expect(page.styleOf(page.byText("Paste"))).toMatchObject({ color: "#f0907e", fontSize: 15, fontWeight: "600" });
+  expect(page.styleOf(page.byText("Paste"))).toMatchObject({ color: "#f0907e", fontSize: 14, fontWeight: "600" });
   await page.press(page.byLabel("Paste GitHub repository URL"));
   expect(change).toHaveBeenCalledExactlyOnceWith("https://github.com/acme/app");
   await page.show(<TextField label="GitHub repository URL" paste value="https://github.com/acme/app" onChangeText={change} />);

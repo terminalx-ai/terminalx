@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ChevronRight } from "lucide-react-native";
@@ -80,7 +81,7 @@ export interface FrontDeskProps {
  */
 export function FrontDesk({ desk, hereId, activeSessionId, readyShown, onReadyShown, actionsFor, onLongPress, onOpen, onOpenReady, onWorking, onLookAgain, onLookAtAll, onAnswered }: FrontDeskProps) {
   const { palette } = useTheme();
-  const { things, ready, working, words, unread, others, placeOf } = desk;
+  const { things, ready, working, words, loading, unread, others, placeOf } = desk;
   const { rows, moved, still } = useDeskRows(things);
   const [waitingShown, setWaitingShown] = useState(WAITING_SHOWN);
   const shown = upTo(rows, waitingShown);
@@ -91,9 +92,10 @@ export function FrontDesk({ desk, hereId, activeSessionId, readyShown, onReadySh
   const asks = useWaitingAsks({ api: null as unknown as HostApi, hostId: null, connected: false, rows: chats.length ? chats : NO_ROWS, most: chats.length, placeOf: askPlace, onAnswered: (row) => { const id = hostOf.get(row.key); if (id) onAnswered(id); } });
 
   const finished = upTo(ready, readyShown);
-  const again = unread.length > 0 && (onLookAtAll && others
+  // Beside the words it belongs to: a computer that was not asked is only named once this one has answered.
+  const again = onLookAtAll && others && (!loading || unread.length > 0)
     ? <Button testID="desk-look-at-all" label="Look at all machines" kind="secondary" size="small" onPress={onLookAtAll} />
-    : <Button testID="desk-look-again" label="Look again" kind="secondary" size="small" onPress={onLookAgain} />);
+    : unread.length > 0 && <Button testID="desk-look-again" label="Look again" kind="secondary" size="small" onPress={onLookAgain} />;
 
   return <View testID="front-desk" style={styles.desk}>
     <View style={styles.head} onLayout={moved}>
@@ -146,6 +148,8 @@ function DeskRow({ thing, gone, hereId, placeOf, asks, still, moved, first, last
   const now = asked ?? bot;
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [botBusy, setBotBusy] = useState(false);
+  // As a ref too: a second tap lands before the first one's render.
+  const botSending = useRef(false);
   const [botError, setBotError] = useState<string | null>(null);
   /** The request a press was not taken for, because the rows had just moved. */
   const [nudgedFor, setNudgedFor] = useState<string | null>(null);
@@ -185,12 +189,13 @@ function DeskRow({ thing, gone, hereId, placeOf, asks, still, moved, first, last
     void asks.respond(thing.row, optionId).then((ok) => { if (ok) arrived(now.ask.requestId, `Sent: ${label}`); });
   };
   const answerBot = async (answers: Record<string, string>) => {
-    if (thing.source !== "bot" || thing.entry.kind !== "item" || !thing.entry.item.question || botBusy) return;
+    if (thing.source !== "bot" || thing.entry.kind !== "item" || !thing.entry.item.question || botSending.current) return;
     const { item } = thing.entry;
     const question = thing.entry.item.question;
     const label = Object.values(answers)[0]!;
     const place = placeOf(thing.hostId);
     if (!place) return;
+    botSending.current = true;
     setBotBusy(true);
     setBotError(null);
     try {
@@ -201,6 +206,7 @@ function DeskRow({ thing, gone, hereId, placeOf, asks, still, moved, first, last
     } catch (cause) {
       setBotError(screenMessage(cause, "Couldn’t reach the computer. Try again once it is connected."));
     } finally {
+      botSending.current = false;
       setBotBusy(false);
     }
   };
@@ -259,14 +265,14 @@ function Facts({ facts, palette }: { facts: readonly Fact[]; palette: Palette })
 const styles = StyleSheet.create({
   desk: { paddingBottom: 10 },
   head: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 14, gap: 4 },
-  title: { fontSize: 24, lineHeight: 30, fontWeight: "700", letterSpacing: -0.4 },
-  note: { fontSize: 15, lineHeight: 20 },
+  title: { ...typography.title, fontWeight: "700" },
+  note: { ...typography.support },
   again: { flexDirection: "row", marginTop: 8 },
-  heading: { fontSize: 15, lineHeight: 20, fontWeight: "600", marginHorizontal: 20, marginTop: 8, marginBottom: 8, fontVariant: ["tabular-nums"] },
+  heading: { ...typography.heading, fontWeight: "600", marginHorizontal: 20, marginTop: 8, marginBottom: 8, fontVariant: ["tabular-nums"] },
   after: { marginTop: 12 },
   more: { marginHorizontal: 16, marginTop: 4 },
   working: { alignSelf: "flex-start", minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, marginTop: 6 },
-  workingText: { fontSize: 15, fontVariant: ["tabular-nums"] },
+  workingText: { ...typography.body, fontVariant: ["tabular-nums"] },
   pressed: { opacity: 0.65 },
   card: { marginHorizontal: 16, borderLeftWidth: StyleSheet.hairlineWidth, borderRightWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   top: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 14, borderTopRightRadius: 14 },
@@ -274,8 +280,8 @@ const styles = StyleSheet.create({
   divider: { height: StyleSheet.hairlineWidth },
   ready: { minHeight: 64, paddingHorizontal: 14, paddingVertical: 12, gap: 3 },
   readyLine: { flexDirection: "row", alignItems: "baseline", gap: 10 },
-  readyTitle: { flex: 1, fontSize: 16, lineHeight: 22, fontWeight: "600" },
-  small: { fontSize: 13, lineHeight: 18 },
+  readyTitle: { flex: 1, ...typography.heading },
+  small: { ...typography.body },
   facts: { flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: 1 },
 });
 const TITLE_MAX_SCALE = maxScaleFor(styles.title.fontSize, HEADING_MAX_POINTS);

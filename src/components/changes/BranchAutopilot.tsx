@@ -42,7 +42,7 @@ export function BranchAutopilot({ sessionId, offer }: { sessionId?: string; offe
         type="button"
         aria-expanded={expanded}
         onClick={() => setOpen(!expanded)}
-        className="group/autopilot flex min-h-10 min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-xs outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="group/autopilot flex min-h-10 min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-dense outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <span className="shrink-0 text-foreground">Autopilot</span>
         {/* Its state on the right, where the switches will line up beneath it. */}

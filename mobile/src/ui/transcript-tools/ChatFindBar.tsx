@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { ChevronDown, ChevronUp, Search, Wrench, X } from "lucide-react-native";
 import type { ChatFindController } from "@mobile/data/use-transcript-tools";
@@ -138,11 +139,11 @@ const styles = StyleSheet.create({
   bar: { paddingHorizontal: 12, paddingVertical: 8, gap: 6, borderBottomWidth: StyleSheet.hairlineWidth },
   inputRow: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 38, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10 },
   input: { flex: 1, fontSize: 15, paddingVertical: 6 },
-  counter: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  counter: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   controls: { flexDirection: "row", alignItems: "center", gap: 6 },
   toggleBtn: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 8 },
-  toggleText: { fontSize: 12, fontWeight: "600" },
+  toggleText: { ...typography.support, fontWeight: "600" },
   navGroup: { flexDirection: "row", alignItems: "center", gap: 6, marginLeft: "auto" },
   navBtn: { width: 30, height: 28, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
-  excerpt: { fontSize: 12 },
+  excerpt: { ...typography.support },
 });

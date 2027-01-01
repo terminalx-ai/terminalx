@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import {
   Alert,
@@ -954,14 +955,14 @@ const styles = StyleSheet.create({
   },
   headerTitles: { flex: 1, gap: 1 },
   headerTitle: { fontSize: 20, fontWeight: "600" },
-  headerSub: { fontSize: 13 },
+  headerSub: { ...typography.body },
   fallbackWrap: { padding: 16, gap: 12 },
   content: { paddingHorizontal: 16, paddingTop: 6, gap: 12 },
   errorBanner: { borderRadius: 12, borderWidth: 1, padding: 12 },
-  errorText: { fontSize: 13, fontWeight: "500" },
+  errorText: { ...typography.body, fontWeight: "500" },
   formCard: { padding: 14, gap: 14 },
   field: { gap: 6 },
-  fieldLabel: { fontSize: 12, fontWeight: "500" },
+  fieldLabel: { ...typography.support, fontWeight: "500" },
   input: {
     minHeight: 42,
     borderRadius: 12,
@@ -992,8 +993,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 10,
   },
-  rowTitle: { fontSize: 15, fontWeight: "600" },
-  rowSub: { fontSize: 12 },
+  rowTitle: { ...typography.body, fontWeight: "600" },
+  rowSub: { ...typography.support },
   subBox: {
     padding: 12,
     borderRadius: 12,
@@ -1015,7 +1016,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
   },
-  chipText: { fontSize: 12, fontWeight: "600" },
+  chipText: { ...typography.support, fontWeight: "600" },
   timeRow: { flexDirection: "row", gap: 10 },
   previewRow: {
     flexDirection: "row",
@@ -1024,8 +1025,8 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: 8,
   },
-  previewLabel: { fontSize: 12 },
-  previewMono: { fontSize: 12, fontFamily: MONO_FONT },
+  previewLabel: { ...typography.support },
+  previewMono: { ...typography.code, fontFamily: MONO_FONT },
   navRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 4 },
   flex1: { flex: 1 },
 });

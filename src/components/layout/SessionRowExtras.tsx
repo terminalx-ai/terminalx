@@ -149,7 +149,7 @@ export function useSessionDraft(sessions: readonly SessionEntry[]): string {
 export function DraftPreview({ text }: { text: string }) {
   if (!text) return null;
   return (
-    <span className="flex min-w-0 w-full items-center gap-1 text-xs text-faint" data-testid="row-draft">
+    <span className="flex min-w-0 w-full items-center gap-1 text-support text-faint" data-testid="row-draft">
       <span role="img" aria-label="Draft" title="Draft" className="inline-flex shrink-0"><Pencil aria-hidden className="size-3" /></span>
       <span className="min-w-0 truncate">{text}</span>
     </span>
@@ -184,8 +184,8 @@ export function SessionRowExtras({
   const running = useContext(RunningSessions);
   if (mode === "age") {
     return at ? (
-      <span data-row-meta="time" className={cn("shrink-0 text-xs empty:hidden", yieldsToRowActions)}>
-        <RowTime at={at} className="text-xs" yields={false} />
+      <span data-row-meta="time" className={cn("shrink-0 text-body empty:hidden", yieldsToRowActions)}>
+        <RowTime at={at} className="text-body" yields={false} />
       </span>
     ) : null;
   }
@@ -198,15 +198,15 @@ export function SessionRowExtras({
   const meta = status ? rowMeta(status, { additions, deletions }) : { kind: "lines" as const };
   return <>
     {meta.kind === "pr" ? (
-      <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>PR #{meta.number}</span>
+      <span data-row-meta="pr" className={cn("shrink-0 font-mono text-code tabular-nums text-muted-foreground", yieldsToRowActions)}>PR #{meta.number}</span>
     ) : meta.kind === "time" ? (
       at ? (
-        <span data-row-meta="time" className={cn("shrink-0 font-mono text-xs empty:hidden", yieldsToRowActions)}>
-          <RowTime at={at} className="text-xs" yields={false} />
+        <span data-row-meta="time" className={cn("shrink-0 font-mono text-code empty:hidden", yieldsToRowActions)}>
+          <RowTime at={at} className="text-body" yields={false} />
         </span>
       ) : null
     ) : (
-      <span data-row-meta="lines" className={cn("shrink-0 font-mono text-xs empty:hidden", yieldsToRowActions)}>
+      <span data-row-meta="lines" className={cn("shrink-0 font-mono text-code empty:hidden", yieldsToRowActions)}>
         <DiffStats additions={additions} deletions={deletions} unpushed={0} coloured={colourLineCounts || selected} yields={false} />
       </span>
     )}

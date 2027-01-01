@@ -69,7 +69,7 @@ function StepRow({ id, step, modeOn, busy }: { id: keyof typeof STEPS; step: Ste
       <Icon aria-hidden className={cn("mt-0.5 size-3.5! shrink-0 self-start", on ? "text-accent!" : "text-faint!")} />
       <span className="flex min-w-0 flex-1 flex-col whitespace-normal">
         <span className={on ? "text-foreground" : "text-muted-foreground"}>{label}</span>
-        <span className="text-2xs leading-snug text-faint">{step.locked ?? about}</span>
+        <span className="text-support leading-snug text-faint">{step.locked ?? about}</span>
       </span>
     </>
   );
@@ -78,7 +78,7 @@ function StepRow({ id, step, modeOn, busy }: { id: keyof typeof STEPS; step: Ste
       // An item, so that the arrow keys come by and it is read out; there is nothing to press.
       <DropdownMenuItem aria-disabled onSelect={(event) => event.preventDefault()} className="cursor-default items-center gap-3" data-testid={`auto-pr-${id}`} data-on={on}>
         {body}
-        <span className="shrink-0 text-2xs text-faint">{on ? "Always" : "Off"}</span>
+        <span className="shrink-0 text-support text-faint">{on ? "Always" : "Off"}</span>
       </DropdownMenuItem>
     );
   }
@@ -132,7 +132,7 @@ export function AutoPrMenu({ on, onToggle, resolve, merge, unavailable, note, of
         >
           <GitPullRequestCreate aria-hidden className={cn("size-3.5 shrink-0", !live ? undefined : status?.attention ? "text-warning" : "text-accent")} />
           {!narrow && <span className="max-w-36 truncate">{label}</span>}
-          {!narrow && !live && !unavailable && <span className="text-2xs text-faint">Off</span>}
+          {!narrow && !live && !unavailable && <span className="text-support text-faint">Off</span>}
           {!narrow && <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />}
         </Button>
       </DropdownMenuTrigger>
@@ -147,13 +147,13 @@ export function AutoPrMenu({ on, onToggle, resolve, merge, unavailable, note, of
         >
           <span className="flex min-w-0 flex-1 flex-col whitespace-normal">
             <span className="font-medium text-foreground">Auto PR</span>
-            <span className="text-2xs leading-snug text-muted-foreground">
+            <span className="text-support leading-snug text-muted-foreground">
               {unavailable ?? (on ? note ?? autoPrPromise(merges) : off ?? "Off. The agent works, and the pull request is yours to open.")}
             </span>
           </span>
           <Switch size="sm" checked={live} disabled={!!unavailable || busy} tabIndex={-1} aria-hidden className="pointer-events-none shrink-0" />
         </DropdownMenuItem>
-        {error && <p role="alert" className="px-2.5 pb-1 text-2xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="px-2.5 pb-1 text-support text-destructive">{error}</p>}
         {!unavailable && (
           <>
             <DropdownMenuSeparator />

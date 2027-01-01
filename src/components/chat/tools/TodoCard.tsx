@@ -51,13 +51,13 @@ export function TodoCard({ call, todoUpdateCount }: ToolCardProps) {
 
   return (
     <div className="tx-quiet my-2.5 min-w-0 rounded-xl px-4 py-3" data-testid="todo-card">
-      <div className="flex items-baseline justify-between gap-2 text-xs" title={history || undefined}>
+      <div className="flex items-baseline justify-between gap-2 text-body" title={history || undefined}>
         <span className="font-medium text-foreground">Todo list</span>
         <span className="tabular-nums text-muted-foreground" data-testid="todo-progress">{done} of {todos.length} done</span>
       </div>
       <ul className="mt-2 space-y-1.5">
         {todos.map((item, idx) => (
-          <li key={idx} className="flex items-start gap-2 text-sm leading-snug" data-todo-status={item.status}>
+          <li key={idx} className="flex items-start gap-2 text-body leading-snug" data-todo-status={item.status}>
             {item.status === "completed" ? (
               <Check className="mt-0.5 size-3.5 shrink-0 text-add" aria-label="Done" />
             ) : item.status === "in_progress" ? (

@@ -385,7 +385,7 @@ export function CloudShareEditor({
     });
   };
 
-  const selectClass = "h-8 max-w-full rounded-[10px] px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring/50";
+  const selectClass = "h-8 max-w-full rounded-lg px-2.5 text-body focus-visible:ring-2 focus-visible:ring-ring/50";
   if (showingLegacy) return fallback;
   const title = paused ? "VM access" : (listed ? manage : canManage) ? `Share ${name}` : "Who has access";
   const pendingLabel = `${pending.length} unsaved ${pending.length === 1 ? "change" : "changes"}`;
@@ -420,21 +420,21 @@ export function CloudShareEditor({
     >
       <DialogHeader>
         <div className="flex items-start justify-between gap-2 pr-6">
-          <DialogTitle className="min-w-0 break-words text-base font-semibold tracking-tight">{title}</DialogTitle>
+          <DialogTitle className="min-w-0 break-words text-heading">{title}</DialogTitle>
           {webUrl && <CopyShareLinkButton url={webUrl} />}
         </div>
-        <DialogDescription className="text-sm text-muted-foreground">{privacy ? "Sharing is paused while data privacy mode is on."
+        <DialogDescription className="text-body text-muted-foreground">{privacy ? "Sharing is paused while data privacy mode is on."
           : paused ? "VM group sharing is paused until it is available again."
           : "People with access see agent tabs, terminals, files and Git. Drivers can also send to agents."}
           {!paused && offerAdmin && " Admins also manage who has access."}</DialogDescription>
       </DialogHeader>
 
-      {paused ? <DialogScrollArea aria-label="VM access status" className="flex min-w-0 flex-col gap-2 text-xs">
+      {paused ? <DialogScrollArea aria-label="VM access status" className="flex min-w-0 flex-col gap-2 text-body">
         {working && <p role="status">Waiting for the current request to finish.</p>}
         {dirty && <p className="text-warning" aria-live="polite">{attempt ? "Save outcome unknown" : pendingLabel}</p>}
         {feedback}
       </DialogScrollArea> : <>
-        <DialogScrollArea aria-label="VM access" className="flex min-w-0 flex-col gap-5 text-xs" data-testid="cloud-share-editor">
+        <DialogScrollArea aria-label="VM access" className="flex min-w-0 flex-col gap-5 text-body" data-testid="cloud-share-editor">
           {!listed && !error && <div role="status" aria-label="Loading access"><SkeletonRows rows={3} avatar /></div>}
           {listed && <>
             {mayEdit && <CloudShareSearch {...{ orgId, organization, contextRevision, people, shared }}
@@ -446,7 +446,7 @@ export function CloudShareEditor({
               {yourAccessShort(listed.you, orgRole ?? self?.role ?? null, creator)}
             </p>
             {rows.length > 0 ? <>
-              <h3 className="text-sm font-medium">People with access</h3>
+              <h3 className="text-body font-medium">People with access</h3>
               <ul className="-mt-2" aria-label="People with access">
                 {rows.map((row) => {
                   const key = shareRowKey(row);
@@ -457,7 +457,7 @@ export function CloudShareEditor({
                     {profiles && row.subject.type === "user" && <MemberProfile className="size-7" member={members.find((member) => member.userId === row.subject.id)
                       ?? { userId: row.subject.id, email: row.detail ?? row.name, displayName: row.detail ? row.name : undefined, role: "" }} />}
                     <div className="min-w-0 flex-[1_1_8rem]" title={row.name}>
-                      <span className={`block truncate text-sm ${removed ? "line-through" : ""}`}>{row.name}</span>
+                      <span className={`block truncate text-body ${removed ? "line-through" : ""}`}>{row.name}</span>
                       {row.detail && <span className="block truncate text-muted-foreground">{row.detail}</span>}
                     </div>
                     <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
@@ -529,7 +529,7 @@ export function CloudShareEditor({
         </DialogScrollArea>
         {/* Only once there is something to save: it says what waits, beside the button that does it. */}
         {(manage || attempt) && (dirty || generalPending || attempt) && <div className="tx-unfold mt-4 flex shrink-0 flex-wrap items-center justify-end gap-3">
-          <p className="me-auto text-xs text-muted-foreground" aria-live="polite">
+          <p className="me-auto text-support text-muted-foreground" aria-live="polite">
             {attempt ? "Save outcome unknown" : generalPending ? "Not saved yet" : pending.length > 128 ? "Save up to 128 changes at a time." : `${pendingLabel} · nothing changes until you press Save`}
           </p>
           <Button variant="accent" busy={working} disabled={!working && cannotSave} onClick={generalPending ? saveGeneralAccess : save}>{attempt ? "Retry save" : "Save"}</Button>
@@ -539,14 +539,14 @@ export function CloudShareEditor({
       {activeConfirmation && <Dialog open onOpenChange={(open) => { if (!open) setConfirm(null); }}>
         <DialogContent showClose={false} width="max-w-[28rem]">
           <DialogHeader>
-            <DialogTitle className="text-base font-semibold tracking-tight">{confirmationTitle}</DialogTitle>
-            <DialogDescription className="text-sm text-muted-foreground">
+            <DialogTitle className="text-heading">{confirmationTitle}</DialogTitle>
+            <DialogDescription className="text-body text-muted-foreground">
               {activeConfirmation === "discard" ? attempt ? "The save may have reached the server. Closing ends this retry." : "Your unsaved changes will be lost."
                 : activeConfirmation === "visible" ? "The VM will appear in every member’s sidebar. The people and groups you add, the creator and organization admins can open it."
                 : "Making the VM private revokes all people and group grants and closes their connections. Only its creator will still see it."}
             </DialogDescription>
           </DialogHeader>
-          {activeConfirmation === "discard" && !privacy && <ul className="max-h-36 list-disc space-y-1 overflow-y-auto break-words pl-5 text-sm">
+          {activeConfirmation === "discard" && !privacy && <ul className="max-h-36 list-disc space-y-1 overflow-y-auto break-words pl-5 text-body">
             {pending.map(({ row, op }) => <li key={shareRowKey(row)}>
               {row.name}{row.subject.type === "group" ? " (Group)" : ""} · {op === "remove" ? "Remove access"
                 : `${savedByKey.has(shareRowKey(row)) ? "Change to" : "Add as"} ${shareRoleLabel(row.role)}${row.canApprove ? ", can approve permissions" : ", approval off"}`}

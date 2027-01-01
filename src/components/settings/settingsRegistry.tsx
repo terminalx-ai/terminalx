@@ -144,13 +144,13 @@ function defineSetting<const T extends SettingDefinition>(definition: T): T & Se
       <div className={cn(SETTING_ROW_CLASS, "gap-2 py-4", disabled && "opacity-60")}>
         <div className={cn("flex", stacked ? "flex-col gap-3" : "flex-wrap items-center justify-between gap-x-4 gap-y-2")}>
           <div className={cn("min-w-0", !stacked && "flex-1 basis-56")}>
-            <div className="min-w-0 text-sm font-medium leading-5 text-foreground">
+            <div className="min-w-0 text-body font-medium leading-5 text-foreground">
               <span id={labelId}>{label}</span>
               {accessory}
               {titleAccessory && <span className="ml-1.5 inline-flex align-middle">{titleAccessory}</span>}
               {!definition.hideRowMenu && <SettingRowActions id={definition.id as SettingId} title={definition.title} label={label} userKeys={keys.length ? keys : undefined} />}
             </div>
-            {description && <div className="mt-0.5 max-w-[62ch] text-xs leading-relaxed text-muted-foreground">{description}{definition.detail && <RowDetail text={definition.detail} />}</div>}
+            {description && <div className="mt-0.5 max-w-[62ch] text-support leading-relaxed text-muted-foreground">{description}{definition.detail && <RowDetail text={definition.detail} />}</div>}
           </div>
           <div className={cn("max-w-full", !stacked && "shrink-0")}>{labelledControl}</div>
         </div>

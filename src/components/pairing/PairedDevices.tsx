@@ -24,14 +24,14 @@ export function PairedDeviceRow({ device, busy, note }: { device: PairedDevice; 
     <li data-testid="paired-device" className="group/row flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-2">
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <div className="min-w-0 flex-1 basis-40">
-        <div className="truncate text-sm">{device.label}</div>
-        <div className="truncate text-xs text-muted-foreground">
+        <div className="truncate text-body">{device.label}</div>
+        <div className="truncate text-support text-muted-foreground">
           {note && <span>{note} · </span>}<span className={cn(device.connection && "text-success")}>{deviceStatus(device)}</span>
         </div>
         {device.fingerprint ? (
-          <div className="truncate font-mono text-xs text-faint" aria-label={`Fingerprint ${device.fingerprint}`}>{device.fingerprint}</div>
+          <div className="truncate font-mono text-code text-faint" aria-label={`Fingerprint ${device.fingerprint}`}>{device.fingerprint}</div>
         ) : (
-          <div className="text-xs text-faint">No fingerprint yet</div>
+          <div className="text-support text-faint">No fingerprint yet</div>
         )}
       </div>
       {device.connection && (
@@ -64,7 +64,7 @@ export function PairedDeviceRow({ device, busy, note }: { device: PairedDevice; 
 export function PairedDeviceList({ className }: { className?: string }) {
   const pairing = usePairing();
   const devices = pairedDevices(pairing.status.devices);
-  if (devices.length === 0) return <p className={cn("text-xs text-muted-foreground", className)}>No paired devices</p>;
+  if (devices.length === 0) return <p className={cn("text-support text-muted-foreground", className)}>No paired devices</p>;
   return (
     <ul className={className} aria-label="Paired devices">
       {devices.map((device) => <PairedDeviceRow key={device.id} device={device} busy={pairing.busy} />)}

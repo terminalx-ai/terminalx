@@ -31,18 +31,18 @@ export function formatSize(bytes: number): string {
 /** The diff header's file: icon and path; the folders are cut first, so the name is always read. */
 export function PathChip({ path, size }: { path: string; size?: number | null }) {
   return <>
-    <span className="flex min-w-0 shrink items-center gap-1.5 font-mono text-xs text-foreground" title={path}>
+    <span className="flex min-w-0 shrink items-center gap-1.5 font-mono text-dense text-foreground" title={path}>
       <FileTypeIcon name={fileName(path)} isDir={false} size={13} />
       {path.includes("/") && <span className="-me-1.5 min-w-0 truncate text-muted-foreground">{path.slice(0, path.lastIndexOf("/") + 1)}</span>}
       <span className="min-w-0 shrink-0 truncate">{fileName(path)}</span>
     </span>
-    {size != null && <span className="shrink-0 font-mono text-xs text-faint tabular-nums">{formatSize(size)}</span>}
+    {size != null && <span className="shrink-0 font-mono text-dense text-faint tabular-nums">{formatSize(size)}</span>}
   </>;
 }
 
 export function DiffStats({ additions, deletions }: { additions: number; deletions: number }) {
   if (!additions && !deletions) return null;
-  return <span className="shrink-0 whitespace-nowrap font-mono text-xs tabular-nums" aria-label={`${additions} added, ${deletions} removed`}>
+  return <span className="shrink-0 whitespace-nowrap font-mono text-dense tabular-nums" aria-label={`${additions} added, ${deletions} removed`}>
     {additions > 0 && <span className="text-add">+{additions}</span>}{additions > 0 && deletions > 0 && " "}
     {deletions > 0 && <span className="text-destructive">−{deletions}</span>}
   </span>;
@@ -169,7 +169,7 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       .catch(() => setCopyStatus("Could not copy file. Try again."));
   } : undefined;
   return <div className="flex h-full min-h-0 min-w-0 flex-col">
-    {chrome && <div className="flex h-10 shrink-0 items-center gap-2 px-3 text-xs">
+    {chrome && <div className="flex h-10 shrink-0 items-center gap-2 px-3 text-dense">
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <PathChip path={path} size={pair?.kind === "large" ? pair.size ?? size : undefined} />
         {stats && <DiffStats {...stats} />}
@@ -189,7 +189,7 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
     </div>}
     {!chrome && kind === "svg" && pair?.kind === "text" && <div className="flex shrink-0 justify-end px-3 py-1"><Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button></div>}
     {!chrome && safeAfterImageSrc && (
-      <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-1.5 text-xs text-muted-foreground">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-1.5 text-support text-muted-foreground">
         <span className="truncate font-mono">{annotatingImage ? "Region annotation mode" : "Side-by-side image diff"}</span>
         <Button data-testid="file-diff-annotate-toggle" size="xs" variant="secondary" aria-pressed={annotatingImage} onClick={() => setAnnotatingImage((v) => !v)}>
           <Crosshair />
@@ -197,11 +197,11 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
         </Button>
       </div>
     )}
-    {copyStatus && <p role="status" className={"px-3 py-1 text-xs text-muted-foreground"}>{copyStatus}</p>}
-    {error ? <div role="alert" className="p-3 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>
-      : !pair ? <div role="status" className="tx-late p-3 text-xs text-muted-foreground">Loading file diff…</div>
+    {copyStatus && <p role="status" className={"px-3 py-1 text-support text-muted-foreground"}>{copyStatus}</p>}
+    {error ? <div role="alert" className="p-3 text-dense text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>
+      : !pair ? <div role="status" className="tx-late p-3 text-support text-muted-foreground">Loading file diff…</div>
       : pair.kind === "large" ? <TooLargeState path={path} size={pair.size ?? size} onOpenFile={onOpenFile} />
-      : pair.kind === "text" && (pair.before.includes("\0") || pair.after.includes("\0")) ? <p className="p-3 text-xs text-muted-foreground">Binary file changed.</p>
+      : pair.kind === "text" && (pair.before.includes("\0") || pair.after.includes("\0")) ? <p className="p-3 text-support text-muted-foreground">Binary file changed.</p>
       : pair.kind === "text" && textView ? <div className="min-h-0 flex-1"><DiffPane workspace={source.key} path={path} before={pair.before} after={pair.after} base={base} originalPath={oldPath} mode={options.mode} wrap={options.wrap} hideWhitespace={options.hideWhitespace} /></div>
       : annotatingImage && safeAfterImageSrc ? (
         <div data-testid="file-diff-image-annotator" className="min-h-0 flex-1 overflow-auto bg-well/30 p-3 scrollbar-thin">
@@ -217,11 +217,11 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       )
       : <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-hairline">
         {(["before", "after"] as const).map((side) => <section key={side} aria-label={side === "before" ? "Before" : "After"} className="flex min-h-0 min-w-0 flex-col">
-          <h4 className={cn("shrink-0 px-2.5 py-1.5 text-xs font-medium", side === "before" ? "text-muted-foreground" : "text-foreground")}>
+          <h4 className={cn("shrink-0 px-2.5 py-1.5 text-dense font-medium", side === "before" ? "text-muted-foreground" : "text-foreground")}>
             {side === "before" ? "Before" : "After"}
           </h4>
-          {pair.kind === "media" ? pair[side] ? <MediaPreview data={pair[side].data} mime={pair[side].mime} name={`${side}: ${path}`} /> : <p className="p-3 text-xs text-faint">File does not exist in this revision.</p>
-            : pair.kind === "text" && pair[side] ? <MediaPreview svg={pair[side]} mime="image/svg+xml" name={`${side}: ${path}`} /> : <p className="p-3 text-xs text-faint">File does not exist in this revision.</p>}
+          {pair.kind === "media" ? pair[side] ? <MediaPreview data={pair[side].data} mime={pair[side].mime} name={`${side}: ${path}`} /> : <p className="p-3 text-support text-faint">File does not exist in this revision.</p>
+            : pair.kind === "text" && pair[side] ? <MediaPreview svg={pair[side]} mime="image/svg+xml" name={`${side}: ${path}`} /> : <p className="p-3 text-support text-faint">File does not exist in this revision.</p>}
         </section>)}
       </div>}
   </div>;

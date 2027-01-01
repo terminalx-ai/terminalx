@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -86,13 +87,13 @@ const styles = StyleSheet.create({
   scroll: { flexGrow: 0, flexShrink: 1 },
   sheetContent: { gap: 12 },
   question: { fontSize: 17, fontWeight: "600", lineHeight: 24 },
-  summary: { fontSize: 15, lineHeight: 20 },
+  summary: { ...typography.support },
   answers: { gap: 8, marginTop: 2 },
   reply: { flexDirection: "row", alignItems: "flex-end", gap: 8, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, paddingLeft: 14, paddingRight: 6, paddingVertical: 6 },
   input: { flex: 1, fontSize: 16, maxHeight: 120, paddingVertical: 6 },
   send: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center" },
-  note: { fontSize: 15, lineHeight: 21 },
-  hint: { fontSize: 13, lineHeight: 18 },
+  note: { ...typography.support },
+  hint: { ...typography.support },
 });
 
 /**

@@ -61,8 +61,8 @@ import { usePromptTextProps } from "@/lib/autocorrect";
 type FormFields = Omit<CreateForm, "agent" | "model" | "effort" | "mode">;
 
 const POLL_MS = 500;
-const inputBaseClass = "tx-field min-w-0 rounded-[10px] bg-transparent px-3 outline-none placeholder:text-faint";
-const inputClass = `${inputBaseClass} h-9 text-sm`;
+const inputBaseClass = "tx-field min-w-0 rounded-lg bg-transparent px-3 outline-none placeholder:text-faint";
+const inputClass = `${inputBaseClass} h-9 text-body`;
 
 const STEP_TEXT: Record<CreateStep, string> = {
   checking: "Checking repositories and branches…",
@@ -291,8 +291,8 @@ export function CloudCreateWorkspace({
           <NoProvider providers={providers} organizationId={organizationId} onAllowed={showProviders} />
         )}
 
-        <fieldset className="flex flex-col gap-2 text-xs">
-          <legend className="mb-1.5 text-sm font-medium">Which repository?</legend>
+        <fieldset className="flex flex-col gap-2 text-body">
+          <legend className="mb-1.5 text-body font-medium">Which repository?</legend>
           {repositoriesError && (
             <Notice tone="failed" action={<Button size="sm" variant="secondary" onClick={loadRepositories}>Try again</Button>}>
               The organization's repositories could not be loaded. Nothing was changed. Try again.
@@ -304,12 +304,12 @@ export function CloudCreateWorkspace({
           )}
           {form.repositories.map((repository, index) => (
             <div key={repository.cloneUrl} className="flex flex-wrap items-center gap-2" data-testid="cloud-create-repository">
-              <span className="min-w-0 flex-1 truncate text-sm">{repository.fullName}{index === 0 && form.repositories.length > 1 && <span className="ms-2 text-xs text-muted-foreground">works here first</span>}</span>
+              <span className="min-w-0 flex-1 truncate text-body">{repository.fullName}{index === 0 && form.repositories.length > 1 && <span className="ms-2 text-support text-muted-foreground">works here first</span>}</span>
               <div className="flex shrink-0 items-center gap-1.5">
                 <GitBranch className="size-3.5 text-muted-foreground" />
                 <input
                   aria-label={`Base branch of ${repository.fullName}`}
-                  className={`${inputBaseClass} h-8 w-36 font-mono text-xs sm:w-40`}
+                  className={`${inputBaseClass} h-8 w-36 font-mono text-code sm:w-40`}
                   placeholder={selected?.find((item) => item.cloneUrl === repository.cloneUrl)?.defaultBranch ?? "default branch"}
                   value={repository.ref}
                   onChange={(event) =>
@@ -337,7 +337,7 @@ export function CloudCreateWorkspace({
             <div className="flex items-center gap-2">
               <OnyxSelect
                 aria-label={form.repositories.length === 0 ? "Repository" : "Additional repository"}
-                className="h-9 flex-1 px-3 text-sm"
+                className="h-9 flex-1 px-3 text-body"
                 value=""
                 placeholder={form.repositories.length === 0 ? "Choose a repository…" : "Add another repository…"}
                 onValueChange={(next) => addRepository(next)}
@@ -353,13 +353,13 @@ export function CloudCreateWorkspace({
           {form.repositories.length > 0 && <p className="text-muted-foreground">The work goes on a new branch made from the one named here.</p>}
         </fieldset>
 
-        <div className="flex flex-col gap-1.5 text-xs">
-          <label htmlFor="cloud-create-prompt" className="text-sm font-medium">What should the agent do first?</label>
+        <div className="flex flex-col gap-1.5 text-body">
+          <label htmlFor="cloud-create-prompt" className="text-body font-medium">What should the agent do first?</label>
           <textarea
             id="cloud-create-prompt"
             aria-label="Initial prompt"
             {...textProps}
-            className={`${inputBaseClass} min-h-24 resize-y py-2 text-sm`}
+            className={`${inputBaseClass} min-h-24 resize-y py-2 text-body`}
             placeholder="Sent once, as soon as the agent is ready"
             value={form.prompt}
             onChange={(event) => update("prompt", event.target.value)}
@@ -376,18 +376,18 @@ export function CloudCreateWorkspace({
           note={[form.name.trim() || "named after the repository", usable.length > 1 && chosenProvider && cloudProviderLabel(chosenProvider), form.accessMode === "private" ? "only you" : "your organization"].filter(Boolean).join(" · ")}
           data-testid="cloud-create-details"
         >
-          <div className="flex flex-col gap-4 px-0.5 pb-1 text-xs">
+          <div className="flex flex-col gap-4 px-0.5 pb-1 text-body">
             <label className="flex flex-col gap-1.5">
-              <span className="text-sm">Name</span>
+              <span className="text-body">Name</span>
               <input aria-label="VM name" className={inputClass} value={form.name} maxLength={80} placeholder="Named after the repository" onChange={(event) => update("name", event.target.value)} />
               {form.name && errors.name && <span className="text-destructive">{errors.name}</span>}
             </label>
             {usable.length > 1 && (
               <div className="flex flex-col gap-1.5">
-                <span className="text-sm">Compute</span>
+                <span className="text-body">Compute</span>
                 <OnyxSelect
                   aria-label="Compute provider"
-                  className="h-9 px-3 text-sm"
+                  className="h-9 px-3 text-body"
                   value={form.provider ?? ""}
                   onValueChange={(next) => update("provider", next as CloudWorkspaceProviderId)}
                   options={usable.map((provider) => ({
@@ -398,7 +398,7 @@ export function CloudCreateWorkspace({
               </div>
             )}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm">Who can open it</span>
+              <span className="text-body">Who can open it</span>
               <Segmented
                 aria-label="Visibility"
                 value={form.accessMode}
@@ -441,7 +441,7 @@ export function CloudCreateWorkspace({
             <Button type="submit" variant="accent" busy={busy} disabled={!busy && (Object.keys(errors).length > 0 || Boolean(pending))}>
               Show price
             </Button>
-            <span className="text-xs text-muted-foreground" data-testid={missing && !step ? "cloud-create-missing-hint" : undefined}>
+            <span className="text-support text-muted-foreground" data-testid={missing && !step ? "cloud-create-missing-hint" : undefined}>
               {step ? STEP_TEXT[step] : missing ?? "Nothing is created yet."}
             </span>
           </div>
@@ -456,8 +456,8 @@ function QuotedCreate({ quote, providerLabel, busy, onConfirm, onBack }: { quote
   const text = quoteText(quote, providerLabel);
   return (
     <div className="tx-unfold flex flex-col gap-1" role="group" aria-label="Price of the new VM" data-testid="cloud-create-quote">
-      <p className="text-sm text-foreground" data-testid="cloud-create-quote-price">{text.price}</p>
-      <p className="text-xs text-muted-foreground">{text.machine}</p>
+      <p className="text-body text-foreground" data-testid="cloud-create-quote-price">{text.price}</p>
+      <p className="text-support text-muted-foreground">{text.machine}</p>
       <div className="mt-3 flex items-center gap-2">
         <Button variant="accent" busy={busy} onClick={onConfirm}>
           Create VM
@@ -569,11 +569,11 @@ export function CreationProgress({
 
   return (
     <div className="flex flex-col gap-5" data-testid="cloud-create-progress" data-phase={phase}>
-      <div className="flex items-center justify-between gap-2 text-sm">
+      <div className="flex items-center justify-between gap-2 text-body">
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate font-medium">{snapshot.workspace.name}</span>
           {launch && (
-            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs text-muted-foreground" title="This VM's own branch">
+            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-code text-muted-foreground" title="This VM's own branch">
               <GitBranch className="size-3" /> {launch.workBranch}
             </span>
           )}
@@ -582,13 +582,13 @@ export function CreationProgress({
           <span
             data-testid="cloud-create-total-timer"
             aria-label={`Total elapsed time ${totalTimer}`}
-            className="shrink-0 text-xs text-muted-foreground tabular-nums"
+            className="shrink-0 text-support text-muted-foreground tabular-nums"
           >
             {totalTimer}
           </span>
         )}
       </div>
-      <ol className="flex flex-col gap-2.5 text-sm">
+      <ol className="flex flex-col gap-2.5 text-body">
         {PHASES.map((item, index) => {
           const done = reached > index || (failedAt >= 0 && failedAt > index);
           const current = reached === index && phase !== "running";
@@ -608,7 +608,7 @@ export function CreationProgress({
               )}
               <span className={done || current || phase === "running" ? "min-w-0 flex-1" : "min-w-0 flex-1 text-muted-foreground"}>{item.label}</span>
               {stageDuration && (
-                <span data-testid={`cloud-create-stage-duration-${item.id}`} className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                <span data-testid={`cloud-create-stage-duration-${item.id}`} className="shrink-0 text-support text-muted-foreground tabular-nums">
                   {stageDuration}
                 </span>
               )}
@@ -617,13 +617,13 @@ export function CreationProgress({
         })}
       </ol>
       {phase === "running" && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-support text-muted-foreground">
           {launch?.hasPrompt ? "The agent is working on the first task." : "The agent is ready."}
           {latency !== null && ` ${latency}`}
         </p>
       )}
       {notPickedUp && (
-        <p className="text-xs text-warning" role="status" data-testid="cloud-create-not-picked-up">
+        <p className="text-body text-warning" role="status" data-testid="cloud-create-not-picked-up">
           {RUNTIME_NOT_PICKED_UP}
         </p>
       )}
@@ -632,7 +632,7 @@ export function CreationProgress({
           {failureMessage(snapshot)} <AgentLoginsLink message={failureMessage(snapshot)} organizationId={snapshot.workspace.orgId} className="ml-1 align-baseline text-foreground" />
         </Notice>
       )}
-      {phase === "canceled" && <p className="text-xs text-muted-foreground">Canceled. Its compute is released and the first prompt was not sent.</p>}
+      {phase === "canceled" && <p className="text-support text-muted-foreground">Canceled. Its compute is released and the first prompt was not sent.</p>}
       {error && <Notice tone="failed">{error}</Notice>}
       <div className="flex items-center gap-2">
         {openable && (
@@ -690,7 +690,7 @@ function NoProvider({ providers, organizationId, onAllowed }: { providers: Cloud
   // The provider's own `canManage` answers who may allow it; the role is the fallback for the rest.
   const manages = canAllow || managesOrganization(status, organizationId);
   return (
-    <div className="flex flex-col gap-2 text-xs" data-testid="cloud-create-no-provider">
+    <div className="flex flex-col gap-2 text-body" data-testid="cloud-create-no-provider">
       <p className="text-muted-foreground">{canAllow ? creationPausedText(refusal.detail) : createErrorMessage(refusal.code, refusal.detail, manages)}</p>
       <AllowNewMachines providers={paused} onAllowed={onAllowed} />
     </div>

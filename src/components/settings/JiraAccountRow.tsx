@@ -54,19 +54,19 @@ export function JiraAccountRow({ revision }: { revision?: number }) {
     <div className="py-3" data-testid="jira-row">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 text-xs font-medium">
+          <div className="flex items-center gap-2 text-body font-medium">
             <span>Jira</span>
             {jira.connected ? (
-              <span className="inline-flex items-center gap-1 text-xs font-normal text-add">
+              <span className="inline-flex items-center gap-1 text-body font-normal text-add">
                 <Check className="size-3" /> {jira.email}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 text-xs font-normal text-faint">
+              <span className="inline-flex items-center gap-1 text-support font-normal text-faint">
                 <CircleAlert className="size-3" /> {notConnectedLabel}
               </span>
             )}
           </div>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{description}</p>
+          <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">{description}</p>
         </div>
         {jira.connected && (
           <Button size="sm" variant="outline" className="shrink-0" disabled={busy} onClick={() => void disconnect()}>
@@ -86,7 +86,7 @@ export function JiraAccountRow({ revision }: { revision?: number }) {
         </div>
       )}
       {(error || jira.lastError) && (
-        <div role="alert" className="mt-2 text-xs text-destructive">
+        <div role="alert" className="mt-2 text-body text-destructive">
           {error ?? jira.lastError}
         </div>
       )}

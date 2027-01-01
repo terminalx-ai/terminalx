@@ -109,8 +109,8 @@ export function CloudSchedulesDialog(props: SchedulesTarget & { onClose: () => v
     return (
       <Dialog open onOpenChange={(open) => !open && props.onClose()}>
         <DialogContent>
-          <DialogTitle className="text-base font-semibold">Cloud automations unavailable</DialogTitle>
-          <DialogDescription className="mt-1 text-xs text-muted-foreground">Sign in and turn off data privacy mode to view cloud automations.</DialogDescription>
+          <DialogTitle className="text-heading font-semibold">Cloud automations unavailable</DialogTitle>
+          <DialogDescription className="mt-1 text-support text-muted-foreground">Sign in and turn off data privacy mode to view cloud automations.</DialogDescription>
         </DialogContent>
       </Dialog>
     );
@@ -224,8 +224,8 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose, onChanged }:
     <Dialog open onOpenChange={(open) => { if (!open) requestClose(); }}>
       <DialogContent layout="pinned" width="max-w-[44rem]" className="@container/page max-h-[min(48rem,calc(100dvh-2rem))]" data-testid="cloud-schedules-dialog">
         <DialogHeader>
-          <DialogTitle className="pe-8 text-base font-semibold">Scheduled tasks for {name}</DialogTitle>
-          <DialogDescription className="max-w-[64ch] text-xs text-muted-foreground">
+          <DialogTitle className="pe-8 text-heading font-semibold">Scheduled tasks for {name}</DialogTitle>
+          <DialogDescription className="max-w-[64ch] text-support text-muted-foreground">
             Each sends one prompt to an agent on {webhookAvailable ? `a timer, ${ticketsAvailable ? "ticket, " : ""}GitHub event or webhook` : ticketsAvailable ? "a timer, ticket or GitHub event" : "a timer or GitHub event"}, and starts billed compute by itself. Only owners and admins can change them.
           </DialogDescription>
           {/* First, above a list of any length: "Pause all" is the emergency stop. */}
@@ -235,7 +235,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose, onChanged }:
           </div>
         </DialogHeader>
         <DialogScrollArea aria-label="VM scheduled tasks" className="flex-1">
-          <div className="flex min-w-0 flex-col gap-4 pb-1 text-xs">
+          <div className="flex min-w-0 flex-col gap-4 pb-1 text-body">
             {confirming?.kind === "pause-all" && (
               <div data-testid="cloud-schedules-pause-all-confirm">
                 <Notice tone="attention" title="Pause every scheduled task in the organization?" action={<span className="flex gap-2">
@@ -310,7 +310,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose, onChanged }:
             )}
             {/* Once for all the figures of the page; the form has it beside its own. */}
             {!creating && schedules?.some((schedule) => ticketSpend(schedule.spend)) && (
-              <p data-testid="ticket-cost-note" className="text-xs text-muted-foreground">What tickets cost here: {COMPUTE_ONLY.charAt(0).toLowerCase()}{COMPUTE_ONLY.slice(1)}</p>
+              <p data-testid="ticket-cost-note" className="text-support text-muted-foreground">What tickets cost here: {COMPUTE_ONLY.charAt(0).toLowerCase()}{COMPUTE_ONLY.slice(1)}</p>
             )}
           </div>
         </DialogScrollArea>
@@ -396,7 +396,7 @@ function ScheduleRow({
         <WithTooltip label="Delete"><Button size="icon-xs" variant="ghost" disabled={busy} onClick={onAskDelete} aria-label={`Delete ${schedule.name}`}><Trash2 /></Button></WithTooltip>
       </>}
     >
-      <div className="flex min-w-0 flex-col gap-2 text-xs text-muted-foreground">
+      <div className="flex min-w-0 flex-col gap-2 text-support text-muted-foreground">
         <p className="empty:hidden">
           {next && !paused && <span className="me-2">Next run {next}.</span>}
           {/* A ticket automation has many runs at once: their counts say more than the newest one. */}
@@ -543,12 +543,12 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onL
 
   if (error) {
     return (
-      <p role="alert" className="text-xs text-destructive">Could not read runs. {error}</p>
+      <p role="alert" className="text-body text-destructive">Could not read runs. {error}</p>
     );
   }
   if (!detail) {
     return (
-      <p className="flex items-center gap-1.5 px-1 py-1 text-xs text-muted-foreground">
+      <p className="flex items-center gap-1.5 px-1 py-1 text-support text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-3" /> Reading runs…
       </p>
     );
@@ -559,12 +559,12 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onL
   const withheld = ofTickets ? withheldText(detail.schedule.withheld) : null;
   return (
     <>
-    {actionError && <p role="alert" className="text-xs text-destructive">{actionError}</p>}
-    {branchNote && <p data-testid="branch-protection-note" className="rounded-lg px-2.5 py-2 text-xs text-foreground bg-warning/8">{branchNote}</p>}
-    {withheld && <p className="px-1 text-xs leading-relaxed text-muted-foreground wrap-anywhere">{withheld}</p>}
+    {actionError && <p role="alert" className="text-body text-destructive">{actionError}</p>}
+    {branchNote && <p data-testid="branch-protection-note" className="rounded-lg px-2.5 py-2 text-body text-foreground bg-warning/8">{branchNote}</p>}
+    {withheld && <p className="px-1 text-support leading-relaxed text-muted-foreground wrap-anywhere">{withheld}</p>}
     <ul aria-label={ofTickets ? "Tickets" : "Runs"} className="flex flex-col gap-1.5">
       {detail.runs.length === 0 && (
-        <li className="tx-quiet rounded-lg px-3 py-2 text-xs text-muted-foreground">{ofTickets ? "No ticket has started yet." : "No runs yet."}</li>
+        <li className="tx-quiet rounded-lg px-3 py-2 text-support text-muted-foreground">{ofTickets ? "No ticket has started yet." : "No runs yet."}</li>
       )}
       {(ofTickets ? waitingFirst(detail.runs, ticketRun) : detail.runs).map((run) => {
         const workspaceId = allocatedRunWorkspaceId(detail.schedule, run);
@@ -609,7 +609,7 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onL
           <li
             key={run.id}
             data-testid={`automation-run-${run.id}`}
-            className="flex min-w-0 flex-col gap-0.5 border-t border-hairline py-2 text-xs"
+            className="flex min-w-0 flex-col gap-0.5 border-t border-hairline py-2 text-body"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="flex min-w-0 flex-wrap items-center gap-x-3 text-foreground">
@@ -683,10 +683,10 @@ export function OrganizationAutomationEditor({ orgId, draft, onClose, onSaved }:
       >
         <DialogHeader>
           <div className="flex items-center gap-3 pe-8">
-            <DialogTitle className="truncate text-base font-semibold">{title}</DialogTitle>
+            <DialogTitle className="truncate text-heading font-semibold">{title}</DialogTitle>
             {formDirty && <StateWord tone="attention">Not saved</StateWord>}
           </div>
-          <DialogDescription className="text-xs text-muted-foreground">Look over the settings, then agree to what it costs.</DialogDescription>
+          <DialogDescription className="text-support text-muted-foreground">Look over the settings, then agree to what it costs.</DialogDescription>
         </DialogHeader>
         <DialogScrollArea aria-label={title} className="flex-1">
           {confirmClose && <div className="mb-4"><DiscardNotice text="Discard your unsaved changes and close?" onDiscard={() => { setConfirmClose(false); onClose(); }} onKeep={() => setConfirmClose(false)} /></div>}
@@ -891,14 +891,14 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
 
   return (
     <form
-      className="@container flex min-w-0 flex-col gap-5 p-1 text-xs"
+      className="@container flex min-w-0 flex-col gap-5 p-1 text-body"
       data-testid="cloud-schedule-form"
       onSubmit={(event) => {
         event.preventDefault();
         void save();
       }}
     >
-      {!initialDraft && <p className="text-sm font-medium text-foreground">New scheduled task</p>}
+      {!initialDraft && <p className="text-body font-medium text-foreground">New scheduled task</p>}
 
       <div className="flex min-w-0 flex-col gap-1">
         <label className={AUTOMATION_LABEL}>
@@ -912,7 +912,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             onChange={(event) => update("name", event.target.value)}
           />
         </label>
-        {shown.name && <span className="text-xs text-destructive">{shown.name}</span>}
+        {shown.name && <span className="text-body text-destructive">{shown.name}</span>}
       </div>
 
       <div className="flex min-w-0 flex-col gap-1">
@@ -928,7 +928,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             onChange={(event) => update("prompt", event.target.value)}
           />
         </label>
-        {shown.prompt && <span className="text-xs text-destructive">{shown.prompt}</span>}
+        {shown.prompt && <span className="text-body text-destructive">{shown.prompt}</span>}
       </div>
 
       <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2">
@@ -946,7 +946,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
           />
         </div>
         {agentLimits && (
-          <p data-testid="ticket-agent-limit" className={cn("col-span-full text-xs leading-relaxed", agentHeld ? "text-destructive" : "text-muted-foreground")}>
+          <p data-testid="ticket-agent-limit" className={cn("col-span-full text-body leading-relaxed", agentHeld ? "text-destructive" : "text-muted-foreground")}>
             {agentLimits}
           </p>
         )}
@@ -959,17 +959,17 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             options={modes.map((mode) => ({ value: mode.id, label: mode.label, title: mode.hint }))}
           />
         </div>
-        <p className="col-span-full text-xs leading-relaxed text-faint" data-testid="cloud-schedule-mode-note">
+        <p className="col-span-full text-support leading-relaxed text-faint" data-testid="cloud-schedule-mode-note">
           {modeNote(form.mode, tickets)}
         </p>
         {tickets && form.mode === "acceptEdits" && <p role="note" className={`${AUTOMATION_WARNING_NOTE} col-span-full`}>{ACCEPT_EDITS_WARNING}</p>}
-        {tickets && errors.mode && <p role="alert" className="col-span-full text-xs text-destructive">{errors.mode}</p>}
+        {tickets && errors.mode && <p role="alert" className="col-span-full text-body text-destructive">{errors.mode}</p>}
       </div>
 
       <div className={AUTOMATION_LABEL}>
         <span>VM</span>
         {tickets ? (
-          <p className="text-xs font-normal text-muted-foreground">Every ticket gets a VM of its own, made from this VM. It sleeps while the ticket waits.{billsAsleep && <span role="alert" data-testid="ticket-provider-hold" className="mt-1 block text-warning">{billsAsleep}</span>}{billingUnknown && <span className="block">{billingUnknown}</span>}</p>
+          <p className="text-support font-normal text-muted-foreground">Every ticket gets a VM of its own, made from this VM. It sleeps while the ticket waits.{billsAsleep && <span role="alert" data-testid="ticket-provider-hold" className="mt-1 block text-warning">{billsAsleep}</span>}{billingUnknown && <span className="block">{billingUnknown}</span>}</p>
         ) : (
           <OnyxSelect
             aria-label="VM mode"
@@ -985,7 +985,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
 
       {form.workspaceMode === "fresh" && (
         <fieldset className="flex flex-col gap-2.5">
-          <legend className="mb-2 text-xs font-medium text-foreground">Cleanup</legend>
+          <legend className="mb-2 text-body font-medium text-foreground">Cleanup</legend>
           <label className={AUTOMATION_LABEL}>
             Archive after days (optional)
             <input
@@ -1009,11 +1009,11 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             <span>{tickets ? "Archive when the pull request is merged or closed" : "Archive when the PR merges"}</span>
           </Checkbox>
           {tickets && (
-            <ul data-testid="ticket-cleanup" className="space-y-0.5 text-xs leading-relaxed text-muted-foreground">
+            <ul data-testid="ticket-cleanup" className="space-y-0.5 text-support leading-relaxed text-muted-foreground">
               {ticketCleanupLines(form.archiveOnPrMerge, form.archiveAfterDays).map((line) => <li key={line}>{line}</li>)}
             </ul>
           )}
-          {errors.cleanup && <p role="status" className="text-xs text-destructive">{errors.cleanup}</p>}
+          {errors.cleanup && <p role="status" className="text-body text-destructive">{errors.cleanup}</p>}
         </fieldset>
       )}
 
@@ -1026,7 +1026,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       />
 
       {readsRepositories && githubAvailable && repositoryError && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-body text-destructive">
           Could not read repositories. {repositoryError}
         </p>
       )}
@@ -1054,7 +1054,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       {form.triggerKind === "timer" && (
         <div className="flex flex-col gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-foreground">Runs</span>
+            <span className="text-body font-medium text-foreground">Runs</span>
             <Segmented aria-label="How often" value={form.preset} onChange={(value) => update("preset", value)} options={PRESETS} />
           </div>
           <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2">
@@ -1108,7 +1108,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
               ))}
             </div>
           )}
-          {(shown.time || shown.weekdays) && <span className="text-xs text-destructive">{shown.time ?? shown.weekdays}</span>}
+          {(shown.time || shown.weekdays) && <span className="text-body text-destructive">{shown.time ?? shown.weekdays}</span>}
         </div>
       )}
 
@@ -1137,8 +1137,8 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
               }}
             />
           </label>
-          {tickets && !errors.maxRunMinutes && <span className="text-xs text-muted-foreground">Until Autopilot takes over. Then the awake minutes above count.</span>}
-          {errors.maxRunMinutes && <span className="text-xs text-destructive">{errors.maxRunMinutes}</span>}
+          {tickets && !errors.maxRunMinutes && <span className="text-support text-muted-foreground">Until Autopilot takes over. Then the awake minutes above count.</span>}
+          {errors.maxRunMinutes && <span className="text-body text-destructive">{errors.maxRunMinutes}</span>}
         </div>
         {!tickets && <div className={AUTOMATION_LABEL}>
           <span>After a run</span>
@@ -1171,9 +1171,9 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       <div className="border-t border-hairline pt-4" data-testid="cloud-schedule-cost">
         <p className="font-medium text-foreground">What it costs</p>
         {held ? (
-          <p className="mt-1 text-xs text-muted-foreground">{holdText}</p>
+          <p className="mt-1 text-support text-muted-foreground">{holdText}</p>
         ) : quote ? (
-          <ul className="mt-1 space-y-0.5 text-xs leading-relaxed text-muted-foreground">
+          <ul className="mt-1 space-y-0.5 text-support leading-relaxed text-muted-foreground">
             {automationCostLines(quote.estimate, form.maxRunMinutes, form.workspaceMode === "fresh", form.triggerKind, { limits: ticketLimitsShown(form.ticketLimits), spendCap: form.ticketSpendCap, archiveOnPrMerge: form.archiveOnPrMerge }).map((line) => (
               <li key={line}>{line}</li>
             ))}
@@ -1181,36 +1181,36 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
           </ul>
         ) : failed ? (
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            <p className="text-xs text-destructive" role="alert">The cost could not be read, so the task cannot be saved yet. {failed}</p>
+            <p className="text-body text-destructive" role="alert">The cost could not be read, so the task cannot be saved yet. {failed}</p>
             <Button type="button" size="xs" variant="outline" onClick={() => { setQuoteError(null); setEstimateAttempt((n) => n + 1); }}>
               Try again
             </Button>
           </div>
         ) : estimateInput ? (
-          <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+          <p className="mt-1 flex items-center gap-1.5 text-support text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3" /> Reading the cost…
           </p>
         ) : (
-          <p className="mt-1 text-xs text-muted-foreground">{tickets ? "Choose a repository and name the label to see the cost." : "Set when it runs and its time limit to see the cost."}</p>
+          <p className="mt-1 text-support text-muted-foreground">{tickets ? "Choose a repository and name the label to see the cost." : "Set when it runs and its time limit to see the cost."}</p>
         )}
         {refusal && (
-          <p className="mt-1.5 text-xs text-destructive" data-testid="cloud-schedule-refusal">
+          <p className="mt-1.5 text-body text-destructive" data-testid="cloud-schedule-refusal">
             It cannot be saved now: {scheduleErrorMessage(refusal)}
           </p>
         )}
         {unsupported && (
-          <p className="mt-1.5 text-xs text-destructive" data-testid="cloud-schedule-unsupported">
+          <p className="mt-1.5 text-body text-destructive" data-testid="cloud-schedule-unsupported">
             {scheduleErrorMessage("cloud_schedule_runtime_unsupported")}
           </p>
         )}
       </div>
 
       {bound && (
-        <p role="alert" data-testid="ticket-bound" className="text-xs text-warning">{bound}</p>
+        <p role="alert" data-testid="ticket-bound" className="text-body text-warning">{bound}</p>
       )}
 
       {touched && Object.entries(errors).filter(([field]) => (field === "githubTrigger" && !tickets) || field === "cleanup").map(([field, message]) => (
-        <p key={field} role="alert" className="text-xs text-destructive">
+        <p key={field} role="alert" className="text-body text-destructive">
           {message}
         </p>
       ))}
@@ -1226,7 +1226,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       </Checkbox>
 
       {error && (
-        <p className="text-xs text-destructive" role="alert">
+        <p className="text-body text-destructive" role="alert">
           {error}
         </p>
       )}

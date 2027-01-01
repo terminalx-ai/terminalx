@@ -41,13 +41,13 @@ export function PrStackCard({
     <section
       data-testid="pr-stack-card"
       aria-label="Pull request stack"
-      className="flex flex-col gap-2 border-b border-hairline bg-well/40 px-3 py-2.5 text-xs"
+      className="flex flex-col gap-2 border-b border-hairline bg-well/40 px-3 py-2.5 text-dense"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <Layers className="size-3.5 shrink-0 text-accent" aria-hidden />
         <span className="font-medium text-foreground">{heading}</span>
         {stack.source === "graphite" && (
-          <span className="rounded bg-veil-raised px-1.5 py-0.5 text-xs text-muted-foreground">Graphite</span>
+          <span className="rounded bg-veil-raised px-1.5 py-0.5 text-support text-muted-foreground">Graphite</span>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-1">
           {onStackChanges && current && (
@@ -73,7 +73,7 @@ export function PrStackCard({
       {currentMerged && remainingOpen > 0 && (
         <div
           data-testid="stack-session-kept"
-          className="tx-quiet flex flex-wrap items-center gap-2 rounded-md px-2.5 py-1.5 text-xs"
+          className="tx-quiet flex flex-wrap items-center gap-2 rounded-md px-2.5 py-1.5 text-dense"
         >
           <span className="min-w-0 flex-1 text-muted-foreground">
             Session kept: {remainingOpen} {remainingOpen === 1 ? "PR" : "PRs"} in the stack still build on this branch.
@@ -132,7 +132,7 @@ export function PrStackCard({
                     </span>
                   )}
                 </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-faint">
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-support text-faint">
                   {item.isCurrent && <span className="text-foreground">This PR · base <span className="font-mono">{item.base}</span></span>}
                   {!item.isCurrent && <span>base <span className="font-mono">{item.base}</span></span>}
                   {item.state === "MERGED" && <span className="text-merged">Merged</span>}

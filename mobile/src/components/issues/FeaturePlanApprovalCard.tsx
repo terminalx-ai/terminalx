@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Platform, StyleSheet, Text, TextInput, View } from "react-native";
 import {
@@ -228,9 +229,9 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  issueId: { fontFamily: MONO, fontSize: 12, fontWeight: "500" },
-  title: { fontSize: 15, lineHeight: 20, fontWeight: "600" },
-  note: { fontSize: 13, lineHeight: 18 },
+  issueId: { fontFamily: MONO, ...typography.code, fontWeight: "500" },
+  title: { ...typography.body, fontWeight: "600" },
+  note: { ...typography.support },
   steps: { gap: 8, paddingTop: 2 },
   stepRow: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   stepNumber: {
@@ -241,8 +242,8 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
   stepBody: { flex: 1, minWidth: 0, gap: 2 },
-  stepTitle: { fontSize: 14, lineHeight: 20, fontWeight: "500" },
-  stepDetail: { fontSize: 12, lineHeight: 17 },
+  stepTitle: { ...typography.body, fontWeight: "500" },
+  stepDetail: { ...typography.support },
   actions: {
     flexDirection: "row",
     alignItems: "center",
@@ -263,6 +264,6 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     textAlignVertical: "top",
   },
-  readOnly: { fontSize: 12, lineHeight: 17 },
-  error: { fontSize: 13, lineHeight: 18 },
+  readOnly: { ...typography.support },
+  error: { ...typography.body },
 });

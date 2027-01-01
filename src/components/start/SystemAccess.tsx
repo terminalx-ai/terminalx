@@ -87,7 +87,7 @@ export function SystemAccess() {
           <Row lead={<Monitor aria-hidden />} title="Screen Recording" note="Only to let agents see other apps' windows" {...helper("screenshots")} keepActions />
         </>}
       </Rows>
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
     </div>
   );
 }

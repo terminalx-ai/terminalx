@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { connectionBusy, connectionWords, type ConnectionState } from "../state/connection-view";
 import { useHostWords } from "../state/host-words";
@@ -25,5 +26,5 @@ export function ConnectionLine({ state, showDot = true, style }: { state: Connec
 
 const styles = StyleSheet.create({
   line: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 17 },
-  words: { fontSize: 13, letterSpacing: -0.1, flexShrink: 1 },
+  words: { ...typography.body, letterSpacing: -0.1, flexShrink: 1 },
 });

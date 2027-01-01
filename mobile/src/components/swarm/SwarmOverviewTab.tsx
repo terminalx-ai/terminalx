@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useMemo } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, type RefreshControlProps } from "react-native";
 import { Check, ChevronRight, Clock, FileCode2, PauseCircle, Sparkles } from "lucide-react-native";
@@ -351,7 +352,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 21,
   },
-  summary: { fontSize: 15, lineHeight: 20, fontVariant: ["tabular-nums"] },
+  summary: { ...typography.support, fontVariant: ["tabular-nums"] },
   section: { gap: 8 },
   sectionHeader: {
     flexDirection: "row",

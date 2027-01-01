@@ -7,6 +7,7 @@
     ".": "./src/index.ts",
     "./manualStatus": "./src/manualStatus.ts",
     "./organizationDeletion": "./src/organizationDeletion.ts",
+    "./terminalxMark": "./src/terminalxMark.ts",
     "./agentMarks": "./src/agentMarks.ts",
     "./agentSettings": "./src/agentSettings.ts",
     "./botFace": "./src/botFace.ts",
@@ -36,6 +37,7 @@
     "./workspaceGit": "./src/workspaceGit.ts",
     "./workspaceMirror": "./src/workspaceMirror.ts",
     "./sessionStatus": "./src/sessionStatus.ts",
+    "./setAside": "./src/setAside.ts",
     "./supportReports": "./src/supportReports.ts"
   },
   "dependencies": {

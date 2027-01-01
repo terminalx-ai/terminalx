@@ -203,7 +203,7 @@ describe("FileTreeView", () => {
       mocks.changes.unstaged = undefined;
     });
 
-    it("heads the tree with the checkout's name and branch, and lists 26px text-xs mono rows with no root row", async () => {
+    it("heads the tree with the checkout's name and branch, and lists 26px text-dense mono rows with no root row", async () => {
       render(<FileTreeView sessionId="f" root="/repos/alpha" rootName="alpha" branch="raccoon/feature" active />);
       await screen.findByText("a.ts");
       const header = screen.getByTestId("file-tree-header");
@@ -218,7 +218,7 @@ describe("FileTreeView", () => {
       expect(rows.map((r) => r.getAttribute("data-path"))).toEqual(["src", "a.ts", "b.ts"]);
       for (const row of rows) {
         expect(row.className).toContain("h-[26px]");
-        expect(row.className).toContain("text-xs");
+        expect(row.className).toContain("text-dense");
         expect(row.className).toContain("font-mono");
       }
       expect(rows[0].querySelector("[data-folder-icon]")).toBeTruthy();

@@ -1115,7 +1115,7 @@ export const Chat = memo(function Chat({
           role={screenReaderMode ? "log" : undefined}
           aria-live={screenReaderMode ? "polite" : undefined}
           aria-relevant={screenReaderMode ? "additions text" : undefined}
-          className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 pb-5 pt-6 @max-[520px]/chat-scroll:px-3.5"
+          className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 pb-5 pt-6 max-[900px]:px-4"
         >
           <DisclosureMemory value={disclosures}>
           <DisclosureBulk value={bulkDisclosures}>
@@ -1131,17 +1131,17 @@ export const Chat = memo(function Chat({
           )}
           {!turns.length && !hideEmptyState && !live && !sending && !pending && !firstMessage && loadError == null && !loading && !hasMoreOlder && !loadingOlder && !olderLoadError && (
             <div className="flex h-[52vh] min-h-[220px] flex-col items-center justify-center" data-testid="empty-chat-state">
-              {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
+              {emptyState ?? <p className="text-center text-support text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
           )}
           {start === 0 && beforeTurns ? <div ref={beforeTurnsRef} data-before-turns>{beforeTurns}</div> : null}
           {!loading && loadError == null && (loadingOlder ? (
-            <div role="status" data-testid="chat-load-earlier-loading" className="tx-late mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
+            <div role="status" data-testid="chat-load-earlier-loading" className="tx-late mb-4 flex items-center justify-center gap-1.5 text-support text-faint">
               <ProcessingMark tone="current" decorative className="size-3" />
               Loading earlier messages…
             </div>
           ) : olderLoadError ? (
-            <div role="alert" data-testid="chat-load-earlier-error" className="mb-4 flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs text-foreground bg-warning/8">
+            <div role="alert" data-testid="chat-load-earlier-error" className="mb-4 flex items-center justify-between gap-2 rounded-md px-3 py-2 text-body text-foreground bg-warning/8">
               <span className="flex min-w-0 items-center gap-1.5">
                 <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
                 <span className="truncate">Couldn't load earlier messages. Try again.</span>
@@ -1222,7 +1222,7 @@ export const Chat = memo(function Chat({
           {sending && <SendingMessage message={sending} cwd={remote ? undefined : cwd} onCancel={onCancelSending} />}
           {pending}
           {transcript.compacting && (
-            <div className="mb-3.5 text-xs text-muted-foreground">
+            <div className="mb-3.5 text-support text-muted-foreground">
               <span className="text-shimmer">{COMPACTING_LINE}</span>
             </div>
           )}
@@ -1340,7 +1340,7 @@ export const Chat = memo(function Chat({
             // Solid, on the popover's opaque surface: it floats over the transcript, and text must not show through it. The
             // hover is a tint, so it is laid over that surface and does not take its place.
             className={cn(
-              "gap-1.5 rounded-[6px] border bg-popover px-3 shadow-elevated transition-colors hover:bg-[linear-gradient(var(--surface-hover),var(--surface-hover))] hover:text-foreground",
+              "gap-1.5 rounded-sm border bg-popover px-3 shadow-elevated transition-colors hover:bg-[linear-gradient(var(--surface-hover),var(--surface-hover))] hover:text-foreground",
               atBottom ? "pointer-events-none" : "pointer-events-auto",
               latestState === "pending"
                 ? "border-warning/45 text-foreground"
@@ -1368,7 +1368,7 @@ export const Chat = memo(function Chat({
             {unreadCount > 0 && (
               <span
                 data-testid="latest-unread-count"
-                className="rounded-[6px] bg-veil-raised px-1.5 py-0.5 text-2xs font-medium tabular-nums text-foreground"
+                className="rounded-sm bg-veil-raised px-1.5 py-0.5 text-support font-medium tabular-nums text-foreground"
               >
                 {unreadCount} new
               </span>
@@ -1457,7 +1457,7 @@ function ExpiredDecisionNotice({ note }: { note: string }) {
     <p
       role="status"
       data-testid="expired-decision-note"
-      className="mt-1.5 flex items-center gap-1.5 rounded-control px-3 py-2 text-xs text-foreground bg-warning/8"
+      className="mt-1.5 flex items-center gap-1.5 rounded-control px-3 py-2 text-body text-foreground bg-warning/8"
     >
       <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
       <span>{note}</span>
@@ -1480,7 +1480,7 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
   if (elapsed < SLOW_LOAD_MS) {
     // Loading is a label alone; the scene is for a conversation that really is empty.
     return (
-      <p role="status" className="tx-late flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-xs text-faint">
+      <p role="status" className="tx-late flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-support text-faint">
         <ProcessingMark tone="current" decorative className="size-3" />
         Loading the conversation…
       </p>
@@ -1488,12 +1488,12 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
   }
   return (
     <div role="status" className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center gap-2 text-center" data-testid="chat-load-slow">
-      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <p className="flex items-center gap-1.5 text-support text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-3" />
         Still loading the conversation…
         <span className="tabular-nums text-faint" data-testid="chat-load-elapsed">{elapsedLabel(elapsed)}</span>
       </p>
-      <p className="max-w-80 text-xs text-faint">
+      <p className="max-w-80 text-support text-faint">
         {remote ? "Reconnecting to the cloud VM and loading history…" : "This can take a while after the app or PC closed unexpectedly."}
       </p>
       {onRetry && <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>}
@@ -1505,13 +1505,13 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
 function ConversationLoadFailed({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
   return (
     <div role="alert" className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center gap-2 text-center" data-testid="chat-load-error">
-      <p className="flex items-center gap-1.5 text-xs text-foreground">
+      <p className="flex items-center gap-1.5 text-body text-foreground">
         <span aria-hidden className="flex text-warning" data-testid="chat-load-error-icon"><TriangleAlert className="size-3.5" /></span>
         Couldn't load this conversation.
       </p>
-      <p className="max-w-80 text-xs text-faint">Your messages are still saved. Try again in a moment.</p>
+      <p className="max-w-80 text-support text-faint">Your messages are still saved. Try again in a moment.</p>
       {error?.trim() && (
-        <p className="max-w-96 break-words font-mono text-xs text-muted-foreground" data-testid="chat-load-error-detail">
+        <p className="max-w-96 break-words font-mono text-code text-muted-foreground" data-testid="chat-load-error-detail">
           {error}
         </p>
       )}
@@ -1523,7 +1523,7 @@ function ConversationLoadFailed({ error, onRetry }: { error?: string | null; onR
 /** Compact history-load error shown when the chat is already active or has turns on screen. */
 function InlineHistoryLoadFailed({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
   return (
-    <div role="alert" className="mb-3 flex items-center gap-2 rounded-md px-3 py-2 text-xs text-foreground bg-warning/8" data-testid="chat-load-error-inline">
+    <div role="alert" className="mb-3 flex items-center gap-2 rounded-md px-3 py-2 text-body text-foreground bg-warning/8" data-testid="chat-load-error-inline">
       <span aria-hidden className="flex shrink-0 text-warning"><TriangleAlert className="size-3.5" /></span>
       <div className="min-w-0 flex-1">
         <span>Couldn't load earlier messages.</span>
@@ -1573,20 +1573,20 @@ function RunningTasksIndicator({
   const label = count === 1 ? "1 task running" : `${count} tasks running`;
   return (
     // The list comes after its button in the page, so Tab goes from one into the other, and is drawn above it.
-    <div className="relative z-10 mx-auto flex min-h-8 w-full max-w-[var(--conversation-max-width,780px)] shrink-[999] flex-col-reverse px-6 pt-1 @max-[520px]:px-3.5" data-testid="chat-background-tasks" role="status" aria-live="polite">
+    <div className="relative z-10 mx-auto flex min-h-8 w-full max-w-[var(--conversation-max-width,780px)] shrink-[999] flex-col-reverse px-6 pt-1 max-[900px]:px-4" data-testid="chat-background-tasks" role="status" aria-live="polite">
       <button
         type="button"
         onClick={() => setOpen((was) => !was)}
         aria-expanded={open}
         data-testid="chat-background-tasks-toggle"
-        className="group/tasks -mx-2 inline-flex max-w-full min-w-0 shrink-0 items-center self-start gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        className="group/tasks -mx-2 inline-flex max-w-full min-w-0 shrink-0 items-center self-start gap-1.5 rounded-lg px-2 py-1 text-body text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <StatusPinwheel decorative state="working" className="size-3" />
         <span className="min-w-0 truncate tabular-nums">{label}</span>
         <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "-rotate-90")} />
       </button>
       {open && (
-        <ul className="mb-1 max-h-[min(40vh,20rem)] min-h-0 space-y-1 overflow-y-auto overscroll-contain pl-2 text-xs text-muted-foreground scrollbar-thin" data-testid="chat-background-tasks-list" data-chat-scrollbox>
+        <ul className="mb-1 max-h-[min(40vh,20rem)] min-h-0 space-y-1 overflow-y-auto overscroll-contain pl-2 text-support text-muted-foreground scrollbar-thin" data-testid="chat-background-tasks-list" data-chat-scrollbox>
           {tasks.map((task) => {
             const taskText = task.label?.trim() || task.command?.trim() || task.kind?.trim() || task.id;
             const expanded = expandedTaskIds.has(task.id);
@@ -1600,7 +1600,7 @@ function RunningTasksIndicator({
                     aria-expanded={expanded}
                     data-testid={`chat-background-task-item-${task.id}`}
                     onClick={() => toggleTask(task.id)}
-                    className="-ml-1.5 inline-flex min-w-0 flex-1 items-center gap-1.5 truncate rounded-md px-1.5 py-0.5 text-left font-mono text-2xs transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                    className="-ml-1.5 inline-flex min-w-0 flex-1 items-center gap-1.5 truncate rounded-md px-1.5 py-0.5 text-left font-mono text-support transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
                     <ChevronRight
                       aria-hidden

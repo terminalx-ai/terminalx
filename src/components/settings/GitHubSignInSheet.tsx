@@ -106,10 +106,10 @@ export function GitHubSignInSheet({
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent width="max-w-lg" data-testid="github-sign-in-sheet">
-        <DialogTitle className="text-base font-medium">
+        <DialogTitle className="text-heading font-medium">
           Choose how TerminalX signs in to GitHub on {thisComputer}.
         </DialogTitle>
-        <DialogDescription className="mt-1 text-xs text-muted-foreground" data-testid="github-sheet-summary">
+        <DialogDescription className="mt-1 text-support text-muted-foreground" data-testid="github-sheet-summary">
           {summary}
         </DialogDescription>
 
@@ -117,7 +117,7 @@ export function GitHubSignInSheet({
           {/* Method 1: GitHub CLI · Recommended */}
           <div
             className={cn(
-              "rounded-lg border p-3 text-xs",
+              "rounded-lg border p-3 text-body",
               ghActive ? "border-accent/50 bg-selected/40" : "border-hairline bg-well/40",
             )}
           >
@@ -125,14 +125,14 @@ export function GitHubSignInSheet({
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="font-medium text-foreground">GitHub CLI</span>
-                  <span className="rounded bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent">Recommended</span>
+                  <span className="rounded bg-accent/15 px-1.5 py-0.5 text-body font-medium text-accent">Recommended</span>
                   {ghActive && (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-add">
+                    <span className="inline-flex items-center gap-1 text-body font-medium text-add">
                       <Check className="size-3" /> Active
                     </span>
                   )}
                 </div>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                <p className="mt-1 text-support leading-relaxed text-muted-foreground">
                   {identity?.ghInstalled
                     ? identity.ghLogin
                       ? `Uses your existing gh login (${identity.ghLogin}) for pull requests, issues and checks.`
@@ -164,11 +164,11 @@ export function GitHubSignInSheet({
           </div>
 
           {/* Method 2: TerminalX GitHub app · Install */}
-          <div className="tx-quiet rounded-lg p-3 text-xs">
+          <div className="tx-quiet rounded-lg p-3 text-body">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="font-medium text-foreground">TerminalX GitHub app</div>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                <p className="mt-1 text-support leading-relaxed text-muted-foreground">
                   Connect repositories for your cloud organization without storing personal credentials on cloud machines.
                 </p>
               </div>
@@ -189,7 +189,7 @@ export function GitHubSignInSheet({
           {/* Method 3: Personal access token · Create token */}
           <div
             className={cn(
-              "rounded-lg border p-3 text-xs",
+              "rounded-lg border p-3 text-body",
               patActive ? "border-accent/50 bg-selected/40" : "border-hairline bg-well/40",
             )}
             data-testid="github-pat-method"
@@ -199,12 +199,12 @@ export function GitHubSignInSheet({
                 <div className="flex items-center gap-2">
                   <span className="font-medium text-foreground">Personal access token</span>
                   {patActive && (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-add">
+                    <span className="inline-flex items-center gap-1 text-body font-medium text-add">
                       <Check className="size-3" /> Active
                     </span>
                   )}
                 </div>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                <p className="mt-1 text-support leading-relaxed text-muted-foreground">
                   A fine-grained token with Contents, Pull requests and Checks access. Stored in {secretStoreThe}.
                 </p>
               </div>
@@ -220,7 +220,7 @@ export function GitHubSignInSheet({
 
             {patActive && identity?.login && (
               <div className="tx-quiet mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-2" data-testid="github-pat-account">
-                <div className="flex min-w-0 items-center gap-1.5 text-xs">
+                <div className="flex min-w-0 items-center gap-1.5 text-body">
                   <KeyRound className="size-3.5 shrink-0 text-add" />
                   <span className="truncate">
                     Signed in as <strong className="font-medium text-foreground">{identity.login}</strong>
@@ -270,7 +270,7 @@ export function GitHubSignInSheet({
                   placeholder="github_pat_… or ghp_…"
                   autoComplete="off"
                   spellCheck={false}
-                  className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:border-ring"
+                  className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2.5 font-mono text-code outline-none placeholder:text-faint focus-visible:border-ring"
                 />
                 <Button size="sm" type="submit" disabled={busy !== null || !token.trim()}>
                   {busy === "save" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
@@ -282,12 +282,12 @@ export function GitHubSignInSheet({
         </div>
 
         {error && (
-          <p role="alert" className="mt-3 text-xs text-destructive">
+          <p role="alert" className="mt-3 text-body text-destructive">
             {error}
           </p>
         )}
         {notice && (
-          <p role="status" className="mt-3 text-xs text-add">
+          <p role="status" className="mt-3 text-body text-add">
             {notice}
           </p>
         )}

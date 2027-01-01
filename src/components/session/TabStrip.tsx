@@ -68,14 +68,14 @@ function accountInitial(account: Pick<AgentAccount, "email" | "label">): string 
 function AccountMark({ account }: { account: Pick<AgentAccount, "email" | "label"> }) {
   return (
     <span data-testid="tab-account-mark" role="img" aria-label={`On ${account.label}`} title={account.label}
-      className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-veil-raised text-xs leading-none text-muted-foreground">
+      className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-veil-raised text-support leading-none text-muted-foreground">
       {accountInitial(account)}
     </span>
   );
 }
 
 function AccountLabel({ account, className }: { account: Pick<AgentAccount, "label">; className?: string }) {
-  return <span data-testid="tab-account-label" title={`This tab runs on ${account.label}`} className={className ?? "min-w-0 truncate text-xs text-muted-foreground"}>{account.label}</span>;
+  return <span data-testid="tab-account-label" title={`This tab runs on ${account.label}`} className={className ?? "min-w-0 truncate text-support text-muted-foreground"}>{account.label}</span>;
 }
 
 function LocalTabAccountMark({ tab }: { tab: TabEntry }) {
@@ -384,7 +384,7 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
             <AgentMark id={harness.id} decorative brand />
             <span className="min-w-0 flex-1">
               <span className="block truncate">{harness.name} chat</span>
-              <span className="block truncate text-xs text-faint">{harness.available ? [where, startsWith].filter(Boolean).join(" · ") : "Not installed"}</span>
+              <span className="block truncate text-support text-faint">{harness.available ? [where, startsWith].filter(Boolean).join(" · ") : "Not installed"}</span>
             </span>
             {showShortcut && newTabKeys.length ? <MenuShortcut keys={newTabKeys} /> : null}
           </DropdownMenuItem>
@@ -412,7 +412,7 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
               <TerminalSquare />
               <span className="min-w-0 flex-1">
                 <span className="block truncate">{preset.name}</span>
-                <span className="block truncate font-mono text-xs text-faint">{preset.command}</span>
+                <span className="block truncate font-mono text-code text-faint">{preset.command}</span>
               </span>
               {defaultTarget.kind === "preset" && defaultTarget.preset.id === preset.id && newTabKeys.length ? (
                 <MenuShortcut keys={newTabKeys} />
@@ -531,7 +531,7 @@ export function newTabBlockedReason(cloud: Pick<CloudSessionModel, "backend" | "
 
 /** The disabled menu's reason: a plain sentence, not the uppercase section header. */
 export function NewTabHint({ children }: { children: ReactNode }) {
-  return <DropdownMenuLabel className="max-w-64 whitespace-normal normal-case tracking-normal text-xs font-normal text-muted-foreground" role="note">{children}</DropdownMenuLabel>;
+  return <DropdownMenuLabel className="max-w-64 whitespace-normal normal-case tracking-normal text-support font-normal text-muted-foreground" role="note">{children}</DropdownMenuLabel>;
 }
 
 function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs, keysOnly }: { session: SessionEntry; selected: SelectedSessionTab | null; cloud: CloudSessionModel; onShowPorts?: () => void; newTabs: boolean; keysOnly: boolean }) {
@@ -648,28 +648,28 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs, keysO
             onSelect={() => run(`Couldn’t open a new ${agent.name} tab`, () => cloud.addAgentTab({ agent: agent.id, ...cloudTabModel(models, foreign, agent.id, prefs), mode: prefs.lastMode }))}
           >
             <AgentMark id={agent.id} decorative brand /><span>{agent.name}</span>
-            {!blocked && !cloud.canAddTabs ? <span className="ml-auto pl-3 text-xs text-faint">update the runtime</span> : null}
+            {!blocked && !cloud.canAddTabs ? <span className="ml-auto pl-3 text-support text-faint">update the runtime</span> : null}
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
         {cloud.machine ? (
           <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => openRemoteTerminal())}>
-            <TerminalSquare /><span>Terminal</span><span className="ml-auto pl-3 text-xs text-faint">on {cloud.machine.name}</span>
+            <TerminalSquare /><span>Terminal</span><span className="ml-auto pl-3 text-support text-faint">on {cloud.machine.name}</span>
           </DropdownMenuItem>
         ) : (
           <>
             {wakesForTerminal ? (
               <DropdownMenuItem onSelect={() => run("Couldn’t open a new terminal", () => openRemoteTerminal({ wake: true }))} aria-label="Cloud terminal on the VM: wakes the VM">
-                <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-xs text-warning">wakes the VM</span>
+                <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-body text-warning">wakes the VM</span>
               </DropdownMenuItem>
             ) : (
               <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => openRemoteTerminal())}>
-                <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-xs text-faint">on the VM</span>
+                <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-support text-faint">on the VM</span>
               </DropdownMenuItem>
             )}
             {cloud.openLocalTerminal && (
               <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a local terminal", () => cloud.openLocalTerminal!())}>
-                <TerminalSquare /><span>Local terminal</span><span className="ml-auto pl-3 text-xs text-faint">synced folder</span>
+                <TerminalSquare /><span>Local terminal</span><span className="ml-auto pl-3 text-support text-faint">synced folder</span>
               </DropdownMenuItem>
             )}
           </>
@@ -684,7 +684,7 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs, keysO
             <DropdownMenuSeparator />
             {/* Never wakes the workspace: the panel only says it is stopped. */}
             <DropdownMenuItem onSelect={onShowPorts}>
-              <Globe /><span>Ports and previews</span><span className="ml-auto pl-3 text-xs text-faint">right panel</span>
+              <Globe /><span>Ports and previews</span><span className="ml-auto pl-3 text-support text-faint">right panel</span>
             </DropdownMenuItem>
           </>
         )}

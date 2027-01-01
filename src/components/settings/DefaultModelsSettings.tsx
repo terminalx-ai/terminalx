@@ -104,28 +104,28 @@ function FavouriteEditorRow({
       )}
     >
       <Gripper aria-hidden className="size-3.5 shrink-0 cursor-grab text-faint" />
-      <span className="tx-quiet inline-flex min-w-12 shrink-0 items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+      <span className="tx-quiet inline-flex min-w-12 shrink-0 items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-code text-muted-foreground">
         {shortcutText || `#${index + 1}`}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
           <AgentMark id={entry.provider} decorative brand className="size-3.5 shrink-0" />
-          <span className="truncate text-xs font-medium text-foreground">{modelLabel}</span>
-          {effortLabel && <span className="text-xs text-muted-foreground">{effortLabel}</span>}
+          <span className="truncate text-body font-medium text-foreground">{modelLabel}</span>
+          {effortLabel && <span className="text-support text-muted-foreground">{effortLabel}</span>}
           {entry.provider === "claude" && entry.fast && (
-            <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning">
+            <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1.5 py-0.5 text-body font-medium text-warning">
               <Zap aria-hidden className="size-2.5" />
               Fast
             </span>
           )}
           {index === 0 && (
-            <span className="rounded bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent" data-testid="slot-default-badge">
+            <span className="rounded bg-accent/15 px-1.5 py-0.5 text-body font-medium text-accent" data-testid="slot-default-badge">
               DEFAULT
             </span>
           )}
         </div>
         {index === 0 && (
-          <div className="text-xs text-muted-foreground">First favourite starts new sessions</div>
+          <div className="text-support text-muted-foreground">First favourite starts new sessions</div>
         )}
       </div>
 
@@ -269,12 +269,12 @@ export function DefaultModelsSettings() {
     <div className="flex flex-col gap-6">
       <RegisteredSetting setting="defaultModels.slots">
         <section aria-label="Favourites">
-          <h3 className="mb-2 text-xs font-medium text-foreground">Favourites</h3>
+          <h3 className="mb-2 text-body font-medium text-foreground">Favourites</h3>
           <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl">
-            <div className="flex items-start justify-between gap-3 px-4 py-3.5">
+            <div className="flex items-start justify-between gap-3 px-4 py-2">
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium text-foreground">Models one key away</div>
-                <p className="mt-0.5 text-xs text-muted-foreground">
+                <div className="text-body font-medium text-foreground">Models one key away</div>
+                <p className="mt-0.5 text-support text-muted-foreground">
                   The first one starts new sessions. The first five have a key each; drag to reorder.
                 </p>
               </div>
@@ -294,7 +294,7 @@ export function DefaultModelsSettings() {
               )}
             </div>
             {favourites.length === 0 ? (
-              <div className="px-4 py-4 text-xs text-muted-foreground" data-testid="favourites-empty">
+              <div className="px-4 py-4 text-support text-muted-foreground" data-testid="favourites-empty">
                 None yet. Add one, or press the star beside a model wherever you pick one.
               </div>
             ) : (
@@ -337,12 +337,12 @@ export function DefaultModelsSettings() {
             )}
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
               {org ? (
-                <label className="flex items-center gap-2 text-xs text-foreground">
+                <label className="flex items-center gap-2 text-body text-foreground">
                   <Switch aria-label={`Share with ${org.name}`} checked={!!shared} disabled={shareBusy || shared === null || !hasShareableSlots} onCheckedChange={(on) => void toggleShare(on)} />
                   Share with {org.name}
                 </label>
               ) : (
-                <span className="text-xs text-muted-foreground">A link that gives someone else the same list</span>
+                <span className="text-support text-muted-foreground">A link that gives someone else the same list</span>
               )}
               <Button className="ml-auto" size="xs" variant="outline" disabled={!hasShareableSlots} onClick={() => void copyLink()}><Copy />Copy link</Button>
             </div>
@@ -394,8 +394,8 @@ export function DefaultModelsSettings() {
                           {claudeStyle === opt.id && <Check className="size-3.5 text-accent" />}
                         </span>
                         <span className="min-w-0 flex-1">
-                          <span className="block text-xs text-foreground">{opt.label}</span>
-                          <span className="block text-xs text-muted-foreground">{opt.hint}</span>
+                          <span className="block text-body text-foreground">{opt.label}</span>
+                          <span className="block text-support text-muted-foreground">{opt.hint}</span>
                         </span>
                       </DropdownMenuItem>
                     ))}
@@ -427,8 +427,8 @@ export function DefaultModelsSettings() {
                           {codexPersonality === opt.id && <Check className="size-3.5 text-accent" />}
                         </span>
                         <span className="min-w-0 flex-1">
-                          <span className="block text-xs text-foreground">{opt.label}</span>
-                          <span className="block text-xs text-muted-foreground">{opt.hint}</span>
+                          <span className="block text-body text-foreground">{opt.label}</span>
+                          <span className="block text-support text-muted-foreground">{opt.hint}</span>
                         </span>
                       </DropdownMenuItem>
                     ))}

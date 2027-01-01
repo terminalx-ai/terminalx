@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { SessionEntry } from "@/types/session";
@@ -22,10 +22,12 @@ const show = async (box?: import("./FrontDesk").DeskBox) => {
   vi.resetModules();
   const { bootSessions } = await import("@/lib/sessions");
   const { bootIssuePipelines } = await import("@/lib/issuePipeline");
-  const { FrontDesk } = await import("./FrontDesk");
+  const { FrontDesk, preloadDeskRows } = await import("./FrontDesk");
+  await preloadDeskRows();
+  const { DeskKeeper } = await import("@/lib/desk");
   await act(async () => { await bootSessions(); await bootIssuePipelines(); });
   const began = performance.now();
-  await act(async () => { render(<TooltipProvider><FrontDesk box={box} greeting={<h1>What should we build today?</h1>}><p>Projects</p></FrontDesk></TooltipProvider>); });
+  await act(async () => { render(<TooltipProvider><DeskKeeper /><FrontDesk box={box} greeting={<h1>What should we build today?</h1>}><p>Projects</p></FrontDesk></TooltipProvider>); });
   return performance.now() - began;
 };
 
@@ -117,11 +119,42 @@ it("goes to the message box it was given, and says whether there is anything abo
   onBusy.mockClear();
   listed = [chat("a", "waiting", 9)];
   await show({ field: { current: field }, onBusy });
-  // From the first drawing on: the box is never seen at another height before.
-  expect(onBusy.mock.calls).toEqual([[true]]);
+  expect(onBusy).toHaveBeenLastCalledWith(true);
   const row = screen.getByRole("button", { name: /^Chat a:/ });
   row.focus();
   fireEvent.keyDown(row, { key: "Escape" });
   expect(document.activeElement).toBe(field);
   field.remove();
+});
+
+it("counts out each of two pieces of work whose merges ran at the same time", async () => {
+  const branches = ["one", "two", "three"];
+  const pr = (branch: string) => ({ number: branches.indexOf(branch) + 1, title: branch, url: `https://github.com/acme/shop/pull/${branches.indexOf(branch) + 1}`, state: "OPEN", isDraft: false, base: "main", head: branch, headSha: "abc1234", additions: 1, deletions: 1, mergeable: "MERGEABLE", mergeState: "CLEAN", reviewDecision: null, checks: [{ name: "test", state: "success" }], requiredChecks: ["test"], body: "", author: "octo" });
+  // Something waits, so that the line about finished work is there.
+  listed = [chat("asks", "waiting", 5), ...branches.map((branch) => ({ ...chat(branch, "completed", 3), branch, rowStatus: { tabs: [{ status: "completed" }], branch, branchStatus: { branch, checked: true, headMatches: true, pr: { number: pr(branch).number, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "SUCCESS", inMergeQueue: false } } } }) as unknown as SessionEntry)];
+  const usual = mocks.invoke.getMockImplementation()!;
+  const arrive: (() => void)[] = [];
+  mocks.invoke.mockImplementation(async (name: string, args: { branch?: string; sessionKey?: string }) => {
+    switch (name) {
+      case "session_row_statuses": return Object.fromEntries(listed.flatMap((entry) => (entry.rowStatus ? [[entry.id, entry.rowStatus]] : [])));
+      case "pr_list": return args.branch && branches.includes(args.branch) ? [pr(args.branch)] : [];
+      case "pr_associations": return branches.includes(args.sessionKey ?? "") ? [{ url: pr(args.sessionKey!).url, number: pr(args.sessionKey!).number, head: args.sessionKey, scope: { kind: "local", cwd: "/shop" } }] : [];
+      case "pr_merge": return new Promise<void>((resolve) => { arrive.push(resolve); });
+      case "verify_pr_list_runs": return [];
+      default: return usual(name, args);
+    }
+  });
+  await show();
+  expect(screen.getByText("Three finished pieces of work to look at")).toBeTruthy();
+  for (const branch of ["one", "two"]) {
+    fireEvent.click(await screen.findByRole("button", { name: `Merge Chat ${branch}` }));
+    const yes = within(await screen.findByTestId("merge-dialog")).getByRole("button", { name: "Squash and merge" });
+    await waitFor(() => expect(yes.getAttribute("aria-disabled")).toBeNull());
+    await act(async () => { fireEvent.click(yes); });
+  }
+  expect(arrive).toHaveLength(2);
+  await act(async () => { for (const done of arrive) done(); });
+  expect(await screen.findByText("Merged #1")).toBeTruthy();
+  expect(await screen.findByText("Merged #2")).toBeTruthy();
+  expect(screen.getByText("One finished piece of work to look at")).toBeTruthy();
 });

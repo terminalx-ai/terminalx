@@ -42,7 +42,7 @@ it("draws name and state, the description, then how it bills, and opens when pre
   const row = page.byId("row")!;
   expect(page.styleOf(page.byText("Agent37"))).toMatchObject({ fontSize: 16, fontWeight: "600", color: "#ffffff" });
   expect(page.byText("Not connected")).not.toBeNull();
-  expect(page.styleOf(page.byText(AGENT37.description))).toMatchObject({ fontSize: 13, lineHeight: 18, color: "#ababab" });
+  expect(page.styleOf(page.byText(AGENT37.description))).toMatchObject({ fontSize: 12, lineHeight: 16, color: "#ababab" });
   expect(page.styleOf(page.byText(AGENT37.billing)).color).toBe("#8c8c8c");
   expect(page.icon("Server")).not.toBeNull();
   expect(page.icon("ChevronRight")!.dataset).toMatchObject({ size: "18", color: "#8c8c8c" });

@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -388,11 +389,11 @@ const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth, gap: 12 },
   headerTitleWrap: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 },
   title: { fontSize: 16, fontWeight: "600" },
-  subtitle: { fontSize: 12, lineHeight: 16 },
+  subtitle: { ...typography.support },
   bodyScroll: { flexGrow: 0, flexShrink: 1 },
   body: { padding: 16, gap: 14 },
   center: { alignItems: "center", gap: 8, paddingVertical: 20, paddingHorizontal: 12 },
   sectionTitle: { fontSize: 16, fontWeight: "600", textAlign: "center" },
-  detail: { fontSize: 15, lineHeight: 20, textAlign: "center" },
+  detail: { ...typography.support, textAlign: "center" },
   footer: { paddingHorizontal: 16, paddingTop: 12, gap: 10, borderTopWidth: StyleSheet.hairlineWidth },
 });

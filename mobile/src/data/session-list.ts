@@ -5,6 +5,7 @@ import {
   type ManualStatus,
 } from "@terminalx/portable/manualStatus";
 import { pipelineGroup, pipelineListHeadline, type PipelineFacts } from "@terminalx/portable/pipelineSummary";
+import { asideFamilies, readAside } from "@terminalx/portable/setAside";
 import { SESSION_STATUSES, sessionStatus, statusText, type AgentActivity, type SessionStatusInput, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { isPlaceholderBranch } from "@terminalx/portable/worktreeNames";
 import { conversationLabel, providerName, tabTitle } from "./conversations";
@@ -165,6 +166,8 @@ export interface ChatRow {
   pinnedRank: number | null;
   /** Whether the session is archived on the Mac (PRO-629); absent from older Macs means active. */
   archived: boolean;
+  /** Put aside until later, by the desktop's rule: a chat that wants the person never is. */
+  aside: boolean;
   /** Manual workflow status (`backlog`..`canceled`), or `null` when absent from older Macs. */
   manualStatus: ManualStatus | null;
   tabs: TabRow[];
@@ -266,7 +269,13 @@ export function visibleSessionTabs(
   return visible.length > 0 ? visible : [...session.tabs];
 }
 
-function chatRow(session: SessionSummary): ChatRow {
+/** The ids of the sessions that are put aside now, with those that they started. */
+export function sessionsAside(sessions: readonly SessionSummary[], now: number): ReadonlySet<string> {
+  const families = asideFamilies(sessions, (session) => session.parentId);
+  return readAside(families, now, statusInput, (session) => (session.pipeline ? { group: pipelineGroup(session.pipeline) } : null)).aside;
+}
+
+function chatRow(session: SessionSummary, aside: boolean): ChatRow {
   const status = sessionRowStatus(session);
   const allFacts = tabInputs(session);
   const factById = new Map(session.tabs.map((tab, index) => [tab.id, allFacts[index]]));
@@ -301,6 +310,7 @@ function chatRow(session: SessionSummary): ChatRow {
     pinned: session.pinned === true,
     pinnedRank: session.pinned === true && typeof session.pinnedRank === "number" && Number.isFinite(session.pinnedRank) ? session.pinnedRank : null,
     archived: session.archived === true,
+    aside,
     manualStatus: session.manualStatus != null ? normalizeManualStatus(session.manualStatus) : null,
     tabs,
     time: parsedTime(session.modified),
@@ -315,9 +325,10 @@ function matches(session: SessionSummary, words: string[]): boolean {
 }
 
 /** Every session with a conversation to open, those waiting on the person first, then by last activity. */
-export function chatRows(sessions: SessionSummary[], query = ""): ChatRow[] {
+export function chatRows(sessions: SessionSummary[], query = "", now = Date.now()): ChatRow[] {
+  const aside = sessionsAside(sessions, now);
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return sessions.filter((session) => session.tabs.length > 0 && matches(session, words)).map(chatRow)
+  return sessions.filter((session) => session.tabs.length > 0 && matches(session, words)).map((session) => chatRow(session, aside.has(session.id)))
     .sort((left, right) => Number(right.needsYou) - Number(left.needsYou) || right.time - left.time);
 }
 
@@ -486,6 +497,9 @@ export function manualStatusSections(
 /** A run of rows under a heading; an empty title has none. */
 export interface RowSection<Row = ChatRow> { key: string; title: string; data: Row[] }
 
+/** The key of the section at the end of the whole list with what is put aside. */
+export const ASIDE_SECTION = "set-aside";
+
 /** The Pinned section's key: the screen draws its header with a pin. */
 export const PINNED_SECTION = "pinned";
 
@@ -519,6 +533,8 @@ export interface ListSectionsOptions {
  * and a search keep their rows by project, pinned ones among them.
  * Under `groupBy: "status"`, sessions group into desktop's 4 live runtime
  * status groups: Needs attention → Running → Unread → Idle.
+ * What is put aside stands folded at the end of the whole list, as in the
+ * desktop's sidebar; a filter or a search still finds it at its own place.
  * Under "archived", only archived sessions are shown. Active filters always
  * exclude archived sessions.
  */
@@ -528,6 +544,13 @@ export function listSections(
   searching = false,
   options?: ListSectionsOptions,
 ): RowSection[] {
+  const whole = filter === "all" && !searching && (options?.liveStatus ?? "all") === "all" && (options?.manualStatus ?? "all") === "all";
+  const aside = whole ? rows.filter((row) => row.aside && !row.archived) : [];
+  if (!aside.length) return placedSections(rows, filter, searching, options);
+  return [...placedSections(rows.filter((row) => !row.aside), filter, searching, options), { key: ASIDE_SECTION, title: "Set aside", data: aside }];
+}
+
+function placedSections(rows: ChatRow[], filter: SessionListFilter, searching: boolean, options?: ListSectionsOptions): RowSection[] {
   const byFilter = rows.filter((row) => inFilter(row, filter));
   const byLive = options?.liveStatus ? filterRowsByLiveStatus(byFilter, options.liveStatus) : byFilter;
   const shown = options?.manualStatus ? filterRowsByManualStatus(byLive, options.manualStatus) : byLive;

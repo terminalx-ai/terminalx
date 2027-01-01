@@ -184,7 +184,7 @@ export function ProviderControls({
     </Button>
   );
   return (
-    <div className="mt-3 space-y-3 text-xs">
+    <div className="mt-3 space-y-3 text-body">
       <div className="flex items-center gap-2">
         <label className="flex-1">
           Provider
@@ -248,7 +248,7 @@ export function ProviderControls({
                     : "Compute setup incomplete — provider needs attention"}
             </p>
             {platform && (
-              <span className="rounded bg-add/15 px-1.5 py-0.5 text-xs font-medium text-add" data-testid="provider-managed-badge">
+              <span className="rounded bg-add/15 px-1.5 py-0.5 text-body font-medium text-add" data-testid="provider-managed-badge">
                 Managed · No cloud account needed
               </span>
             )}

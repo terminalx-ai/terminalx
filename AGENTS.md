@@ -90,8 +90,7 @@ files that changed.
 - Plain words, sentence case ("Stop waiting"). A button names its action. An error says what to do next.
 - Name the system through `src/lib/platform.ts` and keys through `src/lib/shortcuts.ts`. Do not write
   "Mac", "Keychain" or "⌘" by hand: the app also runs on Windows and Linux.
-- Colours come from the tokens in `src/styles/tokens.css`, text sizes from the type scale (`text-xs`, not
-  `text-[12px]`). Look at every change in light and dark, and in a narrow window.
+- Colours come from the tokens in `src/styles/tokens.css`, text sizes from the semantic type roles (`text-title`, `text-heading`, `text-body`, `text-prose`, `text-support`, `text-code`, `text-dense`, not `text-[12px]`). Look at every change in light and dark, and in a narrow window.
 - Ask with `confirmInApp` from `src/lib/confirm.ts`, never `window.confirm`. Copy with `copyText` from
   `src/lib/clipboard.ts`. Reuse the controls in `src/components/ui/`.
 - Ask whether the phone needs the change too. Its colours are in `mobile/src/ui/theme.tsx`.

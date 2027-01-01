@@ -265,7 +265,7 @@ export function MachineTerminalDock({ cloud, onHideDock }: { cloud: CloudSession
         />
       )}
       <div className="flex h-10 shrink-0 items-center gap-0.5 px-1 @[340px]:gap-1 @[340px]:px-2">
-        <Button variant="ghost" size="icon-xs" aria-label={open ? "Hide terminal" : "Show terminal"} aria-expanded={open} onClick={toggle} className="shrink-0 rounded-[6px] text-muted-foreground">
+        <Button variant="ghost" size="icon-xs" aria-label={open ? "Hide terminal" : "Show terminal"} aria-expanded={open} onClick={toggle} className="shrink-0 rounded-sm text-muted-foreground">
           {open ? <ChevronDown /> : <ChevronUp />}
         </Button>
         <div role="tablist" aria-label="Terminals" className="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-thin">
@@ -313,13 +313,13 @@ export function MachineTerminalDock({ cloud, onHideDock }: { cloud: CloudSession
       {open && (
         <div className="relative flex min-h-0 flex-1 flex-col">
           {error && (
-            <p role="alert" className="px-3 py-2 text-xs text-destructive">
+            <p role="alert" className="px-3 py-2 text-body text-destructive">
               {error}
             </p>
           )}
           {view === "setup" && runs && <MachineSetupPane cloud={cloud} runs={runs} />}
           {view === "run" && runs && <MachineRunPane cloud={cloud} runs={runs} onShow={showTerminal} />}
-          {view === "terminal" && !cloud.connected && !terminals.length && <p className="px-3 py-2 text-xs text-muted-foreground">Terminals open once {machine.name} is connected.</p>}
+          {view === "terminal" && !cloud.connected && !terminals.length && <p className="px-3 py-2 text-support text-muted-foreground">Terminals open once {machine.name} is connected.</p>}
           {view === "terminal" && current && cloud.client && (
             <CloudTerminalPane
               key={current.id}

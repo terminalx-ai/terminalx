@@ -1,13 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { lookupAgent } from "@terminalx/portable/agentMarks";
-import { openWaits, sendAnswer } from "@/components/dashboard/askInPlace";
+import { ticketTitle } from "@/components/dashboard/overviewTickets";
+import { openAskKey, openWaits, sendAnswer } from "@/components/dashboard/askInPlace";
 import { getTabLog, loadTab, subscribeTabLog } from "@/lib/agentEvents";
 import { appWindow, inAppWindow } from "@/lib/appWindow";
-import { islandSessions, islandView, isWorking, newsCardId, requestCardId, tabKey, waitingTabs, type IslandNews, type IslandRequest, type IslandView, type IslandWait } from "@/lib/island";
+import { islandSessions, islandView, isWorking, newsCardId, otherRowId, requestCardId, tabKey, waitingTabs, type IslandNews, type IslandOther, type IslandRequest, type IslandView, type IslandWait } from "@/lib/island";
+import type { DeskThing } from "@/lib/desk";
+import { getDeskThings, subscribeDeskThings } from "@/lib/deskState";
 import { isMac } from "@/lib/platform";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { sessionProjectName } from "@/lib/quickChats";
+import { answeredTo, busyWith, subscribeAnswers } from "@/lib/requestAnswers";
 import { conversationTitle, getSessions, openAgents, openNewSession, openTarget, subscribeSessions } from "@/lib/sessions";
 import { isTabMuted } from "@/lib/tabLayouts";
 import type { SessionEntry, TabStatus } from "@/types/session";
@@ -38,7 +42,6 @@ const statuses = new Map<string, TabStatus>();
 const put = new Set<string>();
 const drawnIcons = new Set<string>();
 let news: IslandNews | null = null;
-let sending: { card: string; choice: string } | null = null;
 let failed: { card: string; late: boolean } | null = null;
 /** What the system said about a Focus, and for which card it was asked. A card is held back until it is known. */
 let focus: { card: string; quiet: boolean; at: number } | null = null;
@@ -96,6 +99,30 @@ function refresh() {
   } catch (error) {
     console.warn("island:", error);
   }
+}
+
+/**
+ * What waits on Home and is not one of the sessions followed here. A tab the reader muted raises nothing outside the
+ * window, so a chat that waits only in such tabs stays out: that is the one thing Home counts and the island does not.
+ */
+export function islandOthers(things: readonly DeskThing[], sessions: readonly SessionEntry[], followed: ReadonlySet<string>, projectName: (session: SessionEntry) => string): IslandOther[] {
+  const local = new Map(sessions.map((session) => [session.id, session]));
+  return things.flatMap((thing): IslandOther[] => {
+    const about = { id: thing.id, since: thing.since, failed: thing.kind === "stopped" };
+    if (thing.source === "chat") {
+      const { session } = thing;
+      const here = local.get(session.id);
+      const agent = (session.tabs.find((tab) => tab.status === "waiting") ?? session.tabs[0])?.harness ?? "";
+      if (!here) return [{ ...about, agent, title: session.title, project: "projectName" in session ? session.projectName : "" }];
+      const waiting = here.tabs.filter((tab) => tab.status === "waiting");
+      // Followed already, muted, or gone on since the queue was put together.
+      if (followed.has(here.id) || (waiting.length ? waiting.every((tab) => muted(here, tab.id)) : session.tabs.some((tab) => tab.status === "waiting"))) return [];
+      return [{ ...about, agent, title: conversationTitle(here), project: projectName(here) }];
+    }
+    if (thing.source === "run") return [{ ...about, agent: thing.lead.tabs[0]?.harness ?? "", title: conversationTitle(thing.lead), project: projectName(thing.lead) }];
+    if (thing.source === "ticket") return [{ ...about, agent: thing.view.session?.tabs[0]?.harness ?? "", title: ticketTitle(thing.view.ticket), project: "" }];
+    return [{ ...about, agent: "", title: thing.entry.kind === "item" ? thing.entry.item.title : thing.entry.sessionTitle || "A chat", project: thing.bot.name }];
+  });
 }
 
 /** What a waiting tab asks, read from its log by the Overview's own reader. */
@@ -165,6 +192,8 @@ function flush() {
   }
   const open = new Map([...watched].flatMap(([key, { sessionId }]) => (waits.get(key) ?? []).map((wait) => [requestCardId(sessionId, wait), key] as const)));
   const names = new Map(projects.map((project) => [project.path, project]));
+  const projectName = (session: SessionEntry) => sessionProjectName(session, names.get(session.projectPath));
+  const followed = new Set(islandSessions(sessions).filter((session) => waitingTabs(session, muted).length).map((session) => session.id));
   const isAway = away();
   if (!isAway) {
     // Back in the app the reader sees for themselves: what was open does not open again when they leave.
@@ -176,11 +205,12 @@ function flush() {
   // A request still open in a watched tab is remembered even while its log is read again.
   const unread = [...watched].filter(([key]) => !waits.has(key)).map(([, { sessionId, tabId }]) => `${sessionId}:${tabId}:`);
   for (const card of put) if (!open.has(card) && !unread.some((start) => card.startsWith(start)) && !(news && newsCardId(news) === card)) put.delete(card);
-  if (sending && !open.has(sending.card)) sending = null;
   if (failed && !open.has(failed.card)) failed = null;
   const { view, request: about, told } = islandView({
-    shows: getPrefs().island, sessions, waits, workingSince, news, away: isAway, put, sending, failed, muted,
-    projectName: (session) => sessionProjectName(session, names.get(session.projectPath)),
+    shows: getPrefs().island, sessions, waits, workingSince, news, away: isAway, put, failed, muted,
+    uncertain: (ask) => answeredTo(openAskKey(ask))?.state === "unknown",
+    busy: (ask) => busyWith(answeredTo(openAskKey(ask))),
+    projectName, others: islandOthers(getDeskThings(), sessions, followed, projectName),
     sessionTitle: conversationTitle,
   });
   const card = view.card;
@@ -261,21 +291,12 @@ async function icons(view: IslandView) {
 
 function answer(card: string, choiceId: string, { open, choices }: IslandRequest) {
   const choice = choices?.find((candidate) => candidate.id === choiceId);
-  if (!open || !choice || sending) return;
-  const mine = { card, choice: choiceId };
-  sending = mine;
+  // One that was answered, here or on a page of the window, stays busy until the session itself says that it goes on.
+  if (!open || !choice || busyWith(answeredTo(openAskKey(open)))) return;
   failed = null;
-  schedule();
-  const over = (why: typeof failed) => {
-    // Another answer may be on its way by now, and is not this one's to end.
-    if (sending !== mine) return;
-    sending = null;
-    failed = why;
-    schedule();
-  };
+  const over = (why: typeof failed) => { failed = why; schedule(); };
   sendAnswer(open, choice).then(
-    // Sent, it stays busy until the session itself says that it goes on: only then is it answered.
-    (outcome) => { if (outcome !== "sent") over(outcome === "already_answered" ? { card, late: true } : null); },
+    (outcome) => { if (outcome === "already_answered") over({ card, late: true }); },
     () => over({ card, late: false }),
   );
 }
@@ -284,7 +305,13 @@ function act({ card, action }: Action) {
   if (card === null) {
     if (action === "overview") openAgents();
     else if (action === "newSession") openNewSession();
-    else if (action !== "fold") openTarget({ sessionId: action });
+    else if (action !== "fold") {
+      const other = getDeskThings().find((thing) => otherRowId(thing.id) === action);
+      if (other) void import("@/lib/deskOpen").then(({ openThing }) => openThing(other));
+      else if (!action.startsWith(otherRowId(""))) openTarget({ sessionId: action });
+      // Settled since the list was drawn: Overview shows how things stand.
+      else openAgents();
+    }
     return;
   }
   if (action === "fold" || action === "left") put.add(card);
@@ -310,6 +337,8 @@ export function startIsland(isAway: () => boolean) {
   void listen<Action>("island_action", ({ payload }) => act(payload)).catch(() => {});
   subscribeSessions(schedule);
   subscribePrefs(schedule);
+  subscribeAnswers(schedule);
+  subscribeDeskThings(schedule);
   for (const event of ["focus", "blur", "storage"]) window.addEventListener(event, schedule);
   schedule();
 }

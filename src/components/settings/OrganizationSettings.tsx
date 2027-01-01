@@ -161,7 +161,7 @@ export function OrganizationSettings({ organization, page = "general", onDeleted
       case "general":
         return <>
           <RegisteredSetting setting="organizations.overview" instance={organization.id}><div>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-support text-muted-foreground">
               {active ? `This is your ${activeLabel}.` : `This is not your ${activeLabel}.`} What you change here applies to {name} only.
             </p>
             {unfinished && <Button className="mt-2" size="sm" aria-label={`Finish setting up ${name}`} onClick={() => openCloudSetup({ kind: "resume", organizationId: organization.id })}>Finish setting up</Button>}
@@ -169,8 +169,8 @@ export function OrganizationSettings({ organization, page = "general", onDeleted
           <RegisteredSetting setting="organizations.console" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationConsoleLink organizationId={organization.id} organizationName={name} member={member} /></div></RegisteredSetting>
           <RegisteredSetting setting="organizations.workStatus" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationWorkStatusSettings key={organization.id} organization={organization} /></div></RegisteredSetting>
           {!active && <RegisteredSetting setting="organizations.activate"><div className="tx-quiet rounded-lg p-3" data-testid="organization-settings-inactive">
-            <div className="text-sm font-medium">Other settings of {name}</div>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            <div className="text-body font-medium">Other settings of {name}</div>
+            <p className="mt-1 text-support leading-relaxed text-muted-foreground">
               {member ? "Diagnostics" : "Members, compute, GitHub, VM settings, environment, diagnostics and teardown"} of {name} are changed while it is your {activeLabel}.
               Its agent logins{managesWorkStatus(organization) ? " and work status" : ""} are changed as it is. So is your own model access in it.
             </p>
@@ -179,7 +179,7 @@ export function OrganizationSettings({ organization, page = "general", onDeleted
               Make {name} your {activeLabel}
             </Button>
             {error && (
-              <p role="alert" className="mt-2 text-xs text-destructive">
+              <p role="alert" className="mt-2 text-body text-destructive">
                 {error}
               </p>
             )}

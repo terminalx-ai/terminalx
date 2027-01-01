@@ -16,7 +16,7 @@ import { AGENT_NAMES } from "./OrganizationRoutes";
  * app's secure dialog, tests it from this Mac, and saves only when the
  * test passed (or the owner chose to save anyway).
  */
-const inputClass = "h-8 w-full rounded-md border border-hairline bg-background px-2.5 text-xs disabled:opacity-60";
+const inputClass = "h-8 w-full rounded-md border border-hairline bg-background px-2.5 text-body disabled:opacity-60";
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 
 export function AddOrganizationRoute({ contextRevision, organizationId, organizationName, routes, onAdded }: {
@@ -99,7 +99,7 @@ function AddRouteDialog({ contextRevision, organizationId, organizationName, rou
           <DialogTitle>Custom provider for {name}</DialogTitle>
           <DialogDescription>{name} in VMs on one repository calls its model through your endpoint.</DialogDescription>
         </DialogHeader>
-        <div className="space-y-3 text-xs">
+        <div className="space-y-3 text-body">
           {agents.length > 1 && (
             <div className="flex items-center gap-3">
               <span className="text-muted-foreground">Agent</span>
@@ -169,7 +169,7 @@ function AddRouteDialog({ contextRevision, organizationId, organizationName, rou
           {error && <p role="alert" className="text-destructive" data-testid="organization-route-form-error">{error}</p>}
         </div>
         <DialogFooter className="flex-wrap items-center gap-2 border-t border-hairline pt-3 sm:justify-between">
-          <p className="flex min-w-0 flex-1 basis-60 items-start gap-1.5 break-words text-xs text-muted-foreground">
+          <p className="flex min-w-0 flex-1 basis-60 items-start gap-1.5 break-words text-support text-muted-foreground">
             <Building className="mt-px size-3.5 shrink-0" /> <span className="min-w-0">For everyone in {organizationName} · takes precedence over members’ own {name} logins</span>
           </p>
           <div className="flex shrink-0 gap-2">

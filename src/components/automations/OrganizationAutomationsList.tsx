@@ -232,7 +232,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, actions
           : last ? { label: live ? runText(last) : `${runText(last)} ${ago(last.startedAt ?? last.scheduledFor)}`, tone: cloudRunTone(last.state), live } : null,
         meta: !tickets && !paused && row.nextRunAt ? `Next ${relativeNext(new Date(row.nextRunAt).toISOString())}` : undefined,
         detail: tickets && (tickets.spend || (tickets.capped && tickets.counts))
-          ? <p className="ps-7 text-xs text-muted-foreground tabular-nums" data-testid="automation-tickets">{[tickets.capped && tickets.counts, tickets.spend].filter(Boolean).join(" · ")}</p>
+          ? <p className="ps-7 text-support text-muted-foreground tabular-nums" data-testid="automation-tickets">{[tickets.capped && tickets.counts, tickets.spend].filter(Boolean).join(" · ")}</p>
           : undefined,
         off: paused ? "Paused" : null,
         attention: !paused && (tickets ? tickets.needsYou || tickets.capped : !!last && cloudFailed(last.state)),
@@ -278,7 +278,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, actions
           </>}
         />
       )}
-      {rows.some((row) => row.where === "cloud" && row.detail) && <p className="text-xs text-muted-foreground">What tickets cost here: {COMPUTE_ONLY.charAt(0).toLowerCase()}{COMPUTE_ONLY.slice(1)}</p>}
+      {rows.some((row) => row.where === "cloud" && row.detail) && <p className="text-support text-muted-foreground">What tickets cost here: {COMPUTE_ONLY.charAt(0).toLowerCase()}{COMPUTE_ONLY.slice(1)}</p>}
       {loading && <SkeletonRows rows={rows.length ? 1 : 4} />}
       {!cloudAllowed && <NoAccessNote>Cloud automations unavailable.</NoAccessNote>}
       {rows.length === 0 && !loading && !failed && empty}

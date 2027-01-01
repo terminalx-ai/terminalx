@@ -494,8 +494,8 @@ export function DictationStatus({ dictation }: { dictation: Dictation }) {
         <div className="flex min-w-[min(13.625rem,100%)] flex-1 items-start gap-x-2.5 @max-[24rem]:min-h-[2.75rem] @max-[24rem]:flex-[0_1_auto] @max-[24rem]:overflow-y-auto overscroll-contain scrollbar-thin" data-dictation-error-words>
           <MicOff className="mt-0.5 size-4 shrink-0 text-destructive" />
           <div className="min-w-[min(12rem,100%)] flex-1 @max-[24rem]:min-w-0">
-            <div className="text-xs font-medium text-foreground">Microphone access is off for TerminalX</div>
-            <div className="mt-0.5 text-xs text-muted-foreground">{message}</div>
+            <div className="text-body font-medium text-foreground">Microphone access is off for TerminalX</div>
+            <div className="mt-0.5 text-support text-muted-foreground">{message}</div>
           </div>
         </div>
         <div className="ml-auto flex max-w-full min-w-0 items-center gap-2 @max-[24rem]:shrink-0">
@@ -508,7 +508,7 @@ export function DictationStatus({ dictation }: { dictation: Dictation }) {
     );
   }
   return (
-    <div role="alert" data-dictation-error className="relative z-10 mb-2 flex items-center gap-2 rounded-lg border border-destructive/40 bg-popover px-3 py-2 text-xs text-destructive shadow-surface">
+    <div role="alert" data-dictation-error className="relative z-10 mb-2 flex items-center gap-2 rounded-lg border border-destructive/40 bg-popover px-3 py-2 text-body text-destructive shadow-surface">
       <span className="flex-1">{state.error}</span>
       {state.settings && (
         <button
@@ -637,7 +637,7 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
           data-dictation-phase={dictating ? state.phase : "idle"}
           data-dictation-ptt={dictating && held ? "true" : undefined}
           className={cn(
-            "h-7 shrink-0 rounded-[9px] transition-colors",
+            "h-7 shrink-0 rounded-md transition-colors",
             dictating
               ? held
                 ? "gap-1.5 border border-accent/60 bg-accent/10 px-2.5 text-foreground hover:bg-accent/15"
@@ -657,7 +657,7 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
               {held && (
                 <span
                   data-testid="dictation-ptt-indicator"
-                  className="text-2xs font-medium text-accent"
+                  className="text-support font-medium text-accent"
                 >
                   PTT
                 </span>
@@ -690,7 +690,7 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
               </span>
               <span
                 data-testid="dictation-elapsed"
-                className="text-xs font-medium tabular-nums text-muted-foreground"
+                className="text-body font-medium tabular-nums text-muted-foreground"
               >
                 {elapsedLabel}
               </span>

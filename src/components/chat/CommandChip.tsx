@@ -138,12 +138,12 @@ export function useCommandChip({
         }}
       >
         {plugin ? (
-          <span className="inline-flex h-5 min-w-0 max-w-[14rem] items-center gap-1.5 font-sans text-sm font-medium leading-none text-accent">
+          <span className="inline-flex h-5 min-w-0 max-w-[14rem] items-center gap-1.5 font-sans text-body font-medium leading-none text-accent">
             <PluginGlyph name={plugin.name} icon={plugin.icon} tint={plugin.tint} className="size-4 shrink-0" />
             <span className="min-w-0 truncate">{chip.name}</span>
           </span>
         ) : (
-          <span className="inline-flex h-5 min-w-0 max-w-[12rem] items-center gap-1 rounded-control bg-veil-strong px-1.5 font-mono text-xs leading-none text-foreground">
+          <span className="inline-flex h-5 min-w-0 max-w-[12rem] items-center gap-1 rounded-control bg-veil-strong px-1.5 font-mono text-code leading-none text-foreground">
             {createElement(slashCommandIcon(chip.name, source), { className: "size-3.5 shrink-0 text-muted-foreground" })}
             <span className="min-w-0 truncate">{chip.name}</span>
           </span>

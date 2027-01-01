@@ -15,8 +15,8 @@ import type { CommandRun, Run, RunPiece, RunPlanPiece, Tier } from "@/types/orch
 /** Runs one action of a run at a time; answers whether it was accepted. */
 export type Act = (name: string, work: () => Promise<Run | null>) => Promise<boolean>;
 
-export const codeClass = "rounded bg-veil-raised px-1 font-mono text-xs";
-export const fieldClass = "tx-field w-full rounded-[10px] bg-transparent px-3 py-2 text-sm text-foreground outline-none placeholder:text-faint disabled:opacity-60";
+export const codeClass = "rounded bg-veil-raised px-1 font-mono text-code";
+export const fieldClass = "tx-field w-full rounded-lg bg-transparent px-3 py-2 text-body text-foreground outline-none placeholder:text-faint disabled:opacity-60";
 
 /**
  * A path, branch or command that may wrap only where a reader would break it: after a `/` and at its spaces,
@@ -110,7 +110,7 @@ export function ModelAndEffort({ piece, disabled, onChange }: { piece: RunPiece;
           type="button" disabled={disabled} data-testid="piece-model-pill"
           aria-label={`Model and effort of ${piece.title}`}
           title={fromKind ? `The ${fromKind} ${fromKind.includes(" and ") ? "were" : "was"} chosen for this kind of work, from Settings` : undefined}
-          className="tx-pressable inline-flex h-7 min-w-0 max-w-full items-center justify-between gap-1 rounded-[9px] px-2 text-xs text-foreground outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-60 data-[state=open]:bg-(--control)"
+          className="tx-pressable inline-flex h-7 min-w-0 max-w-full items-center justify-between gap-1 rounded-md px-2 text-body text-foreground outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-60 data-[state=open]:bg-(--control)"
         >
           <span className="min-w-0 truncate"><ModelName piece={{ ...piece, tier }} /></span>
           <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />
@@ -133,14 +133,14 @@ export function CommandCard({ command, label, passedOver = false }: { command: C
       <div className="flex min-w-0 items-start gap-2">
         <Terminal aria-hidden className="mt-0.5 size-3.5 shrink-0 text-faint" />
         <div className="min-w-0 flex-1">
-          <code className="break-words font-mono text-xs text-foreground"><Unbroken text={command.run} /></code>
-          {(label ?? (command.project ? "The project's own check" : null)) && <div className="text-xs text-muted-foreground">{label ?? "The project's own check"}</div>}
+          <code className="break-words font-mono text-code text-foreground"><Unbroken text={command.run} /></code>
+          {(label ?? (command.project ? "The project's own check" : null)) && <div className="text-support text-muted-foreground">{label ?? "The project's own check"}</div>}
         </div>
         <span className="shrink-0 pt-px"><StateWord tone={tone}>{command.passed ? `Passed in ${durationText(command.millis)}` : passedOver ? `Failed before too, ${ended}` : `Failed, ${ended}`}</StateWord></span>
       </div>
       {command.onBase && <OnBaseLine base={command.onBase} passedOver={passedOver} />}
       {lines.length > 0 && (
-        <pre className="tx-notice mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg px-3 py-2 font-mono text-xs text-muted-foreground scrollbar-thin">
+        <pre className="tx-notice mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg px-3 py-2 font-mono text-code text-muted-foreground scrollbar-thin">
           {lines.map((line, index) => <div key={index}>{line.split(/(FAILED|panicked|error(?=[:\[]))/).map((part, at) => (at % 2 ? <span key={at} className="text-destructive">{part}</span> : part))}</div>)}
         </pre>
       )}
@@ -151,7 +151,7 @@ export function CommandCard({ command, label, passedOver = false }: { command: C
 /** How a failed command came out on the commit the result started from (#1004), and what that made of the failure. */
 function OnBaseLine({ base, passedOver }: { base: CommandRun; passedOver: boolean }) {
   return (
-    <p className={cn("mt-1 ps-5.5 text-xs", passedOver ? "text-muted-foreground" : "text-destructive")} data-testid="done-check-base" data-same={passedOver}>
+    <p className={cn("mt-1 ps-5.5 text-body", passedOver ? "text-muted-foreground" : "text-destructive")} data-testid="done-check-base" data-same={passedOver}>
       {passedOver ? "It fails the same way without this change, so it is not this piece's." : base.passed ? "It passes without this change: only this piece fails it." : "It fails differently without this change: this failure is the piece's own."}
     </p>
   );
@@ -161,8 +161,8 @@ function OnBaseLine({ base, passedOver }: { base: CommandRun; passedOver: boolea
 export function Part({ title, children, className, ...props }: { title: ReactNode; children: ReactNode; className?: string; "data-testid"?: string }) {
   return (
     <section {...props} className={cn("min-w-0", className)}>
-      <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
-      <div className="mt-1 text-sm text-foreground">{children}</div>
+      <h3 className="text-body font-medium text-muted-foreground">{title}</h3>
+      <div className="mt-1 text-body text-foreground">{children}</div>
     </section>
   );
 }

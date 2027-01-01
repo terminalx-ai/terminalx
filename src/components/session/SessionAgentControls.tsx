@@ -110,7 +110,7 @@ export function SessionAgentControls({ selection, pipeline, disabled = false, fi
                   {dot}
                   <span title="Account" className="flex min-w-0 max-w-[10rem] items-center gap-1 text-muted-foreground">
                     <span className="truncate">{accountText}</span>
-                    {accountReason && <span className="shrink-0 text-2xs text-faint" title={`Chosen automatically: ${accountReason}`} data-testid="account-chosen-automatically">auto</span>}
+                    {accountReason && <span className="shrink-0 text-support text-faint" title={`Chosen automatically: ${accountReason}`} data-testid="account-chosen-automatically">auto</span>}
                   </span>
                 </>
               )}
@@ -166,7 +166,7 @@ export function SessionAgentControls({ selection, pipeline, disabled = false, fi
                     {unguarded && <TriangleAlert className="size-3 text-warning" aria-hidden />}
                     {m.label}
                   </span>
-                  <span className="text-xs text-faint">{m.hint}</span>
+                  <span className="text-support text-faint">{m.hint}</span>
                 </DropdownMenuRadioItem>
               );
             })}

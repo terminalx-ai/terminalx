@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { StyleSheet, Text, View } from "react-native";
 import { Check, X } from "lucide-react-native";
 import { Card } from "./primitives";
@@ -51,8 +52,8 @@ const styles = StyleSheet.create({
   tall: { minHeight: 56 },
   mark: { width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", marginTop: 1 },
   body: { flex: 1, minWidth: 0 },
-  name: { fontSize: 15, lineHeight: 20 },
+  name: { ...typography.body },
   strong: { fontWeight: "600" },
-  detail: { fontSize: 13, lineHeight: 18, marginTop: 2 },
-  duration: { fontSize: 12, lineHeight: 20, fontVariant: ["tabular-nums"] },
+  detail: { ...typography.support, marginTop: 2 },
+  duration: { ...typography.support, fontVariant: ["tabular-nums"] },
 });

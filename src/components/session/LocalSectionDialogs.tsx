@@ -47,9 +47,9 @@ function SectionDialog({ dialog }: { dialog: NonNullable<ReturnType<typeof useLo
         <DialogDescription>{kind === "delete" ? `Delete “${section?.name}”? Its sessions return to the main list. No sessions are deleted or archived.` : kind === "emoji" ? "Shown before the section’s name in the sidebar." : "Sessions from any of your projects, kept together in the sidebar."}</DialogDescription>
       </DialogHeader>
       <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
-        {(kind === "create" || kind === "rename") && <label className="block text-xs font-medium">Name<TextField autoFocus aria-label="Section name" onFocus={(event) => event.target.select()} value={name} maxLength={60} disabled={busy} onChange={(event) => setName(event.target.value)} className="mt-1.5 font-normal" /></label>}
-        {(kind === "create" || kind === "emoji") && <label className={cn("block text-xs font-medium", kind === "create" && "mt-4")}>Emoji<TextField autoFocus={kind === "emoji"} aria-label="Emoji (optional)" placeholder="None" value={emoji} maxLength={32} disabled={busy} onChange={(event) => setEmoji(event.target.value)} className="mt-1.5 font-normal" /></label>}
-        {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+        {(kind === "create" || kind === "rename") && <label className="block text-body font-medium">Name<TextField autoFocus aria-label="Section name" onFocus={(event) => event.target.select()} value={name} maxLength={60} disabled={busy} onChange={(event) => setName(event.target.value)} className="mt-1.5 font-normal" /></label>}
+        {(kind === "create" || kind === "emoji") && <label className={cn("block text-body font-medium", kind === "create" && "mt-4")}>Emoji<TextField autoFocus={kind === "emoji"} aria-label="Emoji (optional)" placeholder="None" value={emoji} maxLength={32} disabled={busy} onChange={(event) => setEmoji(event.target.value)} className="mt-1.5 font-normal" /></label>}
+        {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
         <DialogFooter><Button type="button" variant="ghost" disabled={busy} onClick={close}>Cancel</Button><Button type="submit" variant={kind === "delete" ? "danger" : "default"} disabled={busy || ((kind === "create" || kind === "rename") && !name.trim())}>{kind === "create" ? "Create" : kind === "delete" ? "Delete section" : "Save"}</Button></DialogFooter>
       </form>
     </DialogContent>

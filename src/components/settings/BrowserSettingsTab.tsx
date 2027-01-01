@@ -161,7 +161,7 @@ export function BrowserSettingsTab({
                     }
                   }}
                   placeholder="e.g. Work, Staging"
-                  className="tx-field h-8 min-w-40 flex-1 rounded-[10px] px-3 text-xs outline-none"
+                  className="tx-field h-8 min-w-40 flex-1 rounded-lg px-3 text-body outline-none"
                 />
                 <Button size="xs" disabled={!newProfileLabel.trim() || profileBusy} onClick={() => void handleCreateProfile()}>
                   Create
@@ -176,7 +176,7 @@ export function BrowserSettingsTab({
                 {profiles.map((profile) => (
                   <li
                     key={profile.id}
-                    className="flex min-w-0 items-center justify-between gap-2 py-1 text-xs"
+                    className="flex min-w-0 items-center justify-between gap-2 py-1 text-body"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       <span className="truncate font-medium text-foreground">{profile.label}</span>
@@ -198,19 +198,19 @@ export function BrowserSettingsTab({
                 ))}
               </ul>
             )}
-            {profileError && <p role="alert" className="text-xs text-destructive">{profileError}</p>}
+            {profileError && <p role="alert" className="text-body text-destructive">{profileError}</p>}
             </div>}
           </SettingsCardRow>
         </RegisteredSetting>
         <RegisteredSetting setting="general.browser"
           description={runtimeDescription}
           control={status?.browser && status.binary
-            ? <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><Check aria-hidden className="size-3.5" />Ready</span>
+            ? <span className="inline-flex items-center gap-1.5 text-support text-muted-foreground"><Check aria-hidden className="size-3.5" />Ready</span>
             : status?.binary && !status.browser
               ? <Button size="sm" variant="outline" busy={busy === "install"} disabled={busy === "check"} onClick={() => void install()}>Install Chromium</Button>
               : <Button size="sm" variant="outline" busy={busy === "check"} onClick={() => void refresh()}>Check again</Button>}
         />
-        {error && <p role="alert" className="px-4 py-2.5 text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="px-4 py-2.5 text-body text-destructive">{error}</p>}
       </SettingsCardGroup>
 
       {(onOpenProjectPreview || onOpenPortForwarding) && <SettingsCardGroup title="Pages your projects serve">

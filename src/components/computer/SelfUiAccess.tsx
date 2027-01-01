@@ -30,7 +30,7 @@ export function SelfUiAccess() {
     catch { setError(true); }
     finally { setBusy(false); }
   };
-  return <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-hairline px-4 py-1.5 text-xs">
+  return <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-hairline px-4 py-1.5 text-body">
     <StateWord tone="attention" live>An agent can use this app</StateWord>
     <span className="min-w-0 flex-1 basis-48 text-muted-foreground">{error ? `That didn’t work, and it can still use the app. Try again; it ends by itself at ${until}.` : `Only the controls you allowed, until ${until}.`}</span>
     <Button size="xs" variant="secondary" busy={busy} onClick={() => void stop()}>Stop access</Button>

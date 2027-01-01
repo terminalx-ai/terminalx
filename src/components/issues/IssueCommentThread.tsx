@@ -29,7 +29,7 @@ export function UserAvatar({ user, className }: { user?: IssueUser | null; class
     return <PrivacyImage src={user.avatarUrl} alt="" onError={() => setBroken(true)} className={cn("size-6 shrink-0 rounded-full bg-veil-raised object-cover", className)} />;
   }
   return (
-    <span aria-hidden className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-veil-strong text-2xs font-medium text-muted-foreground", className)}>
+    <span aria-hidden className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-veil-strong text-support font-medium text-muted-foreground", className)}>
       {name.slice(0, 1)}
     </span>
   );
@@ -91,7 +91,7 @@ export function IssueCommentItem({
     <li className="flex min-w-0 gap-2.5 py-2.5" aria-label={`Comment by ${author}`} data-comment-id={comment.id}>
       <UserAvatar user={comment.author} className="mt-0.5" />
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1.5 text-support text-muted-foreground">
           <span className="truncate font-medium text-foreground">{author}</span>
           <time dateTime={comment.createdAt} title={exactTime(comment.createdAt)} className="shrink-0">
             {relativeTime(comment.createdAt)}
@@ -148,11 +148,11 @@ export function IssueCommentItem({
             </Button>
           </MarkdownEditor>
         ) : comment.body.trim() ? (
-          <Markdown text={comment.body} className="mt-0.5 text-xs" webLinksOnly remoteImages={false} />
+          <Markdown text={comment.body} className="mt-0.5 text-body" webLinksOnly remoteImages={false} />
         ) : (
-          <div className="mt-0.5 text-xs text-faint">No text.</div>
+          <div className="mt-0.5 text-support text-faint">No text.</div>
         )}
-        {error && <div role="alert" className="mt-1.5 rounded-md bg-destructive/10 px-2 py-1.5 text-2xs text-destructive">{error}</div>}
+        {error && <div role="alert" className="mt-1.5 rounded-md bg-destructive/10 px-2 py-1.5 text-support text-destructive">{error}</div>}
       </div>
     </li>
   );
@@ -239,13 +239,13 @@ export function IssueCommentThread({
 
   return (
     <section aria-label="Comments" className="min-w-0">
-      <h3 className="flex items-center gap-1.5 text-2xs font-medium text-faint">
+      <h3 className="flex items-center gap-1.5 text-support font-medium text-faint">
         Comments
         {comments && total > 0 && <span className="font-normal normal-case tracking-normal">{total + omitted}</span>}
         {loading && comments && <ProcessingMark tone="current" label="Refreshing comments" className="size-3" />}
       </h3>
       {error && (
-        <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-destructive/10 px-3 py-2 text-body text-destructive">
           <span className="min-w-0 flex-1 basis-40">Couldn’t load the comments. {error}</span>
           <Button variant="ghost" size="xs" disabled={loading} onClick={reload}>
             Try again
@@ -253,13 +253,13 @@ export function IssueCommentThread({
         </div>
       )}
       {!comments ? (
-        loading && <div className="tx-late mt-2 flex items-center gap-1.5 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading comments…</div>
+        loading && <div className="tx-late mt-2 flex items-center gap-1.5 text-support text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading comments…</div>
       ) : total === 0 ? (
-        <div className="mt-2 text-sm text-faint">No comments yet.</div>
+        <div className="mt-2 text-body text-faint">No comments yet.</div>
       ) : (
         <>
           {omitted > 0 && (
-            <div className="mt-1.5 text-2xs text-faint">
+            <div className="mt-1.5 text-support text-faint">
               Showing the newest {total} comments. {omitted} older {omitted === 1 ? "one is" : "ones are"} only on the website; open the issue in your browser to read {omitted === 1 ? "it" : "them"}.
             </div>
           )}

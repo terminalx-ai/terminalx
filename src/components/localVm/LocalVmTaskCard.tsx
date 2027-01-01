@@ -151,7 +151,7 @@ export function LocalVmTaskCard({ task, destinationRoot, readOnly, manualControl
       {patchResult ? <div role="status" className="space-y-1"><p>{patchResult.detail}</p>{patchResult.conflicts.length ? <ul className="list-inside list-disc">{patchResult.conflicts.map((path) => <li key={path}>{path}</li>)}</ul> : null}</div> : null}
       <Dialog open={takeoverOpen} onOpenChange={setTakeoverOpen}><DialogContent>
         <DialogHeader><DialogTitle>Stop this task before manual desktop control?</DialogTitle><DialogDescription>Taking over holds the desktop and cancels this task before opening the interactive viewer. Queued tasks in this VM wait until you explicitly return control. Closing the viewer does not release the hold. Returning control does not resume the canceled task; submit a new selected task to continue it.</DialogDescription></DialogHeader>
-        <p className="break-all text-xs">{task.target.environmentId} / {task.target.generation} / {task.target.workspaceId} / {task.target.taskId}</p>
+        <p className="break-all text-body">{task.target.environmentId} / {task.target.generation} / {task.target.workspaceId} / {task.target.taskId}</p>
         <DialogFooter><Button variant="ghost" onClick={() => setTakeoverOpen(false)}>Keep task running</Button><Button variant="destructive" disabled={!!busy || readOnly} onClick={() => {
           setTakeoverOpen(false);
           void run("Stopping task before desktop takeover", async () => {
@@ -174,9 +174,9 @@ export function LocalVmTaskCard({ task, destinationRoot, readOnly, manualControl
       </DialogContent></Dialog>
       <Dialog open={!!patch} onOpenChange={(open) => { if (!open) { setPatch(null); setPatchError(null); } }}><DialogContent>
         <DialogHeader><DialogTitle>Import patch into {thisComputer}?</DialogTitle><DialogDescription>This explicitly changes files and the Git index in the destination below. The backend checks the patch against the destination and reports conflicts. Inspect the artifact first; a conflict requires manual resolution. Guest files are never opened as host paths.</DialogDescription></DialogHeader>
-        <p className="break-all text-xs">{patch?.name} · {task.target.environmentId} / {task.target.generation} / {task.target.workspaceId} / {task.target.taskId}</p>
-        <label className="block space-y-1 text-xs"><span>Destination project directory on {thisComputer}</span><input className={localVmFieldClass} value={patchRoot} disabled={!!busy} onChange={(event) => { setPatchRoot(event.target.value); setPatchError(null); }} /></label>
-        {patchError ? <p role="alert" className="text-xs text-destructive">{patchError}</p> : null}
+        <p className="break-all text-body">{patch?.name} · {task.target.environmentId} / {task.target.generation} / {task.target.workspaceId} / {task.target.taskId}</p>
+        <label className="block space-y-1 text-body"><span>Destination project directory on {thisComputer}</span><input className={localVmFieldClass} value={patchRoot} disabled={!!busy} onChange={(event) => { setPatchRoot(event.target.value); setPatchError(null); }} /></label>
+        {patchError ? <p role="alert" className="text-body text-destructive">{patchError}</p> : null}
         <DialogFooter><Button variant="ghost" onClick={() => { setPatch(null); setPatchError(null); }}>Cancel import</Button><Button disabled={!!busy || readOnly || !patchRoot.trim()} onClick={() => {
           const selected = patch;
           if (!selected) return;

@@ -228,6 +228,8 @@ describe("what says that sessions wait for you", () => {
   it("is the line above the list, and the dot on Overview's row", async () => {
     await boot(["one", "two", "three"].map((id) => ({ ...waiting(), id, tabs: waiting().tabs.map((tab) => ({ ...tab, id: `${id}-tab` })) })));
     act(() => store.selectSession(null));
+    const { DeskKeeper } = await import("@/lib/desk");
+    render(<DeskKeeper />);
     mount();
     expect(screen.getByRole("button", { name: /^Overview, .*needs? you/i }).querySelector(".bg-warning")).toBeTruthy();
     expect(screen.getByTestId("needs-you-line").textContent).toContain("3 things need you");
@@ -235,6 +237,8 @@ describe("what says that sessions wait for you", () => {
 
   it("is the line alone where the sidebar has no Overview", async () => {
     await boot([waiting()]);
+    const { DeskKeeper } = await import("@/lib/desk");
+    render(<DeskKeeper />);
     mount({ showOverview: false });
     expect(screen.queryByRole("button", { name: /^Overview/ })).toBeNull();
     expect(screen.getByTestId("needs-you-line").textContent).toContain("1 thing needs you");

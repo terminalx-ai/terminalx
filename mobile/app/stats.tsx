@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useMemo, useState } from "react";
 import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { Stack } from "expo-router";
@@ -752,7 +753,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  timeframeText: { fontSize: 13, fontWeight: "600" },
+  timeframeText: { ...typography.support, fontWeight: "600" },
   resourcePill: {
     minHeight: 36,
     paddingHorizontal: 11,
@@ -764,9 +765,9 @@ const styles = StyleSheet.create({
     gap: 6,
     maxWidth: "100%",
   },
-  resourcePillText: { fontSize: 12, fontWeight: "600" },
+  resourcePillText: { ...typography.support, fontWeight: "600" },
   errorCard: { padding: 14, gap: 8 },
-  errorTitle: { fontSize: 15, fontWeight: "600" },
+  errorTitle: { ...typography.body, fontWeight: "600" },
   loadingCard: {
     padding: 20,
     flexDirection: "row",
@@ -792,9 +793,9 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 6,
   },
-  metricLabel: { flexShrink: 1, fontSize: 12, fontWeight: "600" },
+  metricLabel: { flexShrink: 1, ...typography.support, fontWeight: "600" },
   metricValue: { fontSize: 20, fontWeight: "600", letterSpacing: -0.4 },
-  metricSub: { fontSize: 12 },
+  metricSub: { ...typography.support },
   heatmapCard: { padding: 14, gap: 12 },
   heatmapHeader: {
     flexDirection: "row",
@@ -802,12 +803,12 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 10,
   },
-  cardTitle: { fontSize: 15, fontWeight: "600" },
-  subcopy: { fontSize: 12, lineHeight: 17 },
+  cardTitle: { ...typography.body, fontWeight: "600" },
+  subcopy: { ...typography.support },
   streakPill: { flexDirection: "row",
     alignItems: "center",
     gap: 4 },
-  streakText: { fontSize: 12, fontWeight: "600" },
+  streakText: { ...typography.support, fontWeight: "600" },
   heatmapGrid: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -829,7 +830,7 @@ const styles = StyleSheet.create({
   },
   legendScale: { flexDirection: "row", alignItems: "center", gap: 4 },
   legendSwatch: { width: 10, height: 10, borderRadius: 2 },
-  legendLabel: { fontSize: 12 },
+  legendLabel: { ...typography.support },
   stackGap: { gap: 10 },
   quotaCard: { padding: 14, gap: 12 },
   quotaHeader: {
@@ -839,7 +840,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   pill: {  },
-  pillText: { fontSize: 12, fontWeight: "600" },
+  pillText: { ...typography.support, fontWeight: "600" },
   quotaWindow: { gap: 5 },
   quotaWindowTop: {
     flexDirection: "row",
@@ -847,8 +848,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  windowLabel: { fontSize: 13, fontWeight: "600", flex: 1 },
-  windowPct: { fontSize: 13, fontWeight: "600" },
+  windowLabel: { ...typography.body, fontWeight: "600", flex: 1 },
+  windowPct: { ...typography.body, fontWeight: "600" },
   progressTrack: { height: 7, borderRadius: 999, overflow: "hidden" },
   progressFill: { height: "100%", borderRadius: 999 },
   quotaWindowFoot: {
@@ -859,7 +860,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   resetRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  footText: { fontSize: 12 },
+  footText: { ...typography.support },
   providerRow: { padding: 14, gap: 8 },
   providerTop: {
     flexDirection: "row",

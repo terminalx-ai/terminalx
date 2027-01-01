@@ -48,19 +48,19 @@ function Tries({ piece }: { piece: RunPiece }) {
       {tries.map((attempt, index) => {
         const result = tryResult(attempt);
         return (
-          <li key={index} className="flex gap-3 text-sm" data-try={index + 1} data-try-outcome={attempt.outcome ?? (attempt.worker ? "running" : "waiting")}>
-            <span className="w-3 shrink-0 text-xs leading-5 text-faint tabular-nums">{index + 1}</span>
+          <li key={index} className="flex gap-3 text-body" data-try={index + 1} data-try-outcome={attempt.outcome ?? (attempt.worker ? "running" : "waiting")}>
+            <span className="w-3 shrink-0 text-support leading-5 text-faint tabular-nums">{index + 1}</span>
             <div className="min-w-0 flex-1">
               <div className={cn("line-clamp-3 break-words", result.tone)} title={result.text || undefined}>
                 {result.label}{result.text ? <>: <Prose text={result.text} /></> : ""}
               </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-support text-muted-foreground">
                 <span>{TRY_STEP_LABEL[attempt.step]}</span>
                 <span className="text-foreground"><ModelName piece={{ agent: piece.agent, model: attempt.model, effort: attempt.effort, tier: attempt.tier }} /></span>
                 {costText(attempt.costUsd, attempt.costUnpricedModels) && <span className="tabular-nums" title={attempt.costUnpricedModels?.length ? `Without ${attempt.costUnpricedModels.join(", ")}: no price is known for it` : "At API prices"}>{costText(attempt.costUsd, attempt.costUnpricedModels)}</span>}
                 {attempt.worker && <Button variant="link" size="xs" className="h-auto px-0" onClick={() => selectSession(attempt.worker!.sessionId)}>Open session</Button>}
               </div>
-              {result.output.length > 0 && <pre className="tx-notice mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg px-3 py-2 font-mono text-xs text-muted-foreground scrollbar-thin">{result.output.join("\n")}</pre>}
+              {result.output.length > 0 && <pre className="tx-notice mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg px-3 py-2 font-mono text-code text-muted-foreground scrollbar-thin">{result.output.join("\n")}</pre>}
             </div>
           </li>
         );
@@ -77,25 +77,25 @@ function ReviewCard({ agent, review, check }: { agent: string; review: RunReview
     <div data-testid="piece-review" data-review={check.outcome ?? "open"} className="flex min-w-0 items-start gap-2">
       <ScanSearch aria-hidden className="mt-0.5 size-3.5 shrink-0 text-faint" />
       <div className="min-w-0 flex-1">
-        <div className="text-xs text-muted-foreground">
+        <div className="text-support text-muted-foreground">
           {review.voters > 1 && <p>{review.threshold} of {review.voters} reviewers must pass it.</p>}
           {review.reasons.map((reason) => <p key={reason}>{reason}</p>)}
         </div>
         <ul className="mt-1.5 flex flex-col gap-2">
           {review.verifiers.map((verifier, index) => (
-            <li key={index} className="text-sm" data-verdict={verifier.verdict ?? (verifier.problem ? "none" : verifier.waiting ? "waiting" : "open")}>
+            <li key={index} className="text-body" data-verdict={verifier.verdict ?? (verifier.problem ? "none" : verifier.waiting ? "waiting" : "open")}>
               <div className="flex flex-wrap items-center gap-x-2">
                 <span className={cn(verifier.verdict === "fail" ? "text-destructive" : verifier.problem || verifier.waiting ? "text-warning" : "text-foreground")}>{said(verifier)}</span>
-                <span className="text-xs"><ModelName piece={{ agent, model: verifier.model, effort: verifier.effort }} /></span>
-                {tokens && index === 0 && <span className="text-xs text-muted-foreground" title="What the reviewers used, apart from the agent">{tokens}</span>}
+                <span className="text-body"><ModelName piece={{ agent, model: verifier.model, effort: verifier.effort }} /></span>
+                {tokens && index === 0 && <span className="text-support text-muted-foreground" title="What the reviewers used, apart from the agent">{tokens}</span>}
                 {verifier.session && <Button variant="link" size="xs" className="h-auto px-0" onClick={() => {
                   selectSession(verifier.session!.sessionId);
                   if (verifier.session!.tabId) void setActiveTab(verifier.session!.sessionId, verifier.session!.tabId).catch(console.error);
                 }}>Open conversation</Button>}
               </div>
-              {(verifier.evidence?.length ?? 0) > 0 && <ul className="mt-1 list-disc break-words ps-4 text-xs text-muted-foreground">{verifier.evidence!.map((line) => <li key={line}>{line}</li>)}</ul>}
-              {verifier.waiting && <p className="mt-1 text-xs text-warning">{verifier.waiting}</p>}
-              {verifier.problem && <p className="mt-1 text-xs text-muted-foreground">{verifier.problem}</p>}
+              {(verifier.evidence?.length ?? 0) > 0 && <ul className="mt-1 list-disc break-words ps-4 text-support text-muted-foreground">{verifier.evidence!.map((line) => <li key={line}>{line}</li>)}</ul>}
+              {verifier.waiting && <p className="mt-1 text-body text-warning">{verifier.waiting}</p>}
+              {verifier.problem && <p className="mt-1 text-support text-muted-foreground">{verifier.problem}</p>}
             </li>
           ))}
         </ul>
@@ -135,7 +135,7 @@ function Checks({ piece }: { piece: RunPiece }) {
   const next = !failed && !check.outcome ? GATE_ORDER.find((gate) => !check.gates.some((ran) => ran.gate === gate) && (gate !== "review" || !!check.review)) : undefined;
   return (
     <div data-testid="piece-checks" data-check-outcome={check.outcome ?? "open"} className="flex flex-col gap-4">
-      <ol aria-label="Checks" className="flex flex-col gap-1.5 text-sm">
+      <ol aria-label="Checks" className="flex flex-col gap-1.5 text-body">
         {GATE_ORDER.map((gate) => {
           const ran = check.gates.find((result) => result.gate === gate);
           const state = ran ? (ran.passed ? "passed" : "failed") : gate === next || (gate === "review" && check.review && !check.outcome) ? "running" : failed ? "skipped" : check.outcome ? "notNeeded" : "waiting";
@@ -149,17 +149,17 @@ function Checks({ piece }: { piece: RunPiece }) {
                 ? <StatusPinwheel state="working" decorative className="size-3.5 shrink-0" />
                 : <Icon aria-hidden className={cn("size-3.5 shrink-0", state === "passed" ? "text-success" : state === "failed" ? "text-destructive" : "text-faint")} />}
               <span className={state === "passed" || state === "failed" ? "text-foreground" : "text-muted-foreground"}>{state === "failed" ? GATE_FAILED_LABEL[gate] : GATE_LABEL[gate]}</span>
-              {words ? <span className="text-xs text-muted-foreground">{words}</span> : <span className="sr-only">: {state}</span>}
+              {words ? <span className="text-support text-muted-foreground">{words}</span> : <span className="sr-only">: {state}</span>}
             </li>
           );
         })}
       </ol>
       {failed && !failed.commands?.length && failed.gate !== "review" && (
-        <p className="whitespace-pre-wrap break-words text-xs text-destructive" data-testid="gate-failure">{failed.detail}</p>
+        <p className="whitespace-pre-wrap break-words text-body text-destructive" data-testid="gate-failure">{failed.detail}</p>
       )}
       {commands.map(({ command, passedOver }, index) => <CommandCard key={index} command={command} passedOver={passedOver} />)}
       {check.review && <ReviewCard agent={piece.agent} review={check.review} check={check} />}
-      {check.outcome === "inconclusive" && <p className="text-xs text-warning">{check.failure}</p>}
+      {check.outcome === "inconclusive" && <p className="text-body text-warning">{check.failure}</p>}
     </div>
   );
 }
@@ -173,7 +173,7 @@ function reported(piece: RunPiece): PieceTry | undefined {
 function OpenEnds({ attempt }: { attempt: PieceTry }) {
   const report = attempt.report;
   const parts = ([["Not done", report?.notDone], ["Not sure about", report?.uncertain], ["Could not read", report?.couldNotRead]] as const).filter(([, lines]) => lines?.length);
-  if (!parts.length) return <p className="text-sm text-muted-foreground" data-testid="piece-open-ends">It says it finished everything and is unsure of nothing.</p>;
+  if (!parts.length) return <p className="text-body text-muted-foreground" data-testid="piece-open-ends">It says it finished everything and is unsure of nothing.</p>;
   return (
     <div data-testid="piece-open-ends" className="flex flex-col gap-4">
       {parts.map(([title, lines]) => <Part key={title} title={title}><ul className="flex flex-col gap-1">{lines!.map((line, index) => <li key={index} className="break-words"><Prose text={line} /></li>)}</ul></Part>)}
@@ -185,10 +185,10 @@ function OpenEnds({ attempt }: { attempt: PieceTry }) {
 function ChangedFiles({ attempt }: { attempt: PieceTry }) {
   const facts = attempt.verification?.facts;
   const changes = facts?.changes?.length ? facts.changes : (facts?.files.length ? facts.files : attempt.report?.changed?.files ?? []).map((path) => ({ path, added: undefined, removed: undefined }));
-  if (!changes.length) return <p className="text-sm text-muted-foreground">It changed no files.</p>;
+  if (!changes.length) return <p className="text-body text-muted-foreground">It changed no files.</p>;
   return (
     <Part title={`Changed ${changes.length} ${changes.length === 1 ? "file" : "files"}`}>
-      <ul className="flex flex-col gap-1 font-mono text-xs" data-testid="piece-changed">
+      <ul className="flex flex-col gap-1 font-mono text-code" data-testid="piece-changed">
         {changes.map((change) => (
           <li key={change.path} className="flex min-w-0 items-baseline gap-2">
             <span className="min-w-0 flex-1 break-words"><Unbroken text={change.path} /></span>
@@ -222,12 +222,12 @@ function Brief({ run, piece }: { run: Run; piece: RunPiece }) {
           {piece.doneChecks.map((check, index) => (
             <li key={index} className="flex items-start gap-2">
               {check.type === "command"
-                ? <><Terminal aria-label="Command" className="mt-1 size-3.5 shrink-0 text-faint" /><code className="min-w-0 break-words font-mono text-xs leading-5"><Unbroken text={check.run} /></code></>
+                ? <><Terminal aria-label="Command" className="mt-1 size-3.5 shrink-0 text-faint" /><code className="min-w-0 break-words font-mono text-code leading-5"><Unbroken text={check.run} /></code></>
                 : <><ScanSearch aria-label={check.type === "vote" ? "Vote" : "Review"} className="mt-1 size-3.5 shrink-0 text-faint" /><span className="min-w-0"><Prose text={check.text} />{check.type === "vote" && check.threshold && check.voters ? <span className="text-muted-foreground">, say {check.threshold} of {check.voters} reviewers</span> : null}</span></>}
             </li>
           ))}
         </ul>
-        {piece.reviewOnly && <p className="mt-1.5 text-xs text-muted-foreground">No command can prove it, so a reviewer reads it. {piece.reviewOnlyReason}</p>}
+        {piece.reviewOnly && <p className="mt-1.5 text-support text-muted-foreground">No command can prove it, so a reviewer reads it. {piece.reviewOnlyReason}</p>}
       </Part>
       <Part title="Permissions">
         {modeLabel(mode)}
@@ -240,7 +240,7 @@ function Brief({ run, piece }: { run: Run; piece: RunPiece }) {
 }
 
 function Paths({ paths }: { paths: string[] }) {
-  return <ul className="flex flex-col gap-1 font-mono text-xs">{paths.map((path) => <li key={path} className="min-w-0 break-words"><Unbroken text={path} /></li>)}</ul>;
+  return <ul className="flex flex-col gap-1 font-mono text-code">{paths.map((path) => <li key={path} className="min-w-0 break-words"><Unbroken text={path} /></li>)}</ul>;
 }
 
 /** What its agents used: the output tokens of every try, as `41k tokens written`. */
@@ -272,7 +272,7 @@ function StuckActions({ run, piece, busy, act }: { run: Run; piece: RunPiece; bu
       {open === "note" && (
         <form className="tx-unfold flex flex-col gap-2" aria-label="Note to the agent" onSubmit={(event) => { event.preventDefault(); void done("note", () => orchestration.note(run.id, piece.id, text)); }}>
           <textarea autoFocus rows={3} aria-label="Note" placeholder="What should it know, or do differently?" className={cn(fieldClass, "resize-y")} value={text} onChange={(event) => setText(event.target.value)} />
-          <p className="text-xs text-muted-foreground">Goes to the agent that tried last. Its next result is checked again.</p>
+          <p className="text-support text-muted-foreground">Goes to the agent that tried last. Its next result is checked again.</p>
           <span className="flex items-center justify-end gap-2">
             <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>Cancel</Button>
             <Button type="submit" size="sm" variant="accent" busy={busy} disabled={!text.trim()}>Send note</Button>
@@ -281,10 +281,10 @@ function StuckActions({ run, piece, busy, act }: { run: Run; piece: RunPiece; bu
       )}
       {open === "widen" && (
         <form className="tx-unfold flex flex-col gap-2" aria-label="Allow more files" onSubmit={(event) => { event.preventDefault(); void done("widen", () => orchestration.widen(run.id, piece.id, split(files))); }}>
-          <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">Files it may change as well, one on each line
-            <textarea autoFocus rows={3} className={cn(fieldClass, "resize-y font-mono text-xs")} value={files} placeholder="src/store/projects.rs" onChange={(event) => setFiles(event.target.value)} />
+          <label className="flex flex-col gap-1.5 text-body text-muted-foreground">Files it may change as well, one on each line
+            <textarea autoFocus rows={3} className={cn(fieldClass, "resize-y font-mono text-code")} value={files} placeholder="src/store/projects.rs" onChange={(event) => setFiles(event.target.value)} />
           </label>
-          <p className="text-xs text-muted-foreground">A new agent tries again on {piece.model ? modelLabel(piece.agent, piece.model) : "the same model"}, told what went before.</p>
+          <p className="text-support text-muted-foreground">A new agent tries again on {piece.model ? modelLabel(piece.agent, piece.model) : "the same model"}, told what went before.</p>
           <span className="flex items-center justify-end gap-2">
             <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>Cancel</Button>
             <Button type="submit" size="sm" variant="accent" busy={busy} disabled={!split(files).length}>Allow and retry</Button>
@@ -292,7 +292,7 @@ function StuckActions({ run, piece, busy, act }: { run: Run; piece: RunPiece; bu
         </form>
       )}
       {open === "skip" && (
-        <div role="group" aria-label="Skip piece" className="tx-unfold flex flex-wrap items-center gap-2 text-sm">
+        <div role="group" aria-label="Skip piece" className="tx-unfold flex flex-wrap items-center gap-2 text-body">
           <span className="min-w-0 flex-1 basis-48 text-foreground">
             {along.length ? `Skip piece ${numbers[piece.id]}, and piece ${numberList(along.map((other) => numbers[other.id]))} with it, which ${along.length === 1 ? "depends" : "depend"} on it? ` : `Skip piece ${numbers[piece.id]}? `}
             The run goes on without {along.length ? "them" : "it"}.
@@ -346,7 +346,7 @@ function LeadActions({ run, piece, number, busy, act, onShowChat }: { run: Run; 
   });
   if (widens) {
     return (
-      <div role="group" aria-label="Confirm more files" className="tx-unfold flex w-full flex-col gap-2 text-sm" data-testid="finish-widens">
+      <div role="group" aria-label="Confirm more files" className="tx-unfold flex w-full flex-col gap-2 text-body" data-testid="finish-widens">
         <p>The main agent also changed {widens.length === 1 ? "a file" : "files"} outside piece {number}. Finishing adds {widens.length === 1 ? "it" : "them"} to the piece:</p>
         <Paths paths={widens} />
         <span className="flex items-center justify-end gap-2">
@@ -358,7 +358,7 @@ function LeadActions({ run, piece, number, busy, act, onShowChat }: { run: Run; 
   }
   return (
     <div className="flex w-full flex-col gap-2.5">
-      {held && <p className="text-xs text-muted-foreground" data-testid="piece-held-to-owns">If the main agent changed files outside this piece, you are shown them before it is finished.</p>}
+      {held && <p className="text-support text-muted-foreground" data-testid="piece-held-to-owns">If the main agent changed files outside this piece, you are shown them before it is finished.</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="accent" busy={busy} title="Runs this piece's commands on what the main agent committed. The piece is done when they pass." onClick={check}>Check and finish</Button>
         <Button size="sm" variant="secondary" onClick={onShowChat}>Open main chat</Button>
@@ -376,8 +376,8 @@ function ConflictExcerpt({ path, line, excerpt }: { path: string; line?: number;
   let side: "ours" | "theirs" | null = null;
   return (
     <div className="tx-notice mt-3 overflow-hidden rounded-lg" data-testid="conflict-excerpt">
-      <div className="px-3 pt-2 font-mono text-xs text-muted-foreground">{path.split("/").pop()}{line != null ? `, line ${line}` : ""}</div>
-      <pre className="max-h-64 overflow-auto py-2 font-mono text-xs leading-5 scrollbar-thin">
+      <div className="px-3 pt-2 font-mono text-code text-muted-foreground">{path.split("/").pop()}{line != null ? `, line ${line}` : ""}</div>
+      <pre className="max-h-64 overflow-auto py-2 font-mono text-code leading-5 scrollbar-thin">
         {excerpt.split("\n").map((text, index) => {
           const mark = /^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/.exec(text)?.[1];
           if (mark === "<<<<<<<") side = "ours";
@@ -402,10 +402,10 @@ function MergePanel({ run, piece }: { run: Run; piece: RunPiece }) {
     <div data-testid="merge-panel" data-merge-state={merge.state} className="flex flex-col gap-5">
       {merge.state === "conflict" && <>
         <div>
-          <p className="text-sm">It changes the same lines as {others.length ? `piece ${numberList(others)}, which ${others.length === 1 ? "is" : "are"} already merged` : "this session's branch"}. Nothing was merged.</p>
+          <p className="text-body">It changes the same lines as {others.length ? `piece ${numberList(others)}, which ${others.length === 1 ? "is" : "are"} already merged` : "this session's branch"}. Nothing was merged.</p>
           <ul className="mt-3 flex flex-col gap-1" aria-label="Conflicting files">
             {files.map((file) => (
-              <li key={file.path} className="flex items-baseline gap-2 text-xs">
+              <li key={file.path} className="flex items-baseline gap-2 text-body">
                 <span className="min-w-0 flex-1 break-words font-mono"><Unbroken text={file.path} /></span>
                 <span className="shrink-0 text-muted-foreground">{file.hunks ? `${file.hunks} ${file.hunks === 1 ? "place" : "places"}` : "whole file"}</span>
               </li>
@@ -413,19 +413,19 @@ function MergePanel({ run, piece }: { run: Run; piece: RunPiece }) {
           </ul>
           {shown?.excerpt && <ConflictExcerpt path={shown.path} line={shown.line} excerpt={shown.excerpt} />}
         </div>
-        {reasons.length > 0 && <Section title="Why it happened" fold><ul className="flex flex-col gap-1 text-sm text-muted-foreground">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul></Section>}
+        {reasons.length > 0 && <Section title="Why it happened" fold><ul className="flex flex-col gap-1 text-body text-muted-foreground">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul></Section>}
       </>}
       {merge.state === "integrationFailed" && (
         <div>
-          <p className="mb-3 text-sm">The check failed with this piece in. {merge.byHand ? "The main agent merged it, and that was not undone." : "The merge was undone, so your branch is as it was."}</p>
+          <p className="mb-3 text-body">The check failed with this piece in. {merge.byHand ? "The main agent merged it, and that was not undone." : "The merge was undone, so your branch is as it was."}</p>
           {merge.check && <CommandCard command={merge.check} />}
-          {merge.note && <p className="mt-2 text-sm text-warning">{merge.note}</p>}
+          {merge.note && <p className="mt-2 text-body text-warning">{merge.note}</p>}
         </div>
       )}
-      {merge.state === "failed" && <p className="text-sm text-destructive">{merge.note}</p>}
+      {merge.state === "failed" && <p className="text-body text-destructive">{merge.note}</p>}
       {merge.state !== "failed" && (
         <Section title="What each choice does" fold>
-          <dl className="flex flex-col gap-2 text-sm text-muted-foreground">
+          <dl className="flex flex-col gap-2 text-body text-muted-foreground">
             <div><dt className="inline text-foreground">Send back to fix: </dt><dd className="inline">its agent brings the piece up to date with {run.merge?.into || "this session's branch"}, fixes it, and the result is checked again.</dd></div>
             {merge.state === "conflict" && <div><dt className="inline text-foreground">Give to main agent: </dt><dd className="inline">it gets both sides and the goals of the pieces, and merges them here.</dd></div>}
             <div><dt className="inline text-foreground">Skip: </dt><dd className="inline">the merge goes on without this piece. Pieces that depend on it wait.</dd></div>
@@ -497,14 +497,14 @@ export function PieceDetail({ run, piece, number, editable, column, slot, busy, 
     </> : null;
 
   const body = <>
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-support text-muted-foreground">
       {!editable && (unmerged ? <MergeStateWord state={unmerged.state} /> : <PieceStateWord state={shownPieceState(run, piece)} toLead={!!piece.toLead} />)}
       {!editable && (workerTries > 1 || stuck) && <span data-testid="piece-tries-used">{workerTries} of {maxTries} tries used</span>}
       <span className="text-foreground"><ModelName piece={piece} /></span>
       {editable && <span>{afterText(run, piece) ?? "Can start at once"}</span>}
       {spent && <span className="tabular-nums" data-testid="piece-detail-cost" title="At API prices, from what its agents used">{spent}</span>}
     </div>
-    {piece.modelNote && <p role="note" className="text-xs text-warning">{piece.modelNote}</p>}
+    {piece.modelNote && <p role="note" className="text-body text-warning">{piece.modelNote}</p>}
     {unmerged && <MergePanel run={run} piece={piece} />}
     {stuck && (
       <div className="flex flex-col gap-4" data-testid="piece-stuck">
@@ -513,11 +513,11 @@ export function PieceDetail({ run, piece, number, editable, column, slot, busy, 
         {/* One such file is named in the cause above; more of them are listed. */}
         {(piece.outside?.length ?? 0) > 1 && (
           <Part title="Files it may not change" data-testid="piece-outside">
-            <ul className="flex flex-col gap-1 text-xs">{piece.outside!.map((file) => <li key={file.path} className="break-words"><span className="font-mono"><Unbroken text={file.path} /></span>{file.owner && <span className="text-muted-foreground">, belongs to piece {pieceNumbers(run)[file.owner] ?? file.owner}</span>}</li>)}</ul>
+            <ul className="flex flex-col gap-1 text-body">{piece.outside!.map((file) => <li key={file.path} className="break-words"><span className="font-mono"><Unbroken text={file.path} /></span>{file.owner && <span className="text-muted-foreground">, belongs to piece {pieceNumbers(run)[file.owner] ?? file.owner}</span>}</li>)}</ul>
           </Part>
         )}
         {piece.toLead && (
-          <p className="text-sm text-muted-foreground" data-testid="piece-to-lead">
+          <p className="text-body text-muted-foreground" data-testid="piece-to-lead">
             It goes to the main agent by itself{piece.toLead.for === "review" ? ", to review the change" : ", to finish"}: <Prose text={piece.toLead.stuck} />. {piece.toLead.waits ?? "That happens the next time the run is read."} You can still decide otherwise.
           </p>
         )}
@@ -539,15 +539,15 @@ export function PieceDetail({ run, piece, number, editable, column, slot, busy, 
       <div className="flex flex-col gap-3">
         {checked && <Section key={`checks-${stuck || checked.check.gates.some((gate) => !gate.passed)}-${!!checked.check.outcome}`} title={checked.current ? "Checks" : `Checks of try ${checked.at + 1}`} note={checksNote(checked.check)} fold defaultOpen={stuck || !checked.check.outcome || checked.check.gates.some((gate) => !gate.passed)}><Checks piece={piece} /></Section>}
         {tries.length > 1 && <Section title="Tries" count={tries.length} fold><Tries piece={piece} /></Section>}
-        {(last?.report?.evidence?.length ?? 0) > 0 && <Section title="What its agent ran" fold><ul className="flex flex-col gap-1.5 text-sm">{last!.report!.evidence!.map((line, index) => <li key={index} className="break-words"><EvidenceLine line={line} /></li>)}</ul></Section>}
+        {(last?.report?.evidence?.length ?? 0) > 0 && <Section title="What its agent ran" fold><ul className="flex flex-col gap-1.5 text-body">{last!.report!.evidence!.map((line, index) => <li key={index} className="break-words"><EvidenceLine line={line} /></li>)}</ul></Section>}
         {(stuck || unmerged) && last && <Section title="What it changed" fold><div className="flex flex-col gap-4"><ChangedFiles attempt={last} /><OpenEnds attempt={last} /></div></Section>}
         <Section title="What it was asked to do" fold><Brief run={run} piece={piece} /></Section>
         {(where || commit) && (
           <Section title="Branch" fold note={where}>
-            <Facts className="text-xs" facts={[
-              where ? { label: "Branch", value: <code className="font-mono text-xs"><Unbroken text={where} /></code> } : null,
-              commit ? { label: "Commit", value: <code className="font-mono text-xs">{commit}</code> } : null,
-              merge?.state === "merged" && merge.after ? { label: "Merged as", value: <code className="font-mono text-xs">{shortCommit(merge.after)}</code> } : null,
+            <Facts className="text-body" facts={[
+              where ? { label: "Branch", value: <code className="font-mono text-code"><Unbroken text={where} /></code> } : null,
+              commit ? { label: "Commit", value: <code className="font-mono text-code">{commit}</code> } : null,
+              merge?.state === "merged" && merge.after ? { label: "Merged as", value: <code className="font-mono text-code">{shortCommit(merge.after)}</code> } : null,
             ]} />
           </Section>
         )}
@@ -563,8 +563,8 @@ export function PieceDetail({ run, piece, number, editable, column, slot, busy, 
     >
       {inColumn && (
         <header data-tauri-drag-region className="flex h-(--titlebar-h) shrink-0 items-center gap-2.5 px-5">
-          <span className="shrink-0 text-xs text-faint tabular-nums">{number}</span>
-          <h2 className="min-w-0 truncate text-sm font-medium" title={piece.title}>{piece.title}</h2>
+          <span className="shrink-0 text-support text-faint tabular-nums">{number}</span>
+          <h2 className="min-w-0 truncate text-body font-medium" title={piece.title}>{piece.title}</h2>
           <Button variant="ghost" size="icon-sm" className="ms-auto -me-1.5" aria-label="Close piece" onClick={onClose}><X /></Button>
           <WindowControls />
         </header>
@@ -603,10 +603,10 @@ function BriefForm({ run, piece, draft, onChange, busy, inColumn, onCancel, onSa
   const [more, setMore] = useState(!!(draft.known || draft.readFirst || draft.limits || draft.outOfScope || draft.why));
   const set = <K extends keyof typeof draft>(key: K, value: (typeof draft)[K]) => onChange({ ...draft, [key]: value });
   const text = (key: "title" | "goal" | "why" | "scope" | "outOfScope" | "known" | "readFirst" | "limits" | "owns" | "commands" | "reviews" | "reviewOnlyReason", label: string, hint?: string, rows = 2, mono = false) => (
-    <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">{label}
+    <label className="flex flex-col gap-1.5 text-body font-medium text-foreground">{label}
       {rows === 1
         ? <input className={cn(fieldClass, "h-8 py-0 font-normal")} value={draft[key]} onChange={(event) => set(key, event.target.value)} />
-        : <textarea rows={rows} className={cn(fieldClass, "resize-y font-normal", mono && "font-mono text-xs")} value={draft[key]} onChange={(event) => set(key, event.target.value)} />}
+        : <textarea rows={rows} className={cn(fieldClass, "resize-y font-normal", mono && "font-mono text-code")} value={draft[key]} onChange={(event) => set(key, event.target.value)} />}
       {hint && <span className="font-normal text-muted-foreground">{hint}</span>}
     </label>
   );
@@ -633,7 +633,7 @@ function BriefForm({ run, piece, draft, onChange, busy, inColumn, onCancel, onSa
         {draft.reviewOnly && text("reviewOnlyReason", "Why no command can", "A piece needs a command or this reason.", 1)}
         {others.length > 0 && (
           <fieldset className="flex flex-col gap-2">
-            <legend className="mb-1.5 text-xs font-medium">Starts after</legend>
+            <legend className="mb-1.5 text-body font-medium">Starts after</legend>
             {others.map((other) => {
               // A piece that already waits for this one can't be waited for.
               const loops = waitsOn(run, other.id, piece.id);
@@ -646,7 +646,7 @@ function BriefForm({ run, piece, draft, onChange, busy, inColumn, onCancel, onSa
             })}
           </fieldset>
         )}
-        <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">Permissions
+        <label className="flex flex-col gap-1.5 text-body font-medium text-foreground">Permissions
           <select className={cn(fieldClass, "h-8 py-0 font-normal")} value={draft.permissionMode} onChange={(event) => set("permissionMode", event.target.value)}>
             <option value="">Same as this repository ({modeLabel(run.workerMode)})</option>
             {PERMISSION_MODES.map((mode) => <option key={mode.id} value={mode.id}>{mode.label}</option>)}

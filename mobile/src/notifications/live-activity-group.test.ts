@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TxLiveActivitiesNativeModule } from "../../modules/tx-live-activities";
 import { buildLiveActivityPayload, createLiveActivitiesController, type LiveActivitySessionInput } from "./live-activities";
+import { buildDesk, NO_EXTRAS } from "../data/desk";
+import type { SessionSummary } from "../data/host-api";
 import { groupLiveActivities, STALE_AFTER_MS, type GroupPayload } from "./live-activity-group";
 import { defaultSettings, type LockScreenShow } from "./model";
 
@@ -152,5 +154,36 @@ describe("one live activity for every session", () => {
   it("never names a computer in what stays fixed on the Lock Screen", async () => {
     await group.startActivity(make("a", "working"));
     expect(native.started[0].hostName).toBe("TerminalX");
+  });
+});
+
+describe("the island and the desk", () => {
+  type Tab = SessionSummary["tabs"][number];
+  const session = (id: string, status: Tab["status"], activity?: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
+    id, title: `Work on ${id}`, project: "storefront", worktree: id, modified: new Date().toISOString(), tabs: [{ id: `${id}-t`, harness: "claude", status }],
+    rowStatus: { started: true, tabs: [{ status, ...(activity ? { activity: activity as "needs_answer" } : {}) }] }, ...over,
+  });
+
+  it("count the same sessions as waiting and as working", async () => {
+    const sessions = [
+      session("allow", "waiting", "needs_permission"), session("plan", "waiting", "review_plan"), session("ask", "waiting", "needs_answer"),
+      session("dead", "waiting", "setup_failed"),
+      session("stuck", "completed", undefined, { pipeline: { state: "needsYou", reason: { kind: "reviewLimit" }, note: "The review asked for changes three times." } }),
+      session("merge", "completed", undefined, { pipeline: { state: "readyToMerge", pr: { number: 4, url: "" } } }),
+      session("busy", "in_progress"), session("run", "completed", undefined, { pipeline: { state: "building" } as SessionSummary["pipeline"] }),
+      session("old", "waiting", "needs_answer", { archived: true }), session("quiet", "idle"),
+    ];
+    const controller = createLiveActivitiesController({ nativeModule: group });
+    const settings = { ...defaultSettings(), allow: true, sessions: "all" as const, lockScreen: { show: "everything" as const, sound: true } };
+    await controller.syncSessions({ hostId: "h", hostName: "Studio", sessions, heardAtMs: Date.now(), settings });
+    const desk = buildDesk({ hosts: [{ id: "h", name: "Studio", state: "read", sessions, extras: NO_EXTRAS }], now: Date.now() });
+    expect(desk.things).toHaveLength(5);
+    expect(last()).toMatchObject({ waiting: desk.things.length, working: desk.working });
+    controller.resetForTests();
+  });
+
+  it("offers no answer for a session that only stopped, and says why it did", () => {
+    expect(make("a", "needs_look")).toMatchObject({ status: "waiting_for_input", allowInlineActions: false, shortChip: "Needs you", title: "Work on a · Needs you" });
+    expect(make("a", "needs_look", "nothing")).toMatchObject({ title: "An agent needs attention", shortChip: "Active" });
   });
 });

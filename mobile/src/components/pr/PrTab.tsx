@@ -6,6 +6,7 @@
  * (`PrChecksList`), Graphite/GitHub Stack Card, Viewer read-only cue, and
  * launches `CheckLogModal`, `PrThreadsSheet`, `CreatePrSheet`, and `MergePrSheet`.
  */
+import { typography } from "@mobile/ui/typography";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";
 import {
@@ -538,7 +539,7 @@ const styles = StyleSheet.create({
   scroll: { flex: 1 },
   content: { padding: 14, gap: 12, paddingBottom: 32 },
   errorBanner: { padding: 11, borderRadius: 12, borderWidth: 1 },
-  errorText: { fontSize: 13, fontWeight: "500" },
+  errorText: { ...typography.dense, fontWeight: "500" },
   card: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -546,7 +547,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   stateBox: { padding: 24, alignItems: "center" },
-  mutedText: { fontSize: 13, lineHeight: 18 },
+  mutedText: { ...typography.support },
   prTopRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -558,9 +559,9 @@ const styles = StyleSheet.create({
   statePill: { flexDirection: "row",
     alignItems: "center",
     gap: 4 },
-  statePillText: { fontSize: 12, fontWeight: "600" },
+  statePillText: { ...typography.support, fontWeight: "600" },
   forgePill: {  },
-  forgePillText: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "600" },
+  forgePillText: { ...typography.code, fontFamily: MONO_FONT, fontWeight: "600" },
   diffCounts: { flexDirection: "row", alignItems: "center", gap: 4 },
   statPill: {
     fontSize: 12,
@@ -583,18 +584,18 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  branchFlowText: { fontSize: 12, fontFamily: MONO_FONT, flex: 1 },
-  authorText: { fontSize: 12 },
-  prBody: { fontSize: 13, lineHeight: 18 },
+  branchFlowText: { ...typography.code, fontFamily: MONO_FONT, flex: 1 },
+  authorText: { ...typography.support },
+  prBody: { ...typography.dense },
   reviewersWrap: { gap: 6 },
-  eyebrow: { fontSize: 12, fontWeight: "600" },
+  eyebrow: { ...typography.support, fontWeight: "600" },
   reviewerPills: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   reviewerPill: { flexDirection: "row",
     alignItems: "center",
     gap: 5 },
-  reviewerName: { fontSize: 12, fontWeight: "600" },
-  reviewerState: { fontSize: 12, fontWeight: "500" },
-  decisionNote: { fontSize: 12 },
+  reviewerName: { ...typography.support, fontWeight: "600" },
+  reviewerState: { ...typography.support, fontWeight: "500" },
+  decisionNote: { ...typography.support },
   prActionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 2 },
   secondaryBtn: {
     minHeight: 38,
@@ -606,7 +607,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  secondaryBtnText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  secondaryBtnText: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   primaryBtn: {
     flex: 1,
     minWidth: 110,
@@ -618,7 +619,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  primaryBtnText: { fontSize: 13, fontWeight: "600" },
+  primaryBtnText: { ...typography.dense, fontWeight: "600" },
   emptyPrTop: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   emptyPrCopy: { flex: 1, gap: 3 },
   createPrBtn: {
@@ -645,7 +646,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   stackTitleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  stackMeta: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  stackMeta: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   stackRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -655,10 +656,10 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   stackRowCopy: { flex: 1, minWidth: 0, gap: 2 },
-  stackItemTitle: { fontSize: 13, fontWeight: "600", fontFamily: MONO_FONT },
-  stackItemSub: { fontSize: 12, fontFamily: MONO_FONT },
+  stackItemTitle: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
+  stackItemSub: { ...typography.code, fontFamily: MONO_FONT },
   stackStatePill: {  },
-  stackStateText: { fontSize: 12, fontWeight: "600" },
+  stackStateText: { ...typography.support, fontWeight: "600" },
   viewerCue: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -667,5 +668,5 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  viewerCueText: { flex: 1, fontSize: 12, lineHeight: 17 },
+  viewerCueText: { flex: 1, ...typography.support },
 });

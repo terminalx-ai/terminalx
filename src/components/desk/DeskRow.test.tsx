@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { replaceTabEvents } from "@/lib/agentEvents";
 import type { DeskThing } from "@/lib/desk";
@@ -9,8 +9,9 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@/lib/sessionNavigation", async (original) => ({ ...await original<typeof import("@/lib/sessionNavigation")>(), openAttentionSession: mocks.openAttentionSession }));
 
+const { AskAnswers, openWaits } = await import("@/components/dashboard/askInPlace");
 const { DeskRow, waitText } = await import("./DeskRow");
-const { resetDeskAnswers } = await import("@/lib/deskAnswer");
+const { resetRequestAnswers } = await import("@/lib/requestAnswers");
 
 const NOW = Date.parse("2026-12-30T12:00:00Z");
 const context = { now: NOW, projectName: () => "shop", machineOf: () => null, placeName: () => "Cloud", summaryOf: () => undefined };
@@ -28,7 +29,7 @@ const sent = (name: string) => mocks.invoke.mock.calls.filter(([command]) => com
 const press = (element: HTMLElement) => { fireEvent.pointerDown(element); fireEvent.click(element, { detail: 1 }); };
 
 beforeEach(() => {
-  resetDeskAnswers();
+  resetRequestAnswers();
   mocks.invoke.mockReset().mockResolvedValue(undefined);
   still.mockReturnValue(true);
   onSettled.mockClear();
@@ -52,6 +53,33 @@ it("shows the whole command and sends one answer, however often it is pressed", 
   await screen.findByText("Sent: Allow");
   expect(sent("respond_permission")).toEqual([expect.objectContaining({ sessionId: "s", tabId: "t", requestId: "r1", optionId: "yes" })]);
   expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
+});
+
+it("gives each of two requests of one chat its turn, and answers each by its own id", async () => {
+  asks(command("ls"), command("pwd", "r2"));
+  render(row());
+  expect(screen.getByText("ls")).toBeTruthy();
+  expect(screen.queryByText("pwd")).toBeNull();
+  press(screen.getByRole("button", { name: "Allow" }));
+  await screen.findByText("Sent: Allow");
+  asks(command("ls"), command("pwd", "r2"), { type: "permission_decided", requestId: "r1", optionId: "yes", label: "Allow" });
+  expect(screen.getByText("pwd")).toBeTruthy();
+  press(screen.getByRole("button", { name: "Deny" }));
+  await screen.findByText("Sent: Deny");
+  expect(sent("respond_permission")).toMatchObject([{ requestId: "r1", optionId: "yes" }, { requestId: "r2", optionId: "no" }]);
+});
+
+it("shows an answer in every place that has the request, and takes no second one in any", async () => {
+  const which = question([{ label: "The new one" }, { label: "The old one" }]);
+  asks(which);
+  const { ask } = openWaits(events(which), "s", "t", "/shop")[0]!;
+  render(<>{row()}<div data-testid="overview"><AskAnswers open={ask!} onOpen={() => {}} /></div></>);
+  const overview = within(screen.getByTestId("overview"));
+  fireEvent.click(overview.getByRole("button", { name: "The old one" }));
+  expect(await screen.findByText("Sent: The old one")).toBeTruthy();
+  fireEvent.click(overview.getByRole("button", { name: "The new one" }));
+  await act(async () => {});
+  expect(sent("answer_questions")).toHaveLength(1);
 });
 
 it("does not take a press that began while the row was moving, and says why", async () => {
@@ -101,7 +129,7 @@ it("says that an answer came too late, and never that it was sent", async () => 
   mocks.invoke.mockImplementation(async (name: string) => { if (name === "answer_questions") throw "that question is no longer open"; });
   render(row());
   press(screen.getByRole("button", { name: "The new one" }));
-  expect(await screen.findByText(/Too late: it was settled elsewhere/)).toBeTruthy();
+  expect(await screen.findByText(/^Already closed\. Your answer came too late/)).toBeTruthy();
   expect(screen.queryByText(/^Sent/)).toBeNull();
   expect(screen.queryByRole("button", { name: "The old one" })).toBeNull();
 });

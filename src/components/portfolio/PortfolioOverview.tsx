@@ -84,7 +84,7 @@ export function PortfolioOverview({ rows, hostOptions, hostFilter, onHostFilterC
       }}
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setCreating(false); } }}
     >
-      <input autoFocus aria-label="New workstream name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Release readiness" className="tx-field h-8 min-w-40 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint" />
+      <input autoFocus aria-label="New workstream name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Release readiness" className="tx-field h-8 min-w-40 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint" />
       <Button type="submit" variant="secondary" busy={busy === "create"} disabled={!name.trim()}>Create</Button>
       <Button variant="ghost" onClick={() => { setCreating(false); setName(""); }}>Cancel</Button>
     </form>
@@ -144,7 +144,7 @@ export function PortfolioOverview({ rows, hostOptions, hostFilter, onHostFilterC
                   key={row.id}
                   data-testid={`workstream-row-${row.id}`}
                   lead={(
-                    <span className="flex w-7 items-center gap-0.5 text-sm tabular-nums text-faint">
+                    <span className="flex w-7 items-center gap-0.5 text-body tabular-nums text-faint">
                       {row.rank}
                       {row.priorityDelta === "up" && <ArrowUp className="size-3" aria-label="Moved up" />}
                       {row.priorityDelta === "down" && <ArrowDown className="size-3" aria-label="Moved down" />}
@@ -161,7 +161,7 @@ export function PortfolioOverview({ rows, hostOptions, hostFilter, onHostFilterC
                   </>}
                 >
                   {(facts || row.managers.length > 0) && (
-                    <div className="pointer-events-none -mt-1.5 ps-10 text-xs text-faint">
+                    <div className="pointer-events-none -mt-1.5 ps-10 text-support text-faint">
                       {facts}
                       {row.managers.map((manager) => <span key={manager.sessionId}>{facts && " · "}led by <button type="button" onClick={() => openPortfolioThread(manager.sessionId)} className="pointer-events-auto rounded text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">{manager.title}</button></span>)}
                     </div>
@@ -170,7 +170,7 @@ export function PortfolioOverview({ rows, hostOptions, hostFilter, onHostFilterC
               );
             })}
           </Rows>
-          {rows.length === 0 && <p role="status" className="py-4 text-sm text-muted-foreground">No workstream has sessions there. <button type="button" onClick={() => onHostFilterChange("all")} className="text-link underline-offset-4 hover:underline">Show all</button></p>}
+          {rows.length === 0 && <p role="status" className="py-4 text-body text-muted-foreground">No workstream has sessions there. <button type="button" onClick={() => onHostFilterChange("all")} className="text-link underline-offset-4 hover:underline">Show all</button></p>}
         </Section>
       )}
     </div>

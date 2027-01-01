@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BackHandler, FlatList, Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
 import { ChevronRight, FolderGit2, Globe, Link, Lock, SearchX, Settings2 } from "lucide-react-native";
@@ -315,6 +316,6 @@ const styles = StyleSheet.create({
   tokenRow: { minHeight: 52 },
   rowLabel: { fontSize: 16, lineHeight: 21 },
   grow: { flex: 1, minWidth: 0 },
-  detail: { fontSize: 13, lineHeight: 18 },
-  branch: { maxWidth: 130, fontSize: 15, lineHeight: 20 },
+  detail: { ...typography.support },
+  branch: { maxWidth: 130, ...typography.code },
 });

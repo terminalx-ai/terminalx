@@ -209,7 +209,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
     sizes === "measuring" ? "measuring size…" : listing?.totalSize != null ? `${formatSize(listing.totalSize)} when checked out in full` : null,
   ].filter(Boolean).join(" · ");
   const sizeCell = (size: number | null, dim: boolean) => (
-    <span className={cn("w-16 shrink-0 text-right text-xs tabular-nums", dim ? "text-faint" : "text-muted-foreground")} data-size-cell>
+    <span className={cn("w-16 shrink-0 text-right text-support tabular-nums", dim ? "text-faint" : "text-muted-foreground")} data-size-cell>
       {size !== null ? formatSize(size) : sizes === "measuring" ? <span aria-label="Measuring size" className="inline-block h-2 w-8 animate-pulse rounded-sm bg-veil-strong align-middle" /> : "—"}
     </span>
   );
@@ -222,7 +222,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
       disabled={saving}
       onClick={onToggle}
       className={cn(
-        "grid size-4 shrink-0 place-items-center rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3",
+        "grid size-4 shrink-0 place-items-center rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3",
         state === "empty" ? "border border-muted-foreground/60" : "bg-accent text-accent-foreground",
       )}
     >
@@ -241,10 +241,10 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
         {box(state, `${folder.path}/`, onToggle)}
         <Folder aria-hidden className={cn("size-3.5 shrink-0", dim ? "text-faint" : "text-muted-foreground")} />
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
-          <span className={cn("min-w-0 break-all font-mono text-xs", dim && "text-faint")}>{folder.path}/</span>
+          <span className={cn("min-w-0 break-all font-mono text-code", dim && "text-faint")}>{folder.path}/</span>
           {!sparseFolderAllowed(folder.path)
-            ? <span className="min-w-0 flex-1 text-xs text-warning">Only with all folders: its name has *, ? or {"\\"}</span>
-            : folder.description && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={folder.description}>{folder.description}</span>}
+            ? <span className="min-w-0 flex-1 text-body text-warning">Only with all folders: its name has *, ? or {"\\"}</span>
+            : folder.description && <span className="min-w-0 flex-1 truncate text-support text-muted-foreground" title={folder.description}>{folder.description}</span>}
         </span>
         {sizeCell(folder.size, dim)}
       </li>
@@ -259,7 +259,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
           <DialogDescription id="sparse-checkout-subtitle" className="mt-1 break-words">{subtitle}</DialogDescription>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 px-5">
-          <label className="tx-field flex h-8 min-w-40 flex-1 items-center gap-2 rounded-[10px] px-3 text-sm [&_svg]:size-4">
+          <label className="tx-field flex h-8 min-w-40 flex-1 items-center gap-2 rounded-lg px-3 text-body [&_svg]:size-4">
             <Search aria-hidden className="shrink-0 text-faint" />
             <input type="search" aria-label="Filter folders" placeholder="Filter folders" value={filter} onChange={(event) => setFilter(event.target.value)} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint" />
           </label>
@@ -268,12 +268,12 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
         </div>
         <DialogScrollArea aria-label="Folders" className="tx-quiet mx-5 mr-3 mt-3 min-h-24 rounded-lg pr-0">
           {listError ? (
-            <p role="alert" className="break-words p-3 text-xs text-destructive">Could not list this repository's folders: {listError}</p>
+            <p role="alert" className="break-words p-3 text-body text-destructive">Could not list this repository's folders: {listError}</p>
           ) : !listing ? (
-            <p role="status" className="p-3 text-xs text-muted-foreground">Reading folders…</p>
+            <p role="status" className="p-3 text-support text-muted-foreground">Reading folders…</p>
           ) : (
             <ul className="min-w-0">
-              {!shown.length && <li className="border-b border-hairline px-3 py-2.5 text-xs text-muted-foreground">{folders.length ? "No folders match." : "This repository has no folders."}</li>}
+              {!shown.length && <li className="border-b border-hairline px-3 py-2.5 text-support text-muted-foreground">{folders.length ? "No folders match." : "This repository has no folders."}</li>}
               {shown.flatMap(({ folder, children, open }) => {
                 const hasChildren = splits(folder);
                 const row = folderRow(folder, boxState(folder, chosen), 0,
@@ -287,8 +287,8 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
                 <span className="w-4 shrink-0" />
                 <Lock aria-hidden className="size-3.5 shrink-0 text-faint" />
                 <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                  <span className="text-xs">Files at the root</span>
-                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">always checked out</span>
+                  <span className="text-body">Files at the root</span>
+                  <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">always checked out</span>
                 </span>
                 {sizeCell(listing.rootFiles.size, false)}
               </li>
@@ -297,7 +297,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
         </DialogScrollArea>
         <div className="shrink-0 px-5">
           {listing && (
-            <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" aria-live="polite" data-sparse-summary>
+            <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-body" aria-live="polite" data-sparse-summary>
               <HardDrive aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
               <span>{chosenTops} of {folders.length} folder{folders.length === 1 ? "" : "s"}</span>
               {sizes === "measuring" ? <span className="text-muted-foreground">· measuring sizes…</span>
@@ -306,23 +306,23 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
             </p>
           )}
           {listing && sizes === "unreadable" && (
-            <p role="status" className="mt-1 break-words text-xs text-warning">Sizes could not be read{sizesError ? `: ${sizesError}` : "."}</p>
+            <p role="status" className="mt-1 break-words text-body text-warning">Sizes could not be read{sizesError ? `: ${sizesError}` : "."}</p>
           )}
           {extras.length > 0 && (
-            <p className="mt-1 break-all text-xs text-muted-foreground">Also checked out, from the settings file: <span className="font-mono">{extras.join(", ")}</span></p>
+            <p className="mt-1 break-all text-support text-muted-foreground">Also checked out, from the settings file: <span className="font-mono">{extras.join(", ")}</span></p>
           )}
-          <div className="mb-4 mt-2 flex items-start gap-2 text-xs text-faint">
+          <div className="mb-4 mt-2 flex items-start gap-2 text-support text-faint">
             <Info aria-hidden className="mt-[3px] size-3.5 shrink-0" />
             <p>New workspaces check out only these. Existing workspaces are unaffected. Agents can’t open folders that aren’t checked out; they ask you to add one.</p>
           </div>
-          {saveError && <p role="alert" className="mb-3 break-words text-xs text-destructive">Could not save: {saveError}</p>}
+          {saveError && <p role="alert" className="mb-3 break-words text-body text-destructive">Could not save: {saveError}</p>}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 py-3">
-          <span className="min-w-0 text-xs text-faint">Saved in <span className="font-mono">.terminalx/settings.json</span> for everyone on this project</span>
+          <span className="min-w-0 text-support text-faint">Saved in <span className="font-mono">.terminalx/settings.json</span> for everyone on this project</span>
           <div className="ml-auto flex items-center gap-2">
             <Button variant="ghost" disabled={saving} onClick={onClose}>Cancel</Button>
             <Button disabled={!listing || saving} onClick={() => void save()} aria-label={saving ? "Saving…" : "Save"} aria-keyshortcuts="Meta+Enter Control+Enter">
-              {saving ? "Saving…" : "Save"}<Kbd className="ml-0.5 bg-transparent text-xs text-current opacity-70">{bindingText("mod+enter")}</Kbd>
+              {saving ? "Saving…" : "Save"}<Kbd className="ml-0.5 bg-transparent text-body text-current opacity-70">{bindingText("mod+enter")}</Kbd>
             </Button>
           </div>
         </div>

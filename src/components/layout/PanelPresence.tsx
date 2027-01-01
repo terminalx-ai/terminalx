@@ -23,7 +23,7 @@ const animates = () => typeof document !== "undefined" && typeof document.docume
  * What a panel shows only once its data is read fades in when it arrives:
  * give that view's root `animate-panel-content`, from the same system.
  */
-export function PanelPresence({ open, side, size = side === "left" ? "var(--sidebar-w)" : "var(--panel-w)", children }: { open: boolean; side: "left" | "right"; size?: string; children: ReactNode }) {
+export function PanelPresence({ open, side, size = side === "left" ? "var(--sidebar-w)" : "var(--panel-w)", modalLabel, children }: { open: boolean; side: "left" | "right"; size?: string; modalLabel?: string; children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>(open ? "open" : "closed");
   const shown = useRef(children);
   if (open) shown.current = children;
@@ -48,6 +48,9 @@ export function PanelPresence({ open, side, size = side === "left" ? "var(--side
       data-state={phase}
       data-side={side}
       data-testid="panel-presence"
+      role={modalLabel ? "dialog" : undefined}
+      aria-modal={modalLabel ? true : undefined}
+      aria-label={modalLabel}
       onAnimationEnd={(event) => {
         if (event.target !== event.currentTarget) return;
         setPhase((now) => (now === "closing" ? "closed" : now === "opening" ? "open" : now));

@@ -315,7 +315,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
     );
   } else if (!summary) {
     body = loading ? (
-      <p className="tx-late flex items-center gap-2 text-sm text-muted-foreground" role="status">
+      <p className="tx-late flex items-center gap-2 text-body text-muted-foreground" role="status">
         <ProcessingMark tone="current" decorative className="size-4" /> Loading GitHub access…
       </p>
     ) : (
@@ -338,7 +338,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                 Connect existing installation
               </Button>
             </div>
-            <p className="max-w-[60ch] text-xs text-muted-foreground">
+            <p className="max-w-[60ch] text-support text-muted-foreground">
               Your browser opens GitHub, where you choose the account and what it may reach. VMs get short-lived access to those repositories and nothing else. For an app that is installed already, use the GitHub account you sign in to TerminalX with.
             </p>
           </>
@@ -377,7 +377,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
               ))}
             </Rows>
           </div>
-        ) : <p className="mt-2 text-sm text-muted-foreground">None is chosen yet.</p>}
+        ) : <p className="mt-2 text-body text-muted-foreground">None is chosen yet.</p>}
       </>
     ) : (
       <>
@@ -393,7 +393,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                   role="radio"
                   aria-checked={current}
                   className={cn(
-                    "tx-pressable inline-flex h-8 min-w-0 items-center gap-2 rounded-[10px] px-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+                    "tx-pressable inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
                     current ? "bg-(--control) font-medium text-foreground" : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
                   )}
                   onClick={() => {
@@ -403,7 +403,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                 >
                   <InstallationMark installation={installation} />
                   <span className="min-w-0 truncate">{installation.accountLogin}</span>
-                  {count && <span className="text-xs font-normal text-faint tabular-nums">{count.repositories.length}{count.truncated ? "+" : ""}</span>}
+                  {count && <span className="text-support font-normal text-faint tabular-nums">{count.repositories.length}{count.truncated ? "+" : ""}</span>}
                 </button>
               );
             })}
@@ -423,13 +423,13 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
           </DropdownMenu>
         </div>
         {others.length > 0 && (
-          <p className="mt-2 text-xs text-warning">
+          <p className="mt-2 text-body text-warning">
             {others.map((installation) => `${installation.accountLogin}: ${(INSTALLATION_STATE_LABEL[installation.state] ?? installation.state).toLowerCase()}`).join(" · ")}
           </p>
         )}
         {waiting && <div className="mt-3">{waitingPanel}</div>}
         <div className="mt-3 overflow-hidden rounded-xl shadow-[inset_0_0_0_1px_var(--hairline-strong)]">
-              <label className="flex h-10 items-center gap-2 border-b border-hairline px-3 text-sm">
+              <label className="flex h-10 items-center gap-2 border-b border-hairline px-3 text-body">
                 <Search className="size-4 shrink-0 text-faint" aria-hidden />
                 <input
                   aria-label="Filter repositories"
@@ -453,11 +453,11 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                       <div className="min-h-0 flex-1 overflow-y-auto">
                         {rows === null ? (
                           rowsLoading ? (
-                            <div className="tx-late flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
+                            <div className="tx-late flex items-center gap-2 px-3 py-2 text-support text-muted-foreground" role="status">
                               <ProcessingMark tone="current" decorative className="size-3.5" /> Loading repositories from GitHub…
                             </div>
                           ) : (
-                            <div className="px-3 py-2 text-xs">
+                            <div className="px-3 py-2 text-body">
                               <span className="text-destructive">{rowsError}</span>{" "}
                               <Button variant="ghost" size="xs" onClick={() => void loadList(activeInstallation.id, false)}>
                                 Try again
@@ -465,7 +465,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                             </div>
                           )
                         ) : rows.length === 0 ? (
-                          <p className="px-3 py-2 text-xs text-muted-foreground">
+                          <p className="px-3 py-2 text-support text-muted-foreground">
                             {trimmedQuery ? "No repositories match." : "GitHub lets TerminalX see no repository here. Allow some on GitHub, then refresh."}
                           </p>
                         ) : (
@@ -486,16 +486,16 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                                     <span
                                       aria-hidden
                                       className={cn(
-                                        "grid size-4 shrink-0 place-items-center rounded-[4px] peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40",
+                                        "grid size-4 shrink-0 place-items-center rounded-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40",
                                         on ? "bg-accent text-accent-foreground" : "border border-hairline bg-card",
                                       )}
                                     >
                                       {on && <Check className="size-3" />}
                                     </span>
-                                    <span className="min-w-0 flex-1 truncate text-sm" title={repository.fullName}>
+                                    <span className="min-w-0 flex-1 truncate text-body" title={repository.fullName}>
                                       {shortName(repository.fullName) === repository.fullName || repository.fullName.startsWith(`${activeInstallation.accountLogin}/`) ? shortName(repository.fullName) : repository.fullName}
                                     </span>
-                                    <span className="shrink-0 truncate text-xs text-faint">
+                                    <span className="shrink-0 truncate text-support text-faint">
                                       {repository.private ? "Private" : "Public"}
                                       {repository.defaultBranch ? ` · ${repository.defaultBranch}` : ""}
                                     </span>
@@ -506,23 +506,23 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                           </ul>
                         )}
                         {rows && rowsLoading && (
-                          <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-faint" role="status">
+                          <div className="flex items-center gap-2 px-3 py-1.5 text-support text-faint" role="status">
                             <ProcessingMark tone="current" decorative className="size-3" /> Reading GitHub…
                           </div>
                         )}
-                        {rows && rowsError && <p className="px-3 py-1.5 text-xs text-destructive">{rowsError}</p>}
+                        {rows && rowsError && <p className="px-3 py-1.5 text-body text-destructive">{rowsError}</p>}
                       </div>
                     </>
                   ) : (
-                    <p className="px-3 py-2 text-xs text-muted-foreground">No GitHub account can be used right now. Add one, or repair it on GitHub.</p>
+                    <p className="px-3 py-2 text-support text-muted-foreground">No GitHub account can be used right now. Add one, or repair it on GitHub.</p>
                   )}
                 </div>
         </div>
             {listing?.live?.truncated && !trimmedQuery && (
-              <p className="mt-2 text-xs text-muted-foreground">GitHub listed only the first {listing.live.repositories.length.toLocaleString()} repositories. Filter by name to find the rest.</p>
+              <p className="mt-2 text-support text-muted-foreground">GitHub listed only the first {listing.live.repositories.length.toLocaleString()} repositories. Filter by name to find the rest.</p>
             )}
             {missing.length > 0 && (
-              <div className="mt-2 flex items-start gap-2 text-xs leading-[18px] text-warning">
+              <div className="mt-2 flex items-start gap-2 text-body leading-[1.4] text-warning">
                 <span className="min-w-0 flex-1">
                   No longer granted to the installation, so they are removed when you continue: {missing.map((repository) => repository.fullName).join(", ")}. To keep them, grant them on GitHub,
                   then refresh.
@@ -535,7 +535,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
               </div>
             )}
             {changed && dropped > 0 && (
-              <p className="mt-2 text-xs text-muted-foreground">
+              <p className="mt-2 text-support text-muted-foreground">
                 Continuing also removes {dropped} chosen repositor{dropped === 1 ? "y" : "ies"} that VMs can no longer reach.
               </p>
             )}
@@ -554,7 +554,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
     >
       {body}
       {notice && (
-        <p className="mt-3 text-xs text-muted-foreground" role="status">
+        <p className="mt-3 text-support text-muted-foreground" role="status">
           {notice}
         </p>
       )}
@@ -576,7 +576,7 @@ function InstallationMark({ installation }: { installation: GithubInstallation }
     <span
       aria-hidden
       className={cn(
-        "grid size-4 shrink-0 place-items-center text-xs font-bold",
+        "grid size-4 shrink-0 place-items-center text-body font-bold",
         organization ? "rounded" : "rounded-full",
         organization ? "bg-accent text-accent-foreground" : "bg-accent/15 text-accent",
       )}

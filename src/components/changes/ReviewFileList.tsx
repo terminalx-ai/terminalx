@@ -56,12 +56,12 @@ export function ReviewFileList({ workspace, base, files, groups, selected, onSel
       const status = viewed.status(file);
       if (!status.changed) return null;
       return <div className="flex shrink-0 items-center gap-1 pr-1">
-        <span title="Changed since viewed" className="whitespace-nowrap text-xs text-warning" aria-label={`Changed since viewed: ${file.path}`}>Changed</span>
+        <span title="Changed since viewed" className="whitespace-nowrap text-dense text-warning" aria-label={`Changed since viewed: ${file.path}`}>Changed</span>
       </div>;
     }}
     overlayTrailing={trailing ? (file) => trailing(file) : undefined} />;
   return <>
-    <div className="sticky top-0 z-10 bg-popover text-xs">
+    <div className="sticky top-0 z-10 bg-popover text-dense">
       <div className="flex h-9 min-w-0 items-center gap-2 border-b border-hairline px-3 text-muted-foreground">
         <span className="min-w-0 truncate font-medium tabular-nums text-foreground/90">{allViewed && <Check aria-hidden className="me-1 inline size-3.5 text-success" />}{count} of {files.length} viewed{query && ` · ${visible.length} matching`}</span>
         <div role="progressbar" aria-label="Files viewed" aria-valuemin={0} aria-valuemax={files.length} aria-valuenow={count} className="h-1 min-w-6 flex-1 overflow-hidden rounded-full bg-veil-strong">
@@ -86,13 +86,13 @@ export function ReviewFileList({ workspace, base, files, groups, selected, onSel
       {(filtering || query) && <div className="border-b border-hairline bg-background px-3 py-1.5">
         <input ref={filterField} type="search" autoFocus aria-label="Filter changed files" placeholder="Filter files…" value={filter} onChange={(event) => setFilter(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Escape") { setFilter(""); setFiltering(false); } }}
-          className="h-7 w-full rounded-md border border-hairline bg-well px-2.5 text-xs text-foreground placeholder:text-faint outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30" />
+          className="h-7 w-full rounded-md border border-hairline bg-well px-2.5 text-dense text-foreground placeholder:text-faint outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30" />
       </div>}
     </div>
     {groups?.length && visible.length ? groups.map((group) => {
       const matching = group.files.filter(matches);
       return matching.length > 0 && <section key={group.key} aria-label={group.title}>
-        <h3 className="px-3 pt-2 text-xs font-medium text-muted-foreground">{group.title} · {matching.length}</h3>{list(matching)}
+        <h3 className="px-3 pt-2 text-dense font-medium text-muted-foreground">{group.title} · {matching.length}</h3>{list(matching)}
       </section>;
     }) : list(visible)}
   </>;

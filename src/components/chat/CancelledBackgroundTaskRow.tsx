@@ -59,7 +59,7 @@ export function CancelledBackgroundTaskRow({
           onClick={() => setOpen((was) => !was)}
           aria-expanded={open}
           data-testid={`cancelled-background-task-toggle-${item.taskId}`}
-          className="group/cancelled -mx-2 inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+          className="group/cancelled -mx-2 inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left text-body text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
           <ChevronRight
             aria-hidden
@@ -81,7 +81,7 @@ export function CancelledBackgroundTaskRow({
         >
           <div
             data-testid={`cancelled-background-task-command-${item.taskId}`}
-            className="flex min-w-0 items-start gap-2 px-3 py-2 font-mono text-xs leading-relaxed select-text"
+            className="flex min-w-0 items-start gap-2 px-3 py-2 font-mono text-code leading-relaxed select-text"
           >
             <span className="max-w-[35%] shrink-0 truncate text-faint select-none" title={promptPath}>
               {promptPath ? `${promptPath} $ ` : "$ "}
@@ -94,7 +94,7 @@ export function CancelledBackgroundTaskRow({
               {command ? <ShellCommandText command={command} context={linkContext} /> : item.label}
             </code>
             <div className="flex shrink-0 items-center gap-1.5 pl-1">
-              <span className="font-mono text-xs text-faint" data-testid={`cancelled-background-task-status-${item.taskId}`}>
+              <span className="font-mono text-code text-faint" data-testid={`cancelled-background-task-status-${item.taskId}`}>
                 cancelled
               </span>
               <WithTooltip label={copied ? "Copied" : "Copy command and output"}><Button variant="ghost" size="icon-xs" aria-label={copied ? "Copied" : "Copy command and output"} disabled={!copyPayload} onClick={() => void copyText(copyPayload).then(() => setCopied(true), () => {})}>
@@ -105,7 +105,7 @@ export function CancelledBackgroundTaskRow({
           <div className="border-t border-hairline">
             <pre
               data-testid={`cancelled-background-task-output-${item.taskId}`}
-              className="max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
+              className="max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin px-3 py-2.5 font-mono text-code leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
             >
               {output ? (
                 <span {...outputSection} data-chat-search-tool>
@@ -116,7 +116,7 @@ export function CancelledBackgroundTaskRow({
               )}
             </pre>
             {item.outputFile && (
-              <div className="truncate border-t border-hairline px-3 py-1.5 text-xs text-faint" title={item.outputFile}>
+              <div className="truncate border-t border-hairline px-3 py-1.5 text-support text-faint" title={item.outputFile}>
                 Full log: <span className="font-mono">{item.outputFile}</span>
               </div>
             )}

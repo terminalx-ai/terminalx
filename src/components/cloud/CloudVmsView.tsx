@@ -443,7 +443,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
                 variant="compact"
                 value={effectiveOrgScope}
                 onValueChange={(next) => setOrgScope(next)}
-                className="h-8 max-w-52 px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                className="h-8 max-w-52 px-2.5 text-body font-medium text-muted-foreground hover:text-foreground"
                 options={[
                   { value: "all", label: "All organizations" },
                   ...organizations.map((org) => ({ value: org.id, label: organizationName(org) })),
@@ -686,7 +686,7 @@ function CloudVmRow({ item, mine, orgName, repo, sessions, waking, desktopOpen, 
       data-workspace={workspace.id}
       data-state={workspace.state}
       lead={noAccess ? <Lock aria-hidden /> : <Cloud aria-hidden />}
-      title={<span data-testid="cloud-vm-open-chat">{workspace.name}{workspace.number ? <span className="ms-2 text-xs font-normal text-faint tabular-nums">#{workspace.number}</span> : null}</span>}
+      title={<span data-testid="cloud-vm-open-chat">{workspace.name}{workspace.number ? <span className="ms-2 text-support font-normal text-faint tabular-nums">#{workspace.number}</span> : null}</span>}
       openLabel={`Open ${workspaceLabel(workspace)}`}
       onOpen={noAccess ? undefined : onOpenChat}
       note={<span data-testid="cloud-vm-meta" title={note}>{note.charAt(0).toUpperCase() + note.slice(1)}</span>}
@@ -722,7 +722,7 @@ function CloudVmRow({ item, mine, orgName, repo, sessions, waking, desktopOpen, 
         )}
         <VmState item={item} activity={activity} waking={waking} />
       </div>}
-      meta={lastAt > 0 && <span className="inline-block min-w-12 text-end" title="Last used">{relativeTime(new Date(lastAt).toISOString())}</span>}
+      meta={lastAt > 0 && <span className="inline-block min-w-12 text-end tabular-nums" title="Last used">{relativeTime(new Date(lastAt).toISOString())}</span>}
       muted={noAccess}
       selected={desktopOpen}
     >
@@ -871,7 +871,7 @@ function CloudVmDesktopDrawer({
       >
         <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 py-3 ps-5 pe-3">
           <div className="min-w-0 flex-1 basis-40">
-            <h2 className="truncate text-base font-semibold tracking-tight text-foreground">{workspace.name}{workspace.number ? <span className="ms-2 text-xs font-normal text-faint tabular-nums">#{workspace.number}</span> : null}</h2>
+            <h2 className="truncate text-heading text-foreground">{workspace.name}{workspace.number ? <span className="ms-2 text-support font-normal text-faint tabular-nums">#{workspace.number}</span> : null}</h2>
             <span data-testid="cloud-vm-desktop-status">
               <StateWord tone={up ? "done" : displayError ? "failed" : stopped ? "neutral" : "working"} live={!up && !displayError && !stopped}>{statusText}</StateWord>
             </span>

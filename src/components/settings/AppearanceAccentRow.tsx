@@ -35,7 +35,7 @@ export function AppearanceAccentRow() {
                 data-theme-default={isDefault ? "true" : undefined}
                 onClick={() => setAccent(item.id === "ink" || isDefault ? "default" : item.id)}
                 className={cn(
-                  "relative inline-flex size-6 items-center justify-center rounded-[8px] border transition-transform outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                  "relative inline-flex size-6 items-center justify-center rounded-md border transition-transform outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                   selected ? "border-foreground scale-105" : "border-hairline-strong hover:scale-105",
                 )}
                 style={{ backgroundColor: swatch }}

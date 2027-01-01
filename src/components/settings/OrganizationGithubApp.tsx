@@ -223,7 +223,7 @@ export function OrganizationGithubApp({
 
   const header = (
     <div className="flex items-center justify-between">
-      <div className="text-sm font-medium">GitHub repositories</div>
+      <div className="text-body font-medium">GitHub repositories</div>
       {summary && (
         <Button variant="ghost" size="icon-xs" aria-label="Refresh GitHub access" disabled={loading} onClick={() => void load()}>
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
@@ -236,7 +236,7 @@ export function OrganizationGithubApp({
     return (
       <div className="tx-quiet rounded-lg p-3">
         {header}
-        <p className="mt-2 text-xs text-muted-foreground">
+        <p className="mt-2 text-support text-muted-foreground">
           The GitHub App is not configured on this server, so cloud VMs cannot reach GitHub through an installation. An administrator of this TerminalX server has to set it up first.
         </p>
       </div>
@@ -248,12 +248,12 @@ export function OrganizationGithubApp({
       <div className="tx-quiet rounded-lg p-3">
         {header}
         {loading ? (
-          <div className="tx-late mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="tx-late mt-2 flex items-center gap-2 text-support text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading GitHub access…
           </div>
         ) : (
           <div className="mt-2 flex items-center gap-2">
-            <p className="text-xs text-destructive">{error}</p>
+            <p className="text-body text-destructive">{error}</p>
             <Button variant="ghost" size="xs" onClick={() => void load()}>
               Retry
             </Button>
@@ -268,13 +268,13 @@ export function OrganizationGithubApp({
   return (
     <div className="tx-quiet rounded-lg p-3">
       {header}
-      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+      <p className="mt-1 text-support leading-relaxed text-muted-foreground">
         Cloud VMs reach GitHub through a GitHub App installed on your GitHub account or organization. Each VM gets short-lived access to the repositories chosen here, and nothing else.
       </p>
-      {!canManage && <p className="mt-1 text-xs text-muted-foreground">Only owners and admins can connect GitHub or choose repositories.</p>}
+      {!canManage && <p className="mt-1 text-support text-muted-foreground">Only owners and admins can connect GitHub or choose repositories.</p>}
 
       {summary.installations.length === 0 ? (
-        <p className="mt-2 text-xs text-muted-foreground">No GitHub installation is connected yet.</p>
+        <p className="mt-2 text-support text-muted-foreground">No GitHub installation is connected yet.</p>
       ) : (
         <ul aria-label="GitHub installations" className="mt-2 flex flex-col divide-y divide-hairline">
           {summary.installations.map((installation) => (
@@ -341,11 +341,11 @@ export function OrganizationGithubApp({
       )}
 
       {notice && (
-        <p className="mt-2 text-xs text-muted-foreground" role="status">
+        <p className="mt-2 text-support text-muted-foreground" role="status">
           {notice}
         </p>
       )}
-      {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+      {error && <p className="mt-2 text-body text-destructive">{error}</p>}
     </div>
   );
 }
@@ -389,8 +389,8 @@ function InstallationRow({
     <li className="py-2" aria-label={installation.accountLogin}>
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-medium">{installation.accountLogin}</div>
-          <div className="text-xs text-muted-foreground">
+          <div className="truncate text-body font-medium">{installation.accountLogin}</div>
+          <div className="text-support text-muted-foreground">
             {state} · {installation.repositorySelection === "all" ? "All repositories" : "Selected repositories"}
           </div>
         </div>
@@ -410,10 +410,10 @@ function InstallationRow({
         )}
       </div>
       {installation.state === "suspended" && (
-        <p className="mt-1 text-xs text-muted-foreground">Suspended on GitHub. VMs cannot reach its repositories until it is unsuspended in its settings on GitHub.</p>
+        <p className="mt-1 text-support text-muted-foreground">Suspended on GitHub. VMs cannot reach its repositories until it is unsuspended in its settings on GitHub.</p>
       )}
       {installation.state === "revoked" && (
-        <p className="mt-1 text-xs text-muted-foreground">The app was uninstalled on GitHub. Disconnect this installation and connect GitHub again.</p>
+        <p className="mt-1 text-support text-muted-foreground">The app was uninstalled on GitHub. Disconnect this installation and connect GitHub again.</p>
       )}
       {repositories.length > 0 ? (
         <ul aria-label={`Repositories for ${installation.accountLogin}`} className="mt-1.5 flex flex-col gap-1">
@@ -422,11 +422,11 @@ function InstallationRow({
           ))}
         </ul>
       ) : (
-        <p className="mt-1 text-xs text-faint">No repositories chosen for cloud VMs.</p>
+        <p className="mt-1 text-support text-faint">No repositories chosen for cloud VMs.</p>
       )}
       {confirming && (
         <div className="mt-2 rounded-md bg-destructive/5 p-2">
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-support leading-relaxed text-muted-foreground">
             This organization’s cloud VMs will lose access to {installation.accountLogin}’s repositories and its selections will be cleared. The app stays installed on GitHub. Other TerminalX organizations keep their access.
           </p>
           <div className="mt-2 flex gap-2">
@@ -447,7 +447,7 @@ function RepositoryRow({ repository, manageUrl, onOpen }: { repository: Selected
   const explanation = repositoryExplanation(repository);
   return (
     <li aria-label={repository.fullName} className="rounded-md bg-well px-2 py-1.5">
-      <div className="flex items-center gap-2 text-xs">
+      <div className="flex items-center gap-2 text-body">
         <span className="min-w-0 flex-1 truncate font-mono">{repository.fullName}</span>
         <span className={repository.state === "accessible" ? "text-muted-foreground" : "text-destructive"}>
           {REPOSITORY_STATE_LABEL[repository.state] ?? repository.state}
@@ -455,7 +455,7 @@ function RepositoryRow({ repository, manageUrl, onOpen }: { repository: Selected
       </div>
       {explanation && (
         <div className="mt-1 flex items-start gap-2">
-          <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">{explanation}</p>
+          <p className="min-w-0 flex-1 text-support leading-relaxed text-muted-foreground">{explanation}</p>
           {fixedOnGithub(repository) && <ManageLink url={manageUrl} onOpen={onOpen} />}
         </div>
       )}
@@ -495,7 +495,7 @@ function RepositoryChooser({
   return (
     <div className="tx-quiet mt-3 rounded-md p-2" aria-label="Choose repositories" role="group">
       <div className="flex items-center justify-between">
-        <div className="text-xs font-medium">Choose repositories{live ? ` for ${live.installation.accountLogin}` : ""}</div>
+        <div className="text-body font-medium">Choose repositories{live ? ` for ${live.installation.accountLogin}` : ""}</div>
         <Button variant="ghost" size="xs" onClick={onClose}>
           Close
         </Button>
@@ -512,7 +512,7 @@ function RepositoryChooser({
           type="search"
           placeholder="Filter by name"
           {...NO_AUTOCORRECT_INPUT_PROPS}
-          className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 text-xs"
+          className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 text-body"
           value={chooser.query}
           maxLength={200}
           onChange={(event) => onQuery(event.target.value)}
@@ -525,20 +525,20 @@ function RepositoryChooser({
         </Button>
       </form>
       {chooser.loading && !live && (
-        <div className="tx-late mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="tx-late mt-2 flex items-center gap-2 text-support text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Loading repositories from GitHub…
         </div>
       )}
-      {chooser.error && <p className="mt-2 text-xs text-destructive">{chooser.error}</p>}
+      {chooser.error && <p className="mt-2 text-body text-destructive">{chooser.error}</p>}
       {live && (
         <>
           {live.repositories.length === 0 ? (
-            <p className="mt-2 text-xs text-muted-foreground">No repositories match.</p>
+            <p className="mt-2 text-support text-muted-foreground">No repositories match.</p>
           ) : (
             <ul aria-label="Available repositories" className="mt-2 flex max-h-64 flex-col gap-0.5 overflow-y-auto">
               {live.repositories.map((repository) => (
                 <li key={repository.githubRepositoryId}>
-                  <label className="flex items-center gap-2 text-xs">
+                  <label className="flex items-center gap-2 text-body">
                     <input
                       type="checkbox"
                       aria-label={repository.fullName}
@@ -547,17 +547,17 @@ function RepositoryChooser({
                       onChange={() => onToggle(repository.githubRepositoryId)}
                     />
                     <span className="min-w-0 flex-1 truncate font-mono">{repository.fullName}</span>
-                    {repository.private && <span className="text-xs text-faint">private</span>}
+                    {repository.private && <span className="text-support text-faint">private</span>}
                   </label>
                 </li>
               ))}
             </ul>
           )}
           {live.truncated && (
-            <p className="mt-1 text-xs text-muted-foreground">Only the first 1,000 repositories are listed. Search to narrow the list.</p>
+            <p className="mt-1 text-support text-muted-foreground">Only the first 1,000 repositories are listed. Search to narrow the list.</p>
           )}
           {live.missing.length > 0 && (
-            <div className="mt-2 text-xs text-muted-foreground">
+            <div className="mt-2 text-support text-muted-foreground">
               <p>
                 These chosen repositories are no longer granted to the installation and are removed when you save:{" "}
                 {live.missing.map((repository) => repository.fullName).join(", ")}. To keep them, grant them on GitHub, then refresh.
@@ -566,16 +566,16 @@ function RepositoryChooser({
             </div>
           )}
           {droppedElsewhere > 0 && (
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-support text-muted-foreground">
               Saving also removes {droppedElsewhere} repositor{droppedElsewhere === 1 ? "y" : "ies"} from other installations that are no longer accessible.
             </p>
           )}
-          {tooMany && <p className="mt-1 text-xs text-destructive">Choose at most {MAX_SELECTED_REPOSITORIES} repositories in total.</p>}
+          {tooMany && <p className="mt-1 text-body text-destructive">Choose at most {MAX_SELECTED_REPOSITORIES} repositories in total.</p>}
           <div className="mt-2 flex items-center gap-2">
             <Button size="xs" disabled={Boolean(busy) || tooMany || !chooser.draft} onClick={onSave}>
               {busy === "save" ? <ProcessingMark size="icon" tone="current" decorative /> : "Save selection"}
             </Button>
-            <span className="text-xs text-faint">{draft.size} selected</span>
+            <span className="text-support text-faint">{draft.size} selected</span>
           </div>
         </>
       )}

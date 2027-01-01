@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useRef } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import type { CloudQuote } from "@mobile/cloud/api";
@@ -67,8 +68,8 @@ const styles = StyleSheet.create({
   block: { gap: 6 },
   row: { flexDirection: "row", justifyContent: "space-between", gap: 12, paddingHorizontal: 14, paddingVertical: 9 },
   dim: { opacity: 0.45 },
-  label: { fontSize: 15, lineHeight: 20 },
-  value: { fontSize: 15, lineHeight: 20, fontWeight: "600", textAlign: "right", fontVariant: ["tabular-nums"] },
-  note: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  label: { ...typography.body },
+  value: { ...typography.body, fontWeight: "600", textAlign: "right", fontVariant: ["tabular-nums"] },
+  note: { ...typography.support, marginHorizontal: 4 },
   clock: { fontVariant: ["tabular-nums"] },
 });

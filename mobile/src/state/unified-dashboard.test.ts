@@ -352,6 +352,7 @@ describe("buildUnifiedDashboard grouping, filtering, and banners", () => {
           features: null,
           lastUpdatedAt: 1000,
           listed: true,
+          epoch: 1,
           error: null,
           lightweight: false,
         },

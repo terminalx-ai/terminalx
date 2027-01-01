@@ -272,7 +272,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
                   <CircleDot className="mt-0.5" />
                   <span className="flex min-w-0 flex-col gap-0.5">
                     <span>Link issue</span>
-                    <span className="text-2xs">{linkNeedsUpdate}</span>
+                    <span className="text-support">{linkNeedsUpdate}</span>
                   </span>
                 </DropdownMenuItem>
               )}
@@ -307,7 +307,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
                 <FolderSync className="mt-0.5" />
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <span>Mirror into repo root</span>
-                  <span className="text-2xs text-muted-foreground">Test these changes from the main checkout</span>
+                  <span className="text-support text-muted-foreground">Test these changes from the main checkout</span>
                 </span>
               </DropdownMenuItem>
             </>
@@ -341,7 +341,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
                 {!cloud && !quick && (
               <DropdownMenuItem data-row="target" onSelect={() => showPanelTab("changes")} title="Changes compares against this branch. Choose another in the Changes panel.">
                     <Target /> Target branch
-                    <span className="ml-auto min-w-0 truncate pl-4 font-mono text-xs text-muted-foreground" data-testid="session-menu-target">{target ?? "automatic"}</span>
+                    <span className="ml-auto min-w-0 truncate pl-4 font-mono text-code text-muted-foreground" data-testid="session-menu-target">{target ?? "automatic"}</span>
                   </DropdownMenuItem>
                 )}
               </DropdownMenuSubContent>

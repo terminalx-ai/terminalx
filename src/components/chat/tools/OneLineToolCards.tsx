@@ -28,7 +28,7 @@ export function BashOutputCard({ call, defaultOpen, linkContext }: ToolCardProps
       <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
         {done ? "Read shell output" : "Reading shell output"}
       </span>
-      {bashId && <span className="min-w-0 truncate rounded bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">{bashId}</span>}
+      {bashId && <span className="min-w-0 truncate rounded bg-well px-1.5 py-0.5 font-mono text-support text-muted-foreground">{bashId}</span>}
       {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />}
     </>
   );
@@ -40,17 +40,17 @@ export function BashOutputCard({ call, defaultOpen, linkContext }: ToolCardProps
           type="button"
           onClick={() => setOpen((o) => !o)}
           aria-expanded={open}
-          className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-control px-2 py-1 text-left text-body transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {headerContent}
         </button>
       ) : (
-        <div className="flex w-full min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs">
+        <div className="flex w-full min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-body">
           {headerContent}
         </div>
       )}
       {open && hasBody && (
-        <pre className={cn("tx-quiet mb-1 ml-3 mr-1 max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin rounded-xl px-3 py-2 font-mono text-xs whitespace-pre-wrap select-text", failed && "text-destructive")}>
+        <pre className={cn("tx-quiet mb-1 ml-3 mr-1 max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin rounded-xl px-3 py-2 font-mono text-code whitespace-pre-wrap select-text", failed && "text-destructive")}>
           <LinkedText text={call.result!.text.slice(0, 12000)} context={linkContext} />
         </pre>
       )}
@@ -81,11 +81,11 @@ export function SkillCard({ call, defaultOpen, linkContext }: ToolCardProps) {
         {done ? "Ran skill" : "Running skill"}
       </span>
       {skillName && (
-        <span className="shrink-0 rounded bg-well px-1.5 py-0.5 font-mono text-xs text-foreground/90">
+        <span className="shrink-0 rounded bg-well px-1.5 py-0.5 font-mono text-code text-foreground/90">
           /{skillName.replace(/^\//, "")}
         </span>
       )}
-      {args && <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{args}</span>}
+      {args && <span className="min-w-0 truncate font-mono text-code text-muted-foreground">{args}</span>}
       {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />}
     </>
   );
@@ -97,17 +97,17 @@ export function SkillCard({ call, defaultOpen, linkContext }: ToolCardProps) {
           type="button"
           onClick={() => setOpen((o) => !o)}
           aria-expanded={open}
-          className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-left text-body transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {headerContent}
         </button>
       ) : (
-        <div className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm">
+        <div className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left text-body">
           {headerContent}
         </div>
       )}
       {open && hasBody && (
-        <pre className={cn("mb-1 ml-6 mr-1 max-h-60 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs whitespace-pre-wrap select-text", failed && "text-destructive")}>
+        <pre className={cn("mb-1 ml-6 mr-1 max-h-60 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-code whitespace-pre-wrap select-text", failed && "text-destructive")}>
           <LinkedText text={call.result!.text.slice(0, 8000)} context={linkContext} />
         </pre>
       )}
@@ -125,7 +125,7 @@ export function ScheduleWakeupCard({ call }: ToolCardProps) {
   const failed = !!call.result?.isError;
 
   return (
-    <div className="tx-quiet my-1.5 flex min-w-0 items-center gap-2 rounded-control px-3 py-1.5 text-xs" data-testid="schedule-wakeup-card">
+    <div className="tx-quiet my-1.5 flex min-w-0 items-center gap-2 rounded-control px-3 py-1.5 text-body" data-testid="schedule-wakeup-card">
       {!done ? (
         <StatusPinwheel state="working" decorative />
       ) : failed ? (
@@ -220,7 +220,7 @@ export function ToolSearchCard({ call, defaultOpen, linkContext }: ToolCardProps
           if (hasBody) setOpen((o) => !o);
         }}
         className={cn(
-          "flex w-full min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors",
+          "flex w-full min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-body transition-colors",
           hasBody && "cursor-pointer hover:bg-surface-hover",
         )}
       >
@@ -241,7 +241,7 @@ export function ToolSearchCard({ call, defaultOpen, linkContext }: ToolCardProps
           <span className="flex shrink-0 items-center gap-1.5">{iconAndVerb}</span>
         )}
         {target && (
-          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={target}>
+          <span className="min-w-0 truncate font-mono text-code text-muted-foreground" title={target}>
             {target}
           </span>
         )}
@@ -255,14 +255,14 @@ export function ToolSearchCard({ call, defaultOpen, linkContext }: ToolCardProps
       {open && hasBody && (
         <div className="mb-1.5 ml-6 mr-1 space-y-1.5">
           {query && (
-            <pre className="tx-quiet max-h-32 overflow-auto scrollbar-thin rounded-control px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
+            <pre className="tx-quiet max-h-32 overflow-auto scrollbar-thin rounded-control px-3 py-2 font-mono text-code leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
               {query}
             </pre>
           )}
           {call.result?.text?.trim() && (
             <pre
               className={cn(
-                "max-h-56 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+                "max-h-56 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-code leading-relaxed whitespace-pre-wrap select-text",
                 failed ? "border-pill-error-border text-destructive" : "text-muted-foreground",
               )}
             >
@@ -298,7 +298,7 @@ export function SendMessageCard({ call, defaultOpen, linkContext }: ToolCardProp
       )}
       <span className="shrink-0 font-medium text-foreground">{done ? "Sent message" : "Sending message"}</span>
       {recipient && (
-        <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 font-mono text-2xs text-foreground/90">
+        <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 font-mono text-support text-foreground/90">
           to {recipient}
         </span>
       )}
@@ -314,20 +314,20 @@ export function SendMessageCard({ call, defaultOpen, linkContext }: ToolCardProp
           type="button"
           onClick={() => setOpen((o) => !o)}
           aria-expanded={open}
-          className="flex w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+          className="flex w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-body transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
           {headerContent}
         </button>
       ) : (
-        <div className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-xs">
+        <div className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-body">
           {headerContent}
         </div>
       )}
       {open && hasBody && (
-        <div className="border-t border-hairline px-3 py-2 text-xs text-muted-foreground">
+        <div className="border-t border-hairline px-3 py-2 text-support text-muted-foreground">
           {body && <p className="whitespace-pre-wrap break-words"><LinkedText text={body} context={linkContext} /></p>}
           {failed && call.result?.text && (
-            <p className="mt-1.5 font-mono text-2xs text-destructive">{call.result.text}</p>
+            <p className="mt-1.5 font-mono text-support text-destructive">{call.result.text}</p>
           )}
         </div>
       )}

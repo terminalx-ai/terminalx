@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useImperativeHandle, useRef, useState, type ComponentRef, type Ref } from "react";
 import { Platform, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -185,7 +186,7 @@ export function TextField({ ref, ...props }: TextFieldProps) {
 const styles = StyleSheet.create({
   // The hint or the link goes under a label it does not fit beside: at the accessibility text sizes "optional" ran off the edge (PRO-563).
   labelRow: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", columnGap: 8, rowGap: 2, marginHorizontal: 4, marginBottom: 6 },
-  label: { fontSize: 13, lineHeight: 18 },
+  label: { ...typography.body },
   link: { flexDirection: "row", alignItems: "center", gap: 3 },
   field: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, flexDirection: "row", alignItems: "center", gap: 8 },
   // 96 high with its padding, growing to 180: the text area is 74 to 158.
@@ -195,6 +196,6 @@ const styles = StyleSheet.create({
   input: { flex: 1, alignSelf: "stretch", paddingVertical: 0 },
   dots: { flex: 1, alignSelf: "stretch", justifyContent: "center" },
   text: { fontSize: 16 },
-  paste: { fontSize: 15, fontWeight: "600" },
-  line: { fontSize: 13, lineHeight: 18, marginTop: 6, marginHorizontal: 4 },
+  paste: { ...typography.body, fontWeight: "600" },
+  line: { ...typography.body, marginTop: 6, marginHorizontal: 4 },
 });

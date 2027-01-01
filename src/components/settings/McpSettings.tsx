@@ -18,7 +18,7 @@ import { McpServerDialog, type McpDialogRequest } from "./McpServerDialog";
 
 import { thisComputer } from "@/lib/platform";
 /** Faint uppercase column labels, as in Settings → Secrets and variables. */
-const kicker = "text-xs font-medium text-faint";
+const kicker = "text-body font-medium text-faint";
 const ICONS: Record<string, LucideIcon> = { Activity, BookOpen, Bug, ChartLine, CircleDot, CreditCard, Database, DatabaseZap, Drama, Flame, Github, Hash, NotebookText, PenTool, Triangle };
 
 type Tab = "installed" | "recommended";
@@ -109,10 +109,10 @@ export function McpPage() {
       <TabButton active={tab === "installed"} onClick={() => setTab("installed")}>Installed · {servers.length}</TabButton>
       <TabButton active={tab === "recommended"} onClick={() => setTab("recommended")}>Recommended</TabButton>
     </div>
-    {error && dialog === null && <p role="alert" className="text-xs text-destructive">{error}</p>}
-    {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
-    {listing?.problems.map((problem) => <p key={problem} role="alert" className="text-xs text-destructive">{problem}</p>)}
-    {listing === null ? (error ? null : <p className="tx-late text-xs text-muted-foreground">Loading MCP servers…</p>)
+    {error && dialog === null && <p role="alert" className="text-body text-destructive">{error}</p>}
+    {notice && <p role="status" className="text-body text-muted-foreground">{notice}</p>}
+    {listing?.problems.map((problem) => <p key={problem} role="alert" className="text-body text-destructive">{problem}</p>)}
+    {listing === null ? (error ? null : <p className="tx-late text-support text-muted-foreground">Loading MCP servers…</p>)
       : tab === "installed"
         ? <Installed servers={servers} statuses={statuses} busy={busy} manages={manages} orgName={orgName}
             onAdd={(recommended) => setDialog({ kind: "add", recommended })} onImport={() => setTab("recommended")} onCheck={check} onSignIn={signIn}
@@ -123,7 +123,7 @@ export function McpPage() {
             onRemove={(row) => void run(() => mcp.remove(row.key), `Couldn't remove ${row.name}`, [])} />
         : <Recommended servers={servers} busy={busy} onAdd={(recommended) => setDialog({ kind: "add", recommended })}
             onImported={(next, text) => { install(next); setNotice(text); setTab("installed"); }} />}
-    {tab === "installed" && sharedOrgs.length > 0 && <p className="flex items-center gap-2 text-xs text-muted-foreground">
+    {tab === "installed" && sharedOrgs.length > 0 && <p className="flex items-center gap-2 text-support text-muted-foreground">
       <Info aria-hidden className="size-3.5 shrink-0" />
       A shared server is offered to everyone in {sharedOrgs.map(orgName).join(" and ")}. Add it to use it; you can turn it off for yourself, not remove it.
     </p>}
@@ -134,13 +134,13 @@ export function McpPage() {
 
 function TabButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
   return <button type="button" role="tab" aria-selected={active} onClick={onClick}
-    className={cn("-mb-px border-b-2 px-1 pb-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40", active ? "border-accent text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
+    className={cn("-mb-px border-b-2 px-1 pb-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40", active ? "border-accent text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
     <span className="px-1">{children}</span>
   </button>;
 }
 
 function SearchField({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) {
-  return <label className="flex h-8 min-w-0 shrink-0 grow items-center gap-2 tx-field rounded-[10px] px-3 text-xs">
+  return <label className="flex h-8 min-w-0 shrink-0 grow items-center gap-2 tx-field rounded-lg px-3 text-body">
     <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
     <input type="search" aria-label={placeholder} placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint [&::-webkit-search-cancel-button]:hidden" />
     {value && <button type="button" aria-label="Clear" onClick={() => onChange("")} className="text-faint hover:text-foreground"><X aria-hidden className="size-3.5" /></button>}
@@ -163,8 +163,8 @@ function Installed({ servers, statuses, busy, manages, orgName, onAdd, onImport,
       <Button size="sm" disabled={busy} onClick={() => onAdd()}><Plus aria-hidden />Add MCP server</Button>
     </div>
     <div className="tx-quiet @container overflow-x-auto rounded-lg">
-      <table className="w-full table-fixed text-left text-xs" aria-label="Installed MCP servers">
-        <colgroup><col className="w-[28%]" /><col className="w-[15%]" /><col className="w-[16%]" /><col /><col className="w-10" /></colgroup>
+      <table className="w-full table-fixed text-left text-dense" aria-label="Installed MCP servers">
+        <colgroup><col className="w-[26%]" /><col className="w-[17%]" /><col className="w-[16%]" /><col /><col className="w-10" /></colgroup>
         <thead className="border-b border-hairline"><tr>
           <th className={`h-8 px-3 ${kicker}`}>Server</th><th className={`h-8 px-2 ${kicker}`}>Auth</th><th className={`h-8 px-2 ${kicker}`}>Agents</th><th className={`h-8 px-2 ${kicker}`}>Status</th><th className="h-8"><span className="sr-only">Actions</span></th>
         </tr></thead>
@@ -185,8 +185,8 @@ function Installed({ servers, statuses, busy, manages, orgName, onAdd, onImport,
     {shown.length === 0 && suggestion && <div className="tx-quiet flex items-center gap-3 rounded-lg px-3 py-2.5">
       <RecommendedIcon server={suggestion} />
       <div className="min-w-0 flex-1">
-        <p className="text-xs font-medium">{suggestion.title} is in Recommended</p>
-        <p className="truncate text-xs text-muted-foreground">{suggestion.description} · {AUTH_LABELS[suggestion.auth]}</p>
+        <p className="text-body font-medium">{suggestion.title} is in Recommended</p>
+        <p className="truncate text-support text-muted-foreground">{suggestion.description} · {AUTH_LABELS[suggestion.auth]}</p>
       </div>
       <Button size="sm" variant="outline" onClick={() => onAdd(suggestion)}><Plus aria-hidden />Add</Button>
     </div>}
@@ -196,8 +196,8 @@ function Installed({ servers, statuses, busy, manages, orgName, onAdd, onImport,
 function EmptyState({ icon: Icon, title, text, children }: { icon: LucideIcon; title: string; text: string; children?: ReactNode }) {
   return <div className="flex flex-col items-center gap-2 text-center">
     <span className="grid size-10 place-items-center rounded-lg bg-veil-strong"><Icon aria-hidden className="size-4 text-muted-foreground" /></span>
-    <p className="mt-1 text-sm font-medium">{title}</p>
-    <p className="text-xs text-muted-foreground">{text}</p>
+    <p className="mt-1 text-body font-medium">{title}</p>
+    <p className="text-support text-muted-foreground">{text}</p>
     {children && <div className="mt-2 flex gap-2">{children}</div>}
   </div>;
 }
@@ -248,9 +248,9 @@ function ServerRow({ row, status, busy, canRemove, orgName, onCheck, onSignIn, o
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate font-medium">{row.name}</span>
-            {shared && <span className="inline-flex shrink-0 items-center gap-1 rounded bg-accent/10 px-1 text-xs text-accent" title={`Shared by ${orgName(row.sharedBy!)}`}><Users aria-hidden className="size-2.5" />Shared</span>}
+            {shared && <span className="inline-flex shrink-0 items-center gap-1 rounded bg-accent/10 px-1 text-body text-accent" title={`Shared by ${orgName(row.sharedBy!)}`}><Users aria-hidden className="size-2.5" />Shared</span>}
           </div>
-          <p className="truncate font-mono text-xs text-muted-foreground" title={row.target}>{row.target}</p>
+          <p className="truncate font-mono text-code text-muted-foreground" title={row.target}>{row.target}</p>
         </div>
       </div>
     </td>
@@ -283,15 +283,15 @@ function Card({ icon, title, text, action }: { icon: ReactNode; title: string; t
   return <div role="group" aria-label={title} className="tx-quiet flex min-h-[4.5rem] items-center gap-3 rounded-lg px-3 py-2.5">
     {icon}
     <div className="min-w-0 flex-1">
-      <p className="line-clamp-2 text-xs font-medium leading-[18px]">{title}</p>
-      <p className="line-clamp-2 text-xs text-muted-foreground">{text}</p>
+      <p className="line-clamp-2 text-body font-medium leading-[1.4]">{title}</p>
+      <p className="line-clamp-2 text-support text-muted-foreground">{text}</p>
     </div>
     <div className="shrink-0">{action}</div>
   </div>;
 }
 
 function Added() {
-  return <span className="flex items-center gap-1 text-xs text-add"><Check aria-hidden className="size-3.5" />Added</span>;
+  return <span className="flex items-center gap-1 text-body text-add"><Check aria-hidden className="size-3.5" />Added</span>;
 }
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -317,9 +317,9 @@ function Recommended({ servers, busy, onAdd, onImported }: { servers: McpServerR
     {scan && found.length === 0 && <div className="tx-quiet flex items-start gap-3 rounded-lg p-4">
       <span className="grid size-8 shrink-0 place-items-center rounded-md bg-veil-strong"><SearchX aria-hidden className="size-4 text-muted-foreground" /></span>
       <div className="min-w-0 flex-1">
-        <p className="text-xs font-medium">No MCP servers found in {allFiles.filter((f) => !f.path.endsWith("settings.json")).map((f) => f.path).join(" or ")}</p>
-        <p className="mt-1 text-xs text-muted-foreground">Claude Code and Codex on {thisComputer} don’t use any MCP servers yet, so there is nothing to bring over. Add one below, or by URL or command.</p>
-        <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <p className="text-body font-medium">No MCP servers found in {allFiles.filter((f) => !f.path.endsWith("settings.json")).map((f) => f.path).join(" or ")}</p>
+        <p className="mt-1 text-support text-muted-foreground">Claude Code and Codex on {thisComputer} don’t use any MCP servers yet, so there is nothing to bring over. Add one below, or by URL or command.</p>
+        <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-support text-muted-foreground">
           {allFiles.map((file) => <li key={file.path} className="flex items-center gap-1.5"><Check aria-hidden className="size-3" /><span className="font-mono">{file.path}</span> · no servers</li>)}
         </ul>
       </div>
@@ -340,6 +340,6 @@ function Recommended({ servers, busy, onAdd, onImported }: { servers: McpServerR
       {shown.map((server) => <Card key={server.name} icon={<RecommendedIcon server={server} />} title={server.title} text={server.description}
         action={recommendedAdded(server, servers) ? <Added /> : <Button size="sm" variant="outline" disabled={busy} onClick={() => onAdd(server)}><Plus aria-hidden />Add</Button>} />)}
     </div>
-    {shown.length === 0 && <p className="text-sm text-muted-foreground">No recommended servers match “{query.trim()}”.</p>}
+    {shown.length === 0 && <p className="text-body text-muted-foreground">No recommended servers match “{query.trim()}”.</p>}
   </>;
 }

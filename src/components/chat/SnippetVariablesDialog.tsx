@@ -16,14 +16,14 @@ export function SnippetVariablesDialog({ text, onInsert, onClose }: { text: stri
         <DialogTitle>Fill in the snippet</DialogTitle>
         <DialogDescription>Anything left empty stays as its placeholder.</DialogDescription>
       </DialogHeader>
-      <form className="my-4 space-y-3 text-sm" onSubmit={(event) => { event.preventDefault(); insert(); }}>
+      <form className="my-4 space-y-3 text-body" onSubmit={(event) => { event.preventDefault(); insert(); }}>
         {names.map((name, index) => (
           <label key={name} className="block space-y-1">
-            <span className="font-mono text-xs text-muted-foreground">{name}</span>
+            <span className="font-mono text-code text-muted-foreground">{name}</span>
             <input
               {...textProps}
               autoFocus={index === 0}
-              className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 outline-none"
+              className="tx-field h-9 w-full rounded-lg bg-transparent px-3 outline-none"
               value={values[name] ?? ""}
               onChange={(event) => setValues((was) => ({ ...was, [name]: event.target.value }))}
             />

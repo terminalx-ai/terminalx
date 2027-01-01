@@ -23,7 +23,7 @@ export function roleMark(roleTemplateId: string) {
 }
 
 const SIZES = {
-  xs: "size-4 rounded-[4px] [&_svg]:size-2.5",
+  xs: "size-4 rounded-xs [&_svg]:size-2.5",
   sm: "size-7 rounded-lg [&_svg]:size-3.5",
   md: "size-10 rounded-xl [&_svg]:size-[18px]",
   lg: "size-12 rounded-2xl [&_svg]:size-6",

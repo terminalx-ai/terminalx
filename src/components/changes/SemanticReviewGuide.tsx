@@ -61,7 +61,7 @@ export function SemanticModeToggle({
       value={value}
       onChange={onChange}
       disabled={disabled}
-      className={cn("h-6.5 text-xs", className)}
+      className={cn("h-6.5 text-dense", className)}
       options={[
         {
           value: "flat",
@@ -156,7 +156,7 @@ function CodeLines({ hunk, moved }: { hunk: SemanticDiffHunk; moved: boolean }) 
   const shown = hunk.lines.slice(0, MAX_PREVIEW_LINES);
   const hidden = hunk.lines.length - shown.length;
   return (
-    <div className="overflow-x-auto py-1 font-mono text-xs">
+    <div className="overflow-x-auto py-1 font-mono text-dense">
       {shown.map((line, index) => {
         const kind = moved ? "moved" : line.kind;
         return (
@@ -170,7 +170,7 @@ function CodeLines({ hunk, moved }: { hunk: SemanticDiffHunk; moved: boolean }) 
           </div>
         );
       })}
-      {hidden > 0 && <p className="px-4 py-1 font-sans text-xs text-faint">{lines(hidden)} more in the diff</p>}
+      {hidden > 0 && <p className="px-4 py-1 font-sans text-support text-faint">{lines(hidden)} more in the diff</p>}
     </div>
   );
 }
@@ -468,14 +468,14 @@ export function SemanticReviewGuide({
   const readCount = readable.filter((group) => reviewedGroupIds.has(group.id)).length;
   const file = (path: string, className?: string, line?: number, testId?: string) => (
     <button type="button" data-testid={testId} disabled={!onJumpToFile} title={onJumpToFile ? `Show ${path} in the diff` : path} onClick={() => onJumpToFile?.(path, line)}
-      className={cn("min-w-0 truncate rounded text-start font-mono text-xs text-muted-foreground outline-none enabled:hover:text-foreground enabled:hover:underline focus-visible:ring-2 focus-visible:ring-ring/45", className)}>{path}</button>
+      className={cn("min-w-0 truncate rounded text-start font-mono text-dense text-muted-foreground outline-none enabled:hover:text-foreground enabled:hover:underline focus-visible:ring-2 focus-visible:ring-ring/45", className)}>{path}</button>
   );
 
   const ready = !loading && !error && !!report && report.groups.length > 0;
   return (
     <div data-testid="semantic-review-guide" className={cn("@container/guide flex h-full min-h-0 flex-col overflow-y-auto bg-background text-foreground scrollbar-thin", className)}>
       {!loading && !error && gaps.length > 0 && <AnalysisGapsNotice gaps={gaps} className="mx-3 mt-3 shrink-0" />}
-      {loading && <div role="status" data-testid="semantic-guide-loading" className="px-3 py-3"><span className="px-1 text-xs text-muted-foreground">Reading what these changes do…</span><SkeletonRows /></div>}
+      {loading && <div role="status" data-testid="semantic-guide-loading" className="px-3 py-3"><span className="px-1 text-support text-muted-foreground">Reading what these changes do…</span><SkeletonRows /></div>}
       {!loading && error && (
         <div data-testid="semantic-guide-error" className="p-3">
           <Notice tone="failed" title="Couldn’t put these changes in order" action={onRetry && <Button size="xs" variant="secondary" onClick={onRetry}>Try again</Button>}>{error} Every file is still under Files.</Notice>
@@ -485,7 +485,7 @@ export function SemanticReviewGuide({
       {ready && (
         <>
           <div data-testid="semantic-guide-toolbar" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 pt-3 pb-1">
-            <p data-testid="semantic-guide-summary" className="me-auto text-xs text-muted-foreground">
+            <p data-testid="semantic-guide-summary" className="me-auto text-support text-muted-foreground">
               Riskiest first.{" "}
               {readable.length > 0 && <span data-testid="semantic-guide-reviewed-progress" className={cn("tabular-nums", readCount === readable.length && "text-foreground")}>{readCount === readable.length ? "All read" : `${readCount} of ${readable.length} read`}</span>}
             </p>
@@ -514,12 +514,12 @@ export function SemanticReviewGuide({
                     <div className="min-w-0 flex-1">
                       <h2>
                         <button type="button" aria-expanded={open} data-testid={pureMove ? `toggle-pure-move-group-${group.id}` : `group-toggle-${group.id}`} onClick={toggle}
-                          className={cn("-ms-1 flex max-w-full items-start gap-1.5 rounded-md py-0.5 pe-1 text-start text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45", read ? "text-muted-foreground" : "text-foreground")}>
+                          className={cn("-ms-1 flex max-w-full items-start gap-1.5 rounded-md py-0.5 pe-1 text-start text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45", read ? "text-muted-foreground" : "text-foreground")}>
                           <ChevronRight aria-hidden className={cn("mt-0.5 size-4 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
                           <span className="min-w-0 break-words">{group.title}</span>
                         </button>
                       </h2>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 ps-4.5 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 ps-4.5 text-support text-muted-foreground">
                         {pureMove
                           ? <span data-testid={`group-pure-move-badge-${group.id}`}>{lines(group.pureMoveLineCount)} only moved, nothing edited</span>
                           : <>
@@ -542,14 +542,14 @@ export function SemanticReviewGuide({
                         : group.filePaths.map((path) => <span key={path} className="flex min-w-0 max-w-full">{file(path)}</span>)}
                     </div>
                   )}
-                  {!pureMove && <FoldBody open={open} className="ps-4.5"><p className="pt-1.5 text-xs leading-relaxed text-secondary-foreground">{group.summary}</p></FoldBody>}
+                  {!pureMove && <FoldBody open={open} className="ps-4.5"><p className="pt-1.5 text-dense leading-relaxed text-secondary-foreground">{group.summary}</p></FoldBody>}
                   {open && <div data-testid={pureMove ? `pure-move-body-${group.id}` : undefined} className="tx-unfold -mx-4 mt-2.5 flex flex-col">
                     {hunks.map((ref, index) => {
                       const hunk = hunkLookup.get(ref.hunkId);
                       const moved = ref.classification === "pureMove" || ref.classification === "pureCopy";
                       if (pureMove) return hunk?.lines.length
                         ? <CodeLines key={ref.hunkId} hunk={hunk} moved />
-                        : <p key={ref.hunkId} className="px-4 py-1 font-mono text-xs text-muted-foreground">{ref.filePath}, line {ref.newStart} · {lines(ref.additions)}</p>;
+                        : <p key={ref.hunkId} className="px-4 py-1 font-mono text-dense text-muted-foreground">{ref.filePath}, line {ref.newStart} · {lines(ref.additions)}</p>;
                       const key = buildPrCommentRevisionKey(`hunk:${ref.hunkId}`, prRevisionContext);
                       const anchor = resolveHunkCommentAnchor(ref, hunk);
                       const comment = commentOn(key, { filePath: ref.filePath, line: anchor.line, side: anchor.side }, "");
@@ -560,8 +560,8 @@ export function SemanticReviewGuide({
                         <div key={ref.hunkId} className="border-t border-hairline">
                           <div className="flex min-h-8 items-center gap-2 px-4 py-1 ps-8.5">
                             {file(ref.filePath, "flex-initial", ref.newStart, firstOfFile ? `group-file-chip-${group.id}-${ref.filePath}` : `jump-to-file-${ref.hunkId}`)}
-                            {ref.sectionHeader && <span className="hidden min-w-0 truncate font-mono text-xs text-faint @min-[560px]/guide:inline">{ref.sectionHeader}</span>}
-                            {kind && <span className="shrink-0 text-xs text-muted-foreground">{kind}</span>}
+                            {ref.sectionHeader && <span className="hidden min-w-0 truncate font-mono text-dense text-faint @min-[560px]/guide:inline">{ref.sectionHeader}</span>}
+                            {kind && <span className="shrink-0 text-support text-muted-foreground">{kind}</span>}
                             {comment && !posted && (
                               <WithTooltip label={`Comment on line ${anchor.line} on the pull request`}>
                                 <Button size="icon-xs" variant="ghost" className="ms-auto" aria-label={`Comment on ${ref.filePath}, line ${anchor.line}, on the pull request`} aria-expanded={comment.open} disabled={comment.posting} data-testid={`hunk-comment-pr-${ref.hunkId}`} onClick={comment.onToggle}><MessageSquarePlus /></Button>

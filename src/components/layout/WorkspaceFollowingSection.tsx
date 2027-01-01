@@ -21,7 +21,7 @@ export function WorkspaceFollowingSection({ orgId }: { orgId: string }) {
   const rows = org.workspaces.filter((item) => item.following === true && item.workspace.state !== "destroyed" && !item.workspace.deletedAt && !item.workspace.archivedAt);
   if (!rows.length) return null;
   return <section aria-label="Following" className="mb-2">
-    <h3 className="flex h-7 items-center gap-1.5 pl-2.5 pr-2 text-xs font-medium text-faint"><Eye className="size-3" />Following <span className="ml-auto tabular-nums">{rows.length}</span></h3>
+    <h3 className="flex h-7 items-center gap-1.5 pl-2.5 pr-2 text-body font-medium text-faint"><Eye className="size-3" />Following <span className="ml-auto tabular-nums">{rows.length}</span></h3>
     <ul>{rows.map((item) => {
       const key = `cloud:${orgId}:${item.workspace.id}`;
       const selected = store.selectedCloudWorkspace === key || (store.selectedSessionId?.startsWith(`${key}:`) ?? false);
@@ -30,7 +30,7 @@ export function WorkspaceFollowingSection({ orgId }: { orgId: string }) {
           type="button"
           data-row-trigger
           aria-current={selected ? "true" : undefined}
-          className={cn("flex h-full min-w-0 flex-1 items-center rounded-md text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", selected ? "text-foreground" : "text-foreground/90")}
+          className={cn("flex h-full min-w-0 flex-1 items-center rounded-md text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", selected ? "text-foreground" : "text-foreground/90")}
           onClick={(event) => {
             if (event.detail > 0) event.currentTarget.blur();
             openCloudWorkspaceChat(key);
@@ -48,5 +48,5 @@ export function OrganizationPresenceCount({ orgId, quiet = false }: { orgId: str
   const count = new Set(presence.activeMembers.map((person) => person.userId)).size;
   if (quiet && presence.state !== "live") return null;
   const label = presence.state === "live" ? `cloud · ${count} online` : presence.state === "loading" ? "Presence loading…" : presence.state === "stale" ? "Presence stale" : "Presence unavailable";
-  return <span className={cn("max-w-14 shrink-0 truncate text-xs text-faint", quiet && yieldsToRowActions)} aria-label={label} title={label}>{presence.state === "live" ? <><span className="sr-only">cloud · </span>{count} online</> : "—"}</span>;
+  return <span className={cn("max-w-14 shrink-0 truncate text-support text-faint", quiet && yieldsToRowActions)} aria-label={label} title={label}>{presence.state === "live" ? <><span className="sr-only">cloud · </span>{count} online</> : "—"}</span>;
 }

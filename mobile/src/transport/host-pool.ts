@@ -35,6 +35,8 @@ export interface PooledHostSnapshot {
   lastUpdatedAt: number | null;
   /** Its list was read, or found unchanged, on the connection there is now. What it said on an earlier one may be hours old. */
   listed: boolean;
+  /** Goes up with each new connection: what was read on an earlier one, or changed in between, is to be read again. */
+  epoch: number;
   error: string | null;
   /** True only for secondary hosts that hold lightweight summary+notification subscriptions. */
   lightweight: boolean;
@@ -100,6 +102,10 @@ export interface HostConnectionPoolOptions {
   loadCredential?: (hostId: string) => Promise<HostCredential | null>;
   /** Optional handler invoked when a secondary host delivers a `notifications.subscribe` event. */
   onSecondaryNotification?: (payload: HostPoolNotificationEvent) => void;
+  /** A secondary host answered for its sessions, with a changed list or with word that nothing changed. */
+  onSecondarySessions?: (heard: { host: StoredHost; sessions: SessionSummary[]; at: number }) => void;
+  /** The pool let go of a secondary host: nobody hears of its sessions here any more. */
+  onSecondaryGone?: (hostId: string) => void;
   /** Clock provider for deterministic testing. */
   now?: () => number;
 }
@@ -118,6 +124,7 @@ interface ManagedEntry {
   features: HostFeatures | null;
   lastUpdatedAt: number | null;
   listed: boolean;
+  epoch: number;
   error: string | null;
   unsubscribers: (() => void)[];
   notificationsUnsub: (() => void) | null;
@@ -206,6 +213,8 @@ export class HostConnectionPool {
   private readonly createApi: (connection: PoolableConnection, host: StoredHost, role: PooledHostRole) => HostApi;
   private readonly loadCredential: (hostId: string) => Promise<HostCredential | null>;
   private readonly onSecondaryNotification?: (payload: HostPoolNotificationEvent) => void;
+  private readonly onSecondarySessions?: HostConnectionPoolOptions["onSecondarySessions"];
+  private readonly onSecondaryGone?: HostConnectionPoolOptions["onSecondaryGone"];
   private readonly now: () => number;
   private readonly externalForeground?: { connection: PoolableConnection; api: HostApi };
 
@@ -235,6 +244,8 @@ export class HostConnectionPool {
     this.createApi = options.createApi ?? ((conn) => new HostApi(conn as HostConnection));
     this.loadCredential = options.loadCredential ?? readHostCredential;
     this.onSecondaryNotification = options.onSecondaryNotification;
+    this.onSecondarySessions = options.onSecondarySessions;
+    this.onSecondaryGone = options.onSecondaryGone;
     this.now = options.now ?? Date.now;
     this.snapshot = this.buildSnapshot();
   }
@@ -487,6 +498,7 @@ export class HostConnectionPool {
       features: null,
       lastUpdatedAt: null,
       listed: false,
+      epoch: 0,
       error: null,
       unsubscribers: [],
       notificationsUnsub: null,
@@ -506,8 +518,11 @@ export class HostConnectionPool {
         entry.attempt = attempt;
         if (stage !== "connected") entry.listed = false;
         if (stage === "connected") {
+          entry.epoch += 1;
           entry.error = null;
           if (entry.role === "secondary") {
+            // The computer may offer other things than before: it is asked again, as the one in use is.
+            entry.api.resetConnection?.();
             this.attachSecondaryLightweightStreams(entry);
             if (this.appState === "active") {
               this.scheduleSecondaryRefresh(entry, true);
@@ -534,6 +549,10 @@ export class HostConnectionPool {
       }),
       connection.onConnected((kind) => {
         if (this.entries.get(host.id) !== entry) return;
+        if (kind === "resumed") {
+          entry.epoch += 1;
+          this.scheduleEmit();
+        }
         if (kind === "resumed" && entry.role === "secondary" && this.appState === "active") {
           this.scheduleSecondaryRefresh(entry, true);
         }
@@ -626,6 +645,7 @@ export class HostConnectionPool {
           entry.lastUpdatedAt = this.now();
           entry.listed = entry.stage === "connected";
           entry.error = null;
+          if (entry.listed && entry.role === "secondary") this.onSecondarySessions?.({ host: entry.host, sessions: entry.sessions, at: entry.lastUpdatedAt });
           if (news) this.scheduleEmit();
         }
       } while (entry.refreshQueued && !this.disposed && this.appState === "active" && this.entries.get(entry.hostId) === entry);
@@ -678,6 +698,7 @@ export class HostConnectionPool {
     if (entry.owned) {
       entry.connection.stop("removed from host pool");
     }
+    if (entry.role === "secondary" && entry.hostId !== this.foregroundHostId) this.onSecondaryGone?.(entry.hostId);
   }
 
   private scheduleEmit(immediate = false): void {
@@ -734,6 +755,7 @@ export class HostConnectionPool {
         features: entry.features,
         lastUpdatedAt: entry.lastUpdatedAt,
         listed: entry.listed,
+        epoch: entry.epoch,
         error: entry.error,
         lightweight: entry.role === "secondary",
       };

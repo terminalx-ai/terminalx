@@ -41,7 +41,7 @@ export function FinishedCloudTickets({ orgId, projects }: { orgId: string; proje
         className="flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-muted-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       >
         <CircleCheck aria-hidden className="size-4 shrink-0 text-faint" />
-        <span className="min-w-0 flex-1 truncate text-sm">{label}</span>
+        <span className="min-w-0 flex-1 truncate text-body">{label}</span>
         <ChevronDown aria-hidden className={cn("size-3 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
       </button>
       {open && (
@@ -66,10 +66,10 @@ function FinishedTicketRow({ ticket, now }: { ticket: TicketCard; now: Date }) {
     <>
       <span className="flex min-w-0 items-center gap-2">
         <Icon aria-hidden className="size-3 shrink-0 text-faint" />
-        <span className="min-w-0 flex-1 truncate text-xs">{ticket.issue?.title || ticketTitle(ticket)}</span>
-        {pr && <span className="shrink-0 text-2xs tabular-nums text-faint">#{pr.number}</span>}
+        <span className="min-w-0 flex-1 truncate text-body">{ticket.issue?.title || ticketTitle(ticket)}</span>
+        {pr && <span className="shrink-0 text-support tabular-nums text-faint">#{pr.number}</span>}
       </span>
-      <span className="flex min-w-0 gap-1 pl-5 text-2xs text-faint">
+      <span className="flex min-w-0 gap-1 pl-5 text-support text-faint">
         <span className="min-w-0 truncate">{end}</span>
         {at && <span className="shrink-0">· {at}</span>}
       </span>

@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Check, Globe, Lock, TriangleAlert } from "lucide-react-native";
@@ -88,7 +89,7 @@ const styles = StyleSheet.create({
   grow: { flex: 1, minWidth: 0 },
   name: { fontSize: 16, lineHeight: 21 },
   facts: { flexDirection: "row", alignItems: "center", gap: 5 },
-  detail: { fontSize: 13, lineHeight: 18 },
+  detail: { ...typography.support },
   bar: { height: 12, borderRadius: 6 },
   short: { width: "30%", height: 10, marginTop: 8 },
 });

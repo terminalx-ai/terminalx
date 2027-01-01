@@ -131,8 +131,8 @@ function StatusGroup<T extends SidebarStatusSession>({ status, scope, onAdd, fil
       <button type="button" data-row-trigger onClick={toggle} aria-expanded={open} aria-label={`${label} ${count}`} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-muted-foreground outline-none">
         <ChevronDown aria-hidden data-testid="status-group-fold" className={cn("size-3 shrink-0 text-faint", !reduced && "transition-transform duration-200", !open && "-rotate-90")} />
         <StatusGroupIcon status={status} />
-        <span data-status-group-label className="min-w-0 flex-1 truncate text-sm font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{label}</span>
-        <span data-testid="status-group-count" className={cn("flex h-6 min-w-6 shrink-0 items-center justify-center font-mono text-xs tabular-nums text-faint", onAdd && yieldsToAdd)}>{count}</span>
+        <span data-status-group-label className="min-w-0 flex-1 truncate text-body font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{label}</span>
+        <span data-testid="status-group-count" className={cn("flex h-6 min-w-6 shrink-0 items-center justify-center font-mono text-code tabular-nums text-faint", onAdd && yieldsToAdd)}>{count}</span>
       </button>
       {/* The + takes the count's slot at the header's right padding, so nothing moves on hover. */}
       {onAdd && <Button variant="ghost" size="icon-xs" aria-label={`New session (${label})`} onClick={onAdd} className={cn("absolute top-1 right-2.5 size-6", revealsOnRow)}><Plus /></Button>}
@@ -150,7 +150,7 @@ function StatusGroup<T extends SidebarStatusSession>({ status, scope, onAdd, fil
               type="button"
               aria-expanded={more}
               onClick={() => setMore((value) => !value)}
-              className="flex h-7 w-full min-w-0 items-center rounded-lg pl-[calc(1rem+10px)] pr-2 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+              className="flex h-7 w-full min-w-0 items-center rounded-lg pl-[calc(1rem+10px)] pr-2 text-left text-body text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
               {more ? "Show less" : `Show ${rest.length} more`}
             </button>}

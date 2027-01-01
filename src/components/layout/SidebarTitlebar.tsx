@@ -389,7 +389,7 @@ export function ViewMenu() {
           <DropdownMenuSub>
             <DropdownMenuSubTrigger className="gap-1.5 [&>svg:last-child]:ml-1">
               <span className="min-w-0 flex-1 truncate">Group by</span>
-              <span className="shrink-0 pl-2 text-xs text-muted-foreground">{groupLabel}</span>
+              <span className="shrink-0 pl-2 text-support text-muted-foreground">{groupLabel}</span>
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="w-44 rounded-xl p-1.5" sideOffset={6}>
               {GROUP_BY_OPTIONS.map((option) => (
@@ -409,7 +409,7 @@ export function ViewMenu() {
           <DropdownMenuSub>
             <DropdownMenuSubTrigger className="gap-1.5 [&>svg:last-child]:ml-1">
               <span className="min-w-0 flex-1 truncate">Sort by</span>
-              <span className="shrink-0 pl-2 text-xs text-muted-foreground">{sortLabel}</span>
+              <span className="shrink-0 pl-2 text-support text-muted-foreground">{sortLabel}</span>
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="w-44 rounded-xl p-1.5" sideOffset={6}>
               {SORT_BY_OPTIONS.map((option) => (
@@ -466,7 +466,7 @@ export function ViewMenu() {
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger className="gap-1.5 [&>svg:last-child]:ml-1">
                       <span className="min-w-0 flex-1 truncate">Last activity</span>
-                      <span className="shrink-0 pl-2 text-xs text-muted-foreground">{lastActivityLabel}</span>
+                      <span className="shrink-0 pl-2 text-support text-muted-foreground">{lastActivityLabel}</span>
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="w-40 rounded-xl p-1.5" sideOffset={6}>
                       {LAST_ACTIVITY_OPTIONS.map((option) => (
@@ -486,7 +486,7 @@ export function ViewMenu() {
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger className="gap-1.5 [&>svg:last-child]:ml-1">
                       <span className="min-w-0 flex-1 truncate">Environment</span>
-                      <span className="shrink-0 pl-2 text-xs text-muted-foreground">{envLabel}</span>
+                      <span className="shrink-0 pl-2 text-support text-muted-foreground">{envLabel}</span>
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="w-44 rounded-xl p-1.5" sideOffset={6}>
                       {ENVIRONMENT_OPTIONS.map((option) => (
@@ -534,7 +534,7 @@ export function ViewMenu() {
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger className="gap-1.5 [&>svg:last-child]:ml-1">
                       <span className="min-w-0 flex-1 truncate">Show</span>
-                      <span className="shrink-0 pl-2 text-xs text-muted-foreground">{showing}</span>
+                      <span className="shrink-0 pl-2 text-support text-muted-foreground">{showing}</span>
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="w-44 rounded-xl p-1.5" sideOffset={6}>
                       {SIDEBAR_FILTERS.map((entry) => (
@@ -666,7 +666,7 @@ function ProjectFilterMenu() {
     <DropdownMenuSubTrigger className="gap-1.5 [&>svg:last-child]:ml-1">
       <ListFilter className="size-3.5!" />
       <span className="min-w-0 flex-1 truncate">Project</span>
-      <span className="max-w-20 shrink-0 truncate pl-1 text-right text-xs text-muted-foreground">{sidebarProject ? choices.get(sidebarProject) ?? "1 project" : "All"}</span>
+      <span className="max-w-20 shrink-0 truncate pl-1 text-right text-support text-muted-foreground">{sidebarProject ? choices.get(sidebarProject) ?? "1 project" : "All"}</span>
     </DropdownMenuSubTrigger>
     <DropdownMenuSubContent ref={content} className="w-64 rounded-xl p-1.5" sideOffset={6} onPointerMoveCapture={keepSearchFocus} onKeyDown={(event) => {
       if (event.key === "ArrowUp" && event.target === content.current?.querySelector('[role="menuitemradio"]')) {
@@ -681,7 +681,7 @@ function ProjectFilterMenu() {
           const items = content.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]');
           items?.[event.shiftKey ? items.length - 1 : 0]?.focus();
         }
-      }} className="mb-1 w-full rounded-md bg-well px-2 py-1.5 text-sm outline-none focus:ring-1 focus:ring-ring" />
+      }} className="mb-1 w-full rounded-md bg-well px-2 py-1.5 text-body outline-none focus:ring-1 focus:ring-ring" />
       <DropdownMenuItem role="menuitemradio" aria-checked={!sidebarProject} onPointerLeave={keepSearchFocus} onSelect={() => setPrefs({ sidebarProject: null })}>
         {!sidebarProject ? <Check className="size-3.5!" /> : <span className="size-3.5" />}All projects
       </DropdownMenuItem>
@@ -689,7 +689,7 @@ function ProjectFilterMenu() {
         {matching.map(([path, name]) => <DropdownMenuItem key={path} role="menuitemradio" aria-checked={sidebarProject === path} onPointerLeave={keepSearchFocus} onSelect={() => setPrefs({ sidebarProject: path })} title={path}>
           {sidebarProject === path ? <Check className="size-3.5!" /> : <span className="size-3.5" />}<span className="truncate">{name}</span>
         </DropdownMenuItem>)}
-        {!matching.length && <p className="px-2 py-2 text-xs text-muted-foreground">No matching projects.</p>}
+        {!matching.length && <p className="px-2 py-2 text-support text-muted-foreground">No matching projects.</p>}
       </div>
     </DropdownMenuSubContent>
   </DropdownMenuSub>;

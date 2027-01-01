@@ -237,9 +237,9 @@ export function OrganizationCloudTeardown({
   const notWorkspaces = remaining.filter((resource) => resource.kind !== "workspace");
 
   return (
-    <section className="tx-quiet rounded-lg px-3 py-3 text-xs" aria-label="Shut down cloud VMs" data-testid="cloud-teardown">
+    <section className="tx-quiet rounded-lg px-3 py-3 text-body" aria-label="Shut down cloud VMs" data-testid="cloud-teardown">
       <div className="flex items-center gap-2">
-        <div className="text-xs font-medium">Shut down cloud VMs</div>
+        <div className="text-body font-medium">Shut down cloud VMs</div>
         <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Refresh shutdown status" disabled={loading || busy} onClick={() => void load()}>
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
@@ -279,7 +279,7 @@ export function OrganizationCloudTeardown({
           </div>
           <ul className="mt-1 flex flex-col gap-0.5" aria-label="Remaining resources">
             {remaining.map((resource) => (
-              <li key={`${resource.provider}:${resource.kind}:${resource.id}`} className="break-words font-mono text-xs" data-testid="cloud-teardown-remaining">
+              <li key={`${resource.provider}:${resource.kind}:${resource.id}`} className="break-words font-mono text-code" data-testid="cloud-teardown-remaining">
                 {teardownResourceText(resource)}
               </li>
             ))}
@@ -353,7 +353,7 @@ export function OrganizationCloudTeardown({
                 Type the organization's name, <span className="font-medium">{organizationName}</span>, to confirm:
               </span>
               <input
-                className="h-8 rounded-md border border-hairline bg-background px-2 text-xs"
+                className="h-8 rounded-md border border-hairline bg-background px-2 text-body"
                 aria-label="Organization name"
                 value={typed}
                 onChange={(event) => setTyped(event.target.value)}

@@ -41,7 +41,7 @@ it("ticks a finished step in green and says what it holds", async () => {
   expect(page.styleOf(mark("compute")).backgroundColor).toBe("transparent");
   expect(mark("compute").querySelector("[data-icon='Check']")!.getAttribute("data-color")).toBe("#62d991");
   expect(mark("compute").textContent).toBe("");
-  expect(page.styleOf(page.byText("Boat · connected"))).toMatchObject({ fontSize: 13, lineHeight: 18, color: "#ababab" });
+  expect(page.styleOf(page.byText("Boat · connected"))).toMatchObject({ fontSize: 12, lineHeight: 16, color: "#ababab" });
   expect(mark("agents").textContent).toBe("3");
 });
 

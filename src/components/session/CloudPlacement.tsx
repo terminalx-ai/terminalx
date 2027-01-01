@@ -192,7 +192,7 @@ function setupSummary(setup: NonNullable<CloudPlacementOffer["setup"]>): string 
   ].filter(Boolean).join(" · ");
 }
 
-const chip = "flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground";
+const chip = "flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 text-support text-muted-foreground";
 
 export function CloudPlacementChips({ accessMode, onAccessMode, orgName, quote, checkingPrice, disabled }: {
   accessMode: CloudCreatePlacement["accessMode"];
@@ -241,7 +241,7 @@ export function CloudPlacementReadiness({ blocked, orgId, orgName, agentName, on
   children?: ReactNode;
 }) {
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-muted-foreground" data-testid="cloud-placement-readiness">
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-support text-muted-foreground" data-testid="cloud-placement-readiness">
       <div role="status">
         {blocked ? <>{blocked} <AgentLoginsLink message={blocked} organizationId={orgId} className="ml-1" /></> :
           <span className="inline-flex flex-wrap items-center gap-x-1"><Check className="size-3 text-add" aria-hidden />Cloud preflight checked for {agentName} in {orgName}. Live sign-in is checked at launch. The first message sends once the agent is ready.</span>}

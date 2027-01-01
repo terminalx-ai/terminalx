@@ -451,11 +451,11 @@ export function AutomationPendingReviewsPanel({
     <section aria-label="Waiting for your approval" data-testid="automation-pending-reviews-panel" className={cn("tx-needs-you rounded-xl", className)}>
       <div className="flex flex-wrap items-center justify-between gap-x-3 px-4 pt-3 pb-1">
         <div className="min-w-0 flex-1 basis-60">
-          <h2 className="flex items-center gap-2 text-xs font-medium text-warning">
+          <h2 className="flex items-center gap-2 text-body font-medium text-warning">
             <span aria-hidden className="size-1.5 rounded-full bg-warning" />Waiting for your approval
             {count > 0 && <span data-testid="pending-reviews-count" className="tabular-nums">{count}</span>}
           </h2>
-          {count > 0 && <p className="mt-0.5 text-xs text-muted-foreground">TerminalX can’t tell that {count === 1 ? "this" : "these"} came from you, so nothing starts until you approve it.</p>}
+          {count > 0 && <p className="mt-0.5 text-support text-muted-foreground">TerminalX can’t tell that {count === 1 ? "this" : "these"} came from you, so nothing starts until you approve it.</p>}
         </div>
         {onRefresh && !loadError && (
           <WithTooltip label="Look again">
@@ -474,7 +474,7 @@ export function AutomationPendingReviewsPanel({
             </div>
           )}
           {error && (
-            <div role="alert" data-testid="pending-reviews-error" className="tx-notice flex items-start gap-2 rounded-xl px-4 py-3 text-xs" data-tone="failed">
+            <div role="alert" data-testid="pending-reviews-error" className="tx-notice flex items-start gap-2 rounded-xl px-4 py-3 text-body" data-tone="failed">
               <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive" />
               <span className="min-w-0 flex-1 break-words text-foreground">{error}</span>
               {onDismissError && <Button variant="ghost" size="icon-xs" aria-label="Dismiss approval queue error" onClick={onDismissError}><X /></Button>}
@@ -555,7 +555,7 @@ function PendingReviewCard({
     >
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0 flex-1 basis-72">
-          <h3 className="flex min-w-0 items-start gap-1 text-sm font-medium text-foreground">
+          <h3 className="flex min-w-0 items-start gap-1 text-body font-medium text-foreground">
             <span className="min-w-0 break-words">{safeSubject}</span>
             {subject.url && (
               <WithTooltip label="Open in the browser">
@@ -563,7 +563,7 @@ function PendingReviewCard({
               </WithTooltip>
             )}
           </h3>
-          <p className="mt-0.5 flex flex-wrap gap-x-1.5 text-xs text-muted-foreground">
+          <p className="mt-0.5 flex flex-wrap gap-x-1.5 text-support text-muted-foreground">
             {showAutomationLink && <>
               {onSelectAutomation
                 ? <button type="button" onClick={() => onSelectAutomation(item.automationId)} className="max-w-full truncate rounded text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">{item.automationName}</button>
@@ -575,13 +575,13 @@ function PendingReviewCard({
             {provenance.originLabel && <><span aria-hidden>·</span><span className="truncate font-mono">{provenance.originLabel}</span></>}
             <span aria-hidden>·</span><span title={review.queuedAt}>{ago(Date.parse(review.queuedAt))}</span>
           </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+          <p className="mt-0.5 text-support text-muted-foreground">
             {provenance.tags.length > 0 && <span aria-label="Taint tags">{provenance.tags.map((tag) => <span key={tag.raw}><span title={tag.raw} className={tag.tone === "warning" ? "text-warning" : undefined}>{tag.label}</span>{" · "}</span>)}</span>}
             <span>{provenance.reason}</span>
           </p>
           {versionUpdated && <p className="mt-1.5" data-testid="pending-review-version-updated"><StateWord tone="attention">It changed since you last saw it. Read it again.</StateWord></p>}
           {keepsTools && (
-            <p id={keepsToolsId} data-testid="pending-review-keeps-tools" className="mt-1.5 flex items-start gap-1.5 text-xs text-foreground">
+            <p id={keepsToolsId} data-testid="pending-review-keeps-tools" className="mt-1.5 flex items-start gap-1.5 text-body text-foreground">
               <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
               <span className="min-w-0 break-words">{agent.name} keeps all its tools and connections in this run.</span>
             </p>
@@ -593,14 +593,14 @@ function PendingReviewCard({
         </div>
       </div>
 
-      <button type="button" aria-expanded={payloadOpen} data-testid="pending-review-payload-toggle" onClick={() => setPayloadOpen((open) => !open)} className="mt-1.5 inline-flex items-center gap-1 rounded text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
+      <button type="button" aria-expanded={payloadOpen} data-testid="pending-review-payload-toggle" onClick={() => setPayloadOpen((open) => !open)} className="mt-1.5 inline-flex items-center gap-1 rounded text-support text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
         <ChevronRight aria-hidden className={cn("size-3.5 text-faint transition-transform duration-150", payloadOpen && "rotate-90")} />
         What the agent would get
       </button>
       <FoldBody open={payloadOpen} lazy>
         <div className="pt-2" data-testid="pending-review-payload-preview">
-          <pre className="tx-notice max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-xl px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground scrollbar-thin">{preview.text}</pre>
-          {preview.truncated && <p className="mt-1 text-xs text-faint">This is its start; the rest was cut off.</p>}
+          <pre className="tx-notice max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-xl px-3 py-2.5 font-mono text-code leading-relaxed text-foreground scrollbar-thin">{preview.text}</pre>
+          {preview.truncated && <p className="mt-1 text-support text-faint">This is its start; the rest was cut off.</p>}
         </div>
       </FoldBody>
     </article>

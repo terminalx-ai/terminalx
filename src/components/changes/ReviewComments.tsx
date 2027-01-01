@@ -309,10 +309,10 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
   const inventory = chrome && comments.length > 0;
   return <Context.Provider value={value}>
     <div ref={container} className="flex h-full min-h-0 flex-col">
-      {top && <div className="shrink-0 px-3 py-2 text-xs"><ReviewDraftCard /></div>}
+      {top && <div className="shrink-0 px-3 py-2 text-dense"><ReviewDraftCard /></div>}
       <div className="min-h-0 flex-1">{children}</div>
       {/* The notes gather under the files they are about. Nothing is here until there is one, or something to say. */}
-      {(inventory || error || notice) && <section aria-label="Review comments" data-testid="review-comments-bar" className="shrink-0 text-xs">
+      {(inventory || error || notice) && <section aria-label="Review comments" data-testid="review-comments-bar" className="shrink-0 text-dense">
         {inventory && showAll && <div className="max-h-64 overflow-auto border-b border-hairline py-1 scrollbar-thin">{comments.map((c) => <ReviewCommentCard key={c.id} comment={c} />)}</div>}
         {inventory && <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1.5 px-3 py-2">
           <button type="button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)} className="me-auto flex items-center gap-1.5 rounded-md py-1 pe-2 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
@@ -330,7 +330,7 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
 }
 
 function Avatar({ name, tone = "accent" }: { name: string; tone?: "accent" | "info" }) {
-  return <span aria-hidden className={`grid size-5 shrink-0 place-items-center rounded-full text-xs font-semibold ${tone === "accent" ? "bg-accent/15 text-accent" : "bg-info/15 text-info"}`}>{threadInitials(name)}</span>;
+  return <span aria-hidden className={`grid size-5 shrink-0 place-items-center rounded-full text-dense font-semibold ${tone === "accent" ? "bg-accent/15 text-accent" : "bg-info/15 text-info"}`}>{threadInitials(name)}</span>;
 }
 
 // Signed out, a comment's author is the person Git knows: read once, for every card.
@@ -350,7 +350,7 @@ function useYou(): string {
 }
 
 function Kbd({ children }: { children: ReactNode }) {
-  return <kbd aria-hidden className="ml-0.5 rounded border border-current/25 px-1 font-mono text-xs leading-4 opacity-70">{children}</kbd>;
+  return <kbd aria-hidden className="ml-0.5 rounded border border-current/25 px-1 font-mono text-dense leading-4 opacity-70">{children}</kbd>;
 }
 
 /**
@@ -371,7 +371,7 @@ export function ReviewDraftCard({ inline = false }: { inline?: boolean }) {
   if (!review?.draft) return null;
   const d = review.draft;
   const lines = reviewLines(d.anchor);
-  return <form aria-label="Review comment draft" className={`relative min-w-0 rounded-lg border border-mention/50 bg-card font-sans text-xs whitespace-normal ${inline ? "mx-2 my-1.5 max-w-3xl" : ""}`}
+  return <form aria-label="Review comment draft" className={`relative min-w-0 rounded-lg border border-mention/50 bg-card font-sans text-dense whitespace-normal ${inline ? "mx-2 my-1.5 max-w-3xl" : ""}`}
     onKeyDown={(e) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (asking) asking(false); else if (!review.busy) review.cancel(); }
       else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopPropagation(); if (!review.busy) review.save(); }
@@ -383,17 +383,17 @@ export function ReviewDraftCard({ inline = false }: { inline?: boolean }) {
       {inline ? <span className="min-w-0 truncate text-faint">{lines} · comment for the agent</span>
         : <span className="min-w-0 truncate font-mono text-faint">{reviewLocation(d.anchor)} ({reviewVersion(d.anchor)})</span>}
     </div>
-    <textarea ref={text} autoFocus aria-label="Review comment" className="block min-h-16 w-full resize-y bg-transparent px-3 py-2 text-xs text-foreground outline-none placeholder:text-faint"
+    <textarea ref={text} autoFocus aria-label="Review comment" className="block min-h-16 w-full resize-y bg-transparent px-3 py-2 text-dense text-foreground outline-none placeholder:text-faint"
       value={d.note} disabled={review.busy} onChange={(e) => review.setNote(e.target.value)} placeholder="What should the agent change?" />
     <div className="flex flex-wrap items-center gap-2 px-3 pb-2.5">
-      <span className="text-xs text-faint">{d.original ? "Editing · not saved" : "Draft · not saved"}</span>
+      <span className="text-support text-faint">{d.original ? "Editing · not saved" : "Draft · not saved"}</span>
       <Button className="ml-auto" type="button" size="sm" variant="ghost" aria-keyshortcuts="Escape" disabled={review.busy} onClick={() => review.cancel()}>Cancel</Button>
       <Button type="submit" size="sm" aria-keyshortcuts={ariaKeyShortcut("mod+enter")} disabled={review.busy || !d.note.trim()}>Comment<Kbd>{bindingText("mod+enter")}</Kbd></Button>
     </div>
     {asking && <div role="alertdialog" aria-modal="false" aria-labelledby="review-discard-title" aria-describedby="review-discard-detail"
       className="absolute right-4 top-full z-30 mt-1.5 w-[300px] max-w-[calc(100%-2rem)] rounded-lg border border-hairline bg-popover p-3.5 shadow-lg">
-      <div id="review-discard-title" className="text-xs font-medium text-foreground">Discard this comment?</div>
-      <p id="review-discard-detail" className="mt-0.5 text-xs text-muted-foreground">What you wrote on {lines} will be lost. It hasn't been sent to the agent.</p>
+      <div id="review-discard-title" className="text-dense font-medium text-foreground">Discard this comment?</div>
+      <p id="review-discard-detail" className="mt-0.5 text-support text-muted-foreground">What you wrote on {lines} will be lost. It hasn't been sent to the agent.</p>
       <div className="mt-3 flex justify-end gap-2">
         <Button type="button" size="sm" variant="outline" autoFocus onClick={() => asking(false)}>Keep editing</Button>
         <Button type="button" size="sm" variant="danger" onClick={() => asking(true)}>Discard</Button>
@@ -414,23 +414,23 @@ export function ReviewCommentCard({ comment: c, workspace }: { comment: ReviewCo
   const reply = answers.length ? review.reply(c) : null;
   // Written again since it was sent, it is a draft once more, whatever was answered before.
   const state = !c.sent ? "Draft" : c.resolved ? "Resolved" : answers.length ? "Answered" : "Sent";
-  return <article tabIndex={-1} data-review-comment={c.id} className="tx-quiet mx-2 my-1.5 min-w-0 max-w-3xl rounded-lg font-sans text-xs whitespace-normal outline-none focus-visible:ring-1 focus-visible:ring-ring [overflow-wrap:anywhere]" aria-label={`Comment on ${reviewLocation(c)}`}>
+  return <article tabIndex={-1} data-review-comment={c.id} className="tx-quiet mx-2 my-1.5 min-w-0 max-w-3xl rounded-lg font-sans text-dense whitespace-normal outline-none focus-visible:ring-1 focus-visible:ring-ring [overflow-wrap:anywhere]" aria-label={`Comment on ${reviewLocation(c)}`}>
     <div className="flex h-8 min-w-0 items-center gap-2 border-b border-hairline px-3">
       <Avatar name={name} tone={c.author?.kind === "agent" ? "info" : "accent"} />
       <span className="shrink-0 font-medium text-foreground">{name}</span>
       <span className="min-w-0 truncate text-faint">on {reviewLines(c)}</span>
-      <span className="ml-auto flex shrink-0 gap-2 text-xs">
+      <span className="ml-auto flex shrink-0 gap-2 text-dense">
         {c.outdated && <span className="text-warning">Outdated</span>}
         <span className={state === "Answered" || state === "Resolved" ? "text-success" : "text-muted-foreground"}>{state}</span>
       </span>
     </div>
-    <p className="whitespace-pre-wrap break-words px-3 py-2 text-xs text-foreground">{c.note}</p>
+    <p className="whitespace-pre-wrap break-words px-3 py-2 text-dense text-foreground">{c.note}</p>
     {answers.length > 0 && <ul aria-label="Answers" className="border-t border-hairline">
       {answers.map((answer) => <li key={answer.id} data-testid="review-answer" className="px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <Avatar name={answer.author?.name ?? "Agent"} tone="info" />
           <span className="min-w-0 truncate font-medium text-foreground">{answer.author?.name ?? "Agent"}</span>
-          {answer.at && <time dateTime={answer.at} title={new Date(answer.at).toLocaleString()} className="shrink-0 text-faint">{relativeTime(answer.at)}</time>}
+          {answer.at && <time dateTime={answer.at} title={new Date(answer.at).toLocaleString()} className="shrink-0 text-faint tabular-nums">{relativeTime(answer.at)}</time>}
         </div>
         <p className="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-foreground scrollbar-thin">{answer.text}</p>
       </li>)}

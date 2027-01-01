@@ -77,10 +77,10 @@ export function CloudAutomationTriggerPicker({
             >
               <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground group-data-[state=checked]:text-accent" />
               <span className="min-w-0 flex-1">
-                <span id={labelId} className="block text-xs font-medium">{label}</span>
-                <span id={descriptionId} className="block text-xs text-muted-foreground">{description}</span>
+                <span id={labelId} className="block text-body font-medium">{label}</span>
+                <span id={descriptionId} className="block text-support text-muted-foreground">{description}</span>
               </span>
-              {kind !== "timer" && <span className="rounded bg-accent/10 px-1.5 text-xs font-medium text-accent">Cloud</span>}
+              {kind !== "timer" && <span className="rounded bg-accent/10 px-1.5 text-body font-medium text-accent">Cloud</span>}
               <span aria-hidden="true" className="tx-quiet mt-0.5 grid size-4 shrink-0 place-items-center rounded-full group-data-[state=checked]:border-accent">
                 <RadioGroup.Indicator className="size-2 rounded-full bg-accent" />
               </span>

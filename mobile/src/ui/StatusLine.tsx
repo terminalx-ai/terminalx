@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Check, CircleAlert, CircleHelp, CircleX, ShieldAlert, Square } from "lucide-react-native";
@@ -187,8 +188,8 @@ export function StatusLine({ state, onStop, onStopSession, stopping = false }: {
 const styles = StyleSheet.create({
   line: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 34, paddingHorizontal: 6, paddingBottom: 2 },
   words: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8 },
-  text: { flex: 1, fontSize: 15, lineHeight: 20 },
+  text: { flex: 1, ...typography.body },
   label: { fontWeight: "600" },
   stop: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 34, borderRadius: 10, borderCurve: "continuous", paddingHorizontal: 12 },
-  stopText: { fontSize: 15, fontWeight: "600" },
+  stopText: { ...typography.body, fontWeight: "600" },
 });

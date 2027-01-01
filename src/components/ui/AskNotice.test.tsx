@@ -17,6 +17,7 @@ const { dismissNotice, noteSessionStarted, noteStatusChange, useNotices } = awai
 const { useNoticeDeferral } = await import("@/lib/noticeDeferral");
 const { dismissError, getErrorToasts } = await import("@/lib/errorToasts");
 const { dropTabLog, replaceTabEvents } = await import("@/lib/agentEvents");
+const { giveAnswer, requestKey, resetRequestAnswers } = await import("@/lib/requestAnswers");
 const { getSessions, openIssues, selectSession, upsertSession } = await import("@/lib/sessions");
 
 const session: SessionEntry = {
@@ -40,6 +41,7 @@ const show = async (...payloads: object[]) => {
 const button = (name: string) => screen.queryByRole("button", { name });
 
 beforeEach(() => {
+  resetRequestAnswers();
   vi.useFakeTimers();
   // jsdom has the focus only once something in the page was focused.
   focus.mockReturnValue(true);
@@ -71,6 +73,15 @@ describe("answering on the notice", () => {
     fireEvent.click(button("Deny")!);
     await pass(0);
     expect(answers()).toEqual([expect.objectContaining({ sessionId: session.id, tabId: "ask-tab", requestId: "r1", optionId: "yes" })]);
+  });
+
+  it("is busy with an answer that was given on Home or in Overview, and sends no second one", async () => {
+    await show(command("make test"));
+    await act(async () => { await giveAnswer(requestKey(session.id, "ask-tab", "r1"), { id: "deny", label: "Deny" }, async () => "sent"); });
+    expect(button("Allow")!.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button("Allow")!);
+    await pass(0);
+    expect(answers()).toEqual([]);
   });
 
   it("stays past the usual eight seconds, and goes when the request is answered elsewhere", async () => {

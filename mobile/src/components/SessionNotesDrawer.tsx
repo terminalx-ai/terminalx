@@ -5,6 +5,7 @@
  * (`Promoted to <agent> · #<seq>`), and exposes "Promote to agent" strictly for
  * Drivers (`canDrive === true`; completely hidden on Viewer scope).
  */
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -307,7 +308,7 @@ const styles = StyleSheet.create({
   titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   title: { fontSize: 17, fontWeight: "600" },
   countPill: {  },
-  countText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  countText: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   subtitle: { fontSize: 13, marginTop: 3, lineHeight: 18 },
   closeButton: {
     width: 32,
@@ -327,11 +328,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  errorText: { flex: 1, fontSize: 13, lineHeight: 18 },
+  errorText: { flex: 1, ...typography.body },
   scroll: { flex: 1 },
   notesList: { padding: 16, gap: 12, paddingBottom: 20 },
   emptyBox: { paddingVertical: 32, paddingHorizontal: 16, alignItems: "center", gap: 8 },
-  emptyTitle: { fontSize: 15, fontWeight: "600" },
+  emptyTitle: { ...typography.body, fontWeight: "600" },
   emptyDetail: { fontSize: 13, textAlign: "center", lineHeight: 19 },
   noteCard: {
     padding: 14,
@@ -340,14 +341,14 @@ const styles = StyleSheet.create({
     gap: 9,
   },
   noteTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  noteAuthor: { fontSize: 13, fontWeight: "600" },
-  noteTime: { fontSize: 12 },
-  noteBody: { fontSize: 15, lineHeight: 20 },
+  noteAuthor: { ...typography.support, fontWeight: "600" },
+  noteTime: { ...typography.support },
+  noteBody: { ...typography.body },
   promotedRow: { flexDirection: "row", alignItems: "center", paddingTop: 2 },
   promotedBadge: { flexDirection: "row",
     alignItems: "center",
     gap: 6 },
-  promotedText: { fontSize: 12, fontWeight: "600" },
+  promotedText: { ...typography.support, fontWeight: "600" },
   promoteFooter: {
     flexDirection: "row",
     alignItems: "center",
@@ -357,7 +358,7 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   targetMeta: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 },
-  targetText: { fontSize: 12, flexShrink: 1 },
+  targetText: { ...typography.support, flexShrink: 1 },
   promoteButton: {
     minHeight: 36,
     paddingHorizontal: 13,
@@ -366,7 +367,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 5,
   },
-  promoteButtonText: { fontSize: 13, fontWeight: "600" },
+  promoteButtonText: { ...typography.body, fontWeight: "600" },
   composerBar: {
     flexDirection: "row",
     alignItems: "center",

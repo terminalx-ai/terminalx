@@ -91,12 +91,12 @@ try {
 
     // Page header: title anchored near the top of the modal, subtitle beneath.
     const title = settings.getByRole("heading", { level: 2, name: "General" });
-    checks["title at the design position, 20px semibold"] = await title.evaluate((node) => {
+    checks["title at the design position, 24px semibold"] = await title.evaluate((node) => {
       const modal = node.closest('[data-testid="settings-modal"]').getBoundingClientRect();
       const offsetTop = node.getBoundingClientRect().top - modal.top;
-      return offsetTop >= 32 && offsetTop <= 80 && getComputedStyle(node).fontSize === "20px" && Number(getComputedStyle(node).fontWeight) >= 600;
+      return offsetTop >= 32 && offsetTop <= 80 && getComputedStyle(node).fontSize === "24px" && Number(getComputedStyle(node).fontWeight) >= 600;
     });
-    checks["a one-line subtitle"] = await settings.locator("#settings-section-subtitle").evaluate((node) => node.textContent.length > 10 && getComputedStyle(node).fontSize === "13px" && node.getBoundingClientRect().height <= 22);
+    checks["a one-line subtitle"] = await settings.locator("#settings-section-subtitle").evaluate((node) => node.textContent.length > 10 && getComputedStyle(node).fontSize === "12px" && node.getBoundingClientRect().height <= 22);
 
     // Rows: titled groups with no frame, hairlines between non-last rows, ~ path, one “…” shown on hover only.
     const rows = settings.locator('[data-setting-id^="general."]');
@@ -116,7 +116,7 @@ try {
         && getComputedStyle(card).backgroundColor === "rgba(0, 0, 0, 0)"
         && hasDivider
         && lastHasNoBottomDivider
-        && parseFloat(getComputedStyle(inner).paddingTop) >= 12;
+        && parseFloat(getComputedStyle(inner).paddingTop) === 8;
     });
     const linkRow = settings.locator('[data-setting-id="general.linkActions"]');
     const linkMenu = linkRow.getByRole("button", { name: "Actions for Offer both browsers on every link" });
@@ -137,7 +137,7 @@ try {
     await shoot("09.04-row-menu");
     await page.keyboard.press("Escape");
 
-    // 09.23: the branch prefix as a choice, with the next branch; 13px labels.
+    // 09.23: the branch prefix as a choice, with the next branch; 14px labels.
     await nav.getByRole("button", { name: "General", exact: true }).click();
     await settings.getByRole("button", { name: "Settings file", exact: true }).click();
     checks["user settings file shows the ~ path"] = (await settings.locator('[data-setting-id="general.settingsFile"]').textContent()).includes("~/.raccoon/settings.json");
@@ -147,8 +147,8 @@ try {
     checks["branch prefix is four choices"] = JSON.stringify(await group.getByRole("radio").evaluateAll((nodes) => nodes.map((node) => node.value))) === JSON.stringify(["default", "github", "custom", "none"]);
     checks["TerminalX default names its prefix"] = (await group.locator("label").first().textContent()) === "TerminalX defaultraccoon/";
     checks["next branch preview"] = (await group.getByText(/^Next branch:/).textContent()) === "Next branch: me/fix-login-bug";
-    checks["Layered configuration labels are 13px"] = await editor.getByText("Project", { exact: true }).evaluate((node) => getComputedStyle(node).fontSize === "13px")
-      && await editor.locator("select").first().evaluate((node) => getComputedStyle(node).fontSize === "13px");
+    checks["Layered configuration labels are 14px"] = await editor.getByText("Project", { exact: true }).evaluate((node) => getComputedStyle(node).fontSize === "14px")
+      && await editor.locator("select").first().evaluate((node) => getComputedStyle(node).fontSize === "14px");
     await shoot("09.23-branch-prefix");
 
     // 09.32: the popover's footer on one line, and the legend on the same page.
@@ -179,7 +179,7 @@ try {
     checks["switch is 36×20"] = await off.evaluate((node) => { const r = node.getBoundingClientRect(); return Math.round(r.width) === 36 && Math.round(r.height) === 20; });
     checks["off track is visible"] = await visibleOnPage(off, 40);
     checks["Experimental descriptions stay compact"] = await settings.locator('[data-setting-id^="experimental."]').evaluateAll((nodes) => nodes.every((node) => {
-      const text = node.querySelector(".text-xs");
+      const text = node.querySelector(".text-support");
       return !text || text.getBoundingClientRect().height <= 3 * parseFloat(getComputedStyle(text).lineHeight) + 1;
     }));
     await shoot("09.40-experimental");

@@ -108,14 +108,14 @@ function OrganizationAgents({ organizationId, enabled, onOpenComputeSettings }: 
         {!provider ? (
           loading && <div role="status" aria-label="Loading Grok Build agents"><SkeletonRows rows={2} /></div>
         ) : !connected ? (
-          <p className="text-sm text-muted-foreground" data-testid="grok-build-not-connected">
+          <p className="text-body text-muted-foreground" data-testid="grok-build-not-connected">
             {needsAttention
               ? "The organization's Grok Build key no longer works. Check or replace it in Settings → Organizations → Compute."
               : "Connect a Grok Build key in Settings → Organizations → Compute to start agents here."}
           </p>
         ) : agents.length === 0 ? (
           !loading && !error && (
-            <p className="text-sm text-muted-foreground" data-testid="grok-build-empty">
+            <p className="text-body text-muted-foreground" data-testid="grok-build-empty">
               None yet. Start one to build, test or record an app on a system this computer does not have.
             </p>
           )

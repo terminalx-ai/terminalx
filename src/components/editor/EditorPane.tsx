@@ -916,7 +916,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         onDownload={() => void download()}
       />}
       {conflict && (
-        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-destructive/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-conflict">
+        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-destructive/10 px-3 py-1.5 text-body text-foreground" data-testid="editor-conflict">
           <AlertTriangle className="size-3.5 shrink-0 text-destructive" />
           <span className="min-w-0 flex-1 basis-64">Not saved: this file changed in the workspace since you opened it. Your changes are still here.</span>
           <span className="ml-auto flex gap-1">
@@ -933,7 +933,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         </div>
       )}
       {needsUtf8 && !conflict && (
-        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-destructive/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-needs-utf8">
+        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-destructive/10 px-3 py-2 text-body text-foreground" data-testid="editor-needs-utf8">
           <AlertTriangle className="size-3.5 shrink-0 text-destructive" />
           <span className="min-w-0 flex-1 basis-64">{needsUtf8} Save as UTF-8 keeps every letter as it is shown here.</span>
           <span className="ml-auto flex gap-1">
@@ -947,7 +947,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         </div>
       )}
       {changedOnDisk && !conflict && (
-        <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">
+        <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 bg-warning/10 px-3 py-1.5 text-body text-foreground">
           <AlertTriangle className="size-3.5 shrink-0 text-warning" />
           <span className="min-w-0 flex-1 basis-64">This file changed on disk while you were editing.</span>
           <span className="ml-auto flex gap-1">
@@ -961,35 +961,35 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         </div>
       )}
       {lock && !readOnly && status === "ready" && LOCK_REASON[lock] && (
-        <div role="status" className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-locked">
+        <div role="status" className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-2 text-body text-foreground" data-testid="editor-locked">
           <AlertTriangle className="size-3.5 shrink-0 text-warning" />
           <span className="min-w-0 flex-1 break-words">{LOCK_REASON[lock]}</span>
         </div>
       )}
       {preview && status === "ready" && (viewRef.current?.state.doc.length ?? 0) > WHOLE_TEXT_WORK && (
-        <div role="status" className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-preview-start">
+        <div role="status" className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-2 text-body text-foreground" data-testid="editor-preview-start">
           <AlertTriangle className="size-3.5 shrink-0 text-warning" />
           <span className="min-w-0 flex-1 break-words">The preview shows the first 1 MB. Source has the whole file.</span>
         </div>
       )}
-      {error && <div className="shrink-0 px-3 py-1.5 text-xs text-destructive">{error}</div>}
+      {error && <div className="shrink-0 px-3 py-1.5 text-body text-destructive">{error}</div>}
       {tooLarge && cloud && source?.readBytes && (
-        <div className="flex shrink-0 items-center gap-2 px-4 py-3 text-sm text-muted-foreground" data-testid="editor-too-large-download">
+        <div className="flex shrink-0 items-center gap-2 px-4 py-3 text-body text-muted-foreground" data-testid="editor-too-large-download">
           <span>Files over 4 MB cannot be edited in place.</span>
           <Button variant="outline" size="sm" onClick={() => void download()}>
             <Download className="size-3.5" /> Download copy
           </Button>
         </div>
       )}
-      {notice && !error && <div role="status" title={notice} className="shrink-0 break-words px-3 py-1.5 text-xs text-muted-foreground" data-testid="editor-notice">{notice}</div>}
+      {notice && !error && <div role="status" title={notice} className="shrink-0 break-words px-3 py-1.5 text-support text-muted-foreground" data-testid="editor-notice">{notice}</div>}
       {status === "binary" && (
-        <div className="p-4 text-sm text-muted-foreground">
+        <div className="p-4 text-body text-muted-foreground">
           Cannot preview {entry.name}. {cloud ? "It is binary or not UTF-8 text." : attachment ? `It is not text. Use Download to save a copy, or ${revealInFileManager} from the More menu.` : `This binary format is unsupported. Use ${revealInFileManager} to open it externally.`}
         </div>
       )}
-      {status === "loading" && <div className="tx-late p-4 text-sm text-muted-foreground">Loading…</div>}
+      {status === "loading" && <div className="tx-late p-4 text-body text-muted-foreground">Loading…</div>}
       {status === "offline" && (
-        <div className="p-4 text-sm text-muted-foreground">Open the cloud VM to read {entry.name}. Unsaved changes are kept until then.</div>
+        <div className="p-4 text-body text-muted-foreground">Open the cloud VM to read {entry.name}. Unsaved changes are kept until then.</div>
       )}
       {preview && status === "ready" && (
         excalidraw ? (

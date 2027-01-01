@@ -67,7 +67,7 @@ export function SimulatorPanel({ active }: { active: boolean }) {
   if (panelTarget) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-background" data-testid="simulator-panel-active">
-        <div className="flex shrink-0 items-center gap-2 px-3 py-2 text-xs">
+        <div className="flex shrink-0 items-center gap-2 px-3 py-2 text-body">
           <Smartphone className="size-3.5 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate font-medium text-foreground">{panelTarget.name}</span>
           <Button
@@ -107,7 +107,7 @@ export function SimulatorPanel({ active }: { active: boolean }) {
   return (
     <div className="flex h-full min-h-0 flex-col bg-background" data-testid="simulator-panel">
       <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2">
-        <h2 className="text-sm font-medium text-foreground">Simulators</h2>
+        <h2 className="text-body font-medium text-foreground">Simulators</h2>
         <WithTooltip label="Refresh simulators"><Button
           size="icon-xs"
           variant="ghost"
@@ -123,7 +123,7 @@ export function SimulatorPanel({ active }: { active: boolean }) {
         {(error || actionError) && (
           <div
             role="alert"
-            className="flex items-start gap-2 text-xs text-destructive"
+            className="flex items-start gap-2 text-body text-destructive"
           >
             <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
             <span className="min-w-0 flex-1 break-words">{actionError ?? error}</span>
@@ -183,17 +183,17 @@ function PlatformSection({
   return (
     <section className="space-y-1.5">
       <div className="flex items-center justify-between px-1">
-        <h3 className="text-sm font-medium text-foreground">{title}</h3>
+        <h3 className="text-body font-medium text-foreground">{title}</h3>
       </div>
 
       {!available && reason && (
-        <p className="px-1 text-xs text-muted-foreground">
+        <p className="px-1 text-support text-muted-foreground">
           {reason}
         </p>
       )}
 
       {available && devices.length === 0 && (
-        <p className="px-1 text-xs text-muted-foreground">
+        <p className="px-1 text-support text-muted-foreground">
           {empty}
         </p>
       )}
@@ -206,7 +206,7 @@ function PlatformSection({
             <div
               key={key}
               data-testid={`simulator-row-${device.id}`}
-              className="flex items-center gap-2 -mx-1 rounded-lg px-2 py-2 text-xs hover:bg-veil"
+              className="flex items-center gap-2 -mx-1 rounded-lg px-2 py-2 text-body hover:bg-veil"
             >
               <span
                 className={cn(
@@ -217,7 +217,7 @@ function PlatformSection({
               />
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium text-foreground">{device.name}</div>
-                <div className="truncate text-xs text-muted-foreground">
+                <div className="truncate text-support text-muted-foreground">
                   {device.osVersion}
                   {device.booted ? " · Running" : ""}
                 </div>

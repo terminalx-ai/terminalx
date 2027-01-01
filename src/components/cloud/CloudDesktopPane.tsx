@@ -711,12 +711,12 @@ export function CloudDesktopPane({
     onDragLeave={handleDragLeave}
     onDrop={(event) => void handleDrop(event)}
   >
-    {watchOnly && <div className="flex items-center gap-2 border-b border-hairline px-3 py-2 text-xs text-muted-foreground">
+    {watchOnly && <div className="flex items-center gap-2 border-b border-hairline px-3 py-2 text-support text-muted-foreground">
       <Eye className="size-3.5 shrink-0" aria-hidden />
       <span>You need edit access to use the cloud desktop</span>
     </div>}
     {available && !asleep && effectiveAgent && (
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline bg-veil-raised/60 px-3 py-1.5 text-xs" data-testid="cloud-desktop-agent">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline bg-veil-raised/60 px-3 py-1.5 text-body" data-testid="cloud-desktop-agent">
         <span role="status" className={effectiveAgent.held ? "flex items-center gap-1.5 text-muted-foreground" : "flex items-center gap-1.5 rounded-md bg-accent/10 px-2 py-0.5 text-accent"}>
           <Sparkles className="size-3.5 shrink-0" aria-hidden />
           {effectiveAgent.held ? <span>You have control · {effectiveAgent.agent} waits</span>
@@ -758,7 +758,7 @@ export function CloudDesktopPane({
       {dragOver && (
         <div
           data-testid="cloud-desktop-drop-overlay"
-          className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-accent bg-background/85 p-4 text-center text-xs text-foreground backdrop-blur-xs"
+          className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-accent bg-background/85 p-4 text-center text-body text-foreground backdrop-blur-xs"
         >
           <CloudUpload className="size-5 text-accent" aria-hidden />
           <p className="font-medium">Drop files to upload to VM</p>
@@ -768,7 +768,7 @@ export function CloudDesktopPane({
       {noFirstFrame && (
         <div
           data-testid="cloud-desktop-no-frame"
-          className="absolute right-3 top-3 z-20 flex items-center gap-2 rounded-md border border-hairline bg-popover/95 px-2.5 py-1.5 text-xs text-muted-foreground shadow-sm"
+          className="absolute right-3 top-3 z-20 flex items-center gap-2 rounded-md border border-hairline bg-popover/95 px-2.5 py-1.5 text-support text-muted-foreground shadow-sm"
         >
           <span>Waiting for desktop frame…</span>
           <Button size="xs" variant="outline" onClick={reconnect}>Reconnect</Button>
@@ -779,7 +779,7 @@ export function CloudDesktopPane({
           role={uploadNotice.error ? "alert" : "status"}
           data-testid="cloud-desktop-upload-notice"
           className={cn(
-            "absolute bottom-3 right-3 z-20 rounded-md border px-2.5 py-1.5 text-xs shadow-sm",
+            "absolute bottom-3 right-3 z-20 rounded-md border px-2.5 py-1.5 text-body shadow-sm",
             uploadNotice.error
               ? "border-destructive/30 bg-popover text-destructive"
               : "border-hairline bg-popover text-foreground",
@@ -791,7 +791,7 @@ export function CloudDesktopPane({
       {statsOpen && showBar && (
         <div
           data-testid="cloud-desktop-stats-popover"
-          className="absolute bottom-2 right-2 z-20 w-60 rounded-lg border border-hairline bg-popover/95 p-3 text-xs text-popover-foreground shadow-elevated backdrop-blur-xs"
+          className="absolute bottom-2 right-2 z-20 w-60 rounded-lg border border-hairline bg-popover/95 p-3 text-body text-popover-foreground shadow-elevated backdrop-blur-xs"
         >
           <div className="mb-2 flex items-center justify-between border-b border-hairline pb-1.5">
             <span className="font-medium text-foreground">Desktop telemetry</span>
@@ -828,7 +828,7 @@ export function CloudDesktopPane({
           data-testid="cloud-desktop-reconnecting-scrim"
           className="absolute inset-0 z-10 flex items-center justify-center bg-background/55 p-4 backdrop-blur-[1px]"
         >
-          <div className="flex max-w-sm flex-col items-center gap-2 rounded-lg border border-hairline bg-popover/95 px-4 py-3 text-center text-xs text-muted-foreground shadow-elevated">
+          <div className="flex max-w-sm flex-col items-center gap-2 rounded-lg border border-hairline bg-popover/95 px-4 py-3 text-center text-support text-muted-foreground shadow-elevated">
             <Icon className="size-4" aria-hidden />
             <p role="status" className="font-medium text-foreground">{message}</p>
             {guidance && <p>{guidance}</p>}
@@ -838,10 +838,10 @@ export function CloudDesktopPane({
           </div>
         </div>
       ) : (asleep || !available || state !== "connected" || failure) && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-body text-muted-foreground">
           <Icon className="size-5" aria-hidden />
           <p role="status" className="font-medium text-foreground">{message}</p>
-          {guidance && <p className="max-w-sm text-xs">{guidance}</p>}
+          {guidance && <p className="max-w-sm text-body">{guidance}</p>}
           {asleep && onStartWorkspace && (
             <Button size="sm" variant="default" disabled={startingWorkspace} onClick={onStartWorkspace}>
               {startingWorkspace && <LoadingIcon className="size-3.5" aria-hidden />}
@@ -857,7 +857,7 @@ export function CloudDesktopPane({
       <div
         data-testid="cloud-desktop-control-bar"
         className={cn(
-          "relative flex shrink-0 items-center gap-x-2 gap-y-1 text-xs",
+          "relative flex shrink-0 items-center gap-x-2 gap-y-1 text-body",
           compact ? "flex-nowrap px-2.5 py-1.5" : "flex-wrap px-3 py-1.5",
         )}
       >
@@ -1067,7 +1067,7 @@ export function CloudDesktopPane({
           <div
             ref={displayMenuRef}
             data-testid="cloud-desktop-display-popover"
-            className="absolute bottom-full right-2 z-20 mb-1.5 w-60 rounded-xl border border-hairline-strong bg-popover/95 p-2.5 text-xs shadow-elevated backdrop-blur-sm"
+            className="absolute bottom-full right-2 z-20 mb-1.5 w-60 rounded-xl border border-hairline-strong bg-popover/95 p-2.5 text-body shadow-elevated backdrop-blur-sm"
           >
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">

@@ -9,6 +9,7 @@
  * Copyright (c) 2026 Lovecast Inc., MIT License; see THIRD-PARTY-NOTICES.md)
  * mobile diff UX patterns.
  */
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";
 import { Check } from "lucide-react-native";
@@ -1330,7 +1331,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerMeta: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 },
-  pathTitle: { fontSize: 13, fontWeight: "600", flexShrink: 1, fontFamily: MONO_FONT },
+  pathTitle: { ...typography.code, fontWeight: "600", flexShrink: 1, fontFamily: MONO_FONT },
   stats: { flexDirection: "row", gap: 4 },
   statAdd: {
     fontSize: 12,
@@ -1359,7 +1360,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  pillText: { fontSize: 12, fontWeight: "600" },
+  pillText: { ...typography.support, fontWeight: "600" },
   treePanel: { maxHeight: 220, borderBottomWidth: StyleSheet.hairlineWidth },
   treeRow: {
     flexDirection: "row",
@@ -1369,11 +1370,11 @@ const styles = StyleSheet.create({
     paddingRight: 12,
     gap: 8,
   },
-  treeDir: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
-  treeFile: { fontSize: 12, flex: 1, fontFamily: MONO_FONT },
-  treeCounts: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  treeDir: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
+  treeFile: { ...typography.code, flex: 1, fontFamily: MONO_FONT },
+  treeCounts: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   stateBox: { padding: 24, alignItems: "center" },
-  stateText: { fontSize: 15 },
+  stateText: { ...typography.body },
   splitScroll: { flex: 1 },
   splitRow: { flexDirection: "row", minHeight: 21 },
   splitPane: {
@@ -1413,8 +1414,8 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  splitHunkText: { fontSize: 12, fontFamily: MONO_FONT, letterSpacing: 0.15 },
-  splitExpandText: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
+  splitHunkText: { ...typography.code, fontFamily: MONO_FONT, letterSpacing: 0.15 },
+  splitExpandText: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
   inlineThreadContainer: { paddingVertical: 2 },
   reviewedPill: {
     flexDirection: "row",

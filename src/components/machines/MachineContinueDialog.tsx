@@ -112,19 +112,19 @@ export function MachineContinueDialog({ cloud, source, onClose }: { cloud: Cloud
       <DialogContent width="max-w-[30rem]" showClose={!starting} onEscapeKeyDown={(e) => e.stopPropagation()}>
         <div data-testid="machine-continue" className="contents">
           <DialogHeader>
-            <DialogTitle className="pe-8 text-base font-semibold">Continue in a new tab</DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">A new agent on {name} picks up where this conversation is. This tab stays open.</DialogDescription>
+            <DialogTitle className="pe-8 text-heading font-semibold">Continue in a new tab</DialogTitle>
+            <DialogDescription className="text-support text-muted-foreground">A new agent on {name} picks up where this conversation is. This tab stays open.</DialogDescription>
           </DialogHeader>
           {loading ? (
-            <div role="status"><span className="text-xs text-muted-foreground">Preparing context on {name}…</span><SkeletonRows rows={2} className="-mx-2" /></div>
+            <div role="status"><span className="text-support text-muted-foreground">Preparing context on {name}…</span><SkeletonRows rows={2} className="-mx-2" /></div>
           ) : context && (
             <div className="grid gap-5">
               <div role="group" aria-label="New tab settings" className="grid gap-1.5">
-                <span className="text-xs font-medium text-foreground">Agent</span>
+                <span className="text-body font-medium text-foreground">Agent</span>
                 <div className="flex min-w-0 items-center gap-1.5"><SessionAgentControls selection={selection} disabled={starting || !!made} fill /></div>
               </div>
               <div className="grid gap-1.5">
-                <span className="text-xs font-medium text-foreground">What it reads first</span>
+                <span className="text-body font-medium text-foreground">What it reads first</span>
                 <Segmented<ContextMode>
                   aria-label="Context"
                   value={mode}
@@ -136,7 +136,7 @@ export function MachineContinueDialog({ cloud, source, onClose }: { cloud: Cloud
                     { value: "full", label: "Full transcript", disabled: !context.transcriptPath },
                   ]}
                 />
-                <p className="text-xs text-muted-foreground">
+                <p className="text-support text-muted-foreground">
                   {mode === "focused" ? "The latest messages and the workspace. It looks further back only when it needs to." : `The whole saved conversation on ${name}. Slower to start, and it uses more context.`}
                   {!context.transcriptPath && <> <span>{context.fullUnavailableReason ?? "The full transcript is not available."}</span></>}
                   {context.partialCapture && " Older content is left out."}
@@ -144,9 +144,9 @@ export function MachineContinueDialog({ cloud, source, onClose }: { cloud: Cloud
               </div>
             </div>
           )}
-          {starting && <p role="status" className="mt-4 text-xs text-muted-foreground">{made ? `Sending the handoff to ${agentName} on ${name}…` : `Opening a new tab on ${name}…`}</p>}
-          {error && <p role="alert" className="mt-4 text-xs break-words text-destructive">{error}</p>}
-          {made && !starting && error && <p className="mt-1 text-xs text-muted-foreground">The new tab is open. Try again to send it the handoff, or open it to check.</p>}
+          {starting && <p role="status" className="mt-4 text-support text-muted-foreground">{made ? `Sending the handoff to ${agentName} on ${name}…` : `Opening a new tab on ${name}…`}</p>}
+          {error && <p role="alert" className="mt-4 text-body break-words text-destructive">{error}</p>}
+          {made && !starting && error && <p className="mt-1 text-support text-muted-foreground">The new tab is open. Try again to send it the handoff, or open it to check.</p>}
           <DialogFooter>
             <Button variant="ghost" disabled={starting} onClick={() => { if (made) selectSessionTab(cloud.backend.key, { kind: "agent", id: made }); close(); }}>{made ? "Open the new tab" : "Cancel"}</Button>
             {!loading && !context

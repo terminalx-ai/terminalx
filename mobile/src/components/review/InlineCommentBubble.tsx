@@ -4,6 +4,7 @@
  * Displays an inline review comment anchored to a diff line with Driver-gated
  * Edit (inline editor) and Delete controls.
  */
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Check, Pencil, Trash2 } from "lucide-react-native";
@@ -196,9 +197,9 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 5,
   },
-  author: { fontSize: 12, fontWeight: "600" },
+  author: { ...typography.support, fontWeight: "600" },
   pill: {  },
-  pillText: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
+  pillText: { ...typography.code, fontWeight: "600", fontFamily: MONO_FONT },
   iconActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   iconBtn: {
     width: 26,
@@ -207,7 +208,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  noteText: { fontSize: 13, lineHeight: 18 },
+  noteText: { ...typography.support },
   editWrap: { gap: 7 },
   input: {
     minHeight: 54,
@@ -225,7 +226,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  smallBtnText: { fontSize: 12, fontWeight: "600" },
+  smallBtnText: { ...typography.support, fontWeight: "600" },
   saveBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -234,5 +235,5 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 8,
   },
-  saveBtnText: { fontSize: 12, fontWeight: "600" },
+  saveBtnText: { ...typography.support, fontWeight: "600" },
 });
