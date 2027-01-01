@@ -81,7 +81,8 @@ import { InviteNotices } from "@/components/invites/InviteNotices";
 import { openInvite, registerInviteLeaveGuard, useInvites, watchInvites } from "@/lib/myInvites";
 import { ArchiveNotices } from "@/components/ui/ArchiveNotices";
 import { archiveWithUndo } from "@/lib/archiveNotices";
-import { reportError } from "@/lib/errorToasts";
+import { reportError, showError } from "@/lib/errorToasts";
+import { showSessionListNotice } from "@/lib/sessionListNotice";
 import { NotificationsOffCard } from "@/components/ui/NotificationsOffCard";
 import { StarReminder, StarReminderSlot } from "@/components/ui/StarReminder";
 import { CloudEditorOpenHost } from "@/components/cloud/CloudEditorOpen";
@@ -208,6 +209,23 @@ export const TITLEBAR_INSET = isMac ? 78 : 8;
  * The title bar is ours (overlay style), so every column draws its own strip of
  * height --titlebar-h and the whole strip is a deep drag region.
  */
+/** Reads the sessions for the first time. What kept them from being listed is said, with a way to try again. */
+async function startSessions(): Promise<boolean> {
+  try {
+    await bootSessions();
+    return true;
+  } catch (cause) {
+    // Listed meanwhile, over a connection that came back.
+    if (getSessionStore().loaded) return true;
+    showError("Nothing was deleted. Try again, or restart TerminalX", cause, {
+      title: "Couldn't list your chats",
+      key: "sessions-unreadable",
+      actions: [{ label: "Try again", icon: "retry", primary: true, run: startSessions }],
+    });
+    return false;
+  }
+}
+
 export function AppShell() {
   const prefs = usePrefs();
   // Settings → General → Status bar (and View → Status bar) is the one switch for the bottom bar.
@@ -261,7 +279,8 @@ export function AppShell() {
     void subscribeTabPty();
     void subscribeTerminals();
     initSimulatorEvents();
-    void bootSessions();
+    // Reading the list is what finds it damaged, and puts its last good copy back.
+    void startSessions().finally(() => showSessionListNotice());
     // Launch where the app was left (PRO-130): the session and its panel tab, or the page.
     bootLastView();
     bootNavigationHistory();

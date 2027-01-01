@@ -10,7 +10,7 @@ import { revealInOwnScroller } from "@/lib/shellScroll";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 import type { PendingAsk } from "@/lib/transcript";
 import { Markdown } from "./Markdown";
-import { typingElsewhere } from "./AskCards";
+import { typingElsewhere, useMeantForCard } from "./AskCards";
 import { RunningDotsIcon } from "./RunningStepsBox";
 
 export interface CodexPlanStep {
@@ -126,6 +126,7 @@ export function PlanCard({
   const [savedName, setSavedName] = useState<string | null>(null);
   const savedRequestRef = useRef<string | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const meantForCard = useMeantForCard(takesKeys, busy);
 
   const options = ask.options ?? [];
   const allowOnce = options.find((o) => o.kind === "allow_once") ?? options.find((o) => o.kind !== "deny") ?? null;
@@ -176,7 +177,7 @@ export function PlanCard({
       if (hasEscapeOverlay()) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target && inTerminal(target)) return;
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key === "Enter") {
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key === "Enter" && meantForCard(event)) {
         event.preventDefault();
         event.stopPropagation();
         approvePrimary();
@@ -184,7 +185,7 @@ export function PlanCard({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [takesKeys, hasPlan, disabled, allowOnce, approvePrimary]);
+  }, [takesKeys, hasPlan, disabled, allowOnce, approvePrimary, meantForCard]);
 
   if (!hasPlan) {
     const askAgain = () => {
@@ -243,7 +244,7 @@ export function PlanCard({
       data-testid="plan-card"
       onKeyDown={(event) => {
         if (disabled || !allowOnce || !takesKeys) return;
-        if (event.target === cardRef.current && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !isEditable(event.target as Element)) {
+        if (event.target === cardRef.current && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !isEditable(event.target as Element) && meantForCard(event)) {
           event.preventDefault();
           approvePrimary();
         }

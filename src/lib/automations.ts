@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { automationsApi } from "@/lib/api";
+import { automationsApi, errorMessage } from "@/lib/api";
 import type { Automation, AutomationInput, AutomationIssueState, AutomationRun } from "@/types/automations";
-import { noteAutomationFailure } from "@/lib/notify";
+import { couldNotStart, endedBadly, heldByPause } from "@/lib/automationOutcome";
+import { noteAutomationFailure, noteAutomationWaits } from "@/lib/notify";
 import {
   createMachineAutomation,
   deleteMachineAutomation,
@@ -15,13 +16,15 @@ import { isMachineKey } from "@/types/target";
 
 interface State {
   loaded: boolean;
+  /** Why the automations could not be read the last time; what was read before stays. */
+  error: string | null;
   automations: Automation[];
   runs: Record<string, AutomationRun[]>;
   loadingRuns: Record<string, boolean>;
   issueStates: Record<string, AutomationIssueState>;
 }
 
-let state: State = { loaded: false, automations: [], runs: {}, loadingRuns: {}, issueStates: {} };
+let state: State = { loaded: false, error: null, automations: [], runs: {}, loadingRuns: {}, issueStates: {} };
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const loading = new Map<string, Promise<AutomationRun[]>>();
@@ -38,12 +41,26 @@ function upsertRun(run: AutomationRun) {
   const next = found ? current.map((value) => (value.runId === run.runId ? run : value)) : [run, ...current];
   next.sort((a, b) => b.runNumber - a.runNumber);
   set({ runs: { ...state.runs, [run.automationId]: next } });
-  if (run.status === "failed" && previous?.status !== "failed") {
+  if (previous?.status !== run.status && endedBadly(run)) {
     const automation = state.automations.find((value) => value.id === run.automationId);
     // A bot's duty reports its own failure, within its bot's quiet hours (`bot_duty_report`, PRO-492).
-    if (automation && !automation.bot) noteAutomationFailure(automation.name, run);
+    // An agent that is not there is told once, not again at each time that passes without it.
+    if (automation && !automation.bot && !(couldNotStart(run) && withoutAgent.has(run.automationId))) noteAutomationFailure(automation.name, run);
   }
+  if (heldByPause(run) && !toldToWait.has(run.runId)) {
+    toldToWait.add(run.runId);
+    const automation = state.automations.find((value) => value.id === run.automationId);
+    if (automation) noteAutomationWaits(automation.name, run);
+  }
+  if (couldNotStart(run)) withoutAgent.add(run.automationId);
+  else if (run.sessionId) withoutAgent.delete(run.automationId);
 }
+
+/** The runs whose wait behind a paused queue was told: once for each message. */
+const toldToWait = new Set<string>();
+
+/** The automations whose last run found no agent to start. */
+const withoutAgent = new Set<string>();
 
 /** Runs the backend took out of the history, so a late answer cannot bring one back. */
 const removedRuns = new Set<string>();
@@ -62,7 +79,7 @@ export async function bootAutomations() {
   booted = true;
   try {
     await Promise.all([
-      listen<Automation[]>("automations_changed", (event) => set({ automations: event.payload, loaded: true })),
+      listen<Automation[]>("automations_changed", (event) => set({ automations: event.payload, loaded: true, error: null })),
       listen<AutomationRun>("automation_run", (event) => upsertRun(event.payload)),
       listen<{ automationId: string; runId: string }>("automation_run_removed", (event) => removeRun(event.payload.automationId, event.payload.runId)),
       listen<AutomationIssueState>("automation_issue_state", (event) => {
@@ -79,16 +96,7 @@ export async function bootAutomations() {
 }
 
 async function listAutomations() {
-  try {
-    const [automations, issueStates] = await Promise.all([automationsApi.list(), automationsApi.issueStates()]);
-    set({
-      automations,
-      issueStates: Object.fromEntries(issueStates.map((value) => [value.automationId, value])),
-      loaded: true,
-    });
-  } catch {
-    set({ loaded: true });
-  }
+  await refreshAutomations().catch(() => {});
 }
 
 export function useAutomationStore(): State {
@@ -107,12 +115,18 @@ export function getAutomationStore(): State {
 }
 
 export async function refreshAutomations() {
-  const [automations, issueStates] = await Promise.all([automationsApi.list(), automationsApi.issueStates()]);
-  set({
-    automations,
-    issueStates: Object.fromEntries(issueStates.map((value) => [value.automationId, value])),
-    loaded: true,
-  });
+  try {
+    const [automations, issueStates] = await Promise.all([automationsApi.list(), automationsApi.issueStates()]);
+    set({
+      automations,
+      issueStates: Object.fromEntries(issueStates.map((value) => [value.automationId, value])),
+      loaded: true,
+      error: null,
+    });
+  } catch (cause) {
+    set({ loaded: true, error: errorMessage(cause) });
+    throw cause;
+  }
 }
 
 // Each of these takes a paired machine's automation too, and asks that machine: its id, or its project's key, says so.

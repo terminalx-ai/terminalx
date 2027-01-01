@@ -74,6 +74,7 @@ import { BotAvatar } from "./BotAvatar";
 import { BotMascotAvatar } from "./BotMascotAvatar";
 import { HandoffStrip, TeamBriefEditor } from "./BotHandoffs";
 import { BotInspectorPanel, startedRows, type InspectorDrawer } from "./BotInspectorPanel";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { BotItemPage } from "./BotItemPage";
 import { BotMenu } from "./BotMenu";
 import { RunPlanCards } from "./BotRuns";
@@ -378,6 +379,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
 /** The bot is not in the list: still being read, unreadable, or gone. Each says so, and what to do. */
 function NoBot({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: boolean; onToggleSidebar: () => void; inset: number }) {
   const bots = useBotStore();
+  const privacy = useDataPrivacy();
   const [reading, setReading] = useState(false);
   const [round, setRound] = useState(0);
   const slow = useSlow(!bots.loaded, round);
@@ -404,8 +406,8 @@ function NoBot({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: boolean; 
           </PageNotice>
         ) : bots.unreadable > 0 ? (
           <PageNotice tone="attention" title="This bot cannot be read by this version of TerminalX">
-            <p>A newer TerminalX saved it. Nothing is lost: update the app to see it.</p>
-            <PageActions><Button size="sm" variant="secondary" onClick={() => void checkForUpdate()} data-testid="bot-check-update">Check for updates</Button>{team}</PageActions>
+            <p>A newer TerminalX saved it. Nothing is lost: update the app to see it.{privacy.enabled && " Data privacy mode is on, so TerminalX does not look for new versions."}</p>
+            <PageActions><Button size="sm" variant="secondary" disabled={privacy.enabled} onClick={() => void checkForUpdate()} data-testid="bot-check-update">Check for updates</Button>{team}</PageActions>
           </PageNotice>
         ) : (
           <PageNotice title="This bot is no longer here">

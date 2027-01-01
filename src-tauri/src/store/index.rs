@@ -20,6 +20,11 @@ pub mod local_sections;
 #[path = "workspace_ports.rs"]
 pub mod workspace_ports;
 
+#[path = "index_backup.rs"]
+mod backup;
+pub(super) use backup::readable_at;
+pub use backup::{take_notice, ListNotice};
+
 #[path = "index_commit.rs"]
 mod commit;
 
@@ -1133,12 +1138,14 @@ fn load_cached_with_stamp_at(path: &Path) -> Result<(Snapshot, Option<super::Fil
     }
     #[cfg(test)]
     TEST_DISK_READS.with(|reads| reads.set(reads.get() + 1));
-    let (parsed, bytes) = super::read_json_bytes_or_quarantine::<IndexFile>(path)?.unwrap_or_default();
+    let (parsed, bytes) = backup::read(path)?;
+    // The stamp of a damaged file does not stand for the copy that is shown in its place.
+    let stamp = stamp.filter(|_| bytes.is_some());
     let snapshot = Snapshot {
         by_id: std::sync::Arc::new(build_id_map(&parsed.sessions)),
         file: std::sync::Arc::new(parsed),
         ports_index: Default::default(),
-        content: Content::Bytes(bytes.into()),
+        content: Content::Bytes(bytes.unwrap_or_default().into()),
     };
     // Replaced while it was read, it is not known which of the two this is.
     // Kept under the new one's stamp, the old list would be shown until the
@@ -1213,7 +1220,11 @@ fn working_copy_at(path: &Path) -> Result<(IndexFile, Base)> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error.into()),
     };
-    if bytes.is_empty() { return Ok((IndexFile::default(), Base { stamp, snapshot: None })); }
+    if bytes.is_empty() {
+        // One that lost all its content gets its last good copy back first.
+        if let Some(file) = backup::emptied(path)? { return Ok((file, Base { stamp: super::file_stamp(path)?, snapshot: None })); }
+        return Ok((IndexFile::default(), Base { stamp, snapshot: None }));
+    }
     let cached = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
         .filter(|cached| cached.path == path).map(|cached| cached.snapshot.clone());
     if let Some(snapshot) = cached.filter(|snapshot| snapshot.content.matches(&bytes)) {
@@ -1261,6 +1272,7 @@ fn save_file_at(path: &Path, mut file: IndexFile, base: Base, dirty: Dirty) -> R
         None => serde_json::to_vec(&file)?,
     };
     super::write_atomic_bytes(path, &bytes, false)?;
+    backup::keep(path, &file);
     #[cfg(test)]
     TEST_WRITES.with(|writes| writes.set(writes.get() + 1));
     let post_stamp = super::file_stamp(path).ok().flatten();

@@ -104,6 +104,43 @@ describe("a branch read that fails (3.6)", () => {
   });
 });
 
+describe("a remote that cannot be checked", () => {
+  const fetches = () => invoke.mock.calls.filter(([command]) => command === "branch_fetch").length;
+  /** `outcome` answers each fetch; everything else as usual. */
+  function fetchWith(outcome: () => Promise<boolean>, next = overview()) {
+    answer(next);
+    const backend = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command: string, args?: unknown) => (command === "branch_fetch" ? outcome() : backend(command, args)));
+    render(<BranchPanel cwd="/repo/wt" active sessionId="s1" />);
+  }
+
+  it("says that what is shown may be old, and why, until a Retry gets through", async () => {
+    let offline = true;
+    fetchWith(() => (offline ? Promise.reject("fatal: Could not resolve host: example.com") : Promise.resolve(true)));
+    const line = await screen.findByTestId("branch-unchecked", {}, WAIT);
+    expect(line.textContent).toContain("Could not check the remote. The commits shown may be out of date.");
+    expect(line.textContent).toContain("Could not resolve host");
+    // What was read before stays on screen.
+    expect(screen.getByTestId("branch-name").textContent).toBe("dc/login");
+    offline = false;
+    fireEvent.click(within(line).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByTestId("branch-unchecked")).toBeNull(), WAIT);
+    expect(fetches()).toBe(2);
+  });
+
+  it("says so too when no reason came with it", async () => {
+    fetchWith(() => Promise.resolve(false));
+    expect(await screen.findByTestId("branch-unchecked", {}, WAIT)).toBeTruthy();
+  });
+
+  it("says nothing in a project without a remote", async () => {
+    fetchWith(() => Promise.resolve(false), overview({ hasRemote: false }));
+    await screen.findByTestId("branch-name", {}, WAIT);
+    await waitFor(() => expect(fetches()).toBe(1), WAIT);
+    expect(screen.queryByTestId("branch-unchecked")).toBeNull();
+  });
+});
+
 describe("the Branch tab", () => {
   it.each([undefined, "githubUnavailable"] as const)("reads the branch and retains PR actions while forge is %s", async (state) => {
     forge.value = state;

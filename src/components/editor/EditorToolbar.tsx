@@ -72,7 +72,7 @@ export function ViewOptionsMenu({ copyKeys, onCopy, onDownload, onReveal, disabl
   );
 }
 
-export function EditorToolbar({ path, relativePath, change = null, markdown, viewMode, onViewModeChange, cloud, readOnly, dirty, truncated, saveDisabled, saveKeys, onSave, copyKeys, contentsDisabled, onCopy, onDownload }: {
+export function EditorToolbar({ path, relativePath, change = null, markdown, viewMode, onViewModeChange, cloud, readOnly, dirty, truncated, encoding, saveDisabled, saveKeys, onSave, copyKeys, contentsDisabled, onCopy, onDownload }: {
   path: string;
   relativePath: string;
   /** The file's uncommitted change, for its status badge; none for an unchanged file. */
@@ -84,6 +84,8 @@ export function EditorToolbar({ path, relativePath, change = null, markdown, vie
   readOnly: boolean;
   dirty: boolean;
   truncated: boolean;
+  /** Named when it is not UTF-8. */
+  encoding?: string;
   saveDisabled: boolean;
   saveKeys: string[];
   onSave: () => void;
@@ -94,7 +96,7 @@ export function EditorToolbar({ path, relativePath, change = null, markdown, vie
   onDownload: () => void;
 }) {
   const reveal = () => void revealItemInDir(path).catch(() => {});
-  const notes = [truncated && "first 4 MB shown", cloud && "cloud VM", readOnly && "read-only", dirty && "unsaved"].filter((note): note is string => typeof note === "string");
+  const notes = [truncated && "first 4 MB shown", encoding, cloud && "cloud VM", readOnly && "read-only", dirty && "unsaved"].filter((note): note is string => typeof note === "string");
   return (
     <div className="@container/editor-toolbar h-9 shrink-0" data-testid="editor-toolbar">
       {/* Below the minimum icon width, scroll instead of crushing or overlapping controls. */}
@@ -106,7 +108,7 @@ export function EditorToolbar({ path, relativePath, change = null, markdown, vie
         <span className="ml-auto flex shrink-0 items-center gap-1 @max-[220px]/editor-toolbar:gap-0.5">
           {notes.length > 0 && (
             <span title={notes.join(" · ")} aria-label={notes.join(" · ")} className="text-faint" data-testid="editor-notes">
-              <span className="hidden max-w-20 truncate @min-[290px]/editor-toolbar:block">{notes.map((note, index) => <span key={note}>{index > 0 && " · "}<span className={note === "first 4 MB shown" ? "text-warning" : undefined}>{note}</span></span>)}</span>
+              <span className="hidden max-w-20 truncate @min-[290px]/editor-toolbar:block @min-[520px]/editor-toolbar:max-w-48">{notes.map((note, index) => <span key={note}>{index > 0 && " · "}<span className={note === "first 4 MB shown" ? "text-warning" : undefined}>{note}</span></span>)}</span>
               <span aria-hidden className="block size-1.5 rounded-full bg-current @min-[290px]/editor-toolbar:hidden" />
               {cloud && <span className="sr-only" data-testid="editor-cloud-file">cloud VM</span>}
             </span>

@@ -32,6 +32,7 @@ vi.mock("@/lib/api", () => ({
 vi.mock("@/lib/sessions", () => ({ removeWorkspace: mocks.removeWorkspace, relocateSession: mocks.relocateSession }));
 
 import { closeWorkspaceRemove, openSettle, openWorkspaceDelete } from "@/lib/dialogs";
+import { getEditors, openFile, setEditorDirty } from "@/lib/editors";
 import { resetWorkspaceRemovals } from "@/lib/workspaceRemoveRun";
 import { WorkspaceRemoveDialog } from "./WorkspaceRemoveDialog";
 
@@ -149,6 +150,21 @@ describe("WorkspaceRemoveDialog", () => {
     // The sessions it named are the ones the removal is told to expect.
     await waitFor(() =>
       expect(mocks.removeWorkspace).toHaveBeenCalledWith("/p", path, { keepSessions: true, deleteBranch: true, confirmedDigest: null, expectedSessions: ["s1", "s9"] }),
+    );
+    expect(mocks.ask).not.toHaveBeenCalled();
+  });
+
+  it("names the ignored files that go with a merged workspace, and says that it showed them", async () => {
+    const line = "1 file or folder is ignored by Git and only here: .env.local.";
+    mocks.workspaceDisposition.mockResolvedValue(workspace({ ...safe, losses: [line], digest: "ignored-digest" }));
+    render(<WorkspaceRemoveDialog />);
+    openDelete();
+    await screen.findByText("Clean and merged, but files Git ignores go with it.");
+    expect(within(screen.getByRole("list", { name: "What would be lost" })).getByText(line)).toBeTruthy();
+    fireEvent.click(removeButton());
+    // One confirmation is enough: the work itself is safe.
+    await waitFor(() =>
+      expect(mocks.removeWorkspace).toHaveBeenCalledWith("/p", path, { keepSessions: true, deleteBranch: true, confirmedDigest: "ignored-digest", expectedSessions: ["s1", "s9"] }),
     );
     expect(mocks.ask).not.toHaveBeenCalled();
   });
@@ -503,4 +519,15 @@ it("explicitly retries a saved failure and requires new consent if the retry fai
   fireEvent.click(screen.getByRole("button", { name: "Remove anyway" }));
   await waitFor(() => expect(mocks.removeWorkspace).toHaveBeenCalledTimes(3));
   expect(mocks.removeWorkspace.mock.calls[2][2].archiveFailure).toBe("new");
+});
+
+it("names the unsaved files of the sessions in the workspace before it is removed", async () => {
+  mocks.workspaceDisposition.mockResolvedValue(workspace(safe));
+  openFile("s9", path, "docs/notes.md");
+  const file = getEditors().editors.find((entry) => entry.rel === "docs/notes.md")!;
+  setEditorDirty(file.id, true);
+  render(<WorkspaceRemoveDialog />);
+  openDelete();
+  expect(await screen.findByText("notes.md has unsaved changes. They are lost unless you save first.")).toBeTruthy();
+  act(() => setEditorDirty(file.id, false));
 });

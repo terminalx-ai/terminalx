@@ -12,7 +12,8 @@ import { forgetSidebarWindow, getPrefs, pruneSidebarWindows, setPrefs, sidebarCh
 import { getAccount } from "@/lib/account";
 import { botChats } from "@/lib/botChats";
 import { cloudKeyOrgId, mayStartCloudSessions } from "@/lib/multiOrg";
-import { runTerminalOpen } from "@/lib/errorToasts";
+import { dismissErrorKey, runTerminalOpen, showError } from "@/lib/errorToasts";
+import { moveAttachments, takeAttachments } from "@/lib/attachmentHandover";
 import { activateLatestTerminal, closeSessionShells, dropSessionTerminals, dropTabTerminals, setArchivedTerminalSessions, setSelectedAgent } from "@/lib/terminal";
 import { buildPaletteIndex, type PaletteIndex } from "@/lib/commandPalette";
 import { bootTabLayouts, getTabState } from "@/lib/tabLayouts";
@@ -443,6 +444,7 @@ export function subscribeSessionStore(listener: () => void): () => void {
 }
 
 let booted = false;
+let bootListened = false;
 const workspaceRefreshVersions = new Map<string, number>();
 /** The newest list being read for each project, and the one read that follows it when it was asked for meanwhile. */
 const workspaceReads = new Map<string, Promise<void>>();
@@ -453,6 +455,21 @@ const initialMessageTimes = new Map<string, Pick<SessionEntry, "lastMessageAt" |
 export async function bootSessions() {
   if (booted) return;
   booted = true;
+  if (!bootListened) await listenForBoot();
+  // How the tabs are arranged is read alongside the sessions and not waited for: a window must never
+  // fail to list its sessions over it. Until it lands, tabs are in the order they were opened.
+  void bootTabLayouts();
+  try {
+    await loadIndex();
+  } catch (cause) {
+    // Nothing is listed, so it can be asked for again.
+    booted = false;
+    throw cause;
+  }
+}
+
+async function listenForBoot() {
+  bootListened = true;
   try {
     await Promise.all([
       listen<SessionEntry>("session_updated", (e) => {
@@ -468,18 +485,40 @@ export async function bootSessions() {
   } catch {
     /* outside a webview */
   }
-  // How the tabs are arranged is read alongside the sessions and not waited for: a window must never
-  // fail to list its sessions over it. Until it lands, tabs are in the order they were opened.
-  void bootTabLayouts();
-  await loadIndex();
+}
+
+const PROJECTS_UNREADABLE = "projects-unreadable";
+/** The saved projects, or null when they cannot be read: the chats are listed without them, and the person is told. */
+async function readProjects() {
+  try {
+    const projects = await api.listProjects();
+    dismissErrorKey(PROJECTS_UNREADABLE);
+    return projects;
+  } catch (cause) {
+    showError("Your chats are still here. Projects are missing until the list can be read again", cause, {
+      title: "Couldn't read your project list",
+      key: PROJECTS_UNREADABLE,
+      actions: [{
+        label: "Try again", icon: "retry", primary: true,
+        run: async () => {
+          const projects = await readProjects();
+          if (!projects) return false;
+          set({ projects: projects.projects, lastProject: projects.lastSelected });
+        },
+      }],
+    });
+    return null;
+  }
 }
 
 let indexListened = false;
 async function loadIndex() {
   // Projects and sessions are two file reads; the harness probe may shell out
   // to a login shell and take seconds, so it lands on its own.
-  const [projects, sessions] = await Promise.all([api.listProjects(), api.listSessions()]);
-  set({ loaded: true, projects: projects.projects, lastProject: projects.lastSelected,
+  const [projects, sessions] = await Promise.all([readProjects(), api.listSessions()]);
+  // Raised by the window when its first read failed (AppShell).
+  dismissErrorKey("sessions-unreadable");
+  set({ loaded: true, ...(projects ? { projects: projects.projects, lastProject: projects.lastSelected } : {}),
     sessions: sessions.map((session) => keepMessageTime(session, initialMessageTimes.get(session.id))),
   });
   initialMessageTimes.clear();
@@ -758,8 +797,8 @@ export function upsertSessions(incoming: readonly SessionEntry[]) {
 }
 
 /**
- * What was typed in a starting session's composers moves to the real tabs, so
- * nothing typed while the backend was creating the session is lost. A real tab
+ * What was typed and attached in a starting session's composers moves to the real tabs, so
+ * nothing added while the backend was creating the session is lost. A real tab
  * that already has a draft keeps it, with the typed text after it.
  */
 function moveOptimisticDrafts(optimistic: SessionEntry | undefined, realSession: SessionEntry) {
@@ -767,7 +806,9 @@ function moveOptimisticDrafts(optimistic: SessionEntry | undefined, realSession:
   optimistic.tabs.forEach((tab, index) => {
     const typed = getDraft(tab.id);
     const real = realSession.tabs[index]?.id;
-    if (!typed || !real || real === tab.id) return;
+    if (!real || real === tab.id) return;
+    moveAttachments(tab.id, real);
+    if (!typed) return;
     const existing = getDraft(real);
     setDraft(real, existing ? `${existing.trimEnd()}\n\n${typed}` : typed);
   });
@@ -849,8 +890,17 @@ export function rollbackOptimisticSession(optimisticId: string, rollback?: Optim
   optimisticOrigins.delete(optimisticId);
   rollbackNewSessionOverview(optimisticId);
   // Anything typed into the starting session's composer goes back with the first prompt.
-  const typed = takeOptimisticDrafts(state.sessions.find((x) => x.id === optimisticId));
-  if (rollback) saveOptimisticRollback(typed ? { ...rollback, text: [rollback.text.trimEnd(), typed].filter(Boolean).join("\n\n") } : rollback);
+  const starting = state.sessions.find((x) => x.id === optimisticId);
+  const typed = takeOptimisticDrafts(starting);
+  if (rollback) {
+    const added = (starting?.tabs ?? []).flatMap((tab) => takeAttachments(tab.id)).filter((item) => !item.refused);
+    saveOptimisticRollback({
+      ...rollback,
+      ...(typed ? { text: [rollback.text.trimEnd(), typed].filter(Boolean).join("\n\n") } : {}),
+      images: [...rollback.images, ...added.flatMap((item) => item.image ?? [])],
+      files: [...rollback.files, ...added.flatMap((item) => (item.image ? [] : item.file ?? []))],
+    });
+  }
   const stillSelected = state.selectedSessionId === optimisticId;
   const remaining = state.sessions.filter((x) => x.id !== optimisticId);
   if (stillSelected) {
@@ -878,9 +928,14 @@ registerOptimisticSessionHost({
 export function removeSessions(ids: string[]) {
   for (const id of ids) optimisticOrigins.delete(id);
   const gone = new Set(ids);
+  // Its tabs do not come back, the closed ones neither: what was set aside in them has nowhere to be restored to.
+  const tabs = [
+    ...state.sessions.filter((s) => gone.has(s.id)).flatMap((s) => s.tabs.map((tab) => tab.id)),
+    ...getTabState().closed.filter((closed) => gone.has(closed.sessionId)).map((closed) => closed.tab.id),
+  ];
   dropEditors((e) => gone.has(e.sessionId));
   dropSessionTerminals(ids);
-  forgetComposerDrafts(state.sessions.filter((session) => gone.has(session.id)).flatMap((session) => session.tabs.map((tab) => tab.id)));
+  forgetComposerDrafts(tabs);
   const selectedGone = !!state.selectedSessionId && gone.has(state.selectedSessionId);
   const remaining: SessionEntry[] = [];
   const removedTabs: string[] = [];
@@ -1377,9 +1432,15 @@ export async function renameWorkspace(projectPath: string, path: string, name: s
 
 /** The global refresh: projects, sessions and every project's workspaces. */
 export async function refreshEverything() {
-  const [projects, sessions] = await Promise.all([api.listProjects(), api.listSessions()]);
-  set({ projects: projects.projects, sessions });
-  await Promise.all(projects.projects.map((p) => refreshWorkspaces(p.path)));
+  // One list that cannot be read does not hold back the other.
+  const [projects, sessions] = await Promise.allSettled([api.listProjects(), api.listSessions()]);
+  set({
+    ...(projects.status === "fulfilled" ? { projects: projects.value.projects } : {}),
+    ...(sessions.status === "fulfilled" ? { sessions: sessions.value } : {}),
+  });
+  if (projects.status === "rejected") throw projects.reason;
+  if (sessions.status === "rejected") throw sessions.reason;
+  await Promise.all(projects.value.projects.map((p) => refreshWorkspaces(p.path)));
 }
 
 export async function updateProject(path: string, patch: ProjectPatch) {
@@ -1760,10 +1821,15 @@ export async function removeTab(sessionId: string, tabId: string) {
   const s = state.sessions.find((x) => x.id === sessionId);
   if (!s) return;
   await api.removeTab(sessionId, tabId);
-  const tabs = s.tabs.filter((t) => t.id !== tabId);
-  const idx = s.tabs.findIndex((t) => t.id === tabId);
-  const next = s.activeTab === tabId ? (tabs[Math.min(idx, tabs.length - 1)]?.id ?? null) : s.activeTab;
-  patchSession(sessionId, { tabs, activeTab: next });
+  // As it is now: stopping the agent takes seconds, and its neighbours went on meanwhile.
+  const now = state.sessions.find((x) => x.id === sessionId);
+  if (now) {
+    const tabs = now.tabs.filter((t) => t.id !== tabId);
+    const listed = now.tabs.some((t) => t.id === tabId) ? now : s;
+    const idx = listed.tabs.findIndex((t) => t.id === tabId);
+    const next = now.activeTab === tabId ? (tabs[Math.min(idx, tabs.length - 1)]?.id ?? null) : now.activeTab;
+    patchSession(sessionId, { tabs, activeTab: next });
+  }
   // The backend stopped the tab's CLI; its pane and xterm are this window's to drop.
   queueMicrotask(() => dropTabTerminals([tabId]));
 }

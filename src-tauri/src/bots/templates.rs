@@ -62,7 +62,7 @@ pub fn all() -> Vec<RoleTemplate> {
             role: include_str!("roles/cto.md"),
             skills: &["terminalx-cli", "terminalx-orchestrator"],
             duties: vec![
-                duty("status-report", "Status report", "Each weekday morning, report what is done, in progress and blocked.", schedule("0 9 * * 1-5")),
+                duty("status-report", "Status report", "Each weekday morning, report what is done, in progress and blocked.", schedule("0 9 * * MON-FRI")),
                 duty("take-problems", "Take problems from the other bots", "Receive a failure or a question from another bot and decide what it needs.", DutyWake::Bot),
                 duty("review-plans", "Review plans", "Review a pull request's plan and scope when it opens.", DutyWake::Github { event: "pull_request.opened" }),
             ],
@@ -75,8 +75,8 @@ pub fn all() -> Vec<RoleTemplate> {
             role: include_str!("roles/chief-of-staff.md"),
             skills: &["terminalx-cli"],
             duties: vec![
-                duty("morning-brief", "Morning brief", "Each weekday morning, say what changed, what needs a decision and what is late.", schedule("0 8 * * 1-5")),
-                duty("chase-quiet-work", "Chase quiet work", "Each weekday afternoon, ask after work that has gone quiet.", schedule("0 15 * * 1-5")),
+                duty("morning-brief", "Morning brief", "Each weekday morning, say what changed, what needs a decision and what is late.", schedule("0 8 * * MON-FRI")),
+                duty("chase-quiet-work", "Chase quiet work", "Each weekday afternoon, ask after work that has gone quiet.", schedule("0 15 * * MON-FRI")),
                 duty("file-requests", "File requests", "Turn a request you send into an issue with a goal and a done condition.", DutyWake::Message),
             ],
             recommended_access: crate::bots::BotAccess::Full,
@@ -89,7 +89,7 @@ pub fn all() -> Vec<RoleTemplate> {
             skills: &["terminalx-cli", "computer-use", "local-vm"],
             duties: vec![
                 duty("review-interface-changes", "Review interface changes", "Compare a pull request's screens with the designs when it opens.", DutyWake::Github { event: "pull_request.opened" }),
-                duty("layout-sweep", "Layout sweep", "Once a week, look through the app for jumbled, overlapping or clipped interface.", schedule("0 10 * * 1")),
+                duty("layout-sweep", "Layout sweep", "Once a week, look through the app for jumbled, overlapping or clipped interface.", schedule("0 10 * * MON")),
             ],
             recommended_access: crate::bots::BotAccess::Full,
         },
@@ -113,7 +113,7 @@ pub fn all() -> Vec<RoleTemplate> {
             role: include_str!("roles/release-manager.md"),
             skills: &["terminalx-cli"],
             duties: vec![
-                duty("release-readiness", "Release readiness", "Once a week, list what has merged since the last release and what is still open.", schedule("0 10 * * 4")),
+                duty("release-readiness", "Release readiness", "Once a week, list what has merged since the last release and what is still open.", schedule("0 10 * * THU")),
                 duty("after-release-watch", "After-release watch", "When a release is published, watch for breakage and report it.", DutyWake::Github { event: "release.published" }),
             ],
             recommended_access: crate::bots::BotAccess::Full,
@@ -126,7 +126,7 @@ pub fn all() -> Vec<RoleTemplate> {
             skills: &["terminalx-cli"],
             duties: vec![
                 duty("docs-for-merged-changes", "Docs for merged changes", "When a pull request merges, update the docs its change touches.", DutyWake::Github { event: "pull_request.merged" }),
-                duty("stale-docs-sweep", "Stale docs sweep", "Once a week, look for documentation that no longer matches the code.", schedule("0 11 * * 3")),
+                duty("stale-docs-sweep", "Stale docs sweep", "Once a week, look for documentation that no longer matches the code.", schedule("0 11 * * WED")),
             ],
             recommended_access: crate::bots::BotAccess::Full,
         },
@@ -138,7 +138,7 @@ pub fn all() -> Vec<RoleTemplate> {
             skills: &["terminalx-cli", "security-review"],
             duties: vec![
                 duty("audit-pull-requests", "Audit pull requests", "Read a pull request for security problems when it opens.", DutyWake::Github { event: "pull_request.opened" }),
-                duty("dependency-audit", "Dependency audit", "Once a week, read dependency changes and known advisories.", schedule("0 9 * * 1")),
+                duty("dependency-audit", "Dependency audit", "Once a week, read dependency changes and known advisories.", schedule("0 9 * * MON")),
             ],
             recommended_access: crate::bots::BotAccess::ReadReport,
         },
@@ -156,6 +156,22 @@ pub fn all() -> Vec<RoleTemplate> {
             recommended_access: crate::bots::BotAccess::Full,
         },
     ]
+}
+
+/// The schedule of a template's duty that was hired with its days as numbers from Monday = 1. The scheduler counts from
+/// Sunday, so such a duty wakes a day early. `None` when `cron` is no longer what the template wrote.
+pub(super) fn with_named_days(duty: &str, cron: &str) -> Option<&'static str> {
+    let (numbered, named) = match duty {
+        "status-report" => ("0 9 * * 1-5", "0 9 * * MON-FRI"),
+        "morning-brief" => ("0 8 * * 1-5", "0 8 * * MON-FRI"),
+        "chase-quiet-work" => ("0 15 * * 1-5", "0 15 * * MON-FRI"),
+        "layout-sweep" => ("0 10 * * 1", "0 10 * * MON"),
+        "release-readiness" => ("0 10 * * 4", "0 10 * * THU"),
+        "stale-docs-sweep" => ("0 11 * * 3", "0 11 * * WED"),
+        "dependency-audit" => ("0 9 * * 1", "0 9 * * MON"),
+        _ => return None,
+    };
+    (cron.trim() == numbered).then_some(named)
 }
 
 /// A template by its id, or by its title in any letter case (`--role "QA engineer"`).
@@ -205,6 +221,38 @@ mod tests {
         }
         assert_eq!(serde_json::to_value(schedule("0 9 * * 1-5")).unwrap(), serde_json::json!({"kind": "schedule", "cron": "0 9 * * 1-5"}));
         assert_eq!(serde_json::to_value(DutyWake::Bot).unwrap(), serde_json::json!({"kind": "bot"}));
+    }
+
+    #[test]
+    fn every_scheduled_duty_wakes_on_the_days_its_description_says() {
+        use chrono::{Datelike, Weekday::{self, *}};
+        // A week, from Monday 7 September 2026.
+        let days = |cron: &str| -> Vec<Weekday> {
+            let schedule = serde_json::from_value(serde_json::json!({"kind": "cron", "cron": cron, "timezone": "UTC", "dtstart": "2026-09-01T00:00:00Z"})).unwrap();
+            let mut at: chrono::DateTime<chrono::Utc> = "2026-09-07T00:00:00Z".parse().unwrap();
+            let end = at + chrono::TimeDelta::days(7);
+            let mut days = Vec::new();
+            loop {
+                at = crate::automations::next_run_after(&schedule, at).unwrap();
+                if at >= end { return days; }
+                if days.last() != Some(&at.weekday()) { days.push(at.weekday()); }
+            }
+        };
+        for template in all() {
+            for duty in template.duties {
+                let DutyWake::Schedule { cron } = duty.wake else { continue };
+                let wanted = match duty.id {
+                    "layout-sweep" | "dependency-audit" => vec![Mon],
+                    "stale-docs-sweep" => vec![Wed],
+                    "release-readiness" => vec![Thu],
+                    _ if duty.description.starts_with("Each weekday") => vec![Mon, Tue, Wed, Thu, Fri],
+                    _ => vec![Mon, Tue, Wed, Thu, Fri, Sat, Sun],
+                };
+                assert_eq!(days(cron), wanted, "{}: {cron}", duty.id);
+                assert_eq!(duty.description.starts_with("Once a week"), wanted.len() == 1, "{}", duty.id);
+                assert_eq!(with_named_days(duty.id, cron), None, "{} is right already", duty.id);
+            }
+        }
     }
 
     #[test]

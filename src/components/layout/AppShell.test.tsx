@@ -90,6 +90,7 @@ const { sessionStore } = vi.hoisted(() => ({
   },
 }));
 
+vi.mock("@/lib/sessionListNotice", () => ({ showSessionListNotice: vi.fn(async () => {}) }));
 vi.mock("@/lib/sessions", () => ({
   updateProject: scriptSettings.update,
   bootSessions: vi.fn(),
@@ -667,6 +668,37 @@ describe("start screen", () => {
     try {
       render(<AppShell />);
       expect(screen.queryByTestId("start-screen")).toBeNull();
+    } finally {
+      sessionStore.loaded = true;
+    }
+  });
+
+  it("says what became of a damaged session list once the list is read", async () => {
+    const { bootSessions } = await import("@/lib/sessions");
+    const { showSessionListNotice } = await import("@/lib/sessionListNotice");
+    vi.mocked(showSessionListNotice).mockClear();
+    let read!: () => void;
+    vi.mocked(bootSessions).mockImplementationOnce(() => new Promise<void>((resolve) => { read = resolve; }));
+    render(<AppShell />);
+    await act(async () => {});
+    expect(showSessionListNotice).not.toHaveBeenCalled();
+    await act(async () => read());
+    await waitFor(() => expect(showSessionListNotice).toHaveBeenCalledOnce());
+  });
+
+  it("says so when the chats cannot be listed at the start, and tries again when asked", async () => {
+    const { bootSessions } = await import("@/lib/sessions");
+    const { getErrorToasts, runErrorAction } = await import("@/lib/errorToasts");
+    vi.mocked(bootSessions).mockRejectedValueOnce(new Error("the runtime did not answer"));
+    sessionStore.loaded = false;
+    try {
+      render(<AppShell />);
+      await waitFor(() => expect(getErrorToasts().map(({ title }) => title)).toContain("Couldn't list your chats"));
+      const toast = getErrorToasts().find(({ title }) => title === "Couldn't list your chats")!;
+      const before = vi.mocked(bootSessions).mock.calls.length;
+      await act(async () => { await runErrorAction(toast.id, toast.actions![0]); });
+      expect(vi.mocked(bootSessions).mock.calls.length).toBe(before + 1);
+      expect(getErrorToasts().map(({ title }) => title)).not.toContain("Couldn't list your chats");
     } finally {
       sessionStore.loaded = true;
     }

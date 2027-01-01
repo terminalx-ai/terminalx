@@ -90,7 +90,7 @@ import { SessionControls } from "@mobile/ui/SessionControls";
 import { StatusLine, statusLineState } from "@mobile/ui/StatusLine";
 import { ComposerStepsPanel, latestTurnSteps, type RunningStepItem } from "@mobile/ui/RunningStepsBox";
 import { useMessageQueue } from "@mobile/ui/useMessageQueue";
-import { pendingSendRows, usePendingSends, type PendingQueuedSend } from "@mobile/state/pending-sends";
+import { inTranscript, pendingSendRows, unsentIdOfRow, usePendingSends, type PendingQueuedSend } from "@mobile/state/pending-sends";
 import { conversationItems, queuedRows, type ConversationItem } from "@mobile/ui/conversation-items";
 import { TranscriptList } from "@mobile/ui/TranscriptList";
 import {
@@ -1159,18 +1159,19 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
         : app.api.sendSession(tabId, entry.text, entry.inputs, entry.id, ...(features?.autoPr === 1 ? [true] : [])),
     [app.api, features?.autoPr, tabId],
   );
-  const { pendingSends, recordQueued } = usePendingSends({
+  const { pendingSends, recordQueued, clearPending } = usePendingSends({
     stateKey,
-    connected,
+    connected: continuous,
     epoch,
     events,
     serverQueue: queue,
     resend: resendQueued,
+    delivered: useCallback((entry: PendingQueuedSend) => inTranscript(app.api, sessionId, tabId, entry), [app.api, sessionId, tabId]),
   });
   const items = useMemo(() => {
-    const extra = queuedRows(queue, transcript.pendingAsks.length > 0).concat(pendingSendRows(pendingSends, queue, connected));
+    const extra = queuedRows(queue, transcript.pendingAsks.length > 0).concat(connected && !caughtUp ? [] : pendingSendRows(pendingSends, queue, connected));
     return extra.length ? history.concat(extra) : history;
-  }, [history, queue, pendingSends, connected, transcript.pendingAsks.length]);
+  }, [history, queue, pendingSends, connected, caughtUp, transcript.pendingAsks.length]);
   const activeSteps = useMemo(() => latestTurnSteps(transcript.turns), [transcript.turns]);
   const status = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
 
@@ -1466,8 +1467,15 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   }, [addNote, app.api, connected, sessionId]);
 
   const renderItem = useCallback(
-    ({ item }: { item: ConversationItem }) =>
-      item.kind === "turn" ? (
+    ({ item }: { item: ConversationItem }) => {
+      const unsent = unsentIdOfRow(item.key, pendingSends);
+      if (item.kind === "turn" && unsent) return <View>
+        <TranscriptRow row={item.row} />
+        <Pressable accessibilityRole="button" accessibilityLabel="Remove this unsent message" hitSlop={12} onPress={() => void clearPending(unsent)} style={styles.removeUnsent}>
+          <Text style={[styles.removeUnsentText, { color: palette.accent }]}>Remove</Text>
+        </Pressable>
+      </View>;
+      return item.kind === "turn" ? (
         <TranscriptRow row={item.row} />
       ) : item.kind === "swarm" ? (
         hasSwarmOrchestration ? <Pressable accessibilityRole="link" hitSlop={8}
@@ -1483,8 +1491,9 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
           promoting={promotingNoteId === item.note.id}
           onPromote={() => void promoteNote(item.note)}
         />
-      ),
-    [canDrive, connected, promoteNote, promotingNoteId, hasSwarmOrchestration, hostId, sessionId, router, palette.accent],
+      );
+    },
+    [clearPending, pendingSends, canDrive, connected, promoteNote, promotingNoteId, hasSwarmOrchestration, hostId, sessionId, router, palette.accent],
   );
 
   const openTab = useCallback((next: string) => {
@@ -1969,6 +1978,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
             inputs,
             ...(uploadedRefs.length ? { uploadedRefs } : {}),
             createdAt: Date.now(),
+            // As it was when Send was pressed: the message comes after it.
+            ...(events.length ? { afterSeq: events[events.length - 1].seq } : {}),
           });
         }
       } else {
@@ -3092,6 +3103,8 @@ const styles = StyleSheet.create({
   fileAttachment: { alignItems: "center", justifyContent: "center", padding: 5, gap: 2 },
   fileAttachmentName: { width: 48, fontSize: 12, textAlign: "center" },
   removeAttachment: { position: "absolute", right: -4, top: -4, width: 22, height: 22, borderRadius: 11, backgroundColor: "#252525dd", alignItems: "center", justifyContent: "center" },
+  removeUnsent: { alignSelf: "flex-end", paddingVertical: 4 },
+  removeUnsentText: { fontSize: 13, lineHeight: 18 },
   attachmentError: { fontSize: 13, lineHeight: 18 },
   uploadList: { gap: 6, marginBottom: 6 },
   uploadRow: {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildCommitAndPushPrompt, buildCreatePrPrompt, buildPullLatestPrompt, githubCompareUrl, gitlabNewMergeRequestUrl } from "./gitPrompts";
+import { setPrefs } from "./prefs";
+import { buildCommitAndPushPrompt, buildCreatePrPrompt, createPrInstructions, buildPullLatestPrompt, githubCompareUrl, gitlabNewMergeRequestUrl } from "./gitPrompts";
 
 describe("gitPrompts (PRO-253)", () => {
   it("builds a Create PR prompt with commit, push -u, diff review, <80 char title, <=5 sentences, and PR template guidance", () => {
@@ -32,6 +33,19 @@ describe("gitPrompts (PRO-253)", () => {
     expect(prompt).toContain("gh pr create --base develop --draft");
     expect(prompt).toContain('Use this exact title: "Fix retry race".');
     expect(prompt).toContain("Custom body text");
+  });
+
+  it("tells the agent that it may stack pull requests only while the person lets agents do it", () => {
+    expect(buildCreatePrPrompt({ extraInstructions: "Name the tests." })).not.toContain("gh stack");
+    expect(createPrInstructions("")).toBe("");
+    setPrefs({ useStackedPrs: true });
+    try {
+      const prompt = buildCreatePrPrompt({ extraInstructions: "Name the tests." });
+      expect(prompt).toMatch(/Additional PR instructions:\nName the tests\.\n\nYou may split this work .*`gh stack`/);
+      expect(createPrInstructions("  ")).toMatch(/^You may split/);
+    } finally {
+      setPrefs({ useStackedPrs: false });
+    }
   });
 
   it("builds a Commit and push prompt that ends with push -u", () => {

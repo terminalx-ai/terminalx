@@ -6979,7 +6979,7 @@ impl WorkspaceRpc {
             path: &session.cwd,
             sessions: crate::session_ops::SessionsFate::Delete,
             delete_branch: p.delete_branch,
-            confirmation: p.confirmed_digest.map(crate::session_ops::Confirmation::Shown).unwrap_or(crate::session_ops::Confirmation::Single),
+            confirmation: p.confirmed_digest.map(crate::session_ops::Confirmation::Shown).unwrap_or(crate::session_ops::Confirmation::SingleShown),
             expected_sessions: Some(&p.expected_sessions),
             direct: crate::git::DirectDelete::Never,
             fetch: crate::landed::Fetch::Recent(std::time::Duration::from_secs(30)),

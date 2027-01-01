@@ -11,7 +11,7 @@ import { COMPACTING_LINE, latestSwarmLink, streamedSwarmId, stepsForLiveTurn, ty
 import { extractTurnSteps } from "./RunningStepsBox";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { sanitizeRemoteTurn } from "./remoteTurn";
-import { countConsecutiveInvalidRequestFailures, isDuplicateSwitchTurn, SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
+import { countConsecutiveInvalidRequestFailures, isDuplicateSwitchTurn, SendingMessage, SentAgainContext, sentAgainSince, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
 import type { AutoResumeControls } from "@/lib/sessionAutoResume";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 export type { EditMessageRequest };
@@ -344,6 +344,8 @@ export const Chat = memo(function Chat({
   const [unreadCount, setUnreadCount] = useState(0);
   const smoothToBottomUntil = useRef(0);
   const turns = transcript.turns;
+  const sentAgainSeqs = useMemo(() => sentAgainSince(turns), [turns]);
+  const sentAgain = useMemo(() => ({ tabId, sentAgain: sentAgainSeqs }), [tabId, sentAgainSeqs]);
   const board = useMemo(() => latestSwarmLink(turns), [turns]);
   const streamingBoard = useMemo(() => live ? streamedSwarmId(stream) : undefined, [live, stream]);
   const boardTurn = streamingBoard ? turns.at(-1) : board?.turn;
@@ -1078,6 +1080,7 @@ export const Chat = memo(function Chat({
 
   return (
     <TurnLinkContext.Provider value={turnLinkFor ?? null}>
+    <SentAgainContext.Provider value={sentAgain}>
     <div ref={root} data-find-scope="chat" tabIndex={-1} className="@container/chat-scroll relative flex min-h-0 flex-1 flex-col outline-none"
       onPointerDown={(event) => {
         // Plain transcript text is not focusable. Clicking it gives this region Cmd+F,
@@ -1391,6 +1394,7 @@ export const Chat = memo(function Chat({
         {footer}
       </div>
     </div>
+    </SentAgainContext.Provider>
     </TurnLinkContext.Provider>
   );
 });

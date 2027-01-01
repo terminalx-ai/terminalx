@@ -1,5 +1,5 @@
 import { localCommands } from "@/lib/localCommands";
-import { onDraftInjected } from "@/lib/drafts";
+import { getDraft, onDraftInjected } from "@/lib/drafts";
 import { captureReviewSend, markReviewsSent, pendingReviews, removeReviewFromChat, restoreReviewSend } from "@/lib/reviewComments";
 import { SetupCheckCoach } from "@/components/cloudSetup/SetupCheckCoach";
 import { dismissSetupCheckCoach } from "@/lib/setupCheckDraft";
@@ -481,7 +481,8 @@ export function Composer({
   /** Opens a Codex tab beside this one: offered when a `/goal` is typed to an agent without goals (PRO-380). */
   onOpenCodexTab?: () => void;
   /** Runs a TerminalX app slash command (/clear, /restart, /plan, /fast, /add-dir); return true if handled without sending to the CLI (PRO-211). */
-  onAppSlashCommand?: (command: AppSlashCommandName, args: string) => Promise<boolean> | boolean;
+  /** `{ send }`: the command is done, and these words of it are a message to send now. */
+  onAppSlashCommand?: (command: AppSlashCommandName, args: string) => Promise<boolean | { send: string }> | boolean | { send: string };
   /** Optional subset of TerminalX app commands to surface in the `/` menu (defaults to all supported for this harness). */
   availableAppCommands?: readonly AppSlashCommandName[];
   /** Enables `/swarm` in the slash menu and submission path for local sessions without switching away from chat. */
@@ -1339,8 +1340,10 @@ export function Composer({
 
   // `override`: the text to send when the draft state has not caught up with it yet.
   const send = useCallback(async (alternate = false, override?: string) => {
-    const rawText = override ?? draft;
-    const text = expandPasteChipsForSend(rawText, pasteChips).trim();
+    let rawText = override ?? draft;
+    let text = expandPasteChipsForSend(rawText, pasteChips).trim();
+    // What was typed while an app command ran: it stays when the command's words are sent.
+    let typedMeanwhile = "";
     // Sending means the reader is done talking. The mic closes first and the
     // message goes once the recogniser has put its last words in the draft:
     // sent now, those words would be left out, or land in the cleared draft.
@@ -1359,12 +1362,16 @@ export function Composer({
     if (!sendable.length && !pasteChips.length && onAppSlashCommand) {
       const appCommand = parseAppSlashCommand(text);
       if (appCommand && (!availableAppCommands || availableAppCommands.includes(appCommand.name))) {
+        // Cleared before it runs: a restart takes seconds, and what is typed meanwhile is the next message.
+        onDraftChange("");
+        ref.current?.focus({ preventScroll: true });
         const handled = await onAppSlashCommand(appCommand.name, appCommand.args);
-        if (handled) {
-          onDraftChange("");
-          ref.current?.focus({ preventScroll: true });
-          return;
-        }
+        if (handled === true) return;
+        const now = mounted.current ? latestDraft.current : getDraft(tab.id);
+        typedMeanwhile = now === rawText ? "" : now;
+        if (handled) rawText = text = handled.send;
+        // Until it is sent it stands in the composer, as any message does.
+        onDraftChange(withReturned(typedMeanwhile, rawText));
       }
     }
     const swarmLaunch = resolveSwarmTaskLaunch({
@@ -1574,7 +1581,7 @@ export function Composer({
     // Bind this send's learnable correction before the draft is cleared.
     const learnOnSuccess = dictation.prepareSend(text);
     const sentPasteChips = pasteChips;
-    onDraftChange(completeHistory() ?? "");
+    onDraftChange(completeHistory() || typedMeanwhile);
     if (sentPasteChips.length > 0) {
       setPasteChips([]);
       setExpandedPasteId(null);

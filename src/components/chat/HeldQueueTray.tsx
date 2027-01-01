@@ -8,6 +8,7 @@ import { usePromptTextProps } from "@/lib/autocorrect";
 import { ariaKeyShortcut, bindingText, chordOf } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { dismissErrorKey, showError } from "@/lib/errorToasts";
+import { returnToDraft } from "@/lib/composerSends";
 
 const ORDINALS = ["1st", "2nd", "3rd"];
 export const ordinal = (n: number) => ORDINALS[n - 1] ?? `${n}th`;
@@ -80,7 +81,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   onOpenTerminal?: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; text: string; original: string } | null>(null);
   const [pending, setPending] = useState(false);
   /** The row whose move failed and went back to where it was. */
   const [movedBack, setMovedBack] = useState<string | null>(null);
@@ -107,7 +108,12 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   }, [editedIndex, onEditingChange]);
   useEffect(() => {
     if (!editedGone) return;
-    showError("It went to the agent before the edit was saved, as it was", undefined, { title: "Couldn't save the held message", key: `${scope}:edit`, copy: false });
+    // What was written is kept: in the message box, to be sent as a message of its own or thrown away.
+    const written = !!editing?.text.trim() && editing.text !== editing.original;
+    if (written) returnToDraft(scope, editing.text);
+    showError(written
+      ? "It went to the agent as it was, before the edit was saved. Your edit is in the message box"
+      : "It went to the agent before the edit was saved, as it was", undefined, { title: "Couldn't save the held message", key: `${scope}:edit`, copy: false });
     setEditing(null);
   }, [editedGone]);
   const textProps = usePromptTextProps();
@@ -299,7 +305,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
             <RowButton label={`Send follow-up ${index + 1} now`} title={about?.locked ?? "Send now"} disabled={rowLocked || !!editing} onClick={() => void change({ type: "sendNow", id: item.id })}><ArrowRight /></RowButton>
             <RowButton label={`Edit follow-up ${index + 1}`} title={about?.locked ?? about?.editLocked ?? "Edit"} editId={item.id} disabled={rowLocked || !!about?.editLocked || !!editing || queue.next === item.id} onClick={() => {
               lastEdited.current = item.id;
-              setEditing({ id: item.id, text: item.text });
+              setEditing({ id: item.id, text: item.text, original: item.text });
             }}><Pencil /></RowButton>
             <RowButton label={`Delete follow-up ${index + 1}`} title={about?.locked ?? "Delete"} danger disabled={rowLocked || !!editing} onClick={() => void change({ type: "delete", id: item.id })}><Trash2 /></RowButton>
           </span>

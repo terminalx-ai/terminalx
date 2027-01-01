@@ -101,7 +101,7 @@ import {
   getOverviewTranscript,
 } from "@/lib/rightPanelOverview";
 import { closeTerminal, dockPanes, getTerminalState, openDockTerminal, useTerminals } from "@/lib/terminal";
-import { showError } from "@/lib/errorToasts";
+import { reportError, showError } from "@/lib/errorToasts";
 import {
   RightPanelNewTabHub,
   RightPanelPluginsTab,
@@ -1834,13 +1834,13 @@ export const RightPanel = memo(function RightPanel({
         if (isArtifactPreviewUrl(url)) {
           setPendingArtifactUrl((prev) => ({ url, seq: (prev?.seq ?? 0) + 1 }));
         } else {
-          void openBrowserPage(cwd, url).catch(() => {});
+          void openBrowserPage(cwd, url).catch(reportError("Couldn’t open the page"));
         }
         openCoreTab("browser");
       } else if (cloudDesktop) {
         openCoreTab("computer");
       } else {
-        void openExternalWebUrl(url).catch(() => {});
+        void openExternalWebUrl(url).catch(reportError("Couldn’t open the page"));
       }
     },
     [browser, sessionId, cwd, cloudDesktop, openCoreTab],

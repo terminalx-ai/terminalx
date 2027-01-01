@@ -677,6 +677,105 @@ describe("a new live connection", () => {
   });
 });
 
+describe("drafts set aside in a session that is deleted", () => {
+  it("go with it, those of its closed tabs too, and those of a tab that can be opened again stay", async () => {
+    const drafts = await import("./composerDrafts");
+    const layouts = await import("./tabLayouts");
+    drafts.resetComposerDraftsForTest();
+    const tab = attached.tabs[0];
+    const other = { ...attached, id: "other", tabs: [{ ...tab, id: "other-tab" }] };
+    sessions.upsertSession({ ...attached, tabs: [{ ...tab, id: "open" }, { ...tab, id: "closing" }] });
+    sessions.upsertSession(other);
+    layouts.resetTabLayouts({ workspaces: {}, closed: [{ sessionId: attached.id, tab: { ...tab, id: "closing" }, closedAt: "2026-09-05T00:00:00.000Z" }] } as unknown as Parameters<typeof layouts.resetTabLayouts>[0]);
+    for (const id of ["open", "closing", "other-tab"]) {
+      drafts.stashSessionDraft(id, `set aside in ${id}`);
+      drafts.saveSessionDraftSnapshot(id, `typed in ${id}`);
+    }
+    mocks.invoke.mockResolvedValue(undefined);
+    await sessions.removeTab(attached.id, "closing");
+    expect(drafts.listSessionStashes("closing")).toHaveLength(1);
+    sessions.removeSessions([attached.id]);
+    expect(["open", "closing", "other-tab"].map((id) => [drafts.listSessionStashes(id).length, !!drafts.loadSessionDraftSnapshot(id)]))
+      .toEqual([[0, false], [0, false], [1, true]]);
+    layouts.resetTabLayouts();
+  });
+});
+
+describe("a project list that cannot be read", () => {
+  const damaged = "parse projects.json: expected value at line 1 column 1";
+  const failing = (command: string) => mocks.invoke.mockImplementation(async (asked: string) => {
+    if (asked === command) throw new Error(damaged);
+    if (asked === "list_projects") return { projects: [{ path: projectPath, name: "Raccoon" }], lastSelected: projectPath };
+    if (asked === "list_sessions") return [attached];
+    if (asked === "list_harnesses") return [];
+    if (asked === "list_workspaces") return [main];
+    return undefined;
+  });
+
+  it("still lists the sessions at start, says so, and reads the projects again on request", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    failing("list_projects");
+    const fresh = await import("./sessions");
+    const toasts = await import("./errorToasts");
+    await fresh.bootSessions();
+    expect(fresh.getSessionStore()).toMatchObject({ loaded: true, projects: [] });
+    expect(fresh.getSessionStore().sessions.map((session) => session.id)).toEqual([attached.id]);
+    // The window goes on hearing of changes.
+    expect(mocks.listeners.has("session_deleted")).toBe(true);
+    const [toast] = toasts.getErrorToasts();
+    expect([toast.title, toast.cause]).toEqual(["Couldn't read your project list", damaged]);
+    expect(toast.action).toContain("Your chats are still here");
+    // Still damaged: the notice stays.
+    await toasts.runErrorAction(toast.id, toast.actions![0]);
+    expect(toasts.getErrorToasts()).toHaveLength(1);
+    failing("nothing");
+    await toasts.runErrorAction(toast.id, toasts.getErrorToasts()[0].actions![0]);
+    expect(fresh.getSessionStore().projects.map((project) => project.path)).toEqual([projectPath]);
+    expect(toasts.getErrorToasts()).toEqual([]);
+  });
+
+  it("can be started again after a start that read nothing", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    failing("list_sessions");
+    const fresh = await import("./sessions");
+    await expect(fresh.bootSessions()).rejects.toThrow(damaged);
+    failing("nothing");
+    await fresh.bootSessions();
+    expect(fresh.getSessionStore().sessions.map((session) => session.id)).toEqual([attached.id]);
+  });
+
+  it("does not hold back the sessions of a global refresh", async () => {
+    failing("list_projects");
+    const renamed = { ...attached, title: "Renamed" };
+    const listing = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string) => command === "list_sessions" ? [renamed] : listing(command));
+    await expect(sessions.refreshEverything()).rejects.toThrow(damaged);
+    expect(sessions.getSessionStore().sessions.map((session) => session.title)).toEqual(["Renamed"]);
+    expect(sessions.getSessionStore().projects.map((project) => project.path)).toEqual([projectPath]);
+  });
+});
+
+describe("closing a tab", () => {
+  it("keeps what its neighbour became, and a tab opened, while it was closing", async () => {
+    const tab = attached.tabs[0];
+    sessions.upsertSession({ ...attached, tabs: [{ ...tab, id: "closing" }, { ...tab, id: "neighbour", status: "in_progress" }], activeTab: "closing" });
+    let closed!: () => void;
+    const listing = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((command: string) => command === "remove_tab" ? new Promise<void>((resolve) => { closed = resolve; }) : listing(command));
+    const closing = sessions.removeTab(attached.id, "closing");
+    sessions.patchTab(attached.id, "neighbour", { status: "completed" });
+    const now = sessions.getSessionStore().sessions.find((session) => session.id === attached.id)!;
+    sessions.upsertSession({ ...now, tabs: [...now.tabs, { ...tab, id: "opened" }] });
+    closed();
+    await closing;
+    const after = sessions.getSessionStore().sessions.find((session) => session.id === attached.id)!;
+    expect(after.tabs.map((entry) => [entry.id, entry.status])).toEqual([["neighbour", "completed"], ["opened", tab.status]]);
+    expect(after.activeTab).toBe("neighbour");
+  });
+});
+
 describe("Home navigation (PRO-183)", () => {
   it.each([
     "session", "cloud session", "cloud workspace", "draft", "issues", "automation", "closed workspace",

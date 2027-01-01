@@ -177,6 +177,11 @@ export function showConversation(key: string): () => void {
   };
 }
 
+/** Whether the conversation is on screen. */
+export function conversationShown(key: string): boolean {
+  return shownConversations.has(key);
+}
+
 /** The phone connected to `host`: every message held for it that is not on screen is sent now. */
 export function sendHeldMessages(host: string): void {
   for (const [key, held] of [...heldSends]) {

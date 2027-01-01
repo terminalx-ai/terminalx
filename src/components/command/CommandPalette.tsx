@@ -155,7 +155,7 @@ import {
   type SmartInput,
 } from "@/lib/commandPalette";
 import { api, errorMessage, files, gh, issues, type FileHit, type Issue, type PullRequest } from "@/lib/api";
-import { openFile } from "@/lib/editors";
+import { openFile, unsavedFiles, unsavedWarning } from "@/lib/editors";
 import { runShortcut, useHotkey } from "@/lib/hotkeys";
 import { issuePromptWithComments, issueWorktreeName, pullRequestPrompt } from "@/lib/issueSession";
 import { pipelineSettings, startPipeline, useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
@@ -1448,7 +1448,7 @@ export function CommandPalette({
               ...line,
               id: "palette:confirm-delete",
               primary: "Delete session permanently",
-              secondary: "Remove transcript and attachments",
+              secondary: unsavedWarning(unsavedFiles(target.id)) ?? "Remove transcript and attachments",
               icon: Trash2,
               destructive: true,
               run: () => runConfirmedRemoval(() => deleteSession(target.id)),
@@ -1475,7 +1475,7 @@ export function CommandPalette({
               ...line,
               id: "palette:confirm-delete",
               primary: "Delete session permanently",
-              secondary: "Remove transcript and attachments",
+              secondary: unsavedWarning(unsavedFiles(target.id)) ?? "Remove transcript and attachments",
               icon: Trash2,
               destructive: true,
               run: () => runConfirmedRemoval(() => deleteSession(target.id)),

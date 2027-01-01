@@ -314,9 +314,14 @@ impl SessionManager {
                 self.limit_timer_changed(session, tab);
                 return Ok(SendOutcome { queued: true, events: vec![held], in_input: false });
             }
-            if !rt.turn_open_for_prompts() {
-                // A fresh idle prompt is a normal send, even when an older
-                // queue is paused or the previous turn needs recovery.
+            // What no person sent takes its place behind what waits, and waits with it: in a queue a person paused, for
+            // an account switch, for the agent's program to take an earlier message, or in the moment between a turn's end
+            // and the next delivery.
+            let behind = !by_person && !send_now && (!rt.held_queue.items.is_empty()
+                || matches!(rt.held_queue.blocked(&rt), Some(Block::WaitingForCli)) || self.account_switch_holds_queue(&rt));
+            if !rt.turn_open_for_prompts() && !behind {
+                // A fresh idle prompt of a person is a normal send, even when an
+                // older queue is paused or the previous turn needs recovery.
                 drop(rt);
                 return self.send_held_admitted(&admission, session, tab, text, images, files, Some(send_now), by_person);
             }

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { reportError } from "@/lib/errorToasts";
 import { Archive, ArrowUpDown, Check, ChevronDown, ChevronRight, Crown, EllipsisVertical, Folder, FolderInput, FolderMinus, FolderPlus, FoldVertical, Layers, PanelLeftDashed, Pause, Plus, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -139,7 +140,7 @@ export function LocalSidebarSections({ groups, filtered, statusFiltered = false,
         </span>
         <button
           type="button"
-          onClick={() => { void undoAgentSidebarEdit(lastAgentEdit.editId).catch(() => {}); }}
+          onClick={() => { void undoAgentSidebarEdit(lastAgentEdit.editId).catch(reportError("Couldn't undo the sidebar change")); }}
           className="shrink-0 rounded-md bg-surface-hover px-1.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-selected"
         >
           Undo

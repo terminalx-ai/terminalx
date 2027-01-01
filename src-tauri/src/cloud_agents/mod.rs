@@ -296,6 +296,12 @@ pub trait AgentOps: Send + Sync {
         Ok(false)
     }
     fn respond(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str) -> Result<(), DecisionError>;
+    /// [`Self::respond`] with the words typed with a denial: on a plan they are the changes asked for.
+    /// An agent host that cannot pass them on answers without them.
+    fn respond_with_message(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str, message: Option<&str>) -> Result<(), DecisionError> {
+        let _ = message;
+        self.respond(session_id, tab_id, request_id, option_id)
+    }
     fn answer(&self, session_id: &str, tab_id: &str, request_id: &str, answers: HashMap<String, String>) -> Result<(), DecisionError>;
     fn configure(&self, session_id: &str, tab_id: &str, settings: &Settings) -> Result<()>;
     fn note(&self, session_id: &str, tab_id: &str, text: &str);
@@ -1032,10 +1038,14 @@ impl AgentOps for ManagerOps {
     }
 
     fn respond(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str) -> Result<(), DecisionError> {
+        self.respond_with_message(session_id, tab_id, request_id, option_id, None)
+    }
+
+    fn respond_with_message(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str, message: Option<&str>) -> Result<(), DecisionError> {
         if !self.manager.pending_permissions().iter().any(|p| p.session_id == session_id && p.tab_id == tab_id && p.request_id == request_id) {
             return Err(DecisionError::NotPending);
         }
-        self.manager.respond_permission(session_id, tab_id, request_id, option_id).map_err(classify_decision)
+        self.manager.respond_permission_with_message(session_id, tab_id, request_id, option_id, message).map_err(classify_decision)
     }
 
     fn answer(&self, session_id: &str, tab_id: &str, request_id: &str, answers: HashMap<String, String>) -> Result<(), DecisionError> {

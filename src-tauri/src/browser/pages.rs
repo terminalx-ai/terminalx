@@ -80,7 +80,8 @@ pub struct ReconcileOutcome {
 
 impl PageStore {
     pub fn open(file: PathBuf) -> anyhow::Result<Self> {
-        let state: PagesSnapshot = crate::store::read_json(&file)?.unwrap_or_default();
+        // Each start forgets the pages, so a list that cannot be read must not stop the app.
+        let state: PagesSnapshot = crate::store::read_json_or_quarantine(&file)?;
         Ok(Self { file, state: Mutex::new(state) })
     }
 
@@ -344,6 +345,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = PageStore::open(tmp.path().join("pages.json")).unwrap();
         (tmp, store)
+    }
+
+    #[test]
+    fn a_damaged_page_list_is_set_aside_and_the_store_opens_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("pages.json");
+        std::fs::write(&file, [0u8; 64]).unwrap();
+        let store = PageStore::open(file.clone()).unwrap();
+        assert!(store.snapshot().pages.is_empty());
+        assert!(!file.exists());
+        let kept: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().flatten().map(|entry| std::fs::read(entry.path()).unwrap()).collect();
+        assert_eq!(kept, [vec![0u8; 64]]);
     }
 
     #[test]

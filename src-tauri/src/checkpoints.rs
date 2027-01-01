@@ -714,6 +714,9 @@ fn save(session: &str, tab: &str, state: &State) -> Result<()> {
     cache_put_checkpoint(&store_root, session, tab, path, state);
     Ok(())
 }
+/// Why a restore point that was made is not there any more.
+const EXPIRED: &str = "This checkpoint has expired under the workspace retention limit.";
+
 /// Whether the record at `path` cannot be read now.
 fn is_damaged(path: &Path) -> Result<bool> {
     match std::fs::read(path) {
@@ -743,7 +746,7 @@ fn root_and_common_dir(cwd: &str) -> Result<(String, String)> {
     Ok((top, common))
 }
 fn index_tree(cwd: &Path) -> Result<String> {
-    Ok(git::run(cwd, &["write-tree"])?.trim().into())
+    Ok(git::run(cwd, &[trees::refs::DURABLE_OBJECTS, &["write-tree"]].concat())?.trim().into())
 }
 
 fn file_paths(turn: &Checkpoint) -> BTreeSet<String> {
@@ -1352,7 +1355,7 @@ fn finish(session: &str, tab: &str, turn: &mut Checkpoint) -> Result<()> {
         // best-effort summary, but propagate uncertainty even if the diff works.
         turn.files = git::changes_between(cwd, &turn.start, Some(&end.tree)).unwrap_or_default();
         turn.unavailable_reason
-            .get_or_insert_with(|| "This checkpoint has expired under the workspace retention limit.".into());
+            .get_or_insert_with(|| trees::why_gone(cwd, session, &id, &["start"], EXPIRED));
     }
     turn.end_kept = end.kept;
     turn.end = Some(end.tree);
@@ -1509,8 +1512,8 @@ pub fn get(session: &str, tab: &str, seq: u64) -> Result<Option<Checkpoint>> {
     if let Some(turn) = &mut turn {
         let id = format!("{tab}-{seq}");
         if !trees::exists(Path::new(&turn.cwd), session, &id, "start")? || !trees::exists(Path::new(&turn.cwd), session, &id, "end")? {
-            turn.unavailable_reason
-                .get_or_insert_with(|| "This checkpoint has expired under the workspace retention limit.".into());
+            let why = trees::why_gone(Path::new(&turn.cwd), session, &id, &["start", "end"], EXPIRED);
+            turn.unavailable_reason.get_or_insert(why);
         }
         // An unreviewed turn's Undo is about to go: say so while it can still be used.
         // Not knowing only leaves the warning out; the card still reads.
@@ -1519,10 +1522,7 @@ pub fn get(session: &str, tab: &str, seq: u64) -> Result<Option<Checkpoint>> {
         } else {
             None
         };
-        turn.backup_ref = if turn.undone
-            && trees::exists(Path::new(&turn.cwd), session, &id, "before-undo")?
-            && trees::exists(Path::new(&turn.cwd), session, &id, "before-undo-index")?
-        {
+        turn.backup_ref = if turn.undone && backup_is_there(session, turn, &id)? {
             Some(trees::reference(session, &id, "before-undo")?)
         } else {
             None
@@ -1652,7 +1652,7 @@ pub fn undo(session: &str, tab: &str, seq: u64, confirmed: Option<&str>) -> Resu
         idle(&turn.cwd, false)?;
         let id = format!("{tab}-{seq}");
         if !trees::exists(Path::new(&turn.cwd), session, &id, "start")? || !trees::exists(Path::new(&turn.cwd), session, &id, "end")? {
-            bail!("This checkpoint has expired under the workspace retention limit.");
+            bail!(trees::why_gone(Path::new(&turn.cwd), session, &id, &["start", "end"], EXPIRED));
         }
         let cwd = Path::new(&turn.cwd);
         let start_index = turn.index.as_deref().ok_or_else(|| {
@@ -1791,6 +1791,20 @@ pub fn discard(cwd: &str, path: &str, base: Option<&str>, old_path: Option<&str>
     })
 }
 
+/// What Undo pins before it writes. A turn undone again uses the same names.
+const UNDO_BACKUP: &[&str] = &["before-undo", "before-undo-index", "before-undo-bytes"];
+
+/// Whether the files `turn`'s Undo replaced can still be put back: the refs hold
+/// what its record names. A record from before it named them has only the refs,
+/// which say nothing any more once one of them was damaged.
+fn backup_is_there(session: &str, turn: &Checkpoint, id: &str) -> Result<bool> {
+    let cwd = Path::new(&turn.cwd);
+    match &turn.backup {
+        Some(backup) => Ok(trees::holds(cwd, session, id, "before-undo", &backup.tree) && trees::holds(cwd, session, id, "before-undo-index", &backup.index)),
+        None => Ok(!trees::was_damaged(cwd, session, id, UNDO_BACKUP) && trees::exists(cwd, session, id, "before-undo")? && trees::exists(cwd, session, id, "before-undo-index")?),
+    }
+}
+
 /// Restore only the paths Undo replaced, retaining the same overlap protection.
 pub fn restore_undo(session: &str, tab: &str, seq: u64, confirmed: Option<&str>) -> Result<UndoResult> {
     locked(session, || {
@@ -1805,8 +1819,8 @@ pub fn restore_undo(session: &str, tab: &str, seq: u64, confirmed: Option<&str>)
             bail!("This turn has not been undone.");
         }
         let id = format!("{tab}-{seq}");
-        if !trees::exists(Path::new(&turn.cwd), session, &id, "before-undo")? || !trees::exists(Path::new(&turn.cwd), session, &id, "before-undo-index")? {
-            bail!("The Undo backup has expired under the workspace retention limit.");
+        if !backup_is_there(session, turn, &id)? {
+            bail!(trees::why_gone(Path::new(&turn.cwd), session, &id, UNDO_BACKUP, "The Undo backup has expired under the workspace retention limit."));
         }
         let backup = match turn.backup.clone() {
             Some(backup) => backup,
@@ -2038,7 +2052,7 @@ fn plan_reset_internal(
             ResetBoundary::AfterTurn => {
                 let Some(end) = turn.end_snapshot() else { bail!(missing) };
                 if !trees::exists(cwd, session, &id, "end")? {
-                    bail!("This checkpoint has expired under the workspace retention limit. Reset the chat without files.");
+                    bail!("{} Reset the chat without files.", trees::why_gone(cwd, session, &id, &["end"], EXPIRED));
                 }
                 let end_index = turn.end_index.clone().ok_or_else(|| {
                     anyhow::anyhow!("This turn ended with unresolved Git conflicts, so its files can't be reset automatically. Reset the chat without files.")
@@ -2047,7 +2061,7 @@ fn plan_reset_internal(
             }
             ResetBoundary::BeforeTurn => {
                 if !trees::exists(cwd, session, &id, "start")? {
-                    bail!("This checkpoint has expired under the workspace retention limit. Reset the chat without files.");
+                    bail!("{} Reset the chat without files.", trees::why_gone(cwd, session, &id, &["start"], EXPIRED));
                 }
                 let start_index = turn.index.clone().ok_or_else(|| {
                     anyhow::anyhow!("This turn started with unresolved Git conflicts, so its files can't be reset automatically. Reset the chat without files.")
@@ -2270,7 +2284,7 @@ pub fn turn_end(session: &str, tab: &str, end_seq: u64, verified_checkout: Optio
             return Ok((end, end_index));
         }
         if !trees::exists(Path::new(&turn.cwd), session, &id, "end")? {
-            bail!("This turn's file checkpoint has expired under the workspace retention limit.");
+            bail!(trees::why_gone(Path::new(&turn.cwd), session, &id, &["end"], "This turn's file checkpoint has expired under the workspace retention limit."));
         }
         let end_index = turn.end_index.clone().ok_or_else(|| anyhow::anyhow!("This turn ended with unresolved Git conflicts."))?;
         Ok((end, end_index))
@@ -2310,8 +2324,9 @@ pub fn plan_reset_undo(session: &str, tab: &str, generation: &str) -> Result<Opt
         idle(&backup.cwd, false)?;
         let cwd = Path::new(&backup.cwd);
         let group = reset_group(tab);
-        if !trees::exists(cwd, session, &group, "before-reset")? || !trees::exists(cwd, session, &group, "before-reset-index")? {
-            bail!("The files saved before the reset have expired under the workspace retention limit. Nothing was undone.");
+        if !trees::holds(cwd, session, &group, "before-reset", &backup.tree) || !trees::holds(cwd, session, &group, "before-reset-index", &backup.index) {
+            let why = trees::why_gone(cwd, session, &group, &["before-reset", "before-reset-index"], "The files saved before the reset have expired under the workspace retention limit.");
+            bail!("{why} Nothing was undone.");
         }
         let now = trees::current(cwd, &backup.paths)?;
         let now_index = index_tree(cwd)?;
@@ -2852,6 +2867,32 @@ mod tests {
             assert!(undo(&session.id, tab, 200, None).unwrap().undone);
             assert_eq!(std::fs::read_to_string(repo.path().join("a.txt")).unwrap(), "100\n");
         }
+    }
+
+    #[test]
+    fn an_older_backup_that_comes_back_after_a_power_cut_is_not_restored() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let (p, tab) = (repo.path(), &session.tabs[0].id);
+        observe_at(&session, 1, prompt(false));
+        std::fs::write(p.join("a.txt"), "edited\n").unwrap();
+        observe_at(&session, 2, done());
+        assert!(undo(&session.id, tab, 1, None).unwrap().undone);
+        assert!(get(&session.id, tab, 1).unwrap().unwrap().backup_ref.is_some());
+        let undone = std::fs::read(p.join("a.txt")).unwrap();
+        // Another value of the same name in packed-refs, and the newest one emptied.
+        let name = trees::reference(&session.id, &format!("{tab}-1"), "before-undo").unwrap();
+        let saved = git::run(p, &["rev-parse", &name]).unwrap().trim().to_string();
+        git::run(p, &["update-ref", &name, "HEAD^{tree}"]).unwrap();
+        git::run(p, &["pack-refs", "--all"]).unwrap();
+        git::run(p, &["update-ref", &name, &saved]).unwrap();
+        std::fs::write(p.join(".git").join(&name), [0; 41]).unwrap();
+        assert_eq!(trees::refs::set_aside_unreadable(&git::common_dir(p).unwrap()), [name]);
+
+        assert!(get(&session.id, tab, 1).unwrap().unwrap().backup_ref.is_none());
+        let error = restore_undo(&session.id, tab, 1, None).err().unwrap().to_string();
+        assert!(error.contains("damaged when the computer stopped"), "{error}");
+        assert_eq!(std::fs::read(p.join("a.txt")).unwrap(), undone);
     }
 
     #[test]

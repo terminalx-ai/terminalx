@@ -75,15 +75,16 @@ import { IssueLinkContextItems } from "@/components/session/IssueLinkMenuItems";
 import { copyText } from "@/lib/clipboard";
 import { agent as agentApi, errorMessage } from "@/lib/api";
 import { openChatLink, parseChatLink } from "@/lib/chatLinks";
-import { dismissErrorKey, showError, type ErrorToastAction } from "@/lib/errorToasts";
+import { dismissErrorKey, reportError, showError, type ErrorToastAction } from "@/lib/errorToasts";
 import type { SessionEntry, TabEntry } from "@/types/session";
 import { switchTabAccount, useAccountSwitch } from "@/components/session/AccountSwitch";
 
 const BULK: BulkClose[] = ["others", "right", "left", "idle", "all"];
 
-const copy = (text: string) => void copyText(text).catch(() => {});
+const copy = (text: string) => void copyText(text).catch(reportError("Couldn't copy"));
 
-const failed = (what: string) => (error: unknown) => console.error(`${what} failed`, error);
+/** `what`: the action as a noun, "reloading the page". */
+const failed = (what: string) => reportError(`${what.charAt(0).toUpperCase()}${what.slice(1)} failed`);
 
 // ------------------------------------------------- telling a failed open or close (PRO-291)
 
@@ -156,7 +157,7 @@ export async function openAgentTabTelling(session: Pick<SessionEntry, "id" | "cw
     // and what was on screen before is again if this tab still was.
     const now = getTerminalState().selected[session.id];
     const shown = !now || (now.kind === "agent" && now.id === tab.id);
-    await removeTab(session.id, tab.id).catch(failed("closing the tab that did not start"));
+    await removeTab(session.id, tab.id).catch((error) => console.error("closing the tab that did not start failed", error));
     if (shown && before && before.id !== tab.id) activatePeer(session.id, before);
     const [reason, ...rest] = errorMessage(error).trim().split("\n");
     const detail = rest.join("\n").trim();

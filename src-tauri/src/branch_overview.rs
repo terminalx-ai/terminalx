@@ -18,6 +18,11 @@ const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// `origin`; false when there is none or the fetch failed (offline, no
 /// credentials: nothing is ever asked).
 pub fn fetch(cwd: &Path) -> bool {
+    fetch_or_why(cwd).unwrap_or(false)
+}
+
+/// [`fetch`], with the reason when it failed. False only without a remote.
+pub fn fetch_or_why(cwd: &Path) -> Result<bool, String> {
     let _request = crate::github_process::scope();
     let branch = git::run(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok().map(|s| s.trim().to_string());
     let remote = branch
@@ -26,9 +31,16 @@ pub fn fetch(cwd: &Path) -> bool {
         .filter(|r| !r.is_empty() && r != ".")
         .unwrap_or_else(|| git::preferred_remote(cwd));
     if git::run(cwd, &["remote", "get-url", &remote]).is_err() {
-        return false;
+        return Ok(false);
     }
-    git::run_within(cwd, &["-c", "credential.interactive=false", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", &remote], FETCH_TIMEOUT, &|| false).is_ok()
+    git::run_within(cwd, &["-c", "credential.interactive=false", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", &remote], FETCH_TIMEOUT, &|| false)
+        .map(|()| true)
+        .map_err(|error| match error {
+            git::RunError::TimedOut => format!("{remote} did not answer within {} seconds.", FETCH_TIMEOUT.as_secs()),
+            git::RunError::Stopped => "It was stopped.".to_string(),
+            git::RunError::Failed(message) => crate::github_pat::redact(&message),
+            git::RunError::Spawn(error) => format!("Git could not be started: {error}"),
+        })
 }
 
 /// Commits listed on either side; the counts cover all of them.
@@ -565,6 +577,11 @@ mod tests {
 
         // Nowhere to fetch from.
         assert!(!fetch(d));
+        assert_eq!(fetch_or_why(d), Ok(false));
+        // A remote that does not answer is not "nothing new".
+        sh(&o, &["remote", "set-url", "origin", other.path().join("gone").to_str().unwrap()]);
+        assert!(!fetch(&o));
+        assert!(fetch_or_why(&o).unwrap_err().contains("gone"));
 
         // Started from another branch: read against that one, not the default.
         sh(d, &["checkout", "-qb", "develop", "main"]);

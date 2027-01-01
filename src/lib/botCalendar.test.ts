@@ -114,6 +114,10 @@ describe("the week's grid and rows", () => {
     // From Saturday (7) and Sunday (1), across the week's end.
     expect(movedSchedule(cron("0 9 * * 7"), { day: 5, minute: 540 }, { day: 6, minute: 540 }, "UTC")).toEqual({ schedule: cron("0 9 * * 1") });
     expect(movedSchedule(cron("0 9 * * 1"), { day: 6, minute: 540 }, { day: 0, minute: 540 }, "UTC")).toEqual({ schedule: cron("0 9 * * 2") });
+    // A day written as a name, as the role templates write it, moves too and stays a name.
+    expect(movedSchedule(cron("0 9 * * MON"), { day: 0, minute: 540 }, { day: 2, minute: 540 }, "UTC")).toEqual({ schedule: cron("0 9 * * WED") });
+    expect(movedSchedule(cron("0 9 * * sunday"), { day: 6, minute: 540 }, { day: 0, minute: 600 }, "UTC")).toEqual({ schedule: cron("0 10 * * MON") });
+    expect(movedSchedule(cron("0 9 * * MON-FRI"), { day: 0, minute: 540 }, { day: 1, minute: 540 }, "UTC")).toMatchObject({ reason: expect.stringMatching(/cron schedule/) });
     expect(movedSchedule(cron("0 9 * * 0"), { day: 6, minute: 540 }, { day: 0, minute: 540 }, "UTC")).toMatchObject({ reason: expect.stringMatching(/cron schedule/) });
   });
 

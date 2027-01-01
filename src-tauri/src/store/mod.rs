@@ -518,7 +518,11 @@ fn parse_reset_log_entries(index_path: &Path) -> Result<HashMap<(String, String)
     #[cfg(test)]
     TEST_LOG_PATH_PARSES.with(|count| count.set(count.get() + 1));
 
-    let minimal: MinimalIndex = read_json_or_quarantine(index_path)?;
+    let minimal: MinimalIndex = match read_json(index_path) {
+        Ok(Some(minimal)) => minimal,
+        // Missing or damaged: the list's own reader puts its last good copy back.
+        _ => read_json_or_quarantine(&index::readable_at(index_path)?)?,
+    };
     let mut entries = HashMap::new();
     let classify = |val: Option<serde_json::Value>| -> Option<ResetLogEntry> {
         match val {
@@ -1202,6 +1206,48 @@ mod tests {
         assert!(log_lines(&new, u64::MAX).is_err());
         unsaved::keep(&new, "{\"seq\":1}", true);
         assert_eq!(log_lines(&new, u64::MAX).unwrap().collect::<Vec<_>>(), ["{\"seq\":1}"]);
+    }
+
+    #[test]
+    fn last_seq_is_found_wherever_the_window_cuts_a_character_and_behind_a_long_event() {
+        let dir = tempfile::tempdir().unwrap();
+        // Two bytes a letter: with one more byte before it, the window begins in the middle of one.
+        for shift in ["", "x"] {
+            let p = dir.path().join(format!("log{shift}.jsonl"));
+            append_line(&p, &format!("{{\"seq\":1,\"pad\":\"{}\"}}", "é".repeat(80 * 1024))).unwrap();
+            append_line(&p, &format!("{{\"seq\":2,\"pad\":\"{shift}\"}}")).unwrap();
+            assert_eq!(last_seq(&p).unwrap(), 2);
+        }
+        let long = dir.path().join("long.jsonl");
+        append_line(&long, "{\"seq\":6}").unwrap();
+        append_line(&long, &format!("{{\"seq\":7,\"pad\":\"{}\"}}", "é".repeat(200 * 1024))).unwrap();
+        assert_eq!(last_seq(&long).unwrap(), 7);
+    }
+
+    #[test]
+    fn a_line_appended_after_an_unfinished_end_is_a_line_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, end) in [("zeros", &[0u8; 16][..]), ("cut", &b"{\"seq\":2,\"te"[..])] {
+            let p = dir.path().join(name);
+            append_line(&p, "{\"seq\":1}").unwrap();
+            fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(end).unwrap();
+            append_line(&p, "{\"seq\":3}").unwrap();
+            append_line(&p, "{\"seq\":4}").unwrap();
+            let v: Vec<serde_json::Value> = read_lines(&p).unwrap();
+            assert_eq!(v.iter().map(|v| v["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 3, 4], "{name}");
+            // What was there is kept as it was, and no empty line is written.
+            let bytes = fs::read(&p).unwrap();
+            assert_eq!(bytes, [&b"{\"seq\":1}\n"[..], end, &b"\n{\"seq\":3}\n{\"seq\":4}\n"[..]].concat());
+        }
+    }
+
+    #[test]
+    fn one_damaged_byte_costs_its_line_and_not_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("log.jsonl");
+        fs::write(&p, b"{\"seq\":1}\r\n{\"seq\":2,\"text\":\"\xFF\"}\n \n{\"seq\":3}").unwrap();
+        let v: Vec<serde_json::Value> = read_lines(&p).unwrap();
+        assert_eq!(v.iter().map(|v| v["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 3]);
     }
 
     #[test]

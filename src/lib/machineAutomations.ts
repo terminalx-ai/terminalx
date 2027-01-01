@@ -3,10 +3,14 @@ import { pipelineGroup } from "@terminalx/portable/pipelineSummary";
 import type { RuntimeIssuePipeline, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { CloudWorkspaceConnection } from "@/lib/api";
 import { getMachineConnections, subscribeMachineConnections } from "@/lib/machineConnections";
-import { noteMachineAutomationFailure, noteMachinePipeline } from "@/lib/notify";
+import { endedBadly, heldByPause } from "@/lib/automationOutcome";
+import { noteAutomationWaits, noteMachineAutomationFailure, noteMachinePipeline } from "@/lib/notify";
 import { machineProjectKey, machineSessionKey, parseMachineKey } from "@/types/target";
 import type { Automation, AutomationInput, AutomationIssueState, AutomationReadiness, AutomationRun } from "@/types/automations";
 import type { IssuePipeline, IssuePipelineSettings } from "@/types/issuePipeline";
+
+/** The runs whose wait behind a paused queue was told: once for each message. */
+const toldToWait = new Set<string>();
 
 /**
  * The automations of paired machines (`automations/1`). They run in the
@@ -280,7 +284,7 @@ function follow(machineId: string, connection: CloudWorkspaceConnection): Follow
     (state.machines[machineId]?.automations ?? [])
       .filter((automation) => (automation.lastOutcome === "failed" || automation.lastOutcome === "timedOut") && !!automation.lastRunAt && Date.parse(automation.lastRunAt) > since)
       .slice(0, NEWS_AT_ONCE)
-      .forEach((automation) => noteMachineAutomationFailure(automation.name, null, machineName(machineId)));
+      .forEach((automation) => noteMachineAutomationFailure(automation.name, null, machineName(machineId), automation.id));
   };
 
   const read = async () => {
@@ -328,7 +332,11 @@ function follow(machineId: string, connection: CloudWorkspaceConnection): Follow
       const known = state.machines[machineId]?.runs[run.automationId]?.find((each) => each.runId === run.runId);
       setEntry(machineId, (before) => ({ runs: { ...before.runs, [run.automationId]: upsertRun(before.runs[run.automationId] ?? [], run) }, syncedAt: Date.now() }));
       const automation = state.machines[machineId]?.automations.find((each) => each.id === run.automationId);
-      if (automation && run.status === "failed" && known?.status !== "failed") noteMachineAutomationFailure(automation.name, run, machineName(machineId));
+      if (automation && heldByPause(run) && !toldToWait.has(run.runId)) {
+        toldToWait.add(run.runId);
+        noteAutomationWaits(`${automation.name} on ${machineName(machineId)}`, run);
+      }
+      if (automation && known?.status !== run.status && endedBadly(run)) noteMachineAutomationFailure(automation.name, run, machineName(machineId));
     } else if (notification.event === "automations.runRemoved") {
       const id = machineAutomationId(machineId, String(params.automationId));
       const runId = String(params.runId);

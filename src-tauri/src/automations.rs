@@ -36,6 +36,14 @@ pub trait AutomationHost: Clone + Send + Sync + 'static {
     fn stop_session_tab(&self, session_id: &str, tab_id: &str) -> Result<()> {
         self.sessions()?.stop(session_id, tab_id)
     }
+    /// A tab's last event and the messages that wait in its queue.
+    fn queue_of(&self, session_id: &str, tab_id: &str) -> Result<(u64, crate::session::held::Queue)> {
+        self.sessions()?.held_queue_snapshot(session_id, tab_id)
+    }
+    /// Change a tab's queue, or send in it when its agent is idle, as an automation: no person did it.
+    fn change_queue(&self, session_id: &str, tab_id: &str, change: crate::session::held::Change) -> Result<crate::session::SendOutcome> {
+        self.sessions()?.change_held_by(session_id, tab_id, change, false)
+    }
     /// Whether the agent there waits until a person answers or approves something; `None` while that cannot be told.
     fn waits_for_person(&self, session_id: &str, tab_id: &str) -> Option<bool> {
         let sessions = self.sessions().ok()?;
@@ -65,6 +73,7 @@ impl AutomationHost for RuntimeHost {
 
 use crate::store::{automations as automation_store, index};
 
+mod continued;
 pub(crate) mod manage;
 pub(crate) mod readiness;
 pub(crate) mod sources;
@@ -771,7 +780,27 @@ fn cron_of(schedule: &AutomationSchedule) -> Result<cron::Schedule> {
         bail!("cron must have five fields");
     }
     // `cron` includes seconds; the product contract deliberately does not.
-    cron::Schedule::from_str(&format!("0 {expression}")).context("invalid cron expression")
+    cron::Schedule::from_str(&format!("0 {expression}")).with_context(|| {
+        // Sunday in most other crons.
+        let zero = expression.split_whitespace().last().is_some_and(|days| days.split([',', '-', '/']).any(|day| day == "0"));
+        if zero {
+            "invalid cron expression: days of the week count from 1 (Sunday) to 7 (Saturday), so 0 is none. Write names, for example SUN or MON-FRI"
+        } else {
+            "invalid cron expression"
+        }
+    })
+}
+
+/// The days of the week a cron schedule runs on, by name, when it names some: numbers are easily taken for other days.
+pub(crate) fn cron_days(schedule: &AutomationSchedule) -> Option<Vec<&'static str>> {
+    use cron::TimeUnitSpec;
+    const NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    if schedule.kind != ScheduleKind::Cron {
+        return None;
+    }
+    let parsed = cron_of(schedule).ok()?;
+    let days: Vec<&str> = (1..=7).filter(|day| parsed.days_of_week().includes(*day)).map(|day| NAMES[day as usize - 1]).collect();
+    (days.len() < 7).then_some(days)
 }
 
 fn next_cron(
@@ -872,17 +901,17 @@ fn local_after(
     after: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
     let local = date.and_time(time);
-    let candidates = match timezone.from_local_datetime(&local) {
-        LocalResult::Single(value) => vec![value.with_timezone(&Utc)],
-        LocalResult::Ambiguous(first, second) => {
-            vec![first.with_timezone(&Utc), second.with_timezone(&Utc)]
-        }
-        LocalResult::None => Vec::new(),
+    let found = match timezone.from_local_datetime(&local) {
+        LocalResult::Single(value) => Some(value),
+        // The clocks go back over it: it comes twice, and the first is the day's run.
+        LocalResult::Ambiguous(first, _) => Some(first),
+        // The clocks go forward over it: the day's run is at the first minute there is after it.
+        LocalResult::None => (1..24 * 60)
+            .map(|minutes| local + chrono::TimeDelta::minutes(minutes))
+            .take_while(|later| later.date() == date)
+            .find_map(|later| timezone.from_local_datetime(&later).earliest()),
     };
-    candidates
-        .into_iter()
-        .filter(|candidate| *candidate > after)
-        .min()
+    found.map(|value| value.with_timezone(&Utc)).filter(|value| *value > after)
 }
 
 pub(crate) fn new_run(
@@ -944,6 +973,35 @@ fn end_pending(app: &impl AutomationHost, automation_id: &str, run: AutomationRu
     let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
     update_summary_for_run(app, automation_id, &run, &ended_at);
     Ok(run)
+}
+
+/// End a run for which there is no place yet: the message of the one before still waits. While a queue stays paused
+/// that comes again with every scheduled time, so it is one history row that counts them. What a person started keeps
+/// its own.
+fn put_by(app: &impl AutomationHost, automation: &Automation, run: AutomationRun) -> Result<AutomationRun> {
+    let id = &automation.id;
+    let before = if run.trigger == AutomationTrigger::Scheduled {
+        automation_store::list_runs(id)?.into_iter().find(|other| other.run_id != run.run_id).filter(|other| {
+            other.trigger == run.trigger && other.status == AutomationRunStatus::Cancelled && other.session_id.is_none()
+                && other.error.as_deref() == Some(continued::STILL_WAITING)
+        })
+    } else {
+        None
+    };
+    let Some(before) = before else {
+        return end_pending(app, id, run, AutomationRunStatus::Cancelled, continued::STILL_WAITING.into());
+    };
+    let now = index::now();
+    let counted = automation_store::replace_run(id, &before.run_id, |value| {
+        value.repeat_count += 1;
+        value.last_repeat_at = Some(now.clone());
+        Ok(())
+    })?;
+    automation_store::remove_run(id, &run.run_id)?;
+    precheck::emit_removed(app, id, &run.run_id);
+    emit_run(app, &counted);
+    update_summary_for_run(app, id, &counted, &now);
+    Ok(counted)
 }
 
 /// A scheduled time that passes without a run, as one history row: the same
@@ -1275,6 +1333,27 @@ fn run_tab(automation: &Automation) -> crate::session_ops::NewTab {
     }
 }
 
+/// What an automation with Autopilot adds to its prompt.
+fn with_autopilot_brief(mut prompt: String, of_a_ticket: bool) -> String {
+    prompt.push_str("\n\n");
+    // Unattended automations never receive direct `gh pr merge` permission.
+    let brief = crate::issue_pipeline::prompts::author_brief_with(false);
+    prompt.push_str(&if of_a_ticket { crate::issue_pipeline::prompts::for_ticket(&brief) } else { brief });
+    prompt
+}
+
+/// Start the Autopilot run an automation asks for on the tab its prompt goes to.
+fn start_autopilot(app: &impl AutomationHost, automation: &Automation, session_id: &str, tab_id: &str) -> Result<()> {
+    let Some(options) = automation.pipeline.as_ref().filter(|options| options.automates()) else { return Ok(()) };
+    let host = crate::issue_pipeline::host::LocalHost::new(app.sink(), app.sessions()?);
+    let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, session_id, tab_id,
+        crate::issue_pipeline::Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks, standby: false, issue_kind: options.issue_kind }, None, &crate::issue_pipeline::SwitchActor::Person)?;
+    crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts)?;
+    // The saved prompt: the one that is sent has the issue's text filled in.
+    crate::issue_pipeline::engine::keep_task(&host, &pipeline.id, &automation.prompt)?;
+    Ok(())
+}
+
 fn start_run(
     app: &impl AutomationHost,
     automation: &Automation,
@@ -1314,6 +1393,12 @@ fn start_run(
         }
     }
 
+    // It goes on in a conversation that is already there.
+    let continues = !duty && continued::is_continued(automation);
+    if continues && continued::one_waits(automation, &run)? {
+        return put_by(app, automation, run);
+    }
+
     // A duty whose bot was paused (or Bots switched off) while its session opened: why it sent nothing, or stopped.
     let mut held: Option<(index::SessionEntry, String, bool)> = None;
     let result = (|| -> Result<()> {
@@ -1321,7 +1406,10 @@ fn start_run(
         if outside.as_ref().is_some_and(|source| !source.approved) {
             crate::outside_work::check_agent(&automation.harness)?;
         }
-        let available = if duty {
+        let available = if continues {
+            // The agent of that conversation answers, whichever the automation names.
+            true
+        } else if duty {
             crate::bots::duties::agent_ready(&automation.harness)
         } else {
             crate::harness::offered()
@@ -1354,6 +1442,23 @@ fn start_run(
                 held = Some((entry, why, true));
             }
             return Ok(());
+        }
+        if continues {
+            if outside.is_some() {
+                bail!("Work that a ticket or a pull request starts needs a new worktree for each run.");
+            }
+            let (entry, tab) = continued::target(automation)?;
+            run = automation_store::replace_run(&automation.id, &run.run_id, |value| {
+                value.session_id = Some(entry.id.clone());
+                value.tab_id = Some(tab.clone());
+                Ok(())
+            })?;
+            emit_run(app, &run);
+            // Autopilot started by an earlier run goes on in that conversation. Else it starts with the run's own turn:
+            // before that, the turn there is someone else's work.
+            let autopilot = automation.pipeline.as_ref().is_some_and(|options| options.automates()) && !crate::issue_pipeline::store::takes_part(&entry.id, &tab);
+            let prompt = if autopilot { with_autopilot_brief(prompt, false) } else { prompt };
+            return continued::send(app, &run, &entry.id, &tab, prompt, autopilot);
         }
         // Written before the session is there: from here on its mark answers.
         run = automation_store::replace_run(&automation.id, &run.run_id, |value| {
@@ -1416,19 +1521,12 @@ fn start_run(
         emit_run(app, &run);
         crate::store::environment::prepare_unattended(&entry.cwd, None)?;
         let manager = app.sessions()?;
-        let mut prompt = prompt;
-        if let Some(options) = automation.pipeline.as_ref().filter(|options| options.automates()) {
-            let host = crate::issue_pipeline::host::LocalHost::new(app.sink(), manager.clone());
-            let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
-                crate::issue_pipeline::Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks, standby: false, issue_kind: options.issue_kind }, None, &crate::issue_pipeline::SwitchActor::Person)?;
-            crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts)?;
-            // The saved prompt: `prompt` has the issue's text filled in.
-            crate::issue_pipeline::engine::keep_task(&host, &pipeline.id, &automation.prompt)?;
-            prompt.push_str("\n\n");
-            // Unattended automations never receive direct `gh pr merge` permission.
-            let brief = crate::issue_pipeline::prompts::author_brief_with(false);
-            prompt.push_str(&if outside.is_some() { crate::issue_pipeline::prompts::for_ticket(&brief) } else { brief });
-        }
+        let prompt = if automation.pipeline.as_ref().is_some_and(|options| options.automates()) {
+            start_autopilot(app, automation, &entry.id, &tab.id)?;
+            with_autopilot_brief(prompt, outside.is_some())
+        } else {
+            prompt
+        };
         manager.send(&entry.id, &tab.id, prompt, Vec::new())?;
         Ok(())
     })();
@@ -1691,6 +1789,10 @@ fn session_automation(
     tab_id: &str,
 ) -> Option<(index::SessionEntry, index::AutomationRef)> {
     let entry = index::get(session_id).ok()?;
+    // The session may be one an earlier run of some automation made: the run whose message began this turn comes first.
+    if let Some(stamp) = continued::run_in(session_id, tab_id) {
+        return Some((entry, stamp));
+    }
     if entry.tabs.first().map(|tab| tab.id.as_str()) != Some(tab_id) {
         return None;
     }
@@ -1706,10 +1808,14 @@ pub(crate) fn waits_for_work_left_running(session_id: &str, tab_id: &str) -> boo
 }
 
 pub fn mark_running_from_hook(app: &impl AutomationHost, session_id: &str, tab_id: &str) {
-    let Some((_, stamp)) = session_automation(session_id, tab_id) else {
-        return;
-    };
-    let Ok(run) = automation_store::replace_run(&stamp.id, &stamp.run_id, |run| {
+    continued::turn_began(app, session_id, tab_id);
+    if let Some((_, stamp)) = session_automation(session_id, tab_id) {
+        mark_running(app, &stamp.id, &stamp.run_id);
+    }
+}
+
+fn mark_running(app: &impl AutomationHost, automation_id: &str, run_id: &str) {
+    let Ok(run) = automation_store::replace_run(automation_id, run_id, |run| {
         if run.status == AutomationRunStatus::Pending {
             run.status = AutomationRunStatus::Running;
             run.started_at = Some(index::now());
@@ -1721,7 +1827,7 @@ pub fn mark_running_from_hook(app: &impl AutomationHost, session_id: &str, tab_i
     emit_run(app, &run);
     if run.status == AutomationRunStatus::Running {
         let started_at = run.started_at.clone().unwrap_or_else(index::now);
-        update_summary_for_run(app, &stamp.id, &run, &started_at);
+        update_summary_for_run(app, automation_id, &run, &started_at);
     }
 }
 
@@ -2278,6 +2384,7 @@ fn finish_from_hook(
         archive_finished_run(app, &run);
         crate::bots::duties::ended(app, &run);
         upkeep::ended(app, &run);
+        continued::completed(app, &run);
         if run.awaits_pipeline.is_some() {
             // The first turn is not the end of the work: its issue hears when Autopilot is done with it.
             track_carried(&stamp.id, &stamp.run_id);
@@ -2489,6 +2596,10 @@ fn archive_finished_run(app: &impl AutomationHost, finished: &AutomationRun) {
 /// shows (`why`), and the run has no Autopilot, which would ask a person. Its
 /// turn never began, so nothing else would end the run.
 pub fn message_held(app: &impl AutomationHost, session_id: &str, tab_id: &str, why: &str) {
+    // In a conversation that was already there it waits as any message held there does, and so does its run.
+    if continued::held_back(session_id, tab_id) {
+        return;
+    }
     if !crate::issue_pipeline::store::takes_part(session_id, tab_id) {
         fail_from_hook(app, session_id, tab_id, &format!("{why}, so the message for the agent was held, not sent."));
     }
@@ -2566,6 +2677,7 @@ pub(crate) fn end_run(app: &impl AutomationHost, automation_id: &str, run_id: &s
         }
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
         update_summary_for_run(app, automation_id, &run, &ended_at);
+        continued::leave_autopilot(app, &run);
         crate::bots::duties::ended(app, &run);
         if run.awaits_pipeline.is_some() {
             // Its Autopilot run is there to be taken up again: no second one starts beside it.
@@ -2990,6 +3102,7 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
         };
         let ended = |run: &AutomationRun| !run.status.is_terminal() && !run.session_id.as_ref().is_some_and(|session| going_on.contains(session));
         for open in runs.into_iter().filter(ended) {
+            continued::take_back(app, &open);
             let mut transitioned = false;
             let mut had_deferred = false;
             // The head its pull request run left, from its session's folder, written with the ending (PRO-490).
@@ -3083,12 +3196,17 @@ pub(crate) fn enforce_run_timeouts(
         let Ok(active_runs) = automation_store::list_active_runs_in(&root, &automation.id) else {
             continue;
         };
-        for run in active_runs.iter() {
+        // One whose message still waits in a session's queue has not begun, and the turn there is not its own to stop.
+        for run in active_runs.iter().filter(|run| !continued::waiting(run)) {
             let Some(started) = run.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else {
                 continue;
             };
             let (waiting, waited) = waits_for_owner(app, run, now);
             if waiting || now.signed_duration_since(started) - waited < chrono::TimeDelta::minutes(i64::from(limit)) {
+                continue;
+            }
+            // Its own turn ended and another goes on in the conversation: that one is not stopped for it.
+            if continued::ended_before(app, run) {
                 continue;
             }
             let message = format!(
@@ -3119,6 +3237,9 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost, taken_up: Vec<
     std::thread::Builder::new()
         .name("automation-scheduler".into())
         .spawn(move || {
+            if let Err(error) = crate::bots::duties::correct_days(app.sink().as_ref()) {
+                log::warn!("the days of duties hired from a role: {error:#}");
+            }
             match automation_store::list() {
                 Ok(automations) => upkeep::recover(&app, &automations),
                 Err(error) => log::warn!("tickets of runs from before the restart: {error:#}"),
@@ -3150,6 +3271,9 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost, taken_up: Vec<
                 if let Err(error) = reconcile_deferred(&app, now) {
                     log::warn!("automation reconciliation: {error:#}");
                 }
+                if let Err(error) = continued::settle(&app) {
+                    log::warn!("runs that go on in a conversation: {error:#}");
+                }
                 if let Err(error) = enforce_run_timeouts(&app, now) {
                     log::warn!("automation timeout enforcement: {error:#}");
                 }
@@ -3167,6 +3291,45 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost, taken_up: Vec<
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn a_preset_runs_once_on_the_days_the_clocks_change() {
+        let mut schedule: AutomationSchedule = serde_json::from_value(serde_json::json!({
+            "kind": "preset", "preset": "daily", "hour": 1, "minute": 30, "timezone": "America/New_York", "dtstart": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        // 1 November 2026: 01:30 comes at 05:30 and at 06:30 UTC.
+        let first = next_run_after(&schedule, at("2026-10-31T12:00:00Z")).unwrap();
+        assert_eq!(first, at("2026-11-01T05:30:00Z"));
+        assert_eq!(next_run_after(&schedule, first).unwrap(), at("2026-11-02T06:30:00Z"));
+        assert_eq!(next_run_after(&schedule, at("2026-11-01T06:00:00Z")).unwrap(), at("2026-11-02T06:30:00Z"));
+
+        // 8 March 2026: there is no 02:30, and 03:00 is the first minute after it.
+        schedule.hour = Some(2);
+        let spring = next_run_after(&schedule, at("2026-03-07T12:00:00Z")).unwrap();
+        assert_eq!(spring, at("2026-03-08T07:00:00Z"));
+        assert_eq!(next_run_after(&schedule, spring).unwrap(), at("2026-03-09T06:30:00Z"));
+        // A weekly one keeps its week.
+        schedule.preset = Some(SchedulePreset::Weekly);
+        schedule.weekdays = vec!["SU".into()];
+        assert_eq!(next_run_after(&schedule, at("2026-03-02T00:00:00Z")).unwrap(), at("2026-03-08T07:00:00Z"));
+    }
+
+    #[test]
+    fn a_cron_schedule_says_its_days_and_why_zero_is_refused() {
+        let schedule = |cron: &str| -> AutomationSchedule {
+            serde_json::from_value(serde_json::json!({"kind": "cron", "cron": cron, "timezone": "UTC", "dtstart": "2026-01-01T00:00:00Z"})).unwrap()
+        };
+        assert_eq!(cron_days(&schedule("0 9 * * 1-5")).unwrap(), ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday"]);
+        assert_eq!(cron_days(&schedule("0 9 * * MON-FRI")).unwrap(), ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
+        assert_eq!(cron_days(&schedule("0 9 1 * *")), None);
+        for zero in ["0 9 * * 0", "0 9 * * 0-4", "0 9 * * 0,6"] {
+            let error = next_run_after(&schedule(zero), at("2026-01-02T00:00:00Z")).unwrap_err().to_string();
+            assert!(error.contains("from 1 (Sunday) to 7 (Saturday)"), "{zero}: {error}");
+        }
+        let other = next_run_after(&schedule("0 99 * * *"), at("2026-01-02T00:00:00Z")).unwrap_err().to_string();
+        assert_eq!(other, "invalid cron expression");
+    }
 
     #[test]
     fn labels_after_a_report_keep_the_rest_and_ignore_case() {

@@ -53,7 +53,7 @@ impl Snapshot {
 /// down by the limit's starts per second.
 fn piped_in_turn(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
     let _permit = crate::git_limiter::acquire_current();
-    piped(cwd, args, input)
+    piped(cwd, &[refs::DURABLE_OBJECTS, args].concat(), input)
 }
 
 fn piped(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {

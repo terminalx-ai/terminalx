@@ -42,6 +42,58 @@ fn stop_delivers_one_held_follow_up_per_finished_turn_in_tray_order() {
 }
 
 #[test]
+fn an_automation_that_goes_on_in_a_session_waits_in_its_queue_and_is_sent_after_the_turn() {
+    use crate::automations::{dispatch, mark_running_from_hook, Automation, AutomationRunStatus, AutomationTrigger, RuntimeHost};
+    use crate::store::automations as saved;
+
+    let rig = started();
+    let host = RuntimeHost { sink: Arc::new(crate::sink::BroadcastSink::new(16)), sessions: rig.manager.clone() };
+    let automation: Automation = serde_json::from_value(json!({
+        "id": "auto-1", "name": "Issues", "enabled": true, "projectPath": rig.checkout, "harness": "claude", "prompt": "Look at the issues.",
+        "workspace": "session", "sessionId": SESSION, "reuseSession": true,
+        "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0, "timezone": "UTC", "dtstart": "2026-09-01T09:00:00Z" },
+        "nextRunAt": "2099-01-01T09:00:00Z", "created": "2026-09-01T00:00:00Z", "modified": "2026-09-01T00:00:00Z",
+    })).unwrap();
+    saved::save(&[automation]).unwrap();
+    let sessions = index::load().unwrap().len();
+
+    let run = dispatch(&host, "auto-1", AutomationTrigger::Manual, None).unwrap();
+    assert_eq!((run.status, run.error), (AutomationRunStatus::Pending, None));
+    assert_eq!(index::load().unwrap().len(), sessions, "it made no session of its own");
+    assert_eq!(queue(&rig).items.iter().map(|item| (item.text.as_str(), item.by_person)).collect::<Vec<_>>(), [("Look at the issues.", false)]);
+    assert!(!rig.typed().contains("Look at the issues."), "never into the turn there is");
+
+    hook(&rig, "Stop", json!({}));
+    prompt(&rig, "Look at the issues.");
+    rig.wait("the message out of the queue", || queue(&rig).items.is_empty() && queue(&rig).sending.is_none());
+    // The rig observes nothing, so what the hook tells is told here.
+    mark_running_from_hook(&host, SESSION, TAB);
+    assert_eq!(saved::list_runs("auto-1").unwrap()[0].status, AutomationRunStatus::Running);
+}
+
+#[test]
+fn what_no_person_sent_never_goes_ahead_of_what_waits() {
+    let rig = started();
+    enqueue(&rig, "the person's");
+    change(&rig, Change::Pause { paused: true });
+    hook(&rig, "Stop", json!({}));
+    assert!(!rig.rt().lock().unwrap().turn_open_for_prompts());
+    let by_the_clock = Change::Enqueue { text: "by the clock".into(), images: Vec::new(), files: Vec::new(), send_now: false };
+    let outcome = rig.manager.change_held_by(SESSION, TAB, by_the_clock, false).unwrap();
+    assert!(outcome.queued);
+    assert_eq!(queue(&rig).items.iter().map(|item| (item.text.as_str(), item.by_person)).collect::<Vec<_>>(), [("the person's", true), ("by the clock", false)]);
+    assert!(queue(&rig).paused);
+    assert!(!rig.typed().contains("by the clock"));
+
+    change(&rig, Change::Pause { paused: false });
+    prompt(&rig, "the person's");
+    assert!(!rig.typed().contains("by the clock"));
+    hook(&rig, "Stop", json!({}));
+    prompt(&rig, "by the clock");
+    rig.wait("both went out", || queue(&rig).items.is_empty() && queue(&rig).sending.is_none());
+}
+
+#[test]
 fn structured_stdio_completion_releases_one_held_follow_up_in_order() {
     use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
 
@@ -66,6 +118,70 @@ fn structured_stdio_completion_releases_one_held_follow_up_in_order() {
     rig.wait("first held message consumed", || queue(&rig).items.len() == 1);
     assert_eq!(queue(&rig).items[0].text, "second held");
     assert!(!rig.typed().contains("second held"));
+}
+
+#[test]
+fn a_message_the_structured_agent_did_not_take_is_marked_as_not_sent() {
+    let rig = started();
+    let rt_arc = rig.rt();
+    for steered in [false, true] {
+        let seq = {
+            let mut rt = rt_arc.lock().unwrap();
+            rt.open_turn();
+            let message = Payload::UserMessage { text: "go on".into(), author: None, bot: None, images: Vec::new(), queued: steered, files: Vec::new(), baseline: None, cwd: None };
+            let seq = rig.manager.publish(&mut rt, message, None).seq;
+            rig.manager.structured_prompt_undelivered(&mut rt, seq, steered, false);
+            // The turn it was to start is over; one it was sent into goes on.
+            assert_eq!(rt.turn_open, steered);
+            seq
+        };
+        let events = rig.manager.load_events(SESSION, TAB).unwrap();
+        assert!(events.iter().any(|event| matches!(event.payload, Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } if prompt_seq == seq)));
+    }
+}
+
+#[test]
+fn a_held_follow_up_the_structured_agent_did_not_take_is_sent_again_from_the_queue_alone() {
+    let rig = started();
+    enqueue(&rig, "next");
+    let rt_arc = rig.rt();
+    let mut rt = rt_arc.lock().unwrap();
+    rt.held_queue.sending = Some(rt.held_queue.items[0].id.clone());
+    let mut undelivered = || {
+        let message = Payload::UserMessage { text: "next".into(), author: None, bot: None, images: Vec::new(), queued: false, files: Vec::new(), baseline: None, cwd: None };
+        let seq = rig.manager.publish(&mut rt, message, None).seq;
+        rig.manager.structured_prompt_undelivered(&mut rt, seq, false, false);
+        assert_eq!(rt.held_queue.items[0].replaces, Some(seq));
+        seq
+    };
+    let first = undelivered();
+    let second = undelivered();
+    drop(rt);
+    // Tried twice, it is one message in the chat.
+    let events = rig.manager.load_events(SESSION, TAB).unwrap();
+    assert!(events.iter().any(|event| matches!(event.payload, Payload::PromptJoined { prompt_seq, into_seq } if prompt_seq == first && into_seq == second)));
+}
+
+#[test]
+fn the_newest_history_page_has_the_held_follow_ups_when_their_last_change_is_older() {
+    let rig = started();
+    enqueue(&rig, "then update the docs");
+    {
+        let rt_arc = rig.rt();
+        let mut rt = rt_arc.lock().unwrap();
+        for step in 0..=crate::session::DEFAULT_TAIL_MAX_EVENTS {
+            rig.manager.publish(&mut rt, Payload::AssistantText { block: None, text: format!("step {step}") }, None);
+        }
+    }
+    let page = rig.manager.load_events_tail(SESSION, TAB, None, None, true).unwrap();
+    assert!(page.has_more_older);
+    assert!(!page.events.iter().any(|event| matches!(event.payload, Payload::HeldQueue { .. })));
+    let snapshot = page.held.expect("the newest page has the queue");
+    assert_eq!(snapshot.held.items.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), ["then update the docs"]);
+    assert!(snapshot.seq >= page.events.last().unwrap().seq);
+    // An older page is about the past.
+    let older = rig.manager.load_events_tail(SESSION, TAB, page.oldest_seq, None, true).unwrap();
+    assert!(older.held.is_none());
 }
 
 #[test]

@@ -45,11 +45,11 @@ describe("P-43 hidden pane deferral", () => {
     await waitFor(() => expect(liveEditorsFor("/lazy-workspace/b.ts")).toHaveLength(1));
     expect(liveEditorsFor("/lazy-workspace/a.ts")).toHaveLength(0);
     expect(vi.mocked(fs.readText)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(fs.readText)).toHaveBeenCalledWith("/lazy-workspace/b.ts");
+    expect(vi.mocked(fs.readText)).toHaveBeenCalledWith("/lazy-workspace/b.ts", { toEdit: true });
 
     act(() => setActiveEditor(CHECKOUT, first));
     await waitFor(() => expect(liveEditorsFor("/lazy-workspace/a.ts")).toHaveLength(1));
-    expect(vi.mocked(fs.readText)).toHaveBeenCalledWith("/lazy-workspace/a.ts");
+    expect(vi.mocked(fs.readText)).toHaveBeenCalledWith("/lazy-workspace/a.ts", { toEdit: true });
     expect(second).not.toBe(first);
   });
 

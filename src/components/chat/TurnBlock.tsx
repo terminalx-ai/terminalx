@@ -4,7 +4,9 @@ import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { TurnDetailsPopover, type TurnFallback } from "./UsagePopovers";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { draftHolds } from "@/lib/composerSends";
+import { useDraft } from "@/lib/drafts";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { CopySwap } from "@/components/ui/CopySwap";
@@ -136,7 +138,7 @@ interface TurnProps {
   /** Send a message queued behind the running turn now; absent where that cannot be done (a cloud session). */
   onSendQueuedNow?: (seq: number) => void;
   /** Send a message the agent dropped unanswered again, as a new message (#722); absent where that cannot be done. */
-  onSendAgain?: (seq: number) => void;
+  onSendAgain?: (seq: number) => void | Promise<boolean>;
   /** Prompt sequences currently sitting in the held queue (`item.replaces`), so withdrawn bubbles don't duplicate Send again. */
   heldReplacedSeqs?: ReadonlySet<number>;
   onSecondOpinion?: (turn: Turn) => void;
@@ -169,7 +171,7 @@ interface TurnProps {
   /** When the agent started working on the running turn (ms): the working line counts up from it. */
   workingSince?: number;
   /** Send a failed turn's prompt again, as a new message; absent where that cannot be done. */
-  onRetry?: (seq: number) => void;
+  onRetry?: (seq: number) => void | Promise<boolean>;
   /** Take a failed turn's prompt to a new chat. */
   onRetryInNewChat?: (turn: Turn) => void;
   /** Open the summarized continuation / handoff flow for context-limit or HTTP 400 recovery. */
@@ -1102,7 +1104,7 @@ function FailureCard({
   tabId?: string;
   agent?: { id: string; name: string };
   linkContext?: { sessionId: string; cwd: string };
-  onRetry?: (seq: number) => void;
+  onRetry?: (seq: number) => void | Promise<boolean>;
   onRetryInNewChat?: (turn: Turn) => void;
   onContinueInNewChat?: () => void;
   onCompact?: () => void;
@@ -1145,7 +1147,9 @@ function FailureCard({
   const retry = onRetry && seq != null && !turn.prompt?.withdrawn ? () => {
     if (retrying) return;
     setRetrying(true);
-    onRetry(seq);
+    // Not sent, no new turn comes to take this card's place: the button is there to press again.
+    const again = () => { if (activeIncidentRef.current === incidentKey) setRetrying(false); };
+    void Promise.resolve(onRetry(seq)).then((sent) => { if (sent === false) again(); }, again);
   } : undefined;
   const canRetry = Boolean(retry);
   const incidentKey = `${sessionId ?? ""}:${tabId ?? ""}:${turn.key}:${failure.seq}:${canRetry ? "1" : "0"}`;
@@ -1885,7 +1889,7 @@ export function previewFromPartialJson(partial: string): string {
   return "";
 }
 
-const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, heldReplacedSeqs, agent, steeringState, webLinksOnly = false, compactReasoning = false, paused = false, showTime = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; heldReplacedSeqs?: ReadonlySet<number>; agent?: { id: string; name: string }; steeringState?: SteeringNoteState; webLinksOnly?: boolean; compactReasoning?: boolean; paused?: boolean; showTime?: boolean }) {
+const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, heldReplacedSeqs, agent, steeringState, webLinksOnly = false, compactReasoning = false, paused = false, showTime = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void | Promise<boolean>; heldReplacedSeqs?: ReadonlySet<number>; agent?: { id: string; name: string }; steeringState?: SteeringNoteState; webLinksOnly?: boolean; compactReasoning?: boolean; paused?: boolean; showTime?: boolean }) {
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
@@ -1914,7 +1918,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
           onSendNow={onSendQueuedNow && !item.inputOccupied && !item.withdrawn ? () => onSendQueuedNow(item.seq) : undefined}
         >
           {item.inputOccupied && <InputOccupiedNote choice={item.inputChoice} />}
-          {item.withdrawn && <WithdrawnNote unconfirmed={item.unconfirmed} seq={item.seq} heldInQueue={item.seq !== undefined && heldReplacedSeqs?.has(item.seq)} onSendAgain={onSendAgain} />}
+          {item.withdrawn && <WithdrawnNote text={item.text} unconfirmed={item.unconfirmed} seq={item.seq} heldInQueue={item.seq !== undefined && heldReplacedSeqs?.has(item.seq)} onSendAgain={onSendAgain} />}
         </QueuedCard>
       );
     case "status":
@@ -2141,7 +2145,51 @@ function InputOccupiedNote({ choice }: { choice?: boolean }) {
 }
 
 /** A message stopped before the agent took it (#722, #746): not sent, and offered again. */
-function WithdrawnNote({ seq, unconfirmed, heldInQueue = false, onSendAgain }: { seq?: number; unconfirmed?: boolean; heldInQueue?: boolean; onSendAgain?: (seq: number) => void }) {
+const NONE_SENT: ReadonlySet<number> = new Set();
+/** What `SendAgainButton` asks before it offers itself: the tab, for its draft, and the messages that went again since. */
+export const SentAgainContext = createContext<{ tabId?: string; sentAgain: ReadonlySet<number> }>({ sentAgain: NONE_SENT });
+
+/**
+ * The messages the agent never took whose same words went to it later, typed again or sent from the message box:
+ * offered here as well, they would go twice.
+ */
+export function sentAgainSince(turns: readonly Turn[]): ReadonlySet<number> {
+  const undelivered: { seq: number; text: string }[] = [];
+  const delivered = new Map<string, number>();
+  const note = (message: { seq?: number; text: string; withdrawn?: boolean; replaced?: boolean }) => {
+    if (message.seq === undefined || !message.text.trim()) return;
+    if (message.withdrawn || message.replaced) undelivered.push({ seq: message.seq, text: message.text });
+    else delivered.set(message.text, Math.max(message.seq, delivered.get(message.text) ?? 0));
+  };
+  for (const turn of turns) {
+    if (turn.prompt) note(turn.prompt);
+    for (const item of turn.work) if (item.kind === "queued" || item.kind === "message") note(item);
+  }
+  const again = undelivered.filter(({ seq, text }) => (delivered.get(text) ?? 0) > seq);
+  return again.length ? new Set(again.map(({ seq }) => seq)) : NONE_SENT;
+}
+
+/**
+ * Off from the press on, and on again only when the message was not sent: a second press would send it twice.
+ * Absent while the message box has the message, and once it went again: one place sends it.
+ */
+function SendAgainButton({ seq, text, onSendAgain }: { seq: number; text: string; onSendAgain: (seq: number) => void | Promise<boolean> }) {
+  const { tabId, sentAgain } = useContext(SentAgainContext);
+  const draft = useDraft(tabId ?? "");
+  const [pressed, setPressed] = useState(false);
+  const press = () => {
+    setPressed(true);
+    void Promise.resolve(onSendAgain(seq)).then((sent) => { if (sent === false) setPressed(false); }, () => setPressed(false));
+  };
+  if (sentAgain.has(seq) || draftHolds(draft, text)) return null;
+  return (
+    <Button size="xs" variant="outline" className="shrink-0" disabled={pressed} onClick={press}>
+      <Send /> Send again
+    </Button>
+  );
+}
+
+function WithdrawnNote({ seq, text, unconfirmed, heldInQueue = false, onSendAgain }: { seq?: number; text: string; unconfirmed?: boolean; heldInQueue?: boolean; onSendAgain?: (seq: number) => void | Promise<boolean> }) {
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" data-testid="prompt-withdrawn">
       <CircleAlert className="size-3.5 shrink-0" />
@@ -2153,9 +2201,7 @@ function WithdrawnNote({ seq, unconfirmed, heldInQueue = false, onSendAgain }: {
             : "Not sent: the agent was stopped before it took this message."}
       </span>
       {onSendAgain && seq !== undefined && !unconfirmed && !heldInQueue && (
-        <Button size="xs" variant="outline" className="shrink-0" onClick={() => onSendAgain(seq)}>
-          <Send /> Send again
-        </Button>
+        <SendAgainButton seq={seq} text={text} onSendAgain={onSendAgain} />
       )}
     </div>
   );
@@ -2302,7 +2348,7 @@ function ReaderMessageBody({
   cwd?: string;
   linkContext?: { sessionId: string; cwd: string };
   className: string;
-  onSendAgain?: (seq: number) => void;
+  onSendAgain?: (seq: number) => void | Promise<boolean>;
   heldInQueue?: boolean;
   turnKey?: string;
   speechKey?: string;
@@ -2428,15 +2474,13 @@ function ReaderMessageBody({
         </details>
       )}
       {message.inputOccupied && <InputOccupiedNote choice={message.inputChoice} />}
-      {message.withdrawn && <WithdrawnNote unconfirmed={message.unconfirmed} seq={message.seq} heldInQueue={heldInQueue} onSendAgain={onSendAgain} />}
+      {message.withdrawn && <WithdrawnNote text={message.text} unconfirmed={message.unconfirmed} seq={message.seq} heldInQueue={heldInQueue} onSendAgain={onSendAgain} />}
       {message.replaced && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" data-testid="prompt-replaced">
           <CircleAlert className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1">Not answered: the agent dropped this turn before replying, and took a later prompt in its place.</span>
           {onSendAgain && message.seq !== undefined && (
-            <Button size="xs" variant="outline" className="shrink-0" onClick={() => onSendAgain(message.seq!)}>
-              <Send /> Send again
-            </Button>
+            <SendAgainButton seq={message.seq} text={message.text} onSendAgain={onSendAgain} />
           )}
         </div>
       )}

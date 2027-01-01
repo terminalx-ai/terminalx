@@ -348,7 +348,7 @@ pub(super) fn read_log(path: &Path, wanted: Wanted) -> Result<LogRead> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), None),
         Err(error) => return Err(error.into()),
     };
-    let (events, ends) = parse_lines(std::str::from_utf8(&bytes)?, 0, wanted)?;
+    let (events, ends) = parse_lines(&bytes, 0, wanted)?;
     Ok(LogRead { events, ends, bytes, base: 0, identity })
 }
 
@@ -377,21 +377,19 @@ pub(super) fn read_after(path: &Path, verified: &Verified, wanted: Wanted) -> Re
     if bytes.last().is_some_and(|last| *last != b'\n') {
         return Ok(None);
     }
-    let Ok(text) = std::str::from_utf8(&bytes) else { return Ok(None) };
-    let (events, ends) = parse_lines(text, verified.bytes, wanted)?;
+    let (events, ends) = parse_lines(&bytes, verified.bytes, wanted)?;
     Ok(Some(Tail { events, ends, bytes }))
 }
 
-/// The records in `text`, and where each one's line ends, counting from `base`.
-fn parse_lines(text: &str, base: u64, wanted: Wanted) -> Result<(Vec<AgentEvent>, Vec<u64>)> {
+/// The records in `log`, and where each one's line ends, counting from `base`.
+fn parse_lines(log: &[u8], base: u64, wanted: Wanted) -> Result<(Vec<AgentEvent>, Vec<u64>)> {
     let (mut events, mut ends) = (Vec::new(), Vec::new());
     let mut at = base;
-    for (index, line) in text.split_inclusive('\n').enumerate() {
+    for (index, line) in log.split_inclusive(|byte| *byte == b'\n').enumerate() {
         if index % WANTED_EVERY == 0 { wanted.check()?; }
         at += line.len() as u64;
-        let line = line.strip_suffix('\n').unwrap_or(line);
-        if line.trim().is_empty() { continue; }
-        if let Ok(event) = serde_json::from_str::<AgentEvent>(line) {
+        if line.trim_ascii().is_empty() { continue; }
+        if let Ok(event) = serde_json::from_slice::<AgentEvent>(line) {
             events.push(event);
             ends.push(at);
         }

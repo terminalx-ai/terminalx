@@ -435,6 +435,19 @@ describe("a tab's right-click menu", () => {
     });
   });
 
+  it("says so when a copy or a restart from the menu fails", async () => {
+    const { getErrorToasts, dismissError } = await import("@/lib/errorToasts");
+    const clipboard = await import("@/lib/clipboard");
+    vi.spyOn(clipboard, "copyText").mockRejectedValue(new Error("the clipboard is in use"));
+    render(<Menu tab="agent:a1" />);
+    await choose("Working directory");
+    await waitFor(() => expect(getErrorToasts().map(({ action, cause }) => [action, cause])).toContainEqual(["Couldn't copy", "the clipboard is in use"]));
+    native.reveal.mockRejectedValueOnce(new Error("no such folder"));
+    await choose(`Reveal working directory in ${fileManager}`);
+    await waitFor(() => expect(getErrorToasts().map(({ action, cause }) => [action, cause])).toContainEqual(["Revealing the working directory failed", "no such folder"]));
+    for (const toast of [...getErrorToasts()]) dismissError(toast.id);
+  });
+
   it("opens the rename dialog, and offers to reset a title the reader gave", async () => {
     render(<Menu tab="browser:page-feature" />);
     await choose("Rename tab…");
