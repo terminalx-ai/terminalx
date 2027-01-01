@@ -577,11 +577,14 @@ function Get-TerminalXWin32CachePath([string]$CacheDirectory = "", [string]$Sour
 
 function Get-TerminalXWin32ReferencedAssemblies([string]$Source) {
     if ($Source -match "Windows\.Automation") {
-        return @(
+        $assemblies = @(
             [Windows.Automation.AutomationElement].Assembly.Location,
             [Windows.Automation.ControlType].Assembly.Location,
             [System.Windows.Rect].Assembly.Location
         )
+        # PowerShell 7 finds List<> only when its assembly is named.
+        if ($PSVersionTable.PSEdition -eq "Core") { $assemblies += "System.Collections" }
+        return $assemblies
     }
     return @()
 }
