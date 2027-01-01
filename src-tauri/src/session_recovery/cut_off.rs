@@ -222,6 +222,13 @@ fn what_happened(cause: Cause) -> &'static str {
     }
 }
 
+/// The tabs whose turn ran when the runtime before this one ended, and which may go on: read before this one has a
+/// worker of its own.
+pub fn marked() -> HashSet<(String, String)> {
+    let Some(state) = crate::store::root().ok().and_then(|root| super::load_persisted(&root.join(super::STORE_FILE))) else { return HashSet::new() };
+    state.left_over.iter().filter_map(|key| key.split_once('\0').map(|(session, tab)| (session.to_string(), tab.to_string()))).collect()
+}
+
 /// Whether a turn that was cut off goes on is being looked at, until this is dropped.
 pub struct Deciding {
     worker: Arc<AutoResumeWorker>,
@@ -237,6 +244,18 @@ impl Drop for Deciding {
         }
         drop(state);
         self.worker.wake.notify_all();
+    }
+}
+
+impl AutoResumeEntry {
+    /// The timer ended, and only a person can go on from here. Not one that ended because somebody wrote, the agent
+    /// went on without it, or its tab was stopped.
+    pub fn gave_up(&self) -> bool {
+        match self.status {
+            AutoResumeStatus::Exhausted | AutoResumeStatus::Failed => true,
+            AutoResumeStatus::Cancelled => matches!(self.cancel_reason.as_deref(), Some("user_cancelled" | "restart_requires_confirmation")),
+            _ => false,
+        }
     }
 }
 

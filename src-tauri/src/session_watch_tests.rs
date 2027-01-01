@@ -8638,9 +8638,13 @@ fn a_chat_over_pipes_goes_on_once_after_a_lost_connection() {
     }
     {
         let (rig, engine) = Rig::asked_over_pipes();
+        let set_aside = || index::get(SESSION).unwrap().set_aside.is_some();
+        index::update(|sessions| { sessions[0].set_aside = Some(index::SetAside { until: None, at: index::now() }); Ok(()) }).unwrap();
         lose(&rig);
         let armed = rig.timer().expect("it goes on by itself");
+        assert!(set_aside(), "nobody is called for a chat that goes on");
         rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+        assert!(!set_aside(), "told not to go on, it wants the person");
         assert_eq!(rig.manager.auto_resume().process_due(armed.resume_at_ms), 0);
         assert_eq!((rig.times_it_went_on(), rig.status(), rig.banner()), (0, TabStatus::Waiting, Some(RecoveryKind::Disconnected)));
         let _ = engine.stop_session(SESSION, TAB);

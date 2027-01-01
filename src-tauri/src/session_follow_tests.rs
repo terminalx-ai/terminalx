@@ -1228,6 +1228,18 @@ fn a_restart_brings_back_a_set_aside_session_whose_question_it_forgets() {
         idle_orphaned_tabs();
         assert_eq!(set_aside(), ["quiet"], "{status}: the mark was on the session that started it");
     }
+    // A turn of the person's own may go on by itself: it comes back once it is known that it does not.
+    save_set_aside("in_progress");
+    let marks = store::root().unwrap().join(crate::session_recovery::STORE_FILE);
+    std::fs::write(&marks, json!({ "version": 1, "entries": [], "dispatchedIds": [], "ownTurns": { "started\0started-tab": 1 } }).to_string()).unwrap();
+    idle_orphaned_tabs();
+    assert_eq!(set_aside(), ["lead", "quiet"]);
+    let manager = SessionManager::new(Arc::new(crate::sink::BroadcastSink::new(64)), Arc::new(crate::sink::NoObserver), Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap());
+    manager.auto_resume().leave_cut_off_for_tests("started", "started-tab", 1);
+    manager.continue_cut_off_turns(&Default::default(), &Default::default());
+    assert_eq!(set_aside(), ["quiet"], "its log has no such turn, so nothing goes on");
+    std::fs::remove_file(&marks).unwrap();
     // Nothing was under way: it stays where the person put it.
     save_set_aside("idle");
     idle_orphaned_tabs();

@@ -3687,7 +3687,9 @@ pub fn idle_orphaned_tabs() {
 /// [`SessionManager::settle_left_waiting`] has looked at what it waited for.
 ///
 /// What a tab was doing is forgotten here, so a session set aside until it
-/// needs the person comes back now: its question went with its agent.
+/// needs the person comes back now: its question went with its agent. One whose
+/// turn may go on by itself comes back only if it does not
+/// ([`SessionManager::continue_cut_off_turns`]).
 pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, String)>, panes: &std::collections::HashSet<String>) -> Vec<(String, String)> {
     // Before the index is held: this asks other stores.
     let waiting: std::collections::HashSet<(String, String)> = index::load().unwrap_or_default().iter()
@@ -3696,8 +3698,9 @@ pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, Strin
             .map(|tab| (entry.id.clone(), tab.id.clone())))
         .filter(|tab| !tabs.contains(tab))
         .collect();
+    let may_go_on = cut_off::marked();
     let saved = index::update(|sessions| {
-        let mut cut_off = Vec::new();
+        let mut ended = Vec::new();
         for s in sessions.iter_mut() {
             for t in s.tabs.iter_mut() {
                 let key = (s.id.clone(), t.id.clone());
@@ -3705,7 +3708,7 @@ pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, Strin
                     // Its timer ended with the runtime.
                     t.set_goes_on_at(None);
                     if matches!(t.status, TabStatus::InProgress | TabStatus::Waiting) {
-                        cut_off.push(s.id.clone());
+                        if waiting.contains(&key) || !may_go_on.contains(&key) { ended.push(s.id.clone()); }
                         // A failed turn nobody has looked at is still news.
                         if !waiting.contains(&key) { t.status = if t.turn_failed() { TabStatus::Completed } else { TabStatus::Idle }; }
                     }
@@ -3716,7 +3719,7 @@ pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, Strin
                 }
             }
         }
-        for id in cut_off { index::bring_back(sessions, &id); }
+        for id in ended { index::bring_back(sessions, &id); }
         Ok(())
     });
     if let Err(error) = saved { log::warn!("put the chats the last runtime left right: {error:#}"); }
@@ -7089,7 +7092,10 @@ impl SessionManager {
 
                 fn timer_changed(&self, entry: &crate::session_recovery::AutoResumeEntry) {
                     self.0.note_goes_on(&entry.session_id, &entry.tab_id);
-                    if entry.cut_off.is_some() { return; }
+                    if entry.cut_off.is_some() {
+                        if entry.gave_up() { self.0.bring_back_if_it_waits(&entry.session_id, &entry.tab_id); }
+                        return;
+                    }
                     self.0.limit_timer_changed(&entry.session_id, &entry.tab_id);
                     if self.0.accepting_work().is_err() { return; }
                     if let Some(host) = self.0.swarm_host_if_loaded() { host.limit_timer(entry); }
@@ -9125,7 +9131,15 @@ impl SessionManager {
             if status != TabStatus::Waiting { t.set_goes_on_at(None); }
         });
         self.tell_display_status(rt, changed);
-        if status == TabStatus::Waiting { self.bring_back(&sid); }
+        // A turn that failed is over. One that may go on by itself wants nobody yet.
+        if failed || status == TabStatus::Waiting && !self.auto_resume.cut_off_goes_on(&sid, &tid) { self.bring_back(&sid); }
+    }
+
+    /// It is known now that a tab does not go on by itself: if it waits, it is for the person.
+    fn bring_back_if_it_waits(&self, session_id: &str, tab_id: &str) {
+        if self.auto_resume.cut_off_goes_on(session_id, tab_id) { return; }
+        let waits = index::get(session_id).is_ok_and(|entry| entry.tab(tab_id).is_some_and(|tab| tab.status == TabStatus::Waiting));
+        if waits { self.bring_back(session_id); }
     }
 
     /// Keep with the tab when it goes on by itself, or that it does not any more, and tell the windows and phones.
@@ -13716,7 +13730,7 @@ impl SessionManager {
             let deciding = self.auto_resume.deciding(&session_id, &tab_id);
             // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
             // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
-            std::thread::spawn(move || {
+            let decide = move || {
                 let _deciding = deciding;
                 match mgr.work_may_go_on(&session_id, &tab_id).and_then(|goes_on| Ok(goes_on && mgr.may_still_ask(&session_id, &tab_id, &owner)? && (reset.is_some() || !mgr.has_held_queue(&session_id, &tab_id)?))) {
                     Ok(true) => {}
@@ -13752,6 +13766,11 @@ impl SessionManager {
                     }
                 };
                 if let Err(error) = armed { log::warn!("a session was not set to go on by itself: {error}"); }
+            };
+            let (mgr, session_id, tab_id) = (self.clone(), rt.session_id.clone(), rt.tab_id.clone());
+            std::thread::spawn(move || {
+                decide();
+                mgr.bring_back_if_it_waits(&session_id, &tab_id);
             });
         }
     }
@@ -13831,8 +13850,12 @@ impl SessionManager {
             if !taken_up.contains(&session_id) {
                 match self.continue_cut_off_turn(&session_id, &tab_id, seq, owner, place) {
                     Ok(true) => place += 1,
-                    Ok(false) => {}
-                    Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
+                    // Nobody goes on with it, so a session set aside comes back with it.
+                    Ok(false) => self.bring_back(&session_id),
+                    Err(error) => {
+                        log::warn!("a turn that was cut off is not taken up: {error:#}");
+                        self.bring_back(&session_id);
+                    }
                 }
             }
             // Its timer is set by now, or it gets none.
