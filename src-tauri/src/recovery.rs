@@ -78,7 +78,7 @@ impl RecoveryKind {
             Self::Tool => "A tool or command failed. Review its outcome before continuing.",
             Self::Timeout => "No progress was confirmed before the timeout. The process outcome is unknown.",
             Self::DeliveryUnconfirmed => "Prompt delivery could not be confirmed. Check the terminal: if your message is still in the agent's input, press Enter there to send it. To resend instead, stop the session, then press Up in the composer to recall your message.",
-            Self::Unsent => "The agent never received your last prompt, so its conversation starts without it. Resend it, or send something new.",
+            Self::Unsent => "The agent never received your last prompt. Resend it, or send something new.",
             Self::Disconnected => "The connection was lost. The process outcome is unknown.",
             Self::PermissionExpired => "The permission request expired. Check the terminal for a new request or stop the session.",
             Self::SignedOut => "The agent is signed out, or its sign-in expired. Sign in again, then retry.",

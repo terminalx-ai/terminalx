@@ -18,6 +18,10 @@ import {
 } from "./recovery";
 
 describe("the recovery offer the desktop and the phone share", () => {
+  it("says of a prompt that never arrived only that, since the conversation may have begun long before it", () => {
+    const offer = recoveryOffer("unsent", { asks: 0, canResend: true });
+    expect(offer).toMatchObject({ resend: true, message: "The agent never received your last prompt. Resend it, or send something new." });
+  });
   it("preserves native delivery uncertainty without inviting an automatic resend", () => {
     const offer = recoveryOffer("delivery_unconfirmed", { asks: 0, native: true, canResend: true, canSendContinue: true });
     expect(offer).toMatchObject({ resend: false, retry: null, sendContinue: false });
