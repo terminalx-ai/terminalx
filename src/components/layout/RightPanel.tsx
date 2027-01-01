@@ -2509,7 +2509,14 @@ export const RightPanel = memo(function RightPanel({
             middle header's Show panel button (size-7, gap-0.5, pr-2). */}
         <div className={cn("ml-auto flex shrink-0 items-center gap-0.5", WINDOW_BUTTONS_CLOSE_UP)}>
           {targetLabel && targetFits && (
-            <span data-panel-target="" className="max-w-24 truncate px-1 font-mono text-code text-faint" title={targetLabel}>
+            <span
+              data-panel-target=""
+              className={cn(
+                "max-w-24 truncate px-1 font-mono text-code text-faint",
+                openTabCount > 0 ? "@max-[340px]/panel-header:hidden" : "@max-[220px]/panel-header:hidden",
+              )}
+              title={targetLabel}
+            >
               {targetLabel}
             </span>
           )}

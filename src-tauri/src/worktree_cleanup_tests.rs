@@ -1111,6 +1111,87 @@ fn cleanup_does_not_reconcile_an_unidentified_pruned_shared_checkout() {
     assert!(fixture.stopped.lock().unwrap().is_empty());
 }
 
+#[test]
+fn swarm_worktrees_are_surfaced_sized_and_removable_in_bulk_cleanup() {
+    let f = Fixture::new();
+    let alpha = f.alpha();
+    let swarms_root = crate::store::root().unwrap().join("swarms");
+    let mgr = crate::swarm_board::SwarmManager::with_root(swarms_root).unwrap();
+    let swarm = mgr.create_swarm("Auth refactor", "Split auth", alpha.to_string_lossy()).unwrap();
+
+    // Clean idle worker worktree + working worker worktree.
+    let idle_worker = mgr
+        .add_worker(&swarm.swarm_id, "worker-idle", "Worker", "m", crate::swarm_board::SwarmWorkspaceMode::Branch, "Idle slice", None)
+        .unwrap();
+    mgr.update_member_state(&swarm.swarm_id, "worker-idle", crate::swarm_board::SwarmMemberState::Waiting)
+        .unwrap();
+    let working_worker = mgr
+        .add_worker(&swarm.swarm_id, "worker-busy", "Worker", "m", crate::swarm_board::SwarmWorkspaceMode::Branch, "Busy slice", None)
+        .unwrap();
+    mgr.update_member_state(&swarm.swarm_id, "worker-busy", crate::swarm_board::SwarmMemberState::Working)
+        .unwrap();
+
+    let idle_wt = canonical(Path::new(idle_worker.worktree_path.as_deref().unwrap()));
+    let busy_wt = canonical(Path::new(working_worker.worktree_path.as_deref().unwrap()));
+    std::fs::create_dir_all(idle_wt.join("node_modules/pkg")).unwrap();
+    std::fs::write(idle_wt.join("node_modules/pkg/index.js"), "x".repeat(4096)).unwrap();
+
+    let idle_cand = f.find(&idle_wt);
+    assert_eq!(idle_cand.verdict, Verdict::Eligible);
+    assert_eq!(idle_cand.swarm_id.as_deref(), Some(swarm.swarm_id.as_str()));
+    assert_eq!(idle_cand.swarm_title.as_deref(), Some("Auth refactor"));
+
+    let busy_cand = f.find(&busy_wt);
+    assert_eq!(busy_cand.verdict, Verdict::Active);
+    assert_eq!(busy_cand.swarm_id.as_deref(), Some(swarm.swarm_id.as_str()));
+
+    let size = f.with_host(&[], None, |host| {
+        estimate_size(host, Jobs::sizes(), "swarm-size", &idle_cand.project_path, &idle_cand.path).unwrap()
+    });
+    assert!(size.unwrap_or(0) >= 4096);
+
+    let done = f.remove_one(f.item(&idle_cand));
+    assert_eq!(done.outcome, Outcome::Removed);
+    assert!(!idle_wt.exists());
+    // Ephemeral swarm branch is cleaned up too.
+    let swarm_branch = crate::swarm_board::swarm_branch_name(&swarm.swarm_id, "worker-idle");
+    assert!(git::run(&alpha, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{swarm_branch}")]).is_err());
+    // Busy worker worktree stays untouched.
+    assert!(busy_wt.exists());
+}
+
+#[test]
+fn swarm_worktrees_from_closed_projects_are_still_surfaced_and_removable() {
+    let mut f = Fixture::new();
+    let closed_repo = f.project("closed-repo");
+    // Remove closed-repo from open projects to simulate an archived/closed project.
+    f.projects.retain(|p| canonical(Path::new(&p.path)) != canonical(&closed_repo));
+
+    let swarms_root = crate::store::root().unwrap().join("swarms");
+    let mgr = crate::swarm_board::SwarmManager::with_root(swarms_root).unwrap();
+    let swarm = mgr.create_swarm("Old migration", "Migrate", closed_repo.to_string_lossy()).unwrap();
+    let worker = mgr
+        .add_worker(&swarm.swarm_id, "worker-old", "Worker", "m", crate::swarm_board::SwarmWorkspaceMode::Branch, "Slice", None)
+        .unwrap();
+    mgr.update_member_state(&swarm.swarm_id, "worker-old", crate::swarm_board::SwarmMemberState::Waiting)
+        .unwrap();
+    let wt = canonical(Path::new(worker.worktree_path.as_deref().unwrap()));
+
+    let cand = f.find(&wt);
+    assert_eq!(cand.verdict, Verdict::Eligible);
+    assert_eq!(cand.swarm_id.as_deref(), Some(swarm.swarm_id.as_str()));
+    assert_eq!(cand.swarm_title.as_deref(), Some("Old migration"));
+
+    let sized = f.with_host(&[], None, |host| {
+        estimate_size(host, Jobs::sizes(), "closed-swarm", &cand.project_path, &cand.path).unwrap()
+    });
+    assert!(sized.is_some());
+
+    let done = f.remove_one(f.item(&cand));
+    assert_eq!(done.outcome, Outcome::Removed);
+    assert!(!wt.exists());
+}
+
 /// Another way to reach a folder: a symlink, or on Windows a junction, which needs no privilege.
 fn link_folder(target: &Path, link: &Path) {
     #[cfg(unix)]

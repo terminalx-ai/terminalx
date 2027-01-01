@@ -11,7 +11,7 @@ import { useAccount } from "@/lib/account";
 import { namedOrganizations } from "@/lib/organizationName";
 import { errorMessage } from "@/lib/api";
 import { useAutomationStore } from "@/lib/automations";
-import { botDoing, botLastActive, useFleetSpend } from "@/lib/botChats";
+import { botDoing, botLastActive, splitBotSessions, useFleetSpend } from "@/lib/botChats";
 import { dutiesOf } from "@/lib/botDuties";
 import { needsYouCount, needsYouTrouble, useNeedsYou, useNeedsYouError } from "@/lib/botItems";
 import { botMemoryApi, hasRoleDraft, keepRoleDraft } from "@/lib/botMemory";
@@ -22,6 +22,9 @@ import { openBot, selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { Automation } from "@/types/automations";
 import type { Bot, BotRoleTemplate } from "@/types/bots";
+import type { SessionEntry } from "@/types/session";
+
+const EMPTY_SESSIONS: readonly SessionEntry[] = [];
 import { BotAvatar } from "./BotAvatar";
 import { accessLabel, reportsToLabel, statusLine, worksInLabel } from "./botLabels";
 import { TeamBriefEditor } from "./BotHandoffs";
@@ -79,7 +82,12 @@ function Fleet({ tab, focus }: { tab: BotsTab; focus: boolean }) {
   // Until the list is read, or when it could not be and nothing was read before, there is no team to count.
   const known = store.loaded && !(store.error && bots.length === 0);
   const spend = useFleetSpend(bots, sessions);
-  const working = useMemo(() => bots.filter((bot) => !bot.paused && botDoing(sessions, bot.id)?.state === "working").length, [bots, sessions]);
+  // One WeakMap-cached O(S) pass splits sessions by acting bot instead of O(B × S) rescans across Fleet and every BotRow.
+  const actingByBot = useMemo(() => splitBotSessions(sessions, bots).acting, [sessions, bots]);
+  const working = useMemo(
+    () => bots.filter((bot) => !bot.paused && botDoing(actingByBot.get(bot.id) ?? EMPTY_SESSIONS, bot.id)?.state === "working").length,
+    [bots, actingByBot],
+  );
   const paused = bots.filter((bot) => bot.paused).length;
   const run = (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -103,12 +111,12 @@ function Fleet({ tab, focus }: { tab: BotsTab; focus: boolean }) {
         : tab === "handoffs" ? <BotsHandoffs />
         : tab === "fixes" ? <BotsFixes />
         : tab === "brief" ? <ErrorBoundary label="the team brief"><TeamBriefEditor hideHeading /></ErrorBoundary>
-        : <Team known={known} allPaused={allPaused} spend={spend.byBot} error={error} onError={setError} />}
+        : <Team known={known} allPaused={allPaused} actingByBot={actingByBot} spend={spend.byBot} error={error} onError={setError} />}
     </BotsFrame>
   );
 }
 
-function Team({ known, allPaused, spend, error, onError }: { known: boolean; allPaused: boolean; spend: Record<string, number | null>; error: string | null; onError: (error: string | null) => void }) {
+function Team({ known, allPaused, actingByBot, spend, error, onError }: { known: boolean; allPaused: boolean; actingByBot: ReadonlyMap<string, SessionEntry[]>; spend: Record<string, number | null>; error: string | null; onError: (error: string | null) => void }) {
   const store = useBotStore();
   const automations = useAutomationStore().automations;
   const { status: accountStatus } = useAccount();
@@ -158,6 +166,7 @@ function Team({ known, allPaused, spend, error, onError }: { known: boolean; all
                   key={bot.id}
                   bot={bot}
                   bots={bots}
+                  botSessions={actingByBot.get(bot.id) ?? EMPTY_SESSIONS}
                   automations={automations}
                   orgs={orgs}
                   unreadable={store.unreadable}
@@ -257,9 +266,10 @@ function BotRoleMemoryPage({ botId }: { botId: string }) {
  * One bot on the team. Its line says only what sets it apart: a place that is not this computer, an access level that
  * is not the full one, a lead that is not you. A paused bot keeps its Resume in sight; the rest is in the row's menu.
  */
-function BotRow({ bot, bots, automations, orgs, unreadable, spendToday, asking, trouble, onError }: {
+function BotRow({ bot, bots, botSessions, automations, orgs, unreadable, spendToday, asking, trouble, onError }: {
   bot: Bot;
   bots: Bot[];
+  botSessions: readonly SessionEntry[];
   automations: readonly Automation[];
   orgs: readonly { id: string; name: string }[];
   unreadable: number;
@@ -271,11 +281,10 @@ function BotRow({ bot, bots, automations, orgs, unreadable, spendToday, asking, 
   useMinute();
   const [busy, setBusy] = useState(false);
   const held = usePauseHeld();
-  const sessions = useSessionStore().sessions;
-  const doing = bot.paused ? null : botDoing(sessions, bot.id);
+  const doing = useMemo(() => (bot.paused ? null : botDoing(botSessions, bot.id)), [bot.paused, botSessions, bot.id]);
   const placeName = usePlaceName(bot.runsOn);
   const duties = useMemo(() => dutiesOf(automations, bot.id), [automations, bot.id]);
-  const lastActive = useMemo(() => botLastActive(sessions, duties, bot.id), [sessions, duties, bot.id]);
+  const lastActive = useMemo(() => botLastActive(botSessions, duties, bot.id), [botSessions, duties, bot.id]);
   const holding = bot.paused ? heldLine(bot, held) : "";
   const sameNameAsRole = bot.name.trim().toLowerCase() === bot.roleTitle.trim().toLowerCase();
   const role = [sameNameAsRole ? "" : bot.roleTitle, bot.access === "full" ? "" : accessLabel(bot.access)].filter(Boolean).join(" · ");

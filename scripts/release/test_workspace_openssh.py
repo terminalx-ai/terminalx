@@ -7,6 +7,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 SOURCE = Path(__file__).with_name("workspace-openssh.py")
 spec = importlib.util.spec_from_file_location("workspace_openssh", SOURCE)
@@ -84,7 +85,25 @@ class PayloadTest(unittest.TestCase):
             self.assertFalse((out / "unsafe.tar.gz").exists())
 
 
-    def test_local_runner_streams_two_offline_builds(self):
+    def test_build_jobs_defaults_to_bounded_cpu_count_and_honors_explicit_value(self):
+        base = [
+            "build", "--version", "10.2p1", "--arch", "x86_64",
+            "--source", "/tmp/openssh-10.2p1.tar.gz",
+            "--source-sha256", "0" * 64,
+            "--output", "/tmp/out",
+        ]
+        for cpus, expected in ((None, 1), (1, 1), (8, 8), (64, 32)):
+            with self.subTest(cpus=cpus), mock.patch.object(tool.os, "cpu_count", return_value=cpus):
+                parsed = tool.build_parser().parse_args(base)
+                self.assertEqual(parsed.jobs, expected)
+        parsed = tool.build_parser().parse_args([*base, "--jobs", "6"])
+        self.assertEqual(parsed.jobs, 6)
+        parsed_large = tool.build_parser().parse_args([*base, "--jobs", "64"])
+        self.assertEqual(parsed_large.jobs, 64)
+        with self.assertRaises(SystemExit):
+            tool.build_parser().parse_args([*base, "--jobs", "0"])
+
+    def test_local_runner_streams_two_offline_builds_in_parallel(self):
         with tempfile.TemporaryDirectory() as scratch:
             directory = Path(scratch)
             source = directory / "openssh-10.2p1.tar.gz"
@@ -92,38 +111,116 @@ class PayloadTest(unittest.TestCase):
             out = directory / "out"
             out.mkdir()
             trace = directory / "trace"
+            barrier = directory / "barrier"
+            barrier.mkdir()
             docker = directory / "docker"
             docker.write_text("""#!/usr/bin/env python3
 import os
 import sys
 import tarfile
+import time
+from pathlib import Path
+
 args = sys.argv[1:]
 assert args[:2] == ["run", "--rm"]
 assert args[args.index("--pull") + 1] == "never"
 assert args[args.index("--network") + 1] == "none"
 assert "--mount" not in args
+script = args[args.index("-c") + 1]
+assert '--jobs "$(nproc)"' in script, f"missing --jobs in container script: {script}"
 with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
     assert sorted(member.name for member in archive) == [
         "openssh-10.2p1.tar.gz", "workspace-openssh.py"
     ]
 platform = args[args.index("--platform") + 1]
-with open(os.environ["DOCKER_TRACE"], "a") as log:
-    print(platform, file=log)
+# Rendezvous proves both architecture builds overlap concurrently rather than running serially.
+barrier = Path(os.environ["DOCKER_BARRIER"])
+(barrier / platform.replace("/", "_")).write_text("started")
+other = "linux_arm64" if platform == "linux/amd64" else "linux_amd64"
+deadline = time.monotonic() + 3.0
+while not (barrier / other).exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+assert (barrier / other).exists(), f"{platform} did not observe {other} running concurrently"
+fd = os.open(os.environ["DOCKER_TRACE"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+try:
+    os.write(fd, f"{platform}\\n".encode())
+finally:
+    os.close(fd)
 sys.stdout.write(platform)
 """)
             docker.chmod(0o700)
-            env = dict(os.environ, PATH=f"{directory}{os.pathsep}{os.environ['PATH']}", DOCKER_TRACE=str(trace))
+            env = dict(
+                os.environ,
+                PATH=f"{directory}{os.pathsep}{os.environ['PATH']}",
+                DOCKER_TRACE=str(trace),
+                DOCKER_BARRIER=str(barrier),
+            )
             runner = SOURCE.with_name("build-workspace-openssh-local.sh")
             subprocess.run([
                 bash(), runner, "10.2p1", source, tool.sha256(source), out,
                 "local-amd64-builder", "local-arm64-builder",
             ], env=env, check=True)
-            self.assertEqual(trace.read_text().splitlines(), ["linux/amd64", "linux/arm64"])
+            self.assertEqual(sorted(trace.read_text().splitlines()), ["linux/amd64", "linux/arm64"])
             manifest = json.loads((out / "manifest.json").read_bytes())
             self.assertEqual({row["arch"] for row in manifest["artifacts"]}, {"x86_64", "aarch64"})
             for artifact in manifest["artifacts"]:
                 self.assertEqual(artifact["sha256"], tool.sha256(out / artifact["locator"]))
             self.assertFalse((out / "manifest.json.sig").exists())
+
+    def test_local_runner_rejects_existing_output_before_invoking_docker(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            source = directory / "openssh-10.2p1.tar.gz"
+            source.write_bytes(b"local fixture")
+            out = directory / "out"
+            out.mkdir()
+            (out / "openssh-10.2p1-linux-x86_64.tar.gz").write_bytes(b"existing")
+            trace = directory / "trace"
+            docker = directory / "docker"
+            docker.write_text("""#!/usr/bin/env python3
+import os, sys
+with open(os.environ["DOCKER_TRACE"], "a") as log:
+    log.write("invoked\\n")
+sys.exit(0)
+""")
+            docker.chmod(0o700)
+            env = dict(os.environ, PATH=f"{directory}{os.pathsep}{os.environ['PATH']}", DOCKER_TRACE=str(trace))
+            runner = SOURCE.with_name("build-workspace-openssh-local.sh")
+            result = subprocess.run([
+                bash(), runner, "10.2p1", source, tool.sha256(source), out,
+                "local-amd64-builder", "local-arm64-builder",
+            ], env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Output already exists", result.stderr)
+            self.assertFalse(trace.exists(), "docker should not run when output already exists")
+
+    def test_local_runner_fails_and_publishes_nothing_when_one_parallel_build_fails(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            source = directory / "openssh-10.2p1.tar.gz"
+            source.write_bytes(b"local fixture")
+            out = directory / "out"
+            out.mkdir()
+            docker = directory / "docker"
+            docker.write_text("""#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+platform = args[args.index("--platform") + 1]
+sys.stdin.buffer.read()
+if platform == "linux/arm64":
+    sys.stderr.write("arm64 build failed\\n")
+    sys.exit(1)
+sys.stdout.write(platform)
+""")
+            docker.chmod(0o700)
+            env = dict(os.environ, PATH=f"{directory}{os.pathsep}{os.environ['PATH']}")
+            runner = SOURCE.with_name("build-workspace-openssh-local.sh")
+            result = subprocess.run([
+                bash(), runner, "10.2p1", source, tool.sha256(source), out,
+                "local-amd64-builder", "local-arm64-builder",
+            ], env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(out.iterdir()), [], "failed parallel build must leave output directory empty")
 
 
 if __name__ == "__main__":

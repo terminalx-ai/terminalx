@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _SPEC = importlib.util.spec_from_file_location('desktop_feed', Path(__file__).resolve().parent / 'desktop-feed.py')
 feed = importlib.util.module_from_spec(_SPEC)
@@ -83,6 +85,57 @@ class DesktopFeed(unittest.TestCase):
 
     def test_names_with_spaces_are_quoted_in_urls(self):
         self.assertEqual(feed.release_url(REPO, VERSION, 'Terminal X_x64-setup.exe'), f'https://github.com/{REPO}/releases/download/v{VERSION}/Terminal%20X_x64-setup.exe')
+
+    def test_no_copies_and_materialize_copies_match_default_write_byte_for_byte(self):
+        default_dir = self.dir / 'default'
+        deferred_dir = self.dir / 'deferred'
+        default_dir.mkdir()
+        deferred_dir.mkdir()
+        for folder in (default_dir, deferred_dir):
+            for name in (WINDOWS, *LINUX):
+                (folder / name).write_bytes(f'payload-bytes-for-{name}'.encode() * 64)
+                (folder / f'{name}.sig').write_text(f'sig of {name}\n')
+
+        default_uploads = feed.write(default_dir, REPO, VERSION, pub_date=WHEN)
+        deferred_uploads = feed.write(deferred_dir, REPO, VERSION, pub_date=WHEN, copy_latest=False)
+        self.assertEqual(deferred_uploads, default_uploads)
+
+        # --no-copies writes identical feeds and SHA256SUMS-desktop without duplicating installers on disk.
+        for alias in (kind[3] for kind in feed.KINDS.values()):
+            self.assertFalse((deferred_dir / alias).exists(), f'{alias} should not be copied when copy_latest=False')
+        for meta in ('latest-windows.json', 'latest-linux.json', feed.CHECKSUMS):
+            self.assertEqual((deferred_dir / meta).read_bytes(), (default_dir / meta).read_bytes(), meta)
+
+        # --materialize-copies creates hardlinked aliases matching the default output byte for byte.
+        self.assertEqual(feed.main(['--materialize-copies', '--dir', str(deferred_dir)]), 0)
+        self.assertEqual(sorted(p.name for p in deferred_dir.iterdir()), sorted(p.name for p in default_dir.iterdir()))
+        for name in (p.name for p in default_dir.iterdir()):
+            self.assertEqual((deferred_dir / name).read_bytes(), (default_dir / name).read_bytes(), name)
+        # Hardlinks share the same inode as the versioned installer.
+        self.assertEqual(
+            os.stat(deferred_dir / 'TerminalX-latest-x64-setup.exe').st_ino,
+            os.stat(deferred_dir / WINDOWS).st_ino,
+        )
+
+    def test_materialize_copies_falls_back_to_copy_when_hardlinks_fail(self):
+        self.add(WINDOWS)
+        with mock.patch.object(feed.os, 'link', side_effect=OSError('cross-device link')):
+            created = feed.materialize_copies(self.dir)
+        self.assertEqual(created, ['TerminalX-latest-x64-setup.exe'])
+        self.assertEqual((self.dir / 'TerminalX-latest-x64-setup.exe').read_bytes(), (self.dir / WINDOWS).read_bytes())
+
+    def test_materialize_copies_rejects_empty_or_incomplete_directories(self):
+        self.assertEqual(feed.main(['--materialize-copies', '--dir', str(self.dir)]), 1)
+        self.add(LINUX[0], LINUX[1])
+        with self.assertRaisesRegex(feed.FeedError, 'no rpm installer'):
+            feed.materialize_copies(self.dir)
+
+    def test_cli_no_copies_writes_feeds_without_latest_aliases(self):
+        self.add(WINDOWS)
+        self.assertEqual(feed.main(['--version', VERSION, '--repo', REPO, '--dir', str(self.dir), '--no-copies']), 0)
+        self.assertTrue((self.dir / 'latest-windows.json').is_file())
+        self.assertTrue((self.dir / feed.CHECKSUMS).is_file())
+        self.assertFalse((self.dir / 'TerminalX-latest-x64-setup.exe').exists())
 
 
 if __name__ == '__main__':

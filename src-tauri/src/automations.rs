@@ -2389,6 +2389,7 @@ fn finish_from_hook(
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
         update_summary_for_run(app, &stamp.id, &run, &ended_at);
         archive_finished_run(app, &run);
+        cleanup_finished_run_worktrees(app, &run);
         crate::bots::duties::ended(app, &run);
         upkeep::ended(app, &run);
         continued::completed(app, &run);
@@ -2597,6 +2598,228 @@ fn archive_finished_run(app: &impl AutomationHost, finished: &AutomationRun) {
             log::warn!("automation {}: archive run session {id}: {error:#}", automation.id);
         }
     }
+}
+
+/// Completed recurring automation runs whose fresh worktrees may be reclaimed
+/// when clean and ancestor of the remote default branch. When
+/// `keep_latest_run_visible` is on, the newest completed run keeps its worktree
+/// and older completed runs are reclaimed.
+fn runs_to_clean_worktree(automation: &Automation, runs: &[AutomationRun], finished: &AutomationRun) -> Vec<AutomationRun> {
+    let pipeline = automation.pipeline.as_ref().is_some_and(|options| options.automates());
+    let recurring = automation.schedule.kind != ScheduleKind::Once
+        || automation.issue_trigger.is_some()
+        || automation.event_trigger.is_some();
+    if automation.workspace != AutomationWorkspace::NewWorktree
+        || automation.reuse_session
+        || pipeline
+        || !recurring
+        || finished.status != AutomationRunStatus::Completed
+        || finished.awaits_pipeline.is_some()
+    {
+        return Vec::new();
+    }
+    let mut candidates = Vec::new();
+    if !automation.keep_latest_run_visible && !finished.person_wrote && finished.worktree_name.is_some() {
+        candidates.push(finished.clone());
+    }
+    for run in runs {
+        if run.run_id == finished.run_id {
+            continue;
+        }
+        if run.status == AutomationRunStatus::Completed
+            && run.run_number < finished.run_number
+            && !run.person_wrote
+            && run.awaits_pipeline.is_none()
+            && run.worktree_name.is_some()
+        {
+            candidates.push(run.clone());
+        }
+    }
+    candidates
+}
+
+/// Reclaim one completed automation run's fresh worktree if it is clean,
+/// inactive, has no open pull request, and its HEAD is already an ancestor of
+/// `origin/<default-branch>` (0 unpushed or unmerged commits). The run's
+/// conversation is always kept and filed under the project.
+#[allow(clippy::type_complexity)]
+pub(crate) fn cleanup_run_worktree(
+    host: &crate::worktree_cleanup::Host<'_>,
+    sink: &dyn EventSink,
+    stop: &dyn Fn(&index::SessionEntry) -> std::result::Result<(), String>,
+    pull_requests: &dyn Fn(&Path, &[String]) -> Result<std::collections::HashMap<String, crate::github::BranchPr>>,
+    automation: &Automation,
+    run: &AutomationRun,
+) -> bool {
+    use crate::issue_pipeline::admission;
+    use crate::landed::{self, Fetch, MergedBy};
+    use crate::session_ops::{self, Confirmation, SessionsFate, WorkspaceRemoval};
+    use crate::worktree_cleanup::{self as cleanup, Activity, Repository, Roots, Verdict};
+
+    if run.status != AutomationRunStatus::Completed || run.person_wrote || run.awaits_pipeline.is_some() {
+        return false;
+    }
+    let Some(session_id) = run.session_id.as_deref() else { return false };
+    let Some(expected_wt_name) = run.worktree_name.as_deref() else { return false };
+    let Ok(sessions) = index::load() else { return false };
+    let Some(session) = sessions.iter().find(|entry| entry.id == session_id) else { return false };
+    if session.worktree_removed || session.pinned || session.worktree_name.as_deref() != Some(expected_wt_name) {
+        return false;
+    }
+    let project_path = Path::new(&automation.project_path);
+    let wt_path = cleanup::canonical(Path::new(&session.cwd));
+    let managed_root = cleanup::canonical(&crate::git::worktree_root(project_path));
+    if wt_path.parent() != Some(managed_root.as_path()) || !wt_path.is_dir() {
+        return false;
+    }
+    let project_canon = cleanup::canonical(project_path);
+    let Some(project) = host
+        .projects
+        .iter()
+        .find(|project| cleanup::same_dir(&cleanup::canonical(Path::new(&project.path)), &project_canon))
+    else {
+        return false;
+    };
+    let Ok(repository) = Repository::open(project, host.fetch) else { return false };
+    let Some(entry) = repository
+        .listed
+        .iter()
+        .find(|listed| !listed.prunable && cleanup::same_dir(&cleanup::canonical(Path::new(&listed.path)), &wt_path))
+    else {
+        return false;
+    };
+    let default_branch = crate::git::default_branch(&repository.root);
+    let Some(branch) = entry
+        .branch
+        .as_deref()
+        .filter(|b| default_branch.as_deref() != Some(*b))
+    else {
+        return false;
+    };
+    if cleanup::pending_pr_creation(&wt_path).is_some() {
+        return false;
+    }
+    let roots = Roots::of(host, &sessions);
+    let live = (host.live)(&sessions);
+    let candidate = cleanup::inspect(host, &roots, &repository, entry, &sessions, &live, Activity::Engaged);
+    if candidate.verdict != Verdict::Eligible || candidate.branch.as_deref() != Some(branch) {
+        return false;
+    }
+    let checked = landed::check(&repository.root, &wt_path, Fetch::Fresh);
+    if !checked.loses_nothing() || checked.merged != Some(MergedBy::Ancestor) {
+        return false;
+    }
+    // Check GitHub for an open PR on this branch before deleting. If the branch
+    // was pushed to origin and GitHub cannot be reached, fail closed.
+    let pushed_to_origin = crate::git::run(
+        &repository.root,
+        &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{branch}")],
+    )
+    .is_ok();
+    match pull_requests(&repository.root, &[branch.to_string()]) {
+        Ok(prs) if prs.get(branch).is_some_and(|pr| pr.state == "OPEN") => return false,
+        Err(_) if pushed_to_origin => return false,
+        _ => {}
+    }
+
+    let Some(head) = checked.head.as_deref() else { return false };
+    let _removing = admission::fence(admission::Kind::Refuse(admission::WORKSPACE_REMOVED), [admission::Scope::checkout(&wt_path)]);
+    let Ok(sessions) = index::load() else { return false };
+    // Re-check session pin/worktree identity and latest automation run state
+    // after network I/O and admission fencing so a user pinning or messaging
+    // the session in the interim prevents removal.
+    let still_eligible_session = |sessions: &[index::SessionEntry]| {
+        sessions.iter().find(|entry| entry.id == session_id).is_some_and(|entry| {
+            !entry.worktree_removed
+                && !entry.pinned
+                && entry.worktree_name.as_deref() == Some(expected_wt_name)
+        })
+    };
+    let still_eligible_run = || -> bool {
+        let Ok(runs) = automation_store::list_runs(&automation.id) else {
+            return false;
+        };
+        match runs.iter().find(|candidate| candidate.run_id == run.run_id) {
+            Some(latest) => {
+                latest.status == AutomationRunStatus::Completed
+                    && !latest.person_wrote
+                    && latest.awaits_pipeline.is_none()
+            }
+            None => true,
+        }
+    };
+    if !still_eligible_session(&sessions) || !still_eligible_run() {
+        return false;
+    }
+    let roots = Roots::of(host, &sessions);
+    let live = (host.live)(&sessions);
+    let candidate = cleanup::inspect(host, &roots, &repository, entry, &sessions, &live, Activity::Engaged);
+    if candidate.verdict != Verdict::Eligible || candidate.branch.as_deref() != Some(branch) {
+        return false;
+    }
+    let expected: Vec<String> = candidate.sessions.iter().map(|s| s.id.clone()).collect();
+    let guard = || -> std::result::Result<(), String> {
+        let sessions = index::load().map_err(|error| format!("{error:#}"))?;
+        if !still_eligible_session(&sessions) {
+            return Err("the session was pinned or changed before removal".into());
+        }
+        if !still_eligible_run() {
+            return Err("the automation run was updated before removal".into());
+        }
+        let roots = Roots::of(host, &sessions);
+        let live = (host.live)(&sessions);
+        let now = cleanup::inspect(host, &roots, &repository, entry, &sessions, &live, Activity::Anything);
+        if now.verdict != Verdict::Eligible {
+            return Err(now.reason.unwrap_or_else(|| "it is not eligible".into()));
+        }
+        if now.head.as_deref() != Some(head) || now.branch.as_deref() != Some(branch) {
+            return Err("it changed while it was being checked".into());
+        }
+        Ok(())
+    };
+    let request = WorkspaceRemoval {
+        project_path: &repository.project.path,
+        path: &candidate.path,
+        sessions: SessionsFate::Keep,
+        delete_branch: true,
+        confirmation: Confirmation::Single,
+        expected_sessions: Some(&expected),
+        direct: crate::git::DirectDelete::Never,
+        fetch: Fetch::JustFetched,
+        guard: Some(&guard),
+        archive: host.archive.map(|runner| crate::archive_script::Runner { unattended: true, ..runner }),
+        archive_failure: None,
+        archive_retry: None,
+        archive_started: None,
+    };
+    session_ops::remove_workspace_fallible(sink, &request, stop).is_ok()
+}
+
+/// Reclaim clean zero-diff worktrees for completed recurring automation runs
+/// off the turn-completion thread so hooks never block on Git or GitHub I/O.
+fn cleanup_finished_run_worktrees(app: &impl AutomationHost, finished: &AutomationRun) {
+    let Ok(automation) = automation_store::get(&finished.automation_id) else {
+        return;
+    };
+    let runs = automation_store::list_runs(&automation.id).unwrap_or_default();
+    let to_clean = runs_to_clean_worktree(&automation, &runs, finished);
+    if to_clean.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _request = crate::github_process::scope();
+        let Ok(manager) = app.sessions() else { return };
+        let sink = app.sink();
+        let stop = |entry: &index::SessionEntry| manager.stop_session_confirmed(entry).map_err(|error| format!("{error:#}"));
+        let pull_requests = |cwd: &Path, branches: &[String]| crate::github::branch_prs(cwd, branches);
+        let _ = crate::local_runtime::workspaces::host(&manager, |host| {
+            for run in &to_clean {
+                cleanup_run_worktree(host, sink.as_ref(), &stop, &pull_requests, &automation, run);
+            }
+            Ok(())
+        });
+    });
 }
 
 /// The message a run began with is held at something its agent's terminal
@@ -5536,5 +5759,148 @@ mod tests {
             .find(|r| r.run_id == run_a.run_id)
             .unwrap();
         assert_eq!(stored_a.status, AutomationRunStatus::Running);
+    }
+
+    #[test]
+    fn recurring_automation_cleans_up_clean_zero_diff_worktree_and_keeps_work_with_commits_or_open_pr() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::paths::canonicalize(dir.path()).unwrap();
+        let remote = base.join("repo.git");
+        std::fs::create_dir_all(&remote).unwrap();
+        let sh = |cwd: &Path, args: &[&str]| {
+            crate::git::run(cwd, args).unwrap_or_else(|e| panic!("git {args:?}: {e:#}"))
+        };
+        sh(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        sh(&repo, &["config", "user.email", "t@example.com"]);
+        sh(&repo, &["config", "user.name", "T"]);
+        std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-q", "-m", "init"]);
+        sh(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        sh(&repo, &["push", "-q", "-u", "origin", "main"]);
+
+        let mut auto = automation();
+        auto.project_path = repo.to_string_lossy().into_owned();
+        auto.workspace = AutomationWorkspace::NewWorktree;
+
+        let make_run = |run_number: u64, wt_name: &str| {
+            let wt = PathBuf::from(crate::git::create_worktree(&repo, wt_name, Some("main")).unwrap().path);
+            let wt = crate::paths::canonicalize(wt).unwrap();
+            let sid = format!("sess-{wt_name}");
+            let session: index::SessionEntry = serde_json::from_value(serde_json::json!({
+                "id": sid,
+                "projectPath": repo,
+                "cwd": wt,
+                "worktreeName": wt_name,
+                "title": wt_name,
+                "created": index::now(),
+                "modified": index::now(),
+                "automation": { "id": auto.id, "name": auto.name, "runId": format!("run-{run_number}"), "runNumber": run_number },
+                "tabs": []
+            }))
+            .unwrap();
+            index::update(|sessions| {
+                sessions.push(session);
+                Ok(())
+            })
+            .unwrap();
+            let mut run = new_run(&auto.id, AutomationTrigger::Scheduled, None, AutomationRunStatus::Completed);
+            run.run_id = format!("run-{run_number}");
+            run.run_number = run_number;
+            run.session_id = Some(sid.clone());
+            run.worktree_name = Some(wt_name.into());
+            (run, wt, sid)
+        };
+
+        let (clean_run, clean_wt, clean_sid) = make_run(1, "auto-build-clean");
+        let (committed_run, committed_wt, _) = make_run(2, "auto-build-committed");
+        std::fs::write(committed_wt.join("change.txt"), "x").unwrap();
+        sh(&committed_wt, &["add", "."]);
+        sh(&committed_wt, &["commit", "-q", "-m", "work"]);
+        let (open_pr_run, open_pr_wt, _) = make_run(3, "auto-build-open-pr");
+        let open_branch = crate::git::worktree_branch_for(&repo, "auto-build-open-pr").unwrap();
+
+        let project: crate::store::projects::Project = serde_json::from_value(serde_json::json!({
+            "path": repo,
+            "name": "repo"
+        }))
+        .unwrap();
+        let projects = vec![project];
+        let live = |_: &[index::SessionEntry]| crate::worktree_cleanup::Live::default();
+        let host = crate::worktree_cleanup::Host {
+            projects: &projects,
+            protected: &[],
+            confine: None,
+            live: &live,
+            fetch: crate::landed::Fetch::Fresh,
+            stop_agents: None,
+            archive: None,
+        };
+        let sink = crate::sink::BroadcastSink::new(16);
+        let stop = |_: &index::SessionEntry| Ok(());
+        let no_prs = |_: &Path, _: &[String]| Ok(std::collections::HashMap::new());
+        let open_pr = |_: &Path, _: &[String]| {
+            let mut map = std::collections::HashMap::new();
+            map.insert(
+                open_branch.clone(),
+                crate::github::BranchPr {
+                    number: 42,
+                    state: "OPEN".into(),
+                    base: "main".into(),
+                    ..Default::default()
+                },
+            );
+            Ok(map)
+        };
+
+        assert!(cleanup_run_worktree(&host, &sink, &stop, &no_prs, &auto, &clean_run));
+        assert!(!clean_wt.exists(), "clean zero-diff automation worktree is removed");
+        assert!(index::get(&clean_sid).unwrap().worktree_removed, "conversation is kept and filed under project");
+
+        assert!(!cleanup_run_worktree(&host, &sink, &stop, &no_prs, &auto, &committed_run));
+        assert!(committed_wt.exists(), "automation worktree with unmerged commits stays");
+
+        assert!(!cleanup_run_worktree(&host, &sink, &stop, &open_pr, &auto, &open_pr_run));
+        assert!(open_pr_wt.exists(), "automation worktree with an open PR stays");
+
+        // With `keep_latest_run_visible`, the newest completed run is retained while older ones are targeted.
+        auto.keep_latest_run_visible = true;
+        let selected = runs_to_clean_worktree(&auto, &[clean_run.clone(), committed_run.clone()], &committed_run);
+        assert_eq!(selected.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(), vec!["run-1"]);
+
+        // Re-check after network I/O and admission fencing: pinning the session
+        // or recording `person_wrote = true` mid-flight prevents removal.
+        automation_store::save(std::slice::from_ref(&auto)).unwrap();
+        let (pinned_mid_run, pinned_mid_wt, pinned_mid_sid) = make_run(4, "auto-pinned-mid");
+        automation_store::append_run(&pinned_mid_run).unwrap();
+        let pin_mid_flight = |_: &Path, _: &[String]| {
+            index::update(|sessions| {
+                sessions.iter_mut().find(|s| s.id == pinned_mid_sid).unwrap().pinned = true;
+                Ok(())
+            })
+            .unwrap();
+            Ok(std::collections::HashMap::new())
+        };
+        assert!(!cleanup_run_worktree(&host, &sink, &stop, &pin_mid_flight, &auto, &pinned_mid_run));
+        assert!(pinned_mid_wt.exists(), "session pinned during network I/O must not be removed");
+
+        let (wrote_mid_run, wrote_mid_wt, _) = make_run(5, "auto-wrote-mid");
+        automation_store::append_run(&wrote_mid_run).unwrap();
+        let wrote_mid_id = wrote_mid_run.run_id.clone();
+        let auto_id = auto.id.clone();
+        let write_mid_flight = |_: &Path, _: &[String]| {
+            automation_store::replace_run(&auto_id, &wrote_mid_id, |r| {
+                r.person_wrote = true;
+                Ok(())
+            })
+            .unwrap();
+            Ok(std::collections::HashMap::new())
+        };
+        assert!(!cleanup_run_worktree(&host, &sink, &stop, &write_mid_flight, &auto, &wrote_mid_run));
+        assert!(wrote_mid_wt.exists(), "run with person_wrote set during network I/O must not be removed");
     }
 }

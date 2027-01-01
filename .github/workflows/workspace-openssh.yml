@@ -20,9 +20,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential libssl-dev libcrypt-dev zlib1g-dev binutils patchelf openssh-client
+        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y --no-install-recommends build-essential libssl-dev libcrypt-dev zlib1g-dev binutils patchelf openssh-client
       - name: Build a pinned portable release
         shell: bash
         run: |
@@ -33,13 +31,16 @@ jobs:
           version=10.2p1
           source_file="$scratch/openssh-$version.tar.gz"
           sha256=ccc42c0419937959263fa1dbd16dafc18c56b984c03562d2937ce56a60f798b2
-          curl --fail --silent --show-error --proto '=https' \
+          curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
+            --connect-timeout 15 --max-time 180 \
+            --speed-limit 1024 --speed-time 30 \
+            --retry 5 --retry-delay 2 --retry-all-errors \
             "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-$version.tar.gz" \
             --output "$source_file"
           mkdir "$scratch/output" "$scratch/unpacked"
           python3 scripts/release/workspace-openssh.py build \
-            --version "$version" --arch x86_64 --source "$source_file" \
-            --source-sha256 "$sha256" --output "$scratch/output" \
+            --version "$version" --arch x86_64 --jobs "$(nproc)" \
+            --source "$source_file" --source-sha256 "$sha256" --output "$scratch/output" \
             --library-dir /usr/lib/x86_64-linux-gnu --library-dir /lib/x86_64-linux-gnu \
             --library-dir /usr/lib --library-dir /lib
           tar -xzf "$scratch/output/openssh-$version-linux-x86_64.tar.gz" -C "$scratch/unpacked"

@@ -141,6 +141,29 @@ export function buildNseEntitlementsPlist(keychainAccessGroup) {
 `;
 }
 
+/**
+ * Writes `content` to `destPath` only when the file does not exist or its bytes differ,
+ * preserving mtimes across repeated prebuilds so Xcode incremental caches stay warm.
+ */
+function writeFileIfChanged(destPath, content) {
+  const next = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+  try {
+    if (fs.readFileSync(destPath).equals(next)) return false;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  fs.writeFileSync(destPath, next);
+  return true;
+}
+
+/**
+ * Copies `srcPath` to `destPath` only when the destination does not exist or its bytes differ,
+ * preserving mtimes across repeated prebuilds so Xcode does not recompile unchanged Swift sources.
+ */
+function copyFileIfChanged(srcPath, destPath) {
+  return writeFileIfChanged(destPath, fs.readFileSync(srcPath));
+}
+
 export function materializeNseFiles({
   platformProjectRoot,
   sourceDir = DEFAULT_NSE_SOURCE_DIR,
@@ -152,15 +175,13 @@ export function materializeNseFiles({
   fs.mkdirSync(destDir, { recursive: true });
 
   const keychainGroup = buildKeychainAccessGroup(mainBundleId);
-  fs.writeFileSync(
+  writeFileIfChanged(
     path.join(destDir, "Info.plist"),
     buildNseInfoPlist({ displayName, keychainAccessGroup: keychainGroup }),
-    "utf8",
   );
-  fs.writeFileSync(
+  writeFileIfChanged(
     path.join(destDir, `${extensionName}.entitlements`),
     buildNseEntitlementsPlist(keychainGroup),
-    "utf8",
   );
 
   for (const fileName of NSE_SWIFT_FILES) {
@@ -168,7 +189,7 @@ export function materializeNseFiles({
     if (!fs.existsSync(src)) {
       throw new Error(`with-notification-service-extension: missing Swift source ${src}`);
     }
-    fs.copyFileSync(src, path.join(destDir, fileName));
+    copyFileIfChanged(src, path.join(destDir, fileName));
   }
 }
 

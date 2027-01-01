@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the icons selected by an iOS/macOS .app's Info.plist (Pillow required).
+"""Verify the icons selected by an iOS/macOS .app's Info.plist (Pillow required for iOS).
 
 Read-only: never changes a signed bundle or refreshes system icon caches.
 """
@@ -13,14 +13,21 @@ import subprocess
 import sys
 import tempfile
 
-from PIL import Image, ImageChops, ImageStat
-
 
 REPO = Path(__file__).resolve().parents[1]
 
+# 256-entry lookup tables matching `r > 220 and 70 < g < 150 and b < 70` for C-level Pillow scans.
+_ORANGE_R = [255 if value > 220 else 0 for value in range(256)]
+_ORANGE_G = [255 if 70 < value < 150 else 0 for value in range(256)]
+_ORANGE_B = [255 if value < 70 else 0 for value in range(256)]
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
 
 def sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return sha256_bytes(path.read_bytes())
 
 
 def require(condition, message):
@@ -29,9 +36,14 @@ def require(condition, message):
 
 
 def read_png(path):
+    # Defer Pillow import until iOS pixel verification so macOS release checks stay stdlib-only.
+    from PIL import Image
+
     # Device builds contain Apple's CgBI PNGs, which Pillow cannot decode.
     # Revert the optimization into a temporary file, preserving the artifact.
-    if path.read_bytes()[12:16] == b"CgBI":
+    with path.open("rb") as handle:
+        is_cgbi = handle.read(16)[12:16] == b"CgBI"
+    if is_cgbi:
         with tempfile.TemporaryDirectory(prefix="terminalx-png-") as temporary:
             decoded = Path(temporary) / "icon.png"
             subprocess.run(["xcrun", "pngcrush", "-q", "-revert-iphone-optimizations",
@@ -42,23 +54,38 @@ def read_png(path):
         return image.convert("RGBA")
 
 
+def count_orange_pixels(r, g, b):
+    """Count pixels matching `r > 220 and 70 < g < 150 and b < 70` via C-level Pillow ops."""
+    from PIL import ImageChops
+
+    mask = ImageChops.darker(
+        ImageChops.darker(r.point(_ORANGE_R), g.point(_ORANGE_G)),
+        b.point(_ORANGE_B),
+    )
+    return mask.histogram()[255]
+
+
 def verify_mobile_png(path, source, development):
+    from PIL import Image, ImageChops, ImageStat
+
     image = read_png(path)
     require(image.width == image.height and image.width >= 20,
             f"{path.name}: expected a square launcher icon")
-    require(image.getchannel("A").getextrema() == (255, 255),
+    r, g, b, a = image.split()
+    require(a.getextrema() == (255, 255),
             f"{path.name}: mobile icon must be opaque")
-    require(any(low != high for low, high in image.convert("RGB").getextrema()),
+    require(any(low != high for low, high in (r.getextrema(), g.getextrema(), b.getextrema())),
             f"{path.name}: solid-color placeholder")
     for point in ((0, 0), (0, image.height - 1),
                   (image.width - 1, 0), (image.width - 1, image.height - 1)):
         require(max(image.getpixel(point)[:3]) < 50,
                 f"{path.name}: expected full-bleed dark corners")
-    orange = sum(r > 220 and 70 < g < 150 and b < 70 for r, g, b in image.convert("RGB").getdata())
+    orange = count_orange_pixels(r, g, b)
     require((orange > image.width * image.height * 0.01) == development,
             f"{path.name}: incorrect development badge")
+    rgb = Image.merge("RGB", (r, g, b))
     expected = source.resize(image.size, Image.Resampling.LANCZOS).convert("RGB")
-    error = max(ImageStat.Stat(ImageChops.difference(image.convert("RGB"), expected)).mean)
+    error = max(ImageStat.Stat(ImageChops.difference(rgb, expected)).mean)
     # actool's resampling/color conversion differs slightly from Pillow.
     require(error < 8, f"{path.name}: artwork differs from expected variant (mean error {error:.2f})")
     return {"file": path.name, "sha256": sha256(path), "size": list(image.size),
@@ -69,21 +96,23 @@ def verify_app(app, platform, variant="production", expected_bundle_id=None):
     app = Path(app).resolve()
     development = variant == "development"
     plist = app / ("Contents/Info.plist" if platform == "macos" else "Info.plist")
-    info = plistlib.loads(plist.read_bytes())
+    plist_bytes = plist.read_bytes()
+    info = plistlib.loads(plist_bytes)
     default_id = ("com.terminalx.next.dev" if development else "com.terminalx.next") if platform == "macos" else "com.terminalx.next.mobile"
     require(info.get("CFBundleIdentifier") == (expected_bundle_id or default_id),
             f"Unexpected bundle identifier: {info.get('CFBundleIdentifier')}")
     report = {"platform": platform, "expectedVariant": variant,
               "bundleIdentifier": info["CFBundleIdentifier"],
               "version": info.get("CFBundleShortVersionString"),
-              "build": info.get("CFBundleVersion"), "infoPlistSha256": sha256(plist)}
+              "build": info.get("CFBundleVersion"), "infoPlistSha256": sha256_bytes(plist_bytes)}
     if platform == "macos":
         name = info.get("CFBundleIconFile")
         require(isinstance(name, str) and Path(name).name == name, "Missing/invalid CFBundleIconFile")
         resource = app / "Contents/Resources" / (name if name.endswith(".icns") else name + ".icns")
         expected = REPO / ("src-tauri/icons-dev/icon.icns" if development else "resources/icon-source/legacy.icns")
-        require(resource.read_bytes() == expected.read_bytes(), "Selected desktop ICNS differs from expected variant/Legacy")
-        report["icons"] = [{"file": resource.name, "sha256": sha256(resource)}]
+        resource_bytes = resource.read_bytes()
+        require(resource_bytes == expected.read_bytes(), "Selected desktop ICNS differs from expected variant/Legacy")
+        report["icons"] = [{"file": resource.name, "sha256": sha256_bytes(resource_bytes)}]
     else:
         require(any(p in ("iPhoneOS", "iPhoneSimulator") for p in info.get("CFBundleSupportedPlatforms", [])),
                 "Expected an iOS app")

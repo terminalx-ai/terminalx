@@ -12,12 +12,15 @@ import gzip
 import io
 import json
 import os
+import plistlib
 import shutil
+import stat
 import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -27,9 +30,9 @@ from pathlib import Path, PureWindowsPath
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import release as cli  # noqa: E402
-from txrelease import assets, build, config, content, credentials, notarize, publish, secrets_scan, source, verify  # noqa: E402
+from txrelease import assets, build, config, content, credentials, notarize, proc, publish, secrets_scan, source, verify  # noqa: E402
 from txrelease.config import LATEST_DMG, ReleaseError  # noqa: E402
-from txrelease.proc import Result, Runner, sha256, write_json  # noqa: E402
+from txrelease.proc import Result, Runner, detach_dmg, sha256, tail_lines, write_json  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VERSION = '9.8.7'
@@ -51,15 +54,17 @@ class FakeRunner(Runner):
         self.responses = list(responses)
         self.calls: list[list[str]] = []
 
-    def execute(self, argv, *, cwd, env, log):
-        self.calls.append(argv)
+    def execute(self, argv, *, cwd, env, log, timeout=None):
+        with self._lock:
+            self.calls.append(argv)
         for prefix, response in self.responses:
             if argv[:len(prefix)] == prefix:
                 return response(argv) if callable(response) else response
         raise AssertionError(f'unexpected command: {argv}')
 
     def ran(self, *prefix: str) -> bool:
-        return any(call[:len(prefix)] == list(prefix) for call in self.calls)
+        with self._lock:
+            return any(call[:len(prefix)] == list(prefix) for call in self.calls)
 
 
 def git_responses(branch='main', status='', head=HEAD):
@@ -162,7 +167,7 @@ class ConfigTests(TempCase):
         self.assertEqual(release.built_dmg, self.directory / f't/release/bundle/dmg/TerminalX_{VERSION}_aarch64.dmg')
         self.assertEqual(release.archive_url, f'https://github.com/terminalx-ai/terminalx/releases/download/v{VERSION}/TerminalX.app.tar.gz')
         default = config.load(self.directory, env={})
-        self.assertEqual(default.target_dir, Path.home() / f'Library/Caches/terminalx-release-{VERSION}')
+        self.assertEqual(default.target_dir, Path.home() / 'Library/Caches/terminalx-release')
 
     def test_refuses_version_files_that_disagree(self):
         write_repo(self.directory, versions=(VERSION, VERSION, '9.8.6'))
@@ -316,6 +321,79 @@ class UpdaterArchiveTests(TempCase):
         env = build.archive_env({'PATH': '/bin', 'TAURI_SIGNING_PRIVATE_KEY': 'secret', 'WINDOWS_CERTIFICATE': 'cert'})
         self.assertEqual(env, {'PATH': '/bin', 'COPYFILE_DISABLE': '1'})
 
+    def _signing_env(self) -> dict[str, str]:
+        key = self.directory / 'AuthKey_BUILD.p8'
+        key.write_text(PEM_KEY.format(body='BUILDKEYBODY0123456789'))
+        notary = self.directory / 'notary-build.json'
+        notary.write_text(json.dumps({'keyPath': str(key), 'keyId': 'KEYID12345', 'issuerId': 'issuer-uuid-1'}))
+        updater = self.directory / 'updater-build.key'
+        updater.write_text('dGVzdC11cGRhdGVyLWtleQ==')
+        return {
+            'PATH': '/bin',
+            'HOME': str(self.directory),
+            'APPLE_SIGNING_IDENTITY': IDENTITY,
+            'TERMINALX_NOTARY_CONFIG': str(notary),
+            'TERMINALX_UPDATER_KEY': str(updater),
+            'TAURI_SIGNING_PRIVATE_KEY': 'must-not-reach-build',
+            'WINDOWS_CERTIFICATE': 'must-not-reach-build',
+        }
+
+    def test_build_env_inherits_cargo_profile_and_skips_prebuild_tsc_only_when_checks_ran(self):
+        release = Fixture(self.directory).release
+        base_env = self._signing_env()
+
+        checked_env, identity = build.build_env(release, FakeRunner(), base_env, allow_waived_checks=False)
+        self.assertEqual(identity, IDENTITY)
+        self.assertEqual(checked_env.get('TERMINALX_SKIP_PREBUILD_TSC'), '1')
+        self.assertNotIn('CARGO_PROFILE_RELEASE_LTO', checked_env)
+        self.assertNotIn('CARGO_PROFILE_RELEASE_CODEGEN_UNITS', checked_env)
+        self.assertNotIn('TAURI_SIGNING_PRIVATE_KEY', checked_env)
+        self.assertNotIn('WINDOWS_CERTIFICATE', checked_env)
+
+        # Even if the caller's shell set TERMINALX_SKIP_PREBUILD_TSC=1, waived-check builds must run tsc.
+        waived_env, _ = build.build_env(
+            release, FakeRunner(), {**base_env, 'TERMINALX_SKIP_PREBUILD_TSC': '1'}, allow_waived_checks=True
+        )
+        self.assertNotIn('TERMINALX_SKIP_PREBUILD_TSC', waived_env)
+        self.assertNotIn('CARGO_PROFILE_RELEASE_LTO', waived_env)
+        self.assertNotIn('CARGO_PROFILE_RELEASE_CODEGEN_UNITS', waived_env)
+
+    def test_build_passes_prebuild_tsc_env_based_on_waived_checks(self):
+        for allow_waived in (False, True):
+            with self.subTest(allow_waived=allow_waived):
+                fixture = Fixture(self.directory / f'build-{allow_waived}')
+                release = fixture.release
+                if allow_waived:
+                    write_json(release.record('release-checks.json'),
+                               {'passed': False, 'waived': True, 'sourceCommit': HEAD, 'steps': []})
+                recorded_build_env: dict[str, str] = {}
+
+                class BuildSpyRunner(FakeRunner):
+                    def execute(self, argv, *, cwd, env, log, timeout=None):
+                        if argv[:3] == ['pnpm', 'tauri', 'build']:
+                            recorded_build_env.update(env or {})
+                            (release.bundle / 'dmg').mkdir(parents=True, exist_ok=True)
+                            release.built_app.mkdir(parents=True, exist_ok=True)
+                            release.built_dmg.write_bytes(b'built dmg')
+                            return Result(0, '')
+                        if argv[:1] == ['tar']:
+                            make_archive(release.built_archive, {'TerminalX.app/Contents/Info.plist': b'<plist/>'})
+                            return Result(0, '')
+                        if argv[:4] == ['pnpm', 'tauri', 'signer', 'sign']:
+                            release.built_archive.with_name(config.SIGNATURE).write_bytes(b'c2ln\n')
+                            return Result(0, '')
+                        return super().execute(argv, cwd=cwd, env=env, log=log, timeout=timeout)
+
+                runner = BuildSpyRunner(git_responses())
+                with contextlib.redirect_stdout(io.StringIO()):
+                    build.build(release, runner, env=self._signing_env(), allow_waived_checks=allow_waived)
+                self.assertNotIn('CARGO_PROFILE_RELEASE_LTO', recorded_build_env)
+                self.assertNotIn('CARGO_PROFILE_RELEASE_CODEGEN_UNITS', recorded_build_env)
+                if allow_waived:
+                    self.assertNotIn('TERMINALX_SKIP_PREBUILD_TSC', recorded_build_env)
+                else:
+                    self.assertEqual(recorded_build_env.get('TERMINALX_SKIP_PREBUILD_TSC'), '1')
+
     def test_verify_finds_appledouble_members_that_bsdtar_would_hide(self):
         clean = self.directory / 'clean.tar.gz'
         make_archive(clean, {'TerminalX.app/Contents/MacOS/raccoon': b'bin'})
@@ -325,6 +403,44 @@ class UpdaterArchiveTests(TempCase):
                              'TerminalX.app/._Contents': b'meta'})
         self.assertEqual(sorted(verify.metadata_members(dirty)),
                          ['TerminalX.app/._Contents', 'TerminalX.app/Contents/MacOS/._raccoon'])
+
+    def test_archive_command_uses_pigz_when_available_and_falls_back_to_gzip(self):
+        release = Fixture(self.directory).release
+        bin_dir = self.directory / 'bin'
+        bin_dir.mkdir()
+        fake_pigz = bin_dir / 'pigz'
+        fake_pigz.write_text('#!/bin/sh\nexit 0\n')
+        fake_pigz.chmod(0o755)
+        with_pigz = build.archive_command(release, env={'PATH': str(bin_dir)})
+        self.assertEqual(with_pigz[:5], ['tar', '--no-mac-metadata', '--use-compress-program', 'pigz', '-cf'])
+        without_pigz = build.archive_command(release, env={'PATH': ''})
+        self.assertEqual(without_pigz[:3], ['tar', '--no-mac-metadata', '-czf'])
+
+    def test_extract_archive_rejects_appledouble_and_path_traversal_in_one_pass(self):
+        clean = self.directory / 'clean.tar.gz'
+        make_archive(clean, {'TerminalX.app/Contents/MacOS/raccoon': b'bin'})
+        dest = self.directory / 'out-clean'
+        dest.mkdir()
+        verify.extract_archive(clean, dest)
+        self.assertEqual((dest / 'TerminalX.app/Contents/MacOS/raccoon').read_bytes(), b'bin')
+
+        dirty = self.directory / 'dirty.tar.gz'
+        make_archive(dirty, {'TerminalX.app/Contents/MacOS/raccoon': b'bin',
+                             'TerminalX.app/Contents/MacOS/._raccoon': b'meta'})
+        dest_dirty = self.directory / 'out-dirty'
+        dest_dirty.mkdir()
+        with self.assertRaisesRegex(ReleaseError, 'macOS metadata members'):
+            verify.extract_archive(dirty, dest_dirty)
+
+        traversal = self.directory / 'traversal.tar.gz'
+        with tarfile.open(traversal, 'w:gz') as archive:
+            info = tarfile.TarInfo('../escaped.txt')
+            info.size = 4
+            archive.addfile(info, io.BytesIO(b'boom'))
+        dest_trav = self.directory / 'out-trav'
+        dest_trav.mkdir()
+        with self.assertRaisesRegex(ReleaseError, 'outside extraction directory'):
+            verify.extract_archive(traversal, dest_trav)
 
 
 class NotarizeTests(TempCase):
@@ -337,6 +453,9 @@ class NotarizeTests(TempCase):
         key.write_text(PEM_KEY.format(body='BODY'))
         (self.directory / 'notary.json').write_text(json.dumps({'keyPath': str(key), 'keyId': 'KID', 'issuerId': 'ISS'}))
         self.env = {'TERMINALX_NOTARY_CONFIG': str(self.directory / 'notary.json')}
+        original_delays = notarize.STAPLE_RETRY_DELAYS
+        notarize.STAPLE_RETRY_DELAYS = (0.0, 0.0, 0.0, 0.0)
+        self.addCleanup(setattr, notarize, 'STAPLE_RETRY_DELAYS', original_delays)
 
     def runner(self, verdict='Accepted', staple_code=0, validate_code=0, app_source='Notarized Developer ID'):
         def validate(argv):
@@ -395,12 +514,85 @@ class NotarizeTests(TempCase):
             notarize.require_notarized(self.release, HEAD, self.release.built_dmg)
         self.assertIn('is not the DMG that was notarized', raised.exception.code)
 
+    def test_stapler_retries_cloudkit_error_65_before_succeeding(self):
+        attempts = {'staple': 0}
+
+        def flaky_staple(argv):
+            attempts['staple'] += 1
+            if attempts['staple'] < 3:
+                return Result(65, 'CloudKit query for TerminalX.dmg failed due to "(null)".\nThe staple and validate action failed! Error 65.')
+            return Result(0, 'The staple and validate action worked!')
+
+        runner = FakeRunner([
+            *git_responses(),
+            (['xcrun', 'stapler', 'validate'], Result(0, 'The validate action worked!')),
+            (['spctl', '--assess', '-vvv', '--type', 'exec'], Result(0, 'accepted\nsource=Notarized Developer ID')),
+            (['spctl', '--assess', '-vvv', '--type', 'open'], Result(0, 'accepted\nsource=Notarized Developer ID')),
+            (['xcrun', 'notarytool', 'submit'], Result(0, json.dumps({'id': 'sub-retry', 'status': 'Accepted', 'message': 'ok'}))),
+            (['xcrun', 'notarytool', 'log'], Result(0, '{"issues": null}')),
+            (['xcrun', 'stapler', 'staple'], flaky_staple),
+        ])
+        report = notarize.notarize(self.release, runner, env=self.env)
+        self.assertTrue(report['accepted'])
+        self.assertEqual(attempts['staple'], 3)
+
+    def test_notarize_tolerates_stderr_warnings_and_resumes_saved_submission_without_reuploading(self):
+        submit_payload = json.dumps({'id': 'sub-42', 'message': 'Successfully uploaded file'})
+        first_runner = FakeRunner([
+            *git_responses(),
+            (['xcrun', 'stapler', 'validate'], Result(0, 'The validate action worked!')),
+            (['spctl', '--assess', '-vvv', '--type', 'exec'], Result(0, 'accepted\nsource=Notarized Developer ID')),
+            (['xcrun', 'notarytool', 'submit'], Result(0, submit_payload + '\nxcrun warning: transient notice',
+                                                       stdout=submit_payload, stderr='xcrun warning: transient notice')),
+            (['xcrun', 'notarytool', 'wait'], Result(124, 'timed out after 2820s', stdout='', stderr='timed out after 2820s')),
+        ])
+        with self.assertRaisesRegex(ReleaseError, 'notarytool wait exited 124'):
+            notarize.notarize(self.release, first_runner, env=self.env)
+        saved = self.record()
+        self.assertFalse(saved['accepted'])
+        self.assertEqual(saved['dmgSubmission']['id'], 'sub-42')
+        self.assertEqual(saved['dmgUnsignedSha256'], sha256(self.release.built_dmg))
+
+        wait_payload = json.dumps({'id': 'sub-42', 'status': 'Accepted', 'message': 'Processing complete'})
+        # Pre-seed a stale log from an earlier failed submission; resuming must overwrite it.
+        stale_log = self.release.record('notarization-dmg-log.json')
+        stale_log.write_text('{"stale": true}\n')
+        resume_runner = FakeRunner([
+            *git_responses(),
+            (['xcrun', 'stapler', 'validate'], Result(0, 'The validate action worked!')),
+            (['spctl', '--assess', '-vvv', '--type', 'exec'], Result(0, 'accepted\nsource=Notarized Developer ID')),
+            (['spctl', '--assess', '-vvv', '--type', 'open'], Result(0, 'accepted\nsource=Notarized Developer ID')),
+            (['xcrun', 'notarytool', 'wait', 'sub-42'], Result(0, wait_payload + '\nstderr warning',
+                                                               stdout=wait_payload, stderr='stderr warning')),
+            (['xcrun', 'notarytool', 'log'], Result(0, '{"id": "sub-42", "issues": null}')),
+            (['xcrun', 'stapler', 'staple'], Result(0, 'The staple and validate action worked!')),
+        ])
+        report = notarize.notarize(self.release, resume_runner, env=self.env)
+        self.assertTrue(report['accepted'])
+        self.assertTrue(report['resumedSubmission'])
+        self.assertFalse(resume_runner.ran('xcrun', 'notarytool', 'submit'))
+        self.assertTrue(resume_runner.ran('xcrun', 'notarytool', 'wait', 'sub-42'))
+        self.assertTrue(resume_runner.ran('xcrun', 'notarytool', 'log', 'sub-42'))
+        self.assertEqual(json.loads(stale_log.read_text())['id'], 'sub-42')
+
+        # A rebuilt DMG with different bytes must never resume an earlier submission ID.
+        write_json(self.release.record('notarization.json'), saved)
+        self.release.built_dmg.write_bytes(b'rebuilt unsigned dmg bytes')
+        fresh_runner = self.runner()
+        fresh_report = notarize.notarize(self.release, fresh_runner, env=self.env)
+        self.assertTrue(fresh_report['accepted'])
+        self.assertNotIn('resumedSubmission', fresh_report)
+        self.assertTrue(fresh_runner.ran('xcrun', 'notarytool', 'submit'))
+
 
 class PublishGateTests(TempCase):
     def setUp(self):
         super().setUp()
         self.fixture = Fixture(self.directory)
         self.release = self.fixture.release
+        original_delays = publish.GH_RETRY_DELAYS
+        publish.GH_RETRY_DELAYS = (0.0, 0.0, 0.0)
+        self.addCleanup(setattr, publish, 'GH_RETRY_DELAYS', original_delays)
 
     def refused(self, fragment: str):
         runner = self.fixture.runner(dry_run=False)
@@ -556,8 +748,71 @@ class PublishGateTests(TempCase):
             publish.publish(self.release, runner)
         self.assertFalse(runner.ran('gh', 'release', 'edit'))
 
+    def test_reusing_draft_skips_assets_whose_github_digest_matches_local_sha256(self):
+        digests = {p.name: sha256(p) for p in self.release.assets.iterdir()}
+        matching = sorted(digests)[:4]
+        stale_name, missing_name = sorted(digests)[4], sorted(digests)[5]
+        draft_assets = [{'name': name, 'digest': f'sha256:{digests[name]}'} for name in matching]
+        draft_assets.append({'name': stale_name, 'digest': 'sha256:' + '0' * 64})
+        runner = self.fixture.runner(dry_run=True, tag_exists=True, on_github={'isDraft': True, 'assets': draft_assets})
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            publish.publish(self.release, runner)
+        self.assertIn('Skipping draft assets already matching local SHA-256', printed.getvalue())
+        upload = next(m for m in runner.mutations if m[:3] == ['gh', 'release', 'upload'])
+        uploaded_names = sorted(Path(a).name for a in upload if a.startswith(str(self.release.assets)))
+        self.assertEqual(uploaded_names, sorted([stale_name, missing_name]))
+
+    def test_existing_release_ignores_stderr_warnings_and_retries_transient_502(self):
+        attempts = {'view': 0}
+        payload = json.dumps({'isDraft': True, 'assets': [{'name': 'latest.json', 'digest': 'sha256:' + 'a' * 64}]})
+
+        def flaky_view(argv):
+            attempts['view'] += 1
+            if attempts['view'] == 1:
+                return Result(1, 'HTTP 502: Bad Gateway')
+            return Result(0, payload + '\nA new release of gh is available', stdout=payload, stderr='A new release of gh is available')
+
+        runner = FakeRunner([(['gh', 'release', 'view'], flaky_view)])
+        existing = publish.existing_release(self.release, runner)
+        self.assertEqual(attempts['view'], 2)
+        self.assertTrue(existing['isDraft'])
+        self.assertEqual(existing['assetDigests']['latest.json'], 'sha256:' + 'a' * 64)
+
+    def test_download_retry_clears_partial_files_and_passes_clobber(self):
+        downloaded = self.release.record('downloaded')
+        attempts = {'download': 0}
+
+        def flaky_download(argv):
+            attempts['download'] += 1
+            self.assertIn('--clobber', argv)
+            if attempts['download'] == 1:
+                downloaded.mkdir(parents=True, exist_ok=True)
+                (downloaded / LATEST_DMG).write_bytes(b'partial-truncated')
+                return Result(1, 'HTTP 502: Bad Gateway')
+            self.assertFalse(downloaded.exists(), 'retry should clear partial downloaded dir before re-downloading')
+            shutil.copytree(self.release.assets, downloaded)
+            return Result(0, '')
+
+        runner = FakeRunner([
+            *self.fixture.runner().responses,
+            (['gh', 'release', 'download'], flaky_download),
+            (['node'], Result(0, json.dumps({'signatureVerified': True, 'sha256': 'x'}))),
+            (['gh', 'release', 'view'], Result(0, 'https://github.com/terminalx-ai/terminalx/releases/tag/v9.8.7')),
+            (['git', 'tag'], Result(0, '')), (['git', 'push'], Result(0, '')),
+            (['gh', 'release', 'create'], Result(0, '')), (['gh', 'release', 'edit'], Result(0, '')),
+        ])
+        result = publish.publish(self.release, runner)
+        self.assertEqual(attempts['download'], 2)
+        self.assertTrue(result['uploadVerification']['allAssetsMatchLocal'])
+
 
 class VerifyLiveTests(TempCase):
+    def setUp(self):
+        super().setUp()
+        original_delays = publish.LIVE_FEED_RETRY_DELAYS
+        publish.LIVE_FEED_RETRY_DELAYS = (0.0, 0.0, 0.0, 0.0)
+        self.addCleanup(setattr, publish, 'LIVE_FEED_RETRY_DELAYS', original_delays)
+
     def test_the_stable_link_must_serve_the_published_dmg(self):
         fixture = Fixture(self.directory)
         release = fixture.release
@@ -581,6 +836,49 @@ class VerifyLiveTests(TempCase):
             publish.verify_live(release, FakeRunner(responses))
         self.assertIn(f'the live {LATEST_DMG} differs', raised.exception.code)
 
+    def test_verify_live_retries_stale_cdn_manifest_and_uses_slow_link_curl_flags(self):
+        fixture = Fixture(self.directory)
+        release = fixture.release
+        served = {release.feed_url: release.assets / 'latest.json',
+                  release.archive_url: release.assets / 'TerminalX.app.tar.gz',
+                  release.archive_url + '.sig': release.assets / 'TerminalX.app.tar.gz.sig',
+                  config.STABLE_DOWNLOAD_URL: release.assets / LATEST_DMG}
+        feed_calls = {'count': 0}
+        range_rejected = {'done': False}
+
+        def curl(argv):
+            url = argv[argv.index('--output') - 1]
+            out = Path(argv[argv.index('--output') + 1])
+            if url == release.feed_url:
+                feed_calls['count'] += 1
+                if feed_calls['count'] == 1:
+                    return Result(22, 'The requested URL returned error: 404')
+                if feed_calls['count'] == 2:
+                    old = json.loads((release.assets / 'latest.json').read_text())
+                    old['version'] = '9.8.6'
+                    out.write_text(json.dumps(old))
+                    return Result(0, '')
+            if url == config.STABLE_DOWNLOAD_URL and '-C' in argv and not range_rejected['done']:
+                range_rejected['done'] = True
+                return Result(33, 'HTTP server does not seem to support byte ranges')
+            out.write_bytes(served[url].read_bytes())
+            return Result(0, '')
+
+        runner = FakeRunner([
+            (['curl'], curl),
+            (['node'], Result(0, json.dumps({'signatureVerified': True, 'sha256': 'x'}))),
+            (['xcrun', 'stapler', 'validate'], Result(0, 'The validate action worked!')),
+            (['spctl'], Result(0, 'accepted\nsource=Notarized Developer ID')),
+        ])
+        report = publish.verify_live(release, runner)
+        self.assertEqual(feed_calls['count'], 3)
+        self.assertTrue(range_rejected['done'])
+        self.assertEqual(report['version'], VERSION)
+        curl_calls = [c for c in runner.calls if c[0] == 'curl']
+        self.assertTrue(all('--max-time' not in c for c in curl_calls))
+        self.assertTrue(all('--speed-limit' in c and '--speed-time' in c and '--connect-timeout' in c for c in curl_calls))
+        self.assertTrue(any('-C' not in c and config.STABLE_DOWNLOAD_URL in c for c in curl_calls))
+
 
 GIT = ['git', '-c', 'user.name=Release Test', '-c', 'user.email=release-test@example.invalid', '-c', 'commit.gpgsign=false',
        '-c', 'core.hooksPath=/dev/null', '-c', 'init.defaultBranch=main']
@@ -589,17 +887,19 @@ GIT = ['git', '-c', 'user.name=Release Test', '-c', 'user.email=release-test@exa
 class GitRunner(FakeRunner):
     """Runs git for real, in a scratch repository; answers everything else from its responses."""
 
-    def execute(self, argv, *, cwd, env, log):
+    def execute(self, argv, *, cwd, env, log, timeout=None):
         if argv[0] == 'git':
-            self.calls.append(argv)
-            return Runner.execute(self, argv, cwd=cwd, env=env, log=log)
-        return super().execute(argv, cwd=cwd, env=env, log=log)
+            with self._lock:
+                self.calls.append(argv)
+            return Runner.execute(self, argv, cwd=cwd, env=env, log=log, timeout=timeout)
+        return super().execute(argv, cwd=cwd, env=env, log=log, timeout=timeout)
 
-    def execute_bytes(self, argv, *, cwd, input):
+    def execute_bytes(self, argv, *, cwd, input, timeout=None):
         if argv[0] != 'git':
             raise AssertionError(f'unexpected command: {argv}')
-        self.calls.append(argv)
-        return Runner.execute_bytes(self, argv, cwd=cwd, input=input)
+        with self._lock:
+            self.calls.append(argv)
+        return Runner.execute_bytes(self, argv, cwd=cwd, input=input, timeout=timeout)
 
 
 def zip_bytes(members: dict[str, bytes], encrypted: bool = False) -> bytes:
@@ -897,6 +1197,85 @@ class SourceTests(TempCase):
         context = source.prepare(release, runner)
         self.assertEqual((context['baseMainCommit'], context['sourceCommit']), (BASE, HEAD))
 
+    def test_check_steps_skip_duplicate_tsc_and_use_nextest_when_available(self):
+        release = config.Release(root=REPO_ROOT, version=VERSION, out=self.directory, target_dir=self.directory)
+        bin_dir = self.directory / 'bin'
+        bin_dir.mkdir()
+        fake_nextest = bin_dir / 'cargo-nextest'
+        fake_nextest.write_text('#!/bin/sh\nexit 0\n')
+        fake_nextest.chmod(0o755)
+
+        with_nextest = {name: (argv, cwd) for name, argv, cwd in source.check_steps(release, env={'PATH': str(bin_dir)})}
+        without_nextest = {name: (argv, cwd) for name, argv, cwd in source.check_steps(release, env={'PATH': ''})}
+        self.assertEqual(list(with_nextest), list(without_nextest))
+        self.assertEqual(with_nextest['frontend'][0], ['pnpm', 'exec', 'vite', 'build'])
+        self.assertEqual(with_nextest['rust-tests'][0], ['cargo', 'nextest', 'run', '--no-fail-fast', '--locked'])
+        self.assertEqual(without_nextest['rust-tests'][0], ['cargo', 't', '--locked', '--', '--test-threads=4'])
+        self.assertEqual(with_nextest['serve-tests'][1], REPO_ROOT / 'src-tauri')
+        self.assertEqual(without_nextest['serve-tests'][1], REPO_ROOT / 'src-tauri')
+        self.assertEqual(with_nextest['serve-tests'][0][:5], ['cargo', 'nextest', 'run', '--no-fail-fast', '--locked'])
+        self.assertIn('serve/Cargo.toml', with_nextest['serve-tests'][0])
+        self.assertIn('rust-doctests', with_nextest)
+
+    def test_check_runs_fast_steps_in_parallel_preserves_order_and_supports_resume(self):
+        fixture = Fixture(self.directory)
+        release = fixture.release
+        release.record('release-checks.json').unlink()
+        seen_envs: dict[str, dict[str, str]] = {}
+        active = {'fast': 0, 'max_fast': 0}
+        state_lock = threading.Lock()
+        fail_clippy = {'yes': True}
+
+        class CheckRunner(FakeRunner):
+            def execute(self, argv, *, cwd, env, log, timeout=None):
+                with self._lock:
+                    self.calls.append(argv)
+                if argv[0] == 'git':
+                    return super().execute(argv, cwd=cwd, env=env, log=log, timeout=timeout)
+                cmd_key = ' '.join(argv[:3])
+                with state_lock:
+                    seen_envs[cmd_key] = dict(env or {})
+                is_fast = argv[:3] in (['pnpm', 'exec', 'tsc'], ['pnpm', '--dir', 'mobile'], ['pnpm', 'exec', 'vitest'],
+                                       ['pnpm', 'exec', 'vite'], ['python3', '-m', 'unittest'])
+                if is_fast:
+                    with state_lock:
+                        active['fast'] += 1
+                        active['max_fast'] = max(active['max_fast'], active['fast'])
+                    time.sleep(0.02)
+                    with state_lock:
+                        active['fast'] -= 1
+                if argv[:2] == ['cargo', 'clippy'] and fail_clippy['yes']:
+                    if log is not None:
+                        log.write('clippy line 1\nclippy error line\n')
+                    return Result(1, '')
+                return Result(0, '')
+
+        env = {'PATH': ''}
+        first = CheckRunner(git_responses())
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ReleaseError, 'check clippy failed'):
+            source.check(release, first, env=env)
+        self.assertGreater(active['max_fast'], 1, 'independent fast checks should overlap in the bounded pool')
+        for recorded_env in seen_envs.values():
+            self.assertEqual(recorded_env.get('CARGO_PROFILE_DEV_DEBUG'), '0')
+            self.assertEqual(recorded_env.get('CARGO_PROFILE_TEST_DEBUG'), '0')
+        partial = json.loads(release.record('release-checks.json').read_text())
+        self.assertFalse(partial['passed'])
+        expected_names = [name for name, _, _ in source.check_steps(release, env=env)]
+        recorded_names = [step['name'] for step in partial['steps']]
+        self.assertEqual(recorded_names, [n for n in expected_names if n in recorded_names])
+
+        fail_clippy['yes'] = False
+        resumed = CheckRunner(git_responses())
+        with contextlib.redirect_stdout(io.StringIO()):
+            report = source.check(release, resumed, env=env, resume=True)
+        self.assertTrue(report['passed'])
+        self.assertEqual([step['name'] for step in report['steps']], expected_names)
+        # Already-passed steps (like install, tsc, vitest) were skipped on resume; clippy and later ran.
+        self.assertFalse(resumed.ran('pnpm', 'install'))
+        self.assertFalse(resumed.ran('pnpm', 'exec', 'tsc'))
+        self.assertTrue(resumed.ran('cargo', 'clippy'))
+        source.require_checks_passed(release, HEAD)
+
 
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run([*GIT, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
@@ -1064,6 +1443,8 @@ class PublishFromBranchTests(ReleaseBranchCase):
         self.assertIn('version = "9.8.7"', git(self.origin, 'show', f'{main}:src-tauri/Cargo.toml'))
         self.assertTrue(release.record('merge-back.json').is_file())
         self.assertFalse(release.record('merge-back').exists(), 'the scratch worktree is removed')
+        self.assertTrue(self.runner.ran('git', 'merge-tree', '--write-tree'))
+        self.assertFalse(self.runner.ran('git', 'worktree', 'add'), 'clean merge-back should not check out a worktree')
 
     def test_merge_back_keeps_later_main_entries_under_unreleased(self):
         def unreleased_entry():
@@ -1097,11 +1478,11 @@ class PublishFromBranchTests(ReleaseBranchCase):
         pushes = []
 
         class Racing(GitRunner):
-            def execute(inner, argv, *, cwd, env, log):
+            def execute(inner, argv, *, cwd, env, log, timeout=None):
                 if argv[:2] == ['git', 'push'] and not pushes:
                     pushes.append(argv)
                     self.merge_to_main('app.txt', 'raced\n', 'A PR merged during merge-back')
-                return GitRunner.execute(inner, argv, cwd=cwd, env=env, log=log)
+                return GitRunner.execute(inner, argv, cwd=cwd, env=env, log=log, timeout=timeout)
         with contextlib.redirect_stdout(io.StringIO()):
             report = publish.merge_back(release, Racing())
         self.assertEqual(report['method'], 'merge')
@@ -1117,12 +1498,421 @@ class PublishFromBranchTests(ReleaseBranchCase):
             publish.merge_back(release, GitRunner())
         self.assertIn('release-result.json is missing', raised.exception.code)
 
+    def test_merge_tree_into_main_passes_dash_s_when_commit_gpgsign_is_enabled(self):
+        worktree = self.cut_and_prepare_commit()
+        release = self.release_for(worktree)
+        tree_oid = '1' * 40
+        commit_oid = '2' * 40
+
+        signed_runner = FakeRunner([
+            (['git', 'merge-tree', '--write-tree'], Result(0, tree_oid)),
+            (['git', 'config', '--bool', '--get', 'commit.gpgsign'], Result(0, 'true')),
+            (['git', 'commit-tree'], Result(0, commit_oid)),
+        ])
+        merged = publish._merge_tree_into_main(release, signed_runner, 'release/9.8.7', HEAD, BASE)
+        self.assertEqual(merged['mergeCommit'], commit_oid)
+        commit_call = next(c for c in signed_runner.calls if c[:2] == ['git', 'commit-tree'])
+        self.assertIn('-S', commit_call)
+
+        unsigned_runner = FakeRunner([
+            (['git', 'merge-tree', '--write-tree'], Result(0, tree_oid)),
+            (['git', 'config', '--bool', '--get', 'commit.gpgsign'], Result(0, 'false')),
+            (['git', 'commit-tree'], Result(0, commit_oid)),
+        ])
+        publish._merge_tree_into_main(release, unsigned_runner, 'release/9.8.7', HEAD, BASE)
+        unsigned_call = next(c for c in unsigned_runner.calls if c[:2] == ['git', 'commit-tree'])
+        self.assertNotIn('-S', unsigned_call)
+
+
+class ProcTests(TempCase):
+    def test_runner_separates_stdout_and_stderr_and_enforces_timeouts(self):
+        runner = Runner()
+        script = 'import sys; sys.stdout.write(\'{"ok": true}\\n\'); sys.stderr.write("warning: noisy\\n")'
+        result = runner.run([sys.executable, '-c', script])
+        self.assertEqual(json.loads(result.stdout), {'ok': True})
+        self.assertEqual(result.stderr, 'warning: noisy')
+        self.assertIn('warning: noisy', result.output)
+
+        positional = Result(0, '{"a": 1}')
+        self.assertEqual(positional.stdout, '{"a": 1}')
+        stderr_only = Result(1, 'warn', stdout='', stderr='warn')
+        self.assertEqual(stderr_only.stdout, '')
+
+        timed = runner.run([sys.executable, '-c', 'import time; time.sleep(2)'], check=False, timeout=0.1)
+        self.assertEqual(timed.code, 124)
+        self.assertIn('timed out', timed.output)
+        with self.assertRaisesRegex(ReleaseError, 'exited 124'):
+            runner.run([sys.executable, '-c', 'import time; time.sleep(2)'], timeout=0.1)
+        with self.assertRaisesRegex(ReleaseError, 'exited 124'):
+            runner.capture([sys.executable, '-c', 'import time; time.sleep(2)'], timeout=0.1)
+
+    def test_tail_lines_reads_small_empty_and_large_files_from_eof(self):
+        empty = self.directory / 'empty.log'
+        empty.write_text('')
+        self.assertEqual(tail_lines(empty, 10), '')
+        self.assertEqual(tail_lines(empty, 0), '')
+
+        short = self.directory / 'short.log'
+        short.write_text('one\ntwo\nthree')
+        self.assertEqual(tail_lines(short, 2), 'two\nthree')
+
+        large = self.directory / 'large.log'
+        lines = [f'line-{i:05d} ' + 'x' * 60 for i in range(1500)]
+        large.write_text('\n'.join(lines) + '\n')
+        self.assertEqual(tail_lines(large, 40), '\n'.join(lines[-40:]))
+
+    def test_detach_dmg_retries_on_resource_busy_and_falls_back_to_force(self):
+        mount = self.directory / 'mnt'
+        attempts = {'n': 0}
+
+        def recovers(argv):
+            attempts['n'] += 1
+            if attempts['n'] < 3:
+                return Result(16, 'hdiutil: detach failed - Resource busy')
+            return Result(0, '')
+
+        runner = FakeRunner([(['hdiutil', 'detach'], recovers)])
+        detach_dmg(runner, mount, delays=(0.0, 0.0, 0.0))
+        self.assertEqual(attempts['n'], 3)
+        self.assertFalse(runner.ran('hdiutil', 'detach', '-force'))
+
+        def always_busy(argv):
+            if '-force' in argv:
+                return Result(0, '')
+            return Result(16, 'hdiutil: detach failed - Resource busy')
+
+        forced = FakeRunner([(['hdiutil', 'detach'], always_busy)])
+        detach_dmg(forced, mount, delays=(0.0, 0.0))
+        self.assertTrue(forced.ran('hdiutil', 'detach', '-force'))
+
+
+class VerifyTests(TempCase):
+    def test_verify_cleans_up_extracted_dir_uses_noverify_after_verify_and_retries_detach(self):
+        fixture = Fixture(self.directory)
+        release = fixture.release
+        plist = plistlib.dumps({'CFBundleShortVersionString': VERSION, 'CFBundleIdentifier': config.BUNDLE_IDENTIFIER})
+        app_files = {
+            'TerminalX.app/Contents/Info.plist': plist,
+            'TerminalX.app/Contents/MacOS/terminalx': b'launcher',
+            'TerminalX.app/Contents/MacOS/raccoon': b'main-bin',
+            'TerminalX.app/Contents/MacOS/agent-browser': b'browser',
+            'TerminalX.app/Contents/Resources/local-runtime/terminalx-serve': b'serve',
+            'TerminalX.app/Contents/Resources/TerminalX Computer Use Helper.app/Contents/Info.plist': b'<plist/>',
+        }
+        make_archive(release.built_archive, app_files)
+        original_delays = proc.DETACH_RETRY_DELAYS
+        proc.DETACH_RETRY_DELAYS = (0.0, 0.0)
+        self.addCleanup(setattr, proc, 'DETACH_RETRY_DELAYS', original_delays)
+
+        detach_attempts = {'n': 0}
+        sig_payload = json.dumps({'signatureVerified': True, 'sha256': sha256(release.built_archive)})
+
+        def fake_attach(argv):
+            mount = Path(argv[argv.index('-mountpoint') + 1])
+            for rel, data in app_files.items():
+                target = mount / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            return Result(0, '')
+
+        def fake_detach(argv):
+            detach_attempts['n'] += 1
+            if detach_attempts['n'] == 1:
+                return Result(16, 'hdiutil: detach failed - Resource busy')
+            return Result(0, '')
+
+        entitlements = plistlib.dumps({'com.apple.security.device.audio-input': True}).decode()
+        runner = FakeRunner([
+            *git_responses(),
+            (['file'], Result(0, 'Mach-O 64-bit executable arm64')),
+            (['python3', 'scripts/verify_packaged_icons.py'], Result(0, '{"ok": true}\nstderr note', stdout='{"ok": true}', stderr='stderr note')),
+            (['codesign', '--verify'], Result(0, '')),
+            (['codesign', '-dv'], Result(0, f'Authority={IDENTITY}\nTeamIdentifier=ABCDE12345')),
+            (['codesign', '-d', '--entitlements'], Result(0, entitlements)),
+            (['xcrun', 'stapler', 'validate'], Result(0, 'The validate action worked!')),
+            (['spctl'], Result(0, 'accepted\nsource=Notarized Developer ID')),
+            (['node'], Result(0, sig_payload + '\nnode warning', stdout=sig_payload, stderr='node warning')),
+            (['hdiutil', 'verify'], Result(0, 'verified')),
+            (['hdiutil', 'attach'], fake_attach),
+            (['hdiutil', 'detach'], fake_detach),
+            ([str(release.root)], Result(0, '')),
+        ])
+
+        # Match version and self-test calls against the extracted temp directory paths.
+        def fallback_exec(argv, *, cwd, env, log, timeout=None):
+            if argv[-1] == '--version':
+                return Result(0, f'{VERSION} 0.27.0')
+            if '--self-test' in argv:
+                return Result(0, '{"pty":"ok"}')
+            return FakeRunner.execute(runner, argv, cwd=cwd, env=env, log=log, timeout=timeout)
+
+        runner.execute = fallback_exec  # type: ignore[method-assign]
+        checks = verify.verify(release, runner)
+        self.assertTrue(checks['passed'])
+        self.assertEqual(checks['matchingPackagedMembers'], len(app_files))
+        self.assertFalse(release.record('extracted').exists(), 'verify must not leave an extracted copy behind')
+        self.assertEqual(detach_attempts['n'], 2)
+
+        hdiutil_ops = [c[:2] for c in runner.calls if c[0] == 'hdiutil']
+        self.assertEqual(hdiutil_ops[0], ['hdiutil', 'verify'])
+        self.assertEqual(hdiutil_ops[1], ['hdiutil', 'attach'])
+        attach_call = next(c for c in runner.calls if c[:2] == ['hdiutil', 'attach'])
+        self.assertIn('-noverify', attach_call)
+
+    def test_extract_archive_blocks_hardlink_to_symlink_leaf_overwrite_and_symlink_loops(self):
+        def write_tar(path: Path, entries: list[tuple[str, str, bytes | str]]) -> None:
+            with tarfile.open(path, 'w:gz') as tar:
+                for kind, name, payload in entries:
+                    info = tarfile.TarInfo(name)
+                    if kind == 'reg':
+                        assert isinstance(payload, bytes)
+                        info.type = tarfile.REGTYPE
+                        info.size = len(payload)
+                        info.mode = 0o755
+                        tar.addfile(info, io.BytesIO(payload))
+                    elif kind == 'dir':
+                        info.type = tarfile.DIRTYPE
+                        info.mode = 0o755
+                        tar.addfile(info)
+                    elif kind == 'sym':
+                        assert isinstance(payload, str)
+                        info.type = tarfile.SYMTYPE
+                        info.linkname = payload
+                        tar.addfile(info)
+                    elif kind == 'lnk':
+                        assert isinstance(payload, str)
+                        info.type = tarfile.LNKTYPE
+                        info.linkname = payload
+                        tar.addfile(info)
+
+        # 1. Hardlink to an inside symlink must be refused (prevents symlink escape via hardlink).
+        hl_sym = self.directory / 'hl-sym.tar.gz'
+        write_tar(hl_sym, [
+            ('reg', 'inside.txt', b'ok'),
+            ('sym', 'a/s', '../inside.txt'),
+            ('lnk', 'escape', 'a/s'),
+        ])
+        with self.assertRaisesRegex(ReleaseError, 'hardlink to non-regular target'):
+            verify.extract_archive(hl_sym, self.directory / 'out-hl-sym')
+
+        # 2. Hardlink to an escaping symlink is refused at the symlink member itself.
+        hl_esc = self.directory / 'hl-esc.tar.gz'
+        write_tar(hl_esc, [
+            ('sym', 'a/s', '../../outside'),
+            ('lnk', 'escape', 'a/s'),
+        ])
+        with self.assertRaisesRegex(ReleaseError, 'escaping extraction directory'):
+            verify.extract_archive(hl_esc, self.directory / 'out-hl-esc')
+
+        # 3. Extracting a regular file over an existing leaf symlink must unlink the symlink,
+        # never overwrite the symlink's target.
+        overwrite = self.directory / 'leaf-sym.tar.gz'
+        write_tar(overwrite, [
+            ('reg', 'b', b'original-b'),
+            ('sym', 'a', 'b'),
+            ('reg', 'a', b'new-a'),
+        ])
+        out_overwrite = self.directory / 'out-overwrite'
+        out_overwrite.mkdir()
+        verify.extract_archive(overwrite, out_overwrite)
+        self.assertFalse((out_overwrite / 'a').is_symlink())
+        self.assertEqual((out_overwrite / 'a').read_bytes(), b'new-a')
+        self.assertEqual((out_overwrite / 'b').read_bytes(), b'original-b')
+
+        # 4. Symlink loops must raise ReleaseError, never an unhandled RuntimeError.
+        loop_tar = self.directory / 'loop.tar.gz'
+        write_tar(loop_tar, [
+            ('sym', 'a', 'b'),
+            ('sym', 'b', 'a'),
+            ('reg', 'a/x', b'boom'),
+        ])
+        with self.assertRaises(ReleaseError):
+            verify.extract_archive(loop_tar, self.directory / 'out-loop')
+
+        # 5. Valid in-tree relative symlinks and regular-file hardlinks extract cleanly.
+        valid_tar = self.directory / 'valid.tar.gz'
+        write_tar(valid_tar, [
+            ('dir', 'TerminalX.app/Contents', ''),
+            ('reg', 'TerminalX.app/Contents/file.bin', b'payload'),
+            ('sym', 'TerminalX.app/Contents/link.bin', 'file.bin'),
+            ('lnk', 'TerminalX.app/Contents/hard.bin', 'TerminalX.app/Contents/file.bin'),
+        ])
+        out_valid = self.directory / 'out-valid'
+        out_valid.mkdir()
+        verify.extract_archive(valid_tar, out_valid)
+        self.assertEqual((out_valid / 'TerminalX.app/Contents/hard.bin').read_bytes(), b'payload')
+        self.assertTrue((out_valid / 'TerminalX.app/Contents/link.bin').is_symlink())
+
+    def test_verify_never_executes_extracted_binaries_before_cryptographic_checks_pass(self):
+        plist = plistlib.dumps({'CFBundleShortVersionString': VERSION, 'CFBundleIdentifier': config.BUNDLE_IDENTIFIER})
+        app_files = {
+            'TerminalX.app/Contents/Info.plist': plist,
+            'TerminalX.app/Contents/MacOS/terminalx': b'launcher',
+            'TerminalX.app/Contents/MacOS/raccoon': b'main-bin',
+            'TerminalX.app/Contents/MacOS/agent-browser': b'browser',
+            'TerminalX.app/Contents/Resources/local-runtime/terminalx-serve': b'serve',
+            'TerminalX.app/Contents/Resources/TerminalX Computer Use Helper.app/Contents/Info.plist': b'<plist/>',
+        }
+        for failure_label, failing_response in [
+            ('codesign', (['codesign', '--verify'], Result(1, 'code object is not signed at all'))),
+            ('updater_signature', (['node'], Result(1, 'Artifact signature is invalid'))),
+        ]:
+            with self.subTest(failure=failure_label):
+                fixture = Fixture(self.directory / failure_label)
+                release = fixture.release
+                make_archive(release.built_archive, app_files)
+                executed_extracted: list[list[str]] = []
+                entitlements = plistlib.dumps({'com.apple.security.device.audio-input': True}).decode()
+                sig_payload = json.dumps({'signatureVerified': True, 'sha256': sha256(release.built_archive)})
+                runner = FakeRunner([
+                    *git_responses(),
+                    failing_response,
+                    (['file'], Result(0, 'Mach-O 64-bit executable arm64')),
+                    (['python3', 'scripts/verify_packaged_icons.py'], Result(0, '{"ok": true}')),
+                    (['codesign', '--verify'], Result(0, '')),
+                    (['codesign', '-dv'], Result(0, f'Authority={IDENTITY}\nTeamIdentifier=ABCDE12345')),
+                    (['codesign', '-d', '--entitlements'], Result(0, entitlements)),
+                    (['xcrun', 'stapler', 'validate'], Result(0, 'The validate action worked!')),
+                    (['spctl'], Result(0, 'accepted\nsource=Notarized Developer ID')),
+                    (['node'], Result(0, sig_payload)),
+                    (['hdiutil', 'verify'], Result(0, 'verified')),
+                ])
+
+                def intercept(argv, *, cwd, env, log, timeout=None):
+                    if argv and ('TerminalX.app' in str(argv[0]) or '--self-test' in argv):
+                        executed_extracted.append(argv)
+                        return Result(0, f'{VERSION} {{"pty":"ok"}}')
+                    return FakeRunner.execute(runner, argv, cwd=cwd, env=env, log=log, timeout=timeout)
+
+                runner.execute = intercept  # type: ignore[method-assign]
+                with self.assertRaises(ReleaseError):
+                    verify.verify(release, runner)
+                self.assertEqual(executed_extracted, [], f'extracted binaries must not run when {failure_label} fails')
+
+
+class VerifyUpdaterScriptTests(TempCase):
+    def test_verify_updater_verifies_ed_and_pure_signatures_with_zero_node_modules_and_rejects_tampering(self):
+        script = REPO_ROOT / 'scripts/release/verify-updater.mjs'
+        (self.directory / 'src-tauri').mkdir()
+        artifact = self.directory / 'TerminalX.app.tar.gz'
+        # Exceed verify-updater.mjs's 1 MiB CHUNK_BYTES across multiple reads so both
+        # streaming ('ED') and multi-chunk buffer copying ('Ed') are exercised.
+        payload = os.urandom((2 << 20) + 137) + b'terminalx-updater-payload'
+        artifact.write_bytes(payload)
+
+        # Ensure the real committed updater public key in tauri.conf.json decodes into a valid Ed25519 SPKI key.
+        check_real_key = (
+            "import { readFileSync } from 'node:fs';"
+            "import { createPublicKey } from 'node:crypto';"
+            "const cfg = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'));"
+            "const lines = Buffer.from(cfg.plugins.updater.pubkey, 'base64').toString('utf8').trim().split('\\n');"
+            "const pub = Buffer.from(lines[1], 'base64');"
+            "const key = createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), pub.subarray(10)]), format: 'der', type: 'spki' });"
+            "if (key.asymmetricKeyType !== 'ed25519') throw new Error('bad key type');"
+        )
+        subprocess.run(['node', '--input-type=module', '-e', check_real_key], cwd=REPO_ROOT, check=True)
+
+        for alg in ('ED', 'Ed'):
+            with self.subTest(algorithm=alg):
+                signer = (
+                    "import { generateKeyPairSync, createHash, sign } from 'node:crypto';"
+                    "import { readFileSync, writeFileSync } from 'node:fs';"
+                    "const [artifact, alg] = [process.argv[1], process.argv[2]];"
+                    "const { publicKey, privateKey } = generateKeyPairSync('ed25519');"
+                    "const spki = publicKey.export({ format: 'der', type: 'spki' });"
+                    "const rawPub = spki.subarray(spki.length - 32);"
+                    "const keyId = Buffer.from('0102030405060708', 'hex');"
+                    "const pubBin = Buffer.concat([Buffer.from('RW'), keyId, rawPub]);"
+                    "const pubText = `untrusted comment: test pubkey\\n${pubBin.toString('base64')}\\n`;"
+                    "writeFileSync('src-tauri/tauri.conf.json', JSON.stringify({ plugins: { updater: { pubkey: Buffer.from(pubText).toString('base64') } } }));"
+                    "const data = readFileSync(artifact);"
+                    "const msg = alg === 'ED' ? createHash('blake2b512').update(data).digest() : data;"
+                    "const rawSig = sign(null, msg, privateKey);"
+                    "const sigBin = Buffer.concat([Buffer.from(alg), keyId, rawSig]);"
+                    "const comment = 'timestamp:1700000000\\tfile:TerminalX.app.tar.gz';"
+                    "const gsig = sign(null, Buffer.concat([rawSig, Buffer.from(comment)]), privateKey);"
+                    "const sigText = `untrusted comment: sig\\n${sigBin.toString('base64')}\\ntrusted comment: ${comment}\\n${gsig.toString('base64')}\\n`;"
+                    "writeFileSync(`${artifact}.sig`, Buffer.from(sigText).toString('base64'));"
+                )
+                subprocess.run(['node', '--input-type=module', '-e', signer, str(artifact), alg], cwd=self.directory, check=True)
+                # Run verify-updater.mjs directly from self.directory (which has ZERO node_modules).
+                ok = subprocess.run(['node', str(script), str(artifact)], cwd=self.directory, capture_output=True, text=True, check=True)
+                parsed = json.loads(ok.stdout)
+                self.assertTrue(parsed['signatureVerified'])
+                self.assertTrue(parsed['trustedCommentVerified'])
+                self.assertEqual(parsed['algorithm'], alg)
+                self.assertEqual(parsed['sha256'], sha256(artifact))
+
+                # Flip one byte in the artifact: verification must fail.
+                tampered = bytearray(payload)
+                tampered[-1] ^= 0xFF
+                artifact.write_bytes(bytes(tampered))
+                bad = subprocess.run(['node', str(script), str(artifact)], cwd=self.directory, capture_output=True, text=True)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn('Artifact signature is invalid', bad.stderr)
+                artifact.write_bytes(payload)
+
+                # Tamper with the trusted comment: global signature verification must fail.
+                import base64
+                sig_path = Path(f'{artifact}.sig')
+                orig_sig = sig_path.read_text()
+                tampered_sig = base64.b64decode(orig_sig).decode('utf8').replace('timestamp:1700000000', 'timestamp:1700000001')
+                sig_path.write_text(base64.b64encode(tampered_sig.encode('utf8')).decode('ascii'))
+                bad_comment = subprocess.run(['node', str(script), str(artifact)], cwd=self.directory, capture_output=True, text=True)
+                self.assertNotEqual(bad_comment.returncode, 0)
+                self.assertIn('Trusted comment signature is invalid', bad_comment.stderr)
+                sig_path.write_text(orig_sig)
+
 
 class CommandLineTests(unittest.TestCase):
     def test_dry_run_is_only_for_publish(self):
         with contextlib.redirect_stderr(io.StringIO()) as printed:
             self.assertEqual(cli.main(['build', '--dry-run']), 1)
         self.assertIn('--dry-run applies to the publish step only', printed.getvalue())
+
+    def test_resume_is_only_for_check_or_all(self):
+        with contextlib.redirect_stderr(io.StringIO()) as printed:
+            self.assertEqual(cli.main(['build', '--resume']), 1)
+        self.assertIn('--resume applies to the check or all step only', printed.getvalue())
+
+    def test_skip_tests_and_skip_checks_are_mutually_exclusive(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exited:
+                cli.main(['check', '--skip-tests', '--skip-checks'])
+        self.assertEqual(exited.exception.code, 2)
+
+    def test_skip_tests_runs_only_non_test_checks_and_gates_mandatory_steps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release = config.Release(root=root, version='9.8.7', out=root / 'out', target_dir=root / 'target')
+            release.out.mkdir(parents=True)
+            commit = 'a' * 40
+            write_json(release.record('release-context.json'), {
+                'version': '9.8.7', 'branch': 'release/9.8.7', 'baseMainCommit': 'b' * 40, 'sourceCommit': commit,
+            })
+            runner = FakeRunner([
+                (['git', 'branch', '--show-current'], Result(0, 'release/9.8.7')),
+                (['git', 'status', '--porcelain'], Result(0, '')),
+                (['git', 'rev-parse', 'HEAD'], Result(0, commit)),
+                ([], Result(0, 'ok')),
+            ])
+            report = source.check(release, runner, env={'PATH': ''}, skip_tests=True)
+            self.assertTrue(report['passed'])
+            ran_names = [step['name'] for step in report['steps']]
+            self.assertEqual(ran_names, ['install', 'tsc', 'mobile-tsc', 'frontend', 'clippy'])
+            self.assertIn('rust-doctests', report['skippedTests'])
+            self.assertEqual(set(report['skippedTests']), source.TEST_STEPS)
+            # Without skip_tests=True, skipped test steps must still fail the gate.
+            with self.assertRaises(ReleaseError):
+                source.require_checks_passed(release, commit, skip_tests=False)
+            # With skip_tests=True, non-test checks passing satisfies the gate.
+            source.require_checks_passed(release, commit, skip_tests=True)
+            # Forging a non-test step into skippedTests must still be rejected.
+            forged = dict(report, steps=[s for s in report['steps'] if s['name'] != 'clippy'],
+                          skippedTests=[*report['skippedTests'], 'clippy'])
+            write_json(release.record('release-checks.json'), forged)
+            with self.assertRaisesRegex(ReleaseError, 'clippy'):
+                source.require_checks_passed(release, commit, skip_tests=True)
 
     def test_the_committed_tooling_names_no_home_directory(self):
         home = str(Path.home())

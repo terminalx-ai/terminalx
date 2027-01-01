@@ -4,14 +4,15 @@
 // the `agent-browser` sidecar. Run before `tauri dev` and `tauri build`; the
 // copies are git-ignored. `cargo test` and `clippy` do not need it: build.rs
 // writes a stand-in when nothing is there.
-import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(root, "src-tauri", "binaries");
+const HASH_CHUNK_BYTES = 1024 * 1024;
 
 // npm binary name → Rust target triple Tauri expects in the file name.
 export const PLATFORMS = {
@@ -22,14 +23,71 @@ export const PLATFORMS = {
   "win32-x64": "x86_64-pc-windows-msvc",
 };
 
-export function sha256File(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+export function sha256File(filePath) {
+  const hash = createHash("sha256");
+  const fd = openSync(filePath, "r");
+  const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
 }
 
-export function isTargetFresh(source, target) {
+export function agentBrowserStampPath(outDir, triple, ext = "") {
+  return join(outDir, `.agent-browser-${triple}${ext}.stamp.json`);
+}
+
+function writeStamp(stampPath, sourceStat, targetStat, digest) {
+  if (!stampPath) return;
+  const payload = {
+    sourceSize: sourceStat.size,
+    sourceMtimeMs: sourceStat.mtimeMs,
+    targetSize: targetStat.size,
+    targetMtimeMs: targetStat.mtimeMs,
+    sha256: digest,
+  };
+  const staging = `${stampPath}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(staging, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    renameSync(staging, stampPath);
+  } finally {
+    rmSync(staging, { force: true });
+  }
+}
+
+export function isTargetFresh(source, target, stampPath) {
   if (!existsSync(target)) return false;
-  if (statSync(target).size !== statSync(source).size) return false;
-  return sha256File(target) === sha256File(source);
+  const targetStat = statSync(target);
+  const sourceStat = statSync(source);
+  if (!target.endsWith(".exe") && process.platform !== "win32" && (targetStat.mode & 0o111) === 0) return false;
+  if (targetStat.size !== sourceStat.size) return false;
+  // Fast path: match the sidecar stamp against current source and target
+  // metadata so unchanged runs skip hashing 10-30 MB without ever backdating
+  // target's mtime (which would defeat Cargo's rerun-if-changed check).
+  if (stampPath && existsSync(stampPath)) {
+    try {
+      const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
+      if (
+        stamp.sourceSize === sourceStat.size &&
+        Math.abs(stamp.sourceMtimeMs - sourceStat.mtimeMs) < 0.01 &&
+        stamp.targetSize === targetStat.size &&
+        Math.abs(stamp.targetMtimeMs - targetStat.mtimeMs) < 0.01
+      ) {
+        return true;
+      }
+    } catch {
+      // Fall through to content hash check on a corrupt stamp.
+    }
+  }
+  const sourceDigest = sha256File(source);
+  if (sha256File(target) !== sourceDigest) return false;
+  writeStamp(stampPath, sourceStat, targetStat, sourceDigest);
+  return true;
 }
 
 function hostKey() {
@@ -47,14 +105,19 @@ export function syncAgentBrowser({ wanted, binDir, outDir = out, version = "unkn
     const ext = key.startsWith("win32") ? ".exe" : "";
     const source = join(binDir, `agent-browser-${key}${ext}`);
     const target = join(outDir, `agent-browser-${triple}${ext}`);
+    const stampPath = agentBrowserStampPath(outDir, triple, ext);
     if (!existsSync(source)) throw new Error(`${source} is missing; run pnpm install`);
-    const fresh = isTargetFresh(source, target);
+    const fresh = isTargetFresh(source, target, stampPath);
     if (!fresh) {
       const tmp = `${target}.tmp.${process.pid}`;
       try {
+        const sourceStat = statSync(source);
         copyFileSync(source, tmp);
         if (!ext) chmodSync(tmp, 0o755);
+        // Keep the fresh write mtime on target so Cargo's rerun-if-changed
+        // detects upgrades and replacement of build.rs's shell stand-in.
         renameSync(tmp, target);
+        writeStamp(stampPath, sourceStat, statSync(target), sha256File(target));
       } catch (err) {
         try { unlinkSync(tmp); } catch {}
         throw err;

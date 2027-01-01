@@ -1593,11 +1593,21 @@ pub struct MergedCleanupSettings {
     /// workspace, if later) and the removal.
     #[serde(deserialize_with = "grace_minutes")]
     pub grace_minutes: u32,
+    /// Also remove clean, inactive managed worktrees with no pull request
+    /// whose HEAD is already an ancestor of the remote default branch.
+    pub clean_stale_no_pr: bool,
+    /// Hours an unarchived no-PR zero-diff worktree must sit idle before
+    /// automatic removal.
+    #[serde(deserialize_with = "stale_grace_hours")]
+    pub stale_grace_hours: u32,
 }
 
 /// The grace periods the settings control offers.
 pub const GRACE_MINUTES: [u32; 4] = [5, 10, 30, 60];
 const DEFAULT_GRACE_MINUTES: u32 = 10;
+/// The idle windows offered for no-PR zero-diff worktrees, in hours.
+pub const STALE_GRACE_HOURS: [u32; 5] = [1, 6, 24, 72, 168];
+const DEFAULT_STALE_GRACE_HOURS: u32 = 24;
 
 /// A hand-edited or damaged value falls back to the default rather than
 /// removing a workspace sooner than anyone chose.
@@ -1606,9 +1616,21 @@ fn grace_minutes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::resu
     Ok(minutes.filter(|value| GRACE_MINUTES.contains(value)).unwrap_or(DEFAULT_GRACE_MINUTES))
 }
 
+fn stale_grace_hours<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u32, D::Error> {
+    let hours = serde_json::Value::deserialize(deserializer)?.as_u64().and_then(|value| u32::try_from(value).ok());
+    Ok(hours.filter(|value| STALE_GRACE_HOURS.contains(value)).unwrap_or(DEFAULT_STALE_GRACE_HOURS))
+}
+
 impl Default for MergedCleanupSettings {
     fn default() -> Self {
-        Self { enabled: false, projects: Default::default(), delete_conversations: false, grace_minutes: DEFAULT_GRACE_MINUTES }
+        Self {
+            enabled: false,
+            projects: Default::default(),
+            delete_conversations: false,
+            grace_minutes: DEFAULT_GRACE_MINUTES,
+            clean_stale_no_pr: true,
+            stale_grace_hours: DEFAULT_STALE_GRACE_HOURS,
+        }
     }
 }
 
@@ -2215,6 +2237,8 @@ mod tests {
         assert_eq!(older.merged_cleanup, MergedCleanupSettings::default());
         assert!(!older.merged_cleanup.enabled && !older.merged_cleanup.delete_conversations);
         assert_eq!(older.merged_cleanup.grace_minutes, 10);
+        assert!(older.merged_cleanup.clean_stale_no_pr);
+        assert_eq!(older.merged_cleanup.stale_grace_hours, 24);
         assert!(!older.merged_cleanup.enabled_for("/repos/app"));
 
         let chosen: Settings = serde_json::from_str(r#"{"mergedCleanup":{"enabled":true,"projects":{"/repos/kept":false},"graceMinutes":30}}"#).unwrap();

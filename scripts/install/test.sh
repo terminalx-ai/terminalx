@@ -117,7 +117,35 @@ PY
 
 # --- Serve them on a free local port ----------------------------------------
 
-python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$WORK/srv" >"$WORK/server.log" 2>&1 &
+# Use a tiny SimpleHTTPRequestHandler subclass so tests can attach sidecar
+# `<file>.headers` response headers (such as GitHub's Link pagination header).
+python3 -I -u - "$WORK/srv" >"$WORK/server.log" 2>&1 <<'PY' &
+from functools import partial
+import http.server
+import os
+import sys
+
+directory = sys.argv[1]
+
+
+class HeaderHandler(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        local = self.translate_path(self.path)
+        sidecar = local + ".headers"
+        if os.path.isfile(sidecar):
+            with open(sidecar, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if ":" in line:
+                        key, value = line.split(":", 1)
+                        self.send_header(key.strip(), value.strip())
+        super().end_headers()
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), partial(HeaderHandler, directory=directory))
+print(f"Serving HTTP on 127.0.0.1 port {server.server_port} ...", flush=True)
+server.serve_forever()
+PY
 SERVER_PID=$!
 PORT=
 tries=0
@@ -447,6 +475,135 @@ if [ -z "$(find "$TX/versions" -name '.install.*' -print)" ]; then
 else
   find "$TX/versions" >"$WORK/leftovers-2.log"
   bad "leaves no staging folder behind when a version is replaced" "$WORK/leftovers-2.log"
+fi
+
+# 8. Pagination follows GitHub's Link rel="next" header when page 1 holds no signed runtime.
+python3 -I - "$WORK/srv" "$PORT" "$B" <<'PY'
+import json, os, sys
+srv, port, signed_tag = sys.argv[1], sys.argv[2], sys.argv[3]
+# Page 1: 100 desktop/unsigned releases (the 100-release cliff).
+page1 = [
+    {
+        "tag_name": f"v0.2.{i}",
+        "prerelease": False,
+        "draft": False,
+        "assets": [
+            {"name": f"TerminalX_{i}.dmg", "browser_download_url": f"http://127.0.0.1:{port}/download/v0.2.{i}/TerminalX_{i}.dmg"}
+        ],
+    }
+    for i in range(100)
+]
+with open(os.path.join(srv, "page1.json"), "w") as f:
+    json.dump(page1, f)
+with open(os.path.join(srv, "page1.json.headers"), "w") as f:
+    f.write(
+        f'Link: <http://127.0.0.1:{port}/page2.json>; rel="next", '
+        f'<http://127.0.0.1:{port}/page2.json>; rel="last"\n'
+    )
+names = sorted(os.listdir(os.path.join(srv, "download", signed_tag)))
+page2 = [
+    {
+        "tag_name": signed_tag,
+        "prerelease": True,
+        "draft": False,
+        "assets": [
+            {"name": name, "browser_download_url": f"http://127.0.0.1:{port}/download/{signed_tag}/{name}"}
+            for name in names
+        ],
+    }
+]
+with open(os.path.join(srv, "page2.json"), "w") as f:
+    json.dump(page2, f)
+PY
+if run_install paginated.log page1.json \
+  && [ "$(current_target)" = versions/0.2.0 ] \
+  && grep -q "$B" "$WORK/paginated.log"; then
+  pass "follows Link rel=next pagination past 100 non-runtime releases"
+else
+  bad "follows Link rel=next pagination past 100 non-runtime releases" "$WORK/paginated.log"
+fi
+
+# 9. Single-pass signed_tags handles 200+ releases and picks the newest signed runtime tag.
+python3 -I - "$WORK/srv/many-releases.json" "$PORT" <<'PY'
+import json, sys
+out, port = sys.argv[1], sys.argv[2]
+releases = []
+for i in range(210):
+    ts = f"202611{i // 24 + 1:02d}{i % 24:02d}0000"
+    tag = f"runtime-v0.2.{i}-{ts}-{i:07x}"
+    assets = [
+        {"name": "terminalx-serve-linux-x64", "browser_download_url": f"http://127.0.0.1:{port}/download/{tag}/terminalx-serve-linux-x64"},
+        {"name": "SHA256SUMS", "browser_download_url": f"http://127.0.0.1:{port}/download/{tag}/SHA256SUMS"},
+    ]
+    if i % 2 == 0:
+        assets.append({"name": "SHA256SUMS.sig", "browser_download_url": f"http://127.0.0.1:{port}/download/{tag}/SHA256SUMS.sig"})
+    releases.append({"tag_name": tag, "prerelease": True, "draft": False, "assets": assets})
+with open(out, "w") as f:
+    json.dump(releases, f)
+PY
+sed '/^main "\$@"$/d' "$INSTALL" >"$WORK/install-funcs.sh"
+newest_many=$(sh -c '. "$1"; signed_tags terminalx-serve-linux-x64 "$2" | head -n 1' _ "$WORK/install-funcs.sh" "$WORK/srv/many-releases.json")
+if [ "$newest_many" = "runtime-v0.2.208-20261109160000-00000d0" ]; then
+  pass "signed_tags picks the newest signed release across 210 releases in a single pass"
+else
+  printf 'got: %s\n' "$newest_many" >"$WORK/many.log"
+  bad "signed_tags picks the newest signed release across 210 releases in a single pass" "$WORK/many.log"
+fi
+
+# 10. Idempotent re-run skips downloading the binary when already verified; --force overrides.
+mv "$WORK/srv/download/$B/terminalx-serve-linux-x64" "$WORK/b-bin.saved"
+if run_install idempotent.log page2.json \
+  && grep -q 'already installed (skipped download)' "$WORK/idempotent.log" \
+  && [ "$(current_target)" = versions/0.2.0 ]; then
+  pass "re-running the installer skips downloading an already-verified binary"
+else
+  bad "re-running the installer skips downloading an already-verified binary" "$WORK/idempotent.log"
+fi
+if env HOME="$HOME_DIR" PATH="$WORK/bin:$PATH" TMPDIR="$WORK" \
+  TERMINALX_INSTALL_API_URL="http://127.0.0.1:$PORT/page2.json" \
+  TERMINALX_INSTALL_BASE_URL="http://127.0.0.1:$PORT/download" \
+  TERMINALX_INSTALL_ALLOWED_SIGNERS="$WORK/allowed_signers" \
+  sh "$INSTALL" --force >"$WORK/force.log" 2>&1; then
+  bad "--force re-downloads the binary even when already installed" "$WORK/force.log"
+elif grep -q 'cannot download terminalx-serve-linux-x64' "$WORK/force.log"; then
+  pass "--force re-downloads the binary even when already installed"
+else
+  bad "--force re-downloads the binary even when already installed" "$WORK/force.log"
+fi
+mv "$WORK/b-bin.saved" "$WORK/srv/download/$B/terminalx-serve-linux-x64"
+
+# 11. fetch_asset retries mid-transfer drops with Range resume and falls back on exit 33.
+mkdir -p "$WORK/retrybin"
+cat >"$WORK/retrybin/curl" <<'CURL'
+#!/bin/sh
+out=
+resume=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift 2 ;;
+    -C) resume=1; shift 2 ;;
+    *) shift ;;
+  esac
+done
+count=0
+[ -f "$FAKE_CURL_STATE" ] && count=$(cat "$FAKE_CURL_STATE")
+count=$((count + 1))
+printf '%s\n' "$count" >"$FAKE_CURL_STATE"
+case "$count" in
+  1) printf 'partial' >"$out"; exit 18 ;;
+  2) [ "$resume" -eq 1 ] && exit 33 || exit 99 ;;
+  3) [ "$resume" -eq 0 ] && { printf 'complete-binary' >"$out"; exit 0; } || exit 98 ;;
+  *) exit 97 ;;
+esac
+CURL
+chmod 755 "$WORK/retrybin/curl"
+if FAKE_CURL_STATE="$WORK/curl-state" PATH="$WORK/retrybin:$PATH" \
+  sh -c '. "$1"; CURL_PROTO=""; CURL_RETRY_CONNREFUSED=""; fetch_asset "http://example.invalid/bin" "$2"' \
+  _ "$WORK/install-funcs.sh" "$WORK/resumed.bin" >"$WORK/retry.log" 2>&1 \
+  && [ "$(cat "$WORK/resumed.bin")" = "complete-binary" ]; then
+  pass "fetch_asset retries dropped transfers and falls back cleanly when Range is unsupported"
+else
+  bad "fetch_asset retries dropped transfers and falls back cleanly when Range is unsupported" "$WORK/retry.log"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"

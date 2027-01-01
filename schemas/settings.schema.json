@@ -685,6 +685,10 @@
     "mergedCleanup": {
       "additionalProperties": false,
       "properties": {
+        "cleanStaleNoPr": {
+          "description": "Clean workspaces with zero commits ahead of the default branch go after the idle window.",
+          "type": "boolean"
+        },
         "deleteConversations": {
           "description": "Permanently, with their attachments. Off keeps them under the project.",
           "type": "boolean"
@@ -709,6 +713,17 @@
           },
           "description": "Override automatic merged-workspace cleanup for this repository.",
           "type": "object"
+        },
+        "staleGraceHours": {
+          "description": "How long an unarchived workspace with no pull request or local commits must sit idle first.",
+          "enum": [
+            1,
+            6,
+            24,
+            72,
+            168
+          ],
+          "type": "integer"
         }
       },
       "type": "object"

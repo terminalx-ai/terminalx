@@ -56,7 +56,9 @@ export function handoffChains(handoffs: readonly Handoff[]): HandoffChain[] {
     const above = link ? placed.get(link.to) : undefined;
     const place = link && above ? { root: above.root, level: above.level + (link.retry ? 0 : 1) } : { root: handoff.number, level: 0 };
     placed.set(handoff.number, place);
-    groups.set(place.root, [...(groups.get(place.root) ?? []), { handoff, level: place.level }]);
+    const list = groups.get(place.root);
+    if (list) list.push({ handoff, level: place.level });
+    else groups.set(place.root, [{ handoff, level: place.level }]);
   }
   const chains = [...groups.entries()].map(([root, steps]): HandoffChain => {
     const first = steps[0].handoff;

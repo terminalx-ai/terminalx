@@ -205,6 +205,30 @@ pub(crate) fn pending_pr_creation_in(path: &Path) -> Result<Option<String>, RpcE
     pending_pr_creations(|entries| (entries.iter().find(|entry| entry.checkout.path == path).map(|entry| entry.url.clone()), false))
 }
 
+#[cfg(test)]
+pub(crate) fn record_test_pending_pr_creation(path: &Path, url: &str) {
+    let canonical = crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let directory = directory_identity(&canonical).unwrap();
+    let entry = PendingPrCreation {
+        session: "test-session".into(),
+        checkout: CheckoutIdentity {
+            path: canonical.clone(),
+            git_dir: canonical.join(".git"),
+            directory,
+            admin: directory,
+        },
+        branch: "feature/test".into(),
+        base: "main".into(),
+        head: "0".repeat(40),
+        url: url.into(),
+    };
+    pending_pr_creations(|entries| {
+        entries.push(entry);
+        ((), true)
+    })
+    .unwrap();
+}
+
 fn github_repository_from_origin(remote: &str) -> Option<String> {
     let parsed = url::Url::parse(&if remote.contains("://") { remote.to_owned() } else { format!("ssh://{}", remote.replacen(':', "/", 1)) }).ok()?;
     if !matches!(parsed.scheme(), "http" | "https" | "ssh" | "git") || parsed.query().is_some() || parsed.fragment().is_some() { return None; }
