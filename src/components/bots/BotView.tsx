@@ -406,7 +406,12 @@ function NoBot({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: boolean; 
           </PageNotice>
         ) : bots.unreadable > 0 ? (
           <PageNotice tone="attention" title="This bot cannot be read by this version of TerminalX">
-            <p>A newer TerminalX saved it. Nothing is lost: update the app to see it.{privacy.enabled && " Data privacy mode is on, so TerminalX does not look for new versions."}</p>
+            <p>
+              A newer TerminalX saved it. Nothing is lost: update the app to see it.
+              {privacy.enabled && (privacy.error
+                ? " TerminalX does not look for new versions until it can read whether data privacy mode is on."
+                : ` Data privacy mode is on, so TerminalX does not look for new versions.${privacy.managed ? "" : " Turn it off under Settings → Account to check."}`)}
+            </p>
             <PageActions><Button size="sm" variant="secondary" disabled={privacy.enabled} onClick={() => void checkForUpdate()} data-testid="bot-check-update">Check for updates</Button>{team}</PageActions>
           </PageNotice>
         ) : (

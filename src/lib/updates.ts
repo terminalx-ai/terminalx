@@ -408,6 +408,7 @@ export async function checkForUpdate({
   if (quiet && state.kind === "available") return state;
   const before = state;
   const generation = privacyGeneration;
+  const checkGen = ++checkGeneration;
   if (!quiet) {
     lastFailure = null;
     emit({ kind: "checking" });
@@ -415,7 +416,7 @@ export async function checkForUpdate({
   const channel = getPrefs().updateChannel;
   try {
     const update = await check({ headers: { "X-Raccoon-Channel": channel } });
-    if (!admitted(generation) || channel !== getPrefs().updateChannel) return state;
+    if (!admitted(generation) || checkGen !== checkGeneration || channel !== getPrefs().updateChannel) return state;
     dismissErrorKey(CHECKING_TOAST_KEY);
     if (update?.version) {
       const metadata = update as Update & { date?: string | null; publishedAt?: string | null };
@@ -449,7 +450,7 @@ export async function checkForUpdate({
       emit({ kind: "none" });
     }
   } catch (error) {
-    if (!admitted(generation) || channel !== getPrefs().updateChannel) return state;
+    if (!admitted(generation) || checkGen !== checkGeneration || channel !== getPrefs().updateChannel) return state;
     dismissErrorKey(CHECKING_TOAST_KEY);
     if (error instanceof NoUpdateFeed) {
       deferredRolloutReason = null;
@@ -603,6 +604,7 @@ async function install(update: Update, plan: RuntimePlan | null, generation: num
     if (!admitted(generation)) return;
     if (error instanceof NotNow) {
       // The one that was found is used up by its download.
+      lastAvailable = null;
       emit({ kind: "idle" });
       void checkForUpdate({ quiet: true });
       return;
@@ -733,12 +735,14 @@ export async function maybeInstallWhenIdle(): Promise<boolean> {
 }
 
 let channelOfState = getPrefs().updateChannel;
+let checkGeneration = 0;
 
 /** What was found, or known, is about the channel it was asked of. An install under way goes on. */
 function followChannel() {
   const channel = getPrefs().updateChannel;
   if (channel === channelOfState) return;
   channelOfState = channel;
+  checkGeneration += 1;
   if (state.kind === "installing") return;
   const known = state.kind !== "idle";
   lastAvailable = null;

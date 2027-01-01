@@ -90,7 +90,7 @@ import { SessionControls } from "@mobile/ui/SessionControls";
 import { StatusLine, statusLineState } from "@mobile/ui/StatusLine";
 import { ComposerStepsPanel, latestTurnSteps, type RunningStepItem } from "@mobile/ui/RunningStepsBox";
 import { useMessageQueue } from "@mobile/ui/useMessageQueue";
-import { inTranscript, pendingSendRows, unsentIdOfRow, usePendingSends, type PendingQueuedSend } from "@mobile/state/pending-sends";
+import { inTranscript, pendingSendRows, usePendingSends, type PendingQueuedSend } from "@mobile/state/pending-sends";
 import { conversationItems, queuedRows, type ConversationItem } from "@mobile/ui/conversation-items";
 import { TranscriptList } from "@mobile/ui/TranscriptList";
 import {
@@ -1468,13 +1468,22 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
 
   const renderItem = useCallback(
     ({ item }: { item: ConversationItem }) => {
-      const unsent = unsentIdOfRow(item.key, pendingSends);
-      if (item.kind === "turn" && unsent) return <View>
-        <TranscriptRow row={item.row} />
-        <Pressable accessibilityRole="button" accessibilityLabel="Remove this unsent message" hitSlop={12} onPress={() => void clearPending(unsent)} style={styles.removeUnsent}>
-          <Text style={[styles.removeUnsentText, { color: palette.accent }]}>Remove</Text>
-        </Pressable>
-      </View>;
+      if (item.kind === "turn" && item.unsentId) {
+        const unsent = item.unsentId;
+        return <View>
+          <TranscriptRow row={item.row} />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Remove this unsent message"
+            accessibilityHint="Deletes this unsent message from this phone"
+            hitSlop={12}
+            onPress={() => void clearPending(unsent)}
+            style={({ pressed }) => [styles.removeUnsent, pressed && { opacity: 0.6 }]}
+          >
+            <Text style={[styles.removeUnsentText, { color: palette.link }]}>Remove</Text>
+          </Pressable>
+        </View>;
+      }
       return item.kind === "turn" ? (
         <TranscriptRow row={item.row} />
       ) : item.kind === "swarm" ? (
@@ -1493,7 +1502,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
         />
       );
     },
-    [clearPending, pendingSends, canDrive, connected, promoteNote, promotingNoteId, hasSwarmOrchestration, hostId, sessionId, router, palette.accent],
+    [clearPending, canDrive, connected, promoteNote, promotingNoteId, hasSwarmOrchestration, hostId, sessionId, router, palette.accent, palette.link],
   );
 
   const openTab = useCallback((next: string) => {

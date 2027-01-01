@@ -2154,16 +2154,26 @@ export const SentAgainContext = createContext<{ tabId?: string; sentAgain: Reado
  * offered here as well, they would go twice.
  */
 export function sentAgainSince(turns: readonly Turn[]): ReadonlySet<number> {
-  const undelivered: { seq: number; text: string }[] = [];
+  let undelivered: { seq: number; text: string }[] | null = null;
+  for (const turn of turns) {
+    if (turn.prompt && (turn.prompt.withdrawn || turn.prompt.replaced) && turn.prompt.seq !== undefined && turn.prompt.text.trim()) {
+      (undelivered ??= []).push({ seq: turn.prompt.seq, text: turn.prompt.text });
+    }
+    for (const item of turn.work) {
+      if ((item.kind === "queued" || item.kind === "message") && (item.withdrawn || item.replaced) && item.seq !== undefined && item.text.trim()) {
+        (undelivered ??= []).push({ seq: item.seq, text: item.text });
+      }
+    }
+  }
+  if (!undelivered) return NONE_SENT;
   const delivered = new Map<string, number>();
-  const note = (message: { seq?: number; text: string; withdrawn?: boolean; replaced?: boolean }) => {
-    if (message.seq === undefined || !message.text.trim()) return;
-    if (message.withdrawn || message.replaced) undelivered.push({ seq: message.seq, text: message.text });
-    else delivered.set(message.text, Math.max(message.seq, delivered.get(message.text) ?? 0));
+  const noteDelivered = (message: { seq?: number; text: string; withdrawn?: boolean; replaced?: boolean }) => {
+    if (message.seq === undefined || message.withdrawn || message.replaced || !message.text.trim()) return;
+    delivered.set(message.text, Math.max(message.seq, delivered.get(message.text) ?? 0));
   };
   for (const turn of turns) {
-    if (turn.prompt) note(turn.prompt);
-    for (const item of turn.work) if (item.kind === "queued" || item.kind === "message") note(item);
+    if (turn.prompt) noteDelivered(turn.prompt);
+    for (const item of turn.work) if (item.kind === "queued" || item.kind === "message") noteDelivered(item);
   }
   const again = undelivered.filter(({ seq, text }) => (delivered.get(text) ?? 0) > seq);
   return again.length ? new Set(again.map(({ seq }) => seq)) : NONE_SENT;
@@ -2183,7 +2193,7 @@ function SendAgainButton({ seq, text, onSendAgain }: { seq: number; text: string
   };
   if (sentAgain.has(seq) || draftHolds(draft, text)) return null;
   return (
-    <Button size="xs" variant="outline" className="shrink-0" disabled={pressed} onClick={press}>
+    <Button size="xs" variant="outline" className="shrink-0" busy={pressed} disabled={pressed} onClick={press}>
       <Send /> Send again
     </Button>
   );

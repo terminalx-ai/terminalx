@@ -637,7 +637,7 @@ mod tests {
             let cloned = legacy_cached.clone();
             let found = cloned["elements"]
                 .as_array()
-                .and_then(|arr| arr.iter().find(|e| &e["index"] == &target))
+                .and_then(|arr| arr.iter().find(|e| e["index"] == target))
                 .cloned();
             assert!(found.is_some());
             std::hint::black_box(found);

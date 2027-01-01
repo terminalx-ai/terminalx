@@ -115,23 +115,30 @@ export function BranchPanel({
   useEffect(() => {
     if (!active || !privacy.ready || privacy.enabled) return;
     let cancelled = false;
-    const check = () => {
+    const check = (manual: boolean) => {
       const current = getDataPrivacy();
       if (cancelled || !current.ready || current.enabled) return;
-      setChecking(true);
+      if (manual) setChecking(true);
       return api
         .branchFetch(cwd)
         .then((fetched) => {
           if (cancelled) return;
-          setUnchecked(fetched ? null : { cwd, why: "" });
+          setUnchecked((prev) => {
+            if (fetched) return prev === null ? prev : null;
+            return prev && prev.cwd === cwd && prev.why === "" ? prev : { cwd, why: "" };
+          });
           if (fetched) setReread((n) => n + 1);
         })
-        .catch((e) => !cancelled && setUnchecked({ cwd, why: errorMessage(e) }))
-        .finally(() => !cancelled && setChecking(false));
+        .catch((e) => {
+          if (cancelled) return;
+          const why = errorMessage(e);
+          setUnchecked((prev) => (prev && prev.cwd === cwd && prev.why === why ? prev : { cwd, why }));
+        })
+        .finally(() => { if (!cancelled && manual) setChecking(false); });
     };
-    checkRemote.current = () => void check();
-    void check();
-    const id = window.setInterval(check, FETCH_EVERY);
+    checkRemote.current = () => void check(true);
+    void check(false);
+    const id = window.setInterval(() => void check(false), FETCH_EVERY);
     return () => {
       cancelled = true;
       window.clearInterval(id);

@@ -286,7 +286,17 @@ export function WorkspaceRemoveDialog() {
 
         <div className="text-xs text-muted-foreground" aria-live="polite">
           {!known && <StateWord tone="working" live>Looking for work that is only here…</StateWord>}
-          {disp && <StateWord tone={safe && losses.length === 0 ? "done" : "attention"} className="font-medium">{safe ? (losses.length > 0 ? "Clean and merged, but files Git ignores go with it." : "Clean and merged: safe to remove.") : "Removing it now needs a second confirmation."}</StateWord>}
+          {disp && (
+            <StateWord tone={safe && losses.length === 0 && !unsaved ? "done" : "attention"} className="font-medium">
+              {safe
+                ? losses.length > 0
+                  ? "Clean and merged, but files Git ignores go with it."
+                  : unsaved
+                    ? "Clean and merged, but unsaved changes in open files would be lost."
+                    : "Clean and merged: safe to remove."
+                : "Removing it now needs a second confirmation."}
+            </StateWord>
+          )}
           <div className="flex flex-col gap-1 ps-3 not-empty:mt-1">
             {checkFailed && !pendingPr && <Problem text="The workspace could not be checked, so it cannot be removed from here. Close this and try again." />}
             {checkFailed && pendingPr && (
@@ -301,7 +311,7 @@ export function WorkspaceRemoveDialog() {
                 {losses.map((line) => <li key={line}>{line}</li>)}
               </ul>
             )}
-            {unsaved && <p className="text-foreground">{unsaved}</p>}
+            {unsaved && <p className="text-foreground wrap-anywhere">{unsaved}</p>}
             {facts.map((line) => <p key={line}>{line}</p>)}
             {pr && (
               <p>

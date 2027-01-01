@@ -215,12 +215,14 @@ fn label_looks_sensitive(text: &str) -> bool {
 /// labels on the ~90% of nodes that are not input-like), and optionally
 /// records present `ATTR_CONTAINER_KEYS` submaps without extra `BTreeMap`
 /// lookups.
+type AttrContainers<'a, 'b> = (&'b mut [Option<&'a serde_json::Map<String, Value>>; 4], &'b mut usize);
+
 fn scan_map_for_secure_signals<'a>(
     obj: &'a serde_json::Map<String, Value>,
     is_input_like: &mut bool,
     labels: &mut [&'a str; 16],
     label_count: &mut usize,
-    mut containers: Option<(&mut [Option<&'a serde_json::Map<String, Value>>; 4], &mut usize)>,
+    mut containers: Option<AttrContainers<'a, '_>>,
     has_nested: Option<&mut bool>,
 ) -> bool {
     let mut saw_nested = false;
@@ -365,10 +367,8 @@ fn scan_map_for_secure_signals<'a>(
                         }
                     }
                 }
-                "settable" => {
-                    if v.as_bool() == Some(true) {
-                        *is_input_like = true;
-                    }
+                "settable" if v.as_bool() == Some(true) => {
+                    *is_input_like = true;
                 }
                 _ => {}
             },
@@ -1025,7 +1025,7 @@ mod tests {
                         "value": "nested-secret"
                     }
                 })
-            } else if idx % 10 == 0 {
+            } else if idx.is_multiple_of(10) {
                 json!({
                     "index": idx,
                     "role": "AXTextField",
@@ -1038,7 +1038,7 @@ mod tests {
             } else {
                 json!({
                     "index": idx,
-                    "role": if idx % 3 == 0 { "AXButton" } else if idx % 3 == 1 { "AXStaticText" } else { "AXGroup" },
+                    "role": if idx.is_multiple_of(3) { "AXButton" } else if idx % 3 == 1 { "AXStaticText" } else { "AXGroup" },
                     "title": format!("Toolbar item or label number {idx}"),
                     "description": format!("Interactive control description for node {idx}"),
                     "enabled": true,

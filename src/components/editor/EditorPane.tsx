@@ -141,17 +141,34 @@ const BOM = "\uFEFF";
  * endings, so they become plain `\n`; a byte order mark would be an invisible
  * first character that typing could end up in front of.
  */
-const toBuffer = (content: string) => (content.startsWith(BOM) ? content.slice(1) : content).replace(/\r\n?/g, "\n");
+const toBuffer = (content: string) => {
+  const body = content.startsWith(BOM) ? content.slice(1) : content;
+  return body.includes("\r") ? body.replace(/\r\n?/g, "\n") : body;
+};
 
 const PLAIN: FileForm = { eol: "\n", bom: false, mixed: false };
 
 /** What `toBuffer` leaves out, to write the file back with: the line ending most of its lines have, and its mark. */
 function formOf({ content, encoding }: SourceText): FileForm {
-  const crlf = content.match(/\r\n/g)?.length ?? 0;
-  const cr = (content.match(/\r/g)?.length ?? 0) - crlf;
-  const lf = (content.match(/\n/g)?.length ?? 0) - crlf;
+  let crlf = 0;
+  let cr = 0;
+  let lf = 0;
+  for (let i = 0; i < content.length; i++) {
+    const code = content.charCodeAt(i);
+    if (code === 13) {
+      if (content.charCodeAt(i + 1) === 10) {
+        crlf++;
+        i++;
+      } else {
+        cr++;
+      }
+    } else if (code === 10) {
+      lf++;
+    }
+  }
   const eol = crlf > lf && crlf >= cr ? "\r\n" : cr > lf ? "\r" : "\n";
-  return { eol, bom: content.startsWith(BOM), mixed: [crlf, cr, lf].filter(Boolean).length > 1, encoding };
+  const kinds = (crlf > 0 ? 1 : 0) + (cr > 0 ? 1 : 0) + (lf > 0 ? 1 : 0);
+  return { eol, bom: content.startsWith(BOM), mixed: kinds > 1, encoding };
 }
 
 /** How the file is encoded now, whatever the buffer was read from: UTF-16 is told by its mark, so they go together. */
@@ -207,6 +224,8 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const [conflict, setConflict] = useState(false);
   // A save was refused: a character was typed that the file's encoding has no place for.
   const [needsUtf8, setNeedsUtf8] = useState<string | null>(null);
+  const [savingUtf8, setSavingUtf8] = useState(false);
+  const savingUtf8Ref = useRef(false);
   /** The version the refused save was to replace. */
   const utf8Base = useRef<string | null | undefined>(undefined);
   // Shown in the toolbar when the file is not UTF-8.
@@ -274,9 +293,9 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
     return (bom ? BOM : "") + (eol === "\n" ? text : text.replaceAll("\n", eol));
   }, []);
 
-  const flash = useCallback((text: string) => {
+  const flash = useCallback((text: string, durationMs = 2500) => {
     setNotice(text);
-    window.setTimeout(() => setNotice((now) => (now === text ? null : now)), 2500);
+    window.setTimeout(() => setNotice((now) => (now === text ? null : now)), durationMs);
   }, []);
 
   const markSaved = useCallback(
@@ -303,29 +322,45 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   /**
    * Answers whether the file holds the buffer now. `base`: the file the save
    * is conditional on (null: it must not exist). Left out, the one the buffer
-   * was last read from or saved to.
+   * was last read from or saved to. `asUtf8`: serialize the UTF-8 conversion
+   * inside the save queue so concurrent saves or double-clicks never corrupt `form`.
    */
   const write = useCallback(
-    (base?: string | null): Promise<boolean> => {
+    (base?: string | null, asUtf8 = false): Promise<boolean> => {
       const view = viewRef.current;
       if (!view || !source || readOnly || lockRef.current) return Promise.resolve(false);
+      // Avoid flattening a 50 MB rope on a clean Cmd+S when no encoding conversion is requested.
+      if (base === undefined && !asUtf8 && form.current.encoding !== "UTF-8" && docEqualsString(view.state.doc, savedDoc.current)) {
+        return Promise.resolve(true);
+      }
       const text = view.state.doc.toString();
       const turn = saves.current.then(async (): Promise<boolean> => {
         // The file may have been read again, and locked, while this save waited for its turn.
         if (lockRef.current) return false;
+        const before = form.current;
+        if (asUtf8) {
+          form.current = { ...before, encoding: "UTF-8", bom: false };
+        }
         // Nothing to save: writing would only touch the file, or even out its line endings.
         // Not so for a change to UTF-8: the same text is then other bytes.
-        if (base === undefined && text === savedDoc.current && form.current.encoding !== "UTF-8") return true;
+        if (base === undefined && !asUtf8 && text === savedDoc.current && form.current.encoding !== "UTF-8") return true;
         const written = fileText(text);
         try {
-          markSaved(text, await source.writeText(entry.rel, written, base === undefined ? saveBase(source, fileState.current) : base, form.current.encoding));
-          if (form.current.mixed) {
+          const nextState = await source.writeText(entry.rel, written, base === undefined ? saveBase(source, fileState.current) : base, form.current.encoding);
+          if (asUtf8) {
+            form.current = { ...form.current, encoding: undefined };
+          }
+          markSaved(text, nextState);
+          if (asUtf8) {
+            flash("Saved. The file is UTF-8 now.", 5000);
+          } else if (form.current.mixed) {
             form.current = { ...form.current, mixed: false };
-            flash("Saved. The file mixed different line endings; now they are all the same");
+            flash("Saved. The file mixed different line endings; now they are all the same.", 5000);
           }
           return true;
         } catch (e) {
           if (isEncodingRefusal(e)) {
+            if (asUtf8) form.current = before;
             utf8Base.current = base;
             // The version to replace was chosen; a change after that is another conflict.
             setConflict(false);
@@ -333,6 +368,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
             return false;
           }
           if (!isConflict(e)) {
+            if (asUtf8) form.current = before;
             setError(describeError(e));
             return false;
           }
@@ -341,8 +377,10 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           if (now && !lockOf(now) && now.content === written) {
             form.current = { ...form.current, encoding: now.encoding };
             markSaved(text, { version: now.version, etag: now.etag });
+            if (asUtf8 && !now.encoding) flash("Saved. The file is UTF-8 now.", 5000);
             return true;
           }
+          if (asUtf8) form.current = before;
           setConflict(true);
           return false;
         }
@@ -357,14 +395,16 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
 
   /** The way out when the file's encoding has no place for what was typed. A mark is dropped: UTF-8 needs none. */
   const saveAsUtf8 = useCallback(async () => {
-    const before = form.current;
-    form.current = { ...before, encoding: "UTF-8", bom: false };
-    const saved = await write(utf8Base.current);
-    form.current = saved ? { ...form.current, encoding: undefined } : before;
-    if (!saved) return;
-    setEncoding(undefined);
-    flash("Saved. The file is UTF-8 now");
-  }, [write, flash]);
+    if (savingUtf8Ref.current) return;
+    savingUtf8Ref.current = true;
+    setSavingUtf8(true);
+    try {
+      await write(utf8Base.current, true);
+    } finally {
+      savingUtf8Ref.current = false;
+      setSavingUtf8(false);
+    }
+  }, [write]);
 
   /**
    * Lock or unlock the buffer after each read. A locked one takes no edits,
@@ -877,7 +917,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       />}
       {conflict && (
         <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-destructive/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-conflict">
-          <AlertTriangle className="size-3.5 text-destructive" />
+          <AlertTriangle className="size-3.5 shrink-0 text-destructive" />
           <span className="min-w-0 flex-1 basis-64">Not saved: this file changed in the workspace since you opened it. Your changes are still here.</span>
           <span className="ml-auto flex gap-1">
             <Button variant="outline" size="xs" onClick={() => void overwrite()}>
@@ -894,30 +934,43 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       )}
       {needsUtf8 && !conflict && (
         <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-destructive/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-needs-utf8">
-          <AlertTriangle className="size-3.5 text-destructive" />
+          <AlertTriangle className="size-3.5 shrink-0 text-destructive" />
           <span className="min-w-0 flex-1 basis-64">{needsUtf8} Save as UTF-8 keeps every letter as it is shown here.</span>
-          <Button variant="outline" size="xs" className="ml-auto" onClick={() => void saveAsUtf8()}>
-            Save as UTF-8
-          </Button>
+          <span className="ml-auto flex gap-1">
+            <Button variant="outline" size="xs" busy={savingUtf8} disabled={savingUtf8} onClick={() => void saveAsUtf8()}>
+              Save as UTF-8
+            </Button>
+            <Button variant="ghost" size="xs" disabled={savingUtf8} onClick={() => setNeedsUtf8(null)}>
+              Dismiss
+            </Button>
+          </span>
         </div>
       )}
       {changedOnDisk && !conflict && (
-        <div className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">
-          <AlertTriangle className="size-3.5 text-warning" />
-          This file changed on disk while you were editing.
-          <Button variant="outline" size="xs" className="ml-auto" onClick={() => void reloadFromDisk(true)}>
-            Reload from disk
-          </Button>
-          <Button variant="ghost" size="xs" onClick={keepMine}>
-            Keep mine
-          </Button>
+        <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">
+          <AlertTriangle className="size-3.5 shrink-0 text-warning" />
+          <span className="min-w-0 flex-1 basis-64">This file changed on disk while you were editing.</span>
+          <span className="ml-auto flex gap-1">
+            <Button variant="outline" size="xs" onClick={() => void reloadFromDisk(true)}>
+              Reload from disk
+            </Button>
+            <Button variant="ghost" size="xs" onClick={keepMine}>
+              Keep mine
+            </Button>
+          </span>
         </div>
       )}
       {lock && !readOnly && status === "ready" && LOCK_REASON[lock] && (
-        <div className="shrink-0 bg-warning/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-locked">{LOCK_REASON[lock]}</div>
+        <div role="status" className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-locked">
+          <AlertTriangle className="size-3.5 shrink-0 text-warning" />
+          <span className="min-w-0 flex-1 break-words">{LOCK_REASON[lock]}</span>
+        </div>
       )}
       {preview && status === "ready" && (viewRef.current?.state.doc.length ?? 0) > WHOLE_TEXT_WORK && (
-        <div className="shrink-0 bg-warning/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-preview-start">The preview shows the first 1 MB. Source has the whole file.</div>
+        <div role="status" className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-preview-start">
+          <AlertTriangle className="size-3.5 shrink-0 text-warning" />
+          <span className="min-w-0 flex-1 break-words">The preview shows the first 1 MB. Source has the whole file.</span>
+        </div>
       )}
       {error && <div className="shrink-0 px-3 py-1.5 text-xs text-destructive">{error}</div>}
       {tooLarge && cloud && source?.readBytes && (
@@ -928,7 +981,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           </Button>
         </div>
       )}
-      {notice && !error && <div role="status" className="shrink-0 truncate px-3 py-1.5 text-xs text-muted-foreground" data-testid="editor-notice">{notice}</div>}
+      {notice && !error && <div role="status" title={notice} className="shrink-0 break-words px-3 py-1.5 text-xs text-muted-foreground" data-testid="editor-notice">{notice}</div>}
       {status === "binary" && (
         <div className="p-4 text-sm text-muted-foreground">
           Cannot preview {entry.name}. {cloud ? "It is binary or not UTF-8 text." : attachment ? `It is not text. Use Download to save a copy, or ${revealInFileManager} from the More menu.` : `This binary format is unsupported. Use ${revealInFileManager} to open it externally.`}

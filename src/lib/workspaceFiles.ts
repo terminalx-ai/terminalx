@@ -162,7 +162,14 @@ export function localFileSource(root: string): FileSource {
     },
     // A null base means the file must not exist: an exclusive create, so a file made in the meantime is never emptied.
     writeText: async (rel, text, base, encoding) => {
-      if (base === null) return { version: String(await (encoding ? fs.createText(abs(rel), text, encoding) : fs.createText(abs(rel), text))) };
+      if (base === null) {
+        try {
+          return { version: String(await (encoding ? fs.createText(abs(rel), text, encoding) : fs.createText(abs(rel), text))) };
+        } catch (error) {
+          if (String(error).includes("already exists")) throw Object.assign(new Error(String(error)), { code: "conflict" });
+          throw error;
+        }
+      }
       if (base === undefined) return { version: String(await (encoding ? fs.writeText(abs(rel), text, undefined, encoding) : fs.writeText(abs(rel), text))) };
       try {
         return { version: String(await (encoding ? fs.writeText(abs(rel), text, Number(base), encoding) : fs.writeText(abs(rel), text, Number(base)))) };

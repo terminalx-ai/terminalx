@@ -82,7 +82,7 @@ pub(super) fn waiting(run: &AutomationRun) -> bool {
 /// Whether the message of another run of the automation still waits: one more
 /// would only put the same message in the queue again.
 pub(super) fn one_waits(automation: &Automation, run: &AutomationRun) -> Result<bool> {
-    Ok(automation_store::list_runs(&automation.id)?.iter().any(|other| {
+    Ok(automation_store::list_active_runs(&automation.id)?.iter().any(|other| {
         other.run_id != run.run_id && !other.status.is_terminal() && handed(other).is_some_and(|record| record.message.is_none())
     }))
 }
@@ -233,16 +233,41 @@ pub(super) fn leave_autopilot(app: &impl AutomationHost, run: &AutomationRun) {
     }
 }
 
-/// A turn began in the tab: what it means for the runs that go on there.
-pub(super) fn turn_began(app: &impl AutomationHost, session_id: &str, tab_id: &str) {
-    conclude_passed(app, session_id, tab_id);
-    let Some(run) = current(session_id, tab_id).filter(|run| handed(run).is_some_and(|record| record.autopilot)) else { return };
-    let app = app.clone();
-    let spawned = std::thread::Builder::new().name("automation-autopilot".into()).spawn(move || begin_autopilot(&app, &run));
-    if let Err(error) = spawned {
-        // `settle` starts it a moment later.
-        log::warn!("start Autopilot with its run: {error}");
+/// A turn began in the tab: conclude passed runs, start Autopilot for the current
+/// continued run if requested, and return its `AutomationRef` in a single log pass.
+pub(super) fn turn_began(app: &impl AutomationHost, session_id: &str, tab_id: &str) -> Option<index::AutomationRef> {
+    let entries = in_tab(session_id, tab_id)?;
+    let mut current_run: Option<(u64, AutomationRun)> = None;
+    for (run, place) in entries {
+        if let Some((status, words)) = place.as_ref().filter(|p| p.passed).and_then(|p| p.ended.as_ref()) {
+            let entry = index::get(session_id).ok();
+            match status {
+                TurnStatus::Ok => complete(app, run, words.clone()),
+                TurnStatus::Error => end_run(app, &run.automation_id, &run.run_id, entry, words.as_deref().unwrap_or("The automation turn failed."), AutomationRunStatus::Failed),
+                TurnStatus::Aborted => end_run(app, &run.automation_id, &run.run_id, entry, "The automation agent was stopped.", AutomationRunStatus::Cancelled),
+            }
+            continue;
+        }
+        if place.as_ref().is_none_or(|p| !p.passed) {
+            if let Some(message) = handed(&run).and_then(|record| record.message) {
+                if current_run.as_ref().is_none_or(|(best, _)| message > *best) {
+                    current_run = Some((message, run));
+                }
+            }
+        }
     }
+    let (_, run) = current_run?;
+    if handed(&run).is_some_and(|record| record.autopilot) {
+        let app = app.clone();
+        let autopilot_run = run.clone();
+        let spawned = std::thread::Builder::new().name("automation-autopilot".into()).spawn(move || begin_autopilot(&app, &autopilot_run));
+        if let Err(error) = spawned {
+            // `settle` starts it a moment later.
+            log::warn!("start Autopilot with its run: {error}");
+        }
+    }
+    let name = automation_store::get(&run.automation_id).map(|automation| automation.name).unwrap_or_default();
+    Some(index::AutomationRef { id: run.automation_id, name, run_id: run.run_id, run_number: run.run_number })
 }
 
 /// The runs still going in a conversation of someone's, so that a turn's end
@@ -265,23 +290,62 @@ fn track(automation_id: &str, run_id: &str) {
 fn open_runs() -> Result<Vec<AutomationRun>> {
     let root = crate::store::root()?;
     let going = |run: &AutomationRun| !run.status.is_terminal() && run.unknown.contains_key(KEY);
-    // Held while the history is read, so that a run handed over meanwhile is not missed.
-    let mut open = open();
-    if open.as_ref().is_none_or(|(of, _)| *of != root) {
-        let mut found = BTreeMap::new();
-        for automation in automation_store::list()? {
-            for run in automation_store::list_runs(&automation.id)?.into_iter().filter(going) {
-                found.insert((run.automation_id, run.run_id), 0);
+    // Snapshot keys under the lock so disk I/O never runs while holding `OPEN`.
+    let keys: Option<Vec<(String, String)>> = {
+        let open = open();
+        open.as_ref()
+            .filter(|(of, _)| *of == root)
+            .map(|(_, known)| known.keys().cloned().collect())
+    };
+    let keys = match keys {
+        Some(keys) => keys,
+        None => {
+            let mut found = BTreeMap::new();
+            for automation in automation_store::list()? {
+                for run in automation_store::list_active_runs_in(&root, &automation.id)?.iter().filter(|r| going(r)) {
+                    found.insert((run.automation_id.clone(), run.run_id.clone()), 0);
+                }
+            }
+            let mut open = open();
+            match open.as_mut().filter(|(of, _)| *of == root) {
+                Some((_, existing)) => {
+                    for (k, v) in found {
+                        existing.entry(k).or_insert(v);
+                    }
+                    existing.keys().cloned().collect()
+                }
+                None => {
+                    let list: Vec<_> = found.keys().cloned().collect();
+                    *open = Some((root.clone(), found));
+                    list
+                }
             }
         }
-        *open = Some((root, found));
+    };
+    if keys.is_empty() {
+        return Ok(Vec::new());
     }
-    let Some((_, known)) = open.as_mut() else { return Ok(Vec::new()) };
+    // Query each automation once through the stamp-validated active-runs cache.
+    let mut by_automation: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (automation_id, run_id) in &keys {
+        by_automation.entry(automation_id.as_str()).or_default().push(run_id.as_str());
+    }
     let mut found = Vec::new();
-    for key in known.keys().cloned().collect::<Vec<_>>() {
-        match automation_store::list_runs(&key.0)?.into_iter().find(|run| run.run_id == key.1).filter(going) {
-            Some(run) => found.push(run),
-            None => { known.remove(&key); }
+    let mut stale = Vec::new();
+    for (automation_id, run_ids) in by_automation {
+        let active = automation_store::list_active_runs_in(&root, automation_id)?;
+        for run_id in run_ids {
+            match active.iter().find(|run| run.run_id == run_id && going(run)) {
+                Some(run) => found.push(run.clone()),
+                None => stale.push((automation_id.to_owned(), run_id.to_owned())),
+            }
+        }
+    }
+    if !stale.is_empty() {
+        if let Some((_, known)) = open().as_mut().filter(|(of, _)| *of == root) {
+            for key in stale {
+                known.remove(&key);
+            }
         }
     }
     Ok(found)
@@ -347,6 +411,66 @@ fn log_of(session_id: &str, tab_id: &str) -> Option<PathBuf> {
     crate::store::log_path_for_tab(&crate::store::root().ok()?, session_id, entry.tab(tab_id)?).ok()
 }
 
+/// Read only the tail of a conversation log needed to cover events after `min_after`,
+/// and deserialize only the four payload kinds [`place`] inspects.
+fn read_continued_events(path: &std::path::Path, min_after: u64) -> Result<Vec<AgentEvent>> {
+    use std::io::{Read, Seek, SeekFrom};
+    #[derive(Deserialize)]
+    struct Numbered {
+        seq: u64,
+    }
+    let (opened, kept) = crate::store::unsaved::with(path, || std::fs::File::open(path));
+    let mut buf = Vec::new();
+    match opened {
+        Ok(mut file) => {
+            let len = file.metadata()?.len();
+            if len > 0 {
+                let mut window = 64 * 1024u64;
+                loop {
+                    let from = len.saturating_sub(window);
+                    buf.clear();
+                    file.seek(SeekFrom::Start(from))?;
+                    file.by_ref().take(len - from).read_to_end(&mut buf)?;
+                    if from == 0 {
+                        break;
+                    }
+                    // Skip the possibly cut-in-half first line when starting mid-file.
+                    let start = buf.iter().position(|&b| b == b'\n').map_or(buf.len(), |i| i + 1);
+                    let first_seq = buf[start..]
+                        .split(|&b| b == b'\n')
+                        .find(|line| !line.trim_ascii().is_empty())
+                        .and_then(|line| serde_json::from_slice::<Numbered>(line).ok())
+                        .map(|n| n.seq);
+                    if first_seq.is_some_and(|seq| seq <= min_after) {
+                        buf.drain(..start);
+                        break;
+                    }
+                    window = window.saturating_mul(4).min(len);
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let relevant = |line: &[u8]| {
+        let Ok(s) = std::str::from_utf8(line) else { return false };
+        s.contains("\"user_message\"")
+            || s.contains("\"turn_completed\"")
+            || s.contains("\"held_queue\"")
+            || s.contains("\"prompt_withdrawn\"")
+    };
+    let mut out = Vec::new();
+    for line in buf.split(|&b| b == b'\n').chain(kept.iter().map(|line| line.as_bytes())) {
+        if line.trim_ascii().is_empty() || !relevant(line) {
+            continue;
+        }
+        if let Ok(event) = serde_json::from_slice::<AgentEvent>(line) {
+            out.push(event);
+        }
+    }
+    Ok(out)
+}
+
 /// The runs still going in this tab, each with its turn, noted once it is
 /// found. `None` when the conversation cannot be read.
 fn in_tab(session_id: &str, tab_id: &str) -> Option<Vec<(AutomationRun, Option<Place>)>> {
@@ -355,7 +479,13 @@ fn in_tab(session_id: &str, tab_id: &str) -> Option<Vec<(AutomationRun, Option<P
     if runs.is_empty() {
         return Some(Vec::new());
     }
-    let events: Vec<AgentEvent> = crate::store::read_lines(&log_of(session_id, tab_id)?).ok()?;
+    let min_after = runs
+        .iter()
+        .filter_map(handed)
+        .map(|record| record.after.min(record.message.unwrap_or(u64::MAX)))
+        .min()
+        .unwrap_or(0);
+    let events = read_continued_events(&log_of(session_id, tab_id)?, min_after).ok()?;
     Some(runs.into_iter().filter_map(|run| {
         let record = handed(&run)?;
         let place = place(&record, &events);

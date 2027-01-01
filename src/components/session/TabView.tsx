@@ -49,6 +49,7 @@ import { FirstMessage } from "@/components/chat/FirstMessage";
 import { hasTextPreview, textSnippet, TEXT_PREVIEW_BYTES } from "@/components/chat/AttachmentPreview";
 import type { EditablePromptFile } from "@/components/chat/MessageActions";
 import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
+import { carryAttachments } from "@/lib/attachmentHandover";
 import { countLines, isPastedTextFileName, longPasteLabel } from "@/lib/smartPaste";
 import { Composer, type Handoff } from "@/components/chat/Composer";
 import type { TurnTrackMode } from "@/components/chat/TurnTrackPill";
@@ -2523,7 +2524,7 @@ export function TabView({
       if (sent?.images?.length || sent?.files?.length) throw new Error(RESEND_ATTACHMENTS);
       return { images: [], files: [] };
     }
-    const lost = (name?: string) => new Error(`Couldn’t read ${name ? `“${name}”` : "an attachment"}, so the message was not changed. Attach the file again in the composer and send your text from there.`);
+    const lost = (name?: string) => new Error(`Couldn’t read ${name ? `“${name}”` : "an attachment"}, so the message was not changed. Attach the file again in the message box and send your text from there.`);
     const images: ImageInput[] = [];
     for (const image of request.images ?? []) {
       const read = await filesApi.readImage(image.url).catch(() => null);
@@ -2573,8 +2574,8 @@ export function TabView({
       ...images.map((image) => ({ id: id(), name: image.name ?? "image", image, previewUrl: `data:${image.mediaType};base64,${image.data}` })),
       ...files.map((file) => ({ id: id(), name: file.name, file })),
     ];
-    if (returned.length) setAttachments((list) => [...list, ...returned]);
-  }, [local, tab.id, setError, commandError, setAttachments]);
+    if (returned.length) carryAttachments(tab.id, returned);
+  }, [local, tab.id, setError, commandError]);
   const handleEditMessage = useCallback(async (request: EditMessageRequest): Promise<boolean> => {
     if (!turnActions?.reset) return false;
     // Snapshot the original prompt before resetting rewinds the tab log and clears turnsRef.current.

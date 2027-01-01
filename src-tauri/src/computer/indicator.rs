@@ -1088,15 +1088,13 @@ impl TargetWindowIndicator {
     }
 }
 
+type InProcessHideRegistry = Arc<Mutex<HashMap<u64, (String, InProcessHideFn)>>>;
+
 /// RAII guard that removes and hides the indicator rim when the leased action completes.
 pub struct IndicatorGuard {
     window_key: Option<String>,
     overlay: Option<Arc<OverlayProcessHandle>>,
-    in_process_hide: Option<(
-        u64,
-        InProcessHideFn,
-        Arc<Mutex<HashMap<u64, (String, InProcessHideFn)>>>,
-    )>,
+    in_process_hide: Option<(u64, InProcessHideFn, InProcessHideRegistry)>,
     backend: Arc<dyn IndicatorBackend>,
     active: Arc<Mutex<HashMap<String, IndicatorState>>>,
 }

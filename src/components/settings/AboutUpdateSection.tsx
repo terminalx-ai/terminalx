@@ -231,7 +231,7 @@ export function AboutUpdatesSection({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <RegisteredSetting setting="about.version"><div className="w-fit text-sm font-medium text-foreground">TerminalX <span className="font-normal tabular-nums text-muted-foreground">{version || "…"}</span></div></RegisteredSetting>
-                <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                <div id="about-update-status" className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                   {privacy.enabled
                     ? privacy.error
                       ? "TerminalX does not look for new versions until it can read whether data privacy mode is on."
@@ -262,6 +262,7 @@ export function AboutUpdatesSection({
                   variant="outline"
                  
                   aria-busy={checking || undefined}
+                  aria-describedby={privacy.enabled ? "about-update-status" : undefined}
                   disabled={installing || privacy.enabled}
                   onClick={() => void checkForUpdate()}
                 >

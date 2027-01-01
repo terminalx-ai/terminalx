@@ -49,26 +49,67 @@ pub(crate) fn mend(cwd: &Path) -> Option<PathBuf> {
     let common = common_dir(cwd)?;
     let first = looked_at().insert(common.clone(), common.clone()).is_none();
     if first {
-        set_aside_unreadable(&common);
-        set_aside_lost(cwd, &common);
+        set_aside_damaged(cwd, &common);
     }
     looked_at().insert(cwd.to_path_buf(), common.clone());
     Some(common)
 }
 
-/// What to say instead of Git's `bad object refs/...` when the ref is one of
-/// ours. `None` for every other failure. One line: some callers show no more.
-pub(crate) fn explain(cwd: &Path, error: &str) -> Option<String> {
-    let name = error.split_once("bad object ")?.1.split_whitespace().next()?;
+/// The path below `refs/` when `name` is one of ours and safe to join onto a path or show in a command.
+fn valid_ref_below(name: &str) -> Option<&str> {
     let below = name.strip_prefix("refs/")?;
     if !OURS.iter().any(|ours| below.strip_prefix(ours).is_some_and(|rest| rest.starts_with('/'))) {
         return None;
     }
-    let moved = common_dir(cwd).is_some_and(|common| !set_aside_unreadable(&common).is_empty() || !set_aside_lost(cwd, &common).is_empty());
+    if below.bytes().any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))) {
+        return None;
+    }
+    let valid_segments = below.split('/').all(|segment| !segment.is_empty() && segment != "." && segment != "..");
+    valid_segments.then_some(below)
+}
+
+/// Extract a local Git `bad object <ref>` name, ignoring `remote:` server lines.
+fn local_bad_object_ref(error: &str) -> Option<&str> {
+    for line in error.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("remote:") {
+            continue;
+        }
+        let rest = trimmed
+            .strip_prefix("fatal: bad object ")
+            .or_else(|| trimmed.strip_prefix("error: bad object "))
+            .or_else(|| trimmed.strip_prefix("bad object "));
+        if let Some(name) = rest.and_then(|s| s.split_whitespace().next()) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// Whether `name` still exists locally as a loose ref file or in `packed-refs`.
+fn has_local_ref(common: &Path, below: &str, name: &str) -> bool {
+    if std::fs::symlink_metadata(common.join("refs").join(below)).is_ok() {
+        return true;
+    }
+    let suffix = format!(" {name}");
+    std::fs::read_to_string(common.join("packed-refs"))
+        .is_ok_and(|packed| packed.lines().any(|line| !line.starts_with('#') && line.ends_with(&suffix)))
+}
+
+/// What to say instead of Git's `bad object refs/...` when the ref is one of
+/// ours. `None` for every other failure. One line: some callers show no more.
+pub(crate) fn explain(cwd: &Path, error: &str) -> Option<String> {
+    let name = local_bad_object_ref(error)?;
+    let below = valid_ref_below(name)?;
+    let common = common_dir(cwd)?;
+    let moved = !set_aside_damaged(cwd, &common).is_empty();
     // Or by another fetch, while this one ran: then Git has no such ref now. One
     // it still has is in packed-refs, and trying again would not help.
     if moved || (was_damaged(cwd, name) && !run_ok(cwd, &["rev-parse", "--verify", "--quiet", name])) {
         return Some("A restore point was damaged when the computer stopped. It was set aside, so try again.".into());
+    }
+    if !has_local_ref(&common, below, name) {
+        return None;
     }
     // One in packed-refs has no file to move, and where it is not certain that
     // its object is gone it stays. Either is a person's to decide.
@@ -78,7 +119,7 @@ pub(crate) fn explain(cwd: &Path, error: &str) -> Option<String> {
 /// Whether the ref `name` is unreadable, or was damaged and has been moved
 /// aside, and not written again since.
 pub(crate) fn was_damaged(cwd: &Path, name: &str) -> bool {
-    let (Some(common), Some(below)) = (common_dir(cwd), name.strip_prefix("refs/")) else { return false };
+    let (Some(common), Some(below)) = (common_dir(cwd), valid_ref_below(name)) else { return false };
     std::fs::symlink_metadata(common.join(ASIDE).join(below)).is_ok() || unreadable(&common.join("refs").join(below))
 }
 
@@ -130,6 +171,39 @@ fn ref_files(common: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Move every unreadable ref file of ours, and every one whose object was lost,
+/// out of `refs/` in a single pass over the ref tree.
+fn set_aside_damaged(cwd: &Path, common: &Path) -> Vec<String> {
+    let mut unreadable_paths = Vec::new();
+    let mut readable: Vec<(PathBuf, String)> = Vec::new();
+    let mut ids = BTreeSet::new();
+    for path in ref_files(common) {
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        if bytes.starts_with(b"ref:") {
+            continue;
+        }
+        match id_in(&bytes) {
+            Some(id) => {
+                ids.insert(id.clone());
+                readable.push((path, id));
+            }
+            None => unreadable_paths.push(path),
+        }
+    }
+    let mut moved = set_aside_where(common, unreadable_paths.into_iter(), &unreadable);
+    if ids.is_empty() || !has_all_its_objects(cwd, common) {
+        return moved;
+    }
+    let lost = lost_objects(cwd, common, &ids);
+    if lost.is_empty() {
+        return moved;
+    }
+    let lost_paths = readable.into_iter().filter_map(|(path, id)| lost.contains(&id).then_some(path));
+    let still_lost = |path: &Path| object_id(path).is_some_and(|id| lost.contains(&id) && !lost_objects(cwd, common, &BTreeSet::from([id])).is_empty());
+    moved.extend(set_aside_where(common, lost_paths, &still_lost));
+    moved
+}
+
 /// Move every unreadable ref file of ours out of `refs/`. The names moved.
 pub(crate) fn set_aside_unreadable(common: &Path) -> Vec<String> {
     set_aside_where(common, ref_files(common).into_iter().filter(|path| unreadable(path)), &unreadable)
@@ -138,8 +212,16 @@ pub(crate) fn set_aside_unreadable(common: &Path) -> Vec<String> {
 /// Move every ref file of ours whose object was lost out of `refs/`. The names
 /// moved. Not where objects may be somewhere else: in a partial clone, or in
 /// another repository this one borrows from.
+#[cfg(test)]
 fn set_aside_lost(cwd: &Path, common: &Path) -> Vec<String> {
-    let ids: BTreeSet<String> = ref_files(common).iter().filter_map(|path| object_id(path)).collect();
+    let mut readable: Vec<(PathBuf, String)> = Vec::new();
+    let mut ids = BTreeSet::new();
+    for path in ref_files(common) {
+        if let Some(id) = object_id(&path) {
+            ids.insert(id.clone());
+            readable.push((path, id));
+        }
+    }
     if ids.is_empty() || !has_all_its_objects(cwd, common) {
         return Vec::new();
     }
@@ -147,9 +229,9 @@ fn set_aside_lost(cwd: &Path, common: &Path) -> Vec<String> {
     if lost.is_empty() {
         return Vec::new();
     }
-    let is_lost = |path: &Path| object_id(path).is_some_and(|id| lost.contains(&id));
+    let lost_paths = readable.into_iter().filter_map(|(path, id)| lost.contains(&id).then_some(path));
     let still_lost = |path: &Path| object_id(path).is_some_and(|id| lost.contains(&id) && !lost_objects(cwd, common, &BTreeSet::from([id])).is_empty());
-    set_aside_where(common, ref_files(common).into_iter().filter(|path| is_lost(path)), &still_lost)
+    set_aside_where(common, lost_paths, &still_lost)
 }
 
 fn set_aside_where(common: &Path, files: impl Iterator<Item = PathBuf>, damaged: &dyn Fn(&Path) -> bool) -> Vec<String> {
@@ -184,13 +266,14 @@ fn lost_objects(cwd: &Path, common: &Path, ids: &BTreeSet<String>) -> BTreeSet<S
     let Ok(answer) = run_stdin(cwd, &["cat-file", "--batch-check"], asked.as_bytes()) else { return BTreeSet::new() };
     let answer = String::from_utf8_lossy(&answer).into_owned();
     let objects = common.join("objects");
+    let mut packs_ok: Option<bool> = None;
     answer
         .lines()
         .filter_map(|line| line.strip_suffix(" missing"))
         .filter(|id| ids.contains(*id))
         .filter(|id| match std::fs::read(objects.join(&id[..2]).join(&id[2..])) {
             Ok(bytes) => bytes.iter().all(|byte| *byte == 0),
-            Err(error) => error.kind() == std::io::ErrorKind::NotFound && packs_can_be_read(&objects),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound && *packs_ok.get_or_insert_with(|| packs_can_be_read(&objects)),
         })
         .map(String::from)
         .collect()
@@ -424,5 +507,19 @@ mod tests {
         assert!(said.contains("try again"), "{said}");
         assert_eq!(explain(&project, "fatal: bad object refs/heads/main"), None);
         assert_eq!(explain(&project, "fatal: could not read from remote"), None);
+    }
+
+    #[test]
+    fn remote_errors_and_unsafe_ref_names_never_produce_shell_hints_or_traverse_paths() {
+        let _home = crate::store::temp_home();
+        let (_dir, project, _) = fixture();
+        // A malicious remote sideband message must never turn into a shell command hint.
+        assert_eq!(explain(&project, &format!("remote: fatal: bad object {TURN};touch /tmp/pwn")), None);
+        assert_eq!(explain(&project, &format!("remote: bad object {TURN}")), None);
+        // Shell metacharacters and path traversal segments are always rejected.
+        assert_eq!(explain(&project, "fatal: bad object refs/raccoon-checkpoints/a;id"), None);
+        assert_eq!(explain(&project, "fatal: bad object refs/raccoon-checkpoints/../../HEAD"), None);
+        assert!(!was_damaged(&project, "refs/raccoon-checkpoints/../../HEAD"));
+        assert!(!was_damaged(&project, "refs/raccoon-checkpoints/a\\..\\HEAD"));
     }
 }

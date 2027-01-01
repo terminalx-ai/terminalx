@@ -539,6 +539,7 @@ export function Composer({
   const [mentionRefused, setMentionRefused] = useState<MentionRefused | null>(null);
   const [oversizedText, setOversizedText] = useState<string | null>(null);
   const [checkingMentions, setCheckingMentions] = useState(false);
+  const runningAppCommandRef = useRef(false);
   const [highlight, setHighlight] = useState<{ list: string | null; row: number }>({ list: null, row: 0 });
   const [dismissedToken, setDismissedToken] = useState<string | null>(null);
   const sending = !!useComposerSend(sendScope).pending;
@@ -1344,6 +1345,7 @@ export function Composer({
     let text = expandPasteChipsForSend(rawText, pasteChips).trim();
     // What was typed while an app command ran: it stays when the command's words are sent.
     let typedMeanwhile = "";
+    let expectedDraftAfterCommand: string | null = null;
     // Sending means the reader is done talking. The mic closes first and the
     // message goes once the recogniser has put its last words in the draft:
     // sent now, those words would be left out, or land in the cleared draft.
@@ -1353,7 +1355,7 @@ export function Composer({
       setSendAfterDictation({ alternate, stage: "waiting" });
       return;
     }
-    if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions) return;
+    if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions || runningAppCommandRef.current) return;
     if (remote && text && cloudUtf8Encoder.encode(text).length > CLOUD_MAX_MESSAGE_BYTES) {
       setOversizedText(text);
       return;
@@ -1365,13 +1367,21 @@ export function Composer({
         // Cleared before it runs: a restart takes seconds, and what is typed meanwhile is the next message.
         onDraftChange("");
         ref.current?.focus({ preventScroll: true });
-        const handled = await onAppSlashCommand(appCommand.name, appCommand.args);
+        runningAppCommandRef.current = true;
+        let handled: Awaited<ReturnType<typeof onAppSlashCommand>>;
+        try {
+          handled = await onAppSlashCommand(appCommand.name, appCommand.args);
+        } finally {
+          runningAppCommandRef.current = false;
+        }
         if (handled === true) return;
         const now = mounted.current ? latestDraft.current : getDraft(tab.id);
         typedMeanwhile = now === rawText ? "" : now;
         if (handled) rawText = text = handled.send;
         // Until it is sent it stands in the composer, as any message does.
-        onDraftChange(withReturned(typedMeanwhile, rawText));
+        const restored = withReturned(typedMeanwhile, rawText);
+        expectedDraftAfterCommand = restored;
+        onDraftChange(restored);
       }
     }
     const swarmLaunch = resolveSwarmTaskLaunch({
@@ -1541,7 +1551,8 @@ export function Composer({
         return;
       }
       // Typed into while the check ran: that newer draft is the reader's, not this send's.
-      if (override === undefined && expandPasteChipsForSend(latestDraft.current, pasteChips).trim() !== text) return;
+      const expectedDraft = expectedDraftAfterCommand !== null ? expectedDraftAfterCommand.trim() : text;
+      if (override === undefined && expandPasteChipsForSend(latestDraft.current, pasteChips).trim() !== expectedDraft) return;
     }
     setMentionRefused(null);
     const previews = sendable.flatMap((a) => (a.image && a.previewUrl ? [{ url: a.previewUrl, name: a.name }] : []));

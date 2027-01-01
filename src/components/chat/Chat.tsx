@@ -344,7 +344,14 @@ export const Chat = memo(function Chat({
   const [unreadCount, setUnreadCount] = useState(0);
   const smoothToBottomUntil = useRef(0);
   const turns = transcript.turns;
-  const sentAgainSeqs = useMemo(() => sentAgainSince(turns), [turns]);
+  const sentAgainSeqsRef = useRef<ReadonlySet<number>>(new Set());
+  const sentAgainSeqs = useMemo(() => {
+    const next = sentAgainSince(turns);
+    const prev = sentAgainSeqsRef.current;
+    if (prev.size === next.size && [...prev].every((seq) => next.has(seq))) return prev;
+    sentAgainSeqsRef.current = next;
+    return next;
+  }, [turns]);
   const sentAgain = useMemo(() => ({ tabId, sentAgain: sentAgainSeqs }), [tabId, sentAgainSeqs]);
   const board = useMemo(() => latestSwarmLink(turns), [turns]);
   const streamingBoard = useMemo(() => live ? streamedSwarmId(stream) : undefined, [live, stream]);

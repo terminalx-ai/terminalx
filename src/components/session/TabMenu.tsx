@@ -442,7 +442,7 @@ export function TabMenuItems({
     await restartTab(row, tab);
   };
   const unread = !!agentTab && (!!agentTab.markedUnread || agentTab.status === "completed");
-  const markUnread = () => void agentApi.setUnread(session.id, tab.id, true).catch(failed("marking the tab unread"));
+  const markUnread = () => void agentApi.setUnread(session.id, tab.id, true).catch(failed("marking the tab as unread"));
 
   return (
     <>
@@ -569,7 +569,7 @@ export function TabMenuItems({
             </ContextMenuSubContent>
           </ContextMenuSub>
           {tab.kind !== "browser" ? (
-            <ContextMenuItem onSelect={() => void revealItemInDir(session.cwd).catch(failed("revealing the working directory"))}>
+            <ContextMenuItem onSelect={() => void revealItemInDir(session.cwd).catch(failed(`opening the folder in ${fileManager}`))}>
               <FolderOpen /> Reveal working directory in {fileManager}
             </ContextMenuItem>
           ) : null}
@@ -584,7 +584,7 @@ export function TabMenuItems({
                 <MessageSquare /> <span className="max-w-56 truncate">Session “{owner.title}”</span>
               </ContextMenuSubTrigger>
               <ContextMenuSubContent>
-                <ContextMenuItem disabled={off} onSelect={() => void (owner.archived ? archiveSession(owner.id, false) : archiveWithUndo(owner.id)).catch(failed("archiving the session"))}>
+                <ContextMenuItem disabled={off} onSelect={() => void (owner.archived ? archiveSession(owner.id, false) : archiveWithUndo(owner.id)).catch(failed(owner.archived ? "unarchiving the session" : "archiving the session"))}>
                   <Archive /> {owner.archived ? "Unarchive" : "Archive"}
                 </ContextMenuItem>
                 {/* The floating window has no share dialog to open. */}

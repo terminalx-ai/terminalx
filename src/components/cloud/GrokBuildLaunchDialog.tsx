@@ -119,8 +119,12 @@ export function GrokBuildLaunchDialog({
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorUnknown, setErrorUnknown] = useState(false);
   const [unsettled, setUnsettled] = useState<UnsettledStart | null>(null);
   const awaited = useRef<UnsettledStart | null>(null);
+  const submittingRef = useRef(false);
+  const openRef = useRef(open);
+  openRef.current = open;
 
   /** Show what came of `start`, once, whichever dialog sent it. */
   const settle = async (start: UnsettledStart) => {
@@ -128,12 +132,14 @@ export function GrokBuildLaunchDialog({
     awaited.current = start;
     setSubmitting(true);
     setError(null);
+    setErrorUnknown(false);
     const outcome = await start.sending;
     awaited.current = null;
     setSubmitting(false);
     setUnsettled(unsettledStarts.get(place) ?? null);
     if ("error" in outcome) {
       setError(outcome.error);
+      setErrorUnknown(outcome.unknown);
       if (outcome.unknown) onUncertain?.();
       return;
     }
@@ -146,6 +152,7 @@ export function GrokBuildLaunchDialog({
     if (!open) return;
     let live = true;
     setError(null);
+    setErrorUnknown(false);
     const left = unsettledStarts.get(place) ?? null;
     setUnsettled(left);
     if (left) {
@@ -159,6 +166,7 @@ export function GrokBuildLaunchDialog({
       if (left.sending) void settle(left);
       else {
         setError("Look for this task in the list of agents first. Trying again with nothing changed does not start a second one.");
+        setErrorUnknown(true);
         onUncertain?.();
       }
     }
@@ -219,19 +227,30 @@ export function GrokBuildLaunchDialog({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!canSubmit || !payload) return;
-    if (unsettled && unchanged) return settle(send(place, organizationId, unsettled.key, unsettled.request));
-    if (unsettled && !(await confirmInApp({
-      title: "Start another agent?",
-      body: "It is not certain whether the one before started. If it did, both work, and Grok Build bills both. Look for it in the list of agents first.",
-      action: "Start another",
-      cancel: "Not now",
-    }))) return;
-    await settle(send(place, organizationId, createIdempotencyKey(), payload));
+    if (submittingRef.current || !canSubmit || !payload) return;
+    submittingRef.current = true;
+    try {
+      if (unsettled && unchanged) {
+        await settle(send(place, organizationId, unsettled.key, unsettled.request));
+        return;
+      }
+      if (unsettled) {
+        const confirmed = await confirmInApp({
+          title: "Start another agent?",
+          body: "It is not certain whether the one before started. If it did, both work, and Grok Build bills both. Look for it in the list of agents first.",
+          action: "Start another",
+          cancel: "Not now",
+        });
+        if (!confirmed || !openRef.current) return;
+      }
+      await settle(send(place, organizationId, createIdempotencyKey(), payload));
+    } finally {
+      submittingRef.current = false;
+    }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next && submittingRef.current) return; onOpenChange(next); }}>
       <DialogContent data-testid="grok-build-launch-dialog">
         <DialogHeader>
           <DialogTitle>New Grok Build agent</DialogTitle>
@@ -342,14 +361,14 @@ export function GrokBuildLaunchDialog({
 
           {error && (
             <div data-testid="grok-build-launch-error">
-              <Notice tone="failed" title={unsettled ? "It is not certain that the agent started" : "The agent did not start"}>{error}</Notice>
+              <Notice tone="failed" title={errorUnknown ? "It is not certain that the agent started" : "The agent did not start"}>{error}</Notice>
             </div>
           )}
 
           <DialogFooter className="mt-1">
             <Button variant="ghost" disabled={submitting} onClick={() => onOpenChange(false)}>Cancel</Button>
             <Button type="submit" variant="accent" busy={submitting} disabled={!canSubmit} data-testid="grok-build-launch-submit">
-              {unchanged && !submitting ? "Try again" : `Start on ${grokBuildPlatformLabel(platform)}`}
+              {unchanged ? "Try again" : `Start on ${grokBuildPlatformLabel(platform)}`}
             </Button>
           </DialogFooter>
         </form>

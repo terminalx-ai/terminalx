@@ -1803,13 +1803,20 @@ fn session_automation(
 /// turn left running.
 pub(crate) fn waits_for_work_left_running(session_id: &str, tab_id: &str) -> bool {
     let Some((_, stamp)) = session_automation(session_id, tab_id) else { return false };
-    automation_store::list_runs(&stamp.id).unwrap_or_default().iter()
+    automation_store::list_active_runs(&stamp.id).unwrap_or_default().iter()
         .any(|run| run.run_id == stamp.run_id && !run.status.is_terminal() && run.deferred_completion.is_some())
 }
 
 pub fn mark_running_from_hook(app: &impl AutomationHost, session_id: &str, tab_id: &str) {
-    continued::turn_began(app, session_id, tab_id);
-    if let Some((_, stamp)) = session_automation(session_id, tab_id) {
+    if let Some(stamp) = continued::turn_began(app, session_id, tab_id) {
+        mark_running(app, &stamp.id, &stamp.run_id);
+        return;
+    }
+    let Ok(entry) = index::get(session_id) else { return };
+    if entry.tabs.first().map(|tab| tab.id.as_str()) != Some(tab_id) {
+        return;
+    }
+    if let Some(stamp) = entry.automation {
         mark_running(app, &stamp.id, &stamp.run_id);
     }
 }

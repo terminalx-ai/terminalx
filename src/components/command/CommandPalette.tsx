@@ -340,6 +340,8 @@ interface PaletteRow {
   kind: "session" | "session-tab" | "workspace" | "project" | "file" | "command" | "smart-session" | "smart-start" | "smart-workspace";
   primary: string;
   secondary: string;
+  /** Wrap long secondary text onto multiple lines instead of clipping it on a single line. */
+  wrapSecondary?: boolean;
   primaryRanges: MatchRange[];
   secondaryRanges: MatchRange[];
   chord?: string;
@@ -1434,6 +1436,17 @@ export function CommandPalette({
       const target = confirmRemoveSession;
       if (!target) return [{ id: "confirm-remove", label: "Session is no longer available", rows: [] }];
       const line = { kind: "command" as const, layout: "line" as const, primaryRanges: [], secondaryRanges: [], closeBefore: false };
+      const unsaved = unsavedWarning(unsavedFiles(target.id));
+      const deleteRow: PaletteRow = {
+        ...line,
+        ...(unsaved ? { layout: undefined, wrapSecondary: true } : {}),
+        id: "palette:confirm-delete",
+        primary: "Delete session permanently",
+        secondary: unsaved ? `Remove transcript and attachments. ${unsaved}` : "Remove transcript and attachments",
+        icon: Trash2,
+        destructive: true,
+        run: () => runConfirmedRemoval(() => deleteSession(target.id)),
+      };
       const rows: PaletteRow[] = target.archived
         ? [
             {
@@ -1444,15 +1457,7 @@ export function CommandPalette({
               icon: ArchiveRestore,
               run: () => runConfirmedRemoval(() => archiveSession(target.id, false)),
             },
-            {
-              ...line,
-              id: "palette:confirm-delete",
-              primary: "Delete session permanently",
-              secondary: unsavedWarning(unsavedFiles(target.id)) ?? "Remove transcript and attachments",
-              icon: Trash2,
-              destructive: true,
-              run: () => runConfirmedRemoval(() => deleteSession(target.id)),
-            },
+            deleteRow,
             {
               ...line,
               id: "palette:confirm-cancel",
@@ -1471,15 +1476,7 @@ export function CommandPalette({
               icon: Archive,
               run: () => runConfirmedRemoval(() => archiveWithUndo(target.id)),
             },
-            {
-              ...line,
-              id: "palette:confirm-delete",
-              primary: "Delete session permanently",
-              secondary: unsavedWarning(unsavedFiles(target.id)) ?? "Remove transcript and attachments",
-              icon: Trash2,
-              destructive: true,
-              run: () => runConfirmedRemoval(() => deleteSession(target.id)),
-            },
+            deleteRow,
             {
               ...line,
               id: "palette:confirm-cancel",
@@ -2465,8 +2462,8 @@ function PaletteResultRow({
       onFocus={() => onHover(index)}
       onClick={() => onSelect(row)}
       className={cn(
-        "flex w-full items-center rounded-xl px-3 text-left outline-none transition-colors",
-        row.layout ? "h-9 gap-2.5" : "gap-3 py-2",
+        "flex w-full rounded-xl px-3 text-left outline-none transition-colors",
+        row.wrapSecondary ? "items-start gap-3 py-2" : row.layout ? "h-9 items-center gap-2.5" : "items-center gap-3 py-2",
         selected ? "bg-(--control-hover) text-foreground" : "text-muted-foreground hover:bg-veil-raised",
       )}
     >
@@ -2491,7 +2488,7 @@ function PaletteResultRow({
           </span>
         ) : <>
           {row.secondary && (
-            <span className="min-w-0 truncate text-xs text-faint">
+            <span title={row.secondary} className="min-w-0 truncate text-xs text-faint">
               <HighlightedText text={row.secondary} ranges={row.secondaryRanges} />
             </span>
           )}
@@ -2524,14 +2521,14 @@ function PaletteResultRow({
         </span>
         {row.chord && <Keycap>{chordCap(row.chord)}</Keycap>}
       </> : <>
-      <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+      <span className={cn("flex size-5 shrink-0 items-center justify-center", row.destructive ? "text-destructive" : "text-muted-foreground", row.wrapSecondary && "mt-0.5")}>
         {busy ? <ProcessingMark tone="current" decorative className="size-3.5" /> : row.agentId ? <AgentMark id={row.agentId} className="size-4" decorative /> : row.project ? <ProjectGlyph project={row.project} /> : <Icon className="size-4" />}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium text-foreground">
+        <span className={cn("block truncate text-sm font-medium", row.destructive ? "text-destructive" : "text-foreground")}>
           <HighlightedText text={row.primary} ranges={row.primaryRanges} />
         </span>
-        <span className="block truncate text-xs text-faint">
+        <span title={row.secondary} className={cn("block text-xs text-faint", row.wrapSecondary ? "whitespace-normal wrap-anywhere" : "truncate")}>
           <HighlightedText text={row.secondary} ranges={row.secondaryRanges} />
         </span>
       </span>

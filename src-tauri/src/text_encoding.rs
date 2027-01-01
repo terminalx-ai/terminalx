@@ -20,18 +20,32 @@ pub struct Decoded {
     pub encoding: &'static str,
 }
 
+/// Enough non-ASCII bytes for `chardetng` to identify an encoding without scanning a 50 MB file whole.
+const DETECT_SAMPLE: usize = 64 * 1024;
+/// Bound per-iteration encoder growth so large files do not upfront-reserve 2x-4x their length.
+const ENCODE_RESERVE_STEP: usize = 1024 * 1024;
+
 /// The text of `bytes` that are not UTF-8. None when they are not text, or would not come back the same.
 pub fn decode(bytes: &[u8]) -> Option<Decoded> {
-    let decoded = match utf16_of(bytes) {
-        Some(encoding) => Decoded { text: utf16_text(bytes, encoding)?, encoding },
-        None if damaged_utf8(bytes) => return None,
-        None => {
-            let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
-            detector.feed(bytes, true);
-            let encoding = detector.guess(None, chardetng::Utf8Detection::Deny);
-            Decoded { text: encoding.decode_without_bom_handling_and_without_replacement(bytes)?.into_owned(), encoding: encoding.name() }
-        }
-    };
+    if let Some(encoding) = utf16_of(bytes) {
+        let text = utf16_text(bytes, encoding)?;
+        // Valid even-length UTF-16 without lone surrogates round-trips bijectively to its bytes.
+        return (!text.contains('\0')).then_some(Decoded { text, encoding });
+    }
+    if damaged_utf8(bytes) {
+        return None;
+    }
+    let first_non_ascii = bytes.iter().position(|&b| b >= 0x80)?;
+    let start = first_non_ascii.saturating_sub(256);
+    let end = (start + DETECT_SAMPLE).min(bytes.len());
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
+    detector.feed(&bytes[start..end], true);
+    let encoding = detector.guess(None, chardetng::Utf8Detection::Deny);
+    if encoding.name() == "x-user-defined" {
+        return None;
+    }
+    let text = encoding.decode_without_bom_handling_and_without_replacement(bytes)?.into_owned();
+    let decoded = Decoded { text, encoding: encoding.name() };
     let same = !decoded.text.contains('\0') && encode(&decoded.text, decoded.encoding).is_ok_and(|back| back == bytes);
     same.then_some(decoded)
 }
@@ -49,28 +63,56 @@ fn damaged_utf8(bytes: &[u8]) -> bool {
 
 /// Whether `bytes` are text in `encoding`, and come back the same from it.
 pub fn holds(bytes: &[u8], encoding: &str) -> bool {
-    let text = match encoding {
-        // Any two bytes are a UTF-16 character, so only the mark tells.
-        UTF_16LE | UTF_16BE => utf16_of(bytes).filter(|found| *found == encoding).and_then(|found| utf16_text(bytes, found)),
-        _ => Encoding::for_label(encoding.as_bytes()).and_then(|e| e.decode_without_bom_handling_and_without_replacement(bytes)).map(|text| text.into_owned()),
-    };
-    text.is_some_and(|text| encode(&text, encoding).is_ok_and(|back| back == bytes))
+    match encoding {
+        // Any two bytes are a UTF-16 character, so only the mark tells; validate without allocating a String.
+        UTF_16LE | UTF_16BE => {
+            if utf16_of(bytes) != Some(encoding) {
+                return false;
+            }
+            let (pairs, []) = bytes.as_chunks::<2>() else { return false };
+            let units = pairs.iter().map(|pair| if encoding == UTF_16LE { u16::from_le_bytes(*pair) } else { u16::from_be_bytes(*pair) });
+            char::decode_utf16(units).all(|ch| ch.is_ok_and(|c| c != '\0'))
+        }
+        _ => {
+            let Some(known) = Encoding::for_label(encoding.as_bytes()).filter(|e| e.output_encoding() == *e && e.name() != "x-user-defined") else {
+                return false;
+            };
+            known
+                .decode_without_bom_handling_and_without_replacement(bytes)
+                .is_some_and(|text| !text.contains('\0') && encode(&text, encoding).is_ok_and(|back| back == bytes))
+        }
+    }
 }
 
 /// `text` in `encoding`, or an error that names the first character it has no place for.
 pub fn encode(text: &str, encoding: &str) -> Result<Vec<u8>> {
     match encoding {
-        UTF_16LE => return Ok(text.encode_utf16().flat_map(u16::to_le_bytes).collect()),
-        UTF_16BE => return Ok(text.encode_utf16().flat_map(u16::to_be_bytes).collect()),
+        UTF_16LE => {
+            let mut out = Vec::with_capacity(text.len().saturating_mul(2));
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            return Ok(out);
+        }
+        UTF_16BE => {
+            let mut out = Vec::with_capacity(text.len().saturating_mul(2));
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            return Ok(out);
+        }
         _ => {}
     }
-    let known = Encoding::for_label(encoding.as_bytes()).filter(|e| e.output_encoding() == *e);
+    let known = Encoding::for_label(encoding.as_bytes()).filter(|e| e.output_encoding() == *e && e.name() != "x-user-defined");
     let known = known.ok_or_else(|| anyhow::anyhow!("TerminalX cannot write the encoding {encoding}."))?;
     let mut encoder = known.new_encoder();
     let mut out = Vec::with_capacity(text.len());
     let mut rest = text;
     loop {
-        let room = encoder.max_buffer_length_from_utf8_without_replacement(rest.len()).unwrap_or(rest.len()).max(16);
+        let room = encoder
+            .max_buffer_length_from_utf8_without_replacement(rest.len())
+            .unwrap_or(rest.len())
+            .clamp(16, ENCODE_RESERVE_STEP);
         out.reserve(room);
         let (result, read) = encoder.encode_from_utf8_to_vec_without_replacement(rest, &mut out, true);
         rest = &rest[read..];
@@ -101,7 +143,11 @@ pub fn is_utf16(bytes: &[u8]) -> bool {
 fn utf16_text(bytes: &[u8], encoding: &str) -> Option<String> {
     let (pairs, []) = bytes.as_chunks::<2>() else { return None };
     let units = pairs.iter().map(|pair| if encoding == UTF_16LE { u16::from_le_bytes(*pair) } else { u16::from_be_bytes(*pair) });
-    char::decode_utf16(units).collect::<Result<String, _>>().ok()
+    let mut out = String::with_capacity(bytes.len());
+    for ch in char::decode_utf16(units) {
+        out.push(ch.ok()?);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -161,6 +207,12 @@ mod tests {
         assert!(!holds(b"caf\xE9", "Shift_JIS"));
         assert!(!holds(b"a", "no-such-encoding"));
         assert!(!holds(b"caf\xE9", UTF_16LE) && !holds(b"\xFE\xFF\x00a", UTF_16LE));
+        // Binary bytes with NULs and x-user-defined are never accepted by holds().
+        assert!(!holds(b"bin\x00ary\x80", "ibm866"));
+        assert!(!holds(b"bin\x00ary\x80", "windows-1252"));
+        assert!(!holds(b"hello", "x-user-defined"));
+        assert!(!holds(b"\xFF\xFE\x00\x00a\x00", UTF_16LE));
+        assert!(encode("a", "x-user-defined").is_err());
     }
 
     #[test]

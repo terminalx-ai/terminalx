@@ -51,6 +51,25 @@ function inOrder<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
+// Per-conversation flush serialization so background reconnect flush and foreground `usePendingSends` never race.
+const activeFlushes = new Map<string, Promise<unknown>>();
+function serializeFlush<T>(stateKey: string, work: () => Promise<T>): Promise<T> {
+  const prev = activeFlushes.get(stateKey) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(work);
+  const cleanup = next.finally(() => {
+    if (activeFlushes.get(stateKey) === cleanup) activeFlushes.delete(stateKey);
+  });
+  activeFlushes.set(stateKey, cleanup);
+  return next;
+}
+
+// Monotonic counter bumped on sign-out/host-removal so in-flight background flushes abort and mounted hooks clear.
+let forgetGeneration = 0;
+const forgetListeners = new Set<(host?: string) => void>();
+
+const INITIAL_REFUSAL_BACKOFF_MS = 2_000;
+const MAX_REFUSAL_BACKOFF_MS = 60_000;
+
 function storageKey(stateKey: string): string {
   return `${STORAGE_PREFIX}${stateKey}`;
 }
@@ -122,10 +141,26 @@ export function savePendingSends(stateKey: string, items: readonly PendingQueued
   return inOrder(() => writeStored(stateKey, items));
 }
 
-function dropPendingSend(stateKey: string, id: string): Promise<void> {
+function appendPendingSend(stateKey: string, entry: PendingQueuedSend): Promise<boolean> {
   return inOrder(async () => {
     const stored = await readStored(stateKey);
-    if (stored.some((item) => item.id === id)) await writeStored(stateKey, stored.filter((item) => item.id !== id));
+    const next = [...stored.filter((existing) => existing.id !== entry.id), entry];
+    return writeStored(stateKey, next);
+  });
+}
+
+function dropPendingSend(stateKey: string, id: string): Promise<void> {
+  return dropPendingSends(stateKey, [id]);
+}
+
+function dropPendingSends(stateKey: string, ids: readonly string[]): Promise<void> {
+  if (!ids.length) return Promise.resolve();
+  const idSet = new Set(ids);
+  return inOrder(async () => {
+    const stored = await readStored(stateKey);
+    if (stored.some((item) => idSet.has(item.id))) {
+      await writeStored(stateKey, stored.filter((item) => !idSet.has(item.id)));
+    }
   });
 }
 
@@ -158,6 +193,9 @@ function conversationOf(stateKey: string) {
 
 /** Forgets the messages saved for `host`, or all of them when the person signed out: they are never sent. */
 export function forgetPendingSends(host?: string): Promise<void> {
+  forgetGeneration += 1;
+  if (host === undefined || live?.host === host) live = null;
+  for (const listener of forgetListeners) listener(host);
   return inOrder(async () => {
     for (const saved of await storedConversations()) {
       if (host === undefined || saved.host === host) await AsyncStorage.removeItem(storageKey(saved.stateKey)).catch(() => undefined);
@@ -165,31 +203,39 @@ export function forgetPendingSends(host?: string): Promise<void> {
   });
 }
 
-type SendSaved = (tab: string, item: PendingQueuedSend, session: string) => Promise<SendOutcome | "unknown">;
+type SendSaved = (tab: string, item: PendingQueuedSend, session: string, tailCache?: Map<string, Promise<{ events: AgentEvent[]; hasMore: boolean }>>) => Promise<SendOutcome | "unknown">;
 
 /** Sends one conversation's saved messages in order. False: the connection is gone, so nothing else can be sent either. */
-async function flushConversation(saved: { stateKey: string; session: string; tab: string }, send: SendSaved): Promise<boolean> {
-  for (const item of await loadPendingSends(saved.stateKey)) {
-    // Its screen sends what it holds.
-    if (conversationShown(saved.stateKey)) return true;
-    if (problemOf(item)) continue;
-    let result: SendOutcome | "unknown";
-    try { result = await send(saved.tab, item, saved.session); } catch { return false; }
-    if (result === "unknown") {
-      await markUnconfirmed(saved.stateKey, item.id);
-      continue;
+function flushConversation(saved: { stateKey: string; session: string; tab: string }, send: SendSaved): Promise<boolean> {
+  const gen = forgetGeneration;
+  return serializeFlush(saved.stateKey, async () => {
+    if (gen !== forgetGeneration || conversationShown(saved.stateKey)) return true;
+    const tailCache = new Map<string, Promise<{ events: AgentEvent[]; hasMore: boolean }>>();
+    for (const item of await loadPendingSends(saved.stateKey)) {
+      // Its screen sends what it holds, and a sign-out/host-forget aborts immediately.
+      if (gen !== forgetGeneration || conversationShown(saved.stateKey)) return true;
+      if (problemOf(item)) continue;
+      let result: SendOutcome | "unknown";
+      try { result = await send(saved.tab, item, saved.session, tailCache); } catch { return false; }
+      if (gen !== forgetGeneration) return true;
+      if (result === "unknown") {
+        await markUnconfirmed(saved.stateKey, item.id);
+        continue;
+      }
+      // Refused: the ones after it wait too, so the agent never gets them out of order.
+      if (!result.sent) return true;
+      // Queued behind the agent's turn, it stays saved until the transcript shows it.
+      if (!result.queued) await dropPendingSend(saved.stateKey, item.id);
     }
-    // Refused: the ones after it wait too, so the agent never gets them out of order.
-    if (!result.sent) return true;
-    // Queued behind the agent's turn, it stays saved until the transcript shows it.
-    if (!result.queued) await dropPendingSend(saved.stateKey, item.id);
-  }
-  return true;
+    return true;
+  });
 }
 
 /** The phone connected to `host`: sends what is saved for its conversations that are not on screen. */
 export async function flushPendingSends(host: string, send: SendSaved): Promise<void> {
+  const gen = forgetGeneration;
   for (const saved of await storedConversations()) {
+    if (gen !== forgetGeneration) return;
     if (saved.host === host && !await flushConversation(saved, send)) return;
   }
 }
@@ -208,12 +254,33 @@ type OutboxApi = Pick<HostApi, "features" | "reassemblesFragments" | "sendSessio
 export function connectPendingSends(host: string, api: OutboxApi): () => void {
   const connection = {
     host,
-    send: async (tab: string, item: PendingQueuedSend, session: string): Promise<SendResult | "unknown"> => {
+    send: async (
+      tab: string,
+      item: PendingQueuedSend,
+      session: string,
+      tailCache?: Map<string, Promise<{ events: AgentEvent[]; hasMore: boolean }>>,
+    ): Promise<SendResult | "unknown"> => {
       // A computer that does not know the ids would take a repeat as a new message, and one that does not
       // divide a large page can lose the connection over it. There, the conversation's own screen sends.
       if ((await api.features()).sendIds !== 1 || !await api.reassemblesFragments()) return { sent: false, message: "Open the chat to send this message." };
-      const delivered = await inTranscript(api, session, tab, item);
+      let pageIdx = 0;
+      const tailApi: Pick<HostApi, "tail"> = tailCache
+        ? {
+            tail: (s, t, before) => {
+              const cacheKey = `${pageIdx++}:${before ?? ""}`;
+              let cached = tailCache.get(cacheKey);
+              if (!cached) {
+                cached = api.tail(s, t, before);
+                tailCache.set(cacheKey, cached);
+                cached.catch(() => { if (tailCache.get(cacheKey) === cached) tailCache.delete(cacheKey); });
+              }
+              return cached;
+            },
+          }
+        : api;
+      const delivered = await inTranscript(tailApi, session, tab, item);
       if (live !== connection) throw new Error("The connection was replaced.");
+      if (conversationShown(JSON.stringify([host, session, tab]))) return { sent: false, message: "Conversation opened on screen." };
       if (delivered === "unknown") return delivered;
       if (delivered === "refused") return { sent: false, message: "The transcript could not be read." };
       if (delivered) return { sent: true, queued: false };
@@ -255,18 +322,15 @@ function sendWithoutScreen(stateKey: string): void {
   if (saved && live?.host === saved.host) void flushConversation(saved, live.send);
 }
 
-/**
- * Returns true once the Mac's transcript contains this send (either by matching
- * `promptRequestId` or by matching user message text recorded around/after send time).
- * An event's own `promptRequestId` is the id the computer's queue gave the message, never this phone's.
- */
-export function isPendingSendConfirmed(item: PendingQueuedSend, events: readonly AgentEvent[]): boolean {
+function findConfirmingSeq(item: PendingQueuedSend, events: readonly AgentEvent[], claimedSeqs?: ReadonlySet<number>): number | null {
   const trimmed = item.text.trim();
+  const itemAttachments = item.inputs.length + (item.uploadedRefs?.length ?? 0);
   for (const event of events) {
     const payload = event.payload as Record<string, unknown> | undefined;
     if (!payload) continue;
     const reqId = payload.promptRequestId ?? payload.clientMessageId ?? payload.requestId;
-    if (typeof reqId === "string" && reqId === item.id) return true;
+    if (typeof reqId === "string" && reqId === item.id) return event.seq;
+    if (claimedSeqs?.has(event.seq)) continue;
     if (payload.type === "user_message" && typeof payload.text === "string") {
       const eventMs = Date.parse(event.ts);
       // Without words, it is the message that has none either: only its attachments were sent.
@@ -274,23 +338,46 @@ export function isPendingSendConfirmed(item: PendingQueuedSend, events: readonly
       const after = item.afterSeq !== undefined
         ? event.seq > item.afterSeq
         : !Number.isFinite(eventMs) || eventMs >= item.createdAt - CLOCK_SLACK_MS;
-      if (payload.text.trim() === trimmed && after) {
-        return true;
+      if (payload.text.trim() !== trimmed || !after) continue;
+      if (!trimmed && itemAttachments > 0) {
+        const eventAttachments =
+          (Array.isArray(payload.images) ? payload.images.length : 0) +
+          (Array.isArray(payload.files) ? payload.files.length : 0);
+        if (eventAttachments !== itemAttachments) continue;
       }
+      return event.seq;
     }
   }
-  return false;
+  return null;
+}
+
+/**
+ * Returns true once the Mac's transcript contains this send (either by matching
+ * `promptRequestId` or by matching user message text recorded around/after send time).
+ * An event's own `promptRequestId` is the id the computer's queue gave the message, never this phone's.
+ */
+export function isPendingSendConfirmed(item: PendingQueuedSend, events: readonly AgentEvent[]): boolean {
+  return findConfirmingSeq(item, events) !== null;
 }
 
 /**
  * Filter out any persisted sends already confirmed in the transcript events.
+ * Each user_message event confirms at most one pending send so duplicate attachment-only
+ * or identical queued messages are not dropped together.
  */
 export function reconcilePendingSends(
   items: readonly PendingQueuedSend[],
   events: readonly AgentEvent[],
 ): PendingQueuedSend[] {
   if (!items.length || !events.length) return [...items];
-  return items.filter((item) => !isPendingSendConfirmed(item, events));
+  const claimedSeqs = new Set<number>();
+  const remaining: PendingQueuedSend[] = [];
+  for (const item of items) {
+    const seq = findConfirmingSeq(item, events, claimedSeqs);
+    if (seq !== null) claimedSeqs.add(seq);
+    else remaining.push(item);
+  }
+  return remaining;
 }
 
 const PENDING_ROW = "pending-send:";
@@ -326,6 +413,7 @@ export function pendingSendRows(
     return {
       key,
       kind: "turn",
+      ...(problem ? { unsentId: item.id } : {}),
       row: {
         key,
         kind: "prompt",
@@ -376,7 +464,7 @@ export function usePendingSends({
   const itemsRef = useRef<PendingQueuedSend[]>([]);
   itemsRef.current = items;
   /** One screen's sending: `needed` until every saved message was handed over on the present connection. */
-  const laneRef = useRef({ open: true, running: false, needed: false });
+  const laneRef = useRef({ open: true, running: false, needed: false, backoffMs: INITIAL_REFUSAL_BACKOFF_MS, retryTimer: null as ReturnType<typeof setTimeout> | null });
   const [flushTick, setFlushTick] = useState(0);
   const lastEpochRef = useRef(epoch);
   // Read as they are now, while messages are being sent: news from the agent must not stop the sending.
@@ -384,17 +472,29 @@ export function usePendingSends({
   latest.current = { connected, events, serverQueue, resend, delivered };
 
   useEffect(() => {
-    const lane = { open: true, running: false, needed: false };
+    const lane = { open: true, running: false, needed: false, backoffMs: INITIAL_REFUSAL_BACKOFF_MS, retryTimer: null as ReturnType<typeof setTimeout> | null };
     laneRef.current = lane;
     let loaded = false;
+    const myHost = conversationOf(stateKey)?.host;
+    const onForget = (host?: string) => {
+      if (host !== undefined && host !== myHost) return;
+      if (lane.retryTimer) { clearTimeout(lane.retryTimer); lane.retryTimer = null; }
+      lane.needed = false;
+      itemsRef.current = [];
+      setItems([]);
+    };
+    forgetListeners.add(onForget);
     void loadPendingSends(stateKey).then((stored) => {
       if (!lane.open) {
         if (stored.length) sendWithoutScreen(stateKey);
         return;
       }
       loaded = true;
-      setItems(stored);
-      itemsRef.current = stored;
+      // Merge with any items queued since mount so fast user sends before load completes are never clobbered.
+      const storedIds = new Set(stored.map((item) => item.id));
+      const merged = [...stored, ...itemsRef.current.filter((item) => !storedIds.has(item.id))];
+      itemsRef.current = merged;
+      setItems(merged);
       if (stored.length > 0) {
         lane.needed = true;
         setFlushTick((n) => n + 1);
@@ -402,8 +502,11 @@ export function usePendingSends({
     });
     return () => {
       lane.open = false;
+      forgetListeners.delete(onForget);
+      const hadPendingRetry = lane.retryTimer !== null;
+      if (lane.retryTimer) { clearTimeout(lane.retryTimer); lane.retryTimer = null; }
       // After every part of the screen is gone: until then the conversation counts as shown.
-      if (loaded && lane.needed && !lane.running) queueMicrotask(() => sendWithoutScreen(stateKey));
+      if (loaded && (lane.needed || hadPendingRetry) && !lane.running) queueMicrotask(() => sendWithoutScreen(stateKey));
     };
   }, [stateKey]);
 
@@ -412,9 +515,11 @@ export function usePendingSends({
     if (!itemsRef.current.length || !events.length) return;
     const remaining = reconcilePendingSends(itemsRef.current, events);
     if (remaining.length !== itemsRef.current.length) {
+      const remainingIds = new Set(remaining.map((item) => item.id));
+      const confirmedIds = itemsRef.current.filter((item) => !remainingIds.has(item.id)).map((item) => item.id);
       itemsRef.current = remaining;
       setItems(remaining);
-      void savePendingSends(stateKey, remaining);
+      void dropPendingSends(stateKey, confirmedIds);
     }
   }, [events, stateKey]);
 
@@ -423,7 +528,7 @@ export function usePendingSends({
       const next = [...itemsRef.current.filter((existing) => existing.id !== entry.id), entry];
       itemsRef.current = next;
       setItems(next);
-      if (await savePendingSends(stateKey, next)) return;
+      if (await appendPendingSend(stateKey, entry)) return;
       itemsRef.current = itemsRef.current.map((item) => item.id === entry.id ? { ...item, unsaved: true } : item);
       setItems(itemsRef.current);
     },
@@ -445,79 +550,104 @@ export function usePendingSends({
   /** Hands over every saved message, in order, however much the agent writes meanwhile. */
   const flush = useCallback(async (lane: typeof laneRef.current) => {
     lane.running = true;
+    const scheduleRetry = () => {
+      if (!lane.open || !latest.current.connected) {
+        lane.needed = true;
+        return;
+      }
+      if (lane.retryTimer) clearTimeout(lane.retryTimer);
+      const delay = lane.backoffMs;
+      lane.backoffMs = Math.min(lane.backoffMs * 2, MAX_REFUSAL_BACKOFF_MS);
+      lane.retryTimer = setTimeout(() => {
+        lane.retryTimer = null;
+        if (!lane.open || !latest.current.connected) return;
+        lane.needed = true;
+        setFlushTick((n) => n + 1);
+      }, delay);
+    };
     try {
-      while (lane.needed && lane.open && latest.current.connected) {
-        lane.needed = false;
-        // Saved on a screen that stayed open for more than a day: it says so from now on.
-        if (itemsRef.current.some((item) => problemOf(item) !== item.problem)) {
-          itemsRef.current = itemsRef.current.map((item) => ({ ...item, problem: problemOf(item) }));
-          setItems(itemsRef.current);
-        }
-        for (const { id } of [...itemsRef.current]) {
-          if (!lane.open || !latest.current.connected) {
-            lane.needed = true;
-            return;
+      await serializeFlush(stateKey, async () => {
+        while (lane.needed && lane.open && latest.current.connected) {
+          lane.needed = false;
+          // Saved on a screen that stayed open for more than a day: it says so from now on.
+          if (itemsRef.current.some((item) => problemOf(item) !== item.problem)) {
+            itemsRef.current = itemsRef.current.map((item) => ({ ...item, problem: problemOf(item) }));
+            setItems(itemsRef.current);
           }
-          // Another connection meanwhile: the computer drops what it queued over the old one, so it starts over.
-          if (lane.needed) break;
-          const item = itemsRef.current.find((candidate) => candidate.id === id);
-          // The computer's copy of a phone message waits under the connection that is gone: it is named again, not skipped.
-          const heldThere = item && latest.current.serverQueue.some((entry) => !entry.fromPhone && entry.text.trim() === item.text.trim());
-          if (!item || heldThere || item.problem || isPendingSendConfirmed(item, latest.current.events)) continue;
-          // The events at hand are the newest: a message delivered before them would be taken for one that never arrived.
-          // One that ends before the message was sent was reset since, and is not enough either.
-          const first = latest.current.events[0];
-          const last = latest.current.events[latest.current.events.length - 1];
-          const complete = first && last && item.afterSeq !== undefined && first.seq <= item.afterSeq && last.seq >= item.afterSeq;
-          if (latest.current.delivered && !complete) {
-            const found = await latest.current.delivered(item).catch(() => "refused" as const);
+          for (const { id } of [...itemsRef.current]) {
             if (!lane.open || !latest.current.connected) {
               lane.needed = true;
               return;
             }
+            // Another connection meanwhile: the computer drops what it queued over the old one, so it starts over.
             if (lane.needed) break;
-            if (found === "refused") {
-              lane.needed = true;
+            const item = itemsRef.current.find((candidate) => candidate.id === id);
+            // The computer's copy of a phone message waits under the connection that is gone: it is named again, not skipped.
+            const heldThere = item && latest.current.serverQueue.some((entry) => !entry.fromPhone && entry.text.trim() === item.text.trim());
+            if (!item || heldThere || item.problem || isPendingSendConfirmed(item, latest.current.events)) continue;
+            // The events at hand are the newest: a message delivered before them would be taken for one that never arrived.
+            // One that ends before the message was sent was reset since, and is not enough either.
+            const first = latest.current.events[0];
+            const last = latest.current.events[latest.current.events.length - 1];
+            const complete = first && last && item.afterSeq !== undefined && first.seq <= item.afterSeq && last.seq >= item.afterSeq;
+            if (latest.current.delivered && !complete) {
+              const found = await latest.current.delivered(item).catch(() => "refused" as const);
+              if (!lane.open || !latest.current.connected) {
+                lane.needed = true;
+                return;
+              }
+              if (lane.needed) break;
+              if (found === "refused") {
+                scheduleRetry();
+                return;
+              }
+              if (found === "unknown") {
+                itemsRef.current = itemsRef.current.map((candidate) => candidate.id === id ? { ...candidate, problem: "unconfirmed" } : candidate);
+                setItems(itemsRef.current);
+                await markUnconfirmed(stateKey, id);
+                continue;
+              }
+              if (found) {
+                await clearPending(id);
+                continue;
+              }
+            }
+            const result = await latest.current.resend(item).catch(() => null);
+            if (!result?.sent) {
+              if (lane.needed) break;
+              scheduleRetry();
               return;
             }
-            if (found === "unknown") {
-              itemsRef.current = itemsRef.current.map((candidate) => candidate.id === id ? { ...candidate, problem: "unconfirmed" } : candidate);
-              setItems(itemsRef.current);
-              await markUnconfirmed(stateKey, id);
-              continue;
-            }
-            if (found) {
-              await clearPending(id);
-              continue;
-            }
+            lane.backoffMs = INITIAL_REFUSAL_BACKOFF_MS;
+            if (!result.queued) await clearPending(id);
           }
-          const result = await latest.current.resend(item).catch(() => null);
-          if (!result?.sent) {
-            if (lane.needed) break;
-            lane.needed = true;
-            return;
-          }
-          if (!result.queued) await clearPending(id);
         }
-      }
+      });
     } finally {
       lane.running = false;
-      if (!lane.open && lane.needed) sendWithoutScreen(stateKey);
+      if (!lane.open && (lane.needed || lane.retryTimer !== null)) sendWithoutScreen(stateKey);
     }
   }, [clearPending, stateKey]);
 
   // Track disconnect transitions and epoch bumps; flush unconfirmed entries upon reconnect.
+  // Streaming `events` are intentionally excluded here so refused sends never storm RPCs on every event chunk.
   useEffect(() => {
     const lane = laneRef.current;
     if (!connected) {
+      if (lane.retryTimer) { clearTimeout(lane.retryTimer); lane.retryTimer = null; }
+      lane.backoffMs = INITIAL_REFUSAL_BACKOFF_MS;
       if (itemsRef.current.length > 0) lane.needed = true;
       return;
     }
     const epochChanged = lastEpochRef.current !== epoch;
     lastEpochRef.current = epoch;
-    if (epochChanged && itemsRef.current.length > 0) lane.needed = true;
+    if (epochChanged) {
+      if (lane.retryTimer) { clearTimeout(lane.retryTimer); lane.retryTimer = null; }
+      lane.backoffMs = INITIAL_REFUSAL_BACKOFF_MS;
+      if (itemsRef.current.length > 0) lane.needed = true;
+    }
     if (lane.needed && !lane.running) void flush(lane);
-  }, [connected, epoch, events, serverQueue, flush, flushTick]);
+  }, [connected, epoch, flush, flushTick]);
 
   return {
     pendingSends: items,

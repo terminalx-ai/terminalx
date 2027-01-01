@@ -551,6 +551,7 @@ export function QuestionCard({
   const toggle = useCallback(
     (question: number, option: number, multi: boolean) => {
       if (disabled) return;
+      interactedRef.current = true;
       setFailedAnswers(null);
       setChosen((c) => toggleQuestionChoice(c, question, option, multi));
     },
@@ -578,6 +579,9 @@ export function QuestionCard({
     if (disabled || nothingToSend) return;
     void dispatchAnswers(questionAnswers(questions, chosen, free));
   }, [disabled, nothingToSend, dispatchAnswers, questions, chosen, free]);
+
+  const meantForCard = useMeantForCard(takesKeys, disabled);
+  const interactedRef = useRef(false);
 
   const advanceOrSubmit = useCallback(() => {
     if (disabled) return;
@@ -621,15 +625,18 @@ export function QuestionCard({
         const idx = Number(event.key) - 1;
         if (idx < activeQuestion.options.length) {
           event.preventDefault();
+          interactedRef.current = true;
           toggle(clampedTab, idx, activeQuestion.multiSelect);
         } else if (activeQuestion.freeText && idx === activeQuestion.options.length) {
           event.preventDefault();
+          interactedRef.current = true;
           freeInputRef.current?.focus();
         }
         return;
       }
       if (event.key === "0" && activeQuestion.freeText) {
         event.preventDefault();
+        interactedRef.current = true;
         freeInputRef.current?.focus();
         return;
       }
@@ -637,14 +644,14 @@ export function QuestionCard({
         if (typingElsewhere(cardRef.current)) return;
         if (target && target.closest("button, a")) return;
         event.preventDefault();
-        // One press, one step: held, it would run through every question and send.
-        if (event.repeat) return;
+        // One press, one step; before the user touches the card, ignore accidental Enter right after appearing.
+        if (event.repeat || (!interactedRef.current && !meantForCard(event))) return;
         advanceOrSubmit();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [takesKeys, disabled, activeQuestion, hasMultiple, questions.length, collapsed, clampedTab, toggle, onCancel, advanceOrSubmit]);
+  }, [takesKeys, disabled, activeQuestion, hasMultiple, questions.length, collapsed, clampedTab, toggle, onCancel, advanceOrSubmit, meantForCard]);
 
   const showError = failedAnswers !== null || !!sendError;
   const picked = chosen[clampedTab] ?? [];
@@ -889,7 +896,13 @@ export function QuestionCard({
                       disabled={disabled}
                       aria-label={`Custom answer for: ${activeQuestion.question}`}
                       value={otherValue}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey && (e.repeat || (!interactedRef.current && !meantForCard(e.nativeEvent)))) {
+                          e.preventDefault();
+                        }
+                      }}
                       onChange={(e) => {
+                        interactedRef.current = true;
                         setFailedAnswers(null);
                         setFree((f) => ({ ...f, [clampedTab]: e.target.value }));
                       }}
