@@ -23,16 +23,34 @@ import { createLogger, createServer, optimizeDeps, resolveConfig } from "vite";
 export const PLUGIN_NAME = "webkit-check-page";
 
 /** The config every check shares, around a check's own: its plugin renamed, the optimiser's entry the app's. */
-function shared(config = {}) {
-  const plugins = (config.plugins ?? []).map((plugin) => ({ ...plugin, name: PLUGIN_NAME }));
-  if (plugins.length !== 1) throw new Error(`a WebKit check's Vite server takes exactly one inline plugin, not ${plugins.length}`);
+export function shared(config = {}) {
   // The port is listen()'s to choose; strict, so a port taken meanwhile is an error listen() can retry, not 1421.
+  // One-shot headless checks never edit files on disk; disable HMR and file watching by default (while preserving
+  // explicit caller overrides) so each server skips repo-wide chokidar watchers and Fast Refresh transforms.
   const { port: _port, strictPort: _strict, ...server } = config.server ?? {};
+  const hmr = "hmr" in server ? server.hmr : false;
+  const watch = "watch" in server ? server.watch : null;
+  const plugins = (config.plugins ?? []).map((plugin) => {
+    const originalConfig = plugin.config;
+    return {
+      ...plugin,
+      name: PLUGIN_NAME,
+      // Vite's mergeConfigRecursively skips `null` overrides against vite.config.ts's `server.watch`, so
+      // clear `userConfig.server.watch` directly in the plugin config hook when watching is disabled.
+      config(userConfig, env) {
+        if (watch === null) {
+          userConfig.server = { ...userConfig.server, watch: null };
+        }
+        return typeof originalConfig === "function" ? originalConfig.call(this, userConfig, env) : undefined;
+      },
+    };
+  });
+  if (plugins.length !== 1) throw new Error(`a WebKit check's Vite server takes exactly one inline plugin, not ${plugins.length}`);
   return {
     ...config,
     plugins,
     optimizeDeps: { ...config.optimizeDeps, entries: ["index.html"] },
-    server: { ...server, strictPort: true },
+    server: { ...server, hmr, watch, strictPort: true },
   };
 }
 

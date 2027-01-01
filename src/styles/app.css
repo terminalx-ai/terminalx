@@ -1,4 +1,10 @@
-@import "tailwindcss";
+/* Scope Tailwind's scanner to desktop sources and HTML entry points so it skips src-tauri/, mobile/, scripts/, docs/, and tests. */
+@import "tailwindcss" source("../");
+@source "../../index.html";
+@source "../../demo.html";
+@source "../../team-design.html";
+@source not "../**/*.test.ts";
+@source not "../**/*.test.tsx";
 /* Streamdown ships utility class names, not their generated CSS. */
 @source "../../node_modules/streamdown/dist/*.js";
 @import "@fontsource-variable/geist";

@@ -4,6 +4,8 @@
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/mobile.tsbuildinfo",
     "baseUrl": ".",
     "ignoreDeprecations": "6.0",
     "types": ["node"],
