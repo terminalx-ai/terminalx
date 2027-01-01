@@ -18,6 +18,23 @@ SERVE_TESTS = ['owner_pretool', 'local_platform', 'local_lifetime', 'local_shari
                'local_legacy', 'local_handover', 'local_issue_start', 'agent_setup', 'session_parent',
                'headless_pair', 'headless_update']
 
+# Enumerate test-suite exemptions explicitly so any newly added non-test check stays mandatory by default.
+TEST_STEPS = frozenset({
+    'vitest',
+    'mobile-vitest',
+    'release-tooling',
+    'source-icons',
+    'packaged-icon-tests',
+    'webkit-install',
+    'webkit',
+    'console-layout',
+    'local-sharing',
+    'swift-tests',
+    'rust-tests',
+    'rust-doctests',
+    'serve-tests',
+})
+
 # Independent fast checks that read the installed workspace without touching Cargo's target dir
 # or each other's outputs, so they can run concurrently after `install` finishes.
 PARALLEL_FAST_STEPS = frozenset({
@@ -176,9 +193,10 @@ def _load_resumable_steps(release: Release, source: str) -> dict[str, dict]:
     return passed
 
 
-def check(release: Release, runner: Runner, env=os.environ, *, resume: bool = False) -> dict:
+def check(release: Release, runner: Runner, env=os.environ, *, resume: bool = False, skip_tests: bool = False) -> dict:
     source = pinned_source(release, runner)
-    all_steps = check_steps(release, env)
+    planned_steps = check_steps(release, env)
+    all_steps = [step for step in planned_steps if not (skip_tests and step[0] in TEST_STEPS)]
     prior_passed = _load_resumable_steps(release, source) if resume else {}
     # Pre-seed matching passed steps so interrupting a resumed run never drops already-passed steps.
     results_by_name: dict[str, dict] = {
@@ -187,6 +205,9 @@ def check(release: Release, runner: Runner, env=os.environ, *, resume: bool = Fa
         if name in prior_passed and prior_passed[name].get('command') == argv
     }
     report: dict = {'passed': False, 'sourceCommit': source, 'startedAt': now(), 'steps': []}
+    if skip_tests:
+        report['skippedTests'] = [name for name, _, _ in planned_steps if name in TEST_STEPS]
+        print('Skipping test steps: ' + ', '.join(report['skippedTests']), flush=True)
     check_env = dict(env)
     check_env['CARGO_TARGET_DIR'] = str(release.target_dir) + '-check'
     # Match CI (ci.yml): omit debuginfo in check/test builds to cut Rust compile/link time and RAM.
@@ -200,6 +221,8 @@ def check(release: Release, runner: Runner, env=os.environ, *, resume: bool = Fa
         # Always write steps in deterministic check_steps() order regardless of parallel completion order.
         report['steps'] = [results_by_name[name] for name, _, _ in all_steps if name in results_by_name]
         write_json(record_path, report)
+
+    save_report()
 
     def run_one(step: tuple[str, list[str], Path]) -> dict:
         name, argv, cwd = step
@@ -264,13 +287,15 @@ def waive_checks(release: Release, runner: Runner) -> dict:
     return report
 
 
-def require_checks_passed(release: Release, source: str, *, allow_waived: bool = False) -> None:
+def require_checks_passed(release: Release, source: str, *, allow_waived: bool = False, skip_tests: bool = False) -> None:
     checks = read_record(release.record('release-checks.json'), 'check')
     require(checks.get('sourceCommit') == source, 'the checks ran on a different commit; run the check step again')
     if allow_waived and checks.get('waived') is True:
         return
     require(checks.get('passed') is True, 'release-checks.json does not record a pass; run the check step')
     expected = {name for name, _, _ in check_steps(release)}
+    if skip_tests and checks.get('skippedTests'):
+        expected -= TEST_STEPS.intersection(checks['skippedTests'])
     ran = {step['name'] for step in checks.get('steps', []) if step.get('exitCode') == 0}
     missing = sorted(expected - ran)
     require(not missing, f'checks did not pass: {", ".join(missing)}')

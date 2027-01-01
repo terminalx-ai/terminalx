@@ -102,9 +102,9 @@ def package_and_sign_updater(release: Release, runner: Runner, env=os.environ) -
         raise ReleaseError(f'updater signing did not produce {signature.name}')
 
 
-def build(release: Release, runner: Runner, env=os.environ, *, allow_waived_checks: bool = False) -> dict:
+def build(release: Release, runner: Runner, env=os.environ, *, allow_waived_checks: bool = False, skip_tests: bool = False) -> dict:
     source = pinned_source(release, runner)
-    require_checks_passed(release, source, allow_waived=allow_waived_checks)
+    require_checks_passed(release, source, allow_waived=allow_waived_checks, skip_tests=skip_tests)
     build_environment, identity = build_env(release, runner, env, allow_waived_checks=allow_waived_checks)
     write_json(release.record('signing-config.json'), {'bundle': {'macOS': {'signingIdentity': identity}}})
     # A DMG or archive left by an earlier, failed build must never be mistaken for this one.

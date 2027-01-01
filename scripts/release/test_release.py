@@ -1686,6 +1686,45 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(cli.main(['build', '--resume']), 1)
         self.assertIn('--resume applies to the check or all step only', printed.getvalue())
 
+    def test_skip_tests_and_skip_checks_are_mutually_exclusive(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exited:
+                cli.main(['check', '--skip-tests', '--skip-checks'])
+        self.assertEqual(exited.exception.code, 2)
+
+    def test_skip_tests_runs_only_non_test_checks_and_gates_mandatory_steps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release = config.Release(root=root, version='9.8.7', out=root / 'out', target_dir=root / 'target')
+            release.out.mkdir(parents=True)
+            commit = 'a' * 40
+            write_json(release.record('release-context.json'), {
+                'version': '9.8.7', 'branch': 'release/9.8.7', 'baseMainCommit': 'b' * 40, 'sourceCommit': commit,
+            })
+            runner = FakeRunner([
+                (['git', 'branch', '--show-current'], Result(0, 'release/9.8.7')),
+                (['git', 'status', '--porcelain'], Result(0, '')),
+                (['git', 'rev-parse', 'HEAD'], Result(0, commit)),
+                ([], Result(0, 'ok')),
+            ])
+            report = source.check(release, runner, env={'PATH': ''}, skip_tests=True)
+            self.assertTrue(report['passed'])
+            ran_names = [step['name'] for step in report['steps']]
+            self.assertEqual(ran_names, ['install', 'tsc', 'mobile-tsc', 'frontend', 'clippy'])
+            self.assertIn('rust-doctests', report['skippedTests'])
+            self.assertEqual(set(report['skippedTests']), source.TEST_STEPS)
+            # Without skip_tests=True, skipped test steps must still fail the gate.
+            with self.assertRaises(ReleaseError):
+                source.require_checks_passed(release, commit, skip_tests=False)
+            # With skip_tests=True, non-test checks passing satisfies the gate.
+            source.require_checks_passed(release, commit, skip_tests=True)
+            # Forging a non-test step into skippedTests must still be rejected.
+            forged = dict(report, steps=[s for s in report['steps'] if s['name'] != 'clippy'],
+                          skippedTests=[*report['skippedTests'], 'clippy'])
+            write_json(release.record('release-checks.json'), forged)
+            with self.assertRaisesRegex(ReleaseError, 'clippy'):
+                source.require_checks_passed(release, commit, skip_tests=True)
+
     def test_the_committed_tooling_names_no_home_directory(self):
         home = str(Path.home())
         for path in Path(__file__).resolve().parent.rglob('*'):

@@ -70,13 +70,13 @@ def _run_gh(runner: Runner, argv: list[object], *, cwd: Path, mutates: bool = Fa
     return result
 
 
-def gates(release: Release, runner: Runner, *, allow_waived_checks: bool = False) -> dict:
+def gates(release: Release, runner: Runner, *, allow_waived_checks: bool = False, skip_tests: bool = False) -> dict:
     """Everything that must already hold before publish changes anything. Returns what it checked."""
     context = pinned_context(release, runner)
     source = context['sourceCommit']
     meta = read_record(release.record('build-metadata.json'), 'build')
     require(meta.get('exitCode') == 0 and meta.get('sourceCommit') == source, 'the build did not pass at the pinned commit')
-    require_checks_passed(release, source, allow_waived=allow_waived_checks)
+    require_checks_passed(release, source, allow_waived=allow_waived_checks, skip_tests=skip_tests)
     require(release.assets.is_dir(), 'there are no assets; run the assemble step')
     digests = check_assets(release, release.assets)
     notarization = require_notarized(release, source, release.assets / release.dmg_name,
@@ -185,8 +185,8 @@ def upload_draft(release: Release, runner: Runner, *, local_digests: Mapping[str
     raise ReleaseError(f'gh release exited {result.code}: {result.output[-2000:]}')
 
 
-def publish(release: Release, runner: Runner, *, allow_waived_checks: bool = False) -> dict:
-    checked = gates(release, runner, allow_waived_checks=allow_waived_checks)
+def publish(release: Release, runner: Runner, *, allow_waived_checks: bool = False, skip_tests: bool = False) -> dict:
+    checked = gates(release, runner, allow_waived_checks=allow_waived_checks, skip_tests=skip_tests)
     source = checked['sourceCommit']
     root, tag = release.root, release.tag
     print(f'All gates passed for {tag} at {source[:8]}.', flush=True)
