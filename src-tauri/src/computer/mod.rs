@@ -30,7 +30,7 @@ pub mod validation;
 pub mod window_lease;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -77,7 +77,7 @@ fn own_windows_allowed(test_build: bool, value: Option<&str>) -> bool {
 /// Whether the user's `experimental.computerUseOwnApp` setting allows Computer
 /// Use to observe and operate TerminalX's own windows (default `true`).
 pub fn own_app_setting_allowed() -> bool {
-    crate::store::settings::load().experimental.computer_use_own_app
+    crate::store::settings::load_arc().experimental.computer_use_own_app
 }
 
 /// True when `params["app"]` targets this process or TerminalX/Raccoon by PID,
@@ -324,6 +324,22 @@ pub trait ComputerProvider: Send {
     fn list_windows(&mut self, params: Value) -> Result<Value, ComputerError>;
     fn snapshot(&mut self, params: Value) -> Result<Value, ComputerError>;
     fn action(&mut self, method: ActionMethod, params: Value) -> Result<Value, ComputerError>;
+    /// Optional fast in-band permission status query when a persistent helper
+    /// session is already running. Returns `None` when unsupported or idle so
+    /// callers fall back to the out-of-band probe.
+    fn try_permission_status_in_band(&mut self) -> Option<std::collections::HashMap<String, String>> {
+        None
+    }
+    /// Optional in-process indicator rim presentation over an already running
+    /// helper session. Returns `Ok(true)` when handled in-process, `Ok(false)`
+    /// to fall back to the out-of-process overlay helper.
+    fn try_show_indicator(&mut self, _params: Value) -> Result<bool, ComputerError> {
+        Ok(false)
+    }
+    /// Optional in-process indicator rim dismissal matching [`Self::try_show_indicator`].
+    fn try_hide_indicator(&mut self, _window_key: &str) -> Result<bool, ComputerError> {
+        Ok(false)
+    }
     fn shutdown(&mut self);
 }
 
@@ -486,7 +502,8 @@ pub fn provider_unavailable_message() -> String {
 pub struct ComputerService {
     resource_dir: Arc<Mutex<Option<PathBuf>>>,
     app_identifier: Arc<Mutex<Option<String>>>,
-    provider: Mutex<Option<Box<dyn ComputerProvider>>>,
+    provider: Arc<Mutex<Option<Box<dyn ComputerProvider>>>>,
+    cached_capabilities: Arc<RwLock<Option<Value>>>,
     resolved: ResolvedCache,
     lease_config: window_lease::LeaseConfig,
     hid_gate: Arc<hid_gate::HidTypingGate>,
@@ -506,7 +523,8 @@ impl ComputerService {
         Self {
             resource_dir,
             app_identifier,
-            provider: Mutex::new(None),
+            provider: Arc::new(Mutex::new(None)),
+            cached_capabilities: Arc::new(RwLock::new(None)),
             resolved,
             lease_config: window_lease::LeaseConfig::default(),
             hid_gate: Arc::new(hid_gate::HidTypingGate::system_default()),
@@ -534,7 +552,8 @@ impl ComputerService {
         Self {
             resource_dir: Arc::new(Mutex::new(None)),
             app_identifier: Arc::new(Mutex::new(None)),
-            provider: Mutex::new(Some(provider)),
+            provider: Arc::new(Mutex::new(Some(provider))),
+            cached_capabilities: Arc::new(RwLock::new(None)),
             resolved: Arc::new(Mutex::new(None)),
             lease_config,
             hid_gate,
@@ -549,13 +568,12 @@ impl ComputerService {
         *self.resource_dir.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir);
         *self.app_identifier.lock().unwrap_or_else(|p| p.into_inner()) = Some(app_identifier.to_owned());
         *self.resolved.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.cached_capabilities.write().unwrap_or_else(|p| p.into_inner()) = None;
+        permissions::invalidate_status_cache();
         // Older helpers must lose their permissions before the current one
         // is started or probed (PRO-90). Off the main thread: it runs tccutil.
         let helper = self.bundled_helper_app_path();
-        let identifier = app_identifier.to_owned();
-        std::thread::spawn(move || {
-            permissions::legacy_cleanup(Some(&identifier), helper.as_deref());
-        });
+        permissions::schedule_legacy_cleanup_async(Some(app_identifier.to_owned()), helper);
         #[cfg(unix)]
         {
             let removed = macos_native::sweep_stale_socket_dirs();
@@ -578,6 +596,97 @@ impl ComputerService {
     /// The helper to probe and ask permissions for (macOS only).
     pub fn helper(&self) -> Result<Option<ResolvedHelper>, ComputerError> {
         resolve_cached(&self.resolved, self.bundled_helper_app_path(), self.app_identifier().as_deref(), RESOLVED_HELPER_REUSE)
+    }
+
+    /// Acquire `self.provider` ONLY for the duration of one provider RPC,
+    /// lazily starting the provider if needed.
+    fn with_provider<T>(
+        &self,
+        f: impl FnOnce(&mut dyn ComputerProvider) -> Result<T, ComputerError>,
+    ) -> Result<T, ComputerError> {
+        let mut guard = self
+            .provider
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_none() {
+            *guard = self.start_provider()?;
+        }
+        let Some(provider) = guard.as_deref_mut() else {
+            return Err(ComputerError::new(
+                "unsupported_capability",
+                provider_unavailable_message(),
+            ));
+        };
+        f(provider)
+    }
+
+    fn ensure_provider_ready(&self) -> Result<(), ComputerError> {
+        self.with_provider(|_| Ok(()))
+    }
+
+    /// Return cached static handshake capabilities when valid (without touching
+    /// `self.provider.lock()`), or fetch and cache them in a short lock scope.
+    fn cached_or_fetch_capabilities(&self, own_app_allowed: bool) -> Result<Value, ComputerError> {
+        {
+            let guard = self
+                .cached_capabilities
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(cached) = guard.as_ref() {
+                let setting_matches = cached["supports"]["safety"]["ownAppAllowedBySetting"]
+                    .as_bool()
+                    .is_none_or(|v| v == own_app_allowed);
+                if setting_matches {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+        let fetched = self.with_provider(|provider| provider.capabilities())?;
+        *self
+            .cached_capabilities
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fetched.clone());
+        Ok(fetched)
+    }
+
+    /// Query permission status, trying an in-band `permissionStatus` RPC first
+    /// when a persistent helper session is already running and uncontended,
+    /// then falling back to the short-TTL `--no-settle` subprocess probe.
+    pub fn permission_status(&self) -> Result<permissions::PermissionStatusResult, ComputerError> {
+        if cfg!(target_os = "macos") {
+            let in_band_raw = self
+                .provider
+                .try_lock()
+                .ok()
+                .and_then(|mut guard| guard.as_deref_mut().and_then(|p| p.try_permission_status_in_band()));
+            if let Some(raw) = in_band_raw {
+                if let Ok(Some(helper)) = self.helper() {
+                    let result = permissions::status_from_raw(&helper, &raw);
+                    permissions::cache_status(&helper, &result);
+                    return Ok(result);
+                }
+                let state = |id: permissions::PermissionId| permissions::PermissionState {
+                    id,
+                    status: raw
+                        .get(id.wire())
+                        .cloned()
+                        .unwrap_or_else(|| "not-granted".into()),
+                };
+                return Ok(permissions::PermissionStatusResult {
+                    platform: std::env::consts::OS.into(),
+                    helper_app_path: self
+                        .bundled_helper_app_path()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                    helper_unavailable_reason: None,
+                    legacy_helper: permissions::legacy_cleanup_result(),
+                    permissions: vec![
+                        state(permissions::PermissionId::Accessibility),
+                        state(permissions::PermissionId::Screenshots),
+                    ],
+                });
+            }
+        }
+        permissions::status_cached(self.helper()?.as_ref())
     }
 
     /// Dispatch one control command (`computer.<method>`), validating action
@@ -623,35 +732,25 @@ impl ComputerService {
                     .map_err(|e| ComputerError::accessibility(e.to_string()));
             }
             "permissionsStatus" => {
-                return serde_json::to_value(permissions::status(self.helper()?.as_ref())?)
+                return serde_json::to_value(self.permission_status()?)
                     .map_err(|e| ComputerError::accessibility(e.to_string()));
             }
             "permissionsReset" => {
                 return serde_json::to_value(permissions::reset(self.helper()?.as_ref())?)
                     .map_err(|e| ComputerError::accessibility(e.to_string()));
             }
-            _ => {}
-        }
-        let mut guard = self.provider.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.is_none() {
-            *guard = self.start_provider()?;
-        }
-        let Some(provider) = guard.as_mut() else {
-            return Err(ComputerError::new(
-                "unsupported_capability",
-                provider_unavailable_message(),
-            ));
-        };
-        let outcome = match method {
-            "capabilities" => provider.capabilities().map(|mut capabilities| {
+            "capabilities" => {
+                let own_app_allowed = own_app_setting_allowed();
+                let mut capabilities = self.cached_or_fetch_capabilities(own_app_allowed)?;
                 // A helper without its permissions answers the handshake all
                 // the same; say so here instead of at the first action.
+                // Runs outside `self.provider.lock()` so permission probes
+                // never block concurrent provider calls.
                 if cfg!(target_os = "macos") {
-                    if let Ok(status) = self.helper().and_then(|helper| permissions::status(helper.as_ref())) {
+                    if let Ok(status) = self.permission_status() {
                         permissions::attach_to_capabilities(&mut capabilities, &status);
                     }
                 }
-                let own_app_allowed = own_app_setting_allowed();
                 if capabilities["supports"]["safety"].get("ownAppProtection").is_none() {
                     capabilities["supports"]["safety"]["ownAppProtection"] = json!(!own_app_allowed);
                 }
@@ -679,98 +778,182 @@ impl ComputerService {
                     "configuredEnabled": self.indicator.is_enabled(),
                     "nonActivating": self.indicator.contract().non_activating,
                 });
-                capabilities
-            }),
-            "listApps" => provider.list_apps(),
-            "listWindows" => provider.list_windows(params),
+                return Ok(capabilities);
+            }
+            "listApps" => return self.with_provider(|provider| provider.list_apps()),
+            "listWindows" => return self.with_provider(|provider| provider.list_windows(params)),
             "getAppState" => {
                 password_guard::check_pre_read_params(&params)?;
-                provider.snapshot(params).map(|mut result| {
-                    password_guard::sanitize_snapshot(&mut result);
-                    screenshot::export_to_file(&mut result, request_id);
-                    result
-                })
+                let mut result = self.with_provider(|provider| provider.snapshot(params))?;
+                // Sanitization and screenshot file export run outside `self.provider.lock()`.
+                password_guard::sanitize_snapshot(&mut result);
+                screenshot::export_to_file(&mut result, request_id);
+                return Ok(result);
             }
-            other => match ActionMethod::from_wire(other) {
-                Some(action) => {
-                    let mut action_params = params;
-                    validation::validate_action_params(action, &action_params)?;
-                    password_guard::check_pre_read_params(&action_params)?;
-                    let (window_key, resolved_window_id) =
-                        window_lease::resolve_window_target(&action_params, |app_name| {
-                            provider.list_windows(json!({ "app": app_name })).ok()
-                        });
-                    // Pin the resolved native windowId onto outgoing action params so
-                    // window reordering while waiting on the lease or HID gate cannot
-                    // redirect an index/title-addressed action to a different window.
-                    if let Some(wid) = resolved_window_id {
-                        if !window_lease::has_explicit_window_id(&action_params) {
-                            if let Some(obj) = action_params.as_object_mut() {
-                                obj.insert("windowId".to_string(), json!(wid));
-                                obj.remove("windowIndex");
+            _ => {}
+        }
+
+        let Some(action) = ActionMethod::from_wire(method) else {
+            return Err(ComputerError::invalid(format!(
+                "unknown computer method '{method}'"
+            )));
+        };
+
+        let mut action_params = params;
+        validation::validate_action_params(action, &action_params)?;
+        password_guard::check_pre_read_params(&action_params)?;
+
+        // Resolve canonical window target while holding `self.provider.lock()`
+        // ONLY for the `list_windows` RPC (if needed), capturing the response
+        // so fresh bounds can be reused when no lease/HID wait occurs.
+        let mut pre_action_windows: Option<Value> = None;
+        let (window_key, resolved_window_id) =
+            if window_lease::has_explicit_window_id(&action_params) {
+                self.ensure_provider_ready()?;
+                window_lease::resolve_window_target(&action_params, |_| None)
+            } else {
+                let mut provider_err: Option<ComputerError> = None;
+                let resolved = window_lease::resolve_window_target(&action_params, |app_name| {
+                    match self.with_provider(|provider| {
+                        provider.list_windows(json!({ "app": app_name }))
+                    }) {
+                        Ok(windows) => {
+                            pre_action_windows = Some(windows.clone());
+                            Some(windows)
+                        }
+                        Err(err) => {
+                            if err.code == "unsupported_capability" {
+                                provider_err = Some(err);
                             }
+                            None
                         }
                     }
-                    let _lease = if window_lease::requires_window_lease(action) {
-                        Some(window_lease::WindowLease::acquire_with_config(
-                            &window_key,
-                            &self.lease_config,
-                        )?)
-                    } else {
-                        None
-                    };
-                    if hid_gate::is_hid_injecting_action(action) {
-                        self.hid_gate.wait_until_quiet()?;
-                    }
-                    // Recheck the human-confirmation boundary immediately before
-                    // dispatching the provider action so a dialog opened while
-                    // waiting on the mutex, window lease, or HID quiet gate is
-                    // never crossed.
-                    check_confirmation_gate()?;
-                    // Resolve fresh live window bounds AFTER acquiring the lease and
-                    // passing the HID quiet gate (including when `windowId` was passed
-                    // explicitly without `windowBounds`) so the rim never uses stale
-                    // pre-wait geometry or skips explicit windowId actions.
-                    let indicator_bounds = if self.indicator.is_enabled() {
-                        let live_bounds = action_params
-                            .get("app")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .and_then(|app_name| {
-                                let fresh_windows =
-                                    provider.list_windows(json!({ "app": app_name })).ok()?;
-                                bounds_from_windows_response(
-                                    Some(&fresh_windows),
-                                    resolved_window_id,
-                                )
-                            });
-                        live_bounds.or_else(|| indicator::WindowBounds::from_params(&action_params))
-                    } else {
-                        None
-                    };
-                    let _indicator_guard = self.indicator.activate(window_key, indicator_bounds);
-                    let action_result = provider.action(action, action_params);
-                    // Release the window lease before tearing down the overlay helper so
-                    // teardown can never stall another agent's lease acquisition.
-                    drop(_lease);
-                    drop(_indicator_guard);
-                    action_result.map(|mut result| {
-                        password_guard::sanitize_snapshot(&mut result);
-                        normalize_action_result(&mut result);
-                        screenshot::export_to_file(&mut result, request_id);
-                        result
-                    })
+                });
+                if let Some(err) = provider_err {
+                    return Err(err);
                 }
-                None => Err(ComputerError::invalid(format!(
-                    "unknown computer method '{other}'"
-                ))),
-            },
+                if pre_action_windows.is_none() {
+                    self.ensure_provider_ready()?;
+                }
+                resolved
+            };
+
+        // Pin the resolved native windowId onto outgoing action params so
+        // window reordering while waiting on the lease or HID gate cannot
+        // redirect an index/title-addressed action to a different window.
+        if let Some(wid) = resolved_window_id {
+            if !window_lease::has_explicit_window_id(&action_params) {
+                if let Some(obj) = action_params.as_object_mut() {
+                    obj.insert("windowId".to_string(), json!(wid));
+                    obj.remove("windowIndex");
+                }
+            }
+        }
+
+        // Acquire the per-window flock lease and wait on the HID quiet gate
+        // completely OUTSIDE `self.provider.lock()` so concurrent requests
+        // (`listApps`, `capabilities`, actions on other windows) never stall.
+        let _lease = if window_lease::requires_window_lease(action) {
+            Some(window_lease::WindowLease::acquire_with_config(
+                &window_key,
+                &self.lease_config,
+            )?)
+        } else {
+            None
         };
-        outcome
+        let lease_waited = _lease
+            .as_ref()
+            .is_some_and(window_lease::WindowLease::waited);
+        let hid_waited = if hid_gate::is_hid_injecting_action(action) {
+            self.hid_gate.wait_until_quiet()?.waited_ms > 0
+        } else {
+            false
+        };
+        let waited_for_gate = lease_waited || hid_waited;
+
+        // Recheck the human-confirmation boundary immediately before
+        // dispatching the provider action so a dialog opened while
+        // waiting on the window lease or HID quiet gate is never crossed.
+        check_confirmation_gate()?;
+
+        // Reuse pre-action `list_windows` bounds when already fetched and no
+        // lease/HID wait occurred; otherwise query live bounds post-wait.
+        let indicator_bounds = if self.indicator.is_enabled() {
+            let reused_bounds = if !waited_for_gate {
+                bounds_from_windows_response(pre_action_windows.as_ref(), resolved_window_id)
+            } else {
+                None
+            };
+            let live_bounds = reused_bounds.or_else(|| {
+                action_params
+                    .get("app")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|app_name| {
+                        let fresh_windows = self
+                            .with_provider(|provider| {
+                                provider.list_windows(json!({ "app": app_name }))
+                            })
+                            .ok()?;
+                        bounds_from_windows_response(Some(&fresh_windows), resolved_window_id)
+                    })
+            });
+            live_bounds.or_else(|| indicator::WindowBounds::from_params(&action_params))
+        } else {
+            None
+        };
+
+        // Activate indicator OUTSIDE `self.provider.lock()`: first try a fast
+        // in-process `showIndicator` RPC when supported by the running helper,
+        // otherwise fall back to the out-of-process overlay helper cleanly.
+        let provider_for_show = Arc::clone(&self.provider);
+        let provider_for_hide = Arc::clone(&self.provider);
+        let _indicator_guard = self.indicator.activate_with_in_process(
+            window_key,
+            indicator_bounds,
+            move |rpc_params| {
+                let mut guard = provider_for_show
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                guard
+                    .as_deref_mut()
+                    .and_then(|p| p.try_show_indicator(rpc_params).ok())
+                    .unwrap_or(false)
+            },
+            move |key| {
+                Box::new(move || {
+                    let mut guard = provider_for_hide
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if let Some(provider) = guard.as_deref_mut() {
+                        let _ = provider.try_hide_indicator(&key);
+                    }
+                })
+            },
+        );
+
+        let action_result = self.with_provider(|provider| provider.action(action, action_params));
+
+        // Release the window lease before tearing down the indicator overlay so
+        // teardown can never stall another agent's lease acquisition, and keep
+        // teardown + post-processing completely outside `self.provider.lock()`.
+        drop(_lease);
+        drop(_indicator_guard);
+        action_result.map(|mut result| {
+            password_guard::sanitize_snapshot(&mut result);
+            normalize_action_result(&mut result);
+            screenshot::export_to_file(&mut result, request_id);
+            result
+        })
     }
 
     pub fn shutdown(&self) {
+        *self
+            .cached_capabilities
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        permissions::invalidate_status_cache();
         let mut guard = self.provider.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(mut provider) = guard.take() {
             provider.shutdown();
@@ -806,11 +989,11 @@ impl ComputerService {
                 .ok_or_else(|| ComputerError::new("unsupported_capability", provider_unavailable_message()))?;
             Ok(macos_native::HelperLaunch { executable, check: helper.check })
         };
-        // Before every helper start, not only at launch: an old helper that
-        // was granted again while the app runs loses the grant here. Provider
-        // calls never run on the main thread.
+        // Schedule periodic legacy cleanup asynchronously on a background
+        // thread before every helper start/restart so cold starts never block
+        // the request path or provider mutex for ~1s waiting on tccutil.
         let provider = macos_native::MacosNativeProvider::new(resolve).before_each_start(move || {
-            permissions::legacy_cleanup(identifier.as_deref(), Some(&bundled));
+            permissions::schedule_legacy_cleanup_async(identifier.clone(), Some(bundled.clone()));
         });
         Ok(Some(Box::new(provider)))
     }
@@ -839,7 +1022,7 @@ async fn off_main<T: Send + 'static>(state: tauri::State<'_, crate::AppState>, w
 pub async fn computer_permission_status(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<permissions::PermissionStatusResult, String> {
-    off_main(state, |computer| permissions::status(computer.helper().map_err(|e| e.to_string())?.as_ref()).map_err(|e| e.to_string())).await
+    off_main(state, |computer| computer.permission_status().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
@@ -1587,6 +1770,21 @@ mod tests {
             fn shutdown(&mut self) {}
         }
 
+        struct OneWaitIdleProbe {
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl hid_gate::HidIdleProbe for OneWaitIdleProbe {
+            fn idle_duration(&self) -> Option<Duration> {
+                // Call 0 (explicit windowId): already idle (no wait).
+                // Call 1 (implicit selection): briefly active -> triggers one HID wait.
+                // Call 2+ (implicit selection retry): idle -> proceeds with fresh bounds.
+                match self.calls.fetch_add(1, Ordering::SeqCst) {
+                    1 => Some(Duration::from_millis(100)),
+                    _ => Some(Duration::from_millis(2000)),
+                }
+            }
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let lease_cfg = window_lease::LeaseConfig {
             lock_dir: dir.path().join("locks"),
@@ -1602,8 +1800,15 @@ mod tests {
             }),
             lease_cfg,
             Arc::new(hid_gate::HidTypingGate::new(
-                Arc::new(StaticIdleProbe(Some(Duration::from_millis(2000)))),
-                hid_gate::HidGateConfig::default(),
+                Arc::new(OneWaitIdleProbe {
+                    calls: std::sync::atomic::AtomicUsize::new(0),
+                }),
+                hid_gate::HidGateConfig {
+                    quiet_threshold: Duration::from_millis(750),
+                    grace_window: Duration::from_millis(200),
+                    poll_interval: Duration::from_millis(5),
+                    enabled: true,
+                },
             )),
             indicator,
         );
@@ -1696,6 +1901,419 @@ mod tests {
         assert_eq!(
             signed_service.indicator().target_window_indicator_available(),
             macos_native::is_macos_14_or_newer()
+        );
+    }
+
+    #[test]
+    fn reuses_pre_action_list_windows_bounds_when_no_lease_or_hid_wait_occurred() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct RecordingBoundsBackend {
+            shown: Mutex<Vec<indicator::IndicatorState>>,
+        }
+        impl indicator::IndicatorBackend for RecordingBoundsBackend {
+            fn is_visual_overlay_available(&self) -> bool {
+                true
+            }
+            fn show(&self, state: &indicator::IndicatorState) {
+                self.shown.lock().unwrap().push(state.clone());
+            }
+            fn hide(&self, _window_key: &str) {}
+        }
+
+        struct CountingListProvider {
+            list_calls: Arc<AtomicUsize>,
+        }
+        impl ComputerProvider for CountingListProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                self.list_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({
+                    "windows": [
+                        { "index": 0, "id": 888, "x": 40, "y": 50, "width": 640, "height": 480 }
+                    ]
+                }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({}))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "action": { "path": "accessibility" } }))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(RecordingBoundsBackend::default());
+        let list_calls = Arc::new(AtomicUsize::new(0));
+        let service = ComputerService::with_test_harness(
+            Box::new(CountingListProvider {
+                list_calls: list_calls.clone(),
+            }),
+            window_lease::LeaseConfig {
+                lock_dir: dir.path().join("locks"),
+                wait_timeout: Duration::from_millis(30),
+                poll_interval: Duration::from_millis(5),
+            },
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(Some(Duration::from_millis(2000)))),
+                hid_gate::HidGateConfig::default(),
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(true, backend.clone())),
+        );
+
+        service
+            .call("click", json!({ "app": "Safari", "elementIndex": 1 }), "req-reuse")
+            .unwrap();
+
+        assert_eq!(
+            list_calls.load(Ordering::SeqCst),
+            1,
+            "should reuse pre-action list_windows bounds without a duplicate RPC when no wait occurred"
+        );
+        let shown = backend.shown.lock().unwrap().clone();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].window_key, "888");
+        assert_eq!(
+            shown[0].bounds,
+            Some(indicator::WindowBounds {
+                x: 40.0,
+                y: 50.0,
+                width: 640.0,
+                height: 480.0,
+            })
+        );
+    }
+
+    #[test]
+    fn concurrent_list_apps_and_capabilities_do_not_block_behind_hid_gate_or_slow_snapshot() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct SlowSnapshotProvider {
+            entered_snapshot: Arc<AtomicBool>,
+        }
+        impl ComputerProvider for SlowSnapshotProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [{ "name": "Finder", "pid": 1 }] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "windows": [{ "index": 0, "id": 100, "x": 0, "y": 0, "width": 800, "height": 600 }] }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                self.entered_snapshot.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(450));
+                Ok(json!({ "snapshot": { "elements": [] } }))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "action": { "path": "synthetic" } }))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        struct BlockingHidProbe {
+            entered: Arc<AtomicBool>,
+            unblock_at: Mutex<Option<Instant>>,
+        }
+        impl hid_gate::HidIdleProbe for BlockingHidProbe {
+            fn idle_duration(&self) -> Option<Duration> {
+                let mut guard = self.unblock_at.lock().unwrap();
+                let target = *guard.get_or_insert_with(|| {
+                    self.entered.store(true, Ordering::SeqCst);
+                    Instant::now() + Duration::from_millis(450)
+                });
+                if Instant::now() < target {
+                    Some(Duration::from_millis(50))
+                } else {
+                    Some(Duration::from_millis(2000))
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let hid_entered = Arc::new(AtomicBool::new(false));
+        let snap_entered = Arc::new(AtomicBool::new(false));
+        let service = Arc::new(ComputerService::with_test_harness(
+            Box::new(SlowSnapshotProvider {
+                entered_snapshot: snap_entered.clone(),
+            }),
+            window_lease::LeaseConfig {
+                lock_dir: dir.path().join("locks"),
+                wait_timeout: Duration::from_millis(50),
+                poll_interval: Duration::from_millis(5),
+            },
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(BlockingHidProbe {
+                    entered: hid_entered.clone(),
+                    unblock_at: Mutex::new(None),
+                }),
+                hid_gate::HidGateConfig {
+                    quiet_threshold: Duration::from_millis(750),
+                    grace_window: Duration::from_millis(1500),
+                    poll_interval: Duration::from_millis(15),
+                    enabled: true,
+                },
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                false,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        ));
+
+        // Warm capabilities cache.
+        let _ = service.call("capabilities", json!({}), "warm").unwrap();
+
+        // 1. listApps must NOT block while an action waits in HidTypingGate.
+        let svc1 = service.clone();
+        let t_action = std::thread::spawn(move || {
+            svc1.call("typeText", json!({ "app": "Safari", "windowId": 100, "text": "hi" }), "act")
+                .unwrap()
+        });
+        while !hid_entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let t0 = Instant::now();
+        let apps = service.call("listApps", json!({}), "apps").unwrap();
+        let list_elapsed = t0.elapsed();
+        assert!(apps["apps"].is_array());
+        assert!(
+            list_elapsed < Duration::from_millis(150),
+            "listApps blocked behind HidTypingGate ({list_elapsed:?})"
+        );
+        t_action.join().unwrap();
+
+        // 2. capabilities must NOT block behind a slow getAppState crawl.
+        let svc2 = service.clone();
+        let t_snap = std::thread::spawn(move || {
+            svc2.call("getAppState", json!({ "app": "Safari" }), "snap")
+                .unwrap()
+        });
+        while !snap_entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let t1 = Instant::now();
+        let caps = service.call("capabilities", json!({}), "caps").unwrap();
+        let caps_elapsed = t1.elapsed();
+        assert_eq!(caps["protocolVersion"], 1);
+        assert!(
+            caps_elapsed < Duration::from_millis(150),
+            "capabilities blocked behind slow getAppState ({caps_elapsed:?})"
+        );
+        t_snap.join().unwrap();
+    }
+
+    #[test]
+    fn in_band_permission_status_and_in_process_indicator_work_through_service() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct InBandProvider {
+            show_calls: Arc<AtomicUsize>,
+            hide_calls: Arc<AtomicUsize>,
+            perm_calls: Arc<AtomicUsize>,
+        }
+        impl ComputerProvider for InBandProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({
+                    "windows": [{ "index": 0, "id": 321, "x": 10, "y": 20, "width": 500, "height": 400 }]
+                }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({}))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "action": { "path": "accessibility" } }))
+            }
+            fn try_permission_status_in_band(
+                &mut self,
+            ) -> Option<std::collections::HashMap<String, String>> {
+                self.perm_calls.fetch_add(1, Ordering::SeqCst);
+                let mut map = std::collections::HashMap::new();
+                map.insert("accessibility".into(), "granted".into());
+                map.insert("screenshots".into(), "not-granted".into());
+                Some(map)
+            }
+            fn try_show_indicator(&mut self, params: Value) -> Result<bool, ComputerError> {
+                assert_eq!(params["windowId"], 321);
+                assert_eq!(params["width"], 500.0);
+                self.show_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            }
+            fn try_hide_indicator(&mut self, window_key: &str) -> Result<bool, ComputerError> {
+                assert_eq!(window_key, "321");
+                self.hide_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let show_calls = Arc::new(AtomicUsize::new(0));
+        let hide_calls = Arc::new(AtomicUsize::new(0));
+        let perm_calls = Arc::new(AtomicUsize::new(0));
+        let service = ComputerService::with_test_harness(
+            Box::new(InBandProvider {
+                show_calls: show_calls.clone(),
+                hide_calls: hide_calls.clone(),
+                perm_calls: perm_calls.clone(),
+            }),
+            window_lease::LeaseConfig {
+                lock_dir: dir.path().join("locks"),
+                ..Default::default()
+            },
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(Some(Duration::from_millis(2000)))),
+                hid_gate::HidGateConfig::default(),
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                true,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        );
+
+        service
+            .call("click", json!({ "app": "Safari", "elementIndex": 1 }), "req-inproc")
+            .unwrap();
+        assert_eq!(show_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(hide_calls.load(Ordering::SeqCst), 1);
+
+        if cfg!(target_os = "macos") {
+            let status = service.call("permissionsStatus", json!({}), "req-perm").unwrap();
+            assert_eq!(perm_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(status["permissions"][0]["status"], "granted");
+            assert_eq!(status["permissions"][1]["status"], "not-granted");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_concurrency_head_of_line_blocking() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct SlowSnapshotProvider {
+            entered_snapshot: Arc<AtomicBool>,
+            snapshot_delay: Duration,
+        }
+        impl ComputerProvider for SlowSnapshotProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [{ "name": "Finder", "pid": 1 }] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "windows": [{ "index": 0, "id": 100, "x": 0, "y": 0, "width": 800, "height": 600 }] }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                self.entered_snapshot.store(true, Ordering::SeqCst);
+                std::thread::sleep(self.snapshot_delay);
+                Ok(json!({ "snapshot": { "elements": [] } }))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "action": { "path": "synthetic" } }))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        struct BlockingHidProbe {
+            entered: Arc<AtomicBool>,
+            unblock_at: Mutex<Option<Instant>>,
+            block_for: Duration,
+        }
+        impl hid_gate::HidIdleProbe for BlockingHidProbe {
+            fn idle_duration(&self) -> Option<Duration> {
+                let mut guard = self.unblock_at.lock().unwrap();
+                let target = *guard.get_or_insert_with(|| {
+                    self.entered.store(true, Ordering::SeqCst);
+                    Instant::now() + self.block_for
+                });
+                if Instant::now() < target {
+                    Some(Duration::from_millis(50))
+                } else {
+                    Some(Duration::from_millis(2000))
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let lease_cfg = window_lease::LeaseConfig {
+            lock_dir: dir.path().join("locks"),
+            wait_timeout: Duration::from_millis(50),
+            poll_interval: Duration::from_millis(5),
+        };
+        let hid_entered = Arc::new(AtomicBool::new(false));
+        let snap_entered = Arc::new(AtomicBool::new(false));
+        let service = Arc::new(ComputerService::with_test_harness(
+            Box::new(SlowSnapshotProvider {
+                entered_snapshot: snap_entered.clone(),
+                snapshot_delay: Duration::from_millis(1200),
+            }),
+            lease_cfg,
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(BlockingHidProbe {
+                    entered: hid_entered.clone(),
+                    unblock_at: Mutex::new(None),
+                    block_for: Duration::from_millis(1500),
+                }),
+                hid_gate::HidGateConfig {
+                    quiet_threshold: Duration::from_millis(750),
+                    grace_window: Duration::from_millis(2500),
+                    poll_interval: Duration::from_millis(20),
+                    enabled: true,
+                },
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                false,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        ));
+
+        // Warm capabilities first.
+        let _ = service.call("capabilities", json!({}), "warm").unwrap();
+
+        // Scenario 1: listApps during a 1.5s HidTypingGate wait.
+        let svc1 = service.clone();
+        let t_action = std::thread::spawn(move || {
+            svc1.call("typeText", json!({ "app": "Safari", "windowId": 100, "text": "hi" }), "act-1")
+                .unwrap()
+        });
+        while !hid_entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t0 = Instant::now();
+        let _ = service.call("listApps", json!({}), "apps-during-hid").unwrap();
+        let list_apps_during_hid_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        t_action.join().unwrap();
+
+        // Scenario 2: capabilities during a 1.2s slow getAppState crawl.
+        let svc2 = service.clone();
+        let t_snap = std::thread::spawn(move || {
+            svc2.call("getAppState", json!({ "app": "Safari" }), "snap-1")
+                .unwrap()
+        });
+        while !snap_entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t1 = Instant::now();
+        let _ = service.call("capabilities", json!({}), "caps-during-snap").unwrap();
+        let caps_during_snap_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        t_snap.join().unwrap();
+
+        println!(
+            "BENCH concurrency: listApps_during_1500ms_hid_gate={list_apps_during_hid_ms:.2}ms, capabilities_during_1200ms_getAppState={caps_during_snap_ms:.2}ms"
         );
     }
 }

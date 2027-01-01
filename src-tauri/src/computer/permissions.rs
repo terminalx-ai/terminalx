@@ -9,7 +9,9 @@
 //! is charged to the outermost app around the executable.
 
 use crate::paths::Canonical;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -317,6 +319,8 @@ fn run_with_timeout(program: &str, args: &[String]) -> bool {
 static LEGACY_CLEANUP: std::sync::Mutex<Option<(Instant, Option<LegacyHelperCleanup>)>> = std::sync::Mutex::new(None);
 /// What the last finished removal reported, readable without waiting.
 static LEGACY_RESULT: std::sync::RwLock<Option<LegacyHelperCleanup>> = std::sync::RwLock::new(None);
+/// Prevents spawning overlapping background cleanup threads.
+static LEGACY_CLEANUP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// Two removals closer together than this are one: the launch and the first
 /// helper start usually coincide.
@@ -324,6 +328,56 @@ const LEGACY_CLEANUP_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 pub fn cleanup_is_due(last: Option<Instant>, now: Instant, min_interval: Duration) -> bool {
     last.is_none_or(|last| now.saturating_duration_since(last) >= min_interval)
+}
+
+/// Schedule periodic legacy helper TCC cleanup on a background thread so
+/// helper cold starts and restarts never block the request path or provider
+/// mutex for ~1s waiting on `tccutil` / `lsregister`.
+///
+/// Returns `true` if a background cleanup thread was spawned, or `false` when
+/// skipped (non-macOS, tests, already in flight, or recently completed within
+/// [`LEGACY_CLEANUP_MIN_INTERVAL`]).
+pub fn schedule_legacy_cleanup_async(
+    app_identifier: Option<String>,
+    helper_app: Option<PathBuf>,
+) -> bool {
+    if cfg!(test) || !cfg!(target_os = "macos") {
+        return false;
+    }
+    if let Ok(last) = LEGACY_CLEANUP.try_lock() {
+        if let Some((finished, _)) = last.as_ref() {
+            if !cleanup_is_due(Some(*finished), Instant::now(), LEGACY_CLEANUP_MIN_INTERVAL) {
+                return false;
+            }
+        }
+    } else {
+        // Another thread is already executing `legacy_cleanup`.
+        return false;
+    }
+    if LEGACY_CLEANUP_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    struct ResetInFlight;
+    impl Drop for ResetInFlight {
+        fn drop(&mut self) {
+            LEGACY_CLEANUP_IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+    if std::thread::Builder::new()
+        .name("computer-legacy-cleanup".into())
+        .spawn(move || {
+            let _guard = ResetInFlight;
+            legacy_cleanup(app_identifier.as_deref(), helper_app.as_deref());
+        })
+        .is_err()
+    {
+        LEGACY_CLEANUP_IN_FLIGHT.store(false, Ordering::Release);
+        return false;
+    }
+    true
 }
 
 /// Take the old helpers' permissions away. Runs at every launch and again
@@ -467,8 +521,134 @@ pub fn upgrade_note(legacy: Option<&LegacyHelperCleanup>) -> String {
     format!("If you allowed computer use in an earlier TerminalX: its helper was replaced for security and macOS treats the new one as a new app, so grant it here once more.{outcome}")
 }
 
+/// Short TTL for cached permission status polls (`capabilities` and Settings UI
+/// polling) so repeated probes do not spawn redundant helper subprocesses.
+pub const PERMISSION_STATUS_CACHE_TTL: Duration = Duration::from_secs(2);
+
+struct CachedPermissionStatus {
+    helper_run: PathBuf,
+    bundle_id: String,
+    fetched_at: Instant,
+    result: PermissionStatusResult,
+}
+
+static PERMISSION_STATUS_CACHE: std::sync::Mutex<Option<CachedPermissionStatus>> =
+    std::sync::Mutex::new(None);
+
+/// Clear the short-TTL permission status cache (called on reset, setup launch,
+/// resource-dir changes, and provider shutdown).
+pub fn invalidate_status_cache() {
+    *PERMISSION_STATUS_CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// Record a fresh permission status result in the short-TTL cache (used both
+/// by in-band `permissionStatus` RPC replies and subprocess probes).
+pub fn cache_status(helper: &super::ResolvedHelper, result: &PermissionStatusResult) {
+    *PERMISSION_STATUS_CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(CachedPermissionStatus {
+        helper_run: helper.run.clone(),
+        bundle_id: helper.bundle_id.clone(),
+        fetched_at: Instant::now(),
+        result: result.clone(),
+    });
+}
+
+/// Build a [`PermissionStatusResult`] from a raw `{accessibility, screenshots}`
+/// status map returned either in-band over the helper socket or from the
+/// `--permission-status` subprocess probe.
+pub fn status_from_raw(
+    helper: &super::ResolvedHelper,
+    raw: &HashMap<String, String>,
+) -> PermissionStatusResult {
+    let state = |id: PermissionId| PermissionState {
+        id,
+        status: raw
+            .get(id.wire())
+            .cloned()
+            .unwrap_or_else(|| "not-granted".into()),
+    };
+    PermissionStatusResult {
+        platform: platform(),
+        helper_app_path: Some(helper.run.to_string_lossy().into_owned()),
+        helper_unavailable_reason: None,
+        legacy_helper: legacy_cleanup_result(),
+        permissions: vec![
+            state(PermissionId::Accessibility),
+            state(PermissionId::Screenshots),
+        ],
+    }
+}
+
 pub fn status(helper: Option<&super::ResolvedHelper>) -> Result<PermissionStatusResult, ComputerError> {
     status_with_timeout(helper, Duration::from_secs(5))
+}
+
+/// Poll permission status using a short TTL cache and `--no-settle` on the
+/// helper subprocess probe so repeated `capabilities` / Settings UI polls
+/// avoid 1.5s–2.0s settling loops and repeated subprocess spawns.
+pub fn status_cached(
+    helper: Option<&super::ResolvedHelper>,
+) -> Result<PermissionStatusResult, ComputerError> {
+    status_cached_with_options(helper, PERMISSION_STATUS_CACHE_TTL, Duration::from_secs(5))
+}
+
+pub(crate) fn status_cached_with_options(
+    helper: Option<&super::ResolvedHelper>,
+    ttl: Duration,
+    timeout: Duration,
+) -> Result<PermissionStatusResult, ComputerError> {
+    if !cfg!(target_os = "macos") {
+        return Ok(PermissionStatusResult {
+            platform: platform(),
+            helper_app_path: None,
+            helper_unavailable_reason: None,
+            legacy_helper: None,
+            permissions: unsupported_states(),
+        });
+    }
+    let Some(helper) = helper else {
+        return Ok(unavailable(
+            format!("{} was not found", super::HELPER_APP_NAME),
+            None,
+        ));
+    };
+    let app = helper.run.as_path();
+    if helper.executable().is_none() {
+        return Ok(unavailable(
+            format!(
+                "{}/Contents/MacOS/{} was not found",
+                app.display(),
+                super::HELPER_EXECUTABLE_NAME
+            ),
+            Some(app),
+        ));
+    }
+    if !ttl.is_zero() {
+        let guard = PERMISSION_STATUS_CACHE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = guard.as_ref() {
+            if entry.helper_run == helper.run
+                && entry.bundle_id == helper.bundle_id
+                && entry.fetched_at.elapsed() < ttl
+            {
+                let mut result = entry.result.clone();
+                if result.legacy_helper.is_none() {
+                    result.legacy_helper = legacy_cleanup_result();
+                }
+                return Ok(result);
+            }
+        }
+    }
+    let raw = read_status_via_helper_with_options(helper, timeout, true)?;
+    let result = status_from_raw(helper, &raw);
+    if !ttl.is_zero() {
+        cache_status(helper, &result);
+    }
+    Ok(result)
 }
 
 fn status_with_timeout(helper: Option<&super::ResolvedHelper>, timeout: Duration) -> Result<PermissionStatusResult, ComputerError> {
@@ -498,21 +678,8 @@ fn status_with_timeout(helper: Option<&super::ResolvedHelper>, timeout: Duration
             Some(app),
         ));
     }
-    let raw = read_status_via_helper(helper, timeout)?;
-    let state = |id: PermissionId| PermissionState {
-        id,
-        status: raw
-            .get(id.wire())
-            .cloned()
-            .unwrap_or_else(|| "not-granted".into()),
-    };
-    Ok(PermissionStatusResult {
-        platform: platform(),
-        helper_app_path: Some(app.to_string_lossy().into_owned()),
-        helper_unavailable_reason: None,
-        legacy_helper: legacy_cleanup_result(),
-        permissions: vec![state(PermissionId::Accessibility), state(PermissionId::Screenshots)],
-    })
+    let raw = read_status_via_helper_with_options(helper, timeout, false)?;
+    Ok(status_from_raw(helper, &raw))
 }
 
 fn unavailable(reason: String, app: Option<&Path>) -> PermissionStatusResult {
@@ -529,8 +696,17 @@ fn unavailable(reason: String, app: Option<&Path>) -> PermissionStatusResult {
 /// probe is spawned directly (not through `open`) with its own TCC
 /// identity, suspended until its code is confirmed to be the bundled
 /// helper's, so a swapped copy cannot answer "granted".
+///
+/// When `no_settle` is `true`, passes `--no-settle` after `--permission-status`
+/// so helpers supporting fast probes skip the 1.5s–2.0s settling loop (older
+/// helpers check `arguments.first == "--permission-status"` and safely ignore
+/// the extra flag).
 #[cfg(unix)]
-fn read_status_via_helper(helper: &super::ResolvedHelper, timeout: Duration) -> Result<std::collections::HashMap<String, String>, ComputerError> {
+fn read_status_via_helper_with_options(
+    helper: &super::ResolvedHelper,
+    timeout: Duration,
+    no_settle: bool,
+) -> Result<HashMap<String, String>, ComputerError> {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -545,9 +721,13 @@ fn read_status_via_helper(helper: &super::ResolvedHelper, timeout: Duration) -> 
     for fd in [&read, &write] {
         unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
     }
+    let mut args: Vec<std::ffi::OsString> = vec!["--permission-status".into()];
+    if no_settle {
+        args.push("--no-settle".into());
+    }
     let mut child = super::macos_native::spawn_checked(
         &executable,
-        &["--permission-status".into()],
+        &args,
         Some(write.as_raw_fd()),
         None,
         &helper.check,
@@ -571,7 +751,11 @@ fn read_status_via_helper(helper: &super::ResolvedHelper, timeout: Duration) -> 
 }
 
 #[cfg(not(unix))]
-fn read_status_via_helper(_helper: &super::ResolvedHelper, _timeout: Duration) -> Result<std::collections::HashMap<String, String>, ComputerError> {
+fn read_status_via_helper_with_options(
+    _helper: &super::ResolvedHelper,
+    _timeout: Duration,
+    _no_settle: bool,
+) -> Result<HashMap<String, String>, ComputerError> {
     Err(ComputerError::accessibility("Could not check permissions on this platform"))
 }
 
@@ -617,6 +801,7 @@ pub fn open_setup(
         });
     }
     close_setup_helpers(&helper.run);
+    invalidate_status_cache();
     launch_setup(helper, permission)?;
     let warning = legacy_warning(&current);
     Ok(PermissionSetupResult {
@@ -711,6 +896,7 @@ pub fn reset(helper: Option<&super::ResolvedHelper>) -> Result<PermissionResetRe
     // permissions are cleared.
     let bundle_id = resettable_helper_id(&helper.bundle_id)?.to_owned();
     close_setup_helpers(&helper.run);
+    invalidate_status_cache();
     reset_current_helper(&bundle_id, &helper.bundled, &mut run_capturing)?;
     Ok(PermissionResetResult {
         status: status(Some(helper))?,
@@ -1301,6 +1487,80 @@ mod tests {
         assert!(step.contains("Grant Accessibility to TerminalX Computer Use Helper"));
         assert!(step.contains("If you allowed computer use in an earlier TerminalX"));
         assert!(step.contains("replaced for security"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn status_cached_passes_no_settle_and_reuses_within_ttl_until_invalidated() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("FastProbe.app");
+        let executable = app
+            .join("Contents/MacOS")
+            .join(super::super::HELPER_EXECUTABLE_NAME);
+        let argv_file = dir.path().join("argv.log");
+        let count_file = dir.path().join("count.log");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nprintf '1\\n' >> \"{}\"\necho '{{\"accessibility\":\"granted\",\"screenshots\":\"not-granted\"}}'\n",
+                argv_file.display(),
+                count_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let helper = super::super::ResolvedHelper {
+            bundled: app.clone(),
+            run: app,
+            bundle_id: "com.terminalx.test.cached-probe.v2".into(),
+            check: std::sync::Arc::new(|_| Ok(())),
+        };
+
+        invalidate_status_cache();
+        // Match `a_status_probe_that_is_not_the_bundled_helper_is_never_believed`:
+        // tests caching & `--no-settle` argv, not shell startup speed under parallel load.
+        let timeout = Duration::from_secs(60);
+        let first =
+            status_cached_with_options(Some(&helper), Duration::from_secs(30), timeout)
+                .unwrap();
+        assert_eq!(first.permissions[0].status, "granted");
+        assert_eq!(first.permissions[1].status, "not-granted");
+
+        let second =
+            status_cached_with_options(Some(&helper), Duration::from_secs(30), timeout)
+                .unwrap();
+        assert_eq!(second, first);
+
+        let invokes_before_invalidation = std::fs::read_to_string(&count_file)
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(invokes_before_invalidation, 1, "second call within TTL must hit cache");
+
+        let argv_logged = std::fs::read_to_string(&argv_file).unwrap();
+        assert!(
+            argv_logged.contains("--permission-status --no-settle"),
+            "cached probe should pass --no-settle, got: {argv_logged}"
+        );
+
+        invalidate_status_cache();
+        let third =
+            status_cached_with_options(Some(&helper), Duration::from_secs(30), timeout)
+                .unwrap();
+        assert_eq!(third.permissions[0].status, "granted");
+        let invokes_after_invalidation = std::fs::read_to_string(&count_file)
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(
+            invokes_after_invalidation, 2,
+            "invalidation must force a fresh probe"
+        );
+        invalidate_status_cache();
     }
 
 }
