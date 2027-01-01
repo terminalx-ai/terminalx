@@ -1309,7 +1309,7 @@ function New-TerminalXElementRecord($Element, [int]$Index, $WindowFrame) {
         isSelected = Test-TerminalXElementSelected $Element
         nativeWindowHandle = $nativeWindowHandle
         frame = Get-TerminalXElementFrame $Element $WindowFrame
-        actions = @(Get-TerminalXActions $Element)
+        actions = Get-TerminalXActions $Element
     }
 }
 
@@ -1382,7 +1382,7 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
             } else {
                 $Entry.record = New-TerminalXElementRecord $Entry.node 0 $WindowFrame
             }
-            $Entry.meaningfulActions = @(Get-TerminalXMeaningfulActions $Entry.record.actions)
+            $Entry.meaningfulActions = Get-TerminalXMeaningfulActions $Entry.record.actions
         }
         $Entry.record
     }
