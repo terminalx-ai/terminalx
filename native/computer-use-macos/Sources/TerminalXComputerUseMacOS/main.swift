@@ -1,6 +1,8 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import CoreMedia
+import CoreVideo
 import Darwin
 import Foundation
 import ImageIO
@@ -98,6 +100,16 @@ enum JSONValue: Decodable {
 
     var bool: Bool? {
         if case let .bool(value) = self { return value }
+        return nil
+    }
+
+    var array: [JSONValue]? {
+        if case let .array(value) = self { return value }
+        return nil
+    }
+
+    var object: [String: JSONValue]? {
+        if case let .object(value) = self { return value }
         return nil
     }
 }
@@ -414,6 +426,10 @@ final class Provider {
             return try listWindows(params: params)
         case "getAppState":
             return try renderSnapshot(observe(params: params))
+        case "captureFrame":
+            return try captureFrame(params: params)
+        case "executeBatch":
+            return try executeBatch(params: params)
         case "click":
             return try actionResult(params: params) { try click(params: params) }
         case "performSecondaryAction":
@@ -802,6 +818,7 @@ final class Provider {
                 ],
                 "observation": [
                     "screenshot": true,
+                    "captureFrame": true,
                     "annotatedScreenshot": false,
                     "elementFrames": true,
                     "ocr": false,
@@ -813,6 +830,8 @@ final class Provider {
                 ],
                 "actions": [
                     "click": true,
+                    "executeBatch": true,
+                    "fastPath": true,
                     "typeText": true,
                     "pressKey": true,
                     "hotkey": true,
@@ -1189,6 +1208,7 @@ final class Provider {
             )
         }
         let modifiers = try KeyMap.parseModifiers(params["modifiers"]?.string)
+        let fastPath = params["fastPath"]?.bool == true
         // Why: agents expect a click into a target app to make the next
         // keyboard action safe, even when the click uses an AX action path.
         try recoverWindow(snapshot.app, windowId: snapshot.windowId, windowBounds: snapshot.windowBounds)
@@ -1207,6 +1227,7 @@ final class Provider {
                     count: count,
                     modifiers: modifiers,
                     targetWindow: snapshot,
+                    fastPath: fastPath,
                     pause: { [self] microseconds in
                         self.sleepOutsideProviderLock(microseconds: microseconds)
                     }
@@ -1227,6 +1248,7 @@ final class Provider {
             count: count,
             modifiers: modifiers,
             targetWindow: snapshot,
+            fastPath: fastPath,
             pause: { [self] microseconds in
                 self.sleepOutsideProviderLock(microseconds: microseconds)
             }
@@ -1443,6 +1465,668 @@ final class Provider {
         }
         return snapshot.elements[focusedElementId]
     }
+
+    private func captureFrame(params: [String: JSONValue]) throws -> [String: Any] {
+        let query = try requiredString(params, "app")
+        let windowId = try requestedWindowId(params)
+        let windowIndex = try requestedWindowIndex(params)
+        let format = try frameFormatArg(params["format"]?.string)
+        let quality = try frameQualityArg(params["quality"]?.number)
+        let maxEdge = try frameMaxEdgeArg(params["maxEdge"]?.number)
+        let ifNoneMatch = params["ifNoneMatch"]?.string
+        let inline = params["inline"]?.bool ?? true
+
+        let app = try resolveApp(query)
+        let protection = protectedReason(pid: app.pid, bundleId: app.bundleId)
+        if protection != nil {
+            throw ProviderError.coded(OwnAppProtection.errorCode, OwnAppProtection.screenshotRefusal)
+        }
+        // Why: never restore a protected app (already refused above), and only
+        // recover the window when explicitly requested so visual polling stays passive.
+        let restoreWindow = params["restoreWindow"]?.bool == true && protection == nil
+        if restoreWindow {
+            try recoverWindow(app, windowId: windowId)
+        }
+        return try captureFrameForResolvedTarget(
+            app: app,
+            windowId: windowId,
+            windowIndex: windowIndex,
+            format: format,
+            quality: quality,
+            maxEdge: maxEdge,
+            ifNoneMatch: ifNoneMatch,
+            inline: inline
+        )
+    }
+
+    private func captureFrameForResolvedTarget(
+        app: AppDescriptor,
+        windowId: CGWindowID?,
+        windowIndex: Int?,
+        format: FrameImageFormat,
+        quality: Double,
+        maxEdge: Int,
+        ifNoneMatch: String?,
+        inline: Bool,
+        minFreshUptime: TimeInterval? = nil
+    ) throws -> [String: Any] {
+        if !ScreenCaptureStreamPool.shared.hasRecentlyVerifiedPermission() {
+            guard screenCaptureTrustedSettled() else {
+                throw ProviderError.coded(
+                    "permission_denied",
+                    "Screen Recording permission is required for TerminalX Computer Use Helper. Run `terminalx computer permissions` or open TerminalX Settings > General > Computer use, grant Screenshots to TerminalX Computer Use Helper, then retry."
+                )
+            }
+            ScreenCaptureStreamPool.shared.notePermissionVerified()
+        }
+        let captureStart = ProcessInfo.processInfo.systemUptime
+        let candidates = WindowCapture.candidates(pid: app.pid)
+        guard let capture = WindowCapture.resolve(
+            candidates: candidates,
+            titleHint: nil,
+            windowId: windowId,
+            windowIndex: windowIndex,
+            captureImage: false
+        ) else {
+            throw ProviderError.coded("window_not_found", "app '\(app.name)' has no on-screen window")
+        }
+        let backingScale = backingScaleFactor(for: capture.bounds)
+        let capturedImage: CGImage
+        let frameHash: String
+        let engineName: String
+        if let streamed = ScreenCaptureStreamPool.shared.captureFrame(
+            windowId: capture.windowId,
+            bounds: capture.bounds,
+            backingScale: backingScale,
+            maxEdge: Double(maxEdge),
+            minFreshUptime: minFreshUptime
+        ) {
+            capturedImage = streamed.image
+            frameHash = streamed.frameHash
+            engineName = "screenCaptureKitStream"
+        } else {
+            guard let captured = WindowCapture.captureImage(
+                windowId: capture.windowId,
+                bounds: capture.bounds,
+                backingScale: backingScale,
+                maxEdge: Double(maxEdge),
+                preferScreenCaptureKit: true
+            ) else {
+                throw ProviderError.coded("screenshot_failed", "window frame capture returned no image")
+            }
+            guard let computedHash = FrameCaptureCodec.frameHash(of: captured.image) else {
+                throw ProviderError.coded("screenshot_failed", "failed to hash captured frame pixels")
+            }
+            capturedImage = captured.image
+            frameHash = computedHash
+            engineName = captured.engine
+        }
+        let captureMs = roundedMilliseconds(ProcessInfo.processInfo.systemUptime - captureStart)
+
+        let windowPayload: [String: Any] = [
+            "id": Int(capture.windowId),
+            "title": capture.title ?? app.name,
+            "x": Int(capture.bounds.origin.x.rounded()),
+            "y": Int(capture.bounds.origin.y.rounded()),
+            "width": Int(capture.bounds.width.rounded()),
+            "height": Int(capture.bounds.height.rounded()),
+        ]
+        let appPayload: [String: Any] = [
+            "name": app.name,
+            "bundleId": jsonNullable(app.bundleId),
+            "pid": Int(app.pid),
+        ]
+
+        let targetDims: (width: Int, height: Int)
+        if max(capturedImage.width, capturedImage.height) > maxEdge {
+            let scale = ScreenshotScalePolicy.initialScale(
+                width: capturedImage.width,
+                height: capturedImage.height,
+                maxEdge: Double(maxEdge)
+            )
+            targetDims = ScreenshotScalePolicy.scaledDimensions(
+                originalWidth: capturedImage.width,
+                originalHeight: capturedImage.height,
+                scale: scale
+            )
+        } else {
+            targetDims = (width: capturedImage.width, height: capturedImage.height)
+        }
+
+        if FrameCaptureCodec.matchesIfNoneMatch(ifNoneMatch, frameHash: frameHash) {
+            return [
+                "unchanged": true,
+                "frameHash": frameHash,
+                "format": format.rawValue,
+                "data": NSNull(),
+                "width": targetDims.width,
+                "height": targetDims.height,
+                "scale": Double(targetDims.width) / max(Double(capture.bounds.width), 1),
+                "bytes": 0,
+                "captureMs": captureMs,
+                "encodeMs": 0.0,
+                "engine": engineName,
+                "window": windowPayload,
+                "app": appPayload,
+            ]
+        }
+
+        if !inline {
+            return [
+                "unchanged": false,
+                "frameHash": frameHash,
+                "format": format.rawValue,
+                "data": NSNull(),
+                "width": targetDims.width,
+                "height": targetDims.height,
+                "scale": Double(targetDims.width) / max(Double(capture.bounds.width), 1),
+                "bytes": 0,
+                "captureMs": captureMs,
+                "encodeMs": 0.0,
+                "engine": engineName,
+                "window": windowPayload,
+                "app": appPayload,
+            ]
+        }
+
+        let encodeStart = ProcessInfo.processInfo.systemUptime
+        let encoded: EncodedFrame? = autoreleasepool {
+            FrameCaptureCodec.encode(
+                capturedImage,
+                format: format,
+                quality: quality,
+                maxEdge: maxEdge
+            )
+        }
+        guard let encoded else {
+            throw ProviderError.coded("screenshot_failed", "failed to encode captured frame as \(format.rawValue)")
+        }
+        let base64 = encoded.data.base64EncodedString()
+        let encodeMs = roundedMilliseconds(ProcessInfo.processInfo.systemUptime - encodeStart)
+        return [
+            "unchanged": false,
+            "frameHash": frameHash,
+            "format": encoded.format.rawValue,
+            "data": base64,
+            "width": encoded.width,
+            "height": encoded.height,
+            "scale": Double(encoded.width) / max(Double(capture.bounds.width), 1),
+            "bytes": encoded.data.count,
+            "captureMs": captureMs,
+            "encodeMs": encodeMs,
+            "engine": engineName,
+            "window": windowPayload,
+            "app": appPayload,
+        ]
+    }
+
+    private func refuseKeyboardIntoSecureField(appPid: pid_t) throws {
+        // Why: visual fast-path bursts run without an AX tree snapshot, so guard
+        // against accidentally typing/pasting into a password/passcode/OTP field.
+        let appElement = AXUIElementCreateApplication(appPid)
+        if let focused = focusedElement(appElement: appElement), isSensitiveElement(focused) {
+            throw ProviderError.coded(
+                "sensitive_field_protected",
+                "refusing batch keyboard input into a secure or sensitive field; handle credentials manually"
+            )
+        }
+    }
+
+    private func runFencedKeyboardAction(
+        _ action: ValidatedBatchAction,
+        snapshot: Snapshot,
+        restoreWindow: Bool
+    ) throws -> String {
+        try requireTargetWindowFocused(snapshot, restoreWindowRequested: restoreWindow)
+        if action.requiresSecureFieldGuard {
+            try refuseKeyboardIntoSecureField(appPid: snapshot.app.pid)
+        }
+        let keyboardFence: () throws -> Void = { [self] in
+            try self.refuseKeyboardIntoProtectedApp()
+        }
+        switch action {
+        case let .typeText(text):
+            try Input.typeText(text, pid: snapshot.app.pid, fence: keyboardFence)
+            return "synthetic"
+        case let .pasteText(text):
+            try Input.pasteText(text, pid: snapshot.app.pid, fence: keyboardFence)
+            return "clipboard"
+        case let .pressKey(keySpec, repeatCount):
+            for _ in 0..<repeatCount {
+                try Input.pressKey(keySpec, pid: snapshot.app.pid, fence: keyboardFence)
+            }
+            return "synthetic"
+        case let .hotkey(keySpec):
+            try Input.pressKey(keySpec, pid: snapshot.app.pid, fence: keyboardFence)
+            return "synthetic"
+        default:
+            return "synthetic"
+        }
+    }
+
+    private func executeBatch(params: [String: JSONValue]) throws -> [String: Any] {
+        let batchStart = ProcessInfo.processInfo.systemUptime
+        let query = try requiredString(params, "app")
+        let windowId = try requestedWindowId(params)
+        let windowIndex = try requestedWindowIndex(params)
+        let fastPath = params["fastPath"]?.bool == true
+        let captureFrameAfter = params["captureFrameAfter"]?.bool == true
+        let frameFormat = try frameFormatArg(params["frameFormat"]?.string)
+        let frameQuality = try frameQualityArg(params["frameQuality"]?.number)
+        let frameMaxEdge = try frameMaxEdgeArg(params["frameMaxEdge"]?.number)
+
+        guard let rawActions = params["actions"]?.array else {
+            throw ProviderError.coded("invalid_argument", "missing actions array")
+        }
+        switch BatchActionPlan.validateActionCount(rawActions.count) {
+        case .success:
+            break
+        case let .failure(error):
+            throw ProviderError.coded("invalid_argument", error.message)
+        }
+
+        // Enforce blocked-app and own-app protection BEFORE touching or restoring any window.
+        let app = try resolveApp(query)
+        let protection = protectedReason(pid: app.pid, bundleId: app.bundleId)
+        if protection != nil {
+            throw ProviderError.coded(OwnAppProtection.errorCode, OwnAppProtection.actionRefusal(targetName: app.name))
+        }
+
+        if captureFrameAfter && !screenCaptureTrustedSettled() {
+            throw ProviderError.coded(
+                "permission_denied",
+                "Screen Recording permission is required for TerminalX Computer Use Helper. Run `terminalx computer permissions` or open TerminalX Settings > General > Computer use, grant Screenshots to TerminalX Computer Use Helper, then retry."
+            )
+        }
+
+        let restoreWindow = params["restoreWindow"]?.bool == true && protection == nil
+        if restoreWindow {
+            guard accessibilityTrustedSettled() else {
+                throw ProviderError.coded(
+                    "permission_denied",
+                    "Accessibility permission is required for TerminalX Computer Use Helper. Run `terminalx computer permissions` or open TerminalX Settings > General > Computer use, grant Accessibility to TerminalX Computer Use Helper, then retry."
+                )
+            }
+            try recoverWindow(app, windowId: windowId)
+        }
+
+        // Resolve target window purely from CGWindowList (ZERO AX tree crawl).
+        let candidates = WindowCapture.candidates(pid: app.pid)
+        guard let capture = WindowCapture.resolve(
+            candidates: candidates,
+            titleHint: nil,
+            windowId: windowId,
+            windowIndex: windowIndex,
+            captureImage: false
+        ) else {
+            throw ProviderError.coded("window_not_found", "app '\(app.name)' has no on-screen window")
+        }
+
+        let snapshot = Snapshot(
+            id: UUID().uuidString,
+            app: app,
+            windowTitle: capture.title ?? app.name,
+            windowBounds: capture.bounds,
+            windowId: capture.windowId,
+            windowLayer: capture.layer,
+            treeText: "",
+            focusedElementId: nil,
+            screenshot: nil,
+            screenshotStatus: .skipped,
+            screenshotScale: CGSize(width: 1, height: 1),
+            screenshotEngine: nil,
+            elements: [:],
+            truncated: false,
+            maxDepthReached: false
+        )
+
+        // Up-front validation of every action so malformed batches fail cleanly before mutating state.
+        let validatedActions = try rawActions.enumerated().map { index, item in
+            try parseBatchAction(item, index: index, windowBounds: snapshot.windowBounds)
+        }
+
+        let needsRecovery = BatchActionPlan.requiresWindowRecovery(for: validatedActions)
+        if needsRecovery {
+            guard accessibilityTrustedSettled() else {
+                throw ProviderError.coded(
+                    "permission_denied",
+                    "Accessibility permission is required for TerminalX Computer Use Helper. Run `terminalx computer permissions` or open TerminalX Settings > General > Computer use, grant Accessibility to TerminalX Computer Use Helper, then retry."
+                )
+            }
+            try recoverWindow(snapshot.app, windowId: snapshot.windowId, windowBounds: snapshot.windowBounds)
+        }
+
+        var results: [[String: Any]] = []
+        results.reserveCapacity(validatedActions.count)
+
+        for (index, action) in validatedActions.enumerated() {
+            let stepStart = ProcessInfo.processInfo.systemUptime
+            let executionPath: String
+            switch action {
+            case let .click(x, y, button, clickCount, modifiersSpec):
+                let modifiers = try KeyMap.parseModifiers(modifiersSpec)
+                let point = CGPoint(x: snapshot.windowBounds.minX + x, y: snapshot.windowBounds.minY + y)
+                try Input.click(
+                    at: point,
+                    button: button,
+                    count: clickCount,
+                    modifiers: modifiers,
+                    targetWindow: snapshot,
+                    fastPath: fastPath,
+                    pause: { [self] microseconds in
+                        self.sleepOutsideProviderLock(microseconds: microseconds)
+                    }
+                )
+                executionPath = "synthetic"
+
+            case let .move(x, y, modifiersSpec):
+                try ensureWindowStillAvailable(snapshot)
+                let modifiers = try KeyMap.parseModifiers(modifiersSpec)
+                let point = CGPoint(x: snapshot.windowBounds.minX + x, y: snapshot.windowBounds.minY + y)
+                try Input.move(to: point, modifiers: modifiers)
+                executionPath = "synthetic"
+
+            case let .drag(fromX, fromY, toX, toY, steps):
+                try ensureWindowStillAvailable(snapshot)
+                let start = CGPoint(x: snapshot.windowBounds.minX + fromX, y: snapshot.windowBounds.minY + fromY)
+                let end = CGPoint(x: snapshot.windowBounds.minX + toX, y: snapshot.windowBounds.minY + toY)
+                try Input.drag(
+                    pid: snapshot.app.pid,
+                    from: start,
+                    to: end,
+                    steps: BatchActionPlan.effectiveDragSteps(requested: steps, fastPath: fastPath)
+                )
+                executionPath = "synthetic"
+
+            case .typeText, .pasteText, .pressKey, .hotkey:
+                executionPath = try runFencedKeyboardAction(
+                    action,
+                    snapshot: snapshot,
+                    restoreWindow: restoreWindow || needsRecovery
+                )
+
+            case let .scroll(x, y, direction, pages):
+                try ensureWindowStillAvailable(snapshot)
+                let localX = x ?? Double(snapshot.windowBounds.width) / 2.0
+                let localY = y ?? Double(snapshot.windowBounds.height) / 2.0
+                let point = CGPoint(x: snapshot.windowBounds.minX + localX, y: snapshot.windowBounds.minY + localY)
+                try Input.scroll(pid: snapshot.app.pid, at: point, direction: direction, pages: pages)
+                executionPath = "synthetic"
+
+            case let .wait(milliseconds):
+                sleepOutsideProviderLock(milliseconds: milliseconds)
+                executionPath = "timer"
+            }
+
+            let durationMs = roundedMilliseconds(ProcessInfo.processInfo.systemUptime - stepStart)
+            results.append([
+                "index": index,
+                "type": action.canonicalType,
+                "ok": true,
+                "path": executionPath,
+                "durationMs": durationMs,
+            ])
+        }
+
+        var frameResult: Any = NSNull()
+        if captureFrameAfter {
+            let postActionUptime = ProcessInfo.processInfo.systemUptime
+            do {
+                frameResult = try captureFrameForResolvedTarget(
+                    app: app,
+                    windowId: snapshot.windowId,
+                    windowIndex: nil,
+                    format: frameFormat,
+                    quality: frameQuality,
+                    maxEdge: frameMaxEdge,
+                    ifNoneMatch: nil,
+                    inline: true,
+                    minFreshUptime: postActionUptime
+                )
+            } catch let error as ProviderError where error.code == "window_not_found" {
+                frameResult = try captureFrameForResolvedTarget(
+                    app: app,
+                    windowId: nil,
+                    windowIndex: nil,
+                    format: frameFormat,
+                    quality: frameQuality,
+                    maxEdge: frameMaxEdge,
+                    ifNoneMatch: nil,
+                    inline: true,
+                    minFreshUptime: postActionUptime
+                )
+            }
+        }
+
+        return [
+            "ok": true,
+            "completedCount": results.count,
+            "totalCount": validatedActions.count,
+            "fastPath": fastPath,
+            "totalMs": roundedMilliseconds(ProcessInfo.processInfo.systemUptime - batchStart),
+            "targetWindowId": Int(snapshot.windowId),
+            "results": results,
+            "frame": frameResult,
+        ]
+    }
+
+    private func parseBatchAction(
+        _ raw: JSONValue,
+        index: Int,
+        windowBounds: CGRect
+    ) throws -> ValidatedBatchAction {
+        guard let object = raw.object else {
+            throw ProviderError.coded("invalid_argument", "actions[\(index)] must be an object")
+        }
+        let rawType = try requiredString(object, "type")
+        guard let kind = BatchActionKind.parse(rawType) else {
+            throw ProviderError.coded("invalid_argument", "actions[\(index)] has unsupported type '\(rawType)'")
+        }
+        let windowWidth = Double(windowBounds.width)
+        let windowHeight = Double(windowBounds.height)
+
+        func parseModifiersField() throws -> String? {
+            let modString = object["modifiers"]?.string
+            let modArray: [String]?
+            if let arr = object["modifiers"]?.array {
+                var parsed: [String] = []
+                for entry in arr {
+                    guard let s = entry.string else {
+                        throw ProviderError.coded("invalid_argument", "actions[\(index)].modifiers array entries must be strings")
+                    }
+                    parsed.append(s)
+                }
+                modArray = parsed
+            } else {
+                modArray = nil
+            }
+            if object["modifiers"] != nil && modString == nil && modArray == nil {
+                throw ProviderError.coded("invalid_argument", "actions[\(index)].modifiers must be a string or array of strings")
+            }
+            switch BatchActionPlan.normalizeModifiersSpec(string: modString, array: modArray) {
+            case let .success(spec):
+                if let spec {
+                    _ = try KeyMap.parseModifiers(spec)
+                }
+                return spec
+            case let .failure(error):
+                throw ProviderError.coded("invalid_argument", "actions[\(index)]: \(error.message)")
+            }
+        }
+
+        func validateCoord(_ xKey: String, _ yKey: String) throws -> (Double, Double) {
+            let x = try requiredNumber(object, xKey)
+            let y = try requiredNumber(object, yKey)
+            switch BatchActionPlan.validateWindowCoordinate(
+                x: x,
+                y: y,
+                windowWidth: windowWidth,
+                windowHeight: windowHeight,
+                xName: xKey,
+                yName: yKey
+            ) {
+            case .success:
+                return (x, y)
+            case let .failure(error):
+                throw ProviderError.coded("invalid_argument", "actions[\(index)]: \(error.message)")
+            }
+        }
+
+        switch kind {
+        case .click:
+            let (x, y) = try validateCoord("x", "y")
+            let button = try mouseButton(object["mouseButton"]?.string ?? object["button"]?.string)
+            let count = try positiveInteger(object["clickCount"]?.number, defaultValue: 1, name: "clickCount")
+            guard count <= SyntheticMouseClickDelivery.maxClickCount else {
+                throw ProviderError.coded(
+                    "invalid_argument",
+                    "actions[\(index)].clickCount must be at most \(SyntheticMouseClickDelivery.maxClickCount)"
+                )
+            }
+            let modifiers = try parseModifiersField()
+            return .click(x: x, y: y, button: button, clickCount: count, modifiersSpec: modifiers)
+
+        case .doubleClick:
+            let (x, y) = try validateCoord("x", "y")
+            let modifiers = try parseModifiersField()
+            return .click(x: x, y: y, button: .left, clickCount: 2, modifiersSpec: modifiers)
+
+        case .tripleClick:
+            let (x, y) = try validateCoord("x", "y")
+            let modifiers = try parseModifiersField()
+            return .click(x: x, y: y, button: .left, clickCount: 3, modifiersSpec: modifiers)
+
+        case .rightClick:
+            let (x, y) = try validateCoord("x", "y")
+            let modifiers = try parseModifiersField()
+            return .click(x: x, y: y, button: .right, clickCount: 1, modifiersSpec: modifiers)
+
+        case .middleClick:
+            let (x, y) = try validateCoord("x", "y")
+            let modifiers = try parseModifiersField()
+            return .click(x: x, y: y, button: .middle, clickCount: 1, modifiersSpec: modifiers)
+
+        case .move:
+            let (x, y) = try validateCoord("x", "y")
+            let modifiers = try parseModifiersField()
+            return .move(x: x, y: y, modifiersSpec: modifiers)
+
+        case .drag:
+            let (fromX, fromY) = try validateCoord("fromX", "fromY")
+            let (toX, toY) = try validateCoord("toX", "toY")
+            let steps: Int?
+            switch BatchActionPlan.validateDragSteps(object["steps"]?.number) {
+            case let .success(value):
+                steps = value
+            case let .failure(error):
+                throw ProviderError.coded("invalid_argument", "actions[\(index)]: \(error.message)")
+            }
+            return .drag(fromX: fromX, fromY: fromY, toX: toX, toY: toY, steps: steps)
+
+        case .typeText:
+            let text = try requiredString(object, "text")
+            return .typeText(text: text)
+
+        case .pasteText:
+            let text = try requiredString(object, "text")
+            return .pasteText(text: text)
+
+        case .pressKey:
+            let key = try requiredString(object, "key")
+            let modifiers = try parseModifiersField()
+            let combined = BatchActionPlan.combineKeyAndModifiers(key: key, modifiersSpec: modifiers)
+            _ = try KeyMap.parse(combined)
+            let repeatCount: Int
+            switch BatchActionPlan.validateKeyRepeat(object["repeat"]?.number) {
+            case let .success(value):
+                repeatCount = value
+            case let .failure(error):
+                throw ProviderError.coded("invalid_argument", "actions[\(index)]: \(error.message)")
+            }
+            return .pressKey(keySpec: combined, repeatCount: repeatCount)
+
+        case .hotkey:
+            let keySpec: String
+            if let explicitKey = object["key"]?.string, !explicitKey.isEmpty {
+                let modifiers = try parseModifiersField()
+                keySpec = BatchActionPlan.combineKeyAndModifiers(key: explicitKey, modifiersSpec: modifiers)
+            } else if let rawKeys = object["keys"]?.array {
+                var parsedKeys: [String] = []
+                for entry in rawKeys {
+                    guard let k = entry.string else {
+                        throw ProviderError.coded("invalid_argument", "actions[\(index)].keys entries must be strings")
+                    }
+                    parsedKeys.append(k)
+                }
+                switch BatchActionPlan.combineHotkeyKeys(parsedKeys) {
+                case let .success(joined):
+                    keySpec = joined
+                case let .failure(error):
+                    throw ProviderError.coded("invalid_argument", "actions[\(index)]: \(error.message)")
+                }
+            } else {
+                throw ProviderError.coded("invalid_argument", "actions[\(index)] hotkey requires 'key' or 'keys'")
+            }
+            _ = try KeyMap.parse(keySpec)
+            return .hotkey(keySpec: keySpec)
+
+        case .scroll:
+            let direction = try scrollDirection(try requiredString(object, "direction"))
+            let pagesNumber = object["pages"]?.number ?? object["amount"]?.number
+            let pages = try positiveNumber(pagesNumber, defaultValue: 1, name: "pages")
+            let xVal: Double?
+            let yVal: Double?
+            if object["x"] != nil || object["y"] != nil {
+                let (x, y) = try validateCoord("x", "y")
+                xVal = x
+                yVal = y
+            } else {
+                xVal = nil
+                yVal = nil
+            }
+            return .scroll(x: xVal, y: yVal, direction: direction, pages: pages)
+
+        case .wait:
+            let rawMs = object["ms"]?.number ?? object["durationMs"]?.number
+            switch BatchActionPlan.validateWaitMilliseconds(rawMs) {
+            case let .success(ms):
+                return .wait(milliseconds: ms)
+            case let .failure(error):
+                throw ProviderError.coded("invalid_argument", "actions[\(index)]: \(error.message)")
+            }
+        }
+    }
+}
+
+private func frameFormatArg(_ value: String?) throws -> FrameImageFormat {
+    switch FrameImageFormat.parse(value) {
+    case let .success(format):
+        return format
+    case let .failure(error):
+        throw ProviderError.coded("invalid_argument", error.message)
+    }
+}
+
+private func frameQualityArg(_ value: Double?) throws -> Double {
+    switch FrameCaptureCodec.validateQuality(value) {
+    case let .success(quality):
+        return quality
+    case let .failure(error):
+        throw ProviderError.coded("invalid_argument", error.message)
+    }
+}
+
+private func frameMaxEdgeArg(_ value: Double?) throws -> Int {
+    switch FrameCaptureCodec.validateMaxEdge(value) {
+    case let .success(maxEdge):
+        return maxEdge
+    case let .failure(error):
+        throw ProviderError.coded("invalid_argument", error.message)
+    }
+}
+
+private func roundedMilliseconds(_ seconds: TimeInterval) -> Double {
+    (max(0, seconds) * 100_000).rounded() / 100
 }
 
 private func requiredString(_ params: [String: JSONValue], _ key: String) throws -> String {
@@ -3497,6 +4181,404 @@ private final class ScreenCaptureFilterCache: @unchecked Sendable {
     }
 }
 
+private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+}
+
+private struct StreamedFrame: @unchecked Sendable {
+    let image: CGImage
+    let frameHash: String
+    let receivedAt: TimeInterval
+}
+
+/// Bounded pool of warm GPU-scaled `SCStream` sessions for sub-10ms `captureFrame`.
+///
+/// One-shot `SCScreenshotManager.captureImage` tears down and rebuilds a WindowServer
+/// capture session on every call (~95-115 ms). Keeping a 30 fps GPU-scaled `SCStream`
+/// warm while `captureFrame` is actively polling drops steady-state frame reads to ~2-5 ms
+/// (and < 1 ms for `ifNoneMatch` unchanged checks), while auto-stopping idle streams after
+/// `idleTtlSeconds` so no Screen Recording session lingers when the agent stops.
+private final class ScreenCaptureStreamPool: @unchecked Sendable {
+    private final class Entry: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+        let windowId: CGWindowID
+        let width: Int
+        let height: Int
+        let sampleQueue: DispatchQueue
+        var stream: SCStream?
+
+        private let stateLock = NSLock()
+        private var latestFrame: StreamedFrame?
+        private var waiters: [(minUptime: TimeInterval, sem: DispatchSemaphore)] = []
+        private var stopped = false
+        var lastAccessedAt: TimeInterval = ProcessInfo.processInfo.systemUptime
+        private let onDidStop: (CGWindowID) -> Void
+
+        init(windowId: CGWindowID, width: Int, height: Int, onDidStop: @escaping (CGWindowID) -> Void) {
+            self.windowId = windowId
+            self.width = width
+            self.height = height
+            self.sampleQueue = DispatchQueue(label: "terminalx.cu.scstream.\(windowId)", qos: .userInteractive)
+            self.onDidStop = onDidStop
+            super.init()
+        }
+
+        var isStopped: Bool {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return stopped
+        }
+
+        func touch() {
+            stateLock.lock()
+            lastAccessedAt = ProcessInfo.processInfo.systemUptime
+            stateLock.unlock()
+        }
+
+        func currentLastAccessedAt() -> TimeInterval {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return lastAccessedAt
+        }
+
+        func latest(minFreshUptime: TimeInterval?, waitTimeoutSeconds: TimeInterval) -> StreamedFrame? {
+            stateLock.lock()
+            lastAccessedAt = ProcessInfo.processInfo.systemUptime
+            if stopped {
+                stateLock.unlock()
+                return nil
+            }
+            if let existing = latestFrame {
+                if let minFreshUptime, existing.receivedAt < minFreshUptime {
+                    let sem = DispatchSemaphore(value: 0)
+                    waiters.append((minUptime: minFreshUptime, sem: sem))
+                    stateLock.unlock()
+                    _ = sem.wait(timeout: .now() + waitTimeoutSeconds)
+                    stateLock.lock()
+                    let refreshed = latestFrame
+                    stateLock.unlock()
+                    return refreshed
+                }
+                stateLock.unlock()
+                return existing
+            }
+            let sem = DispatchSemaphore(value: 0)
+            waiters.append((minUptime: 0, sem: sem))
+            stateLock.unlock()
+            _ = sem.wait(timeout: .now() + waitTimeoutSeconds)
+            stateLock.lock()
+            let frame = latestFrame
+            stateLock.unlock()
+            return frame
+        }
+
+        func stop() {
+            stateLock.lock()
+            if stopped {
+                stateLock.unlock()
+                return
+            }
+            stopped = true
+            let streamToStop = stream
+            stream = nil
+            let pending = waiters
+            waiters.removeAll()
+            stateLock.unlock()
+            for waiter in pending {
+                waiter.sem.signal()
+            }
+            if let streamToStop {
+                let boxed = UncheckedSendableBox(value: streamToStop)
+                Task.detached {
+                    try? await boxed.value.stopCapture()
+                }
+            }
+        }
+
+        func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+            guard type == .screen,
+                  let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer)
+            else {
+                return
+            }
+            CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+            let width = CVPixelBufferGetWidth(pixelBuffer)
+            let height = CVPixelBufferGetHeight(pixelBuffer)
+            let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+                CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+                return
+            }
+            let byteCount = height * bytesPerRow
+            let hashValue = FrameCaptureCodec.fnv1a64(
+                pixels: UnsafeRawBufferPointer(start: baseAddress, count: byteCount),
+                width: width,
+                height: height,
+                bytesPerRow: bytesPerRow,
+                bytesPerPixel: 4
+            )
+            let hashString = FrameCaptureCodec.formatHash(hashValue)
+            let pixelData = Data(bytes: baseAddress, count: byteCount)
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+
+            guard let provider = CGDataProvider(data: pixelData as CFData) else { return }
+            let bitmapInfo = CGBitmapInfo(
+                rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            )
+            guard let cgImage = CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: bytesPerRow,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: bitmapInfo,
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            ) else {
+                return
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            let frame = StreamedFrame(image: cgImage, frameHash: hashString, receivedAt: now)
+            var satisfied: [DispatchSemaphore] = []
+            stateLock.lock()
+            latestFrame = frame
+            if !waiters.isEmpty {
+                var remaining: [(minUptime: TimeInterval, sem: DispatchSemaphore)] = []
+                for waiter in waiters {
+                    if now >= waiter.minUptime {
+                        satisfied.append(waiter.sem)
+                    } else {
+                        remaining.append(waiter)
+                    }
+                }
+                waiters = remaining
+            }
+            stateLock.unlock()
+            for sem in satisfied {
+                sem.signal()
+            }
+        }
+
+        func stream(_ stream: SCStream, didStopWithError error: Error) {
+            stateLock.lock()
+            stopped = true
+            self.stream = nil
+            let pending = waiters
+            waiters.removeAll()
+            stateLock.unlock()
+            for waiter in pending {
+                waiter.sem.signal()
+            }
+            onDidStop(windowId)
+        }
+    }
+
+    static let shared = ScreenCaptureStreamPool()
+    private static let idleTtlSeconds: TimeInterval = 8.0
+    private static let permissionCacheTtlSeconds: TimeInterval = 2.0
+    private static let maxStreams = 4
+    private static let firstFrameTimeoutSeconds: TimeInterval = 1.5
+    private static let postActionFreshWaitSeconds: TimeInterval = 0.04
+
+    private let lock = NSLock()
+    private var entries: [CGWindowID: Entry] = [:]
+    private var lastPermissionVerifiedAt: TimeInterval?
+    private var sweepTimer: DispatchSourceTimer?
+
+    func hasRecentlyVerifiedPermission() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let verifiedAt = lastPermissionVerifiedAt else { return false }
+        return ProcessInfo.processInfo.systemUptime - verifiedAt < Self.permissionCacheTtlSeconds
+    }
+
+    func notePermissionVerified() {
+        lock.lock()
+        lastPermissionVerifiedAt = ProcessInfo.processInfo.systemUptime
+        lock.unlock()
+    }
+
+    func captureFrame(
+        windowId: CGWindowID,
+        bounds: CGRect,
+        backingScale: CGFloat,
+        maxEdge: Double,
+        minFreshUptime: TimeInterval?
+    ) -> StreamedFrame? {
+        let nativeWidth = max(1, Int((bounds.width * backingScale).rounded(.up)))
+        let nativeHeight = max(1, Int((bounds.height * backingScale).rounded(.up)))
+        let initialScale = ScreenshotScalePolicy.initialScale(
+            width: nativeWidth,
+            height: nativeHeight,
+            maxEdge: maxEdge
+        )
+        let targetDims = ScreenshotScalePolicy.scaledDimensions(
+            originalWidth: nativeWidth,
+            originalHeight: nativeHeight,
+            scale: initialScale
+        )
+
+        var existing: Entry?
+        var evicted: Entry?
+        lock.lock()
+        if let entry = entries[windowId] {
+            if !entry.isStopped && entry.width == targetDims.width && entry.height == targetDims.height {
+                existing = entry
+            } else {
+                entries.removeValue(forKey: windowId)
+                evicted = entry
+            }
+        }
+        lock.unlock()
+        evicted?.stop()
+
+        if let existing {
+            let waitTimeout = minFreshUptime != nil ? Self.postActionFreshWaitSeconds : Self.firstFrameTimeoutSeconds
+            if let frame = existing.latest(minFreshUptime: minFreshUptime, waitTimeoutSeconds: waitTimeout) {
+                return frame
+            }
+            invalidate(windowId)
+        }
+
+        guard let entry = startStream(windowId: windowId, width: targetDims.width, height: targetDims.height) else {
+            return nil
+        }
+        if let frame = entry.latest(minFreshUptime: nil, waitTimeoutSeconds: Self.firstFrameTimeoutSeconds) {
+            return frame
+        }
+        invalidate(windowId)
+        return nil
+    }
+
+    func invalidate(_ windowId: CGWindowID) {
+        lock.lock()
+        let removed = entries.removeValue(forKey: windowId)
+        lock.unlock()
+        removed?.stop()
+    }
+
+    func stopAll() {
+        lock.lock()
+        let allEntries = Array(entries.values)
+        entries.removeAll()
+        sweepTimer?.cancel()
+        sweepTimer = nil
+        lock.unlock()
+        for entry in allEntries {
+            entry.stop()
+        }
+    }
+
+    private func startStream(windowId: CGWindowID, width: Int, height: Int) -> Entry? {
+        let filter: SCContentFilter? = try? BlockingAsync.run(timeout: 2.0) {
+            if let cached = ScreenCaptureFilterCache.shared.filter(for: windowId) {
+                return cached
+            }
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            guard let window = content.windows.first(where: { $0.windowID == windowId }) else {
+                return nil
+            }
+            let fresh = SCContentFilter(desktopIndependentWindow: window)
+            ScreenCaptureFilterCache.shared.store(fresh, for: windowId)
+            return fresh
+        }
+        guard let filter else { return nil }
+
+        let configuration = SCStreamConfiguration()
+        configuration.width = size_t(width)
+        configuration.height = size_t(height)
+        configuration.scalesToFit = true
+        configuration.preservesAspectRatio = true
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        configuration.ignoreGlobalClipSingleWindow = true
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        configuration.queueDepth = 2
+
+        let entry = Entry(windowId: windowId, width: width, height: height) { [weak self] stoppedWindowId in
+            self?.removeStoppedEntry(windowId: stoppedWindowId)
+        }
+        let stream = SCStream(filter: filter, configuration: configuration, delegate: entry)
+        do {
+            try stream.addStreamOutput(entry, type: .screen, sampleHandlerQueue: entry.sampleQueue)
+        } catch {
+            return nil
+        }
+        entry.stream = stream
+
+        let boxedStream = UncheckedSendableBox(value: stream)
+        let started: Bool = (try? BlockingAsync.run(timeout: 2.0) {
+            try await boxedStream.value.startCapture()
+            return true
+        }) ?? false
+        guard started else {
+            ScreenCaptureFilterCache.shared.invalidate(windowId)
+            entry.stop()
+            return nil
+        }
+
+        var toStop: [Entry] = []
+        lock.lock()
+        let now = ProcessInfo.processInfo.systemUptime
+        for (id, candidate) in entries where now - candidate.currentLastAccessedAt() >= Self.idleTtlSeconds || candidate.isStopped {
+            entries.removeValue(forKey: id)
+            toStop.append(candidate)
+        }
+        while entries.count >= Self.maxStreams,
+              let oldest = entries.min(by: { $0.value.currentLastAccessedAt() < $1.value.currentLastAccessedAt() }) {
+            entries.removeValue(forKey: oldest.key)
+            toStop.append(oldest.value)
+        }
+        entries[windowId] = entry
+        ensureSweepTimerLocked()
+        lock.unlock()
+        for old in toStop {
+            old.stop()
+        }
+        return entry
+    }
+
+    private func removeStoppedEntry(windowId: CGWindowID) {
+        lock.lock()
+        if let entry = entries[windowId], entry.isStopped {
+            entries.removeValue(forKey: windowId)
+        }
+        lock.unlock()
+    }
+
+    private func ensureSweepTimerLocked() {
+        guard sweepTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 3.0, repeating: 3.0)
+        timer.setEventHandler { [weak self] in
+            self?.sweepIdleStreams()
+        }
+        sweepTimer = timer
+        timer.resume()
+    }
+
+    private func sweepIdleStreams() {
+        let now = ProcessInfo.processInfo.systemUptime
+        var expired: [Entry] = []
+        lock.lock()
+        for (id, entry) in entries where now - entry.currentLastAccessedAt() >= Self.idleTtlSeconds || entry.isStopped {
+            entries.removeValue(forKey: id)
+            expired.append(entry)
+        }
+        if entries.isEmpty {
+            sweepTimer?.cancel()
+            sweepTimer = nil
+        }
+        lock.unlock()
+        for entry in expired {
+            entry.stop()
+        }
+    }
+}
+
 private struct CompletedScreenshot: @unchecked Sendable {
     let payload: ScreenshotPayload?
     let engine: String?
@@ -3653,11 +4735,18 @@ private struct WindowCapture {
     static func captureImage(
         windowId: CGWindowID,
         bounds: CGRect,
-        backingScale: CGFloat? = nil
+        backingScale: CGFloat? = nil,
+        maxEdge: Double = ScreenshotScalePolicy.maxInitialEdge,
+        preferScreenCaptureKit: Bool = false
     ) -> CapturedImage? {
         let scale = backingScale ?? backingScaleFactor(for: bounds)
-        if ProcessInfo.processInfo.environment["TERMINALX_COMPUTER_USE_SCK_SCREENSHOTS"] == "1",
-           let image = captureImageWithScreenCaptureKit(windowId: windowId, bounds: bounds, backingScale: scale) {
+        if (preferScreenCaptureKit || ProcessInfo.processInfo.environment["TERMINALX_COMPUTER_USE_SCK_SCREENSHOTS"] == "1"),
+           let image = captureImageWithScreenCaptureKit(
+               windowId: windowId,
+               bounds: bounds,
+               backingScale: scale,
+               maxEdge: maxEdge
+           ) {
             return CapturedImage(image: image, engine: "screenCaptureKit")
         }
         if let image = CGWindowListCreateImage(.null, [.optionIncludingWindow], windowId, [.boundsIgnoreFraming, .bestResolution]) {
@@ -3669,11 +4758,16 @@ private struct WindowCapture {
     private static func captureImageWithScreenCaptureKit(
         windowId: CGWindowID,
         bounds: CGRect,
-        backingScale: CGFloat
+        backingScale: CGFloat,
+        maxEdge: Double = ScreenshotScalePolicy.maxInitialEdge
     ) -> CGImage? {
         let nativeWidth = max(1, Int((bounds.width * backingScale).rounded(.up)))
         let nativeHeight = max(1, Int((bounds.height * backingScale).rounded(.up)))
-        let initialScale = ScreenshotScalePolicy.initialScale(width: nativeWidth, height: nativeHeight)
+        let initialScale = ScreenshotScalePolicy.initialScale(
+            width: nativeWidth,
+            height: nativeHeight,
+            maxEdge: maxEdge
+        )
         let targetDims = ScreenshotScalePolicy.scaledDimensions(
             originalWidth: nativeWidth,
             originalHeight: nativeHeight,
@@ -3840,6 +4934,7 @@ private enum Input {
         count: Int,
         modifiers: [KeyModifier],
         targetWindow: Snapshot,
+        fastPath: Bool = false,
         pause: (UInt32) -> Void = { _ = usleep($0) }
     ) throws {
         guard let source = CGEventSource(stateID: .combinedSessionState) else {
@@ -3853,6 +4948,7 @@ private enum Input {
             try SyntheticMouseClickDelivery.deliver(
                 clickCount: count,
                 target: target,
+                fastPath: fastPath,
                 currentObservation: {
                     currentSyntheticClickRecipient(snapshot: targetWindow, point: point)
                 },
@@ -3914,14 +5010,34 @@ private enum Input {
         event.postToPid(pid)
     }
 
-    static func drag(pid: pid_t, from start: CGPoint, to end: CGPoint) throws {
+    static func move(to point: CGPoint, modifiers: [KeyModifier]) throws {
         guard let source = CGEventSource(stateID: .combinedSessionState) else {
             throw ProviderError.coded("accessibility_error", "failed to create event source")
         }
+        let flags = modifiers.reduce(into: CGEventFlags()) { result, modifier in
+            result.insert(modifier.flag)
+        }
+        guard let event = CGEvent(
+            mouseEventSource: source,
+            mouseType: .mouseMoved,
+            mouseCursorPosition: point,
+            mouseButton: .left
+        ) else {
+            throw ProviderError.coded("accessibility_error", "failed to create mouse move event")
+        }
+        event.flags = flags
+        event.post(tap: .cghidEventTap)
+    }
+
+    static func drag(pid: pid_t, from start: CGPoint, to end: CGPoint, steps: Int = 10) throws {
+        guard let source = CGEventSource(stateID: .combinedSessionState) else {
+            throw ProviderError.coded("accessibility_error", "failed to create event source")
+        }
+        let stepCount = max(1, steps)
         try mouse(.mouseMoved, source: source, point: start, button: .left, pid: pid)
         try mouse(.leftMouseDown, source: source, point: start, button: .left, pid: pid)
-        for step in 1...10 {
-            let progress = CGFloat(step) / 10
+        for step in 1...stepCount {
+            let progress = CGFloat(step) / CGFloat(stepCount)
             try mouse(
                 .leftMouseDragged,
                 source: source,
@@ -4218,7 +5334,9 @@ private struct ParsedKey {
 
 private enum KeyMap {
     static func parse(_ spec: String) throws -> ParsedKey {
-        let parts = spec.split(separator: "+").map { String($0).lowercased() }
+        let parts = spec.split(separator: "+").map {
+            String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
         var modifiers: [KeyModifier] = []
         var keyName: String?
         for part in parts {
@@ -4269,13 +5387,18 @@ private enum KeyMap {
     private static let codes: [String: CGKeyCode] = [
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
         "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
-        "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28,
-        "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "return": 36,
-        "enter": 36, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43,
-        "/": 44, "n": 45, "m": 46, ".": 47, "tab": 48, "space": 49, "`": 50,
-        "backspace": 51, "delete": 51, "escape": 53, "esc": 53, "left": 123, "right": 124,
-        "down": 125, "up": 126, "insert": 114, "home": 115, "pageup": 116, "page_up": 116,
-        "forwarddelete": 117, "end": 119, "pagedown": 121, "page_down": 121,
+        "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "equal": 24, "plus": 24, "9": 25,
+        "7": 26, "-": 27, "minus": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32,
+        "[": 33, "i": 34, "p": 35, "return": 36, "enter": 36, "l": 37, "j": 38, "'": 39,
+        "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47,
+        "tab": 48, "space": 49, "spacebar": 49, "`": 50, "backspace": 51, "back_space": 51,
+        "delete": 51, "del": 51, "escape": 53, "esc": 53, "left": 123, "arrowleft": 123,
+        "right": 124, "arrowright": 124, "down": 125, "arrowdown": 125, "up": 126,
+        "arrowup": 126, "insert": 114, "home": 115, "pageup": 116, "page_up": 116,
+        "pgup": 116, "forwarddelete": 117, "forward_delete": 117, "end": 119,
+        "pagedown": 121, "page_down": 121, "pgdn": 121, "f1": 122, "f2": 120, "f3": 99,
+        "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109,
+        "f11": 103, "f12": 111,
     ]
 }
 
@@ -5325,6 +6448,7 @@ private final class SocketListener: @unchecked Sendable {
 
     func stop() {
         isStopped = true
+        ScreenCaptureStreamPool.shared.stopAll()
         provider.hideIndicator()
         if socketFd >= 0 {
             close(socketFd)
@@ -5704,6 +6828,7 @@ private func handleRequest(
         return ["id": request.id, "ok": false, "error": ["code": "permission_denied", "message": "computer-use agent peer is not authorized"]]
     }
     if request.method == "terminate" {
+        ScreenCaptureStreamPool.shared.stopAll()
         provider.hideIndicator()
         DispatchQueue.main.async {
             NSApp.terminate(nil)
