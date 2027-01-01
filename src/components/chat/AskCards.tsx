@@ -348,7 +348,7 @@ export function PermissionCard({
           {more && (
             <div className="space-y-1" data-testid="permission-more">
               <p className="text-support font-medium text-foreground/80">It also asks for:</p>
-              <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-lg bg-well px-3 py-2.5 font-mono text-code leading-relaxed text-foreground [overflow-wrap:anywhere]"><code>{more}</code></pre>
+              <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-lg bg-well px-3 py-2 font-mono text-code leading-relaxed text-foreground [overflow-wrap:anywhere]"><code>{more}</code></pre>
             </div>
           )}
           {workdir && <p className="break-words text-support text-muted-foreground">Working directory: <code>{workdir}</code></p>}

@@ -39,21 +39,23 @@ export function StepRows({ steps, active = true }: { steps: readonly ProgressSte
           className="flex min-w-0 items-start gap-3 text-body leading-snug"
           data-step-status={step.status}
         >
-          {step.status === "done" ? (
-            <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-faint" aria-label="Done" />
-          ) : step.status === "in_progress" ? (
-            <RunningDotsIcon active={active} className="mt-0.5" />
-          ) : step.status === "failed" ? (
-            <CircleX className="mt-0.5 size-4 shrink-0 text-destructive/85" aria-label="Failed" />
-          ) : step.status === "needs_you" ? (
-            <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-label="Needs you" />
-          ) : step.status === "blocked" ? (
-            <CircleAlert className="mt-0.5 size-4 shrink-0 text-faint" aria-label="Blocked" />
-          ) : step.status === "skipped" || step.status === "stopped" ? (
-            <Circle className="mt-0.5 size-4 shrink-0 text-faint/50" aria-label={step.status === "skipped" ? "Skipped" : "Stopped"} />
-          ) : (
-            <Circle className="mt-0.5 size-4 shrink-0 text-faint/80" aria-label="To do" />
-          )}
+          <span className="mt-0.5 flex shrink-0">
+            {step.status === "done" ? (
+              <CheckCircle2 className="size-4 text-faint" aria-label="Done" />
+            ) : step.status === "in_progress" ? (
+              <RunningDotsIcon active={active} />
+            ) : step.status === "failed" ? (
+              <CircleX className="size-4 text-destructive/85" aria-label="Failed" />
+            ) : step.status === "needs_you" ? (
+              <CircleAlert className="size-4 text-warning" aria-label="Needs you" />
+            ) : step.status === "blocked" ? (
+              <CircleAlert className="size-4 text-faint" aria-label="Blocked" />
+            ) : step.status === "skipped" || step.status === "stopped" ? (
+              <Circle className="size-4 text-faint/50" aria-label={step.status === "skipped" ? "Skipped" : "Stopped"} />
+            ) : (
+              <Circle className="size-4 text-faint/80" aria-label="To do" />
+            )}
+          </span>
           <span
             className={cn(
               "min-w-0 break-words [overflow-wrap:anywhere]",

@@ -43,9 +43,9 @@ export function ProgressLine({ progress, tabId, action }: {
       {parts.length > 0 && <span className="min-w-0 max-w-max flex-1 truncate tabular-nums" data-testid="progress-age">{parts[0]}</span>}
     </>
   );
-  const row = "flex h-7 min-w-0 flex-1 items-center gap-2.5 text-left text-support text-muted-foreground";
+  const row = "flex h-7 min-w-0 flex-1 items-center gap-2 text-left text-support text-muted-foreground";
   return (
-    <section aria-label="Progress" data-testid="progress-line" data-phase={progress.phase} className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-1.5 max-[900px]:px-4">
+    <section aria-label="Progress" data-testid="progress-line" data-phase={progress.phase} className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-1 max-[900px]:px-4">
       <div className="flex min-w-0 items-center gap-2">
         {steps.length > 0 ? (
           <button
@@ -63,7 +63,7 @@ export function ProgressLine({ progress, tabId, action }: {
         {action && <div className="shrink-0">{action}</div>}
       </div>
       {open && steps.length > 0 && (
-        <div className="max-h-[min(40vh,320px)] overflow-y-auto pb-1.5 pt-1.5" data-testid="progress-steps">
+        <div className="max-h-[min(40vh,320px)] overflow-y-auto py-2" data-testid="progress-steps">
           <StepRows steps={steps} active={progress.phase === "working"} />
           {next && facts.length > 0 && <p className="mt-2 hidden text-support text-muted-foreground @max-[520px]:block">{facts.join(" · ")}</p>}
         </div>
