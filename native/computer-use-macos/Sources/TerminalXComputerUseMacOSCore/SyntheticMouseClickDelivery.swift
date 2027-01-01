@@ -43,6 +43,15 @@ public enum SyntheticMouseClickDelivery {
     /// server's routing and the mouseUp is silently dropped.
     public static let interEventPauseMicroseconds: UInt32 = 50_000
 
+    /// Reflex-mode inter-event pause used when `fastPath: true` (10 ms).
+    /// Reduces single-click pause from 100 ms (2 x 50 ms) to 20 ms (2 x 10 ms),
+    /// while still keeping move/down/up ordered through the HID event tap.
+    public static let fastInterEventPauseMicroseconds: UInt32 = 10_000
+
+    public static func effectiveInterEventPauseMicroseconds(fastPath: Bool) -> UInt32 {
+        fastPath ? fastInterEventPauseMicroseconds : interEventPauseMicroseconds
+    }
+
     /// One move, then a paired down/up per press. `pressIndex` becomes the
     /// event's click state so repeated presses register as double/triple
     /// clicks instead of independent single clicks.
@@ -80,13 +89,15 @@ public enum SyntheticMouseClickDelivery {
     public static func deliver<Event>(
         clickCount: Int,
         target: Recipient,
+        fastPath: Bool = false,
         currentObservation: () -> RecipientObservation,
         makeEvent: (Step) throws -> Event,
         post: (Event) -> Void,
         pause: (UInt32) -> Void
     ) throws {
+        let pauseMicroseconds = effectiveInterEventPauseMicroseconds(fastPath: fastPath)
         post(try makeEvent(.move))
-        pause(interEventPauseMicroseconds)
+        pause(pauseMicroseconds)
         let pressCount = min(max(clickCount, 1), maxClickCount)
         for pressIndex in 1...pressCount {
             let beforeDown = currentObservation()
@@ -100,7 +111,7 @@ public enum SyntheticMouseClickDelivery {
             let down = try makeEvent(.buttonDown(pressIndex: pressIndex))
             let up = try makeEvent(.buttonUp(pressIndex: pressIndex))
             post(down)
-            pause(interEventPauseMicroseconds)
+            pause(pauseMicroseconds)
             post(up)
             let afterUp = currentObservation()
             // A final mouse-up may dismiss the target, but an unavailable probe is unsafe.
@@ -112,7 +123,9 @@ public enum SyntheticMouseClickDelivery {
                     deliveredPresses: pressIndex
                 )
             }
-            pause(interEventPauseMicroseconds)
+            if pressIndex < pressCount {
+                pause(pauseMicroseconds)
+            }
         }
     }
 }

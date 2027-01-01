@@ -7,6 +7,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { OnyxSelect } from "@/components/ui/select";
 import { api, errorMessage, type CloudWorkspaceListItem, type LocalVmStatus } from "@/lib/api";
+import { onAppResume } from "@/lib/appResume";
 import { cn } from "@/lib/cn";
 import { VncView, type VncActions, type VncFitMode, type VncQuality, type VncState } from "./VncView";
 import { ComputerSelection } from "./ComputerSelection";
@@ -105,6 +106,7 @@ function Message({ title, children, actions }: { title: string; children: ReactN
 
 const LOCAL_QUALITIES: readonly VncQuality[] = ["sharp", "balanced", "low"];
 const LOCAL_RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000] as const;
+const LOCAL_STATUS_FRESH_MS = 15_000;
 
 function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget }) {
   const [status, setStatus] = useState<LocalVmStatus | null>(null);
@@ -118,6 +120,15 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
   const [quality, setQuality] = useState<VncQuality>("sharp");
   const [confirmReset, setConfirmReset] = useState(false);
   const vncActions = useRef<VncActions | null>(null);
+  const inFlightRef = useRef<Promise<void> | null>(null);
+  const lastCheckedAtRef = useRef(0);
+  const staleRef = useRef(true);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const statusRef = useRef<LocalVmStatus | null>(null);
+  statusRef.current = status;
+  const viewRef = useRef<VncState>("connecting");
+  viewRef.current = view;
 
   const handleVncState = useCallback((next: VncState) => {
     if (next === "connected") setAutoRetry(0);
@@ -148,24 +159,42 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
     }
   };
 
-  const refresh = useCallback(async () => {
-    try {
-      setStatus(await (target ? localVmRequest("computer.viewer", { target }) : api.localVm.status()));
-      if (target) setError(null);
-    } catch (e) {
-      if (target) setStatus(null);
-      setError(errorMessage(e));
+  const refresh = useCallback(async (force = true) => {
+    if (inFlightRef.current) return inFlightRef.current;
+    if (!force && statusRef.current && !staleRef.current) {
+      if (statusRef.current.state === "running" && statusRef.current.viewer && viewRef.current === "connected") return;
+      if (Date.now() - lastCheckedAtRef.current < LOCAL_STATUS_FRESH_MS) return;
     }
+    const run = (async () => {
+      try {
+        const next = await (target ? localVmRequest("computer.viewer", { target }) : api.localVm.status());
+        lastCheckedAtRef.current = Date.now();
+        staleRef.current = false;
+        setStatus(next);
+        if (target) setError(null);
+      } catch (e) {
+        staleRef.current = true;
+        if (target) setStatus(null);
+        setError(errorMessage(e));
+      } finally {
+        inFlightRef.current = null;
+      }
+    })();
+    inFlightRef.current = run;
+    return run;
   }, [target]);
-  // Read when the tab is shown; the runtime may have been started or stopped elsewhere.
+  // Read when the tab is shown if no fresh status is cached or an external change arrived while hidden.
   useEffect(() => {
-    if (active) void refresh();
+    if (active) void refresh(false);
   }, [active, refresh]);
   // An agent started or stopped it (`terminalx vm …`).
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let gone = false;
-    void listen("local_vm_changed", () => void refresh())
+    void listen("local_vm_changed", () => {
+      staleRef.current = true;
+      if (activeRef.current) void refresh(true);
+    })
       .then((stop) => (gone ? stop() : (unlisten = stop)))
       .catch(() => {});
     return () => {
@@ -173,21 +202,32 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
       unlisten?.();
     };
   }, [refresh]);
+  // Re-check when returning to the app in case Docker/Colima was started or stopped externally.
+  useEffect(() => {
+    return onAppResume(() => {
+      staleRef.current = true;
+      if (activeRef.current) void refresh(true);
+    });
+  }, [refresh]);
 
   const act = async (kind: Exclude<Busy, null>, call: () => Promise<LocalVmStatus>) => {
     setBusy(kind);
     setError(null);
     try {
-      setStatus(await call());
+      const next = await call();
+      lastCheckedAtRef.current = Date.now();
+      staleRef.current = false;
+      setStatus(next);
       setControl(false);
     } catch (e) {
+      staleRef.current = true;
       setError(errorMessage(e));
-      void refresh();
+      void refresh(true);
     } finally {
       setBusy(null);
     }
   };
-  const check = <Button size="sm" variant="ghost" onClick={() => void refresh()}>Check again</Button>;
+  const check = <Button size="sm" variant="ghost" onClick={() => void refresh(true)}>Check again</Button>;
   const failure = error && (
     <p role="alert" className="px-4 text-center text-body text-destructive">
       {error}
@@ -268,7 +308,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
           <VncView
             port={port}
             password={password}
-            control={control}
+            control={active && control}
             attempt={attempt}
             fitMode={fitMode}
             quality={quality}

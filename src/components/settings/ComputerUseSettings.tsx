@@ -1,9 +1,10 @@
 import { RegisteredSetting, RowDetail } from "./settingsRegistry";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage, type ComputerPermissionId, type ComputerPermissionStatus } from "@/lib/api";
+import { onAppResume } from "@/lib/appResume";
 
 const COMPUTER_PERMISSIONS: { id: ComputerPermissionId; label: string; description: string }[] = [
   {
@@ -30,34 +31,86 @@ export function ComputerUseRows() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<ComputerPermissionId | "reset" | null>(null);
   const [polling, setPolling] = useState(false);
-  const refresh = async () => {
-    try {
-      const next = await api.computerPermissionStatus();
-      if (next.platform !== "macos") {
-        const setup = await api.computerOpenPermission(null);
-        setPreconditions(setup.nextStep?.split("\n") ?? []);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef<Promise<ComputerPermissionStatus | null> | null>(null);
+  const platformRef = useRef<ComputerPermissionStatus["platform"] | null>(null);
+  const resumeHandlerRef = useRef<(() => void) | null>(null);
+  const refresh = useCallback((): Promise<ComputerPermissionStatus | null> => {
+    if (inFlightRef.current) return inFlightRef.current;
+    const run = (async () => {
+      try {
+        const next = await api.computerPermissionStatus();
+        platformRef.current = next.platform;
+        if (next.platform !== "macos") {
+          const setup = await api.computerOpenPermission(null);
+          if (mountedRef.current) setPreconditions(setup.nextStep?.split("\n") ?? []);
+        }
+        if (mountedRef.current) {
+          setStatus(next);
+          setError(null);
+          if (next.permissions.every((p) => p.status === "granted")) setPolling(false);
+        }
+        return next;
+      } catch (e) {
+        if (mountedRef.current) setError(errorMessage(e));
+        return null;
+      } finally {
+        inFlightRef.current = null;
       }
-      setStatus(next);
-      setError(null);
-      return next;
-    } catch (e) {
-      setError(errorMessage(e));
-      return null;
-    }
-  };
-  useEffect(() => {
-    void refresh();
+    })();
+    inFlightRef.current = run;
+    return run;
   }, []);
   useEffect(() => {
+    mountedRef.current = true;
+    void refresh();
+    const stopResume = onAppResume(() => {
+      if (resumeHandlerRef.current) {
+        resumeHandlerRef.current();
+      } else if (platformRef.current === "macos") {
+        void refresh();
+      }
+    });
+    return () => {
+      mountedRef.current = false;
+      stopResume();
+    };
+  }, [refresh]);
+  useEffect(() => {
     if (!polling) return;
+    let cancelled = false;
     const started = Date.now();
-    const timer = setInterval(async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (cancelled) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        void pollOnce();
+      }, 2000);
+    };
+    const pollOnce = async () => {
+      clearTimeout(timer);
+      timer = undefined;
       const next = await refresh();
+      if (cancelled) return;
       const done = next?.permissions.every((p) => p.status === "granted") ?? false;
-      if (done || Date.now() - started > 5 * 60_000) setPolling(false);
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [polling]);
+      if (done || Date.now() - started > 5 * 60_000) {
+        setPolling(false);
+        return;
+      }
+      schedule();
+    };
+    resumeHandlerRef.current = () => {
+      if (!cancelled) void pollOnce();
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      resumeHandlerRef.current = null;
+    };
+  }, [polling, refresh]);
   const grant = async (id: ComputerPermissionId) => {
     setBusy(id);
     setError(null);

@@ -1,18 +1,73 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { errorMessage } from "@/lib/api";
 import { localVmRequest } from "@/lib/localVm";
 import { computerKey, type ComputerCapability, type ComputerEntry, type ComputerInventory, type ComputerTarget } from "@/types/computer";
 
+const INVENTORY_TTL_MS = 5_000;
+
+interface InventorySnapshot {
+  inventory: ComputerInventory | null;
+  error: string | null;
+}
+
+const EMPTY_INVENTORY: InventorySnapshot = { inventory: null, error: null };
+
+let snapshot: InventorySnapshot = EMPTY_INVENTORY;
+let cachedAt = 0;
+let inFlight: Promise<void> | null = null;
+let epoch = 0;
+const listeners = new Set<() => void>();
+
+function notify() {
+  for (const listener of listeners) listener();
+}
+
+function fetchInventory(force: boolean): Promise<void> {
+  if (inFlight) return inFlight;
+  if (!force && cachedAt > 0 && Date.now() - cachedAt < INVENTORY_TTL_MS) {
+    return Promise.resolve();
+  }
+  const requestEpoch = epoch;
+  inFlight = localVmRequest("computer.inventory", {})
+    .then((value) => {
+      if (requestEpoch !== epoch) return;
+      cachedAt = Date.now();
+      snapshot = { inventory: value, error: null };
+      notify();
+    })
+    .catch((error) => {
+      if (requestEpoch !== epoch) return;
+      cachedAt = 0;
+      snapshot = { inventory: null, error: errorMessage(error) };
+      notify();
+    })
+    .finally(() => {
+      if (requestEpoch === epoch) inFlight = null;
+    });
+  return inFlight;
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      epoch++;
+      inFlight = null;
+      cachedAt = 0;
+      snapshot = EMPTY_INVENTORY;
+    }
+  };
+}
+
+const getSnapshot = () => snapshot;
+
 export function useComputerInventory(active: boolean) {
-  const [inventory, setInventory] = useState<ComputerInventory | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const sequence = useRef(0);
-  const refresh = useCallback(async () => {
-    const request = ++sequence.current;
-    try { const value = await localVmRequest("computer.inventory", {}); if (request === sequence.current) { setInventory(value); setError(null); } }
-    catch (error) { if (request === sequence.current) { setInventory(null); setError(errorMessage(error)); } }
-  }, []);
-  useEffect(() => { if (active) void refresh(); return () => { sequence.current++; }; }, [active, refresh]);
+  const { inventory, error } = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const refresh = useCallback(() => fetchInventory(true), []);
+  useEffect(() => {
+    if (active) void fetchInventory(false);
+  }, [active]);
   return { inventory, error, refresh };
 }
 

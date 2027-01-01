@@ -2928,9 +2928,17 @@ export const RightPanel = memo(function RightPanel({
               {cloudDesktop()}
             </div>
           )}
-          {/* Only while shown: Local VM ComputerPanel connects on demand. */}
-          {computer && !cloudDesktop && effectiveCoreTab === "computer" && (
-            <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />
+          {/* Keep ComputerPanel mounted while its tab stays open so switching right-panel tabs is instant and preserves VM state/VNC stream; `active` keeps hidden views idle. */}
+          {computer && !cloudDesktop && visibleOpenCoreTabs.includes("computer") && (
+            <div
+              className={cn("h-full", effectiveCoreTab !== "computer" && "hidden")}
+              data-testid="panel-local-computer"
+            >
+              <ComputerPanel
+                active={effectiveCoreTab === "computer"}
+                context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined}
+              />
+            </div>
           )}
           {/* Keep BrowserPanel mounted while its tab stays open so artifact pages & picked tab survive tab switches; `active` pauses screencast while hidden. */}
           {browser && sessionId && visibleOpenCoreTabs.includes("browser") && (

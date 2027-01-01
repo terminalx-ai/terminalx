@@ -53,10 +53,18 @@ pub struct HelperLaunch {
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Exponential backoff schedule while waiting for a freshly spawned helper to
+/// bind its Unix domain socket (replaces coarse fixed 100ms polling).
 #[cfg(unix)]
-const CONNECT_RETRY: Duration = Duration::from_millis(100);
+const CONNECT_RETRY_BACKOFF_MS: [u64; 5] = [2, 5, 10, 25, 50];
 #[cfg(unix)]
 const TERMINATE_GRACE: Duration = Duration::from_millis(1500);
+
+#[cfg(unix)]
+fn connect_retry_delay(attempt: usize) -> Duration {
+    let idx = attempt.min(CONNECT_RETRY_BACKOFF_MS.len() - 1);
+    Duration::from_millis(CONNECT_RETRY_BACKOFF_MS[idx])
+}
 
 /// macOS 14 (Darwin 23) is the helper's floor: ScreenCaptureKit screenshots
 /// and the accessibility APIs it relies on.
@@ -561,6 +569,23 @@ pub struct MacosNativeProvider {
     before_start: Option<Box<dyn Fn() + Send>>,
     #[cfg(unix)]
     session: Option<Session>,
+    /// Tracks whether the active helper session supports the in-band
+    /// `permissionStatus` RPC (falls back to subprocess probe if unsupported).
+    #[cfg(unix)]
+    in_band_permission_status_supported: bool,
+    /// Tracks whether the active helper session supports in-process
+    /// `showIndicator` / `hideIndicator` RPCs (falls back to overlay subprocess
+    /// if unsupported).
+    #[cfg(unix)]
+    in_band_indicator_supported: bool,
+    /// Tracks whether the active helper session supports the visual-only
+    /// `captureFrame` RPC (falls back to `getAppState` snapshot if unsupported).
+    #[cfg(unix)]
+    in_band_capture_frame_supported: bool,
+    /// Tracks whether the active helper session supports single-IPC
+    /// `executeBatch` RPCs (falls back to sequential single actions if unsupported).
+    #[cfg(unix)]
+    in_band_execute_batch_supported: bool,
 }
 
 impl MacosNativeProvider {
@@ -570,6 +595,14 @@ impl MacosNativeProvider {
             before_start: None,
             #[cfg(unix)]
             session: None,
+            #[cfg(unix)]
+            in_band_permission_status_supported: true,
+            #[cfg(unix)]
+            in_band_indicator_supported: true,
+            #[cfg(unix)]
+            in_band_capture_frame_supported: true,
+            #[cfg(unix)]
+            in_band_execute_batch_supported: true,
         }
     }
 
@@ -589,6 +622,10 @@ impl MacosNativeProvider {
             }
         }
         if self.session.is_none() {
+            self.in_band_permission_status_supported = true;
+            self.in_band_indicator_supported = true;
+            self.in_band_capture_frame_supported = true;
+            self.in_band_execute_batch_supported = true;
             self.session = Some(self.start(desired_allow_own_app)?);
         }
         Ok(self.session.as_mut().expect("session was just started"))
@@ -678,11 +715,189 @@ impl ComputerProvider for MacosNativeProvider {
         self.call(method.wire(), params)
     }
 
+    fn try_capture_frame(&mut self, params: Value) -> Result<Option<Value>, ComputerError> {
+        if !self.in_band_capture_frame_supported {
+            return Ok(None);
+        }
+        let session = self.session()?;
+        if explicitly_unsupported(&session.capabilities, "observation", "captureFrame") {
+            self.in_band_capture_frame_supported = false;
+            return Ok(None);
+        }
+        match session.transport.request("captureFrame", params) {
+            Ok(result) => Ok(Some(result)),
+            Err(failure) => {
+                if failure.transport_failure {
+                    if let Some(session) = self.session.take() {
+                        session.close();
+                    }
+                    return Err(failure.error);
+                }
+                if is_unsupported_rpc_method(&failure.error) {
+                    self.in_band_capture_frame_supported = false;
+                    return Ok(None);
+                }
+                Err(failure.error)
+            }
+        }
+    }
+
+    fn try_execute_batch(&mut self, params: Value) -> Result<Option<Value>, ComputerError> {
+        if !self.in_band_execute_batch_supported {
+            return Ok(None);
+        }
+        let session = self.session()?;
+        if explicitly_unsupported(&session.capabilities, "actions", "executeBatch") {
+            self.in_band_execute_batch_supported = false;
+            return Ok(None);
+        }
+        match session.transport.request("executeBatch", params) {
+            Ok(result) => Ok(Some(result)),
+            Err(failure) => {
+                if failure.transport_failure {
+                    if let Some(session) = self.session.take() {
+                        session.close();
+                    }
+                    return Err(failure.error);
+                }
+                if is_unsupported_rpc_method(&failure.error) {
+                    self.in_band_execute_batch_supported = false;
+                    return Ok(None);
+                }
+                Err(failure.error)
+            }
+        }
+    }
+
+    fn try_permission_status_in_band(&mut self) -> Option<std::collections::HashMap<String, String>> {
+        if !self.in_band_permission_status_supported {
+            return None;
+        }
+        let session = self.session.as_mut()?;
+        match session.transport.request("permissionStatus", json!({})) {
+            Ok(result) => parse_permission_status_value(&result),
+            Err(failure) => {
+                if failure.transport_failure {
+                    if let Some(session) = self.session.take() {
+                        session.close();
+                    }
+                } else if is_unknown_method_error(&failure.error) {
+                    self.in_band_permission_status_supported = false;
+                }
+                None
+            }
+        }
+    }
+
+    fn try_show_indicator(&mut self, params: Value) -> Result<bool, ComputerError> {
+        if !self.in_band_indicator_supported {
+            return Ok(false);
+        }
+        let Some(session) = self.session.as_mut() else {
+            return Ok(false);
+        };
+        match session.transport.request("showIndicator", params) {
+            Ok(_) => Ok(true),
+            Err(failure) => {
+                if failure.transport_failure {
+                    if let Some(session) = self.session.take() {
+                        session.close();
+                    }
+                } else if is_unknown_method_error(&failure.error) {
+                    self.in_band_indicator_supported = false;
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    fn try_hide_indicator(&mut self, window_key: &str) -> Result<bool, ComputerError> {
+        if !self.in_band_indicator_supported {
+            return Ok(false);
+        }
+        let Some(session) = self.session.as_mut() else {
+            return Ok(false);
+        };
+        match session
+            .transport
+            .request("hideIndicator", json!({ "windowKey": window_key }))
+        {
+            Ok(_) => Ok(true),
+            Err(failure) => {
+                if failure.transport_failure {
+                    if let Some(session) = self.session.take() {
+                        session.close();
+                    }
+                } else if is_unknown_method_error(&failure.error) {
+                    self.in_band_indicator_supported = false;
+                }
+                Ok(false)
+            }
+        }
+    }
+
     fn shutdown(&mut self) {
         if let Some(session) = self.session.take() {
             session.close();
         }
     }
+}
+
+#[cfg(unix)]
+fn is_unknown_method_error(error: &ComputerError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "invalid_argument" | "unsupported_capability" | "method_not_found"
+    )
+}
+
+#[cfg(unix)]
+fn is_unsupported_rpc_method(error: &ComputerError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "unsupported_capability" | "method_not_found"
+    ) || (error.code == "invalid_argument"
+        && error
+            .message
+            .to_ascii_lowercase()
+            .contains("unknown method"))
+}
+
+#[cfg(unix)]
+fn explicitly_unsupported(capabilities: &Value, group: &str, key: &str) -> bool {
+    capabilities
+        .get("supports")
+        .and_then(|s| s.get(group))
+        .and_then(|g| g.get(key))
+        .and_then(Value::as_bool)
+        == Some(false)
+}
+
+#[cfg(unix)]
+fn parse_permission_status_value(
+    value: &Value,
+) -> Option<std::collections::HashMap<String, String>> {
+    let mut map = std::collections::HashMap::new();
+    if let Some(obj) = value.as_object() {
+        for key in ["accessibility", "screenshots"] {
+            if let Some(status) = obj.get(key).and_then(Value::as_str) {
+                map.insert(key.to_string(), status.to_string());
+            }
+        }
+        if map.is_empty() {
+            if let Some(list) = obj.get("permissions").and_then(Value::as_array) {
+                for entry in list {
+                    if let (Some(id), Some(status)) = (
+                        entry.get("id").and_then(Value::as_str),
+                        entry.get("status").and_then(Value::as_str),
+                    ) {
+                        map.insert(id.to_string(), status.to_string());
+                    }
+                }
+            }
+        }
+    }
+    (!map.is_empty()).then_some(map)
 }
 
 #[cfg(not(unix))]
@@ -914,6 +1129,7 @@ fn connect_with_retry(
     timeout: Duration,
 ) -> Result<std::os::unix::net::UnixStream, ComputerError> {
     let deadline = Instant::now() + timeout;
+    let mut attempt: usize = 0;
     loop {
         let last_error = match std::os::unix::net::UnixStream::connect(socket_path) {
             Ok(stream) => return Ok(stream),
@@ -925,7 +1141,8 @@ fn connect_with_retry(
                 "native macOS helper app exited before connecting: {detail}"
             )));
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(ComputerError::new(
                 "action_timeout",
                 format!(
@@ -934,7 +1151,9 @@ fn connect_with_retry(
                 ),
             ));
         }
-        std::thread::sleep(CONNECT_RETRY);
+        let delay = connect_retry_delay(attempt);
+        attempt = attempt.saturating_add(1);
+        std::thread::sleep(delay.min(remaining));
     }
 }
 
@@ -1467,6 +1686,378 @@ PY
         } else {
             assert!(resolve_verified_helper_launch(Some(resources.path()), None).is_none());
         }
+    }
+
+    #[test]
+    fn connect_retry_backoff_ramps_from_2ms_to_50ms_and_connects_fast() {
+        assert_eq!(connect_retry_delay(0), Duration::from_millis(2));
+        assert_eq!(connect_retry_delay(1), Duration::from_millis(5));
+        assert_eq!(connect_retry_delay(2), Duration::from_millis(10));
+        assert_eq!(connect_retry_delay(3), Duration::from_millis(25));
+        assert_eq!(connect_retry_delay(4), Duration::from_millis(50));
+        assert_eq!(connect_retry_delay(99), Duration::from_millis(50));
+
+        let base = socket_fixture_dir();
+        let sock_path = base.path().join("fast-connect.sock");
+        let bind_path = sock_path.clone();
+        let binder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            let listener = std::os::unix::net::UnixListener::bind(&bind_path).unwrap();
+            let _ = listener.accept();
+        });
+        let mut child = spawn_checked(
+            Path::new("/bin/sleep"),
+            &["5".into()],
+            None,
+            None,
+            &accept_all(),
+        )
+        .unwrap();
+        let started = Instant::now();
+        let stream = connect_with_retry(&sock_path, &mut child, Duration::from_secs(2)).unwrap();
+        let elapsed = started.elapsed();
+        drop(stream);
+        child.force_kill();
+        child.wait();
+        binder.join().unwrap();
+        assert!(
+            elapsed < Duration::from_millis(80),
+            "exponential backoff should connect well before legacy 100ms fixed retry (took {elapsed:?})"
+        );
+    }
+
+    #[test]
+    fn in_band_permission_status_and_indicator_rpc_with_graceful_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        // Helper supporting permissionStatus, showIndicator, hideIndicator.
+        let modern = dir.path().join("modern-helper.sh");
+        std::fs::write(
+            &modern,
+            r#"#!/bin/sh
+exec /usr/bin/python3 - "$2" "$4" <<'PY'
+import json, os, socket, sys
+sock_path, token_fd = sys.argv[1], int(sys.argv[2])
+token = b""
+while True:
+    chunk = os.read(token_fd, 4096)
+    if not chunk:
+        break
+    token += chunk
+os.close(token_fd)
+token = token.decode().strip()
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sock_path)
+server.listen(1)
+conn, _ = server.accept()
+buf = b""
+while True:
+    chunk = conn.recv(65536)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        req = json.loads(line)
+        m = req["method"]
+        if m == "handshake":
+            reply = {"id": req["id"], "ok": True, "result": {"protocolVersion": 1, "provider": "modern", "supports": {"windows": {"list": True}, "actions": {"click": True}}}}
+        elif m == "permissionStatus":
+            reply = {"id": req["id"], "ok": True, "result": {"accessibility": "granted", "screenshots": "not-granted"}}
+        elif m in ("showIndicator", "hideIndicator"):
+            reply = {"id": req["id"], "ok": True, "result": {"ok": True}}
+        elif m == "terminate":
+            conn.sendall((json.dumps({"id": req["id"], "ok": True, "result": {"ok": True}}) + "\n").encode())
+            sys.exit(0)
+        else:
+            reply = {"id": req["id"], "ok": False, "error": {"code": "invalid_argument", "message": f"unknown method '{m}'"}}
+        conn.sendall((json.dumps(reply) + "\n").encode())
+PY
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&modern, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut provider = unchecked(modern);
+        // Before session starts, in-band calls return None / false without spawning.
+        assert!(provider.try_permission_status_in_band().is_none());
+        assert!(!provider.try_show_indicator(json!({})).unwrap());
+
+        // Start session via capabilities.
+        assert_eq!(provider.capabilities().unwrap()["provider"], "modern");
+        let perms = provider.try_permission_status_in_band().unwrap();
+        assert_eq!(perms.get("accessibility").map(String::as_str), Some("granted"));
+        assert_eq!(perms.get("screenshots").map(String::as_str), Some("not-granted"));
+        assert!(provider.try_show_indicator(json!({"windowKey": "42", "x": 0, "y": 0, "width": 100, "height": 100})).unwrap());
+        assert!(provider.try_hide_indicator("42").unwrap());
+        provider.shutdown();
+
+        // Legacy helper returning invalid_argument for unknown methods degrades cleanly without dropping session.
+        let legacy = dir.path().join("legacy-helper.sh");
+        std::fs::write(
+            &legacy,
+            r#"#!/bin/sh
+exec /usr/bin/python3 - "$2" "$4" <<'PY'
+import json, os, socket, sys
+sock_path, token_fd = sys.argv[1], int(sys.argv[2])
+token = b""
+while True:
+    chunk = os.read(token_fd, 4096)
+    if not chunk:
+        break
+    token += chunk
+os.close(token_fd)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sock_path)
+server.listen(1)
+conn, _ = server.accept()
+buf = b""
+while True:
+    chunk = conn.recv(65536)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        req = json.loads(line)
+        m = req["method"]
+        if m == "handshake":
+            reply = {"id": req["id"], "ok": True, "result": {"protocolVersion": 1, "provider": "legacy", "supports": {"windows": {"list": True}, "actions": {"click": True}}}}
+        elif m == "listApps":
+            reply = {"id": req["id"], "ok": True, "result": {"apps": []}}
+        elif m == "terminate":
+            conn.sendall((json.dumps({"id": req["id"], "ok": True, "result": {"ok": True}}) + "\n").encode())
+            sys.exit(0)
+        else:
+            reply = {"id": req["id"], "ok": False, "error": {"code": "invalid_argument", "message": f"unknown method '{m}'"}}
+        conn.sendall((json.dumps(reply) + "\n").encode())
+PY
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut legacy_provider = unchecked(legacy);
+        assert_eq!(legacy_provider.capabilities().unwrap()["provider"], "legacy");
+        assert!(legacy_provider.try_permission_status_in_band().is_none());
+        assert!(!legacy_provider.in_band_permission_status_supported);
+        assert!(!legacy_provider.try_show_indicator(json!({"windowKey": "1"})).unwrap());
+        assert!(!legacy_provider.in_band_indicator_supported);
+        // Session stays alive and healthy after unknown-method fallbacks.
+        assert_eq!(legacy_provider.list_apps().unwrap(), json!({"apps": []}));
+        legacy_provider.shutdown();
+    }
+
+    #[test]
+    fn capture_frame_and_execute_batch_forward_over_socket_and_fallback_cleanly_on_legacy_helper() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = socket_fixture_dir();
+        let script = dir.path().join("fastpath-helper.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+exec /usr/bin/python3 - "$2" "$4" <<'PY'
+import json, os, socket, sys
+sock_path, token_fd = sys.argv[1], int(sys.argv[2])
+token = b""
+while True:
+    chunk = os.read(token_fd, 4096)
+    if not chunk:
+        break
+    token += chunk
+os.close(token_fd)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sock_path)
+server.listen(1)
+conn, _ = server.accept()
+buf = b""
+while True:
+    chunk = conn.recv(65536)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        req = json.loads(line)
+        m = req["method"]
+        p = req.get("params", {})
+        if m == "handshake":
+            reply = {"id": req["id"], "ok": True, "result": {
+                "protocolVersion": 1,
+                "provider": "fastpath-fake",
+                "supports": {
+                    "observation": {"screenshot": True, "captureFrame": True},
+                    "actions": {"click": True, "executeBatch": True, "fastPath": True},
+                },
+            }}
+        elif m == "captureFrame":
+            if p.get("maxEdge") == 1:
+                reply = {"id": req["id"], "ok": False, "error": {"code": "invalid_argument", "message": "maxEdge out of range"}}
+            elif p.get("ifNoneMatch") == "deadbeef00000001":
+                reply = {"id": req["id"], "ok": True, "result": {
+                    "unchanged": True, "frameHash": "deadbeef00000001", "format": "jpeg",
+                    "data": None, "width": 1280, "height": 800, "scale": 1.0, "bytes": 0,
+                    "captureMs": 4.2, "encodeMs": 0.0, "engine": "screenCaptureKit"
+                }}
+            else:
+                reply = {"id": req["id"], "ok": True, "result": {
+                    "unchanged": False, "frameHash": "deadbeef00000001", "format": p.get("format", "jpeg"),
+                    "data": "/9j/4AAQ", "width": 1280, "height": 800, "scale": 1.0, "bytes": 6,
+                    "captureMs": 14.5, "encodeMs": 1.8, "engine": "screenCaptureKit"
+                }}
+        elif m == "executeBatch":
+            actions = p.get("actions", [])
+            reply = {"id": req["id"], "ok": True, "result": {
+                "ok": True,
+                "completedCount": len(actions),
+                "totalCount": len(actions),
+                "fastPath": bool(p.get("fastPath", False)),
+                "totalMs": 22.4,
+                "targetWindowId": p.get("windowId", 77),
+                "results": [{"index": i, "type": a.get("type", ""), "ok": True, "path": "synthetic", "durationMs": 10.0} for i, a in enumerate(actions)],
+                "frame": None,
+            }}
+        elif m == "terminate":
+            conn.sendall((json.dumps({"id": req["id"], "ok": True, "result": {"ok": True}}) + "\n").encode())
+            sys.exit(0)
+        else:
+            reply = {"id": req["id"], "ok": False, "error": {"code": "invalid_argument", "message": f"unknown method '{m}'"}}
+        conn.sendall((json.dumps(reply) + "\n").encode())
+PY
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut provider = unchecked(script);
+        let frame = provider
+            .try_capture_frame(json!({"app": "Chrome", "format": "jpeg"}))
+            .unwrap()
+            .expect("fastpath helper supports captureFrame");
+        assert_eq!(frame["unchanged"], false);
+        assert_eq!(frame["frameHash"], "deadbeef00000001");
+
+        let unchanged = provider
+            .try_capture_frame(json!({"app": "Chrome", "ifNoneMatch": "deadbeef00000001"}))
+            .unwrap()
+            .expect("unchanged fast-path returned");
+        assert_eq!(unchanged["unchanged"], true);
+        assert_eq!(unchanged["bytes"], 0);
+
+        // Real validation errors propagate instead of triggering fallback.
+        let bad = provider
+            .try_capture_frame(json!({"app": "Chrome", "maxEdge": 1}))
+            .unwrap_err();
+        assert_eq!(bad.code, "invalid_argument");
+        assert!(provider.in_band_capture_frame_supported);
+
+        let batch = provider
+            .try_execute_batch(json!({
+                "app": "Chrome",
+                "windowId": 77,
+                "fastPath": true,
+                "actions": [
+                    {"type": "click", "x": 100, "y": 200},
+                    {"type": "typeText", "text": "skycua"}
+                ]
+            }))
+            .unwrap()
+            .expect("fastpath helper supports executeBatch");
+        assert_eq!(batch["completedCount"], 2);
+        assert_eq!(batch["fastPath"], true);
+        provider.shutdown();
+
+        // Legacy helper returning "unknown method" degrades cleanly to Ok(None) while staying healthy.
+        let legacy = dir.path().join("legacy-batch-helper.sh");
+        std::fs::write(
+            &legacy,
+            r#"#!/bin/sh
+exec /usr/bin/python3 - "$2" "$4" <<'PY'
+import json, os, socket, sys
+sock_path, token_fd = sys.argv[1], int(sys.argv[2])
+token = b""
+while True:
+    chunk = os.read(token_fd, 4096)
+    if not chunk:
+        break
+    token += chunk
+os.close(token_fd)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sock_path)
+server.listen(1)
+conn, _ = server.accept()
+buf = b""
+while True:
+    chunk = conn.recv(65536)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        req = json.loads(line)
+        m = req["method"]
+        if m == "handshake":
+            reply = {"id": req["id"], "ok": True, "result": {"protocolVersion": 1, "provider": "legacy", "supports": {"actions": {"click": True}}}}
+        elif m == "listApps":
+            reply = {"id": req["id"], "ok": True, "result": {"apps": []}}
+        elif m == "terminate":
+            conn.sendall((json.dumps({"id": req["id"], "ok": True, "result": {"ok": True}}) + "\n").encode())
+            sys.exit(0)
+        else:
+            reply = {"id": req["id"], "ok": False, "error": {"code": "invalid_argument", "message": f"unknown method '{m}'"}}
+        conn.sendall((json.dumps(reply) + "\n").encode())
+PY
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut legacy_provider = unchecked(legacy);
+        assert!(legacy_provider.try_capture_frame(json!({"app": "Chrome"})).unwrap().is_none());
+        assert!(!legacy_provider.in_band_capture_frame_supported);
+        assert!(legacy_provider.try_execute_batch(json!({"app": "Chrome", "actions": []})).unwrap().is_none());
+        assert!(!legacy_provider.in_band_execute_batch_supported);
+        assert_eq!(legacy_provider.list_apps().unwrap(), json!({"apps": []}));
+        legacy_provider.shutdown();
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_connect_with_retry_timing() {
+        let base = socket_fixture_dir();
+        let mut total = Duration::ZERO;
+        let trials = 10usize;
+        for i in 0..trials {
+            let sock_path = base.path().join(format!("bench-{i}.sock"));
+            let bind_path = sock_path.clone();
+            let binder = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(10));
+                let listener = std::os::unix::net::UnixListener::bind(&bind_path).unwrap();
+                let _ = listener.accept();
+            });
+            // Spawn a harmless long-lived process so child.try_wait() reports Ok(None).
+            let mut child = spawn_checked(
+                Path::new("/bin/sleep"),
+                &["5".into()],
+                None,
+                None,
+                &accept_all(),
+            )
+            .unwrap();
+            let t0 = Instant::now();
+            let stream = connect_with_retry(&sock_path, &mut child, Duration::from_secs(2)).unwrap();
+            let elapsed = t0.elapsed();
+            total += elapsed;
+            drop(stream);
+            child.force_kill();
+            child.wait();
+            binder.join().unwrap();
+            let _ = std::fs::remove_file(&sock_path);
+        }
+        let avg_ms = total.as_secs_f64() * 1000.0 / (trials as f64);
+        println!("BENCH connect_with_retry (10ms bind delay, {trials} trials): avg={avg_ms:.2}ms");
     }
 
 }

@@ -379,4 +379,39 @@ describe("the Computer tab", () => {
     const desktop = await screen.findByTestId("mock-cloud-desktop-pane");
     expect(desktop.getAttribute("data-control")).toBe("true");
   });
+
+  it("preserves Local VM state across tab hide/show without re-spawning status RPCs", async () => {
+    const eventHandlers = new Map<string, () => void>();
+    const { listen } = await import("@tauri-apps/api/event");
+    vi.mocked(listen).mockImplementation(async (event: string, cb: unknown) => {
+      eventHandlers.set(event, cb as () => void);
+      return () => { eventHandlers.delete(event); };
+    });
+    localVm.status.mockResolvedValue(running);
+
+    const view = render(<ComputerPanel active />);
+    await screen.findByTestId("vnc-view");
+    expect(localVm.status).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+    expect(screen.getByTestId("vnc-view").dataset.control).toBe("true");
+
+    // Simulate 5 rapid right-panel tab switches (hide -> show).
+    for (let i = 0; i < 5; i++) {
+      view.rerender(<ComputerPanel active={false} />);
+      expect(screen.getByTestId("vnc-view").dataset.control).toBe("false");
+      view.rerender(<ComputerPanel active />);
+      expect(screen.getByTestId("vnc-view").dataset.control).toBe("true");
+    }
+    // Zero extra Docker status RPCs across all 5 tab switches!
+    expect(localVm.status).toHaveBeenCalledTimes(1);
+
+    // An external local_vm_changed event while hidden defers refresh until the tab becomes active.
+    view.rerender(<ComputerPanel active={false} />);
+    await act(async () => { eventHandlers.get("local_vm_changed")?.(); });
+    expect(localVm.status).toHaveBeenCalledTimes(1);
+
+    view.rerender(<ComputerPanel active />);
+    await waitFor(() => expect(localVm.status).toHaveBeenCalledTimes(2));
+  });
 });
