@@ -43,7 +43,7 @@ export function ProgressLine({ progress, tabId, action }: {
       {parts.length > 0 && <span className="min-w-0 max-w-max flex-1 truncate tabular-nums" data-testid="progress-age">{parts[0]}</span>}
     </>
   );
-  const row = "flex h-7 min-w-0 flex-1 items-center gap-2 text-left text-support text-muted-foreground";
+  const row = "flex h-7 min-w-0 flex-1 items-center gap-2 text-left text-body text-muted-foreground";
   return (
     <section aria-label="Progress" data-testid="progress-line" data-phase={progress.phase} className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-1 max-[900px]:px-4">
       <div className="flex min-w-0 items-center gap-2">
